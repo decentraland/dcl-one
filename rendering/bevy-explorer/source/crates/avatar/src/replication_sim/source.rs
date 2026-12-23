@@ -265,9 +265,10 @@ pub struct Scenario {
     /// The source's client is on a Pulse server that carries the scene-driven animation: its
     /// scene clips go in its Pulse inputs, and none in the animation packet.
     pub clips_over_pulse: bool,
-    /// The source's client runs its sender on a live client's frame clock, which strays around
-    /// the display's refresh, so its 0.1 s pace sends six or seven frames apart: a key script's
-    /// does ([`Self::keys`]); the cells' own scenarios send on exact frames, every sixth.
+    /// The source's client renders on a live client's frame clock, which strays around the
+    /// display's refresh: its 0.1 s pace sends six or seven frames apart, and its player stands
+    /// where it has got to by each frame's own time ([`Self::rendered`]). A key script's client
+    /// does ([`Self::keys`]); the cells' own scenarios render exact frames and send every sixth.
     pub live_frame_clock: bool,
     /// How often the Pulse server sends the observer the source, which it picks by their distance.
     pub tier: Tier,
@@ -706,6 +707,24 @@ impl Scenario {
         }
     }
 
+    /// The source's frame `i` as its client renders it at `t`; past the script it stands as it
+    /// ended. On a live client's frame clock the player moves by the frame's own length, so it
+    /// stands on its path where `t` finds it, not where the exact frame would.
+    pub fn rendered(&self, i: usize, t: f64) -> SourceFrame {
+        let last = self.frames.len() - 1;
+        let mut frame = self.frames[i.min(last)].clone();
+        frame.t = t;
+        if self.live_frame_clock {
+            let f = (t / SOURCE_FRAME).clamp(0.0, last as f64);
+            let from = &self.frames[f.floor() as usize];
+            let to = &self.frames[f.ceil() as usize];
+            let share = f.fract() as f32;
+            frame.pos = from.pos.lerp(to.pos, share);
+            frame.terrain = from.terrain.lerp(to.terrain, share);
+        }
+        frame
+    }
+
     fn north_between(t: f64, start: f64, stop: f64, speed: f32) -> Vec3 {
         if (start..stop).contains(&t) {
             NORTH * speed
@@ -726,7 +745,7 @@ impl Scenario {
     /// its keys change, as the live clients' players move. It plays under the movement scene, on
     /// a Pulse server that carries the scene's clips, as the live clients do: the scene's
     /// locomotion clip and its speed follow its movement blend ([`Locomotion`]), so its state
-    /// keeps changing for a while after a stop. Its sender runs on a live client's frame clock
+    /// keeps changing for a while after a stop. It renders on a live client's frame clock
     /// ([`Self::live_frame_clock`]).
     pub fn keys(name: &'static str, held: Vec<Held>) -> Self {
         Self::timed(name, held, Vec::new(), Vec::new())

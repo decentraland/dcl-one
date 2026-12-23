@@ -260,8 +260,21 @@ mod tests {
         link_cases::reference("local").unwrap()
     }
 
-    /// The deployed server's sessions, which the constants of the production sessions below come
-    /// from.
+    /// What headed web sessions on a local server measured of `case` played with `s62`, its
+    /// `metric` as `replication_metrics.py --write-reference` wrote it.
+    fn recorded(case: &str, metric: &str) -> f64 {
+        const RECORDED: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/local-harness/replication/reference-local.json"
+        ));
+        let file: Value = serde_json::from_str(RECORDED).unwrap();
+        assert_eq!(file["format"], "dcl-replication-reference/1");
+        let case = &file["cases"][case];
+        assert!(case["n"].as_u64().is_some_and(|n| n >= 5), "{case}");
+        case["values"][metric].as_f64().unwrap()
+    }
+
+    /// The deployed server's sessions, whose path to the server a play against them adds.
     fn production() -> &'static Reference {
         link_cases::reference("production").unwrap()
     }
@@ -611,15 +624,13 @@ mod tests {
     /// further. Its receipts also lead the clock its playback reads, by 12 ms (the live
     /// client's, 11.9 ms at the median), so its playhead plays that much further behind each
     /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
-    /// the median before each hole (146 ms on these seeds, 143 ms without the production path
-    /// ahead of the stall; 130 ms with its receipts on its playback's clock, 122 ms stamped at
-    /// their arrival; the live client's 154 ms), and no hole outlasts the stall: the path delays
-    /// the states, not the stall's release (holes of 217 and 267 ms at the median and the 90th
-    /// percentile, 233 and 267 ms without it).
+    /// the median before each hole (150 ms on these seeds, the live client's 154 ms; it falls below
+    /// 140 ms with its receipts on its playback's clock or stamped at their arrival), and no hole
+    /// outlasts the stall (217 and 267 ms at the median and the 90th percentile).
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
         let (scenario, net) =
-            scenario(link_cases::find("wifi-spike").unwrap(), None, production()).unwrap();
+            scenario(link_cases::find("wifi-spike").unwrap(), None, local()).unwrap();
         let mut found = Vec::new();
         for seed in 1..=10 {
             let recording = run(
@@ -741,36 +752,6 @@ mod tests {
             .collect()
     }
 
-    /// A run's velocity jumps and the seconds of the source's steady motion they are counted over,
-    /// where the source's own velocity holds (`flat`: it changes by less than 0.15 m/s over the
-    /// tenth of a second a change reads) and where it changes.
-    #[derive(Default)]
-    struct Jumps {
-        flat: (usize, f64),
-        changing: (usize, f64),
-    }
-
-    impl Jumps {
-        fn add(&mut self, other: &Self) {
-            for (a, b) in [
-                (&mut self.flat, &other.flat),
-                (&mut self.changing, &other.changing),
-            ] {
-                a.0 += b.0;
-                a.1 += b.1;
-            }
-        }
-
-        /// Jumps a minute of `part`, or of the whole.
-        fn rate(part: (usize, f64)) -> f64 {
-            part.0 as f64 / (part.1 / 60.0)
-        }
-
-        fn total(&self) -> (usize, f64) {
-            (self.flat.0 + self.changing.0, self.flat.1 + self.changing.1)
-        }
-    }
-
     /// A run's window as the analyzers read it (`replication_metrics.py`): from 1 s after both
     /// sides start to 1 s before either ends, `n` points of the grid, the source's and the
     /// observer's velocities on it, and the lag `k`, in grid points, the one shift of the source's
@@ -813,31 +794,26 @@ mod tests {
     /// 1 s before either ends, at the one lag that lines the observer up with the moving source
     /// best, each run of points of the source's steady motion where the observer's change of
     /// velocity is off the source's own by more than 0.4 m/s. The rig's observer renders every
-    /// frame on time, so the analyzers' hitches leave nothing out.
-    fn analyzer_jumps(recording: &Recording) -> Jumps {
+    /// frame on time, so the analyzers' hitches leave nothing out. The jumps, and the seconds of
+    /// steady motion they are counted over.
+    fn analyzer_jumps(recording: &Recording) -> (usize, f64) {
         let Window { k, n, va, vb } = analyzer_window(recording);
         let steady = steady(&va);
-        let own_change = |m| change(&va, m).map_or(0.0, |[x, z]: [f64; 2]| x.hypot(z));
-        let (mut jumps, mut inside) = (Jumps::default(), false);
+        let (mut jumps, mut secs, mut inside) = (0, 0.0, false);
         for i in VEL.max(k)..n {
             let j = i - k;
             let (Some(own), Some(drawn), true) = (change(&va, j), change(&vb, i), steady[j]) else {
                 inside = false;
                 continue;
             };
-            let part = if (j - VEL..=j).all(|m| own_change(m) < 0.15) {
-                &mut jumps.flat
-            } else {
-                &mut jumps.changing
-            };
-            part.1 += GRID;
+            secs += GRID;
             let off = (drawn[0] - own[0]).hypot(drawn[1] - own[1]) > 0.4;
             if off && !inside {
-                part.0 += 1;
+                jumps += 1;
             }
             inside = off;
         }
-        jumps
+        (jumps, secs)
     }
 
     fn p90(mut values: Vec<f64>) -> f64 {
@@ -847,14 +823,14 @@ mod tests {
 
     /// `s62-genesis` plays `s62` along the path a production session's player took from the
     /// centre of Genesis parcel -115,-122: up and down its terrain its speed changes over its
-    /// steady motion, by 0.4 m/s or more over a tenth of a second at the 90th percentile (the
-    /// production players', 0.43 to 0.48), where on the flat ground of `s62` it changes by none.
+    /// steady motion, by 0.4 m/s or more over a tenth of a second at the 90th percentile, where on
+    /// the flat ground of `s62` it changes by none.
     /// Each moving stretch starts with the script's, and the player stands still between them.
     #[test]
     fn the_genesis_source_moves_over_the_parcels_terrain() {
         let clean = link_cases::find("clean").unwrap();
-        let (genesis, _) = scenario(clean, Some(GENESIS), production()).unwrap();
-        let (flat, _) = scenario(clean, None, production()).unwrap();
+        let (genesis, _) = scenario(clean, Some(GENESIS), local()).unwrap();
+        let (flat, _) = scenario(clean, None, local()).unwrap();
         assert_eq!(genesis.name, GENESIS);
         assert!((genesis.duration - flat.duration).abs() < 1e-9);
         assert!((GENESIS_TRACK.length() - flat.duration).abs() < 1e-9);
@@ -883,25 +859,15 @@ mod tests {
         assert!(top.terrain > 3.0 && (top.pos.y - top.terrain).abs() < 1e-6);
     }
 
-    /// Without impairment the production sessions from Genesis parcel -115,-122 counted 15.3
-    /// velocity jumps a minute where the source's own velocity held and 124 where it changed,
-    /// 58.6 over all their steady motion (18 runs, 26 to 99 each), with 0.60 of it held. The
-    /// headed sessions on a local server there: 4.0, 107 and 47.4, with 0.58 held.
-    const PRODUCTION_CLEAN_JUMPS: [f64; 3] = [15.3, 124.0, 58.6];
-
-    /// The rig's observer on `s62-genesis` without impairment jumps where the source's speed
-    /// changes, as the live observers on the parcel do: over ten seeds about half the steady
-    /// motion holds its speed, the jumps there stay below production's rate and those where it
-    /// changes reach 60 a minute or more. On the flat `s62` all its jumps come where the source's
-    /// speed holds, eight times the live observers' rate there. With the sender's frame clock as
-    /// a live client's (`the_rig_spaces_its_sends_as_the_live_clients_do`) the whole comes to 53
-    /// a minute, 0.9 of production's 58.6, where on exact frames it came to 41, 0.7; it is held
-    /// to within 0.8 to 1.2 of production's.
+    /// Without impairment the rig's observer jumps on steady motion as often as the headed
+    /// sessions' observers: over ten seeds its jumps a minute stand within the agreement's 8 (or a
+    /// fifth, whichever is more) of theirs. With the player's positions kept on the exact frames,
+    /// whatever the time its client rendered them at, they came to twice as many.
     #[test]
-    fn the_rig_on_the_genesis_source_jumps_where_its_speed_changes() {
+    fn the_rig_on_clean_jumps_as_the_local_sessions_do() {
         let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, Some(GENESIS), production()).unwrap();
-        let mut genesis = Jumps::default();
+        let (scenario, net) = scenario(clean, None, local()).unwrap();
+        let (mut jumps, mut secs) = (0, 0.0);
         for seed in 1..=10 {
             let recording = run(
                 &scenario,
@@ -910,22 +876,16 @@ mod tests {
                 seed,
                 &mut CurrentReceiver::new(SOURCE_WALLET),
             );
-            genesis.add(&analyzer_jumps(&recording));
+            let (n, s) = analyzer_jumps(&recording);
+            jumps += n;
+            secs += s;
         }
-        let [held, changing, all] = PRODUCTION_CLEAN_JUMPS;
-        let report = format!(
-            "{:.1} a minute where the speed holds, {:.1} where it changes, {:.1} in all; \
-             production {held}, {changing}, {all}",
-            Jumps::rate(genesis.flat),
-            Jumps::rate(genesis.changing),
-            Jumps::rate(genesis.total()),
+        let rate = jumps as f64 / (secs / 60.0);
+        let live = recorded("clean", "jumps04_pm");
+        assert!(
+            (rate - live).abs() <= (0.2 * live).max(8.0),
+            "{rate:.1} jumps a minute, the local sessions {live}"
         );
-        let share = genesis.flat.1 / genesis.total().1;
-        assert!((0.45..0.65).contains(&share), "{share:.2} held; {report}");
-        assert!(Jumps::rate(genesis.flat) <= held, "{report}");
-        assert!(Jumps::rate(genesis.changing) >= 60.0, "{report}");
-        let whole = Jumps::rate(genesis.total()) / all;
-        assert!((0.8..=1.2).contains(&whole), "{report}");
     }
 
     /// The newest state's server time steps, milliseconds, between the observer's frames from 1 s
@@ -956,15 +916,15 @@ mod tests {
 
     /// A live client sends its movement on the first frame 0.1 s past its last send, and its frame
     /// clock strays around the display's refresh, 14 to 20 ms a frame at 60 fps: about half its
-    /// sends wait for a seventh frame, so the server's stamps step 100 or 117 ms apart, 106 to
-    /// 109 ms on average in the production sessions. The rig's sender, on its frame clock, steps
-    /// the same way: over ten seeds on `s62-genesis` without impairment its steps average 104 to
-    /// 112 ms, and 0.35 to 0.65 of them take 108 ms or more. On exact frames every send fell on
-    /// the sixth, 99.4 ms on average.
+    /// sends wait for a seventh frame, so its sends step 100 or 117 ms apart: the frames of the
+    /// local sessions space them 108 to 110 ms apart on average, 0.43 to 0.60 of them 108 ms or
+    /// more. The rig's sender, on its frame clock, steps the same way: over ten seeds without
+    /// impairment its steps average 104 to 112 ms, and 0.35 to 0.65 of them take 108 ms or more.
+    /// On exact frames every send fell on the sixth, 99.4 ms on average.
     #[test]
     fn the_rig_spaces_its_sends_as_the_live_clients_do() {
         let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, Some(GENESIS), production()).unwrap();
+        let (scenario, net) = scenario(clean, None, local()).unwrap();
         let steps: Vec<f64> = (1..=10)
             .flat_map(|seed| {
                 stamp_steps(&run(
@@ -1004,44 +964,37 @@ mod tests {
         (lags[4] + lags[5]) / 2.0
     }
 
-    /// The production sessions' lag without impairment, the median of their runs', milliseconds.
-    const PRODUCTION_CLEAN_LAG_MS: f64 = 333.0;
-
-    /// The rig on `clean` against the production reference plays the path to its server, so its lag compares with production's as it is, within the agreement's 17 ms
-    /// and with no shift of its own: over ten seeds on `s62-genesis` its median is 317 ms. Without
-    /// the path it is 183 ms, 150 ms short, where the rig on the other cases stands 0 to 17 ms
-    /// short of production; the agreement's one shift for a layer, the median over its cases,
-    /// left `clean`'s lag unchecked.
+    /// The rig lags as the headed sessions on a local server do, within the agreement's 17 ms, on
+    /// `clean` and on `n3`, with no path to a server on either side and no shift of its own. On
+    /// exact frames its sender sent ten states a second where a live client sends about 9.3, and
+    /// it stood short on `n3`.
     #[test]
-    fn the_rig_on_clean_lags_as_the_production_sessions_do() {
-        let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, Some(GENESIS), production()).unwrap();
-        let on_path = median_lag(&scenario, &net);
-        assert!(
-            (on_path - PRODUCTION_CLEAN_LAG_MS).abs() <= 17.0,
-            "{on_path:.0} ms, production {PRODUCTION_CLEAN_LAG_MS} ms"
-        );
-        let without = median_lag(&scenario, &Net::CLEAN.with_hosts(true));
-        assert!(
-            on_path - without > 100.0,
-            "{without:.0} ms without the path"
-        );
+    fn the_rig_lags_as_the_local_sessions_do() {
+        for name in ["clean", "n3"] {
+            let case = link_cases::find(name).unwrap();
+            let (scenario, net) = scenario(case, Some("s62"), local()).unwrap();
+            let lag = median_lag(&scenario, &net);
+            let live = recorded(name, "lag_ms_med");
+            assert!(
+                (lag - live).abs() <= 17.0,
+                "{name}: {lag:.0} ms, the local sessions {live} ms"
+            );
+        }
     }
 
-    /// The production sessions' lag on `n3`, the median of their runs', milliseconds.
-    const PRODUCTION_N3_LAG_MS: f64 = 450.0;
-
-    /// The rig on `n3` lags as the production sessions do, within the agreement's 17 ms: over ten
-    /// seeds on `s62-genesis` its median is 433 ms. On exact frames its sender sent ten states a
-    /// second where a live client sends about 9.3, and it stood 33 ms short.
+    /// The path to a deployed server, 64 ms each way, reaches the observer's lag: a play of
+    /// `clean` against that reference lags more than 100 ms past one against the local.
     #[test]
-    fn the_rig_on_n3_lags_as_the_production_sessions_do() {
-        let n3 = link_cases::find("n3").unwrap();
-        let (scenario, net) = scenario(n3, Some(GENESIS), production()).unwrap();
-        let lag = median_lag(&scenario, &net);
+    fn the_path_to_a_deployed_server_delays_the_observer() {
+        let clean = link_cases::find("clean").unwrap();
+        let lag = |reference| {
+            let (scenario, net) = scenario(clean, None, reference).unwrap();
+            median_lag(&scenario, &net)
+        };
+        let (without, on_path) = (lag(local()), lag(production()));
         assert!(
-            (lag - PRODUCTION_N3_LAG_MS).abs() <= 17.0,
-            "{lag:.0} ms, production {PRODUCTION_N3_LAG_MS} ms"
+            on_path - without > 100.0,
+            "{on_path:.0} ms, {without:.0} ms without the path"
         );
     }
 

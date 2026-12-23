@@ -7,6 +7,7 @@ web client) and two live sessions through a deployed Pulse server.
 | File | What it does |
 | --- | --- |
 | `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it runs in, and the references they compare with |
+| `reference-local.json` | What headed web sessions on a local server measured of `clean` and `n3` with `s62`, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to these |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
@@ -270,10 +271,16 @@ changes by none. The source keeps the script's keys, facing and clips and moves 
 path of the moving player of a production session without impairment (30 points a second, each
 moving stretch shifted onto the script's start of it, standing between them), at the velocity
 that path gives. Velocity jumps on a source whose speed holds and on one whose speed changes are
-different measures: the live observers on the parcel jump 4 to 15 times a minute where the
-source's speed holds and 107 to 124 where it changes, so compare a live session on the parcel
-with the rig on `s62-genesis`, not on `s62` (`cargo test -p avatar --lib --
-the_rig_on_the_genesis_source` holds the rig's split to theirs).
+different measures, so compare a live session on the parcel with the rig on `s62-genesis`, not on
+`s62`.
+
+On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
+either side: its jumps on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
+as_the_local_sessions_do`).
+
+A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's
+refresh, and its player moves by each frame's own length, as a live client's does. With the player kept on
+the exact frames and only the sends spaced by that clock, the observer jumps twice as often as a live one.
 
 ### The self replica
 

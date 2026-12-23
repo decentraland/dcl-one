@@ -163,9 +163,10 @@ fn play(
     );
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
-    // on a live client's frame clock the sender's frames stray around the source's: its pace then
-    // spaces the sends six or seven frames apart, where on the exact frames every send falls on
-    // the sixth
+    // on a live client's frame clock the source's frames stray around the display's refresh. The
+    // pace then spaces the sends six or seven frames apart, where on exact frames every send falls
+    // on the sixth, and the player moves by each frame's own length, as a live client's does: with
+    // its positions kept on the exact frames the observer jumps twice as often as a live one
     let jitter = if scenario.live_frame_clock {
         SENDER_CLOCK_JITTER
     } else {
@@ -186,28 +187,27 @@ fn play(
 
     let end = scenario.duration + TAIL;
     let mut source_i = 0usize;
+    let mut source_t: f64 = 0.0;
     let mut frame_t = 1.0 / frames.fps;
     loop {
-        let source_t = source_i as f64 * SOURCE_FRAME;
         let now = source_t.min(tick_t).min(frame_t);
         if now > end {
             break;
         }
         let now_ms = now * 1000.0;
         if now == source_t {
-            // past its script the source stands as it ended
-            let mut frame = scenario.frames[source_i.min(scenario.frames.len() - 1)].clone();
-            frame.t = source_t + jitter * (2.0 * sender_clock.draw() - 1.0);
             if sender_frames.frame(now_ms) {
-                if let Some(sent) = sender.frame(&frame) {
+                if let Some(sent) = sender.frame(&scenario.rendered(source_i, source_t)) {
                     for registration in sent.registrations {
                         loopback.register(now_ms, registration);
                     }
                     loopback.send(now_ms, sent.state, sent.anim);
                 }
             }
+            // the path itself, which the frames above all stand on, is recorded at the exact frames
+            let frame = &scenario.frames[source_i.min(scenario.frames.len() - 1)];
             source.push(Sample {
-                t: source_t,
+                t: source_i as f64 * SOURCE_FRAME,
                 pos: frame.pos,
                 yaw: frame.yaw,
                 selection: Some((frame.clip, frame.transition)),
@@ -217,6 +217,7 @@ fn play(
                 pair: None,
             });
             source_i += 1;
+            source_t = source_i as f64 * SOURCE_FRAME + jitter * (2.0 * sender_clock.draw() - 1.0);
         } else if now == tick_t {
             loopback.tick(now_ms);
             tick_t += TICK;
@@ -288,6 +289,56 @@ mod tests {
                 assert!((a - b).abs() >= TICK / 5.0, "{phases:?}");
             }
         }
+    }
+
+    /// A live client's player moves by each frame's own length, so a state it sends holds where the
+    /// player stood when that frame was rendered. The rig's key scripts do so too: their client
+    /// renders at times off the exact frames, on its path at each, and samples what it sends then.
+    #[test]
+    fn a_live_clients_player_stands_where_its_frame_finds_it() {
+        use crate::replication_sim::{
+            current::CurrentReceiver,
+            source::{Held, Key},
+        };
+        let scenario = Scenario::keys(
+            "a jog",
+            vec![Held {
+                from: 0.0,
+                to: 6.0,
+                keys: vec![Key::Forward],
+                walk: false,
+            }],
+        );
+        let exact = scenario.frames[120].pos;
+        for late in [-0.002_f64, 0.0015] {
+            let frame = scenario.rendered(120, 120.0 * SOURCE_FRAME + late);
+            let ahead = exact.z - frame.pos.z;
+            assert!((f64::from(ahead) - 8.0 * late).abs() < 1e-3, "{ahead} m");
+        }
+        let recording = run(
+            &scenario,
+            &Net::CLEAN,
+            Frames::at(60.0),
+            1,
+            &mut CurrentReceiver::new(SOURCE_WALLET),
+        );
+        let mut sent: Vec<f64> = recording
+            .observer
+            .iter()
+            .filter_map(|sample| sample.pair.map(|pair| pair.to))
+            .filter(|t| (1.0..6.0).contains(t))
+            .collect();
+        sent.dedup();
+        // a sample time is a whole millisecond: one off an exact frame by more than its rounding
+        let off = sent
+            .iter()
+            .filter(|t| {
+                let frames = **t / SOURCE_FRAME;
+                (frames - frames.round()).abs() * SOURCE_FRAME > 0.000_6
+            })
+            .count();
+        assert!(sent.len() > 30, "{sent:?}");
+        assert!(off * 2 > sent.len(), "{off} of {}: {sent:?}", sent.len());
     }
 
     /// A key script's player keeps changing its state after it stops, as the movement scene's
