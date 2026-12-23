@@ -75,7 +75,7 @@ test('a case the self replica cannot run is refused before a browser opens', () 
 })
 
 /** The commands a cell sends, from a console that answers as the engine does, on a clock with no waits. */
-async function commandsOf(t, profile, scenario) {
+async function commandsOf(t, profile, scenario, ...args) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'self-replica-'))
   t.after(() => fs.rmSync(dir, { recursive: true }))
   let now = 0
@@ -100,19 +100,21 @@ async function commandsOf(t, profile, scenario) {
     if (line === '/live_scenes') return 'Movement Controller [portable]'
     if (line.startsWith('/self_replica drain')) return lines.splice(0).join('\n')
     if (line === '/movement_state') return '{"actual":[0,0,0]}'
-    if (line === '/world_state') return '{"position":[0,0,0]}'
+    if (line === '/world_state') return JSON.stringify({ position: SCENARIOS[scenario].start?.at ?? [0, 0, 0] })
     if (line === '/pulse_state') return '{"sceneAnimation":true}'
     if (line.startsWith('/self_replica start')) return '{"overPulse":true}'
     if (line.startsWith('/move_player_to')) {
-      // the reply comes 50 ms after the move ends
-      await new Promise((done) => setTimeout(done, Number(line.split(' ')[4] ?? 0) * 1000 + 50))
+      // the reply comes 50 ms after the move ends; a move at once has no seconds after its place
+      await new Promise((done) => setTimeout(done, (Number(line.split(' ')[4]) || 0) * 1000 + 50))
     }
     if (line.startsWith('/net_impair')) return JSON.stringify({ stall: net.down.stall ? [1, 2] : null })
     return '{}'
   } }
-  const o = parseArgs(['--profiles', profile, '--scenarios', scenario, '--out', dir])
+  const o = parseArgs(['--profiles', profile, '--scenarios', scenario, '--out', dir, ...args])
   const meta = await runCell(driver, o, { profile, scenario, out: path.join(dir, 'cell.jsonl') })
   assert.deepEqual(meta.errors, [])
+  const start = sent.find(([, line]) => line.startsWith('/self_replica start'))[1]
+  assert.equal(meta.offset, Number(start.match(/--offset (\S+)/)[1]))
   t.mock.restoreAll()
   return sent
 }
@@ -154,6 +156,17 @@ test('the replica is served at the tier of its case', async (t) => {
     const start = (await commandsOf(t, profile, 'startstop')).find(([, line]) => line.startsWith('/self_replica start'))
     assert.match(start[1], new RegExp(`--tier ${tier}$`), profile)
   }
+})
+
+test('the ghost meets the scenery where the player does, and is drawn beside it on open ground', async (t) => {
+  const offset = async (scenario, ...args) => {
+    const [, line] = (await commandsOf(t, 'clean', scenario, ...args)).find(([, line]) => line.startsWith('/self_replica start'))
+    return Number(line.match(/--offset (\S+)/)[1])
+  }
+  for (const name of [...ENVIRONMENT, 'ledge']) assert.equal(await offset(name), 0, name)
+  assert.equal(await offset('wall', '--offset', '2'), 0)
+  assert.equal(await offset('startstop'), 1)
+  assert.equal(await offset('startstop', '--offset', '2'), 2)
 })
 
 test('the legs of a moved shuttle end on the clock, however late the replies come', async (t) => {

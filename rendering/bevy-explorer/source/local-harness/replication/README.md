@@ -368,8 +368,9 @@ the sender or the playback. The recorder below opens the page with `?preview`.
 
    It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on the
    Locomotion Track (world `sdk7testscenes.dcl.eth` on
-   `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 14
-   scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
+   `decentraland.zone`, parcel 20,40) and plays every cell, 4 conditions × 14 scenarios: the
+   manoeuvres on its open, flat ground, the others on its scenery. `--pulse` and `--cert`
+   name the Pulse server the page connects to and its
    self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
    sessions do. The page asks before it takes either from a link; the recorder answers that gate
    for these two values and stops at any other. A cell under a case of `cases.json` (`clean` among the four) runs only when
@@ -396,7 +397,9 @@ the sender or the playback. The recorder below opens the page with `?preview`.
 Scenarios (`--scenarios`) are the key scripts of `cases.json`, plain key input relative to the camera.
 Without the option it plays the single manoeuvres above (`startstop`, `reverse`, `turn90`, `zigzag`,
 `turn-stop` and `cold-start`) and, on the Locomotion Track, the cases of its scenery from `platform-ride` to
-`wall`, each from its own `start`. In another realm it leaves those out, and refuses one named in `--scenarios`.
+`wall`, each from its own `start`. There the ghost plays where the player does (offset 0), so that both meet
+the same scenery; elsewhere it is drawn `--offset` metres east, 1 by default. In another realm it
+leaves those out, and refuses one named in `--scenarios`.
 `aoi-exit` waits for the observer at a distance, which the ghost never is, so the recorder refuses it.
 
 Conditions (`--profiles`, any `/net_impair` name); the default four:

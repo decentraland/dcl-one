@@ -24,6 +24,10 @@
 // scenario has a start of its own. Every
 // cell's meta records where the player started (`replies.startPosition`).
 //
+// `--offset` draws the ghost that many metres east of where it plays, 1 without it. A scenario with a start
+// of its own plays at 0 whatever the option says: its scenery is what stops and lifts the ghost too, and
+// from another place the ghost meets other scenery than the player. Every cell's meta records the offset it had.
+//
 // `--pulse` and `--cert` name the Pulse server the page connects to (`pulseServer`,
 // `pulseCertificateHash`), as the live sessions do; the recorder answers the page's launch gate for
 // those two values and no other. A cell of a cases.json case is refused unless
@@ -87,7 +91,7 @@ const caseOf = (name) => SPEC.cases.find((c) => c.name === name)
  * start of the script, whose clock the hold is on, any others at the first motion, so a one-off stall
  * lands in motion (n4, n4-nr: 2.0-2.5 s after they are set). A step that waits for the wall clock moves the
  * rest of the script on by as long as it waited, and so does setting a stall again at the first motion, so
- * that no key is held for less than its step. */
+ * that neither shortens the step after it. A tap does: its `tap_ms` come out of the next step. */
 async function play(steps, k) {
   let T = 0
   let armed = k.holds
@@ -324,7 +328,10 @@ export async function runCell(driver, o, cell) {
   const metaPath = cell.out.replace(/\.jsonl$/, '.meta.json')
   fs.mkdirSync(path.dirname(cell.out), { recursive: true })
   fs.writeFileSync(cell.out, '')
-  const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, impair: o.impair, seed: o.seed, offset: o.offset,
+  const { start } = SCENARIOS[cell.scenario]
+  // the ghost runs on into the scene's colliders from where it is drawn, so scenery takes it where the player is
+  const offset = start ? 0 : o.offset
+  const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, impair: o.impair, seed: o.seed, offset,
     fps: o.fps, modelGap: caseOf(cell.profile)?.model_gap, startedAt: new Date().toISOString(), marks: [], replies: {}, errors: [] }
   const con = (line, timeout = 60_000) => driver.console(line, { timeout })
   const json = async (line, timeout) => JSON.parse(await con(line, timeout))
@@ -343,7 +350,6 @@ export async function runCell(driver, o, cell) {
     meta.errors.push('a replica was running before this cell: stopped and drained away')
   }
   meta.replies.teleportStart = await con(`/teleport ${o.position[0]} ${o.position[1]} --wait --timeout-seconds 90`, 120_000)
-  const { start } = SCENARIOS[cell.scenario]
   if (start) {
     meta.replies.moveToStart = await con(`/move_player_to ${start.at.join(' ')} --camera-target ${start.look_at.join(' ')} --wait`)
   }
@@ -377,7 +383,7 @@ export async function runCell(driver, o, cell) {
   let started
   for (let attempt = 0; ; attempt++) {
     try {
-      started = await con(`/self_replica start --offset ${o.offset} --seed ${o.seed} --tier ${tier}`)
+      started = await con(`/self_replica start --offset ${offset} --seed ${o.seed} --tier ${tier}`)
       break
     } catch (e) {
       if (!/no avatar yet/.test(e.message) || attempt > 60) throw e
