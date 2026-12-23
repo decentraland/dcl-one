@@ -1,6 +1,7 @@
 //! Scripted source players: what the player's own client has, frame by frame, for the sender to
-//! send, and the clip its own avatar shows. Speeds, jump heights and the glide follow the movement
-//! scene's constants (`movement-scene/src/constants.ts`).
+//! send, and the clip its own avatar shows. Every player jumps, moves in the air and glides as the
+//! movement scene moves it ([`Flight`], [`Axes`]), at the constants of the scene's own file
+//! ([`scene`]).
 
 use std::sync::Arc;
 
@@ -10,26 +11,81 @@ use common::{movement_clip::ClipMotion, structs::MoveKind};
 use super::Clip;
 use crate::{
     animate::{fallback_gait, FALLBACK_TRANSITION, VELOCITY_DAMPING_SECS},
+    link_cases,
     self_replica::server::Tier,
 };
 
 /// Seconds between the source client's frames.
 pub const SOURCE_FRAME: f64 = 1.0 / 60.0;
 
-/// The movement scene's ground acceleration, m/s²: the scenarios start, stop and turn at it; a
-/// key script's player starts at it and turns and stops at once (`Input::keyed`).
-const GROUND_ACCEL: f32 = 20.0;
+/// The movement scene's constants.
+const CONSTANTS: &str = include_str!(concat!(
+    env!("DCL_ONE_ROOT"),
+    "/rendering/bevy-explorer/source/movement-scene/src/constants.ts"
+));
+
+/// The number that follows `declared` in the movement scene's constants, read as the rig compiles:
+/// a constant the scene renames or no longer declares as a plain number fails the build.
+const fn scene(declared: &str) -> f64 {
+    let (text, declared) = (CONSTANTS.as_bytes(), declared.as_bytes());
+    let mut at = 0;
+    while at + declared.len() < text.len() {
+        let mut same = 0;
+        while same < declared.len() && text[at + same] == declared[same] {
+            same += 1;
+        }
+        if same == declared.len() {
+            return number(text, at + same);
+        }
+        at += 1;
+    }
+    panic!("the movement scene declares no such constant")
+}
+
+/// The decimal number at `at` in `text`, up to a `;` or a `)`.
+const fn number(text: &[u8], mut at: usize) -> f64 {
+    let (mut digits, mut scale, mut point) = (0_u64, 1_u64, false);
+    let start = at;
+    loop {
+        match text[at] {
+            digit @ b'0'..=b'9' => {
+                digits = digits * 10 + (digit - b'0') as u64;
+                if point {
+                    scale *= 10;
+                }
+            }
+            b'.' if !point => point = true,
+            b';' | b')' if at > start => return digits as f64 / scale as f64,
+            _ => panic!("the movement scene's constant is not a plain number"),
+        }
+        at += 1;
+    }
+}
+
+/// The movement scene's ground acceleration, m/s²: the scenarios start, stop and turn at it, and a
+/// key script's player speeds each axis up from it ([`Axes`]).
+const GROUND_ACCEL: f32 = scene("const GROUND_ACCEL = ") as f32;
+/// The acceleration of an axis once keys have been held a while, m/s²; the seconds the weight of
+/// that hold takes from 0 to 1, and the weights between which the acceleration rises.
+const GROUND_MAX_ACCEL: f32 = scene("const GROUND_MAX_ACCEL = ") as f32;
+const HORIZONTAL_ACCEL_TIME_GROUND: f32 = scene("const HORIZONTAL_ACCEL_TIME_GROUND = ") as f32;
+const ACCEL_CURVE_START: f32 = scene("const ACCEL_CURVE_START = ") as f32;
+const ACCEL_CURVE_END: f32 = scene("const ACCEL_CURVE_END = ") as f32;
+/// The same accelerations in the air, m/s², and the air's drag, 1/m: dv/dt = -`AIR_DRAG` v².
+const AIR_ACCEL: f32 = scene("const AIR_ACCEL = ") as f32;
+const AIR_MAX_ACCEL: f32 = scene("const AIR_MAX_ACCEL = ") as f32;
+const AIR_DRAG: f32 = scene("const AIR_DRAG = ") as f32;
 /// How fast the avatar turns to face where it moves, rad/s.
 const TURN_RATE: f32 = 10.0;
 /// A walk and a jog, m/s: either side of the velocity fallback's run threshold
 /// (`animate`'s `FALLBACK_WALK_SPEED`).
-const WALK: f32 = 1.5;
+const WALK: f32 = scene("const WALK_SPEED = ") as f32;
 const JOG: f32 = 6.0;
 /// The movement scene's jog and sprint, m/s (`JOG_SPEED`, `SPRINT_SPEED`): the gaits of a key
 /// script ([`Scenario::keys`]), as the live clients move. The scenarios here keep their own jog,
 /// either side of the fallback's threshold with the walk.
-const SCENE_JOG: f32 = 8.0;
-const SCENE_SPRINT: f32 = 10.0;
+const SCENE_JOG: f32 = scene("const JOG_SPEED = ") as f32;
+const SCENE_SPRINT: f32 = scene("const SPRINT_SPEED = ") as f32;
 /// The movement scene's movement blend (`movement-scene/src/animation-parameters.ts`): it eases
 /// toward its target at `MOVE_BLEND_RATE` a second, faster when far from it, is 0 below
 /// `MOVE_BLEND_SNAP`, and reaches each gait's index, 1 to 3, at that gait's clip speed, m/s.
@@ -46,17 +102,39 @@ const LOCOMOTION_LENGTHS: [f32; 4] = [2.0, 1.0, 40.0 / 60.0, 32.0 / 60.0];
 /// seconds (`movement-scene/src/settings.ts`).
 const TRANS_LOCOMOTION: f32 = 0.1;
 const TRANS_WALK_STOP: f32 = 0.2;
-/// The jump's slowdown on its way up and the fall's gravity, m/s².
-const JUMP_RISE_DECEL: f32 = 40.0;
-const GRAVITY: f32 = 10.0;
-const JUMP_HEIGHT: f32 = 1.0;
-const DOUBLE_JUMP_HEIGHT: f32 = 2.0;
-/// How long the air jump's clip plays.
-const DOUBLE_JUMP_CLIP: f64 = 0.5;
-const GLIDE_OPEN_TIME: f64 = 0.36;
-const GLIDE_CLOSE_TIME: f64 = 0.28;
-const GLIDE_FALL_SPEED: f32 = 1.0;
-const GLIDE_HORIZONTAL_SPEED: f32 = 6.0;
+/// The jump's slowdown on its way up and the fall's gravity, m/s². While the jump key is held, for
+/// `JUMP_HOLD_TIME` seconds after the press, both take `JUMP_HOLD_SCALE` of it.
+const JUMP_RISE_DECEL: f32 = scene("const JUMP_RISE_DECEL = ") as f32;
+const GRAVITY: f32 = scene("const GRAVITY = Vector3.scale(Vector3.Down(), ") as f32;
+const JUMP_HOLD_TIME: f64 = scene("const JUMP_HOLD_TIME = ");
+const JUMP_HOLD_SCALE: f32 = scene("const JUMP_HOLD_SCALE = ") as f32;
+/// The height a jump is launched for, metres, standing and at the full sprint, and an air jump's.
+const JUMP_HEIGHT: f32 = scene("const JUMP_HEIGHT = ") as f32;
+const JUMP_HEIGHT_SPRINT: f32 = scene("const JUMP_HEIGHT_SPRINT = ") as f32;
+const DOUBLE_JUMP_HEIGHT: f32 = scene("const DOUBLE_JUMP_HEIGHT = ") as f32;
+/// A press up to this long before it can jump jumps then, seconds.
+const JUMP_BUFFER_TIME: f64 = scene("const JUMP_BUFFER_TIME = ");
+/// The air jumps of a flight; the seconds from the jump's press before one starts, the seconds it
+/// holds the height before it launches, and the least horizontal speed it launches at, m/s.
+const AIR_JUMP_COUNT: u32 = scene("const AIR_JUMP_COUNT = ") as u32;
+const AIR_JUMP_COOLDOWN: f64 = scene("const AIR_JUMP_COOLDOWN = ");
+const AIR_JUMP_HOVER_TIME: f64 = scene("const AIR_JUMP_HOVER_TIME = ");
+const AIR_JUMP_IMPULSE: f32 = scene("const AIR_JUMP_IMPULSE = ") as f32;
+/// How long the air jump's clip plays, from the air jump's press: 0.778 of its 41 frames at 0.7 of
+/// their speed (`movement-scene/src/character-animator.ts`).
+const DOUBLE_JUMP_CLIP: f64 = 0.778 * 41.0 / 60.0 / 0.7;
+/// The glider opens this long after the latest jump's press and after its last close, seconds, and
+/// this far above the ground, metres.
+const JUMP_TO_GLIDE_TIME: f64 = scene("const JUMP_TO_GLIDE_TIME = ");
+const GLIDE_COOLDOWN: f64 = scene("const GLIDE_COOLDOWN = ");
+const GLIDE_MIN_GROUND_DISTANCE: f32 = scene("const GLIDE_MIN_GROUND_DISTANCE = ") as f32;
+const GLIDE_OPEN_TIME: f64 = scene("const GLIDE_OPEN_TIME = ");
+const GLIDE_CLOSE_TIME: f64 = scene("const GLIDE_CLOSE_TIME = ");
+const GLIDE_FALL_SPEED: f32 = scene("const GLIDE_FALL_SPEED = ") as f32;
+const GLIDE_HORIZONTAL_SPEED: f32 = scene("const GLIDE_HORIZONTAL_SPEED = ") as f32;
+/// The tolerance of the scene's time comparisons, seconds, and a time that has not come.
+const EPS: f64 = 1e-6;
+const NEVER: f64 = -1e9;
 /// A moving platform's speed, m/s: a scene's tween that starts, stops and turns round at once.
 const PLATFORM: f32 = 2.0;
 /// The velocity fallback keeps playing the jump clip once landed until the clip ends. The clip
@@ -130,7 +208,7 @@ fn gait_clip(speed: f32) -> Clip {
 
 /// A key the sender holds, as the movement scene reads it with the camera facing north: the
 /// directions move the player that way at the gait's speed together, `Run` sprints, and `Jump`
-/// held in the air after an air jump keeps the glider open.
+/// jumps, jumps again in the air and, pressed and held after that, keeps the glider open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Forward,
@@ -481,20 +559,15 @@ impl Track {
 struct Input {
     /// The horizontal velocity the ground accelerates toward.
     want: Vec3,
-    /// Start a jump this frame (on the ground) or, under the movement scene, an air jump (in the
-    /// air).
+    /// The jump key is down.
     jump: bool,
-    /// Hold the glider open, under the movement scene.
-    glide: bool,
-    /// Under the movement scene.
+    /// Under the movement scene, which alone has the air jump and the glider.
     scene: bool,
     /// The velocity of the moving ground the player stands on; `None` off one. The ground carries
     /// the player only while it stands on it.
     carrier: Option<Vec3>,
-    /// On the ground, the player moves as the live clients' players do under their keys: it goes
-    /// the way the input asks from that frame on, at the speed it had, and stops in the frame the
-    /// input asks for no move; its speed changes otherwise at `GROUND_ACCEL`. Off, its velocity
-    /// changes at `GROUND_ACCEL`, turns and stops included.
+    /// On the ground, the player moves as the movement scene moves it under its keys, each axis on
+    /// its own ([`Axes`]). Off, its velocity changes at `GROUND_ACCEL`, turns and stops included.
     keyed: bool,
     /// The engine moves the player at this velocity across the ground, whatever the keys ask
     /// ([`Moved`]).
@@ -504,29 +577,341 @@ struct Input {
     gait: Gait,
 }
 
+/// What the player's clip shows of its flight.
 #[derive(Clone, Copy, PartialEq)]
 enum Air {
     Ground,
     Rise,
     Fall,
-    DoubleJump { since: f64 },
-    GlideOpen { since: f64 },
+    DoubleJump,
+    GlideOpen,
     Gliding,
-    GlideClose { since: f64 },
+    GlideClose,
+}
+
+/// The glider, as the scene's prop goes through its states.
+#[derive(Clone, Copy, PartialEq)]
+enum Glider {
+    Closed,
+    Opening,
+    Gliding,
+    Closing,
+}
+
+/// The air jump of a flight: it holds the height until its launch.
+#[derive(Clone, Copy, PartialEq)]
+enum AirJump {
+    None,
+    Holds { until: f64 },
+    Launched,
+}
+
+/// A frame of [`Flight`].
+#[derive(Default)]
+struct Flown {
+    /// How far the player rose, metres.
+    rise: f32,
+    /// A jump took off from the ground.
+    took_off: bool,
+    /// The air jump launched.
+    air_launch: bool,
+}
+
+/// The player's vertical motion as the movement scene steps it once a frame
+/// (`movement-scene/src/vertical.ts`, `vstep`, `ownMove` and `glideMove`), on the rig's flat ground:
+/// no slope, no edge to walk off, no push, and no fall long enough to stun or to reach the scene's
+/// speed limit.
+struct Flight {
+    /// The vertical speed, m/s, up.
+    speed: f32,
+    /// The jumps since the ground.
+    jumps: u32,
+    /// The jump key was down on the last frame.
+    held: bool,
+    /// The latest press of the jump key that has not jumped yet.
+    press: f64,
+    /// The press of the latest jump.
+    jumped: f64,
+    air_jump: AirJump,
+    air_press: f64,
+    glider: Glider,
+    /// When the glider came to that state, and when it last closed.
+    glider_since: f64,
+    glider_closed: f64,
+    /// A press asked for the glider, and is still held.
+    glide_wanted: bool,
+    /// The player was in the air on the last frame.
+    aloft: bool,
+}
+
+impl Default for Flight {
+    fn default() -> Self {
+        Self {
+            speed: 0.0,
+            jumps: 0,
+            held: false,
+            press: NEVER,
+            jumped: NEVER,
+            air_jump: AirJump::None,
+            air_press: NEVER,
+            glider: Glider::Closed,
+            glider_since: NEVER,
+            glider_closed: NEVER,
+            glide_wanted: false,
+            aloft: false,
+        }
+    }
+}
+
+impl Flight {
+    /// The speed of a jump launched for `height`.
+    fn launch(height: f32) -> f32 {
+        (2.0 * height * JUMP_RISE_DECEL).sqrt()
+    }
+
+    /// The frame of `dt` seconds from `t` with the jump key down or not (`held`), of a player
+    /// `height` metres above the ground, or standing on it (`None`). A jump off the ground is
+    /// launched for `jump_height`; `scene` gives the air jump and the glider.
+    fn step(
+        &mut self,
+        t: f64,
+        dt: f32,
+        held: bool,
+        scene: bool,
+        height: Option<f32>,
+        jump_height: f32,
+    ) -> Flown {
+        let grounded = height.is_none();
+        let height = height.unwrap_or(0.0);
+        let mut flown = Flown::default();
+        if held && !self.held {
+            self.press = t;
+        }
+        self.held = held;
+        let touchdown = grounded && self.aloft;
+        self.aloft = !grounded;
+        if grounded {
+            self.jumps = 0;
+            self.air_jump = AirJump::None;
+        }
+
+        let mut hovers = false;
+        if let AirJump::Holds { until } = self.air_jump {
+            hovers = t < until - EPS;
+            if hovers {
+                self.speed = 0.0;
+            } else {
+                self.speed = Self::launch(DOUBLE_JUMP_HEIGHT);
+                self.air_jump = AirJump::Launched;
+                flown.air_launch = true;
+            }
+        }
+        if !hovers {
+            let since = t - self.press;
+            if since.abs() < EPS || (self.speed <= 0.0 && since <= JUMP_BUFFER_TIME + EPS) {
+                if grounded {
+                    self.speed = Self::launch(jump_height);
+                    self.jumps = 1;
+                    self.press = NEVER;
+                    self.jumped = t;
+                    flown.took_off = true;
+                } else if scene
+                    && self.jumps <= AIR_JUMP_COUNT
+                    && t - self.jumped >= AIR_JUMP_COOLDOWN - EPS
+                    && height > 0.0
+                {
+                    // the fall goes on over the press's own frame, and the hover starts on the next
+                    self.jumps += 1;
+                    self.press = NEVER;
+                    self.jumped = t;
+                    self.air_press = t;
+                    self.air_jump = AirJump::Holds {
+                        until: t + f64::from(dt) + AIR_JUMP_HOVER_TIME,
+                    };
+                }
+            }
+        }
+
+        let gliding = self.glide(t, held, touchdown, !grounded && scene, height);
+        flown.rise = if hovers || (grounded && !flown.took_off) {
+            0.0
+        } else if gliding {
+            self.sink(dt)
+        } else {
+            let slow = if held {
+                self.jumped + JUMP_HOLD_TIME - t
+            } else {
+                0.0
+            };
+            self.rise_and_fall(slow as f32, dt)
+        };
+        flown
+    }
+
+    /// The glider over the frame from `t`; true while it carries the player. A press after the air
+    /// jump asks for it while the key stays down. Once it starts opening it opens fully, the fall
+    /// going on meanwhile, and closes on the release or near the ground.
+    fn glide(&mut self, t: f64, held: bool, touchdown: bool, airborne: bool, height: f32) -> bool {
+        let can = airborne && self.jumps > AIR_JUMP_COUNT && height > GLIDE_MIN_GROUND_DISTANCE;
+        let since = t - self.glider_since;
+        if self.glider == Glider::Opening && since >= GLIDE_OPEN_TIME - EPS {
+            self.glider = Glider::Gliding;
+            self.glider_since = t;
+        } else if self.glider == Glider::Closing && since >= GLIDE_CLOSE_TIME - EPS {
+            self.glider = Glider::Closed;
+            self.glider_since = t;
+            self.glider_closed = t;
+        }
+        self.glide_wanted = (self.glide_wanted || (can && (t - self.press).abs() < EPS)) && held;
+        let ready = self.glider == Glider::Closed
+            && t - self.jumped >= JUMP_TO_GLIDE_TIME - EPS
+            && t - self.glider_closed >= GLIDE_COOLDOWN - EPS;
+        if self.glide_wanted && can && ready {
+            self.glider = Glider::Opening;
+            self.glider_since = t;
+        } else if self.glider == Glider::Gliding {
+            if held && (can || touchdown) {
+                return true;
+            }
+            // one that has just opened stays open for this frame
+            if self.glider_since < t {
+                self.glider = Glider::Closing;
+                self.glider_since = t;
+            }
+        }
+        false
+    }
+
+    /// The rise and the fall over `dt` seconds, at the held key's share of the slowdown for the
+    /// first `slow` of them; returns how far the player rose.
+    fn rise_and_fall(&mut self, slow: f32, dt: f32) -> f32 {
+        let (mut rise, mut at) = (0.0, 0.0);
+        while at < dt {
+            let (scale, end) = if at < slow {
+                (JUMP_HOLD_SCALE, slow.min(dt))
+            } else {
+                (1.0, dt)
+            };
+            let rising = self.speed > 0.0;
+            let decel = scale * if rising { JUMP_RISE_DECEL } else { GRAVITY };
+            let secs = end - at;
+            if rising && self.speed <= decel * secs {
+                // the apex comes first
+                let apex = self.speed / decel;
+                rise += self.speed * apex / 2.0;
+                self.speed = 0.0;
+                at += apex;
+            } else {
+                rise += (self.speed - decel * secs / 2.0) * secs;
+                self.speed -= decel * secs;
+                at = end;
+            }
+        }
+        rise
+    }
+
+    /// The glide over `dt` seconds: the speed settles at the sink speed, with the time constant at
+    /// which gravity would; returns how far the player rose.
+    fn sink(&mut self, dt: f32) -> f32 {
+        let settle = GLIDE_FALL_SPEED / GRAVITY;
+        let over = self.speed + GLIDE_FALL_SPEED;
+        let left = (-dt / settle).exp();
+        self.speed = over * left - GLIDE_FALL_SPEED;
+        over * settle * (1.0 - left) - GLIDE_FALL_SPEED * dt
+    }
+
+    /// What the clip shows at the end of the frame from `t`.
+    fn shows(&self, t: f64) -> Air {
+        match self.glider {
+            Glider::Opening => Air::GlideOpen,
+            Glider::Gliding => Air::Gliding,
+            Glider::Closing => Air::GlideClose,
+            Glider::Closed if self.air_jump != AirJump::None => {
+                // the clip plays from the air jump's press, and the glider ends it
+                if t - self.air_press < DOUBLE_JUMP_CLIP && self.glider_closed < self.air_press {
+                    Air::DoubleJump
+                } else {
+                    Air::Fall
+                }
+            }
+            Glider::Closed if self.speed > 0.0 => Air::Rise,
+            Glider::Closed => Air::Fall,
+        }
+    }
+}
+
+/// `current` moved toward `target` by at most `step`.
+fn move_towards(current: f32, target: f32, step: f32) -> f32 {
+    current + (target - current).clamp(-step, step)
+}
+
+/// The player's speeds along the camera's axes, east and south with the camera facing north, as the
+/// movement scene steps them (`movement-scene/src/horizontal.ts`, `step`): a held axis speeds up
+/// toward the gait's speed and keeps its speed when its key flips sign, a released one stops at
+/// once, and the two together are cut to the gait's speed. On the ground a key script's player moves
+/// at them, so a reversal and a zigzag's turn keep the speed, and a turn from one axis to the other
+/// starts from rest. In the air every player's velocity follows them at the air's acceleration,
+/// less the air's drag.
+#[derive(Default)]
+struct Axes {
+    speed: Vec2,
+    /// The weight of the time keys have been held, 0 to 1.
+    held: f32,
+}
+
+impl Axes {
+    /// The velocity after `dt` seconds of keys that ask for `want`, of a player at `velocity`, on
+    /// the ground or in the air.
+    fn step(&mut self, want: Vec2, velocity: Vec2, grounded: bool, dt: f32) -> Vec2 {
+        let gait = want.length();
+        let before = self.held;
+        let target = if gait > 0.0 { 1.0 } else { 0.0 };
+        self.held = move_towards(before, target, dt / HORIZONTAL_ACCEL_TIME_GROUND);
+        let mean = (before + self.held) / 2.0;
+        let share =
+            ((mean - ACCEL_CURVE_START) / (ACCEL_CURVE_END - ACCEL_CURVE_START)).clamp(0.0, 1.0);
+        let curve = share * share * (3.0 - 2.0 * share);
+        let (low, high) = if grounded {
+            (GROUND_ACCEL, GROUND_MAX_ACCEL)
+        } else {
+            (AIR_ACCEL, AIR_MAX_ACCEL)
+        };
+        let accel = low + (high - low) * curve;
+        let axis = |speed: f32, want: f32| {
+            if want == 0.0 {
+                0.0
+            } else {
+                move_towards(speed.abs().copysign(want), gait.copysign(want), accel * dt)
+            }
+        };
+        self.speed = Vec2::new(axis(self.speed.x, want.x), axis(self.speed.y, want.y));
+        let asked = self.speed.clamp_length_max(gait);
+        if grounded {
+            return asked;
+        }
+        let velocity = velocity / (1.0 + AIR_DRAG * velocity.length() * dt);
+        velocity + (asked - velocity).clamp_length_max(accel * dt)
+    }
+
+    /// The velocity an air jump launches at with the keys at `want`, of a player at `velocity`: along
+    /// the keys at the impulse or its own speed, whichever is higher, and none with no key held.
+    fn launch(&mut self, want: Vec2, velocity: Vec2) -> Vec2 {
+        self.speed = want.normalize_or_zero() * velocity.length().max(AIR_JUMP_IMPULSE);
+        self.speed
+    }
 }
 
 struct Body {
     pos: Vec3,
     /// The player's own velocity: the ground's carry is not in it.
     vel: Vec3,
+    axes: Axes,
+    flight: Flight,
     /// How far the moving ground has moved, while there is one.
     ground: Option<Vec3>,
     damped: Vec3,
     yaw: f32,
-    air: Air,
-    /// The air jump of this flight is spent.
-    air_jumped: bool,
-    jumped: bool,
+    grounded: bool,
     took_off: Option<f64>,
     landed_at: Option<f64>,
     locomotion: Locomotion,
@@ -534,35 +919,49 @@ struct Body {
 
 impl Body {
     fn step(&mut self, t: f64, dt: f32, input: Input) -> SourceFrame {
-        let gliding = matches!(
-            self.air,
-            Air::GlideOpen { .. } | Air::Gliding | Air::GlideClose { .. }
+        // vertical: jumps, the air jump and the glider. A sprint raises the jump by its share of the
+        // full sprint's speed.
+        let grounded = self.grounded;
+        let sprint = if input.gait == Gait::Run {
+            (self.vel.xz().length() / SCENE_SPRINT).min(1.0)
+        } else {
+            0.0
+        };
+        let gliding = self.flight.glider == Glider::Gliding;
+        let flown = self.flight.step(
+            t,
+            dt,
+            input.jump,
+            input.scene,
+            (!grounded).then_some(self.pos.y - START.y),
+            JUMP_HEIGHT + (JUMP_HEIGHT_SPRINT - JUMP_HEIGHT) * sprint,
         );
+        self.vel.y = flown.rise / dt;
+        if flown.took_off {
+            self.grounded = false;
+            self.took_off = Some(t);
+        }
+
         // the horizontal speed eases toward what the input asks
-        let horizontal = Vec3::new(self.vel.x, 0.0, self.vel.z);
         let want = if gliding {
             input.want.normalize_or_zero() * GLIDE_HORIZONTAL_SPEED
         } else {
             input.want
         };
-        if let Some(velocity) = input.moved {
-            self.vel.x = velocity.x;
-            self.vel.z = velocity.z;
-        } else if input.keyed && self.air == Air::Ground {
-            let speed = if want == Vec3::ZERO {
-                0.0
-            } else {
-                let speed = horizontal.length();
-                speed + (want.length() - speed).clamp(-GROUND_ACCEL * dt, GROUND_ACCEL * dt)
-            };
-            let velocity = want.normalize_or_zero() * speed;
-            self.vel.x = velocity.x;
-            self.vel.z = velocity.z;
-        } else {
-            let step = (want - horizontal).clamp_length_max(GROUND_ACCEL * dt);
-            self.vel.x += step.x;
-            self.vel.z += step.z;
+        let across = self.vel.xz();
+        // the axes run whoever moves the player, so it goes on at their speed
+        let mut moved = self.axes.step(want.xz(), across, grounded, dt);
+        if flown.air_launch {
+            moved = self.axes.launch(want.xz(), moved);
         }
+        if let Some(velocity) = input.moved {
+            moved = velocity.xz();
+            self.axes.speed = moved;
+        } else if grounded && !input.keyed {
+            moved = across + (want.xz() - across).clamp_length_max(GROUND_ACCEL * dt);
+        }
+        self.vel.x = moved.x;
+        self.vel.z = moved.y;
         // and the avatar turns toward it
         if want.length_squared() > 0.01 {
             let facing = (-want.x).atan2(-want.z);
@@ -571,83 +970,36 @@ impl Body {
             self.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
         }
 
-        // vertical: jumps, the air jump and the glider
-        match self.air {
-            Air::Ground if input.jump => {
-                self.air = Air::Rise;
-                self.jumped = true;
-                self.took_off = Some(t);
-                self.vel.y = (2.0 * JUMP_RISE_DECEL * JUMP_HEIGHT).sqrt();
-            }
-            // a key script's player has one air jump a flight, as under the movement scene; the
-            // next press opens the glider
-            Air::Rise | Air::Fall
-                if input.jump && input.scene && !(input.keyed && self.air_jumped) =>
-            {
-                self.air = Air::DoubleJump { since: t };
-                self.air_jumped = true;
-                self.vel.y = (2.0 * JUMP_RISE_DECEL * DOUBLE_JUMP_HEIGHT).sqrt();
-            }
-            Air::DoubleJump { since } if t - since >= DOUBLE_JUMP_CLIP => {
-                self.air = if input.glide {
-                    Air::GlideOpen { since: t }
-                } else {
-                    Air::Fall
-                };
-            }
-            Air::Fall if input.keyed && input.glide && self.air_jumped => {
-                self.air = Air::GlideOpen { since: t }
-            }
-            Air::GlideOpen { since } if t - since >= GLIDE_OPEN_TIME => self.air = Air::Gliding,
-            Air::Gliding if !input.glide => self.air = Air::GlideClose { since: t },
-            Air::GlideClose { since } if t - since >= GLIDE_CLOSE_TIME => self.air = Air::Fall,
-            _ => {}
-        }
-        match self.air {
-            Air::Ground => self.vel.y = 0.0,
-            Air::GlideOpen { .. } | Air::Gliding | Air::GlideClose { .. } => {
-                self.vel.y = (self.vel.y - GRAVITY * dt).max(-GLIDE_FALL_SPEED)
-            }
-            _ => {
-                let decel = if self.vel.y > 0.0 {
-                    JUMP_RISE_DECEL
-                } else {
-                    GRAVITY
-                };
-                self.vel.y -= decel * dt;
-            }
-        }
-        if self.air == Air::Rise && self.vel.y <= 0.0 {
-            self.air = Air::Fall;
-        }
         let carry = match input.carrier {
-            Some(carrier) if self.air == Air::Ground => carrier,
+            Some(carrier) if self.grounded => carrier,
             _ => Vec3::ZERO,
         };
         if let Some(carrier) = input.carrier {
             *self.ground.get_or_insert(Vec3::ZERO) += carrier * dt;
         }
         self.pos += (self.vel + carry) * dt;
-        if self.air != Air::Ground && self.pos.y <= START.y && self.vel.y <= 0.0 {
+        if !self.grounded && self.pos.y <= START.y && self.vel.y <= 0.0 {
             self.pos.y = START.y;
             self.vel.y = 0.0;
-            self.air = Air::Ground;
+            self.flight.speed = 0.0;
+            self.grounded = true;
             self.landed_at = Some(t);
         }
         let ratio = dt / VELOCITY_DAMPING_SECS;
         self.damped = self.vel * ratio + self.damped * (1.0 - ratio);
 
-        let grounded = self.air == Air::Ground;
-        if grounded {
-            self.jumped = false;
-            self.air_jumped = false;
-        }
-        let motion = match self.air {
+        let grounded = self.grounded;
+        let air = if grounded {
+            Air::Ground
+        } else {
+            self.flight.shows(t)
+        };
+        let motion = match air {
             Air::Rise => ClipMotion::Jump,
-            Air::DoubleJump { .. } => ClipMotion::DoubleJump,
-            Air::GlideOpen { .. } => ClipMotion::GlideOpening,
+            Air::DoubleJump => ClipMotion::DoubleJump,
+            Air::GlideOpen => ClipMotion::GlideOpening,
             Air::Gliding => ClipMotion::Gliding,
-            Air::GlideClose { .. } => ClipMotion::GlideClosing,
+            Air::GlideClose => ClipMotion::GlideClosing,
             Air::Ground | Air::Fall => ClipMotion::None,
         };
         let landing = self.landed_at.is_some_and(|at| t - at < LANDING_TAIL);
@@ -658,9 +1010,9 @@ impl Body {
         });
         let step = locomotion.as_ref().and_then(|played| played.step);
         let mut scene_speed = 1.0;
-        let (clip, transition) = match self.air {
-            Air::DoubleJump { .. } => (Clip::DoubleJump, 0.1),
-            Air::GlideOpen { .. } | Air::Gliding | Air::GlideClose { .. } => (Clip::Glide, 0.1),
+        let (clip, transition) = match air {
+            Air::DoubleJump => (Clip::DoubleJump, 0.1),
+            Air::GlideOpen | Air::Gliding | Air::GlideClose => (Clip::Glide, 0.1),
             Air::Rise | Air::Fall => (Clip::Air, 0.1),
             Air::Ground => match locomotion {
                 Some(played) => {
@@ -697,7 +1049,7 @@ impl Body {
             grounded,
             motion,
             move_kind,
-            jump_in_flight: self.jumped && !grounded,
+            jump_in_flight: !grounded,
             clip,
             transition,
             scene_clip: input.scene.then_some((clip, clip == Clip::Idle)),
@@ -785,12 +1137,12 @@ impl Scenario {
         let mut body = Body {
             pos: start,
             vel: Vec3::ZERO,
+            axes: Axes::default(),
+            flight: Flight::default(),
             ground: None,
             damped: Vec3::ZERO,
             yaw: 0.0,
-            air: Air::Ground,
-            air_jumped: false,
-            jumped: false,
+            grounded: true,
             took_off: None,
             landed_at: None,
             locomotion: Locomotion::default(),
@@ -856,17 +1208,23 @@ impl Scenario {
         }
     }
 
-    fn once(t: f64, at: f64) -> bool {
-        (at..at + SOURCE_FRAME).contains(&t)
+    /// Whether a tap of a key at `at` holds it down at `t`, for as long as the live drivers' taps.
+    fn tapped(t: f64, at: f64) -> bool {
+        (at..at + Self::tap()).contains(&t)
+    }
+
+    /// How long the live drivers hold a tapped key, seconds.
+    pub fn tap() -> f64 {
+        link_cases::spec()._tap_ms / 1000.0
     }
 
     /// A key script, `name`, played as `held` says, back to back from its start: nothing held
     /// between stretches and past the last. A direction key moves the player at the movement
     /// scene's sprint while `Run` is held, else at its walk while the walk is on, else at its jog;
     /// two together move it diagonally at that speed, as the movement scene cuts the move to the
-    /// gait's. The player starts at the ground's acceleration, and turns and stops in the frame
-    /// its keys change, as the live clients' players move. It plays under the movement scene, on
-    /// a Pulse server that carries the scene's clips, as the live clients do: the scene's
+    /// gait's. The player's velocity starts, turns and stops as the scene's ([`Axes`]); its body
+    /// turns at a constant rate, where the scene's slows toward the heading. It plays under
+    /// the movement scene, on a Pulse server that carries the scene's clips, as the live clients do: the scene's
     /// locomotion clip and its speed follow its movement blend ([`Locomotion`]), so its state
     /// keeps changing for a while after a stop. It renders on a live client's frame clock
     /// ([`Self::live_frame_clock`]). It starts where the live runner stands its player
@@ -875,23 +1233,26 @@ impl Scenario {
         Self::timed(name, held, Vec::new(), Vec::new())
     }
 
-    /// A key script as [`Self::keys`] plays it, with the presses of the jump key at `jumps`, seconds
-    /// from its start (a jump on the ground, one air jump in the air), and the stretches over which
-    /// the engine moves the player (`moves`), at the jog's clip.
+    /// A key script as [`Self::keys`] plays it, with the jump key tapped ([`Self::tap`]) at `jumps`,
+    /// seconds from its start, and the stretches over which the engine moves the player (`moves`),
+    /// at the jog's clip.
     pub fn timed(name: &'static str, held: Vec<Held>, jumps: Vec<f64>, moves: Vec<Moved>) -> Self {
         let duration = held.last().map_or(0.0, |h| h.to);
-        // a press is one frame's, the nearest
+        // a tap covers whole frames, from the nearest to its start to the nearest to its end
         let frame = |t: f64| (t / SOURCE_FRAME).round() as i64;
-        let jumps: Vec<i64> = jumps.into_iter().map(frame).collect();
+        let taps: Vec<_> = jumps
+            .into_iter()
+            .map(|at| frame(at)..frame(at + Self::tap()))
+            .collect();
         let script = move |t| {
-            let jump = jumps.contains(&frame(t));
+            let tapped = taps.iter().any(|tap| tap.contains(&frame(t)));
             if let Some(moved) = moves.iter().find(|m| (m.from..m.to).contains(&t)) {
                 return Input {
                     want: moved.vel,
                     moved: Some(moved.vel),
                     keyed: true,
                     scene: true,
-                    jump,
+                    jump: tapped,
                     gait: Gait::Jog,
                     ..Default::default()
                 };
@@ -900,7 +1261,7 @@ impl Scenario {
                 return Input {
                     keyed: true,
                     scene: true,
-                    jump,
+                    jump: tapped,
                     ..Default::default()
                 };
             };
@@ -934,8 +1295,7 @@ impl Scenario {
                 want: way.normalize_or_zero() * speed,
                 keyed: true,
                 scene: true,
-                jump,
-                glide: h.keys.contains(&Key::Jump),
+                jump: tapped || h.keys.contains(&Key::Jump),
                 gait,
                 ..Default::default()
             }
@@ -1051,7 +1411,7 @@ impl Scenario {
     /// S9: a jump from standing.
     pub fn jump_standing() -> Self {
         Self::record("S9 jump from standing", 3.0, |t| Input {
-            jump: Self::once(t, 1.0),
+            jump: Self::tapped(t, 1.0),
             ..Default::default()
         })
     }
@@ -1065,7 +1425,7 @@ impl Scenario {
         };
         Self::record(name, 4.0, move |t| Input {
             want: Self::north_between(t, 0.5, 3.0, JOG),
-            jump: Self::once(t, 1.5),
+            jump: Self::tapped(t, 1.5),
             scene,
             ..Default::default()
         })
@@ -1113,23 +1473,22 @@ impl Scenario {
         )
     }
 
-    /// S11: a jump and an air jump near its apex, under the movement scene, which has the air jump.
+    /// S11: a jump and an air jump just past its apex, under the movement scene, which has the air jump.
     pub fn double_jump() -> Self {
         Self::record("S11 double jump, movement scene", 4.0, |t| Input {
-            jump: Self::once(t, 1.0) || Self::once(t, 1.22),
+            jump: Self::tapped(t, 1.0) || Self::tapped(t, 1.35),
             scene: true,
             ..Default::default()
         })
     }
 
     /// S12: under the movement scene, which has the glider: a jump, an air jump, the glider open
-    /// north for 2 s, closed in the air, and the fall.
+    /// north for 1.8 s, closed in the air, and the fall, at the times of the key script `glide`.
     pub fn glide() -> Self {
         Self::record("S12 glide closed in the air, movement scene", 6.0, |t| {
             Input {
                 want: Self::north_between(t, 1.0, 4.5, GLIDE_HORIZONTAL_SPEED),
-                jump: Self::once(t, 1.0) || Self::once(t, 1.22),
-                glide: (1.5..3.9).contains(&t),
+                jump: Self::tapped(t, 1.0) || Self::tapped(t, 1.35) || (1.95..3.75).contains(&t),
                 scene: true,
                 ..Default::default()
             }
@@ -1141,14 +1500,151 @@ impl Scenario {
 mod tests {
     use super::*;
 
+    fn peak(s: &Scenario) -> f32 {
+        s.frames.iter().map(|f| f.pos.y).fold(0.0, f32::max)
+    }
+
+    fn held(from: f64, to: f64, keys: &[Key]) -> Held {
+        Held {
+            from,
+            to,
+            keys: keys.to_vec(),
+            walk: false,
+        }
+    }
+
+    /// the frames in the air, and their time
+    fn airborne(s: &Scenario) -> (&[SourceFrame], f64) {
+        let off = s.frames.iter().position(|f| !f.grounded).unwrap();
+        let on = s.frames[off..].iter().position(|f| f.grounded).unwrap();
+        (&s.frames[off..off + on], on as f64 * SOURCE_FRAME)
+    }
+
+    /// a tapped jump rises past the metre it is launched for, as the scene slows it half as much
+    /// while the key is down, and one held through the rise reaches two; the sprint's is launched
+    /// for half a metre more. The heights and the times are those of the scene's own model stepped
+    /// at 60 frames a second
     #[test]
-    fn a_standing_jump_rises_a_metre_and_lands() {
+    fn a_jump_flies_as_high_and_as_long_as_the_movement_scenes() {
         let s = Scenario::jump_standing();
-        let peak = s.frames.iter().map(|f| f.pos.y).fold(0.0, f32::max);
-        assert!((peak - JUMP_HEIGHT).abs() < 0.1, "peak {peak}");
+        assert!((peak(&s) - 1.34).abs() < 0.02, "a tap rises {}", peak(&s));
+        let secs = airborne(&s).1;
+        assert!((secs - 0.78).abs() < 0.02, "a tap flies {secs} s");
         assert!(s.frames.last().unwrap().grounded);
         assert!(s.frames.iter().any(|f| f.clip == Clip::Air));
         assert_eq!(s.frames.last().unwrap().clip, Clip::Idle);
+
+        let jump = |keys: &[Key]| {
+            let mut jumping = keys.to_vec();
+            jumping.push(Key::Jump);
+            Scenario::keys(
+                "a held jump",
+                vec![
+                    held(0.0, 1.0, keys),
+                    held(1.0, 1.6, &jumping),
+                    held(1.6, 4.0, &[]),
+                ],
+            )
+        };
+        let standing = jump(&[]);
+        assert!((peak(&standing) - 2.0).abs() < 0.02, "{}", peak(&standing));
+        let sprint = jump(&[Key::Run, Key::Forward]);
+        assert!(peak(&sprint) > 2.8, "{}", peak(&sprint));
+        // the sprint key raises a jump by the speed it is taken at
+        let still = jump(&[Key::Run]);
+        assert_eq!(peak(&still), peak(&standing));
+    }
+
+    /// an air jump starts no sooner than 0.32 s after the jump's press, holds the height for 0.2 s,
+    /// then launches at 8 m/s along the keys whatever the speed was, or straight up with none held
+    #[test]
+    fn an_air_jump_hovers_and_launches_as_the_movement_scenes() {
+        let play = |keys: &[Key], again: f64| {
+            Scenario::timed(
+                "an air jump",
+                vec![held(0.0, 1.0, &[Key::Forward]), held(1.0, 4.0, keys)],
+                vec![1.0, 1.0 + again],
+                Vec::new(),
+            )
+        };
+        let level = |s: &Scenario| {
+            airborne(s)
+                .0
+                .iter()
+                .filter(|f| f.vel.y == 0.0)
+                .map(|f| f.t)
+                .collect::<Vec<_>>()
+        };
+        let s = play(&[Key::Left], 0.35);
+        let hover = level(&s);
+        assert_eq!(hover.len(), 12, "{hover:?}");
+        let launch = s
+            .frames
+            .iter()
+            .find(|f| f.t > hover[11] && f.vel.y > 10.0)
+            .unwrap();
+        assert!((launch.t - 1.0 - 0.35 - 0.2).abs() < 0.03, "{}", launch.t);
+        assert!((launch.vel.xz() - Vec2::new(-8.0, 0.0)).length() < 1e-3);
+        assert!(launch.pos.y > 1.0);
+
+        // a press too early waits for the cooldown, and starts then if it is recent enough
+        let early = level(&play(&[], 0.22));
+        assert!((early[0] - 1.0 - 0.32).abs() < 0.04, "{early:?}");
+        assert!(level(&play(&[], 0.12)).is_empty());
+        let still = play(&[], 0.35);
+        let up = &still.frames[(1.7 / SOURCE_FRAME) as usize];
+        assert!(up.vel.y > 0.0 && up.vel.xz() == Vec2::ZERO, "{up:?}");
+    }
+
+    /// the glider opens 0.52 s after the air jump's press at the soonest, and carries the player
+    /// only once it is open: until then the player falls on
+    #[test]
+    fn the_glider_opens_when_the_movement_scenes_does() {
+        let play = |press: f64| {
+            Scenario::timed(
+                "a glide",
+                vec![
+                    held(0.0, press, &[Key::Forward]),
+                    held(press, 4.0, &[Key::Forward, Key::Jump]),
+                    held(4.0, 6.0, &[]),
+                ],
+                vec![1.0, 1.35],
+                Vec::new(),
+            )
+        };
+        let from = |s: &Scenario, motion| s.frames.iter().find(|f| f.motion == motion).unwrap().t;
+        for (press, opens) in [(1.5, 1.87), (2.0, 2.0)] {
+            let s = play(press);
+            let opening = from(&s, ClipMotion::GlideOpening);
+            assert!((opening - opens).abs() < 0.03, "{press}: {opening}");
+            let gliding = from(&s, ClipMotion::Gliding);
+            assert!(
+                (gliding - opening - 0.36).abs() < 0.03,
+                "{press}: {gliding}"
+            );
+        }
+        let s = play(2.0);
+        let at = |t: f64| &s.frames[(t / SOURCE_FRAME).round() as usize];
+        assert!(at(2.3).vel.y < -3.0, "{:?}", at(2.3));
+        assert!((at(3.2).vel - Vec3::new(0.0, -1.0, -6.0)).length() < 0.01);
+    }
+
+    /// in the air the velocity follows the keys at 15 to 20 m/s², less the drag, where on the
+    /// ground a released key stops the player in one frame
+    #[test]
+    fn a_player_in_the_air_keeps_its_way() {
+        let s = Scenario::timed(
+            "a jump off a jog, let go",
+            vec![held(0.0, 1.0, &[Key::Forward]), held(1.0, 3.0, &[])],
+            vec![1.0 - 2.0 * SOURCE_FRAME],
+            Vec::new(),
+        );
+        let off = s.frames.iter().position(|f| !f.grounded).unwrap();
+        let speed = |i: usize| s.frames[off + i].vel.xz().length();
+        assert!((speed(1) - SCENE_JOG).abs() < 0.01, "{}", speed(1));
+        let slowed = |i: usize| (speed(i) - speed(i + 1)) / SOURCE_FRAME as f32;
+        assert!((30.0..33.0).contains(&slowed(2)), "{} m/s²", slowed(2));
+        assert!((15.0..20.0).contains(&slowed(18)), "{} m/s²", slowed(18));
     }
 
     #[test]
@@ -1228,47 +1724,39 @@ mod tests {
         );
     }
 
-    /// a key script's player turns in the frame its keys change, at the speed it had: a quarter
-    /// turn and a reversal at 8 m/s, as the live clients' players turn (in one frame each, at full
-    /// speed); a scenario still turns at the ground's acceleration
+    /// a key script's player turns as the movement scene turns it: from one axis to the other it
+    /// starts from rest and is back at 8 m/s in a third of a second; a reversal and a zigzag's
+    /// turn take one frame at full speed; a second axis pressed beside the first swings the way
+    /// round at full speed. A scenario still turns at the ground's acceleration
     #[test]
-    fn a_key_scripts_player_turns_in_one_frame() {
-        let held = |from: f64, to: f64, key: Key| Held {
-            from,
-            to,
-            keys: vec![key],
-            walk: false,
-        };
+    fn a_key_scripts_player_turns_as_the_movement_scene_turns_it() {
         let s = Scenario::keys(
-            "a quarter turn and a reversal",
+            "a quarter turn, a reversal and a zigzag",
             vec![
-                held(0.0, 1.0, Key::Forward),
-                held(1.0, 1.5, Key::Right),
-                held(1.5, 2.0, Key::Left),
+                held(0.0, 1.0, &[Key::Forward]),
+                held(1.0, 2.0, &[Key::Right]),
+                held(2.0, 3.0, &[Key::Left]),
+                held(3.0, 4.0, &[Key::Left, Key::Forward]),
+                held(4.0, 5.0, &[Key::Right, Key::Forward]),
             ],
         );
-        let east = s.frames.iter().position(|f| f.vel.x > 0.0).unwrap();
-        let west = s.frames.iter().position(|f| f.vel.x < 0.0).unwrap();
-        for (turn, at, before, after) in [
-            (east, 1.0, NORTH, Vec3::X),
-            (west, 1.5, Vec3::X, Vec3::NEG_X),
-        ] {
-            assert!(
-                (s.frames[turn].t - at).abs() <= SOURCE_FRAME,
-                "{}",
-                s.frames[turn].t
-            );
-            assert!(
-                (s.frames[turn - 1].vel - before * SCENE_JOG).length() < 1e-3,
-                "{:?}",
-                s.frames[turn - 1].vel
-            );
-            assert!(
-                (s.frames[turn].vel - after * SCENE_JOG).length() < 1e-3,
-                "{:?}",
-                s.frames[turn].vel
-            );
-        }
+        let near = |t: f64, want: Vec3| {
+            let vel = s.frames[(t / SOURCE_FRAME).round() as usize].vel;
+            assert!((vel - want).length() < 1e-3, "{t} s: {vel}, not {want}");
+        };
+        // one frame at the full acceleration
+        let dv = GROUND_MAX_ACCEL * SOURCE_FRAME as f32;
+        let last = 1.0 - SOURCE_FRAME;
+        near(last, NORTH * SCENE_JOG);
+        near(1.0, Vec3::X * dv);
+        near(1.0 + 0.3, Vec3::X * dv * 19.0);
+        near(1.0 + 0.32, Vec3::X * SCENE_JOG);
+        near(1.0 + last, Vec3::X * SCENE_JOG);
+        near(2.0, Vec3::NEG_X * SCENE_JOG);
+        near(3.0, Vec3::new(-SCENE_JOG, 0.0, -dv).normalize() * SCENE_JOG);
+        let diagonal = SCENE_JOG * std::f32::consts::FRAC_1_SQRT_2;
+        near(3.0 + last, Vec3::new(-diagonal, 0.0, -diagonal));
+        near(4.0, Vec3::new(diagonal, 0.0, -diagonal));
 
         let dv = GROUND_ACCEL * SOURCE_FRAME as f32;
         let scenario = Scenario::record("a quarter turn", 2.0, |t| Input {
@@ -1347,7 +1835,8 @@ mod tests {
         assert_eq!(s.frames[stop].transition, TRANS_WALK_STOP);
     }
 
-    /// the rig's locomotion takes the movement scene's own constants
+    /// the rig's flight and locomotion copy these of the movement scene's numbers, which its file of
+    /// constants does not hold or which leave the rig nothing to model
     #[test]
     fn the_locomotion_takes_the_movement_scenes_constants() {
         const PARAMETERS: &str = include_str!(concat!(
@@ -1375,6 +1864,17 @@ mod tests {
             format!("{{ sounds: pool('{name}', {files}), interval: {interval} }}")
         };
         for (source, line) in [
+            // a released axis stops at once
+            (CONSTANTS, "const HORIZONTAL_DAMP_TIME_GROUND = 0;".into()),
+            // an air jump holds the height still
+            (CONSTANTS, "const AIR_JUMP_HOVER_SPEED = 0;".into()),
+            // the air jump's clip
+            (ANIMATOR, "[DOUBLE_JUMP('Base')]: once(s(41)),".into()),
+            (ANIMATOR, "timeScale: 0.7 }))),".into()),
+            (
+                ANIMATOR,
+                "tr('Down', [AIRBORNE], 0.1, true, { exitTime: 0.778, interruption: SRC }),".into(),
+            ),
             (
                 PARAMETERS,
                 format!("const FEET_PASS = [{}, {}];", FEET_PASS[0], FEET_PASS[1]),
@@ -1442,7 +1942,7 @@ mod tests {
     #[test]
     fn without_the_scene_there_is_no_air_jump() {
         let s = Scenario::record("air jump without the scene", 4.0, |t| Input {
-            jump: Scenario::once(t, 1.0) || Scenario::once(t, 1.22),
+            jump: Scenario::tapped(t, 1.0) || Scenario::tapped(t, 1.35),
             ..Default::default()
         });
         assert!(s.frames.iter().all(|f| f.clip != Clip::DoubleJump));

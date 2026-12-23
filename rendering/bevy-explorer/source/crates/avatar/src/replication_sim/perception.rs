@@ -85,10 +85,6 @@ const APEX_AFTER: f64 = 0.2;
 const JUMP_NEAR: f64 = 0.15;
 /// g_eff: the parabolas leave out this much at each end of the arc, seconds.
 const ARC_TRIM: f64 = 0.05;
-/// A landing: the source's climb rises from a fall to within this of none, m/s. In the air the
-/// climb only falls, so it reaches about none from below on the ground alone, however short the
-/// last step down before it.
-const LANDED: f32 = 0.05;
 /// A take-off's arc ends at the next take-off, an air jump, only this soon after it, seconds;
 /// later, its landing was not seen.
 const AIR_JUMP_WITHIN: f64 = 2.0;
@@ -783,19 +779,17 @@ impl<'a> Track<'a> {
     }
 
     /// The source's take-offs and landings, as indices of its frames: its take-offs as the apex
-    /// error reads them ([`take_offs`]), and the frames where its climb, not a take-off's, rises
-    /// from a fall to about none (a landing).
+    /// error reads them ([`take_offs`]), and the first frames it stands on the ground after the
+    /// air, unless it takes off again from there. An air jump holds its height before its launch,
+    /// which is no landing.
     fn take_offs_and_landings(&self) -> (Vec<usize>, Vec<usize>) {
         let take_offs = take_offs(self.frames);
         let landings = self
             .frames
-            .windows(3)
+            .windows(2)
             .enumerate()
             .filter(|(i, w)| {
-                let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
-                before < -LANDED
-                    && after.abs() < LANDED
-                    && take_offs.binary_search(&(i + 1)).is_err()
+                !w[0].grounded && w[1].grounded && take_offs.binary_search(&(i + 1)).is_err()
             })
             .map(|(i, _)| i + 1)
             .collect();
@@ -1437,11 +1431,7 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
         }
         // the dip under a take-off from the ground: the avatar's lowest point near it under the
         // source's height there
-        let grounded = a >= 2
-            && source[a - 2..=a]
-                .windows(2)
-                .all(|w| climb(&w[0], &w[1]).abs() < LANDED);
-        if grounded {
+        if source[a].grounded {
             let lowest = (0..frames.len())
                 .filter(|i| (frames[*i].tau - t_to).abs() <= JUMP_NEAR)
                 .map(|i| observer[i].pos.y)
@@ -1452,7 +1442,18 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
         }
         // g_eff: a parabola through each side's height over the arc, short of its ends
         let air_jump = next.filter(|next| source[*next].t - t_to <= AIR_JUMP_WITHIN);
-        let arc_end = land.or(air_jump).map_or(f64::NAN, |i| source[i].t);
+        // an air jump that holds the height before its launch ends the arc where it starts to: under
+        // gravity no two steps in a row are level
+        let holds = air_jump.and_then(|next| {
+            (a + 1..next.saturating_sub(1)).find(|i| {
+                let y = |i: usize| source[i].pos.y;
+                y(*i) == y(i + 1) && y(*i) == y(i + 2)
+            })
+        });
+        let arc_end = land
+            .or(holds)
+            .or(air_jump)
+            .map_or(f64::NAN, |i| source[i].t);
         let (lo, hi) = (t_to + ARC_TRIM, arc_end - ARC_TRIM);
         if hi - lo >= 0.1 {
             let own: Vec<(f64, f64)> = source
@@ -1781,6 +1782,7 @@ mod tests {
             t_play: None,
             playback: None,
             ground: None,
+            grounded: pos.y <= 0.0,
             pair: None,
         }
     }
@@ -2060,6 +2062,55 @@ mod tests {
             grounded.get("m7_lag_ms") >= LAG_SEARCH * 1000.0,
             "{grounded:?}"
         );
+    }
+
+    /// [`jump`] with an air jump on its way down at 1.6 s, 0.6 m up: it holds the height for 0.2 s,
+    /// then launches at 5 m/s, landing at 2.91 s.
+    fn hovering_jump(t: f64) -> Vec3 {
+        let up = t - 1.8;
+        let y = if t < 1.6 {
+            return jump(t);
+        } else if up < 0.0 {
+            0.6
+        } else {
+            (0.6 + 5.0 * up - 5.0 * up * up).max(0.0)
+        };
+        Vec3::Y * y as f32
+    }
+
+    /// M7: an air jump that holds the height before it launches is no landing and no take-off from
+    /// the ground: only the ground's take-off has a dip, the first jump's arc ends where the hold
+    /// starts, and the one landing is the last
+    #[test]
+    fn an_air_jump_that_holds_its_height_lands_once() {
+        let source = frames(60.0, 0.0, 4.0, |t| sample(t, hovering_jump(t), 0.0));
+        let track = Track::new(&source, &[]);
+        let (take_offs, landings) = track.take_offs_and_landings();
+        let near = |at: &[usize], want: &[f64]| {
+            assert_eq!(at.len(), want.len(), "{at:?}");
+            for (i, want) in at.iter().zip(want) {
+                assert!((source[*i].t - want).abs() < 0.02, "{}", source[*i].t);
+            }
+        };
+        near(&take_offs, &[1.0, 1.8]);
+        near(&landings, &[2.91]);
+
+        let copy = exact(hovering_jump, 4.0);
+        assert_eq!(copy.get("m7_jumps"), 2.0, "{copy:?}");
+        assert!(within(copy.get("m7_g_min"), 0.98, 1.02), "{copy:?}");
+        assert!(within(copy.get("m7_g_max"), 0.98, 1.02), "{copy:?}");
+        let sunk = |from: f64, to: f64| {
+            perceived(hovering_jump, 4.0, move |t| {
+                if (from..to).contains(&t) {
+                    Vec3::NEG_Y * 0.05
+                } else {
+                    Vec3::ZERO
+                }
+            })
+            .get("m7_dip_cm")
+        };
+        assert!(sunk(1.7, 1.8) < 0.1, "under the air jump");
+        assert!(within(sunk(0.95, 1.0), 4.5, 5.5), "under the jump");
     }
 
     /// What holds [`jump`] on the ground.

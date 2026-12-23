@@ -71,6 +71,8 @@ pub struct Sample {
     /// The source's: how far the moving ground under it has moved since the run began; `None` off
     /// one, and for the observer.
     pub ground: Option<Vec3>,
+    /// The source's: it stands on the ground.
+    pub grounded: bool,
     /// The observer's: the two received states its pose is drawn between, at their source times
     /// on the rig's clock ([`source_time`]); `None` for the source.
     pub pair: Option<DrawnPair>,
@@ -84,7 +86,7 @@ pub struct Sample {
 /// source sent it plus its time up the sender's hop, taken then at the hop's set delay, so the
 /// hop's jitter stays in, misplaces the states in time, and a receiver's path shows it.
 fn source_time(server_secs: f64, net: &Net, loopback: &Loopback) -> f64 {
-    let on_arrival = server_secs - (CLOCK_START_MS + net.sender_hop().one_way_ms) / 1000.0;
+    let on_arrival = server_secs - (CLOCK_START_MS + net.sender_hop().delay_ms()) / 1000.0;
     if !loopback.sends_sample_times() {
         return on_arrival;
     }
@@ -220,6 +222,7 @@ fn play(
                 t_play: None,
                 playback: None,
                 ground: frame.ground,
+                grounded: frame.grounded,
                 pair: None,
             });
             source_i += 1;
@@ -244,6 +247,7 @@ fn play(
                         .map(|server_secs| source_time(server_secs, net, &loopback)),
                     playback: pose.playback,
                     ground: None,
+                    grounded: false,
                     pair: pose.pair.map(|pair| DrawnPair {
                         from: source_time(pair.from, net, &loopback),
                         to: source_time(pair.to, net, &loopback),
@@ -333,7 +337,7 @@ mod tests {
             &Net::CLEAN,
             Frames::at(60.0),
             1,
-            &mut CurrentReceiver::new(SOURCE_WALLET),
+            &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
         );
         let mut sent: Vec<f64> = recording
             .observer
@@ -391,7 +395,7 @@ mod tests {
                 &Net::CLEAN,
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::new(SOURCE_WALLET),
+                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             assert_eq!(probes.stops_lost, 1, "seed {seed}");
             // the last frame the observer is off the stop

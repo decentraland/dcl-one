@@ -40,6 +40,9 @@ pub(crate) struct Spec {
     /// what a held burst sets off in the observer's playback outlasts the script.
     #[serde(rename = "after_hold_ms")]
     pub _after_hold_ms: f64,
+    /// How long the live drivers hold a key a step taps, milliseconds.
+    #[serde(rename = "tap_ms")]
+    pub _tap_ms: f64,
     /// Movement scripts by name, as the keys the sender presses.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,
