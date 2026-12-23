@@ -4,9 +4,12 @@
 // node that lags can't turn a mined purchase into a dropped one: only when the account's mined count a few blocks below
 // the head is past the nonce is every receipt at that nonce read again, and their absence trusted only from a node that
 // has that head. Anything less stays unresolved.
+import type { Hex } from "viem";
+
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
+import { leavingToken, transferredToken, waitsForNobody } from "./venue";
 
 /** How far below the head the mined count is read: a node that lags by fewer blocks still has the receipt. */
 export const DROPPED_DEPTH = 5n;
@@ -70,23 +73,63 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
   return now - record.sentAt < LOST_AFTER_MS ? "reaching" : "lost";
 }
 
+/** Whether two purchases both take the same token out of the account: once one is mined, the other reverts. */
+const rivals = (one: string, other: string): boolean => one !== other && leavingToken(one) !== null && leavingToken(one) === leavingToken(other);
+
 /**
- * The nonce a step of `purchase` would be sent at now: the account's next one, past the steps of its own that the node
- * knows. A step it doesn't know leaves a gap nothing above can be mined over, so while one may still be `reaching` it
- * nothing is sent, and once it is lost its nonce is the one used. `taken`: this purchase has a step at another nonce, or
- * one the node knows, so a new one could be mined beside it. It may only take the place of its own lost step.
+ * Another send of `purchase`'s token out of the account that may still be mined, whatever this one pays (`nonceFor` has the
+ * rule, and holds it again as this one is sent). Null when there is none, or when this one would take the very nonce of the
+ * only one, which the network lost.
  */
-export async function nonceFor(chainId: EthereumChainId, account: string, all: readonly SendRecord[], purchase: string, now: number): Promise<{ kind: "free"; nonce: number } | { kind: "reaching" } | { kind: "taken" }> {
+export async function rivalOf(chainId: EthereumChainId, account: string, records: readonly SendRecord[], purchase: string, now: number): Promise<{ hash: Hex; earlierTransfer: boolean } | null> {
+  const isRival = (r: SendRecord) => onChain(r, chainId) && unresolved(r) && rivals(r.purchase, purchase);
+  if (!records.some(isRival)) return null;
+  const all = await resolveRecords(chainId, account, records, now);
+  const open = all.filter(isRival);
+  if (open.length === 0) return null;
+  const found = await nonceFor(chainId, account, all, purchase, now);
+  if (found.kind === "free") return null;
+  const first = open.find((r) => "hash" in found && r.hash === found.hash) ?? open[0]!;
+  return { hash: first.hash, earlierTransfer: transferredToken(first.purchase) !== null };
+}
+
+/**
+ * The nonce a step of `purchase` would be sent at now: the account's next one. A step the node doesn't know leaves a gap
+ * nothing above can be mined over, so while one may still be `reaching` it nothing is sent, and once it is lost its nonce is
+ * the one used. `taken`: this purchase has a step at another nonce, or one the node knows, so a new one could be mined
+ * beside it. It may only take the place of its own lost step. `behind`: another purchase's step goes first. What this one
+ * was reviewed on doesn't hold until that one ends: it may spend the allowance or the MANA this one counts on, and this one
+ * would revert, its fee paid. Waiting costs nothing, as it couldn't be mined before that one anyway. `hash`: the step it
+ * waits for. A cancel, or an action like it, takes no MANA, so it goes behind anything, and nothing waits for one.
+ *
+ * What takes a token out of the account, a transfer or an offer's acceptance, is also `behind` any other unresolved send of
+ * the same token, at any nonce and whatever the node knows of it: a step this node lost may still be held by others, and be
+ * mined once the nonces below it are used, so both could go through, or the later one revert with its fee paid. Only one
+ * lost at the very nonce this one takes can't be: one of the two is mined there. `earlierTransfer`: the other is a transfer.
+ * That wait may not end by itself: a step below the other one may have to be sent again first.
+ */
+export async function nonceFor(
+  chainId: EthereumChainId,
+  account: string,
+  all: readonly SendRecord[],
+  purchase: string,
+  now: number,
+): Promise<{ kind: "free"; nonce: number } | { kind: "taken" } | { kind: "reaching"; hash: Hex } | { kind: "behind"; hash: Hex; earlierTransfer: boolean }> {
   const here = all.filter((r) => onChain(r, chainId));
   const open = here.filter(unresolved);
   // A node that lags behind a mined step of ours still counts its nonce as free.
   const used = here.reduce((next, r) => (unresolved(r) || r.outcome === "refused" ? next : Math.max(next, r.nonce + 1)), 0);
   const next = Math.max(await pendingNonce(chainId, account), used);
   const standings = await Promise.all(open.map((r) => standingOf(chainId, r, next, now)));
-  if (standings.includes("reaching")) return { kind: "reaching" };
-  const known = new Set(open.filter((_, i) => standings[i] === "known").map((r) => r.nonce));
+  const reaching = open.find((_, i) => standings[i] === "reaching");
+  if (reaching) return { kind: "reaching", hash: reaching.hash };
+  const known = open.filter((_, i) => standings[i] === "known");
   let nonce = next;
-  while (known.has(nonce)) nonce++;
+  while (known.some((r) => r.nonce === nonce)) nonce++;
   const beside = open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce));
-  return beside ? { kind: "taken" } : { kind: "free", nonce };
+  if (beside) return { kind: "taken" };
+  const rival = open.find((r, i) => rivals(r.purchase, purchase) && !(standings[i] === "lost" && r.nonce === nonce));
+  if (rival) return { kind: "behind", hash: rival.hash, earlierTransfer: transferredToken(rival.purchase) !== null };
+  const first = waitsForNobody(purchase) ? undefined : known.find((r) => r.nonce < nonce && !waitsForNobody(r.purchase));
+  return first ? { kind: "behind", hash: first.hash, earlierTransfer: false } : { kind: "free", nonce };
 }

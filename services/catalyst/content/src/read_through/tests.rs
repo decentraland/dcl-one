@@ -35,6 +35,7 @@ struct Upstream {
     docs: Vec<Value>,
     chains: HashMap<String, Value>,
     blobs: HashMap<String, Vec<u8>>,
+    total_calls: usize,
     active_calls: usize,
     audit_calls: usize,
     content_calls: usize,
@@ -107,11 +108,21 @@ async fn start_fake() -> Fake {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = Router::new()
-        .route("/content/entities/active", post(fake_active))
-        .route("/content/audit/{type}/{id}", get(fake_audit))
-        .route("/content/contents/{hash}", get(fake_contents))
-        .with_state(state.clone());
+    let app =
+        Router::new()
+            .route("/content/entities/active", post(fake_active))
+            .route("/content/audit/{type}/{id}", get(fake_audit))
+            .route("/content/contents/{hash}", get(fake_contents))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                |State(f): State<FakeState>,
+                 request: Request<Body>,
+                 next: axum::middleware::Next| async move {
+                    f.upstream.lock().total_calls += 1;
+                    next.run(request).await
+                },
+            ))
+            .with_state(state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Fake {
         state,
@@ -180,6 +191,10 @@ impl Fake {
 
     fn active_calls(&self) -> usize {
         self.state.upstream.lock().active_calls
+    }
+
+    fn total_calls(&self) -> usize {
+        self.state.upstream.lock().total_calls
     }
 
     fn audit_calls(&self) -> usize {
@@ -894,6 +909,176 @@ async fn without_read_through_a_miss_answers_as_before_and_nothing_is_asked() {
     assert_eq!(node.deployments(&fx.id).await, 0);
 }
 
+/// Recreate Content API state over the same database and storage. Active entity reads and
+/// both blob mounts continue serving local data and leave upstream-only data absent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabled_read_through_keeps_active_entity_and_blob_reads_local() {
+    let peer = start_fake().await;
+    let worlds = start_fake().await;
+    require_test_db!(Some(node) = Node::new("isolated", &peer, HANG_GUARD, false).await);
+    let published = Fixture::new("scene", "123,456", now_ms());
+    let published_chain = signed_chain(&published.id).await;
+    crate::write_deployer::WriteDeployer::with_partial_validation_for_tests(
+        node.pool.clone(),
+        node.storage.clone(),
+        None,
+    )
+    .deploy_entity(
+        vec![
+            bytes::Bytes::from(published.bytes.clone()),
+            bytes::Bytes::from(published.file.clone()),
+        ],
+        &published.id,
+        serde_json::to_value(&published_chain).unwrap(),
+        "LOCAL",
+    )
+    .await
+    .unwrap();
+
+    let selected = Fixture::new("wearable", &pointer(), now_ms());
+    let selected_chain = signed_chain(&selected.id).await;
+    peer.publish(&selected, &selected_chain);
+    // Keep the selected file available from both sources when the local copy is removed.
+    worlds.publish(&selected, &selected_chain);
+    assert_eq!(
+        node.read_through
+            .active_docs(false, std::slice::from_ref(&selected.pointer))
+            .await
+            .unwrap()[0]
+            .id,
+        selected.id
+    );
+    let upstream_only = Fixture::new(
+        "profile",
+        &format!("0x{}{}", unique(), &unique()[..8]),
+        1_577_836_800_000,
+    );
+    peer.publish(&upstream_only, &signed_chain(&upstream_only.id).await);
+    worlds.publish(&upstream_only, &signed_chain(&upstream_only.id).await);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(HANG_GUARD)
+        .build()
+        .unwrap();
+    for source in [&peer, &worlds] {
+        let before = source.total_calls();
+        let response = http
+            .get(format!(
+                "{}/contents/{}",
+                source.source, upstream_only.file_hash
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), upstream_only.file);
+        let unrecognized = http
+            .get(format!("{}/probe", source.source))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unrecognized.status(), StatusCode::NOT_FOUND);
+        assert_eq!(source.total_calls(), before + 2);
+    }
+    let observed = (peer.total_calls(), worlds.total_calls());
+    let config = crate::config::Config::parse_env_for_tests([
+        ("DATABASE_URL", "postgres:///fixture"),
+        ("READ_THROUGH_ENABLED", "false"),
+        ("SYNC_SOURCE", peer.source.as_str()),
+        ("WORLDS_CONTENT_MIRROR_SOURCE", worlds.source.as_str()),
+    ])
+    .unwrap();
+    for restarted in [false, true] {
+        let storage = Arc::new(Storage::from_config(&node.tmp).await.unwrap());
+        let state = Arc::new(ContentState::new(
+            node.pool.clone(),
+            Settings::from_config(&config),
+            storage.clone(),
+        ));
+        if let Some(read_through) = ReadThrough::from_config(
+            &config,
+            &[],
+            node.pool.clone(),
+            storage.clone(),
+            crate::sync::test_sync_client(http.clone()),
+            Arc::new(crate::validator::Sources::new(
+                storage.clone(),
+                crate::http::Outbound::for_tests(),
+                None,
+                crate::validator::Settings::default(),
+            )),
+        )
+        .unwrap()
+        {
+            assert!(state.attach_read_through(Arc::new(read_through)));
+        }
+        let app = build_router(state.clone()).route(
+            "/worlds-content-server/contents/{hash}",
+            get(crate::get_content::get_world_content).with_state(state),
+        );
+        let active = Request::post("/content/entities/active")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"ids": [&published.id, &selected.id, &upstream_only.id]}).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(active).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let docs: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let ids: HashSet<_> = docs.iter().map(|doc| doc["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            HashSet::from([published.id.as_str(), selected.id.as_str()])
+        );
+
+        let mounts = ["/content", "/worlds-content-server"];
+        for mount in mounts {
+            for fixture in [&published, &selected, &upstream_only] {
+                let request = Request::get(format!("{mount}/contents/{}", fixture.file_hash))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                if fixture.id == upstream_only.id {
+                    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                } else {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+                        .await
+                        .unwrap();
+                    assert_eq!(body.as_ref(), fixture.file);
+                }
+            }
+        }
+        // Cover local denial independently of the read-through switch. This fixture's
+        // in-memory denylist must be repopulated after opening a new Storage.
+        storage.denylist().add(&published.file_hash);
+        let mut unavailable = vec![&published.file_hash];
+        if restarted {
+            // An entity row can outlive its local file. The read still misses even
+            // when the file is available from either upstream source.
+            storage.delete_strict(&selected.file_hash).await.unwrap();
+            unavailable.push(&selected.file_hash);
+        }
+        for mount in mounts {
+            for hash in &unavailable {
+                let request = Request::get(format!("{mount}/contents/{hash}"))
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(
+                    app.clone().oneshot(request).await.unwrap().status(),
+                    StatusCode::NOT_FOUND,
+                    "{mount}/contents/{hash}"
+                );
+            }
+        }
+    }
+    assert_eq!((peer.total_calls(), worlds.total_calls()), observed);
+    assert_eq!(node.deployments(&upstream_only.id).await, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_readers_of_one_miss_make_one_upstream_call_and_store_once() {
     let fake = start_fake().await;
@@ -1021,6 +1206,18 @@ async fn read_through_is_off_by_default_and_needs_a_source() {
     };
 
     assert!(build(&[]).unwrap().is_none());
+    assert!(
+        build(&[
+            "--read-through-enabled",
+            "false",
+            "--sync-source",
+            "https://peer.example/content",
+            "--worlds-content-mirror-source",
+            "https://worlds.example",
+        ])
+        .unwrap()
+        .is_none()
+    );
     assert!(
         build(&["--read-through-enabled", "true", "--sync-source", ""]).is_err(),
         "on without a source is refused"

@@ -427,6 +427,13 @@ jobs:
           cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl
           cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target
+      # The rewrite of a deployed scene's bundle is a workspace of its own, which `cargo test --all` passes over.
+      - name: Test the rewrite of a deployed scene
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml --locked --lib --target-dir target \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/scene-rewrite.jsonl
+          cargo test --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml --locked --lib --target-dir target
       # the patched Bevy crates are git dependencies, not workspace members, so `cargo test --all`
       # never compiles their tests, and cargo tests a non-member with dev-dependencies only from
       # its own workspace. Only this job rebuilds that workspace, at ../bevy. It has no lock file:
@@ -437,14 +444,25 @@ jobs:
       - name: Test the patched Bevy crates
         run: |
           cp Cargo.lock ../bevy/Cargo.lock
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
+      # The crate the colliders use. Its code is the same on every system, so one job tests it.
+      - name: Test the patched parry crate
+        if: runner.os == 'Linux'
+        env:
+          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources
+        run: |
+          python3 "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise parry
+          cp Cargo.lock ../forks/parry/Cargo.lock
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-parry.jsonl
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests
       - name: Take the scene runtime from its job
         if: runner.os == 'Linux'
         uses: ./.github/actions/bevy-explorer-scene-runtime
@@ -482,28 +500,61 @@ jobs:
           grep -Fx 'test environment::tests::scene_environment_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test terrain::tests::soft_shadow_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test grass::tests::grass_wind_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
+          grep -Fx 'test landscape_trees::spawn_tests::landscape_tree_shader_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
+          grep -Fx 'test landscape_trees::impostor_tests::tree_bake_shader_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test skinned_pipelines_test::skinned_meshes_draw_with_computed_skin_matrices ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test post_processing_pipelines_test::post_processing_variants_compile_and_draw ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
-      - name: Test imposter shader switching
+      - name: Test imposter shader pipelines
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
           python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl imposters \
-            debug_imposters::tests::debug_imposter_colors_render -- --ignored --exact --test-threads=1 \
+            debug_imposters::tests::debug_imposter_colors_render floor_imposter::test::floor_pipelines_compile \
+            bake_scene::test::text_bake_pipeline_compiles -- --ignored --exact --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
-      - name: Test scene material emission
+          grep -Fx 'test floor_imposter::test::floor_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+          grep -Fx 'test bake_scene::test::text_bake_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+      - name: Test scene material emission and LOD cross-fades
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+          CAPTURE_LOD: ${{ contains(github.event.pull_request.labels.*.name, 'ci:engine') }}
+        run: |
+          set -o pipefail
+          if [[ "$CAPTURE_LOD" == "true" ]]; then
+            export LOD_CAPTURE_GIF="$RUNNER_TEMP/lod-crossfade.gif"
+          fi
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl scene_material \
+            lod::gpu::textured_lod_crossfade lod::gpu::lod_blue_noise_coverage lod::gpu::lod_blue_noise_web_limits \
+            test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test test::blended_emission_takes_the_alpha_once ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::textured_lod_crossfade ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::lod_blue_noise_coverage ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::lod_blue_noise_web_limits ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+      - name: Test the storage-free LOD shader used by Avatar Preview
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
-          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl scene_material \
-            test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
-            | tee "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
-          grep -Fx 'test test::blended_emission_takes_the_alpha_once ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          cargo test --locked --profile ci-test -p scene_material --features webgl2 --lib \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/webgl2-lod.jsonl
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/webgl2-lod.jsonl scene_material \
+            lod::gpu::lod_webgl2_coverage -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-webgl2-lod.log"
+          grep -Fx 'test lod::gpu::lod_webgl2_coverage ... ok' "$RUNNER_TEMP/explorer-webgl2-lod.log"
+      - name: Upload the LOD cross-fade on request
+        if: runner.os == 'Linux' && contains(github.event.pull_request.labels.*.name, 'ci:engine')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lod-crossfade
+          path: ${{ runner.temp }}/lod-crossfade.gif
+          if-no-files-found: error
+          retention-days: 14
       - name: Test particle shader pipelines
         if: runner.os == 'Linux'
         env:
@@ -518,14 +569,43 @@ jobs:
           grep -Fx 'test plugin::tests::every_simulate_pipeline_variant_compiles ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::a_moving_emitter_leaves_an_even_trail_on_the_gpu ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::simulate::tests::active_emitter_rebinds_after_a_burst_and_can_grow_again ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
-      - name: Test the avatar renderer binary
-        # The node's profile-image renderer. The bin needs its feature, which `cargo test --all` does not enable;
-        # this is the feature set apps/bevy-explorer/build-avatar-render.py ships. Linux only, as the node is.
+      - name: Test avatar shader pipelines
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl avatar \
+            ghost::tests::ghost_and_reveal_shaders_compile jump_marker::tests::jump_marker_pipeline_compiles \
+            nametag::tests::nametag_shader_compiles reaction::tests::reaction_shader_compiles \
+            outline_emission::outlined_particle_keeps_its_glow outline_emission::avatar_material_variants_compile \
+            -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test ghost::tests::ghost_and_reveal_shaders_compile ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test jump_marker::tests::jump_marker_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test nametag::tests::nametag_shader_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test reaction::tests::reaction_shader_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test outline_emission::outlined_particle_keeps_its_glow ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test outline_emission::avatar_material_variants_compile ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+      - name: Test lobby stage shader pipelines
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl system_ui \
+            lobby_stage::tests::lobby_stage_pipelines_compile -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-system-ui-shader-tests.log"
+          grep -Fx 'test lobby_stage::tests::lobby_stage_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-system-ui-shader-tests.log"
+      - name: Test the avatar renderer binaries
+        # The node's profile-image renderer and the wearable validator's item renderer. The bins need their feature,
+        # which `cargo test --all` does not enable; this is the feature set apps/bevy-explorer/build-avatar-render.py
+        # ships. Linux only, as the node is.
         if: runner.os == 'Linux'
         run: |
-          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
             > target/cargo-messages/avatar-render.jsonl
-          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked
+          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --profile ci-test --locked
       - name: Test the satellite renderer binary
         if: runner.os == 'Linux'
         run: |
@@ -793,8 +873,9 @@ jobs:
           context="$RUNNER_TEMP/headless-image"
           mkdir -p "$context/dist/headless"
           cp ../../../apps/bevy-explorer/dist/headless/native/{headless,dcl_deno_ipc,LICENSE} "$context/dist/headless/"
-          docker build --build-arg "VCS_REF=$GITHUB_SHA" -f ../../../apps/bevy-explorer/Dockerfile.headless \
-            -t bevy-explorer-headless:ci "$context"
+          registry=$(../../../tooling/docker-hub-pull.sh ../../../apps/bevy-explorer/Dockerfile.headless)
+          docker build --build-arg "REGISTRY=$registry" --build-arg "VCS_REF=$GITHUB_SHA" \
+            -f ../../../apps/bevy-explorer/Dockerfile.headless -t bevy-explorer-headless:ci "$context"
           python3 ../../../apps/bevy-explorer/image-smoke.py headless --revision "$GITHUB_SHA" --arch amd64
       - name: Upload smoke log
         if: always()
@@ -982,10 +1063,12 @@ jobs:
       - name: Avatar crate without the explorer feature
         run: cargo check --locked -p avatar --no-default-features --message-format=json-render-diagnostics > target/cargo-messages/avatar.jsonl
         shell: bash
-      # `--workspace --all-targets` skips the bin: it needs a feature the default set lacks. This is the feature
-      # set apps/bevy-explorer/build-avatar-render.py ships.
-      - name: Avatar renderer binary with its feature
-        run: cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
+      # `--workspace --all-targets` skips the bins: they need a feature the default set lacks. This is the feature
+      # set apps/bevy-explorer/build-avatar-render.py ships. The test profile lints the bins' own tests and nothing else.
+      - name: Avatar renderer binaries with their feature
+        run: |
+          cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
+          cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --profile test --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render-tests.jsonl
         shell: bash
       - name: Windowless satellite renderer with its shipping feature
         run: cargo clippy --locked -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/satellite-capture.jsonl

@@ -12,22 +12,28 @@ import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { clearIdentity } from "@/data/lib/auth/session";
 import { createEthereumSender } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
-import { persistedEthereumSend } from "./persisted";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import type { EthereumWallet } from "./capability";
+import { keptPurchase, persistedEthereumSend } from "./persisted";
 import { UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { SendRecord } from "./records";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 
-const capability = vi.hoisted(() => ({ on: false }));
-vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+// The account's wallet here (`wallet`), and the one each confirmed operation was held to (`held`).
+const capability = vi.hoisted(() => ({ on: false, wallet: null as object | null, held: new WeakMap<object, object>() }));
+vi.mock("./capability", () => ({
+  useEthereumByEmail: () => capability.on,
+  holdWallet: (confirmed: object, wallet: object | null) => void (wallet && capability.held.set(confirmed, wallet)),
+  ethereumWalletNow: () => capability.wallet,
+}));
 const forgetWalletsExcept = vi.hoisted(() => vi.fn());
-vi.mock("./thirdweb", async (original) => ({ ...(await original<typeof import("./thirdweb")>()), forgetWalletsExcept }));
+vi.mock("./wallets", async (original) => ({ ...(await original<typeof import("./wallets")>()), forgetWalletsExcept }));
 const wallet = vi.hoisted(() => ({ account: `0x${"a1".repeat(20)}`, host: { provider: () => null as object | null } }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
   useShopWallet: () => ({ session: { kind: "web2", account: wallet.account }, host: wallet.host }),
 }));
 
-const { resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
+const { purchaseStore, resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
 
 const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
 const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
@@ -36,7 +42,7 @@ describe("useEthereumPurchase", () => {
   let chain: FakeChain;
   let restore: () => void;
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
-  const env = { chainId: TEST_CHAIN, signedInAs: () => wallet.account, records: memoryRecords(), lock: queueLock(), now: () => 0, sleep: async () => {} };
+  const env = { chainId: TEST_CHAIN, signedInAs: () => wallet.account, records: memoryRecords(), lock: queueLock(), turn: pageTurn(), now: () => 0, sleep: async () => {} };
 
   beforeEach(() => {
     chain = fakeChain();
@@ -48,20 +54,24 @@ describe("useEthereumPurchase", () => {
     resetEthereumPurchasesForTests();
     forgetWalletsExcept.mockClear();
     capability.on = false;
+    capability.wallet = null;
     wallet.account = `0x${"a1".repeat(20)}`;
     wallet.host = { provider: () => null };
   });
 
   describe("when there is a purchase and the page can pay for it", () => {
-    /** A chain that mines what it gets, an account that can pay, and the in-app wallet bound to it. */
-    function paying() {
+    /**
+     * A chain that mines what it gets, an account that can pay, and the in-app wallet bound to it, which signs for what
+     * `held` holds (anything by default).
+     */
+    function paying(held: (intent: object) => boolean = () => true) {
       const signer = testSigner();
       const records = memoryRecords();
       const lock = queueLock();
       let signedInAs: string | null = signer.address;
       const clock = { now: () => 1_800_000_000_000, sleep: async () => {} };
       const provider = { request: async () => Promise.reject(new Error("plain request")) };
-      const send = createEthereumSender({ ...clock, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, capable: () => true });
+      const send = createEthereumSender({ ...clock, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, held });
       registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
       capability.on = true;
       wallet.account = signer.address;
@@ -78,7 +88,7 @@ describe("useEthereumPurchase", () => {
         return hash;
       };
       return {
-        env: { ...clock, chainId: TEST_CHAIN, signedInAs: () => signedInAs, records, lock },
+        env: { ...clock, chainId: TEST_CHAIN, signedInAs: () => signedInAs, records, lock, turn: pageTurn() },
         /** The site's session changes to `account`, and says so to who listens unless it is `quiet`. */
         switchTo: (account: string | null, quiet = false) => {
           signedInAs = account;
@@ -92,11 +102,85 @@ describe("useEthereumPurchase", () => {
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
       await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
       expect(result.current.tryAgain).toBeNull();
-      act(() => result.current.confirm());
+      act(() => void result.current.confirm());
       await waitFor(() => expect(result.current.send?.kind).toBe("complete"));
       expect(chain.sent).toHaveLength(2);
       expect(result.current).toMatchObject({ busy: false, mustStayOpen: false });
       expect(result.current.txUrl).toContain(env.records.read(wallet.account).at(-1)!.hash);
+    });
+
+    describe("and the account may sign in again after a press", () => {
+      // The sender signs only while the account's wallet is still the one the operation was held to.
+      const heldNow = (intent: object) => capability.held.get(intent) === capability.wallet;
+      const PRESSED: EthereumWallet = { kind: "thirdweb", session: "one sign-in" };
+      const AGAIN: EthereumWallet = { kind: "thirdweb", session: "another sign-in" };
+
+      it.each([
+        ["the wallet of the press", true],
+        ["a wallet the account had before it signed in again", false],
+      ])("should send what it confirms with %s, and nothing otherwise", async (_, current) => {
+        const { env } = paying(heldNow);
+        capability.wallet = PRESSED;
+        const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+        await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+        // Signed in again between the press, which read the wallet, and the confirmation.
+        if (!current) capability.wallet = AGAIN;
+        act(() => void result.current.confirmWith(PRESSED));
+        await waitFor(() => expect(result.current.send?.kind).toBe(current ? "complete" : "failed"));
+        expect(chain.sent).toHaveLength(current ? 2 : 0);
+      });
+
+      it.each([
+        ["the wallet of its press", true],
+        ["a wallet the account had before it signed in again", false],
+      ])("should send the steps left after a new fee confirmed with %s, and nothing more otherwise", async (_, current) => {
+        const { env } = paying(heldNow);
+        capability.wallet = PRESSED;
+        // The fee rises once the first step is mined.
+        const mine = chain.broadcast;
+        chain.broadcast = (raw) => {
+          const hash = mine(raw);
+          chain.baseFee = 50_000_000_000n;
+          return hash;
+        };
+        const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+        await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+        act(() => void result.current.confirmWith(PRESSED));
+        await waitFor(() => expect(result.current.send?.kind).toBe("fee-moved"));
+        if (!current) capability.wallet = AGAIN;
+        act(() => void result.current.confirmFeeWith(PRESSED));
+        await waitFor(() => expect(result.current.send?.kind).toBe(current ? "complete" : "failed"));
+        expect(chain.sent).toHaveLength(current ? 2 : 1);
+      });
+    });
+
+    it.each([
+      ["stay on what it sent", true],
+      ["go back to idle", false],
+    ])("should %s when the capability goes mid-way (staysOnceSent: %s), and sign nothing more", async (_, staysOnceSent) => {
+      const { env } = paying(() => capability.on);
+      // Its first step waits for its block until `mine`.
+      const mined = chain.broadcast;
+      let mine = () => {};
+      chain.broadcast = (raw) => {
+        const hash = mined(raw);
+        const receipt = chain.receipts.get(hash)!;
+        chain.receipts.delete(hash);
+        mine = () => void chain.receipts.set(hash, receipt);
+        return hash;
+      };
+      const slow = { ...env, sleep: () => new Promise<void>((resolve) => setTimeout(resolve, 5)) };
+      const { result, rerender } = renderHook(() => useEthereumPurchase(NAME, slow, { staysOnceSent }), { wrapper });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+      act(() => void result.current.confirm());
+      await waitFor(() => expect(chain.sent).toHaveLength(1));
+      capability.on = false;
+      rerender();
+      expect(result.current).toMatchObject(staysOnceSent ? { send: { kind: "sending" }, mustStayOpen: true } : { send: null, mustStayOpen: false });
+      mine();
+      if (staysOnceSent) await waitFor(() => expect(result.current.send?.kind).toBe("failed"));
+      else await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(chain.sent).toHaveLength(1);
     });
 
     it("should forget the in-app wallets of every account but the one signed in, also once the page is left", async () => {
@@ -149,7 +233,7 @@ describe("useEthereumPurchase", () => {
       rerender({ purchase: parcel("9") });
       // The one on screen is what it was made from, until the page asks again.
       expect(result.current.review?.price).toBe(5n);
-      act(() => result.current.refresh());
+      act(() => void result.current.refresh());
       await waitFor(() => expect(result.current.review?.price).toBe(9n));
     });
 
@@ -172,7 +256,7 @@ describe("useEthereumPurchase", () => {
         await waitFor(() => expect(result.current.tryAgain).not.toBeNull());
         rerender({ purchase: after });
         expect(result.current.send).toEqual({ kind: "unconfirmed" });
-        act(() => result.current.tryAgain!());
+        act(() => void result.current.tryAgain!());
         await waitFor(() => expect(result.current).toMatchObject({ send: null, review: { price: 5n } }));
       });
 
@@ -186,7 +270,7 @@ describe("useEthereumPurchase", () => {
         await waitFor(() => expect(result.current.funds).toEqual({ mana: { needed: 0n, balance: null }, eth: null }));
         rerender({ purchase: after });
         expect(result.current.review).toBeNull();
-        act(() => result.current.refresh());
+        act(() => void result.current.refresh());
         await waitFor(() => expect(result.current.review?.price).toBe(5n));
       });
     });
@@ -220,14 +304,150 @@ describe("useEthereumPurchase", () => {
       expect(chain.sent).toHaveLength(1);
     });
 
+    it("should say that it waits for another purchase of the account, and review once that one ended", async () => {
+      const { env } = paying();
+      const hash = `0x${"02".repeat(32)}`;
+      env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a1", hash: hash as Hex, nonce: 4, maxFee: "1", sentAt: env.now() }]);
+      chain.known.add(hash);
+      const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}`, earlierTransfer: false }));
+      expect(result.current).toMatchObject({ review: null, send: null });
+      chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      act(() => void result.current.refresh());
+      await waitFor(() => expect(result.current.review).not.toBeNull());
+      expect(result.current.waitsForAnother).toBeNull();
+    });
+
     it("should offer a new try over a step the network never got", async () => {
       const { env } = paying();
       env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:juanito`, step: "buy", attempt: "a1", hash: `0x${"01".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: env.now() - 16 * 60 * 1000 }]);
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
       await waitFor(() => expect(result.current.send?.kind).toBe("unconfirmed"));
-      act(() => result.current.tryAgain!());
+      act(() => void result.current.tryAgain!());
       await waitFor(() => expect(result.current.review).not.toBeNull());
       expect(result.current).toMatchObject({ send: null, tryAgain: null });
+    });
+  });
+
+  describe("when a token's listing is gone with a step still on its way", () => {
+    const NOW = 1_800_000_000_000;
+    const { land } = landNetwork(TEST_CHAIN);
+    const ITEM = { name: "Parcel", kind: "LAND" };
+    const TOKEN = { chainId: TEST_CHAIN, contractAddress: land, tokenId: "7" };
+    const ORDER_7: EthereumPurchase = { kind: "legacy", order: { contractAddress: land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: ITEM };
+    const HASH = `0x${"01".repeat(32)}` as const;
+    const step = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: purchaseKey(ORDER_7, TEST_CHAIN), step: "buy", attempt: "a1", hash: HASH, nonce: 4, maxFee: "1", sentAt: NOW - 60_000, ...over });
+    const trade = (over: Partial<SendRecord> = {}) => step({ purchase: `${TEST_CHAIN}:trade:0x${"0f".repeat(20)}:0x${"aa".repeat(32)}`, token: `${land.toLowerCase()}:7`, ...over });
+    /** A reload: the page finds the purchase in the records, and follows it with nothing listed. */
+    const reload = (record: SendRecord) => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      at.records.write(wallet.account, [record]);
+      chain.known.add(record.hash);
+      capability.on = true;
+      const kept = keptPurchase(wallet.account, TOKEN, ITEM, at.records)!;
+      return renderHook(({ purchase }: { purchase: EthereumPurchase }) => useEthereumPurchase(purchase, at), { wrapper, initialProps: { purchase: kept } as { purchase: EthereumPurchase } }).result;
+    };
+    const mined = (status: 0 | 1) => chain.receipts.set(HASH, { status, gasUsed: 3n, price: 1n, block: chain.block });
+
+    it.each([
+      ["an order", step()],
+      ["a trade", trade()],
+    ])("should tell that %s went through, at the price its record kept", async (_name, record) => {
+      mined(1);
+      const result = reload({ ...record, price: "5" });
+      await waitFor(() => expect(result.current.send).toEqual({ kind: "complete", item: ITEM, price: 5n, steps: [{ step: "buy", state: "confirmed", fee: 3n }] }));
+      expect(result.current).toMatchObject({ review: null, tryAgain: null, busy: false, mustStayOpen: false, txUrl: expect.stringContaining(HASH) });
+    });
+
+    it("should show no price when its record has none", async () => {
+      mined(1);
+      const result = reload(step());
+      await waitFor(() => expect(result.current.send?.kind).toBe("complete"));
+      expect(result.current.send).not.toHaveProperty("price");
+    });
+
+    it.each([
+      ["an order", step()],
+      ["a trade", trade()],
+    ])("should tell that %s was turned down, with what it cost", async (_name, record) => {
+      mined(0);
+      const result = reload(record);
+      await waitFor(() => expect(result.current.send).toEqual({ kind: "failed", reason: "reverted", steps: [{ step: "buy", state: "failed", fee: 3n }] }));
+    });
+
+    it("should look for it again when asked, and offer no new try over one the network lost until it is listed again", async () => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      at.records.write(wallet.account, [step({ sentAt: NOW - UNCONFIRMED_AFTER_MS })]);
+      capability.on = true;
+      const kept = keptPurchase(wallet.account, TOKEN, ITEM, at.records)!;
+      const { result, rerender } = renderHook(({ purchase }: { purchase: EthereumPurchase }) => useEthereumPurchase(purchase, at), { wrapper, initialProps: { purchase: kept } as { purchase: EthereumPurchase } });
+      await waitFor(() => expect(result.current.send?.kind).toBe("unconfirmed"));
+      expect(result.current).toMatchObject({ tryAgain: null, lost: true });
+      rerender({ purchase: ORDER_7 });
+      expect(result.current).toMatchObject({ tryAgain: expect.any(Function), lost: true });
+      rerender({ purchase: kept });
+      mined(1);
+      act(() => void result.current.refresh());
+      await waitFor(() => expect(result.current.send?.kind).toBe("complete"));
+      expect(result.current.lost).toBe(false);
+    });
+
+    it("should not call lost one the network still knows", async () => {
+      const result = reload(step({ sentAt: NOW - UNCONFIRMED_AFTER_MS }));
+      await waitFor(() => expect(result.current.send?.kind).toBe("unconfirmed"));
+      expect(result.current).toMatchObject({ tryAgain: null, lost: false });
+    });
+
+    it("should put away one the network lost, and no other record", async () => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      const lost = step({ sentAt: NOW - UNCONFIRMED_AFTER_MS });
+      const ended = step({ hash: `0x${"03".repeat(32)}`, nonce: 2, outcome: "reverted", settledAt: NOW, block: "1", sentAt: NOW - 2 * UNCONFIRMED_AFTER_MS });
+      const another = step({ hash: `0x${"04".repeat(32)}`, nonce: 5, purchase: `${TEST_CHAIN}:name:another`, sentAt: NOW - UNCONFIRMED_AFTER_MS });
+      at.records.write(wallet.account, [ended, lost, another]);
+      capability.on = true;
+      const kept = keptPurchase(wallet.account, TOKEN, ITEM, at.records)!;
+      const { result } = renderHook(() => useEthereumPurchase(kept, at), { wrapper });
+      await waitFor(() => expect(result.current.dismiss).not.toBeNull());
+      await act(() => result.current.dismiss!());
+      expect(keptPurchase(wallet.account, TOKEN, ITEM, at.records)).toBeNull();
+      expect(at.records.read(wallet.account)).toEqual([ended, { ...lost, dismissed: true }, another]);
+    });
+
+    it.each<[string, (at: { records: ReturnType<typeof memoryRecords> }) => object]>([
+      ["keep it", ({ records }) => ({ records: { ...records, write: () => { throw new Error("quota"); } } })],
+      ["lock its records", () => ({ lock: () => Promise.reject(new Error("no Web Locks")) })],
+    ])("should say so when the browser couldn't %s", async (_name, broken) => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      at.records.write(wallet.account, [step({ sentAt: NOW - UNCONFIRMED_AFTER_MS })]);
+      capability.on = true;
+      const kept = keptPurchase(wallet.account, TOKEN, ITEM, at.records)!;
+      const failing = { ...at, ...broken(at) };
+      const { result } = renderHook(() => useEthereumPurchase(kept, failing), { wrapper });
+      await waitFor(() => expect(result.current.dismiss).not.toBeNull());
+      await expect(result.current.dismiss!()).rejects.toThrow();
+      expect(keptPurchase(wallet.account, TOKEN, ITEM, at.records)).toEqual(kept);
+    });
+
+    it("should not put away one the network still knows", async () => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      const known = step({ sentAt: NOW - UNCONFIRMED_AFTER_MS });
+      at.records.write(wallet.account, [known]);
+      chain.known.add(known.hash);
+      capability.on = true;
+      const store = purchaseStore(keptPurchase(wallet.account, TOKEN, ITEM, at.records)!, wallet.account, { ...at, signedIn: () => true, provider: () => null });
+      store.start();
+      await waitFor(() => expect(store.snapshot().send?.kind).toBe("unconfirmed"));
+      await store.dismiss();
+      expect(at.records.read(wallet.account)).toEqual([known]);
+      const { result } = renderHook(() => useEthereumPurchase(keptPurchase(wallet.account, TOKEN, ITEM, at.records)!, at), { wrapper });
+      expect(result.current.dismiss).toBeNull();
+    });
+
+    it("should say it may still go through when its record is gone too", async () => {
+      capability.on = true;
+      const { result } = renderHook(() => useEthereumPurchase({ kind: "kept", key: purchaseKey(ORDER_7, TEST_CHAIN), item: ITEM }, { ...env, records: memoryRecords() }), { wrapper });
+      await waitFor(() => expect(result.current.send).toEqual({ kind: "unconfirmed" }));
+      expect(result.current).toMatchObject({ busy: false, tryAgain: null, review: null });
     });
   });
 
@@ -263,5 +483,44 @@ describe("persistedEthereumSend", () => {
     ]);
     expect(persistedEthereumSend(account, NAME, TEST_CHAIN, records)?.map((r) => r.hash)).toEqual([`0x${"01".repeat(32)}`]);
     expect(persistedEthereumSend(account, { ...NAME, name: "nobody" }, TEST_CHAIN, records)).toBeNull();
+  });
+});
+
+describe("keptPurchase", () => {
+  const account = `0x${"a1".repeat(20)}`;
+  const { land, estate } = landNetwork(TEST_CHAIN);
+  const ITEM = { name: "Parcel", kind: "LAND" };
+  const TOKEN = { chainId: TEST_CHAIN, contractAddress: land, tokenId: "7" };
+  const order: SendRecord = { purchase: `${TEST_CHAIN}:legacy:${land.toLowerCase()}:7`, step: "buy", attempt: "a1", hash: `0x${"01".repeat(32)}`, nonce: 1, maxFee: "1", sentAt: 2 };
+  const trade: SendRecord = { ...order, purchase: `${TEST_CHAIN}:trade:0x${"0f".repeat(20)}:0x${"aa".repeat(32)}`, token: `${land.toLowerCase()}:7`, hash: `0x${"02".repeat(32)}`, sentAt: 1 };
+  const found = (...kept: SendRecord[]) => {
+    const records = memoryRecords();
+    records.write(account, kept);
+    return keptPurchase(account, TOKEN, ITEM, records);
+  };
+
+  it("should find an order by its key and a trade by its token, whatever the page's spelling", () => {
+    expect(found(order)).toEqual({ kind: "kept", key: order.purchase, item: ITEM });
+    expect(found(trade)).toEqual({ kind: "kept", key: trade.purchase, item: ITEM });
+    const records = memoryRecords();
+    records.write(account, [trade]);
+    expect(keptPurchase(account.toUpperCase().replace("0X", "0x"), { ...TOKEN, contractAddress: land.toUpperCase().replace("0X", "0x"), tokenId: "007" }, ITEM, records)?.key).toBe(trade.purchase);
+  });
+
+  it("should answer the last one sent", () => {
+    expect(found(order, trade)?.key).toBe(order.purchase);
+    expect(found({ ...order, sentAt: 0 }, trade)?.key).toBe(trade.purchase);
+  });
+
+  it.each<[string, SendRecord]>([
+    ["that ended", { ...order, outcome: "reverted", settledAt: 3, block: "1" }],
+    ["that was never sent", { ...order, outcome: "refused" }],
+    ["of another token", { ...order, purchase: `${TEST_CHAIN}:legacy:${land.toLowerCase()}:70` }],
+    ["of another contract", { ...trade, token: `${estate.toLowerCase()}:7` }],
+    ["of another chain, by an order", { ...order, purchase: order.purchase.replace(`${TEST_CHAIN}:`, "11155111:") }],
+    ["of another chain, by a trade", { ...trade, purchase: trade.purchase.replace(`${TEST_CHAIN}:`, "11155111:") }],
+    ["of a trade with no token", { ...trade, token: undefined }],
+  ])("should find no purchase %s", (_name, record) => {
+    expect(found(record)).toBeNull();
   });
 });

@@ -51,7 +51,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       ? loadJumpPlace({ lookup: card.coordinates, realm: card.realm }, opts).catch(() => null)
       : null,
   ]);
-  if (place?.user_count) card = { ...card, userCount: place.user_count };
+  if (place?.user_count != null) card = { ...card, userCount: place.user_count };
   // The public site origin when configured, else the origin this request reached.
   const configured = siteUrl("/");
   const shareUrl = eventShareUrl(/^https?:\/\//.test(configured) ? configured : new URL(request.url).origin, event.id, card);

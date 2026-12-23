@@ -93,6 +93,13 @@ beforeEach(() => {
 })
 
 describe('ApprovalFlowModal', () => {
+  it('tells the curator only the creator can fix files never sent to review, offering no retry', () => {
+    view = { kind: 'error', step: 'unsubmitted', detail: null, failed: [] }
+    renderModal()
+    expect(screen.getByTestId('approval-unsubmitted')).toHaveTextContent('They need to submit them again')
+    expect(screen.queryByTestId('approval-retry')).not.toBeInTheDocument()
+  })
+
   it('starts checking the collection right away', () => {
     renderModal()
     expect(state.start).toHaveBeenCalledTimes(1)

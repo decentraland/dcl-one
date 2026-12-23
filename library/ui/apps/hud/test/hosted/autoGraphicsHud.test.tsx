@@ -1,30 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import type { PhotoModeSnapshot } from '@explorer-core/engine/protocol'
 import type { AutoGraphicsNotice } from '@explorer-core/engine/generated'
-import { HudApp } from '../../App'
 import { dismissToast, openPopup, resetPopups } from '../../design'
 import { AUTO_GRAPHICS_TOAST_KEY } from '../../features/autoGraphics/autoGraphicsToast'
 import { setSettingsTab } from '../../features/settings/settingsTab'
-import type { EngineSession } from '../../features/session/useEngineSession'
-import { enterAsGuest, FakeDriver, type Harness } from '../harness'
+import { enterAsGuest, type Harness } from '../harness'
+import { forgetSession, renderHud } from '../hudApp'
 
 // the desktop client: the HUD takes the bridge's driver and boots no engine of its own
 vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<object>()), isNativeHud: () => true }))
 
 // the session the real App builds, kept so a test can read it and drive its state
-const captured: { session: EngineSession | null } = { session: null }
-vi.mock('../../features/session/useEngineSession', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../features/session/useEngineSession')>()
-  return {
-    ...original,
-    useEngineSession: (...args: Parameters<typeof original.useEngineSession>) => {
-      const session = original.useEngineSession(...args)
-      captured.session = session
-      return session
-    }
-  }
-})
+vi.mock('../../features/session/useEngineSession', async (importOriginal) =>
+  (await import('../capturedSession')).capturingSession(await importOriginal())
+)
 
 const NOTICE: AutoGraphicsNotice = { lowering: false, shadowsOff: true, renderScalePercent: 70, bloomOff: false }
 const toast = (): HTMLElement | null => screen.queryByRole('button', { name: 'Open graphics settings' })
@@ -43,14 +33,6 @@ const snapshot = (): PhotoModeSnapshot => ({
   message: ''
 })
 
-/** The whole HUD on a fake driver; `session()` is the one the App built. */
-function renderHud(): Harness {
-  const driver = new FakeDriver()
-  driver.previousLogin = { userId: null }
-  render(<HudApp createEngineDriver={() => driver} createBridgeClient={() => driver} ShopPage={() => null} />)
-  return { driver, session: () => captured.session!, result: { current: null as never }, unmount: () => undefined }
-}
-
 const raise = (h: Harness): void => h.driver.emit({ kind: 'autoGraphics', notice: NOTICE })
 
 afterEach(() => {
@@ -59,7 +41,7 @@ afterEach(() => {
     resetPopups()
     setSettingsTab(null)
   })
-  captured.session = null
+  forgetSession()
 })
 
 // DOMAIN: Auto Graphics message in the real HUD — App shows it only in the world with the chrome up.

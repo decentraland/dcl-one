@@ -2,6 +2,7 @@
 import "../../test-setup";
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { presentPayment, setSplitPaymentForTests } from "@shop/payment/present";
@@ -87,6 +88,21 @@ describe("an eligible primary wearable (a store mint)", () => {
     expect(screen.getByTestId("price-mana").textContent).toContain("2.3");
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(onBuy).toHaveBeenCalledWith("credits", expect.anything());
+  });
+
+  it("web3: the arrows move between the ways to pay, each named with its price, and buy nothing", async () => {
+    const user = userEvent.setup();
+    const { onBuy } = show(storeMint(web3()), web3());
+    const credits = screen.getByRole("radio", { name: /^Credits 12/ });
+    const mana = screen.getByRole("radio", { name: /^MANA 2\.3/ });
+    act(() => credits.focus());
+    await user.keyboard("{ArrowDown}");
+    expect(mana).toHaveFocus();
+    expect(mana).toBeChecked();
+    await user.keyboard("{ArrowUp}");
+    expect(credits).toHaveFocus();
+    expect(credits).toBeChecked();
+    expect(onBuy).not.toHaveBeenCalled();
   });
 
   it("web3: choosing MANA buys with MANA and names its network", () => {

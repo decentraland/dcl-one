@@ -46,6 +46,7 @@ import type {
   ProfileChangedEvent,
   ProximityEvent,
   ReactionData,
+  RealmKind,
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
@@ -135,7 +136,8 @@ export type KernelFetchRequest = {
   init: { headers?: Record<string, string>; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: string | Uint8Array }
   meta: string
 }
-export type KernelFetchResponse = { ok: boolean; status: number; statusText?: string; body: string }
+/** `headers` is the response's `Headers` on the native engine, or a plain object once serialized; older engines send none. */
+export type KernelFetchResponse = { ok: boolean; status: number; statusText?: string; body: string; headers?: unknown }
 
 // A scene's pending permission request (`type: 'request'`; `ty` is the serde enum name, e.g.
 // 'ChangeRealm'; `scene` is the scene HASH — resolve its title via liveSceneInfo()), or
@@ -290,6 +292,11 @@ export type BevyApiInterface = {
   /** The current realm's satellite map tiles (`configurations.map.satelliteView` in its
    *  `/about`), null or undefined when it advertises none — only Genesis City realms do. */
   getSatelliteView: () => Promise<SatelliteView | null | undefined>
+  /** What kind of realm the current one is, from its own `/about`: no scenes listed is Genesis
+   *  City, scenes listed a World, a project being developed local. Null or undefined until a
+   *  realm has been set. Optional: absent on runtimes whose SystemApi predates it, which leave
+   *  Genesis City to the advertised satellite map. */
+  getRealmKind?: () => Promise<RealmKind | null | undefined>
   /** One deep-zoom satellite detail tile, decoded by the engine from its Basis KTX2 file: base64
    *  JPEG bytes (no `data:` prefix). `path` is relative to the tile source. Rejects on failure;
    *  absent in builds without tile decoding. */

@@ -15,8 +15,11 @@ import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumF
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
-/** A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. */
-export type ShopEthereumStep = 'approve' | 'buy' | 'register'
+/**
+ * A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. `cancel`:
+ * an offer of the account's is cancelled.
+ */
+export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel' | 'transfer' | 'record' | 'unlist' | 'allow' | 'accept'
 
 /** What is being bought, as the confirmation and the purchase complete show it. */
 export type ShopEthereumItem = {
@@ -53,6 +56,8 @@ export type ShopEthereumReviewProps = {
   steps: readonly ShopEthereumStep[]
   /** MANA/USD and ETH/USD: the price and the fee show about what they are in USD. */
   usd?: ShopEthereumUsd
+  /** MANA wei of the account's open offers that this purchase leaves without their authorization; none when it leaves it. */
+  openOffers?: bigint
   /** It can't be confirmed: the review says why and what to do, with no button to confirm. */
   blocked?: ShopEthereumBlock | null
   onConfirm(): void
@@ -70,7 +75,7 @@ const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
   changed: { title: 'This listing changed', text: 'Close this and review it again.' }
 }
 
-const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register' } as const
+const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Allow the marketplace', accept: 'Accept offer' } as const
 
 function stepText(
   step: ShopEthereumStep,
@@ -82,6 +87,9 @@ function stepText(
     // What the authorization allows, never that it is used once: a cap above the price can leave MANA authorized.
     return cap === null ? `Authorize MANA: lets ${spender} spend the ${price} MANA.` : `Authorize MANA: lets ${spender} spend up to ${cap} MANA.`
   if (step === 'register') return `Register: the ${kind} comes to your account.`
+  if (step === 'cancel') return "Cancel offer: it can't be accepted any more."
+  if (step === 'transfer') return `Transfer: the ${kind} goes to the other account, for good.`
+  if (step === 'record') return `Hand over its ENS record: the other account decides where the ${kind} points.`
   return `Buy: the ${kind} comes to your account.`
 }
 
@@ -95,6 +103,7 @@ export function ShopEthereumReview({
   fee,
   steps,
   usd,
+  openOffers,
   blocked,
   onConfirm,
   onClose,
@@ -104,6 +113,7 @@ export function ShopEthereumReview({
   // The price that was accepted, not whether one was: a price that moves again has to be accepted again.
   const [accepted, setAccepted] = useState<bigint | null>(null)
   const moved = quoted !== undefined && quoted !== price
+  const toAccept = moved && accepted !== price
   // Exact, as the purchase complete shows it: the amount the buyer authorizes is the amount they pay, unless the approve
   // step authorizes more (a price set in USD), which the step names.
   const shownPrice = formatMana(price as ManaWei, { group: true })
@@ -168,6 +178,12 @@ export function ShopEthereumReview({
             />
           </Alert>
         ) : null}
+        {openOffers && !blocked ? (
+          <Alert tone="info">
+            It uses the MANA you authorized for your open offers ({formatMana(openOffers as ManaWei, { group: true })} MANA). To keep them valid, authorize
+            them again after you buy, in My items, under Bids.
+          </Alert>
+        ) : null}
         <div className={dialog.action}>
           {blocked ? (
             // "Done", not "Close": the title bar's close already has that name.
@@ -176,8 +192,8 @@ export function ShopEthereumReview({
             </Button>
           ) : (
             <>
-              {/* Guarded while busy, not disabled: a disabled button would drop the keyboard focus out of the dialog. */}
-              <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy} disabled={moved && accepted !== price}>
+              {/* Guarded, not disabled: a disabled button would drop the keyboard focus out of the dialog. */}
+              <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy} aria-disabled={toAccept || undefined}>
                 {action}
               </Button>
               <p className={dialog.footnote}>

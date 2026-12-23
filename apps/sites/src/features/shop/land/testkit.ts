@@ -1,6 +1,10 @@
 import { decodeFunctionData, encodeFunctionResult, toFunctionSelector, type Abi, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
+import type { RentalListing } from "@catalyst-api/market/RentalListing";
+import { landNetwork } from "@shop/land/contracts";
+import { rentalsAbi } from "./rentals";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ShopSigner, TransportRequest } from "@shop/api/signer";
 
@@ -121,6 +125,42 @@ export function fakeWallet(opts: {
     },
   };
   return wallet;
+}
+
+/**
+ * A LAND its lessor owns and lets the Rentals contract move, read by its own contract and token alone, and a listing whose
+ * nonces the Rentals contract still holds; or as `held` changes them.
+ */
+export function rentableReads(
+  { contractAddress, tokenId, lessor, nonces = ["0", "0", "0"] }: Pick<RentalListing, "contractAddress" | "tokenId" | "lessor"> & { nonces?: readonly string[] },
+  held: { owner?: string; approved?: string; every?: boolean | (() => boolean); nonces?: () => readonly string[] } = {},
+): { abi: Abi; name: string; answer: CallAnswer }[] {
+  const read = (name: string, asked: readonly unknown[], value: unknown) => ({
+    abi: erc721Abi as Abi,
+    name,
+    answer: (args: readonly unknown[], to: string) => {
+      if (to !== contractAddress.toLowerCase() || JSON.stringify(args.map(String)) !== JSON.stringify(asked.map((a) => String(a).toLowerCase()))) throw new Error(`${name}(${args.map(String).join()}) asked of ${to}`);
+      return typeof value === "function" ? (value as () => unknown)() : value;
+    },
+  });
+  return [
+    read("ownerOf", [tokenId], held.owner ?? lessor),
+    read("getApproved", [tokenId], held.approved ?? `0x${"0".repeat(40)}`),
+    read("isApprovedForAll", [lessor, landNetwork(1).rentals], held.every ?? true),
+    ...([
+      ["getContractIndex", []],
+      ["getSignerIndex", [lessor]],
+      ["getAssetIndex", [contractAddress, tokenId, lessor]],
+    ] as const).map(([name, asked], i) => ({
+      abi: rentalsAbi as Abi,
+      name,
+      answer: (args: readonly unknown[], to: string) => {
+        if (to !== landNetwork(1).rentals.toLowerCase() || JSON.stringify(args.map((a) => String(a).toLowerCase())) !== JSON.stringify(asked.map((a) => String(a).toLowerCase())))
+          throw new Error(`${name}(${args.map(String).join()}) asked of ${to}`);
+        return BigInt((held.nonces?.() ?? nonces)[i]!);
+      },
+    })),
+  ];
 }
 
 type Answered = { status?: number; body: unknown };

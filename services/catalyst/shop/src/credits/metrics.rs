@@ -46,6 +46,28 @@ use tokio_util::sync::CancellationToken;
 use super::errors::ApiError;
 use super::store::Credits;
 
+const RECEIVED_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
+    "credits_wallet_flags_received_total",
+    "Wallet flag messages received by the leased listener before validation or retries.",
+    None,
+    &[],
+);
+
+pub(super) fn received_wallet_flag() {
+    RECEIVED_WALLET_FLAGS.handle([]).increment(1);
+}
+
+const STRAY_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
+    "credits_wallet_flags_ignored_total",
+    "Wallet flag notifications ignored by this serving replica in API-only mode.",
+    None,
+    &[],
+);
+
+pub(super) fn stray_wallet_flag() {
+    STRAY_WALLET_FLAGS.handle([]).increment(1);
+}
+
 const PURCHASES: CounterFamily<1> = CounterFamily::new(
     "credits_purchases_total",
     "Settled-payment events the Stripe webhook processed, by outcome.",
@@ -126,6 +148,8 @@ const REVOCATIONS_PENDING: GaugeFamily<0> = GaugeFamily::new(
 );
 
 pub const FAMILIES: &[Descriptor] = &[
+    RECEIVED_WALLET_FLAGS.descriptor,
+    STRAY_WALLET_FLAGS.descriptor,
     PURCHASES.descriptor,
     PURCHASE_USD_CENTS.descriptor,
     PURCHASE_REVERSALS.descriptor,
@@ -279,12 +303,9 @@ pub fn revocations(sent: usize, confirmed: usize, failed: usize) {
     }
 }
 
-/// The gauges one leased job sets, cleared when the lease they were set
-/// under ends. The job owns one, built when it is spawned; [`Self::arm`] at
-/// each pass, with the pass's cancellation token (the lease session's,
-/// cancelled when the lease is lost, the run fails or the process stops),
-/// spawns one task per session that sets the gauges back to 0 once the
-/// session ends.
+/// A job arms one clear per lease or unleased process. Use the token
+/// spanning all passes. The dispatcher cancels a pass token when that pass
+/// finishes, while the gauges must remain visible until the lease ends.
 pub struct LeaseGauges {
     session: Mutex<Option<CancellationToken>>,
     clear: fn(),
@@ -303,7 +324,7 @@ impl LeaseGauges {
         Self::new(|| usage_index(false, Some(0.0)))
     }
 
-    /// The `credits-settlement` job's: the [`Snapshot`] gauges.
+    /// The settlement report owns the snapshot gauges for its lease.
     pub const fn settlement() -> Self {
         Self::new(|| Snapshot::default().record())
     }
@@ -333,7 +354,7 @@ pub fn usage_index(ready: bool, lag_seconds: Option<f64>) {
     }
 }
 
-/// The settlement gauges, from one read per settlement pass.
+/// The settlement gauges, from one read per settlement report pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub pledges_live: i64,
@@ -349,14 +370,14 @@ pub struct Snapshot {
 /// fold selects them (`settlement::CANDIDATES_SQL`). The live statuses are
 /// `authorize::LIVE_STATUSES` (a test holds them equal).
 pub(crate) const SNAPSHOT_SQL: &str = "SELECT \
-     (SELECT count(*) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledges_live, \
-     (SELECT COALESCE(sum(usd_cents), 0) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledged, \
+     count(*)::bigint AS pledges_live, COALESCE(sum(usd_cents), 0)::bigint AS pledged, \
      (SELECT count(*) FROM credits.usages u \
           JOIN credits.usage_index_cursor c ON c.chain_id = u.chain_id AND c.contract = u.contract \
           JOIN credits.authorizations a ON a.id = u.salt \
           LEFT JOIN credits.usage_settlements s ON s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index \
           WHERE c.folded_block IS NOT NULL AND u.block_number <= c.folded_block AND s.chain_id IS NULL)::bigint AS unpaid, \
-     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending";
+     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending \
+     FROM credits.authorizations WHERE status IN ('authorized', 'retired')";
 
 impl Snapshot {
     pub async fn read(credits: &Credits) -> Result<Self, ApiError> {

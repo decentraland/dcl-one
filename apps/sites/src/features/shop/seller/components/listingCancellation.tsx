@@ -1,0 +1,117 @@
+import { useEffect, useState } from "react";
+import { parseAbi } from "viem";
+import { explorerTxUrl } from "@shop/checkout/chain/explorer";
+import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { isPolygon, type ChainId } from "@shop/model/chain";
+import { pageLocks } from "@web-core/web-lock";
+import { DialogButton, DialogLinkButton } from "../../checkout/components/CheckoutDialog";
+import type { Block } from "../../market/components/tokenDialog";
+import { lookAtReceipt, useTxWatch } from "../../market/components/useTxWatch";
+import { readContract } from "../../market/lib/rpc";
+import { tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
+import { onChainTrade } from "../../market/lib/trades";
+import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS } from "../../market/lib/tx";
+import { fetchOwnTrade, orderGone, type ListingRef } from "../../market/purchase/ownListing";
+import {
+  canRetryCancellation, type CancellationAttempt, CancellationBusy, CancellationUnavailable, settleCancellation, useCancellationAttempt, withCancellation,
+} from "../../market/store/cancellationAttempts";
+
+type Token = { owner: string; chainId: number; contractAddress: string; tokenId: string };
+type Target = { key: string; lock: string; listing: ListingRef; market?: string };
+
+// Trade ids already name the signed venue, even when the index is down. On-chain slots belong to a specific book.
+export function cancellationTarget(token: Token, listing: ListingRef, market?: string): Target {
+  const lock = [token.chainId, token.owner.toLowerCase(), token.contractAddress.toLowerCase(), token.tokenId].join(":");
+  const key = JSON.stringify([lock, listing.kind, listing.kind === "order" ? market?.toLowerCase() : null, listing.id]);
+  return { key, lock, listing, market };
+}
+
+export const inProgress = "A request to remove this listing may still be in progress. Check My items before trying again.";
+function unavailable(editing = false) {
+  const consequence = editing ? "the price wasn't changed" : "nothing was sent";
+  const remedy = pageLocks() ? "Allow site storage and try again." : "Reload the page and try again, or use another browser.";
+  return `This browser can't check if a removal is already in progress, so ${consequence}. ${remedy}`;
+}
+
+export function cancellationFailure(error: unknown, editing = false): string | undefined {
+  if (error instanceof CancellationBusy) return inProgress;
+  if (error instanceof CancellationUnavailable) return unavailable(editing);
+}
+
+/** The caller runs one guarded cancellation. Never persist or replay the review or its signed payload. */
+export function removeOnce(target: Target, send: (onSubmitted: (hash: string) => void, reserveNonce: (nonce: bigint) => void) => Promise<string>, retry?: CancellationAttempt): Promise<string> {
+  return withCancellation(target.key, async ({ submitted, release, reserveNonce }) => {
+    try {
+      return await send(submitted, reserveNonce);
+    } catch (error) {
+      if (isTxPending(error)) submitted(error.txHash);
+      else if (!(error instanceof OutcomeUnknownError)) release();
+      throw error;
+    }
+  }, target.lock, retry);
+}
+
+const cancelled = parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]);
+
+async function ended(token: Token, { listing, market }: Target) {
+  if (listing.kind === "order") return !!market && orderGone(market, listing.id, token);
+  const trade = await fetchOwnTrade(listing.id, token.owner, token);
+  if (!trade) return false;
+  const keys = tradeSignatureKeys(onChainTrade(trade, token.owner) as unknown as OnChainTrade, trade.contract, token.chainId);
+  const reads = await Promise.allSettled(keys.map((key) => readContract({
+    chainId: token.chainId as ChainId, address: trade.contract, abi: cancelled, functionName: "cancelledSignatures", args: [key],
+  })));
+  return reads.some((read) => read.status === "fulfilled" && read.value === true);
+}
+
+/** A read can end a hold. It never advances a sale or asks the wallet for a signature. */
+export function useRemovalBlock(token: Token, target: Target | null, manage?: () => void): (Block & {
+  removed?: boolean; retry?: CancellationAttempt;
+}) | null {
+  const attempt = useCancellationAttempt(target?.key);
+  const watching = attempt?.status === "pending" || attempt?.status === "unknown";
+  const lock = watching && !manage ? target?.lock : undefined;
+  const [available, setAvailable] = useState<string>();
+  const id = watching ? attempt.attempt : undefined;
+  useEffect(() => {
+    if (!lock || !id) return;
+    let active = true;
+    const check = () => void canRetryCancellation(lock).then((free) => {
+      if (active) setAvailable(free ? id : undefined);
+    });
+    check();
+    const timer = setInterval(check, 2000);
+    return () => { active = false; clearInterval(timer); };
+  }, [lock, id]);
+  const chainId = token.chainId as ChainId;
+  useTxWatch(watching && target ? target.key + attempt.attempt + attempt.status : null, async () => {
+    if (!target || !watching) return "waiting";
+    const receipt = attempt.hash ? await lookAtReceipt(chainId, attempt.hash).catch(() => "waiting" as const) : "waiting";
+    const outcome = receipt !== "waiting" ? receipt : await bounded(ended(token, target), READ_TIMEOUT_MS) ? "confirmed" : "waiting";
+    if (outcome !== "confirmed" && outcome !== "reverted") return "waiting";
+    return await settleCancellation(target.key, attempt, outcome, target.lock) ? outcome : "waiting";
+  }, () => { /* The storage notification updates every open dialog. */ });
+  if (!target) return null;
+  if (attempt?.status === "confirmed") return {
+    removed: true,
+    text: manage ? "The old listing was removed. Check My items to see if this item is listed at a new price." : "This listing was removed. Check My items for any other listings.",
+  };
+  const url = watching && attempt.hash ? explorerTxUrl(chainId, attempt.hash) : null;
+  if (watching) {
+    const retry = !manage && available === id && pageLocks() ? attempt : undefined;
+    return {
+      retry,
+      closeLabel: "Close",
+      text: retry ? <>{retry.hash
+        ? "The network hasn't confirmed the earlier request to remove this listing."
+        : "We couldn't tell if an earlier request to remove this listing was sent."} Check My items first. If the item is still for sale, you can try again.
+        {target.listing.kind === "order" || !isPolygon(token.chainId) ? " If the earlier request also goes through, you may pay the network fee twice." : null}</> : inProgress,
+      action: <>
+        {url ? <DialogLinkButton variant="secondary" href={url} target="_blank" rel="noreferrer">View transaction</DialogLinkButton> : null}
+        {manage ? <DialogButton variant="primary" onClick={manage}>Manage listings</DialogButton> : null}
+      </>,
+    };
+  }
+  if (attempt?.status === "unavailable" || !pageLocks()) return { text: unavailable() };
+  return null;
+}

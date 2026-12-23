@@ -5,6 +5,8 @@
 import figma from 'figma'
 const instance = figma.selectedInstance
 
+// Tag draws the rating's letter only and has one size: the word (`label`) and the mobile size (`viewport`) have no
+// prop, so the resolver reports both as unmapped.
 const variant = instance.getEnum('rating', {
   teen: 'teen',
   adult: 'adult',

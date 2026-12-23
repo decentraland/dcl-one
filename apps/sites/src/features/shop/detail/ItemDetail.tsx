@@ -14,6 +14,7 @@ import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { OfferEntry } from "../market/components/OfferEntry";
+import { useEmailTrading, useTradesOnEthereum } from "../market/emailTrading";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
@@ -361,9 +362,12 @@ export default function ItemDetail() {
   }, []);
 
   const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
-  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA: by the
-  // token's own row, never by the placeholder shown until it is read.
-  const sendsOnEthereum = useSendsOnEthereum(isTokenRoute ? tokenQ.data?.chainId : null);
+  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA, and so does
+  // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
+  // below), never by the placeholder shown until it is read.
+  const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
+  const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
+  const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
   const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
@@ -652,6 +656,11 @@ export default function ItemDetail() {
   // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
+  // An email account sells, re-prices and takes down its own Polygon wearable or emote here while the web Shop lets it
+  // (`dapps-shop-email-trading`), and accepts offers on it, and on its token on Ethereum; the links of the token's other
+  // Marketplace pages stay a web3 wallet's.
+  const tradesOnEthereum = useTradesOnEthereum(isTokenRoute ? current : null);
+  const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
   // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
@@ -663,26 +672,30 @@ export default function ItemDetail() {
   const orderQuote = offer ? offerQuote(offer, "mana") : null;
   // The token an email account buys here, as the page prices it: its classic order, or the trade the node quoted.
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
+  // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
+  const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
   const onEthereum = useEthereumPay({
+    // LAND's own page (LandBranch) follows its purchases.
+    token: isTokenRoute && !tokenIsLand && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
-      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && (legacyOrder || listingRef.tradeId)
+      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
         ? {
             tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
             chainId: current.chainId,
             contractAddress,
             tokenId: routeTokenId,
-            // The order's own price is what is paid; the page shows the node's quote for it.
-            price: (legacyOrder ? BigInt(legacyOrder.price) : ethereumPrice) as ManaWei,
+            orderId: legacyOrder?.id ?? null,
+            price: ethereumPays,
             quoted: ethereumPrice,
             marketplaceAddress: legacyOrder?.marketplaceAddress,
           }
         : null,
     manaQuote: legacyOrder ? null : ethereumPrice,
-    subject: current.category === "ens" ? "This NAME" : "This item",
+    subject: "This item",
     item: {
       // The copy being bought, as the page's heading names it: no wallet window says which one.
       name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
-      kind: current.category === "ens" ? "NAME" : current.category === "emote" ? "Emote" : "Wearable",
+      kind: current.category === "emote" ? "Emote" : "Wearable",
       image: current.thumbnail,
       rarity: knownRarity(current.rarity),
     },
@@ -813,8 +826,12 @@ export default function ItemDetail() {
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
-  // editing and taking a listing down stay web3 until a web2 seller is told the sale pays MANA, not Credits.
+  // editing and taking a listing down are a web3 wallet's, and an email account's where it may trade (`emailTrades`).
   const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
+  const canSell = marketplaceWeb3 || emailTrades;
+  const canAccept = canSell || tradesOnEthereum;
+  // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
+  const canRemove = canSell || (sendsOnEthereum && !!listingRef.tradeId);
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -1073,15 +1090,15 @@ export default function ItemDetail() {
                             </div>
                           </div>
                         ) : null}
-                        {marketplaceWeb3 ? (
-                          <>
-                            <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
-                              {pdpText("itemDetail.editPrice")}
-                            </LinkButton>
-                            <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
-                              {t("itemDetail.manageCancel")}
-                            </LinkButton>
-                          </>
+                        {canSell ? (
+                          <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
+                            {pdpText("itemDetail.editPrice")}
+                          </LinkButton>
+                        ) : null}
+                        {canRemove ? (
+                          <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
+                            {t("itemDetail.manageCancel")}
+                          </LinkButton>
                         ) : null}
                       </>
                     ) : (
@@ -1091,7 +1108,7 @@ export default function ItemDetail() {
                             {t("itemDetail.manageTransfer")}
                           </LinkButton>
                         ) : null}
-                        {marketplaceWeb3 ? (
+                        {canSell ? (
                           <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
                             {pdpText("itemDetail.resell")}
                           </LinkButton>
@@ -1101,10 +1118,10 @@ export default function ItemDetail() {
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {marketplaceWeb3 ? (
+                  {canAccept ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
-                      <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
+                      {marketplaceWeb3 ? <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link> : null}
                     </div>
                   ) : null}
                 </section>
@@ -1177,6 +1194,12 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
+                  {onEthereum.underWay ? (
+                    // Nothing is on sale any more, and what this account sent for it hasn't ended.
+                    <Button size="lg" onClick={onEthereum.open} data-testid="cta-view-purchase">
+                      {pdpText("itemDetail.viewPurchase")}
+                    </Button>
+                  ) : null}
                   {pageItemId || offersResale ? (
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}

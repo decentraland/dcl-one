@@ -41,8 +41,7 @@ pub struct HeadIkRig {
     /// `[upper_chest, neck, head]`). Each entry is `(bone, yaw_weight,
     /// pitch_weight)`; weights per axis sum to ~1 across the chain so the
     /// total swing is preserved. Spine takes more yaw, head takes more
-    /// pitch — matches Unity's TwistChain split without needing a generic
-    /// chain solver.
+    /// pitch.
     chain: Vec<(Entity, f32, f32)>,
     /// Smoothed yaw stored as an offset from the avatar's body forward
     /// (DCL convention). Storing relative — not absolute world yaw — means
@@ -56,6 +55,17 @@ pub struct HeadIkRig {
     /// direction along with it for a frame or two while the smoother
     /// catches up.
     prev_dcl_avatar_yaw: Option<f32>,
+}
+
+#[cfg(all(test, feature = "explorer"))]
+pub(super) fn test_rig() -> HeadIkRig {
+    HeadIkRig {
+        head: Entity::PLACEHOLDER,
+        chain: vec![],
+        yaw_offset_deg: 0.,
+        pitch_deg: 0.,
+        prev_dcl_avatar_yaw: None,
+    }
 }
 
 /// Exponential-smoothing time constant (seconds) — time for the smoothed
@@ -113,7 +123,7 @@ fn smooth_angle(current: f32, target: f32, alpha: f32) -> f32 {
     current + wrap_180(target - current) * alpha
 }
 
-fn cache_head_ik_rig(
+pub(super) fn cache_head_ik_rig(
     mut commands: Commands,
     needs_rig: Query<(Entity, &AttachPoints), (With<AvatarShape>, Without<HeadIkRig>)>,
     has_rig: Query<(Entity, &HeadIkRig), With<AvatarShape>>,
@@ -177,8 +187,15 @@ fn cache_head_ik_rig(
 /// before animation runs, so a clip with no track for a bone leaves it at
 /// rest instead of holding the previous frame's swing — the swing is only
 /// ever applied once.
-fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Transform>) {
-    for rig in &rigs {
+fn reset_head_ik_chain(
+    rigs: Query<(Entity, &HeadIkRig)>,
+    clock: crate::PoseClock,
+    mut transforms: Query<&mut Transform>,
+) {
+    for (root, rig) in &rigs {
+        if clock.delta(root).is_none() {
+            continue;
+        }
         for &(bone, _, _) in &rig.chain {
             if let Ok(mut t) = transforms.get_mut(bone) {
                 t.rotation = Quat::IDENTITY;
@@ -187,8 +204,8 @@ fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Trans
     }
 }
 
-fn apply_head_ik(
-    time: Res<Time>,
+pub(super) fn apply_head_ik(
+    clock: crate::PoseClock,
     config: Res<HeadIkConfig>,
     mut avatars: Query<
         (
@@ -197,6 +214,8 @@ fn apply_head_ik(
             &HeadSync,
             &PointAtSync,
             Option<(&ActiveEmote, &MaskedEmote)>,
+            Option<&crate::remote_ik::RemoteIk>,
+            Has<crate::pause_hidden::PausedAnimation>,
         ),
         With<AvatarShape>,
     >,
@@ -213,16 +232,22 @@ fn apply_head_ik(
         }
         return;
     }
-    let dt = time.delta_secs();
-    let alpha = if dt > 0.0 {
-        1.0 - (-dt / config.smooth_seconds).exp()
-    } else {
-        0.0
-    };
-
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
 
-    for (avatar_entity, mut rig, head_sync, point_at, emotes) in &mut avatars {
+    for (avatar_entity, mut rig, head_sync, point_at, emotes, remote, paused) in &mut avatars {
+        let fading = remote.is_some_and(|r| !r.selected);
+        if (paused && remote.is_some())
+            || (fading && rig.yaw_offset_deg.abs() < 0.01 && rig.pitch_deg.abs() < 0.01)
+        {
+            rig.yaw_offset_deg = 0.;
+            rig.pitch_deg = 0.;
+            rig.prev_dcl_avatar_yaw = None;
+            continue;
+        }
+        let Some(dt) = clock.delta(avatar_entity) else {
+            continue;
+        };
+
         // Avatar body forward (DCL convention: sign-flipped Y from bevy
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.
@@ -232,13 +257,20 @@ fn apply_head_ik(
         let bevy_yaw = avatar_global.rotation().to_euler(EulerRot::YXZ).0;
         let dcl_avatar_yaw = -bevy_yaw.to_degrees();
 
+        let alpha = if dt > 0.0 {
+            1.0 - (-dt / config.smooth_seconds).exp()
+        } else {
+            0.0
+        };
+
         // Subtract the body's frame-to-frame rotation from the stored
         // yaw offset before smoothing. The offset is body-relative, so a
         // body rotation of Δ should appear in the offset as −Δ to keep the
         // head's world direction unchanged. Without this the smoother lags
         // by τ behind the body and the head briefly looks past the target
         // during a fast point-at body rotation.
-        if let Some(prev) = rig.prev_dcl_avatar_yaw {
+        // Body turns must not keep adding yaw during a fade to neutral.
+        if let Some(prev) = rig.prev_dcl_avatar_yaw.filter(|_| !fading) {
             let body_delta = wrap_180(dcl_avatar_yaw - prev);
             rig.yaw_offset_deg = wrap_180(rig.yaw_offset_deg - body_delta);
         }
@@ -286,10 +318,10 @@ fn apply_head_ik(
         // stays within the reachable cone; otherwise the target is the
         // neutral (zero offset, level) pose. Both blend-in and blend-out
         // flow through the same smoothing path below. An emote (full or
-        // upper body) owns the head (as unity's HeadIK gate), so it releases
-        // the gaze.
+        // upper body) owns the head, so it releases the gaze.
         let yaw_dev = wrap_180(gaze_yaw_deg - dcl_avatar_yaw);
-        let active = gaze_active
+        let active = !fading
+            && gaze_active
             && yaw_dev.abs() <= config.yaw_reset
             && !emotes.is_some_and(|(active, masked)| is_emoting(active, masked));
         let (target_yaw_offset, target_pitch) = if active {
@@ -348,5 +380,210 @@ fn apply_head_ik(
         if let Ok(mut t) = transforms.get_mut(bone) {
             t.rotation = rot;
         }
+    }
+}
+
+#[cfg(all(test, feature = "explorer"))]
+mod tests {
+    use super::*;
+    use common::structs::{ForeignAvatar, PrimaryCamera};
+
+    #[test]
+    fn held_head_waits_for_the_accumulated_pose_time() {
+        use crate::pose_lod::PoseCadence;
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<HeadIkConfig>()
+            .add_systems(Update, (reset_head_ik_chain, apply_head_ik).chain());
+        let root = app
+            .world_mut()
+            .spawn((
+                AvatarShape(default()),
+                Transform::default(),
+                HeadSync::default(),
+                PointAtSync::default(),
+                PoseCadence::held(),
+            ))
+            .id();
+        let rotation = Quat::from_rotation_y(0.5);
+        let head = app
+            .world_mut()
+            .spawn((Transform::from_rotation(rotation), ChildOf(root)))
+            .id();
+        app.world_mut().entity_mut(root).insert(HeadIkRig {
+            head,
+            chain: vec![(head, 1., 1.)],
+            yaw_offset_deg: 20.,
+            pitch_deg: 0.,
+            prev_dcl_avatar_yaw: None,
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(head).unwrap().rotation,
+            rotation
+        );
+        assert_eq!(
+            app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg,
+            20.
+        );
+        app.world_mut().get_mut::<PoseCadence>(root).unwrap().delta = Some(SMOOTH_TAU);
+        app.update();
+        assert!(
+            (app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg
+                - 20. / std::f32::consts::E)
+                .abs()
+                < 0.001
+        );
+    }
+
+    fn fading_gaze() -> (App, Entity, Entity, f32) {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<common::structs::AppConfig>()
+            .add_plugins((
+                crate::remote_ik::RemoteIkPlugin,
+                HeadIkPlugin,
+                crate::pause_hidden::PauseHiddenAvatarsPlugin,
+            ))
+            .insert_resource(crate::remote_ik::IkLimit(1));
+        for x in [47., 48.] {
+            app.world_mut().spawn((
+                ForeignAvatar,
+                crate::head_ik::test_rig(),
+                GlobalTransform::from_xyz(x, 0., 0.),
+            ));
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(100));
+        let root = app
+            .world_mut()
+            .spawn((
+                ForeignAvatar,
+                AvatarShape(Default::default()),
+                Transform::default(),
+                HeadSync {
+                    yaw_enabled: true,
+                    yaw_deg: 30.,
+                    ..default()
+                },
+                PointAtSync::default(),
+            ))
+            .id();
+        let head = app
+            .world_mut()
+            .spawn((Transform::default(), ChildOf(root)))
+            .id();
+        app.world_mut().entity_mut(root).insert(HeadIkRig {
+            head,
+            chain: vec![(head, 1., 1.)],
+            yaw_offset_deg: 0.,
+            pitch_deg: 0.,
+            prev_dcl_avatar_yaw: None,
+        });
+        let camera = app
+            .world_mut()
+            .spawn((PrimaryCamera::default(), Transform::from_xyz(23., 0., 0.)))
+            .id();
+        app.update();
+        let yaw = |app: &App| app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg;
+        let initial = yaw(&app);
+        assert!(initial.abs() > 1.);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_xyz(25., 0., 0.));
+        app.update();
+        let fading = yaw(&app);
+        assert!(fading.abs() > 0. && fading.abs() < initial.abs());
+        (app, root, camera, fading.abs())
+    }
+
+    fn gaze(app: &App, root: Entity) -> f32 {
+        app.world()
+            .get::<HeadIkRig>(root)
+            .unwrap()
+            .yaw_offset_deg
+            .abs()
+    }
+
+    #[test]
+    fn gaze_resets_when_hidden_mid_fade() {
+        let (mut app, root, camera, _) = fading_gaze();
+        let (build, _) =
+            crate::pause_hidden::tests::spawn_build(&mut app, root, InheritedVisibility::HIDDEN);
+        app.update();
+        assert!(app
+            .world()
+            .get::<crate::pause_hidden::PausedAnimation>(root)
+            .is_some());
+        assert_eq!(gaze(&app, root), 0.);
+        app.world_mut()
+            .entity_mut(build)
+            .insert(InheritedVisibility::VISIBLE);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::default());
+        app.update();
+        assert!(gaze(&app, root) > 1.);
+    }
+
+    #[test]
+    fn gaze_recovers_on_camera_loss_mid_fade() {
+        let (mut app, root, camera, fading) = fading_gaze();
+        app.world_mut().despawn(camera);
+        app.update();
+        assert!(gaze(&app, root) > fading);
+    }
+
+    #[test]
+    fn gaze_recovers_on_return_and_override_then_resets_on_rebuild() {
+        let (mut app, root, camera, fading) = fading_gaze();
+        let yaw = |app: &App| gaze(app, root);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_xyz(22.5, 0., 0.));
+        app.update();
+        assert!(yaw(&app).abs() > fading.abs());
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_xyz(26., 0., 0.));
+        app.update();
+        let before_override = yaw(&app).abs();
+        assert!(before_override > 0.);
+        app.world_mut()
+            .resource_mut::<crate::remote_ik::IkLimit>()
+            .0 = 0;
+        app.update();
+        assert!(yaw(&app).abs() > before_override);
+        app.world_mut()
+            .resource_mut::<crate::remote_ik::IkLimit>()
+            .0 = 1;
+        app.update();
+        assert!(yaw(&app).abs() > 0.);
+        let replacement = app
+            .world_mut()
+            .spawn((Transform::default(), ChildOf(root)))
+            .id();
+        app.world_mut().entity_mut(root).insert(HeadIkRig {
+            head: replacement,
+            chain: vec![(replacement, 1., 1.)],
+            yaw_offset_deg: 0.,
+            pitch_deg: 0.,
+            prev_dcl_avatar_yaw: None,
+        });
+        app.update();
+        assert_eq!(yaw(&app), 0.);
+        let head = replacement;
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_xyz(24., 0., 0.));
+        for _ in 0..15 {
+            app.update();
+        }
+        assert_eq!(yaw(&app), 0.);
+        assert_eq!(
+            app.world().get::<Transform>(head).unwrap().rotation,
+            Quat::IDENTITY
+        );
     }
 }

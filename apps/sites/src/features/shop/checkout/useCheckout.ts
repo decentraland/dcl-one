@@ -40,6 +40,18 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
 
+// A status check cannot recover the original relay headers. Keep the wait only while that payment is unresolved.
+function watchedResults(prev: Record<string, GroupResult>, next: Record<string, GroupResult>) {
+  const merged = { ...prev, ...next };
+  for (const [key, result] of Object.entries(next)) {
+    const old = prev[key];
+    if (result.status === "pending" && !result.wait && old?.status === "pending" && old.wait) {
+      merged[key] = { ...result, wait: old.wait };
+    }
+  }
+  return merged;
+}
+
 /** The blocker of a cart the credit balance does not cover: the summary offers a top-up instead of stating it. */
 export const CREDITS_SHORT = "Your Credits balance doesn't cover the Credits part of this cart.";
 
@@ -133,6 +145,8 @@ export type CheckoutView = {
   offers: Record<string, PurchaseOffer | null>;
   views: Record<string, PaymentPresentation | null>;
   partition: CartPartition | null;
+  /** No line still in the cart was already sent or paid, so a confirmation buys all of what `partition` prices. */
+  buysWholeCart: boolean;
   refusedByLine: Record<string, LineRefusal>;
   review: ReviewState;
   /** The lines (with their quantities and methods) the last finished price check priced (`revalidationIdentity`). */
@@ -759,7 +773,7 @@ export function useCheckout(
     async (state: PurchaseState, d: CheckoutDeps) => {
       const out: Record<string, GroupResult> = {};
       for (const g of state.groups) if (g.status === "submitted" || g.status === "pending") out[g.keyId] = await watchGroup(d, g);
-      setResults((prev) => ({ ...prev, ...out }));
+      setResults((prev) => watchedResults(prev, out));
       finish(inFlightGroups, out, new Map());
     },
     [inFlightGroups, finish],
@@ -799,7 +813,7 @@ export function useCheckout(
       // A group with a line settlement left out doesn't run (runGroup skips it), so the review keeps only those that do.
       narrowReview(reviewedCart.current, groups.filter((g) => g.lineIds.every((id) => resolved.has(id))));
       const out = await resumeCheckout(d, state, groups, resolved);
-      setResults((prev) => ({ ...prev, ...out }));
+      setResults((prev) => watchedResults(prev, out));
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
@@ -830,7 +844,7 @@ export function useCheckout(
       if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(`${g.keyId}:${g.attempts}`)) continue;
       watched.current.add(`${g.keyId}:${g.attempts}`);
       void watchGroup(d, g).then((r) => {
-        setResults((prev) => ({ ...prev, [g.keyId]: r }));
+        setResults((prev) => watchedResults(prev, { [g.keyId]: r }));
         if (r.status !== "confirmed") return;
         if (runningNow.current) {
           // a run is under way: its own finish receipts the group, from the stored record, and removes its lines
@@ -888,6 +902,7 @@ export function useCheckout(
     offers,
     views,
     partition,
+    buysWholeCart: buyPartition === partition,
     refusedByLine,
     review,
     changesByLine,

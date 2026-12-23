@@ -226,7 +226,7 @@ describe('when a host turns the tips on', () => {
     const names: (string | null)[] = []
     for (const balance of balances) {
       const user = userEvent.setup()
-      const mark = balance.querySelector('svg')!
+      const mark = balance.querySelector('img, svg')!
       await user.hover(mark)
       names.push(screen.getByRole('tooltip').textContent)
       await user.unhover(mark)

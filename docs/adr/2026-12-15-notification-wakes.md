@@ -8,20 +8,37 @@ a range in a durable index. They register handlers for those inputs.
 The dispatcher runs the handlers when the shared PostgreSQL listener
 receives a topic or the next deadline arrives. No process starts per event.
 
-The 23 former periodic registrations are now handlers. Each has one
-pending signal and at most one pass in flight. A single scheduler polls
-the active passes concurrently and sleeps until the next deadline or
-signal. Asynchronous network waits, handler panics and retry delays leave
+The dispatcher supports 24 handlers with wake sources and six scheduled
+handlers for Credits reminders and summaries, badge recounts, presence
+sweeps, broadcast retention and [Camera event repair](2026-12-17-camera-upload-publication.md). Each handler has at most one pass in
+flight. A handler with a wake source can keep one pending signal.
+A single scheduler polls active passes concurrently and sleeps until
+the next deadline or signal. Network waits, panics and retry delays leave
 other handlers runnable. All handlers share a Tokio task. Synchronous
 blocking or CPU-heavy work would stall them all, so handlers must yield
 and move blocking computation to a blocking pool. On shutdown the
 dispatcher releases idle leases immediately and releases each remaining
 lease when its pass finishes, within the server's shutdown budget.
 
+A handler that stops cooperatively during shutdown or after losing its
+lease returns an I/O error with `std::io::ErrorKind::Interrupted`. In both
+cases the dispatcher preserves the pass count, last error and failure
+count. On lease loss it also drops the guard and returns the handler to
+standby.
+
+Use `JobContext::interruptible` only for operations that are safe to drop
+and retry. A durable, deduplicated insert qualifies when the consumer
+also polls the queue. For example, if the Credits daily summary commits
+just before cancellation, the wake and progress message may be lost.
+The next alerts pass still finds the row, and retrying the insert cannot
+queue a duplicate. For an external send, finish the current effect and
+record its outcome before stopping.
+
 ## Channels and delivery
 
 | Source | Decision and result |
 | --- | --- |
+| Builder publication terms | The API stores the acceptance and attempts delivery. After a retryable failure, settlement starts a best-effort wake for `builder-terms-forward` without delaying the response. The handler keeps the original lease, row claims and retry limits. It follows the earliest deadline, checking again in one to sixty seconds while work remains and every five minutes when idle to recover missed signals and abandoned claims. |
 | Social inbox | The producer commits the notice and its email decision together. Visible notices are readable immediately. The email handler checks templates, consent and signing before sending. A LAND transfer has no email template. |
 | Community voice | The dispatcher checks the persisted room generation and current room state before sending an ended event to the selected audience through the existing RPC and WebSocket streams. Peer replicas deliver to their own sockets. |
 | Shop availability and Credits purchases | The dispatcher drains separate email queues. Waitlist cancellation, payment reversal and sender eligibility stay specific to each queue. |

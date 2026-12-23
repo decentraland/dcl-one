@@ -13,8 +13,7 @@
 //! upstream miss is remembered for a minute. Read-through accepts the four
 //! upload formats plus AVIF. The bytes determine the response and indexed
 //! media type even when the bucket sends an incorrect or generic header.
-//! The read-through runs where the old one did: when the events catalogue is
-//! mirrored (`EVENTS_MIRROR_UPSTREAM`), from `EVENTS_POSTER_UPSTREAM_URL`.
+//! Set `EVENTS_POSTER_UPSTREAM_URL` to enable this fallback independently of imports.
 //! Local uploads (`origin = 'local'`, the old `<sha256>.<ext>` names) are
 //! rows of the same index, written by the events write routes.
 
@@ -35,7 +34,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 use super::Shared;
-use super::mirror::{self, Conditional};
+use super::mirror;
 
 /// The vhost this bucket answered on, and the gateway prefix it maps to.
 pub const HOST_PREFIX: &str = "events-assets-099ac00";
@@ -199,6 +198,29 @@ async fn lookup(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Option
     }
 }
 
+/// The bucket may return 403 for an absent object when listing is disabled.
+async fn fetch(state: &Shared, url: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let target = state.settings.guarded_url(url)?;
+    let response = state
+        .http
+        .get(target)
+        .timeout(FETCH_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("{}: request failed", mirror::shown(url)))?;
+    let status = response.status();
+    if matches!(status.as_u16(), 403 | 404 | 410) {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        anyhow::bail!("{} answered {status}", mirror::shown(url));
+    }
+    let body = crate::http::read_body_capped(response, BODY_CAP)
+        .await
+        .with_context(|| format!("{}: reading the body", mirror::shown(url)))?;
+    Ok(Some(body))
+}
+
 /// The index, then (once per name at a time) the upstream bucket.
 pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Served> {
     if let Some(hit) = lookup(state, kind, file).await? {
@@ -218,47 +240,42 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
             return Ok(hit);
         }
         let url = format!("{}/{}/{file}", upstream.trim_end_matches('/'), kind.as_str());
-        match mirror::fetch_conditional(&state.http, &state.settings, &url, None, None, BODY_CAP, FETCH_TIMEOUT, mirror::Reach::Public).await? {
-            Conditional::Fetched { body, .. } => {
-                let content_type = sniff(&body)
-                    .or_else(|| avif_file_type(&body).then_some("image/avif"))
-                    .with_context(|| format!("{} is not a poster image", mirror::shown(&url)))?;
-                let body = Bytes::from(body);
-                let cid = {
-                    let body = body.clone();
-                    tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body)).await.context("poster hash task")?
-                };
-                let storage = &state.content.storage;
-                if !storage.exist(&cid).await.context("probing the poster blob")? {
-                    storage.store(&cid, body.clone()).await.context("storing the poster blob")?;
-                }
-                sqlx::query(
-                    "INSERT INTO explore.poster (kind, file, blob_cid, content_type, byte_size, origin, fetched_at)
-                     VALUES ($1, $2, $3, $4, $5, 'upstream', timezone('UTC', now()))
-                     ON CONFLICT (kind, file) DO UPDATE
-                     SET blob_cid = EXCLUDED.blob_cid, content_type = EXCLUDED.content_type,
-                         byte_size = EXCLUDED.byte_size, fetched_at = EXCLUDED.fetched_at
-                     WHERE explore.poster.origin = 'upstream'",
-                )
-                .bind(kind.as_str())
-                .bind(file)
-                .bind(&cid)
-                .bind(content_type)
-                .bind(crate::casts::len_i64(body.len()))
-                .execute(&state.pool)
-                .await
-                .context("recording explore.poster")?;
-                if storage.check(&cid).await?.is_none() {
-                    return Ok(Served::Miss);
-                }
-                Ok(Served::Hit { body, content_type: content_type.to_owned(), cid })
-            }
-            Conditional::Missing(_) => {
-                state.posters.remember_miss(key.clone());
-                Ok(Served::Miss)
-            }
-            Conditional::NotModified => anyhow::bail!("{} answered 304 to an unconditional GET", mirror::shown(&url)),
+        let Some(body) = fetch(state, &url).await? else {
+            state.posters.remember_miss(key.clone());
+            return Ok(Served::Miss);
+        };
+        let content_type = sniff(&body)
+            .or_else(|| avif_file_type(&body).then_some("image/avif"))
+            .with_context(|| format!("{} is not a poster image", mirror::shown(&url)))?;
+        let body = Bytes::from(body);
+        let cid = {
+            let body = body.clone();
+            tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body)).await.context("poster hash task")?
+        };
+        let storage = &state.content.storage;
+        if !storage.published(&cid).await.context("probing the poster blob")? {
+            storage.store(&cid, body.clone()).await.context("storing the poster blob")?;
         }
+        sqlx::query(
+            "INSERT INTO explore.poster (kind, file, blob_cid, content_type, byte_size, origin, fetched_at)
+             VALUES ($1, $2, $3, $4, $5, 'upstream', timezone('UTC', now()))
+             ON CONFLICT (kind, file) DO UPDATE
+             SET blob_cid = EXCLUDED.blob_cid, content_type = EXCLUDED.content_type,
+                 byte_size = EXCLUDED.byte_size, fetched_at = EXCLUDED.fetched_at
+             WHERE explore.poster.origin = 'upstream'",
+        )
+        .bind(kind.as_str())
+        .bind(file)
+        .bind(&cid)
+        .bind(content_type)
+        .bind(crate::casts::len_i64(body.len()))
+        .execute(&state.pool)
+        .await
+        .context("recording explore.poster")?;
+        if storage.check(&cid).await?.is_none() {
+            return Ok(Served::Miss);
+        }
+        Ok(Served::Hit { body, content_type: content_type.to_owned(), cid })
     }
     .await
 }
@@ -299,22 +316,31 @@ async fn answer(state: Shared, kind: Kind, file: String) -> Response {
         Ok(Served::Miss) => not_found(),
         Err(e) => {
             tracing::warn!(kind = kind.as_str(), file, error = %format!("{e:#}"), "poster read-through failed");
-            (
-                if e.downcast_ref::<crate::storage::StorageError>()
-                    .is_some_and(|error| {
-                        matches!(error, crate::storage::StorageError::Authority(_))
-                    })
-                {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::BAD_GATEWAY
-                },
-                [(header::CACHE_CONTROL, "no-store")],
-                axum::Json(json!({ "ok": false, "error": "the poster bucket could not be read" })),
-            )
-                .into_response()
+            read_through_error(&e)
         }
     }
+}
+
+fn read_through_error(error: &anyhow::Error) -> Response {
+    use crate::storage::StorageError;
+
+    let storage = error.downcast_ref::<StorageError>();
+    let retry = storage.is_some_and(StorageError::retryable_write);
+    let status = if retry || matches!(storage, Some(StorageError::Authority(_))) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    let response = (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(json!({ "ok": false, "error": "the poster bucket could not be read" })),
+    )
+        .into_response();
+    if retry {
+        return crate::storage::retry_later(response);
+    }
+    response
 }
 
 async fn get_poster(State(state): State<Shared>, Path(file): Path<String>) -> Response {
@@ -335,6 +361,20 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_poster_waiting_for_a_read_view_is_retryable_and_uncacheable() {
+        for context in ["probing the poster blob", "storing the poster blob"] {
+            let error = anyhow::Error::new(crate::storage::StorageError::NotVisible(
+                std::io::ErrorKind::NotFound.into(),
+            ))
+            .context(context);
+            let response = read_through_error(&error);
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+        }
+    }
 
     #[tokio::test]
     async fn stored_posters_use_one_authority_statement_and_sql_failure_is_uncacheable() {

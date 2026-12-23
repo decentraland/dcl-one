@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RpcError } from "../lib/rpc";
 import { broadcastOutcome } from "./chain";
 import { liveRecords, localRecordStore, RECORD_TTL_MS, RecordsUnreadableError, settleRecords, type SendRecord } from "./records";
-import { LOST_AFTER_MS, resolveRecords, standingOf } from "./resolve";
+import { LOST_AFTER_MS, nonceFor, resolveRecords, rivalOf, standingOf } from "./resolve";
 import { fakeChain, installChain, TEST_CHAIN, type FakeChain } from "./testing";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -15,6 +15,46 @@ const OTHER_HASH = `0x${"ef".repeat(32)}` as Hex;
 
 /** One record, resolved alone. */
 const resolveRecord = async (chainId: typeof TEST_CHAIN, account: string, one: SendRecord) => (await resolveRecords(chainId, account, [one], NOW))[0];
+
+describe("rivalOf", () => {
+  let chain: FakeChain;
+  let restore: () => void;
+  const LAND = `0x${"1a".repeat(20)}`;
+  const accepts = (offer: string, id = 7) => `${TEST_CHAIN}:action:acceptOffer:0x${"7a".repeat(20)}:${LAND}:${id}:0x${offer.repeat(32)}`;
+  const gives = `${TEST_CHAIN}:transfer:${LAND}:7:0x${"bb".repeat(20)}`;
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+    chain.minedNonce = 4n;
+    chain.pendingNonce = 4;
+  });
+  afterEach(() => restore());
+  const rival = (over: Partial<SendRecord>, purchase = accepts("01"), now = 1000) => rivalOf(TEST_CHAIN, ACCOUNT, [{ ...record, ...over }], purchase, now);
+
+  it("should find another send of the token the network has, or may be getting now", async () => {
+    expect(await rival({ purchase: accepts("02") })).toEqual({ hash: HASH, earlierTransfer: false });
+    expect(await rival({ purchase: gives })).toEqual({ hash: HASH, earlierTransfer: true });
+    expect(await rival({ purchase: accepts("02") }, gives)).toEqual({ hash: HASH, earlierTransfer: false });
+    chain.pendingNonce = 5;
+    expect(await rival({ purchase: accepts("02") }, accepts("01"), 1000 + LOST_AFTER_MS)).toEqual({ hash: HASH, earlierTransfer: false });
+  });
+
+  it("should find none once it ended, or was lost at the nonce this one takes", async () => {
+    expect(await rival({ purchase: accepts("02") }, accepts("01"), 1000 + LOST_AFTER_MS)).toBeNull();
+    chain.receipts.set(HASH, { status: 1, gasUsed: 1n, price: 1n, block: 99n });
+    expect(await rival({ purchase: accepts("02") })).toBeNull();
+  });
+
+  it.each([
+    ["this one's own", accepts("01")],
+    ["another token's", accepts("02", 77)],
+    ["a removal's", `${TEST_CHAIN}:action:unlist:0x${"7a".repeat(20)}:0x${"02".repeat(32)}`],
+    ["a purchase's", `${TEST_CHAIN}:name:juanito`],
+    ["another chain's", accepts("02").replace(`${TEST_CHAIN}:`, "77:")],
+  ])("should not count %s", async (_, purchase) => {
+    expect(await rival({ purchase })).toBeNull();
+  });
+});
 
 describe("resolveRecords", () => {
   let chain: FakeChain;
@@ -131,6 +171,71 @@ describe("standingOf", () => {
     await expect(standingOf(TEST_CHAIN, record, 5, record.sentAt + LOST_AFTER_MS)).resolves.toBe("known");
     chain.known.add(HASH);
     await expect(standingOf(TEST_CHAIN, record, 4, record.sentAt + LOST_AFTER_MS)).resolves.toBe("known");
+  });
+});
+
+describe("nonceFor", () => {
+  let chain: FakeChain;
+  let restore: () => void;
+  const TOKEN = `${TEST_CHAIN}:transfer:0x${"1a".repeat(20)}:7:`;
+  const TO_B = `${TOKEN}0x${"bb".repeat(20)}`;
+  const TO_C = `${TOKEN}0x${"cc".repeat(20)}`;
+  const CANCEL = `${TEST_CHAIN}:cancel:0x${"7a".repeat(20)}:0x${"ca".repeat(32)}`;
+  const at = (purchase: string, nonce: number, hash: Hex): SendRecord => ({ purchase, step: "buy", attempt: purchase, hash, nonce, maxFee: "1", sentAt: NOW - LOST_AFTER_MS });
+  /** An offer's cancel at 4 the node lost, and B's transfer at 5, above it. */
+  const cancel = at(CANCEL, 4, HASH);
+  const toB = at(TO_B, 5, OTHER_HASH);
+
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+  });
+
+  afterEach(() => restore());
+
+  it("should hold a transfer to somebody else at the lost step's nonce, whether the node still has the earlier one or not", async () => {
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [cancel, toB], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+    chain.known.add(OTHER_HASH);
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [cancel, toB], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+  });
+
+  it("should let the cancel, a purchase or another token's transfer take that nonce, which settles the earlier one", async () => {
+    chain.known.add(OTHER_HASH);
+    for (const purchase of [CANCEL, `${TEST_CHAIN}:name:juanito`, `${TEST_CHAIN}:transfer:0x${"1a".repeat(20)}:8:0x${"cc".repeat(20)}`])
+      await expect(nonceFor(TEST_CHAIN, ACCOUNT, [cancel, toB], purchase, NOW)).resolves.toEqual({ kind: "free", nonce: 4 });
+  });
+
+  it("should let it take the very nonce of an earlier one the node lost: only one of the two is mined there", async () => {
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [at(TO_B, 4, OTHER_HASH)], TO_C, NOW)).resolves.toEqual({ kind: "free", nonce: 4 });
+    // Once the nonce below is used, B's own is the one it takes.
+    chain.pendingNonce = 5;
+    chain.minedNonce = 5n;
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [{ ...cancel, outcome: "success", block: "90", settledAt: NOW }, toB], TO_C, NOW)).resolves.toEqual({ kind: "free", nonce: 5 });
+  });
+
+  it("should hold it behind one lost below the nonce it takes, which can still win that nonce", async () => {
+    // A node whose answers disagree: it knows another purchase's step at 4, while its pending count says 4.
+    chain.known.add(HASH);
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [at(TO_B, 4, OTHER_HASH), at(`${TEST_CHAIN}:name:juanito`, 4, HASH)], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+  });
+
+  it("should hold an acceptance and any other send of its token behind each other, in every order", async () => {
+    const accepts = (offer: string) => `${TEST_CHAIN}:action:acceptOffer:0x${"7a".repeat(20)}:0x${"1a".repeat(20)}:7:0x${offer.repeat(32)}`;
+    const [one, another] = [accepts("01"), accepts("02")];
+    chain.pendingNonce = 6;
+    for (const [open, next, earlierTransfer] of [[one, another, false], [another, one, false], [TO_B, one, true], [one, TO_B, false]] as const)
+      await expect(nonceFor(TEST_CHAIN, ACCOUNT, [at(open, 5, OTHER_HASH)], next, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer });
+    // Another token's goes, and so does anything else.
+    for (const next of [one.replace(":7:", ":8:"), CANCEL]) await expect(nonceFor(TEST_CHAIN, ACCOUNT, [at(another, 5, OTHER_HASH)], next, NOW)).resolves.toEqual({ kind: "free", nonce: 6 });
+  });
+
+  it("should say which wait is for an earlier transfer, and which for another purchase", async () => {
+    chain.pendingNonce = 6;
+    const purchase = at(`${TEST_CHAIN}:name:juanito`, 4, HASH);
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [purchase], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: HASH, earlierTransfer: false });
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [purchase, toB], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+    // Its own steps keep today's rule.
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [toB], TO_B, NOW)).resolves.toEqual({ kind: "taken" });
   });
 });
 
@@ -255,6 +360,8 @@ describe("the send records", () => {
     const data = new Map<string, string>();
     useStorage(working(data));
     expect(() => localRecordStore(() => now).write(ACCOUNT, [{ ...fresh, attempt: "" }])).toThrow(RecordsUnreadableError);
+    expect(() => localRecordStore(() => now).write(ACCOUNT, [{ ...fresh, token: 7 as never }])).toThrow(RecordsUnreadableError);
+    expect(() => localRecordStore(() => now).write(ACCOUNT, [{ ...fresh, dismissed: "yes" as never }])).toThrow(RecordsUnreadableError);
     expect(data.size).toBe(0);
   });
 
@@ -265,6 +372,8 @@ describe("the send records", () => {
     ["a revert", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"reverted","settledAt":1800000012000,"block":"26635278","fee":"510928000000000"}`],
     ["a dropped step", `{"purchase":"1:name:juanito","step":"reset","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"dropped","settledAt":1800000012000}`],
     ["a success with the price its review showed", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"price":"100000000000000000000","outcome":"success","settledAt":1800000012000,"block":"26635278"}`],
+    ["a trade with its token", `{"purchase":"1:trade:0x0f11e2b1d5b4a0ad3ba0a0a0a0a0a0a0a0a041cd:0xaa","token":"0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d:7","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000}`],
+    ["a lost step that was dismissed", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"dismissed":true}`],
     ["a refused step", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"refused"}`],
   ])("should still read a v1 record of %s", (_name, kept) => {
     useStorage(working(new Map([[KEY, `[${kept}]`]])));

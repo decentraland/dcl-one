@@ -1059,6 +1059,53 @@ async fn an_empty_recap_needs_both_trade_and_sale_publications_and_polygon_compl
 }
 
 #[tokio::test]
+async fn shadow_seeds_missing_lanes_once_and_resumes_from_each_cursor() {
+    let Some(db) = OwnDatabase::create("activity_seed").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    sqlx::query(
+        "INSERT INTO credits.shop_activity_progress(live,source,position)
+        VALUES(false,'matic:raw',12),(true,'matic:sale',8)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    for tip in [40, 42] {
+        chain::observe(pool, &s, ChainNet::Matic, 0, tip, 100)
+            .await
+            .unwrap();
+    }
+    let positions = async || {
+        sqlx::query_as::<_, (bool, String, i64)>(
+            "SELECT live,source,position FROM credits.shop_activity_progress
+             WHERE source LIKE 'matic:%' ORDER BY live,source",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let expected = |raw: i64, sale: i64| {
+        vec![
+            (false, String::from("matic:collection"), 40),
+            (false, String::from("matic:raw"), raw),
+            (false, String::from("matic:sale"), sale),
+            (true, String::from("matic:sale"), 8),
+        ]
+    };
+    assert_eq!(positions().await, expected(12, 40));
+
+    // Once the indexes publish, each ready lane can advance one 512-block page.
+    test_support::publish(pool, ChainNet::Matic, 1024).await;
+    chain::observe(pool, &s, ChainNet::Matic, 0, 1024, 100)
+        .await
+        .unwrap();
+    assert_eq!(positions().await, expected(12 + 512, 40 + 512));
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn receipt_siblings_move_independently_of_their_frozen_cards() {
     let Some(db) = OwnDatabase::create("activity_relocation").await else {
         return;
@@ -4604,10 +4651,11 @@ async fn original_deadline_survives_missing_intake_and_a_return_to_the_webhook()
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO credits.alerts(kind,dedupe_key,payload)
-            VALUES('pack_credited','old',$1)",
+            "INSERT INTO credits.alerts(kind,dedupe_key,payload,next_attempt_at)
+            VALUES('pack_credited','old',$1,$2)",
         )
         .bind(json!({"activityKey":"old","stripeEvent":"old"}))
+        .bind(time(at))
         .execute(pool)
         .await
         .unwrap();

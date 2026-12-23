@@ -35,8 +35,6 @@ describe('the purchase dialog', () => {
     const handlers = show({ step: 'method', items: [name], credits: { price: 94, balance: 700, pays: true }, mana: { price: 100n * wei, balance: 250n * wei, pays: true, network: 'ethereum' } })
     expect(screen.getByRole('heading', { name: 'Choose your payment method' })).toBeVisible()
     expect(screen.getByText('Ethereum MANA')).toBeVisible()
-    // A fixed price: no rate to Credits.
-    expect(screen.queryByText(/1 Credit =/)).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: /Ethereum MANA/ }))
     act(() => void vi.advanceTimersByTime(ARM_MS))
     fireEvent.click(screen.getByRole('button', { name: 'Buy name' }))
@@ -101,11 +99,14 @@ describe('the purchase dialog', () => {
     expect(h.onBuyCredits).toHaveBeenCalled()
   })
 
-  it('Processing: a spinner and nothing to press', () => {
+  it('Processing: the title and balance over the loading button, and nothing to press', () => {
     show({ step: 'processing', balance: 20 })
-    expect(screen.getByRole('dialog', { name: 'Buy Item' }).getAttribute('aria-busy')).toBe('true')
-    expect((screen.getByRole('button', { name: 'Processing...' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    const dialog = screen.getByRole('dialog', { name: 'Buy Item' })
+    expect(dialog.getAttribute('aria-busy')).toBe('true')
+    expect(dialog.textContent).toContain('Your Balance:20')
+    // The design's button in its loading state: the spinner in the CTA row, in place of a button.
+    expect(within(dialog).getByRole('status', { name: 'Processing your purchase' }).closest('[data-dialog-actions]')).not.toBeNull()
+    expect(within(dialog).queryAllByRole('button')).toEqual([])
   })
 
   it('Purchase successful: the item tagged NEW, CONTINUE SHOPPING or GO TO BACKPACK', () => {
@@ -386,18 +387,20 @@ describe('the purchase dialog', () => {
     it('shows the item, an option per currency with the balance and what it pays, the Credits picked first, and BUY pays with the one picked', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana })
-      const dialog = screen.getByRole('dialog', { name: 'Buy Item' })
-      // One item's card over the options: the balance and the price are the options', said once.
-      expect(dialog.textContent).not.toContain('Your Balance')
-      expect(within(screen.getByRole('group', { name: 'Golden Armor' })).queryByText('Price')).toBeNull()
+      const dialog = screen.getByRole('dialog', { name: 'Choose your payment method' })
+      // Both balances in the header, then the item as a row, as a cart's are, with no X.
+      expect(dialog.textContent).toContain('Your Balance:7007,000')
+      expect(screen.getByText('Golden Armor')).toBeVisible()
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
       expect(screen.getByRole('radiogroup', { name: 'Payment method' })).toBeInTheDocument()
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:700500')
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:7,0005,000')
       // A single item has no total under its options.
       expect(dialog.textContent).not.toContain('Total:')
       expect(box(/^Credits/).checked).toBe(true)
-      fireEvent.click(box(/^MANA/))
-      expect(box(/^MANA/).checked).toBe(true)
+      fireEvent.click(box(/^Polygon MANA/))
+      expect(box(/^Polygon MANA/).checked).toBe(true)
       expect(box(/^Credits/).checked).toBe(false)
       // Armed as BUY ITEM: a click the moment it appears pays nothing.
       fireEvent.click(buy())
@@ -417,7 +420,7 @@ describe('the purchase dialog', () => {
       arm()
       fireEvent.click(box(/^Credits/))
       expect(box(/^Credits/).checked).toBe(true)
-      expect(box(/^MANA/).checked).toBe(false)
+      expect(box(/^Polygon MANA/).checked).toBe(false)
       fireEvent.click(buy())
       expect(h.onPay).toHaveBeenCalledWith('credits')
     })
@@ -428,7 +431,7 @@ describe('the purchase dialog', () => {
       // A cart's list keeps the balance in the header.
       expect(dialog.textContent).toContain('Your Balance:70020,000')
       expect(dialog.textContent).toContain('Total: 2 Items1,000')
-      fireEvent.click(box(/^MANA/))
+      fireEvent.click(box(/^Polygon MANA/))
       expect(dialog.textContent).toContain('Total: 2 Items10,000')
       expect(buy('Buy items')).toBeInTheDocument()
     })
@@ -437,8 +440,24 @@ describe('the purchase dialog', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits: { price: 500, balance: 200, pays: false }, mana })
       expect(box(/^Credits/).disabled).toBe(true)
-      expect(option(/^Credits/)).toBe('CreditsCredits Balance:200500')
-      expect(box(/^MANA/).checked).toBe(true)
+      expect(option(/^Credits/)).toBe('CreditsCredits Balance:200Not enough Credits500')
+      expect(box(/^Polygon MANA/).checked).toBe(true)
+      arm()
+      fireEvent.click(buy())
+      expect(h.onPay).toHaveBeenCalledWith('mana')
+    })
+
+    it('shows the MANA row with its price and balance, and nothing more', () => {
+      show({ step: 'method', items: [item], credits, mana })
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:7,0005,000')
+    })
+
+    it('says nothing of a Credits balance it couldn’t read: the option off with a dash, MANA still picked', () => {
+      vi.useFakeTimers()
+      const h = show({ step: 'method', items: [item], credits: { price: 500, balance: null, pays: false }, mana })
+      expect(box(/^Credits/).disabled).toBe(true)
+      expect(option(/^Credits/)).toBe('CreditsCredits Balance:—500')
+      expect(box(/^Polygon MANA/).checked).toBe(true)
       arm()
       fireEvent.click(buy())
       expect(h.onPay).toHaveBeenCalledWith('mana')
@@ -447,8 +466,9 @@ describe('the purchase dialog', () => {
     it('shows the Credits off with no amount, and MANA with no rate, when the Credits can’t price it', () => {
       show({ step: 'method', items: [item], credits: { price: null, balance: 700, pays: false }, mana })
       expect(box(/^Credits/).disabled).toBe(true)
+      // No price is not too little: no "Not enough Credits".
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:700')
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,000')
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:7,0005,000')
     })
 
     describe('Credits and MANA together', () => {
@@ -465,9 +485,9 @@ describe('the purchase dialog', () => {
         vi.useFakeTimers()
         const h = show({ step: 'method', items: [item], credits: short, mana: enough, split })
         expect(box(/^Credits/).checked).toBe(true)
-        expect(box(/^MANA/).checked).toBe(true)
+        expect(box(/^Polygon MANA/).checked).toBe(true)
         expect(option(/^Credits/)).toBe('CreditsCredits Balance:2020')
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4003001 Credit = 10 MANA')
+        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,400300')
         arm()
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('split')
@@ -487,15 +507,15 @@ describe('the purchase dialog', () => {
         vi.useFakeTimers()
         const h = show({ step: 'method', items: [item], credits: short, mana: enough, split })
         arm()
-        fireEvent.click(box(/^MANA/))
+        fireEvent.click(box(/^Polygon MANA/))
         expect(box(/^Credits/).checked).toBe(true)
-        expect(box(/^MANA/).checked).toBe(false)
+        expect(box(/^Polygon MANA/).checked).toBe(false)
         expect(option(/^Credits/)).toBe('CreditsCredits Balance:2050')
         expect(buy().disabled).toBe(true)
-        fireEvent.click(box(/^MANA/))
+        fireEvent.click(box(/^Polygon MANA/))
         fireEvent.click(box(/^Credits/))
-        expect(box(/^MANA/).checked).toBe(true)
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4005001 Credit = 10 MANA')
+        expect(box(/^Polygon MANA/).checked).toBe(true)
+        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,400500')
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('mana')
       })
@@ -504,9 +524,9 @@ describe('the purchase dialog', () => {
         vi.useFakeTimers()
         const h = show({ step: 'method', items: [item], credits: short, mana: { ...enough, balance: 400n * MANA, pays: false }, split })
         arm()
-        expect(box(/^MANA/).disabled).toBe(false)
+        expect(box(/^Polygon MANA/).disabled).toBe(false)
         fireEvent.click(box(/^Credits/))
-        expect(box(/^MANA/).checked).toBe(true)
+        expect(box(/^Polygon MANA/).checked).toBe(true)
         expect(buy().disabled).toBe(true)
         fireEvent.click(buy())
         expect(h.onPay).not.toHaveBeenCalled()
@@ -520,9 +540,9 @@ describe('the purchase dialog', () => {
         arm()
         rerender(<ShopPurchaseDialog view={view(false)} onClose={vi.fn()} onPay={onPay} />)
         // Not together any more: radios again, none picked.
-        expect(radio(/^Credits/).checked || radio(/^MANA/).checked).toBe(false)
+        expect(radio(/^Credits/).checked || radio(/^Polygon MANA/).checked).toBe(false)
         rerender(<ShopPurchaseDialog view={view(true)} onClose={vi.fn()} onPay={onPay} />)
-        expect(box(/^Credits/).checked || box(/^MANA/).checked).toBe(false)
+        expect(box(/^Credits/).checked || box(/^Polygon MANA/).checked).toBe(false)
         expect(buy().disabled).toBe(true)
       })
 
@@ -534,19 +554,19 @@ describe('the purchase dialog', () => {
         const { rerender } = render(<ShopPurchaseDialog view={view()} onClose={vi.fn()} onPay={onPay} />)
         arm()
         // Credits alone, mid-way to another pick: it doesn't pay, so the new view drops it and BUY waits.
-        fireEvent.click(box(/^MANA/))
+        fireEvent.click(box(/^Polygon MANA/))
         rerender(<ShopPurchaseDialog view={view()} onClose={vi.fn()} onPay={onPay} />)
-        expect(box(/^Credits/).checked || box(/^MANA/).checked).toBe(false)
+        expect(box(/^Credits/).checked || box(/^Polygon MANA/).checked).toBe(false)
         expect(buy().disabled).toBe(true)
         fireEvent.click(box(/^Credits/))
-        fireEvent.click(box(/^MANA/))
+        fireEvent.click(box(/^Polygon MANA/))
         fireEvent.click(buy())
         expect(onPay).toHaveBeenLastCalledWith('split')
         // MANA alone pays the whole price, so the new view keeps it.
         fireEvent.click(box(/^Credits/))
         rerender(<ShopPurchaseDialog view={view()} onClose={vi.fn()} onPay={onPay} />)
         expect(box(/^Credits/).checked).toBe(false)
-        expect(box(/^MANA/).checked).toBe(true)
+        expect(box(/^Polygon MANA/).checked).toBe(true)
         fireEvent.click(buy())
         expect(onPay).toHaveBeenLastCalledWith('mana')
       })
@@ -554,9 +574,9 @@ describe('the purchase dialog', () => {
       it('keeps one pick at a time, as radios, where they aren’t offered together', () => {
         show({ step: 'method', items: [item], credits, mana })
         expect(screen.queryByRole('checkbox')).toBeNull()
-        fireEvent.click(radio(/^MANA/))
+        fireEvent.click(radio(/^Polygon MANA/))
         expect(radio(/^Credits/).checked).toBe(false)
-        expect(radio(/^MANA/).checked).toBe(true)
+        expect(radio(/^Polygon MANA/).checked).toBe(true)
       })
     })
 
@@ -577,8 +597,8 @@ describe('the purchase dialog', () => {
     it('shows MANA that can’t pay off, with what it would cost', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana: { ...mana, balance: 3n * MANA, pays: false } })
-      expect(box(/^MANA/).disabled).toBe(true)
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:35,0001 Credit = 10 MANA')
+      expect(box(/^Polygon MANA/).disabled).toBe(true)
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3Not enough MANA5,000')
       expect(box(/^Credits/).checked).toBe(true)
       arm()
       fireEvent.click(buy())
@@ -596,7 +616,7 @@ describe('the purchase dialog', () => {
 
     it('picks the buyer’s earlier pick again while it pays, and the Credits once it doesn’t', () => {
       show({ step: 'method', items: [item], credits, mana, initial: 'mana' })
-      expect(box(/^MANA/).checked).toBe(true)
+      expect(box(/^Polygon MANA/).checked).toBe(true)
       cleanup()
       show({ step: 'method', items: [item], credits, mana: { ...mana, pays: false }, initial: 'mana' })
       expect(box(/^Credits/).checked).toBe(true)
@@ -604,8 +624,8 @@ describe('the purchase dialog', () => {
 
     // A pick that stops paying is dropped, never moved: the same BUY must not spend another way than the buyer picked.
     it.each([
-      { picked: 'credits' as const, other: 'mana' as const, picks: /^Credits/, otherOption: /^MANA/ },
-      { picked: 'mana' as const, other: 'credits' as const, picks: /^MANA/, otherOption: /^Credits/ }
+      { picked: 'credits' as const, other: 'mana' as const, picks: /^Credits/, otherOption: /^Polygon MANA/ },
+      { picked: 'mana' as const, other: 'credits' as const, picks: /^Polygon MANA/, otherOption: /^Credits/ }
     ])('drops a $picked pick that stopped paying, with BUY armed, and spends only what the buyer picks next', ({ picked, other, picks, otherOption }) => {
       vi.useFakeTimers()
       const onPay = vi.fn()
@@ -622,7 +642,7 @@ describe('the purchase dialog', () => {
       arm()
       rerender(<ShopPurchaseDialog view={view(false)} onClose={vi.fn()} onPay={onPay} />)
       expect(box(/^Credits/).checked).toBe(false)
-      expect(box(/^MANA/).checked).toBe(false)
+      expect(box(/^Polygon MANA/).checked).toBe(false)
       expect(buy().disabled).toBe(true)
       fireEvent.click(buy())
       expect(onPay).not.toHaveBeenCalled()
@@ -639,53 +659,43 @@ describe('the purchase dialog', () => {
     })
   })
 
-  describe('one wearable or emote (the Preview layout)', () => {
+  describe('one wearable or emote', () => {
     afterEach(cleanup)
     const hat = { ...item, name: "Santa's Hat", rarity: 'mythic', creatorFace: 'https://img.test/face.png', thumbnail: 'https://img.test/hat.png' }
     const option = (name: RegExp) => (screen.getByRole('radio', { name }) as HTMLInputElement).closest('label')?.textContent
 
-    it('shows its card: the name, the rarity, the creator and the price, with an X that closes', () => {
-      const h = show({ step: 'confirm', items: [hat], balance: 700 })
-      const card = screen.getByRole('group', { name: "Santa's Hat" })
-      expect(card).toHaveAttribute('data-rarity', 'mythic')
-      expect(within(card).getByText('mythic')).toBeVisible()
-      expect(within(card).getByText('Creator')).toBeVisible()
-      expect(within(card).getByText('Aurora')).toBeVisible()
-      expect(within(card).getByText('Price')).toBeVisible()
-      expect(within(card).getByTitle('500 Credits')).toHaveTextContent('500')
-      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
-      expect(h.onClose).toHaveBeenCalledOnce()
-    })
-
-    it('stands the avatar beside the card when there is one', () => {
-      render(<ShopPurchaseDialog view={{ step: 'confirm', items: [hat], balance: 700 }} onClose={vi.fn()} onConfirm={vi.fn()} avatar={<div data-testid="avatar" />} />)
-      const avatar = screen.getByTestId('avatar')
-      expect(avatar.parentElement?.nextElementSibling).toBe(screen.getByRole('group', { name: "Santa's Hat" }))
-    })
-
-    it('leaves a MANA-only item’s price to its MANA option on the payment step, and the balance to the options', () => {
+    it('leaves a MANA-only item’s price to its MANA option on the payment step, the balances in the header', () => {
       const MANA = 10n ** 18n
       show({ step: 'method', items: [{ ...hat, credits: 0 }], credits: { price: 0, balance: 700, pays: false }, mana: { price: 12n * MANA, balance: 40n * MANA, pays: true } })
-      const card = screen.getByRole('group', { name: "Santa's Hat" })
-      expect(within(card).queryByText('Price')).toBeNull()
-      expect(within(card).queryByTitle('12 MANA')).toBeNull()
-      expect(option(/^MANA/)).toContain('MANA Balance:40')
-      expect(screen.getByRole('dialog', { name: 'Buy Item' }).textContent).not.toContain('Your Balance')
+      expect(screen.getByText("Santa's Hat")).toBeVisible()
+      // The price is said once, by the MANA option.
+      expect(screen.getAllByTitle('12 MANA')).toHaveLength(1)
+      expect(option(/^Polygon MANA/)).toContain('MANA Balance:4012')
+      expect(screen.getByRole('dialog', { name: 'Choose your payment method' }).textContent).toContain('Your Balance:70040')
     })
 
-    it('shows Insufficient Funds with the card too: its price and the balance, or, where MANA is offered, the options', () => {
-      show({ step: 'insufficient', items: [hat], balance: 4, need: 9 })
-      expect(screen.getByRole('group', { name: "Santa's Hat" })).toBeVisible()
-      expect(screen.getByRole('button', { name: 'Close' })).toBeVisible()
-      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).getByText('Price')).toBeVisible()
-      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).toContain('Your Balance:4')
+    it('paid in Credits alone, shows it as a row, as several are, with no X (the design’s Buy Items flow)', () => {
+      render(<ShopPurchaseDialog view={{ step: 'confirm', items: [hat], balance: 700 }} onClose={vi.fn()} onConfirm={vi.fn()} />)
+      expect(screen.getByText("Santa's Hat")).toBeVisible()
+      expect(screen.getByTitle('500 Credits')).toHaveTextContent('500')
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
       cleanup()
+      render(<ShopPurchaseDialog view={{ step: 'insufficient', items: [hat], balance: 4, need: 9 }} onClose={vi.fn()} onBuyCredits={vi.fn()} />)
+      expect(screen.getByTitle('500 Credits')).toHaveTextContent('500')
+      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).toContain('Your Balance:4')
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    })
+
+    it('shows Insufficient Funds where MANA is offered with both balances, the row, and each option saying it is not enough', () => {
       const MANA = 10n ** 18n
       show({ step: 'insufficient', items: [hat], balance: 4, need: 496, mana: { price: 50n * MANA, balance: 15n * MANA } })
-      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).queryByText('Price')).toBeNull()
-      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).not.toContain('Your Balance')
-      expect(option(/^Credits/)).toContain('Credits Balance:4')
-      expect(option(/^MANA/)).toContain('MANA Balance:15')
+      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).toContain('Your Balance:415')
+      // The row's price, and the Credits option's.
+      expect(screen.getAllByTitle('500 Credits')).toHaveLength(2)
+      expect(option(/^Credits/)).toBe('CreditsCredits Balance:4Not enough Credits500')
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:15Not enough MANA50')
     })
 
     it('keeps a cart, and a NAME, in the list, without the X', () => {
@@ -969,8 +979,8 @@ describe('the purchase dialog over the app', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
       visited.add(document.activeElement)
     }
-    // A radio group is one stop, its picked radio (the arrow keys move within it); the one item's view has the X too.
-    expect(visited).toEqual(new Set([credits, cancel, screen.getByRole('button', { name: 'Buy item' }), screen.getByRole('button', { name: 'Close' })]))
+    // A radio group is one stop, its picked radio (the arrow keys move within it).
+    expect(visited).toEqual(new Set([credits, cancel, screen.getByRole('button', { name: 'Buy item' })]))
   })
 
   it('skips an option that can’t pay, and a held BUY, when tabbing', async () => {
@@ -985,7 +995,7 @@ describe('the purchase dialog over the app', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
       visited.add(document.activeElement)
     }
-    expect(visited).toEqual(new Set([cancel, screen.getByRole('button', { name: 'Close' })]))
+    expect(visited).toEqual(new Set([cancel]))
   })
 
   it('lets Escape cancel Authorize MANA while it confirms', async () => {
@@ -1019,18 +1029,14 @@ describe('the purchase dialog over the app', () => {
     await act(async () => ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
     const buy = screen.getByRole('button', { name: 'Buy item' })
     const cancel = screen.getByRole('button', { name: 'Cancel' })
-    const close = screen.getByRole('button', { name: 'Close' })
-    // The first focus is CANCEL, though the X comes first: it is the X at the card's corner, then the CTAs.
+    // The design's two-button modal has no X: the first focus is CANCEL, and Tab goes round the CTAs.
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
     expect(document.activeElement).toBe(cancel)
     fireEvent.keyDown(cancel, { key: 'Tab' })
     expect(document.activeElement).toBe(buy)
     fireEvent.keyDown(buy, { key: 'Tab' })
-    expect(document.activeElement).toBe(close)
-    fireEvent.keyDown(close, { key: 'Tab' })
     expect(document.activeElement).toBe(cancel)
     fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(close)
-    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(buy)
   })
 })
@@ -1046,7 +1052,25 @@ describe('the Shop confirm (Explorer modal)', () => {
     expect(within(dialog).getByRole('button', { name: 'CONTINUE' })).toHaveAttribute('data-variant', 'primary')
     expect(within(dialog).getByRole('button', { name: 'CANCEL' })).toHaveAttribute('data-variant', 'dark')
     fireEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
-    expect(onChoose).toHaveBeenCalledWith('confirm')
+    expect(onChoose).toHaveBeenCalledWith('confirm', false)
+  })
+
+  it('shows a redirect’s address on its own line, and its tick goes with the choice', () => {
+    const onChoose = vi.fn()
+    render(
+      <ShopConfirm title="You will be redirected to the web Marketplace" link="https://decentraland.org/marketplace/names" remember="Don't show this again" choices={[{ id: 'cancel', label: 'CANCEL' }, { id: 'confirm', label: 'CONTINUE' }]} onChoose={onChoose}>
+        Continuing will open the link in your browser.
+      </ShopConfirm>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'You will be redirected to the web Marketplace' })
+    expect(within(dialog).getByText('https://decentraland.org/marketplace/names').tagName).toBe('P')
+    const tick = within(dialog).getByRole('checkbox', { name: "Don't show this again" })
+    expect(tick).not.toBeChecked()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'CANCEL' }))
+    expect(onChoose).toHaveBeenLastCalledWith('cancel', false)
+    fireEvent.click(tick)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+    expect(onChoose).toHaveBeenLastCalledWith('confirm', true)
   })
 
   it('stands three choices in a column, the primary on top and the first one last, so each label fits its button', () => {
@@ -1064,6 +1088,6 @@ describe('the Shop confirm (Explorer modal)', () => {
     expect(new Set(buttons.map((b) => b.parentElement)).size).toBe(1)
     expect(buttons[0]!.parentElement!.className).toMatch(/column/)
     fireEvent.click(buttons[1]!)
-    expect(onChoose).toHaveBeenCalledWith('check')
+    expect(onChoose).toHaveBeenCalledWith('check', false)
   })
 })

@@ -21,6 +21,7 @@ import type {
   PortableInfo,
   PortableInfoKind,
   ReactionData,
+  RealmKind,
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
@@ -329,6 +330,7 @@ export type PageToScene =
   | WorldPasswordResolveRequest
   | ItemPurchaseStateRequest
   | ShopRequestRefusedRequest
+  | GetItemCreatorRequest
   | EditorSceneRequest
   | EngineViewportRequest
   | InteractableAreaMessage
@@ -843,6 +845,21 @@ export interface GetUserProfileRequest {
   requestId?: number
 }
 
+/** Ask who created an on-chain wearable or emote, for the Backpack's info card. Answered with `itemCreator`. */
+export interface GetItemCreatorRequest {
+  kind: 'getItemCreator'
+  /** The item's urn, without a token id. */
+  urn: string
+}
+
+/** An item's creator's address, or null when the shop's catalogue has none (base and off-chain items) or the
+ *  lookup failed. */
+export interface ItemCreatorMessage {
+  kind: 'itemCreator'
+  urn: string
+  creator: string | null
+}
+
 /** A fetched user's passport (kept separate from the local `profile` message so it
  *  never clobbers the local player's profile state). */
 export interface UserProfileMessage {
@@ -955,6 +972,11 @@ export interface Emote {
    *  emotes have neither. */
   firstAcquiredAt?: number
   lastAcquiredAt?: number
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -1109,13 +1131,21 @@ export interface PlayerPoseMessage {
   camYaw: number
 }
 
-/** Which realm we're in. `satelliteView` is the satellite map the realm advertises in its
- *  `/about` — only Genesis City does, so anywhere else (Worlds, local scenes) it is null and
- *  the minimap forces the engine-rendered Camera style. Pushed on change. */
+/** Which realm we're in. `realmKind` is what its own `/about` makes it: a realm that lists no
+ *  scenes is Genesis City, one that lists them a World, a project being developed is local.
+ *  Pushed on change. */
 export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
+  /** The realm's address, which names a world even where its realm goes by another name. */
+  baseUrl?: string
+  /** The satellite map the realm advertises in its `/about`, null when it advertises none.
+   *  Genesis City's imagery is drawn only where one is advertised; the realm's kind is
+   *  `realmKind`, never this. */
   satelliteView: SatelliteView | null
+  /** The kind of realm; null until the engine has set one. Absent from an engine that does not
+   *  report it, where the HUD reads Genesis City from `satelliteView` instead. */
+  realmKind?: RealmKind | null
   /** A scene preview's realm, which has no place to link to. */
   preview?: boolean
 }
@@ -1162,7 +1192,7 @@ export interface SceneInfoMessage {
   realm?: string
   /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
-  /** Genesis City (it advertises the satellite map); anything else is a World or a local realm. */
+  /** Genesis City; anything else is a World or a local realm. */
   genesis?: boolean
   preview?: boolean
 }
@@ -2309,7 +2339,7 @@ export interface SignedPlace {
   user_like?: boolean
   user_dislike?: boolean
   user_favorite?: boolean
-  user_count?: number
+  user_count?: number | null
   user_visits?: number
   updated_at?: string | null
   creator_address?: string | null
@@ -2490,6 +2520,11 @@ export interface Wearable {
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
 }
 
 /** Currently-equipped wearables, resolved by urn independently of the (paginated) grid so every
@@ -2815,6 +2850,8 @@ export interface OutfitsMessage {
   metadata: OutfitsMetadata
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
+  /** The selected outfit is intact because deleting it would also clear the second row. */
+  needsRowConfirmation?: boolean
 }
 
 export interface OutfitEquippedMessage {
@@ -2853,6 +2890,8 @@ export interface SaveOutfitRequest {
 export interface DeleteOutfitRequest {
   kind: 'deleteOutfit'
   slot: number
+  /** The player confirmed clearing the second row if they no longer own a NAME. */
+  clearExtraSlots?: boolean
 }
 
 /** Equip a saved outfit: apply its body shape, colors and wearables to the profile. */
@@ -3229,6 +3268,7 @@ export type SceneToPage =
   | WorldPasswordWithdrawnMessage
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
+  | ItemCreatorMessage
   | PlatformBanMessage
   | AutoGraphicsMessage
   | PlatformBanCheckedMessage
@@ -3354,7 +3394,7 @@ export interface DiscoverPlace {
   favorites?: number
   likes?: number
   dislikes?: number
-  user_count?: number
+  user_count?: number | null
   user_name?: string
   world?: boolean
   world_name?: string

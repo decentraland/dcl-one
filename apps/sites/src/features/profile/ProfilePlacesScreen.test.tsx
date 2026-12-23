@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -15,12 +15,20 @@ vi.hoisted(() => {
 });
 const net = vi.hoisted(() => ({
   fetchProfilePlaces: vi.fn(),
+  loadWorldScenes: vi.fn(),
   fetchFavoritePlaces: vi.fn(),
   fetchMemberProfiles: vi.fn(),
   track: vi.fn(),
   openSignIn: vi.fn(),
 }));
 const auth = vi.hoisted(() => ({ state: { identity: null as unknown, isConnected: false, address: null as string | null } }));
+vi.mock("@/data/lib/catalyst/places/world-scenes", async (original) => ({
+  ...(await original<typeof import("@/data/lib/catalyst/places/world-scenes")>()),
+  loadWorldScenes: net.loadWorldScenes,
+}));
+vi.mock("@/data/lib/catalyst/places/interactions", () => ({
+  loadPlaceViewer: async () => ({ liked: null, favorite: true }),
+}));
 vi.mock("@/data/lib/catalyst/places/profile-places", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/places/profile-places")>()),
   fetchProfilePlaces: net.fetchProfilePlaces,
@@ -41,11 +49,12 @@ import type { ProfilePlace } from "@/data/lib/catalyst/places/profile-places";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfilePlacesScreen } from "./ProfilePlacesScreen";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const OTHER = "0x1111111111111111111111111111111111111111";
-let tabs: ComponentProps<typeof ProfilePlacesScreen>["tabs"];
+let tabs: ComponentProps<typeof ProfileShell>["tabs"];
 let identity: { signer: string; ephemeral: { address: string; privateKey: string }; expiration: string; authChain: never[] };
 let scene: ProfilePlace;
 let world: ProfilePlace;
@@ -59,15 +68,17 @@ function profile(over: Partial<ProfileVM> = {}): ProfileVM {
 function show(vm: ProfileVM, { own = false, profileReady = true } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfilePlacesScreen profile={vm} profileReady={profileReady} own={own} tabs={tabs} onTab={vi.fn()} sid="sid-1" /> }],
-    { initialEntries: [`/profile/${A}/places`] },
+    [{ id: "root", path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="places" onTab={vi.fn()}>
+      <ProfilePlacesScreen profile={vm} profileReady={profileReady} own={own} sid="sid-1" />
+    </ProfileShell> }],
+    { initialEntries: [`/profile/${A}/places`], hydrationData: { loaderData: { root: { playBase: "https://explorer.example/app/" } } } },
   );
   render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return client;
+  return { client, router };
 }
 
 const chip = (name: string) => screen.getByRole("tab", { name });
@@ -79,8 +90,12 @@ beforeEach(() => {
     { id: "places", label: "Places", href: `/profile/${A}/places` },
   ];
   identity = { signer: A, ephemeral: { address: "0xeph", privateKey: "0x01" }, expiration: "2999-01-01T00:00:00.000Z", authChain: [] };
-  scene = { id: "p1", title: "ABC Clubhouse", image: "https://example.com/a.png", owner: A, world: false, basePosition: "-31,-27" };
-  world = { id: "abcdcl.dcl.eth", title: "Medieval Plaza", owner: A, world: true, basePosition: "0,0", worldName: "abcdcl.dcl.eth" };
+  const details = {
+    description: "Welcome", live: false, liveName: null, approval: null, visits: 0,
+    favorites: 0, categories: [], parcels: 1, updatedAt: null,
+  };
+  scene = { details, id: "p1", title: "ABC Clubhouse", image: "https://example.com/a.png", owner: A, world: false, basePosition: "-31,-27" };
+  world = { details, id: "abcdcl.dcl.eth", title: "Medieval Plaza", owner: A, world: true, basePosition: "0,0", worldName: "abcdcl.dcl.eth" };
 });
 afterEach(() => {
   cleanup();
@@ -88,6 +103,87 @@ afterEach(() => {
 });
 
 describe("ProfilePlacesScreen", () => {
+  it.each(["ABC Clubhouse", "Medieval Plaza"])("opens %s over the original list without navigating", async (name) => {
+    net.fetchProfilePlaces.mockResolvedValue(page([scene, world]));
+    net.loadWorldScenes.mockResolvedValue(null);
+    const { router } = show(profile(), { own: true });
+    const initial = router.state.location;
+    const card = await screen.findByRole("link", { name });
+    await userEvent.click(card);
+    const dialog = await screen.findByRole("dialog", { name });
+    expect(router.state.location).toBe(initial);
+    expect(card.isConnected).toBe(true);
+    expect(within(dialog).getByText("Welcome")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Back to Profile" }).textContent).toBe("");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(router.state.location).toBe(initial);
+    expect(screen.getByRole("link", { name })).toBe(card);
+  });
+
+  it("omits the map placeholder and does not load world scenes for a parcel", async () => {
+    const image = "https://example.com/v2/map.png";
+    net.fetchProfilePlaces.mockResolvedValue(page([{ ...scene, image }]));
+    show(profile());
+    await userEvent.click(await screen.findByRole("link", { name: scene.title }));
+    const dialog = await screen.findByRole("dialog", { name: scene.title });
+    expect(dialog.innerHTML).not.toContain(image);
+    expect(within(dialog).getByRole("link", { name: /Jump in/i }).getAttribute("href"))
+      .toBe("https://explorer.example/app/?position=-31%2C-27");
+    expect(net.loadWorldScenes).not.toHaveBeenCalled();
+  });
+
+  it("preserves a modified click on a place as a normal link", async () => {
+    net.fetchProfilePlaces.mockResolvedValue(page([scene]));
+    show(profile());
+    const card = await screen.findByRole("link", { name: scene.title });
+    const click = new MouseEvent("click", { bubbles: true, ctrlKey: true, cancelable: true });
+    let prevented = true;
+    document.addEventListener("click", (event) => {
+      prevented = event.defaultPrevented;
+      event.preventDefault();
+    }, { once: true });
+    card.dispatchEvent(click);
+    expect(prevented).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lets the user choose a world scene without leaving the profile", async () => {
+    net.fetchProfilePlaces.mockResolvedValue(page([world]));
+    net.loadWorldScenes.mockResolvedValue([
+      { title: "Lobby", base: "0,0", entityId: "first" },
+      { title: "Gallery", base: "2,3", entityId: "second" },
+    ]);
+    const { router } = show(profile());
+    const initial = router.state.location;
+    await userEvent.click(await screen.findByRole("link", { name: world.title }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const picker = await dialog.findByLabelText("Scene");
+    const entry = dialog.getByRole("link", { name: /Jump in/i }).getAttribute("href");
+    expect(entry).toBe("https://explorer.example/app/?realm=abcdcl.dcl.eth");
+    expect(entry).not.toContain("position=");
+    await userEvent.selectOptions(picker, "second");
+    const jump = dialog.getByRole("link", { name: /Jump in/i });
+    expect(jump.getAttribute("href")).toBe("https://explorer.example/app/?realm=abcdcl.dcl.eth&position=2%2C3");
+    expect(router.state.location).toBe(initial);
+  });
+
+  it("keeps Favourites selected while inspecting a saved place and after closing it", async () => {
+    auth.state = { identity, isConnected: true, address: A };
+    net.fetchProfilePlaces.mockResolvedValue(page([]));
+    net.fetchFavoritePlaces.mockResolvedValue(page([scene]));
+    const { router } = show(profile(), { own: true });
+    const initial = router.state.location;
+    await userEvent.click(chip("Favourites"));
+    await userEvent.click(await screen.findByRole("link", { name: scene.title }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(router.state.location).toBe(initial);
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(chip("Favourites").getAttribute("aria-selected")).toBe("true");
+    expect(router.state.location).toBe(initial);
+  });
+
   describe("when a visitor views a member's places", () => {
     describe("and the member owns a place and a world", () => {
       beforeEach(async () => {
@@ -105,7 +201,7 @@ describe("ProfilePlacesScreen", () => {
         expect(screen.getByText("-31,-27")).toBeTruthy();
         expect(screen.getByText("abcdcl.dcl.eth")).toBeTruthy();
         const [sceneJump, worldJump] = screen.getAllByRole("link", { name: "Jump in" });
-        expect(sceneJump?.getAttribute("href")).toContain("position=-31%2C-27");
+        expect(sceneJump?.getAttribute("href")).toBe("https://explorer.example/app/?position=-31%2C-27");
         expect(worldJump?.getAttribute("href")).toContain("realm=abcdcl.dcl.eth");
       });
 
@@ -157,7 +253,7 @@ describe("ProfilePlacesScreen", () => {
 
       beforeEach(async () => {
         net.fetchProfilePlaces.mockResolvedValueOnce(page([scene])).mockRejectedValueOnce(new Error("503"));
-        client = show(profile());
+        client = show(profile()).client;
         await screen.findByRole("link", { name: "ABC Clubhouse" });
 
         await act(async () => {
@@ -341,7 +437,7 @@ describe("ProfilePlacesScreen", () => {
       let client: QueryClient;
 
       beforeEach(() => {
-        client = show(profile({ hasClaimedName: false }), { own: true, profileReady: false });
+        client = show(profile({ hasClaimedName: false }), { own: true, profileReady: false }).client;
       });
 
       it("should wait for the profile before choosing which call to action to show", async () => {
@@ -405,7 +501,9 @@ describe("ProfilePlacesScreen", () => {
             return (
               <>
                 <button onClick={() => setOwn(false)}>sign out</button>
-                <ProfilePlacesScreen profile={profile()} profileReady own={own} tabs={tabs} onTab={vi.fn()} sid="sid-1" />
+                <ProfileShell profile={profile()} own={own} tabs={tabs} active="places" onTab={vi.fn()}>
+                  <ProfilePlacesScreen profile={profile()} profileReady own={own} sid="sid-1" />
+                </ProfileShell>
               </>
             );
           }

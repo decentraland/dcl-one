@@ -19,9 +19,9 @@ describe('when a personal section of the places browser is open', () => {
     }
   }
 
-  async function openSection(name: RegExp): Promise<HTMLElement> {
+  async function openSection(name: string): Promise<HTMLElement> {
     render(<PlacesBrowser onPick={vi.fn()} />)
-    await userEvent.click(screen.getByRole('tab', { name }))
+    await userEvent.click(within(screen.getByRole('group', { name: 'Places sections' })).getByRole('button', { name }))
     const results = screen.getByRole('region', { name: 'Places results' })
     await waitFor(() => expect(results).toHaveAttribute('aria-busy', 'false'))
     return results
@@ -32,29 +32,34 @@ describe('when a personal section of the places browser is open', () => {
       vi.spyOn(auth, 'getLogin').mockResolvedValue(signedIn)
     })
 
-    it('should say an empty Favorites list has no favourites yet, without asking to sign in', async () => {
+    it('should say nothing is saved yet on an empty Favorites list, offer Explore places, and not ask to sign in', async () => {
       vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true, total: 0, data: [] })))))
-      const results = await openSection(/Favorites/)
-      expect(within(results).getByText('No favourites yet')).toBeInTheDocument()
-      expect(within(results).getByText("You haven't favourited any places yet.")).toBeInTheDocument()
+      const results = await openSection('Favorites')
+      expect(screen.getByRole('heading', { level: 2, name: 'Favorites (0)' })).toBeInTheDocument()
+      expect(within(results).getByText('Nothing saved yet')).toBeInTheDocument()
+      expect(within(results).getByText('Add favorite Places by tapping the heart on a place card or the map. You’ll find them all here.')).toBeInTheDocument()
+      expect(within(results).getByRole('button', { name: 'Explore places' })).toBeInTheDocument()
       expect(within(results).queryByText(/Sign in/)).toBeNull()
       expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
     })
 
-    it('should say an empty My Places list has no places of your own, without asking to sign in', async () => {
+    it('should offer a NAME on an empty My Places list, opened on the NAME claim page, without asking to sign in', async () => {
       vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true, total: 0, data: [] })))))
-      const results = await openSection(/My Places/)
-      expect(within(results).getByText('No places of your own')).toBeInTheDocument()
-      expect(within(results).getByText('Places you own will show up here.')).toBeInTheDocument()
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      const results = await openSection('My Places')
+      expect(within(results).getByText('Nothing here yet—but that’s easy to change')).toBeInTheDocument()
+      expect(within(results).getByText(/The easiest way to start is with a NAME/)).toBeInTheDocument()
       expect(within(results).queryByText(/Sign in/)).toBeNull()
+      await userEvent.click(within(results).getByRole('button', { name: /Get a name/i }))
+      expect(open).toHaveBeenCalledWith(expect.stringMatching(/\/marketplace\/names\/claim$/), '_blank', 'noopener')
     })
 
     it('should offer Retry when the Favorites request fails', async () => {
       vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('unavailable', { status: 503 }))))
-      const results = await openSection(/Favorites/)
+      const results = await openSection('Favorites')
       expect(within(results).getByText("Couldn't load places")).toBeInTheDocument()
       expect(within(results).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
-      expect(within(results).queryByText('No favourites yet')).toBeNull()
+      expect(within(results).queryByText('Nothing saved yet')).toBeNull()
     })
   })
 })

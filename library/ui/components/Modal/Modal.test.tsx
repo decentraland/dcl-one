@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import postcss from 'postcss'
+import styles from './Modal.module.css'
 import { useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -88,6 +90,42 @@ describe('Modal', () => {
       unmount()
       expect(document.documentElement.style.overflow).toBe('clip')
       document.documentElement.style.overflow = ''
+    })
+
+    it('restores the page when navigation unmounts both nested dialogs together', () => {
+      const { style } = document.documentElement
+      const original = style.cssText
+      try {
+        style.overflow = 'auto'
+        style.paddingRight = '7px'
+        const { rerender, unmount } = render(<Modal title="Profile" onClose={vi.fn()} />)
+        rerender(
+          <Modal title="Profile" onClose={vi.fn()}>
+            <Modal title="Place" onClose={vi.fn()} />
+          </Modal>
+        )
+        expect(screen.getAllByRole('dialog')).toHaveLength(2)
+        expect(style.overflow).toBe('hidden')
+        unmount()
+        expect(style.overflow).toBe('auto')
+        expect(style.paddingRight).toBe('7px')
+      } finally {
+        style.cssText = original
+      }
+    })
+
+    it('keeps scrolling locked when the first of two dialogs closes first', () => {
+      const dialogs = (first: boolean) => (
+        <>
+          {first && <Modal title="Profile" onClose={vi.fn()} />}
+          <Modal title="Place" onClose={vi.fn()} />
+        </>
+      )
+      const { rerender, unmount } = render(dialogs(true))
+      rerender(dialogs(false))
+      expect(document.documentElement.style.overflow).toBe('hidden')
+      unmount()
+      expect(document.documentElement.style.overflow).toBe('')
     })
 
     it('closes the native dialog when it is removed', () => {
@@ -832,6 +870,45 @@ describe("when the modal is a page's own content", () => {
     expect(html).toMatch(/<dialog[^>]* open/)
     expect(html).toMatch(/<h1[^>]*>Genesis Plaza<\/h1>/)
   })
+
+  it('keeps the labeled back button in the phone slot and moves initial focus to the dialog', () => {
+    phone = true
+    showModal.mockImplementationOnce(function (this: HTMLDialogElement) {
+      this.open = true
+      // jsdom needs a tab index to focus the dialog like a native modal.
+      this.tabIndex = -1
+      this.querySelector<HTMLButtonElement>('[data-arrow="start"]')?.focus()
+    })
+    render(
+      <Modal
+        layout="detail"
+        pageContent
+        mobileBackLabel="Back to Places"
+        showMobileBackLabel
+        title="Genesis Plaza"
+        onClose={vi.fn()}
+      />
+    )
+    const back = screen.getByRole('button', { name: 'Back to Places' })
+    expect(back).toHaveClass(styles.mobileBack!)
+    expect(back).toHaveTextContent('Back to Places')
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+
+  it('hides the phone back control above 767px', () => {
+    const sheet = postcss.parse(readFileSync(join(__dirname, 'Modal.module.css'), 'utf8'))
+    const display: string[] = []
+    sheet.walkRules((rule) => {
+      if (!rule.selector.endsWith('> .mobileBack')) return
+      const parent = rule.parent
+      const at = parent?.type === 'atrule' && parent.name === 'media' ? parent.params : 'base'
+      rule.walkDecls('display', (decl) => {
+        display.push(at + ' ' + decl.value)
+      })
+    })
+    expect(display).toEqual(['base none', '(max-width: 767px) inline-flex'])
+  })
+
   it('should promote a canonical detail to a native modal on a phone', () => {
     phone = true
     const onClose = vi.fn()
@@ -846,7 +923,9 @@ describe("when the modal is a page's own content", () => {
     )
     expect(showModal).toHaveBeenCalledTimes(1)
     expect(show).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Places' }))
+    const back = screen.getByRole('button', { name: 'Back to Places' })
+    expect(back.textContent).toBe('')
+    fireEvent.click(back)
     expect(onClose).toHaveBeenCalledOnce()
   })
 
@@ -1303,5 +1382,151 @@ describe('when a titled or purchase Modal stacks its actions on a phone', () => 
       />
     ]
     expect(refused).toHaveLength(3)
+  })
+})
+
+describe('when the layout is bare (the Play host shell dialog)', () => {
+  it('draws only its children, the title out of view still naming the dialog', () => {
+    render(
+      <Modal layout="bare" title="Buy Credits" onClose={() => {}}>
+        <div data-testid="panel">
+          <button type="button">Close</button>
+        </div>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Buy Credits' })
+    expect(dialog).toHaveAttribute('data-layout', 'bare')
+    expect(screen.getByRole('heading', { name: 'Buy Credits' })).toHaveAttribute('data-hidden')
+    // No close button, description or action row of its own: the panel is the only content.
+    expect(within(dialog).getAllByRole('button')).toHaveLength(1)
+    expect(dialog).not.toHaveAttribute('aria-describedby')
+    expect(screen.getByTestId('panel')).toBeInTheDocument()
+  })
+
+  it('keeps the dismissal rules: Escape closes only while dismissible, the backdrop only when allowed', () => {
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <Modal
+        layout="bare"
+        title="Purchase"
+        onClose={onClose}
+        dismissible={false}
+        closeOnBackdrop={false}
+      >
+        <button type="button">Cancel</button>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Purchase' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    pressBackdrop(dialog)
+    expect(onClose).not.toHaveBeenCalled()
+    rerender(
+      <Modal layout="bare" title="Purchase" onClose={onClose} closeOnBackdrop={false}>
+        <button type="button">Cancel</button>
+      </Modal>
+    )
+    pressBackdrop(dialog)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('declares its fade-in only for readers who allow motion', () => {
+    const css = readFileSync(join(process.cwd(), 'components/Modal/Modal.module.css'), 'utf8')
+    const motion = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)'))
+    const block = motion.slice(0, motion.indexOf('\n  }\n') + 4)
+    expect(block).toMatch(
+      /\.root\[data-layout='bare'\]\[open\] \{\s*transition: opacity 150ms ease-out;/
+    )
+    expect(block).toMatch(
+      /@starting-style \{\s*\.root\[data-layout='bare'\]\[open\] \{\s*opacity: 0;/
+    )
+    // Outside that query nothing animates it, so reduced motion opens it at once.
+    const rest = css.replace(block, '')
+    expect(rest).not.toMatch(/data-layout='bare'\][^{]*\{[^}]*(transition|animation)/)
+  })
+})
+
+describe('when the first focus is quiet', () => {
+  let focus: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    focus = vi.spyOn(HTMLElement.prototype, 'focus')
+  })
+  afterEach(() => {
+    focus.mockRestore()
+  })
+
+  it('focuses the named control without a ring as the dialog opens', () => {
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal layout="bare" title="Donate" onClose={() => {}} initialFocusRef={cancel} quietFocus>
+          <button type="button">Amount</button>
+          <button type="button" ref={cancel}>
+            Cancel
+          </button>
+        </Modal>
+      )
+    }
+    render(<Confirm />)
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    expect(focus.mock.contexts.at(-1)).toBe(cancel)
+    expect(focus.mock.calls.at(-1)).toEqual([{ focusVisible: false }])
+  })
+
+  it('takes again, without a ring, the control the browser focused as it showed the dialog', () => {
+    // A real showModal focuses the first control; this stub does the same.
+    showModal.mockImplementationOnce(function (this: HTMLDialogElement) {
+      this.open = true
+      this.querySelector('button')?.focus()
+    })
+    render(
+      <Modal layout="bare" title="Send Gift" onClose={() => {}} quietFocus>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(close).toHaveFocus()
+    expect(focus.mock.calls.at(-1)).toEqual([{ focusVisible: false }])
+  })
+
+  it('does not reopen when quietFocus changes while it is open', () => {
+    const { rerender } = render(
+      <Modal layout="bare" title="Donate" onClose={() => {}} quietFocus>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    rerender(
+      <Modal layout="bare" title="Donate" onClose={() => {}}>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    expect(showModal).toHaveBeenCalledOnce()
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it('leaves the focus as it is when nothing inside has it', () => {
+    render(
+      <Modal layout="bare" title="Empty" onClose={() => {}} quietFocus>
+        <p>Nothing to press</p>
+      </Modal>
+    )
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('rings the named control as usual without quietFocus', () => {
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal title="Delete?" onClose={() => {}} initialFocusRef={cancel}>
+          <button type="button" ref={cancel}>
+            Cancel
+          </button>
+        </Modal>
+      )
+    }
+    render(<Confirm />)
+    expect(focus.mock.calls.at(-1)).toEqual([])
   })
 })

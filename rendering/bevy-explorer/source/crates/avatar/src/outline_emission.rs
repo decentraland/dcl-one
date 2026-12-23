@@ -12,12 +12,11 @@ use bevy::{
         camera::RenderTarget,
         gpu_readback::{Readback, ReadbackComplete},
         render_resource::{Extent3d, Face, TextureDimension, TextureFormat, TextureUsages},
-        storage::ShaderStorageBuffer,
     },
 };
 use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app, render_target};
 use scene_material::{
-    SceneBound, SceneMaterial, EMPTY_SCENE_CELLS, SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG,
+    SceneBound, SceneMaterial, SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG,
     SCENE_MATERIAL_NO_DITHERING_MESH_TAG, SCENE_MATERIAL_OUTLINE_MESH_TAG,
     SCENE_MATERIAL_TOON_MESH_TAG,
 };
@@ -53,10 +52,7 @@ fn outlined_particle_keeps_its_glow() {
     target.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
     let world = app.world_mut();
     let target = world.resource_mut::<Assets<Image>>().add(target);
-    world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-        EMPTY_SCENE_CELLS.id(),
-        ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-    );
+    scene_material::SceneBoundPlugin::init_buffers(world);
 
     // the glTF's particle material, derived as derived_scene_material does
     let factor = [0.11824828f32, 0.760_310_2, 1.0];
@@ -180,10 +176,7 @@ fn avatar_material_variants_compile() {
 
     let target = render_target(&mut app);
     let world = app.world_mut();
-    world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-        EMPTY_SCENE_CELLS.id(),
-        ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-    );
+    scene_material::SceneBoundPlugin::init_buffers(world);
     let texture = world.resource_mut::<Assets<Image>>().add(Image::new_fill(
         Extent3d::default(),
         TextureDimension::D2,

@@ -28,6 +28,22 @@
     {
       "file": "credits_on_demand_granted.subject.handlebars",
       "change": "Use the configured Credits email artwork base for grant images."
+    },
+    {
+      "file": "event_approved.content.handlebars",
+      "change": "Render the poster row only when metadata.image is present."
+    },
+    {
+      "file": "event_rejected.content.handlebars",
+      "change": "Render the poster row only when metadata.image is present."
+    },
+    {
+      "file": "events_started.content.handlebars",
+      "change": "Render the poster row only when metadata.image is present."
+    },
+    {
+      "file": "events_starts_soon.content.handlebars",
+      "change": "Render the poster row only when metadata.image is present."
     }
   ],
   "files": {
@@ -53,15 +69,15 @@
     "credits_reminder_usage.subject.handlebars": "54dba7bf009032c21bda71d9c49e7d5e85ec2e7908b0b604b25b37256f82941d",
     "credits_reminder_usage_24_hours.content.handlebars": "bfc02c6ba9bdb34ea7b8586145f67bc783d140d97a359be99f5a1624c76db27e",
     "credits_reminder_usage_24_hours.subject.handlebars": "e7a4946b2850a44c12a82619b7e6a3ce7e22f33c4ee9560adb534f8f49e6ff58",
-    "event_approved.content.handlebars": "dc3018b64e71983feb1ac0b2fa35bd316942ec65960a7616b1147a956ae04a33",
+    "event_approved.content.handlebars": "c42507596458c675320a988d9a598b0c64f74a91b44394f0cd86a5f940bc993b",
     "event_approved.subject.handlebars": "ab08f9f0a75ee294c7fa8b36697d8cb3dcfbd48e16aed39bc1c78768af345ab0",
     "event_deleted.content.handlebars": "62ed2fb834cf4ef2ded4c0cce83bb41d0ebc2d744f23c4733bc3478e550282b2",
     "event_deleted.subject.handlebars": "6d0f29509fbf5db79baba9e4e64ae24867221dbe63fee99d29da8ffe0cf02e14",
-    "event_rejected.content.handlebars": "7573543bac4dc6a206024754a8a6c67752219db9b893a7b366308238024a4cce",
+    "event_rejected.content.handlebars": "2bb9e3dea6d1d6ba2651d4078c0406d562924f731df5f9cbbef588d54c094209",
     "event_rejected.subject.handlebars": "311e16bd2b77c6ee128d412b25d33d041d20b5cd58845f7e8f4d2c7c8044bf25",
-    "events_started.content.handlebars": "14159d547b924b584539d763c3f0310b932f7aeb069187791cdbd5f966aa7e91",
+    "events_started.content.handlebars": "b0cc37e3cdc61e4e658d437554e179233234666b79d1573cd5b0249f962733c4",
     "events_started.subject.handlebars": "c7cec91660ecdb3d27e8a5a5eb7f42ef250fbe715efe8f6c84e1d783492207da",
-    "events_starts_soon.content.handlebars": "5a1023e2fc1c87b71db0fc24d4d5a8048c6822cdb4df670e5421e7a3673ae415",
+    "events_starts_soon.content.handlebars": "381c177c656c9c2c678eb510ded73a2c7483ea65acdbabe08fc4b422a4481a0a",
     "events_starts_soon.subject.handlebars": "ecdcc171efd42fb742a27684edfe0931c33b84341c4e6d8bfeead2071e9f8a77",
     "governance_announcement.content.handlebars": "39291e3a407cd3bd87855b88b26a1f6940fd3f7c2982cbe6d68bbd12703ac16c",
     "governance_announcement.subject.handlebars": "7201e4988486bdfa0b98672dc63493a5853d70bfdf52c09420ef2b472d063fa6",

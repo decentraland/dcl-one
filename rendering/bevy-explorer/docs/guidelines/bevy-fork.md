@@ -5,8 +5,9 @@ upstream commit and one patch file per change in `rendering/bevy-explorer/patche
 Cargo takes the patched source as a commit of this repository (ADRs:
 [patches](../../../../docs/adr/2026-11-14-explorer-sources-as-patches.md),
 [commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
-other sources are tracked the same way; this page is only about bevy, because that is where
-behaviour differs from stock and where a reader who knows bevy will otherwise be wrong.
+other sources are tracked the same way; this page is about bevy, because that is where
+behaviour differs from stock and where a reader who knows bevy will otherwise be wrong. The
+collider changes in parry are under [Parry](#parry).
 
 If a change belongs in bevy, make it a patch (see [Changing bevy](#changing-bevy)). Changes marked **throwaway** are 0.16
 adaptations of work that is already upstream in a later bevy and are dropped, not ported,
@@ -87,11 +88,33 @@ across workers:
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
   a texture without `COPY_DST` is re-created even at an unchanged size.
+- **Throwaway** (Bevy 0.19): stock 0.16 creates two clustered lighting buffers per view every
+  frame. `prepare_clusters` reuses the view's bindings and clears both lists and counts.
+  Each storage buffer keeps its peak capacity and uploads its peak byte count
+  every frame until the view is removed, even when fewer lights are visible.
+  Drop this patch on upgrade to 0.19 or later, where the Explorer's devices cluster lights on
+  the GPU. A 0.19 or 0.20 port cherry-picks
+  [upstream #25869](https://github.com/bevyengine/bevy/pull/25869) (`59a4d89f9e`), which reuses
+  the buffers of that path. From the release that includes it, drop both. Carry this patch only
+  if the port turns GPU clustering off.
+- Bloom shares one texture view per mip between its bind groups and render passes.
+  Each camera reserves its texture from the pool every frame. It rebuilds the
+  views when the texture ID changes.
+- **Throwaway** (Bevy 0.18, [upstream #21420](https://github.com/bevyengine/bevy/pull/21420)):
+  Each camera reuses its bloom bind groups while the mip views, sampler, uniform
+  buffer and both layouts stay the same. The first downsample pass binds the
+  current scene texture separately each frame. Drop this patch on upgrade and
+  keep the mip view reuse above.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.
+- **Throwaway** (Bevy 0.17, upstream #19667). Per-material specialization and queue
+  systems read `VisibleMaterialGroups` in visibility order. Main and prepass consumers
+  run after `group_visible_materials` in `PrepareMeshes`. Shadow consumers run after
+  `group_shadow_materials`, which follows `prepare_lights` in `ManageViews` and uses
+  each light view's own caster list. Drop both passes together with type-erased materials.
 - **Throwaway** (Bevy 0.17, upstream #19667). The render world prepares the two prepass
   view bind groups once per frame. Their layouts
   depend only on the render device. Each material still specializes its own prepass pipelines.
@@ -99,7 +122,12 @@ across workers:
   `PipelineCompilationHandler` that is notified as pipelines compile.
 - **Skinning, where skins use storage buffers**: the joint matrix buffer holds one world matrix
   per joint entity, shared by every skin that names the joint and written once a frame when
-  the joint moves; slot 0 is the identity. A second buffer, `SkinUniforms::skin_joints_buffer`,
+  the joint moves. Slot 0 is the identity. The renderer marks 4 KiB blocks on slot assignment
+  and joint movement. Storage-buffer skinning reads one joint input buffer, so each changed
+  block is written once; uniform-buffer skinning keeps its existing alternating-buffer path.
+  Adjacent blocks share a write. After seven writes the remaining changes share one range,
+  bounding the number of writes per upload. Growing the buffers initializes the active buffer
+  in full. A second buffer, `SkinUniforms::skin_joints_buffer`,
   holds each skin's inverse bindposes with the joint's slot in the bottom row's first
   component; a skin's entries are uploaded when the skin is added. A joint with no transform
   when its skin is added renders at the identity until it has one. Once a frame, before any
@@ -159,6 +187,11 @@ across workers:
   The first load sets the policy for that path. Only `Full` keeps the GLB binary
   chunk and copies it when a buffer references it. Other modes move the chunk
   into the temporary buffers.
+- A GLB read through `VecReader` (cache, variant or file realm) is held once while it loads.
+  `VecReader::read_to_end` hands its bytes over to an empty target, without spare capacity, and
+  the binary chunk stays in that allocation. A fresh download comes through `AsyncCursor`, which
+  still copies the file out of its shared bytes. Stock bevy copies the file into the loader, then
+  copies the chunk.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
@@ -191,15 +224,18 @@ across workers:
   bytes reads back from the same path.
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
-- The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
-  `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
-  dependencies, so `cargo test --all` never runs them. Write the tree with `python3
+- The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
+  `bevy_transform`, `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy
+  crates"): they are git dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
-  bevy_transform -p bevy_text --lib --features
-  bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
+  --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation
+  -p bevy_transform -p bevy_text --lib --features
+  bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`,
+  and `cargo test
+  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
+  For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
+  visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
@@ -296,7 +332,8 @@ across workers:
   marks it changed and makes every direct child recompute whenever anything in the tree moves; a
   scene root has hundreds of direct children. A just-added global still reads as changed, so its
   children still propagate. The `plugins.rs` tests fail a pass that marks a hierarchy global
-  changed without changing its value.
+  changed without changing its value. The one exception is an entity whose `ZeroScaled` flips,
+  below.
 - `GlobalTransform::from(Transform)` and `mul_transform` sanitise the affine: a zero scale
   component becomes `f32::EPSILON` and non-finite parts fall back to identity. A singular
   affine decomposes to a NaN rotation, which reached colliders as NaN AABBs and crashed parry's
@@ -304,6 +341,33 @@ across workers:
   construction; the local `Transform` keeps its exact values, so scene read-back of what a scene
   wrote comes from locals (`TransformHelperPub::compute_relative_transform`), never from the
   global.
+- `ZeroScaled`, a component that `Transform` requires, records that the entity or an ancestor has
+  a scale of exactly zero on all three axes, which the sanitised global can no longer tell.
+  Transform propagation writes it beside the global, and marks the global changed when it flips,
+  since the children depend on both and a scale of zero and one of `f32::EPSILON` give equal
+  globals. A `ZeroScaled` entity has a global scale of `f32::EPSILON`
+  (`GlobalTransform::mul_transform_with_zero_scale`): the first zero keeps its rotation and
+  translation, with each axis set to that length, and below it an entity's own scale is left
+  out. `TransformHelper` and `TransformHelperPub` follow the same rule through
+  `GlobalTransform::try_from_chain`; code that composes a global to use beside propagated ones
+  does the same. `TransformHelperPub::compute_relative_transform` does not: it reports to scenes
+  the scales they wrote. Otherwise a large scale below a zero or above one multiplies
+  `f32::EPSILON` back up, and colliders, text and meshes below it take that size; and a tiny
+  scale below a zero could underflow the global to NaN. The translation below a zero still
+  applies: the `AvatarAttach` sync places an entity below a zero-scaled parent by a local offset
+  divided by `f32::EPSILON`.
+  The render world's lists of what each view draws (`extract_cameras` for cameras,
+  `create_render_visible_mesh_entities` for lights) leave out a mesh that `ZeroScaleCull`
+  (`bevy_render::mesh`) says is culled: a `ZeroScaled` `Mesh3d` that is neither skinned, since
+  joints place a skinned mesh, nor marked `RenderZeroScaleMesh`. Scenes hide pools of thousands
+  of entities with a zero scale, so such meshes must stay out of the lists. Leaving them out
+  there drops them from every pass and from the cached bins in the same frame, and keeps
+  `ViewVisibility` and mesh extraction as they are; frustum culling can't do it, since a tiny
+  box inside the frustum is visible. Lights below a zero scale still shine. Scene imposter bakes
+  build their own list, without this check, so they still draw such meshes; a filter there must
+  also apply to the count of materials a bake waits for. A mesh that must still draw below a
+  zero scale, as the particle renderer's does, needs `RenderZeroScaleMesh`. Nametags go without
+  it: an avatar scaled to nothing shows no tag.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a
@@ -369,9 +433,32 @@ across workers:
 - `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
   makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
   that hold `ViewVisibility` again each time.
+- **Throwaway**: remove point lights and spotlights that leave the extracted set
+  ([#22857](https://github.com/bevyengine/bevy/pull/22857),
+  [#26480](https://github.com/bevyengine/bevy/pull/26480)). In 0.16 a light can leave
+  `GlobalVisibleClusterableObjects` while its `ViewVisibility` stays true. `extract_lights`
+  compares the previous render entities with the two batches it builds. Removing
+  `ExtractedPointLight` releases the shadow views through `extracted_light_removed` and
+  stops `prepare_lights` reserving shadow layers for that light.
+  Drop this patch on a Bevy release that includes #26480. On 0.19 or 0.20, cherry-pick
+  #26480 to release the shadow views when the extracted light is removed.
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).
+
+## Parry
+
+- A `TriMesh` computes pseudo-normals only for `ORIENTED` and `FIX_INTERNAL_EDGES` (patch 0004).
+  `FIX_INTERNAL_EDGES` contains the `MERGE_DUPLICATE_VERTICES` bit, so stock parry also computes
+  them for a mesh that only merges vertices, as glTF colliders do. On such a mesh
+  `contains_local_point` and `project_local_point_and_get_feature` take their path without
+  pseudo-normals; the engine calls neither.
+- `TriMesh::scaled` scales its own BVH; stock parry scales a clone (patch 0005).
+- Drop each of the two when the pinned parry release has the same change.
+- Parry's `parry3d-f64` tests run in the explorer's CI on Linux ("Test the patched parry
+  crate"). Run them from `source` after `python3 tooling/patched-sources.py materialise parry`:
+  `cp Cargo.lock ../forks/parry/Cargo.lock`, then `cargo test --manifest-path
+  ../forks/parry/Cargo.toml -p parry3d-f64 --lib`.
 
 ## Changing bevy
 

@@ -11,11 +11,12 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-const api = vi.hoisted(() => ({ fetchCreditsStatus: vi.fn(), optOutOfCredits: vi.fn() }));
+const api = vi.hoisted(() => ({ fetchCreditsStatus: vi.fn(), optOutOfCredits: vi.fn(), joinCredits: vi.fn() }));
 vi.mock("@/data/lib/account/credits", async (original) => ({
   ...(await original<typeof import("@/data/lib/account/credits")>()),
   fetchCreditsStatus: api.fetchCreditsStatus,
   optOutOfCredits: api.optOutOfCredits,
+  joinCredits: api.joinCredits,
 }));
 
 import { CatalystError } from "@/data/lib/catalyst/client";
@@ -385,6 +386,69 @@ describe("CreditsSettings", () => {
     it("should offer no way to leave", async () => {
       await screen.findByText(label);
       expect(screen.queryByRole("button", { name: "Leave Program" })).toBeNull();
+    });
+
+    it("should offer to join", async () => {
+      expect(await screen.findByRole("button", { name: "Join Program" })).toBeTruthy();
+    });
+
+    describe("and the member joins", () => {
+      describe("and the server takes it", () => {
+        beforeEach(async () => {
+          api.joinCredits.mockResolvedValue(undefined);
+          await screen.findByText(label);
+          api.fetchCreditsStatus.mockResolvedValue(enrolled);
+          await user.click(screen.getByRole("button", { name: "Join Program" }));
+        });
+
+        it("should join as the signed-in account", () => {
+          expect(api.joinCredits).toHaveBeenCalledWith(identity);
+        });
+
+        it("should show and focus the status the server reads back", async () => {
+          const status = (await screen.findByText("Enrolled")).closest("p");
+          await waitFor(() => expect(document.activeElement).toBe(status));
+        });
+
+        it("should offer to leave in place of joining", async () => {
+          expect(await screen.findByRole("button", { name: "Leave Program" })).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Join Program" })).toBeNull();
+        });
+      });
+
+      describe("and the account has no notification email", () => {
+        beforeEach(async () => {
+          api.joinCredits.mockRejectedValue(
+            new CatalystError("User must be subscribed to notifications with a valid email", "/shop-api/v1/users", 400, true),
+          );
+          await user.click(await screen.findByRole("button", { name: "Join Program" }));
+        });
+
+        it("should say to confirm an email first", async () => {
+          expect((await screen.findByRole("alert")).textContent).toBe(
+            "Add and confirm your email in Notifications to join the program.",
+          );
+        });
+
+        it("should keep the status and the way to join", async () => {
+          await screen.findByRole("alert");
+          expect(screen.getByText(label)).toBeTruthy();
+          expect(screen.getByRole("button", { name: "Join Program" })).toBeTruthy();
+        });
+      });
+
+      describe("and the server fails", () => {
+        beforeEach(async () => {
+          api.joinCredits.mockRejectedValue(new CatalystError("Service unavailable", "/shop-api/v1/users", 503, true));
+          await user.click(await screen.findByRole("button", { name: "Join Program" }));
+        });
+
+        it("should say it couldn't join, without the server's words", async () => {
+          expect((await screen.findByRole("alert")).textContent).toBe(
+            "Couldn't join the program right now. Please try again.",
+          );
+        });
+      });
     });
   });
 

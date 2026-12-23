@@ -10,14 +10,40 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 
 ## Where it is offered
 
-The page of one token on sale on Ethereum offers it, and only there. The cart,
-the catalogue, offers, rentals, selling and the in-world Shop keep asking for a
-web3 wallet. The page counts such an account as one that holds MANA
+The page of one token on Ethereum offers it, and only there: its purchase when
+it is on sale, and an offer on it. The cart, rentals, putting a token on sale
+and the in-world Shop keep asking for a web3 wallet.
+The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
 
-The account qualifies while the switch is on and this browser holds its in-app
-session. Accounts whose wallet cannot send here never qualify.
+The lists lead to those pages. Such an account browses LAND, as everyone does.
+An item on Ethereum, which the catalogue's search finds for everyone, shows it
+the copies on sale. Resales on Polygon stay for who holds MANA there.
+
+Used NAMEs stay with web3 wallets for now, offers on them included. Their
+buyer has to reclaim the NAME's ENS record in another transaction. The Shop
+doesn't send that reclaim after a purchase yet, and an email account sends only
+what the Shop's screens confirm. A transfer is not that case: it hands the
+record over itself, as below.
+
+The account qualifies while the switch is on and this browser holds its
+sign-in:
+- its thirdweb in-app session;
+- or its Magic sign-in (Google, Apple, Discord, X), with
+  `dapps-shop-ethereum-by-magic` on too, and only while this browser holds no
+  thirdweb session at all. Another account's thirdweb session here doesn't say
+  which sign-in is the live one, so it rules Magic out.
+
+When this browser holds the account's thirdweb session, thirdweb signs. The
+wallet is picked when the buyer presses to confirm, and the whole purchase or
+offer is held to it: each signature asks only that wallet, and if it fails, the
+other one is never tried. Right before the wallet is asked, with
+nothing awaited in between, the attempt must still be within its time and its
+review still open, and the wallet and sign-in must be the same; otherwise the
+wallet is asked nothing. A change of wallet or sign-in while it signs drops the
+signature. Accounts whose wallet cannot send here never
+qualify.
 
 ## Why no server rule changes
 
@@ -33,9 +59,124 @@ answer to change, and with it a capability declared by the client.
 
 There is no wallet window to read before signing. The dialog therefore checks
 the listing against the page: a trade must name the page's token, chain and
-listing, and an Estate is bound to the parcels read when the dialog opened. A
-price that differs from the page's has to be accepted. A listing that changes
-while the dialog is open can't be confirmed.
+listing. An Estate, sold by an order or by a trade, has to hold the parcels the
+page shows, read together with its fingerprint and compared one by one. An
+order is bound to that fingerprint, and a trade to the one its seller signed. A
+wallet's purchase of an Estate checks the same. A price that differs from the page's has to be accepted. A listing
+that changes while the dialog is open can't be confirmed, nor can an order made
+again at the same price.
+
+## Offers
+
+An offer takes no transaction of its own. The seller's acceptance takes the MANA
+out of what the bidder authorized, and one authorization serves all the bidder's
+open offers. It is set, not added to, so a new one covers the open offers and
+the new one together. The account signs the offer only after the chain says that
+this much is authorized, for exactly the terms on screen. One offer or purchase
+of an account goes out at a time.
+
+- An offer lasts 7 days unless the bidder picks another date, since ending one
+  sooner is a transaction with a network fee. The form says both.
+- A purchase through the same marketplace uses that authorization. Its review
+  says so, and My items offers to authorize the open offers again.
+- An Estate's offer is for the parcels its page showed when the dialog opened.
+  They are compared with the chain before anything is sent or signed. A wallet's
+  offer does the same: the registry takes one only with the Estate's
+  fingerprint.
+- A cancelled offer is known from the chain at once, and the node's list learns
+  it a little later. The page treats it as cancelled meanwhile.
+- When the node's answer to a signed offer is lost, the offer may be out. The
+  dialog says so and sends only the same signed offer again.
+
+## Giving a token away
+
+The same store and sender can give a token of the account's to another address.
+Nobody can undo that, so who it is for is part of what is confirmed.
+
+- The only call is the token's own `safeTransferFrom`. The plain transfer also
+  goes to a contract that can't hold the token, where it is lost.
+- What can be given is a list: LAND, Estates, NAMEs and the wearable
+  collections with tokens on Ethereum
+  ([`sendable.ts`](../../library/shop/market/lib/sendable.ts)).
+- A NAME takes two transactions. A transfer alone leaves its ENS record with the
+  sender, who would keep deciding where the NAME points, so the registrar hands
+  the record over first, and only while the NAME's own transfer would go
+  through. The NAME goes only while the record is still the recipient's. If
+  the second one fails, the NAME is still the sender's, and a new try skips
+  the first while the record is still theirs. The record keeps pointing where
+  it did until the recipient changes it.
+- Each recipient has a review of its own, which shows the address as it will be
+  sent. Addresses where a token is known to be lost are refused, and so are
+  Decentraland's contracts on every chain: one that is only on Polygon has no
+  code on Ethereum, and nobody could move what is sent there. The review tells
+  when any other address is a contract on Polygon alone, and when Polygon
+  couldn't be read to tell.
+- An Estate goes only with the parcels its page showed. Its registry would give
+  away whatever it holds by then.
+- Signing can take a while. What a transfer relies on (whose the token is, an
+  Estate's parcels, a NAME's record) is read again once the wallet has signed,
+  and the signature is dropped unsent when it changed.
+- A transfer the network lost can still arrive. One to somebody else waits
+  while an earlier one of the same token may still go through. It goes only
+  where the network lost the earlier one at the nonce it takes, so only one of
+  the two can be mined, and offers at least an eighth more per gas. The wait
+  lasts while the browser keeps the earlier one, which is seven days from when
+  it was sent. The review names both recipients, and the end says which one got
+  it. A new try that stops before it is sent says that the earlier one can still
+  go through.
+
+## Other actions
+
+What else the account sends there is listed in one closed table
+([`ethereumActions.ts`](../../library/shop/market/lib/ethereumActions.ts)), an
+entry per action: the contract of the book its one call goes to, what it
+refuses, the call, and the most gas it may take. The sender compares each
+transaction with its entry's call byte for byte, with no ETH and no
+authorization of MANA. An action outside the table can't be sent, and none
+carries an address or calldata of its own. It has three:
+
+- taking down a listing the account signed;
+- allowing a marketplace to move a collection's tokens when they sell;
+- accepting a signed offer on a token it holds.
+
+### Taking a listing down
+
+Its dialog reads the listing and matches it to the account's list before it can
+be confirmed: who signed it, the token, the price and the date. It sends that
+one, whatever a later read says. The dialog shows the fee, and the day the
+listing ends by itself at no cost. A legacy order is still taken down from a web3
+wallet.
+
+A removal under way is kept in the purchase records, as every send from the
+account's address is. The [removal record](2026-12-23-shop-listing-removal-recovery.md)
+that wallets and the relay use doesn't cover it.
+
+### Accepting an offer
+
+The last two sell, so they also need `dapps-shop-email-trading`. The sender
+reads that switch again before each signature. The dialog opens from the
+token's offers page.
+
+- The offer is read first and matched to its row: the token, the price, the
+  date and the bidder's own signature. The chain then says whether it is still
+  open, whether the bidder can pay and whether the account holds the token. An
+  offer that can't be accepted, the account's own included, is refused there,
+  before any permission is asked for.
+- The permission is a transaction of its own, with its own review and fee. It
+  covers every token the account has in that collection until it is taken back,
+  and the review says so. It is asked for only when the chain says that it is
+  missing and nothing else stands in the way. It goes to the newest marketplace
+  only, and it is never given on a NAME.
+- The acceptance has a second review, where the seller types the amount. It
+  sends that signed offer and no other. Only its own receipt says that the
+  token was sold.
+- A token leaves the account once: while an accepted offer or a transfer of it
+  may still go through, this browser accepts no other offer on it and sends it
+  to nobody else, after a reload and from another tab too. The sender reads it
+  again under the account's lock, right before it signs. The offer on its way
+  can be opened again to see how it ends.
+- An offer with conditions of its own, one signed by a contract wallet and one
+  of the older kind still need a web3 wallet.
 
 ## Where its state lives
 
@@ -48,11 +189,28 @@ it sends nothing.
 
 ## Consequences
 
-- The buyer needs ETH for the network fee, and the site doesn't sell ETH. The
-  dialog shows the address to send it to.
+- The buyer needs ETH for the network fee, and most email accounts have none.
+  The dialog sells it by card through Transak, as it sells MANA, where the node
+  has Transak's settings. It also shows the address to send it to.
+- An ETH order is kept apart from a MANA one, under a key of its own, so neither
+  is read as the other. The dialog says that ETH arrived only when the node's
+  read of the order says so: a node that doesn't sell ETH ignores the request
+  and sells MANA.
 - Switching the flag off stops new transactions, also in an open dialog, which
   keeps the last state it showed. A page opened after that shows nothing of a
   purchase already sent, which can still go through on Ethereum.
 - The in-app wallet comes from `thirdweb`, pinned to one exact version. No bot
   updates it. A person bumps it by hand and checks it against its
   [pin test](../../apps/sites/src/features/shop/market/ethereum/thirdweb.pin.test.ts).
+- A Magic account signs through `magic-sdk`, at the version Sites signs in with:
+  - A client of its own is made per chain, as decentraland.org does, through
+    Decentraland's RPC for Magic. Magic's frame refuses RPCs it doesn't allow.
+  - Before each signature, Magic must still be logged in as the account, on
+    that chain.
+  - It is asked only to sign (`eth_signTransaction`), and the Shop broadcasts
+    what it signed, as with thirdweb. With the Magic account settings it was
+    tested with, it opened no window of its own for that. Whether it does
+    depends on those settings, not on the Shop's code.
+  - The Shop checks the bytes Magic signs, as it checks thirdweb's.
+  - Magic's own switch stays off until a purchase and an offer have gone
+    through with a Magic account.

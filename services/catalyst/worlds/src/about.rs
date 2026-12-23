@@ -180,6 +180,9 @@ pub async fn get_about(
             .as_ref()
             .is_some_and(|name| !name.trim().is_empty())
     });
+    if let Some(sync) = &state.settings.content_readiness.0 {
+        sync.refresh().await;
+    }
     let mut response = build_about(&state.settings, &world_name, about)?;
     if !has_override
         && queries::realm_label_conflicts(

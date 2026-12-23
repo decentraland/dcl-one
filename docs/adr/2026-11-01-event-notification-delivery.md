@@ -34,10 +34,13 @@ Stable occurrence identifiers and a unique occurrence constraint retain durable
 scan progress, including due-time ties and late arrivals; there is no separate
 timestamp cursor that could permanently skip a newly approved event.
 
-The worker drains recipient pages within a five-second dispatch budget. Cleanup runs
-first with its own bounded opportunity, independent of dispatch backlog. Reminder
-and start scans receive separate three-second budgets so one cannot starve the other;
-scan statements have a two-second server timeout. Scan timeouts and budget
+The worker drains recipient pages within a five-second dispatch budget.
+At the one-minute maintenance deadline, cleanup runs first with its own budget.
+An early wake processes reminders, starts and queued delivery while preserving
+the deadline for cleanup and ended-event accounting. Both maintenance steps
+run on lease acquisition and after a failed or cancelled pass. Reminder and
+start scans each have a three-second budget so one cannot starve the other.
+Scan statements have a two-second server timeout. Scan timeouts and budget
 exhaustion emit error-level diagnostics and defer remaining discovery without
 activating job backoff, preserving the normal delivery cadence. Other scan
 database failures reach job error reporting after queued delivery gets its turn.
@@ -121,17 +124,18 @@ Both schedule-write encodings accept moderators or an explicitly trusted
 
 A successful periodic pass does not prove occurrence discovery completed: scan
 timeouts deliberately preserve the normal delivery cadence. Configure the
-deployment's log alerting to match error-level events from
-`catalyst_social::notifications::events` with
-`operation="event_occurrence_scan"` and `reason="database_timeout"` or
-`reason="budget_exhausted"`. The corresponding messages are
-`event occurrence scan deferred; retaining normal delivery cadence` or
+deployment's log alerting to match error-level events by message text:
+`event occurrence scan deferred; retaining normal delivery cadence` for a
+database timeout, or
 `event occurrence scan exceeded budget; retaining normal delivery cadence`.
-Group by occurrence `kind` and alert when deferrals persist across three normal
-one-minute passes. Monitor `event intent cleanup deferred` and
-`event intent cleanup exceeded budget` independently; delivery can succeed while
-retention is failing. Alert routing is deployment configuration and is not
-installed by this PR.
+Log lines omit the module path, and color codes split each `field=value`
+pair unless `NO_COLOR=1` is set. Set it before filtering on
+`operation="event_occurrence_scan"` or `reason`, or parsing `kind`.
+Group by occurrence `kind`. Alert when each of three consecutive one-minute
+windows contains at least one deferral for that kind. A burst of deferrals
+within one minute counts once. Monitor `event intent cleanup deferred` and
+`event intent cleanup exceeded budget` independently. Delivery can succeed
+while retention is failing. Configure alert routing in the deployment.
 
 On an alert, check database lock waits and statement duration, catalogue size and
 recurrence-list lengths, and the age of unfinished

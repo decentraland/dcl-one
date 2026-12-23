@@ -38,6 +38,8 @@ export type ProfileCreation = {
   id: string;
   contractAddress: string;
   itemId: string;
+  /** The item's URN as `urnKey` spells it; absent when the catalogue's row has none. */
+  urn?: string;
   name: string;
   /** An http(s) thumbnail, or absent. */
   thumbnail?: string;
@@ -101,7 +103,7 @@ const CreationRowSchema = CatalogItemSchema.pick({
   data: z.record(z.string(), z.unknown()).nullish(),
   // Optional, like every field the card does not show: an unknown supply is not sold out.
   available: z.number().nullish().transform((v) => v ?? null),
-  // Only the worn items' order reads it.
+  // Only the worn items read it, for their order and the token worn.
   urn: z.string().nullish(),
   // The Shop's item catalogue keeps no resale listings: its rows leave the cheapest one out, which is not the same
   // as a catalogue saying there is none (null).
@@ -183,7 +185,6 @@ type ParsedCreation = {
   sale: CardSaleFacts;
   /** Whether the row said what its resales are (`minListingPrice`, null when there are none). */
   resalesKnown: boolean;
-  urn?: string;
 };
 
 function toCreation(raw: unknown): ParsedCreation | null {
@@ -197,6 +198,7 @@ function toCreation(raw: unknown): ParsedCreation | null {
     id: item.id,
     contractAddress: item.contractAddress.toLowerCase(),
     itemId: item.itemId,
+    urn: item.urn ? urnKey(item.urn) : undefined,
     // A blank name would leave the card link and its actions without an accessible name.
     name: item.name.trim() || "Untitled",
     thumbnail: httpsUrl(item.thumbnail),
@@ -208,7 +210,6 @@ function toCreation(raw: unknown): ParsedCreation | null {
     card,
     sale: { ...item, minListingPrice: item.minListingPrice ?? null },
     resalesKnown: item.minListingPrice !== undefined,
-    urn: item.urn ?? undefined,
   };
 }
 
@@ -328,7 +329,7 @@ export async function fetchWornCollectibles(urns: readonly string[], opts: GetOp
   const failed = results.find((result) => result.status === "rejected");
   if (failed && results.every((result) => result.status === "rejected")) throw failed.reason;
   const order = new Map(urns.map((urn, index) => [urnKey(urn), index]));
-  const position = (row: ParsedCreation) => (row.urn ? order.get(urnKey(row.urn)) : undefined) ?? urns.length;
+  const position = (row: ParsedCreation) => (row.card.urn ? order.get(row.card.urn) : undefined) ?? urns.length;
   const rows = results
     .flatMap((result) => (result.status === "fulfilled" ? result.value : []))
     .sort((a, b) => position(a) - position(b));

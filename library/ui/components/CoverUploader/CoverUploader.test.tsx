@@ -106,7 +106,13 @@ describe('when CoverUploader has a picture or an error', () => {
     const { container } = render(<CoverUploader label="Choose a picture" editLabel="Edit" disabled onSelect={onSelect} />)
     expect(screen.getByRole('button', { name: 'Choose a picture' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
-    fireEvent.drop(container.firstElementChild as HTMLElement, { dataTransfer: { files: [picture()] } })
+    const root = container.firstElementChild as HTMLElement
+    // fireEvent returns false for an event its handler took over: left alone, the browser would open the file.
+    const dataTransfer = { files: [picture()], dropEffect: 'copy' }
+    expect(fireEvent.dragOver(root, { dataTransfer })).toBe(false)
+    expect(dataTransfer.dropEffect).toBe('none')
+    expect(root).not.toHaveAttribute('data-dragging')
+    expect(fireEvent.drop(root, { dataTransfer })).toBe(false)
     expect(onSelect).not.toHaveBeenCalled()
   })
 })
