@@ -19,7 +19,7 @@ use common::{
     gateway::Gateway,
     rpc::{RpcResultSender, RpcStreamSender},
     self_preview::{
-        builder_granted_base, builder_unsigned_base, lowercase_uuid, SelfPreview,
+        builder_granted_base, builder_unsigned_base, draft_hash, lowercase_uuid, SelfPreview,
         BUILDER_STORAGE_PATH,
     },
     util::{is_loopback_url, TaskCompat, TaskExt},
@@ -229,12 +229,6 @@ pub(super) fn signs_for(builder_api: &str, page_origin: Option<&str>) -> bool {
         }
 }
 
-/// A hash no other entity can name and no earlier registration used: entities of every source share
-/// one map, and a new path makes an asset that failed under the old one load again.
-fn fresh_hash() -> String {
-    format!("builder-preview-{}", uuid::Uuid::new_v4().simple())
-}
-
 /// The items of `collection` the engine can load; an error refuses the whole collection.
 pub(super) fn validate(
     collection: &PreviewCollection,
@@ -254,6 +248,8 @@ pub(super) fn validate(
     for item in &collection.items {
         let problem = if accepted.len() == MAX_ITEMS {
             Some(format!("past the first {MAX_ITEMS} items"))
+        } else if accepted.iter().any(|a: &PreviewItem| a.id == item.id) {
+            Some("its id is listed twice".to_owned())
         } else {
             item_problem(item)
         };
@@ -437,7 +433,7 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
             entry.registered.push(key);
             continue;
         }
-        let hash = fresh_hash();
+        let hash = draft_hash(&item.id);
         match drafts.register(item, hash.clone(), &entry.base_url) {
             Ok(()) => {
                 if let Some(old) = &old {
@@ -962,8 +958,9 @@ pub(super) fn drive_grants(
             if entry.base_url == base {
                 entry.denied = true;
             } else if entry.old_base.as_ref() == Some(&base) && entry.live() {
-                // asked before the files moved, refused after
+                // asked before the files moved, refused after; the new hashes leave such reads behind
                 apply_items(entry, &builder_api, &mut drafts, true);
+                entry.old_base = None;
             }
         }
     }

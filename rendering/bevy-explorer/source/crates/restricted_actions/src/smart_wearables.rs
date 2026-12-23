@@ -26,7 +26,7 @@ use collectibles::{
     request_collectibles,
     smart_wearables::{scene_file, scene_id, scene_json_key, with_scene_aliases},
     wearables::{Wearable, WearableUrn},
-    CollectibleError, CollectibleManager,
+    CollectibleError, CollectibleManager, CollectibleReplaced,
 };
 use common::{
     sets::SceneSets,
@@ -40,6 +40,8 @@ use reqwest::StatusCode;
 use scene_runner::initialize_scene::{PortableKind, PortableScenes, PortableSource};
 use serde::Deserialize;
 use system_bridge::{PortableState, SmartWearableSource};
+
+use crate::portables::PortableScenesView;
 
 pub struct SmartWearablesPlugin;
 
@@ -58,6 +60,7 @@ impl Plugin for SmartWearablesPlugin {
             (
                 observe_equipped,
                 preview_wearables,
+                follow_replaced,
                 resolve_entries,
                 reconcile,
             )
@@ -323,6 +326,33 @@ impl Model {
         true
     }
 
+    /// `urn` now resolves to `hash`: an entry not ready from that hash resolves again, so a scene
+    /// whose files changed restarts, and so does one whose scene failed, as files read before
+    /// their upload ended. A stop is kept. Returns whether the entry resolves again.
+    pub fn replaced(
+        &mut self,
+        urn: &str,
+        hash: Option<&str>,
+        scene: impl Fn(&str) -> (PortableState, Option<String>),
+    ) -> bool {
+        if matches!(self.forced.get(urn), Some(ForcedSource::Preview(_))) {
+            return false;
+        }
+        let failed = matches!(self.state_of(urn, scene), Some((PortableState::Failed, _)));
+        let Some(entry) = self.entries.get_mut(urn) else {
+            return false;
+        };
+        let current = match &entry.phase {
+            Phase::Ready { collection } => Some(collection.as_str()),
+            _ => None,
+        };
+        if current.is_some() && current == hash && !failed {
+            return false;
+        }
+        entry.phase = Phase::Loading;
+        true
+    }
+
     /// Replace the realm's preview wearables.
     pub fn set_previews(&mut self, previews: Vec<PreviewWearable>) {
         self.forced
@@ -515,6 +545,29 @@ fn preview_wearables(
             sw.model.set_previews(previews);
         }
         Err(e) => debug!("no preview wearables: {e}"),
+    }
+}
+
+/// A wearable registered again under a new hash (a builder draft edited, or read again after a
+/// refused read, during a self-preview session) goes back to loading.
+fn follow_replaced(
+    mut sw: ResMut<SmartWearables>,
+    mut replaced: EventReader<CollectibleReplaced<Wearable>>,
+    mut wearables: CollectibleManager<Wearable>,
+    view: PortableScenesView,
+) {
+    for event in replaced.read() {
+        let urn = normalize_urn(&event.urn.to_string());
+        if !sw.model.entries.contains_key(&urn) {
+            continue;
+        }
+        let hash = wearables.get_hash(&event.urn).ok();
+        if sw
+            .model
+            .replaced(&urn, hash.as_deref(), |id| view.scene_state(id))
+        {
+            debug!("smart wearable {urn} changed: resolving it again");
+        }
     }
 }
 

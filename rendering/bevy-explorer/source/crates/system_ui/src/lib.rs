@@ -18,6 +18,7 @@ use change_realm::ChangeRealmPlugin;
 use common::{
     inputs::SystemAction,
     rpc::RpcStreamSender,
+    self_preview::permission_scene,
     sets::SetupSets,
     structs::{ActiveDialog, AppConfig, CurrentRealm, PermissionUsed, ToolTips, UiRoot, ZOrder},
 };
@@ -191,9 +192,10 @@ pub fn handle_scene_permissions(
             }
             SystemApi::SetPermanentPermission(result) => {
                 let store = match &result.level {
-                    PermissionLevel::Scene(hash) => {
-                        config.scene_permissions.entry(hash.clone()).or_default()
-                    }
+                    PermissionLevel::Scene(hash) => config
+                        .scene_permissions
+                        .entry(permission_scene(hash).into_owned())
+                        .or_default(),
                     PermissionLevel::Realm(realm) => {
                         if current_realm.about_url.starts_with(realm) {
                             config
@@ -217,7 +219,9 @@ pub fn handle_scene_permissions(
             }
             SystemApi::GetPermanentPermissions(level, sender) => {
                 let perms = match level {
-                    PermissionLevel::Scene(hash) => config.scene_permissions.get(hash),
+                    PermissionLevel::Scene(hash) => config
+                        .scene_permissions
+                        .get(permission_scene(hash).as_ref()),
                     // stored under the current about_url (see SetPermanentPermission above)
                     PermissionLevel::Realm(realm) if current_realm.about_url.starts_with(realm) => {
                         config.realm_permissions.get(&current_realm.about_url)

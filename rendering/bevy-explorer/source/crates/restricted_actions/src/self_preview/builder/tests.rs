@@ -29,6 +29,14 @@ fn item() -> PreviewItem {
     }
 }
 
+/// An item of its own id.
+fn numbered(n: usize) -> PreviewItem {
+    PreviewItem {
+        id: format!("11111111-2222-4333-8444-{n:012}"),
+        ..item()
+    }
+}
+
 fn collection(items: Vec<PreviewItem>) -> PreviewCollection {
     PreviewCollection {
         collection_id: COLLECTION.to_owned(),
@@ -104,15 +112,16 @@ fn items_out_of_bounds_are_left_out() {
     assert!(refused(
         &|i| i.contents = vec![("é".repeat(257), "bafk".into())]
     ));
-    let many = (0..=MAX_ITEMS).map(|_| item()).collect();
+    let many = (0..=MAX_ITEMS).map(numbered).collect();
     assert_eq!(check(&collection(many)).unwrap().len(), MAX_ITEMS);
+    assert_eq!(check(&collection(vec![item(), item()])).unwrap(), [item()]);
 }
 
 #[test]
 fn a_full_collection_of_ordinary_items_is_accepted() {
-    let ordinary = |_| PreviewItem {
+    let ordinary = |n| PreviewItem {
         metadata: format!("{{\"name\":\"{}\"}}", "x".repeat(2 * 1024)),
-        ..item()
+        ..numbered(n)
     };
     let items = (0..MAX_ITEMS).map(ordinary).collect();
     assert_eq!(check(&collection(items)).unwrap().len(), MAX_ITEMS);
@@ -122,7 +131,8 @@ fn a_full_collection_of_ordinary_items_is_accepted() {
 fn the_document_names_the_draft_urn() {
     let urn = builder_preview_urn(ITEM);
     let doc: Value =
-        serde_json::from_slice(&entity_document(&item(), &fresh_hash(), &urn).unwrap()).unwrap();
+        serde_json::from_slice(&entity_document(&item(), &draft_hash(ITEM), &urn).unwrap())
+            .unwrap();
     assert_eq!(doc["metadata"]["id"], urn.as_str());
     assert_eq!(doc["metadata"]["name"], "Hat");
     assert_eq!(doc["pointers"][0], urn.as_str());
@@ -368,7 +378,6 @@ fn each_registration_reads_under_a_hash_of_its_own() {
     registered.items = vec![emote()];
     apply_items(&mut registered, API, &mut drafts, false);
     let first = registered.hash_of(EMOTE).unwrap().to_owned();
-    assert!(!first.contains(EMOTE), "the item id does not name it");
     apply_items(&mut registered, API, &mut drafts, false);
     assert_eq!(registered.hash_of(EMOTE), Some(first.as_str()), "kept");
 

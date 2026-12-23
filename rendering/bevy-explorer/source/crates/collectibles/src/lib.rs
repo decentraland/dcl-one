@@ -620,6 +620,11 @@ pub fn request_collectibles<T: CollectibleType>(
                 debug!("got results: {:?}", entities.len());
 
                 for entity in entities {
+                    // a draft's id is the engine's: a server's entity under it would replace the draft
+                    if common::self_preview::is_draft_hash(&entity.id) {
+                        warn!("ignoring a collectible entity with a reserved id");
+                        continue;
+                    }
                     let collection = T::with_content_aliases(entity.content)
                         .with(format!("collectible.{}", T::extension()), entity.id.clone())
                         .with(

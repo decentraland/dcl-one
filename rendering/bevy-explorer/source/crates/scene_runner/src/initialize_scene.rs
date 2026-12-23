@@ -318,6 +318,23 @@ pub(crate) fn load_scene_entity(
     }
 }
 
+/// Whether a scene loaded from `path` may register its files under `id`. A server's document names
+/// its own id; one a draft's registration holds would otherwise take over the draft's files and
+/// grant. A draft's smart wearable scene is the one loaded from that draft's own content.
+pub(crate) fn may_use_scene_id(id: &str, path: Option<&bevy::asset::AssetPath>) -> bool {
+    if !common::self_preview::is_draft_hash(id) {
+        return true;
+    }
+    path.and_then(|path| IpfsPath::new_from_path(path.path()).ok().flatten())
+        .is_some_and(|path| {
+            path.scene_hash().is_some_and(|hash| {
+                common::self_preview::is_draft_hash(hash) && id.starts_with(hash)
+            }) && path
+                .content_path()
+                .is_some_and(|file| file.ends_with(".smart_wearable"))
+        })
+}
+
 pub(crate) fn load_scene_json(
     mut commands: Commands,
     mut loading_scenes: Query<(Entity, &mut SceneLoading, &SceneEntityDefinitionHandle)>,
@@ -346,6 +363,11 @@ pub(crate) fn load_scene_json(
             fail("Scene entity did not resolve to a valid asset");
             continue;
         };
+
+        if !may_use_scene_id(&definition.id, h_scene.0.path()) {
+            fail("the scene's id is reserved for a builder draft");
+            continue;
+        }
 
         if definition.id.is_empty() {
             // there was nothing at this pointer
