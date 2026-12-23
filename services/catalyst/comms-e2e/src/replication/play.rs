@@ -15,8 +15,6 @@ use tokio::time::Instant;
 use super::Console;
 use crate::cases::Step;
 
-/// How long a tapped key stays down.
-const TAP: Duration = Duration::from_millis(80);
 /// How often a step that ends at a distance reads it.
 const DISTANCE_POLL: Duration = Duration::from_millis(200);
 /// A step that ends at a distance gives up after this long, unless it says.
@@ -33,6 +31,8 @@ pub struct Player<'a, C> {
     pub start: [f64; 3],
     /// Where the observer stands: what `until_*_m` measures to.
     pub observer: [f64; 3],
+    /// How long a tapped key stays down.
+    pub tap: Duration,
     /// Notes the start of a step that carries a mark, as it happens.
     pub mark: &'a (dyn Fn(&str) + Sync),
     /// The wall clock, unix milliseconds: what `until_clock` waits for.
@@ -72,12 +72,12 @@ pub fn needs_keyboard(steps: &[Step]) -> bool {
     })
 }
 
-/// The longest `steps` may take, console answers aside.
-pub fn longest(steps: &[Step]) -> Duration {
+/// The longest `steps` may take with a tapped key down for `tap`, console answers aside.
+pub fn longest(steps: &[Step], tap: Duration) -> Duration {
     let one = |step: &Step| {
-        let mut lasts = millis(step.ms.unwrap_or_default()) + longest(&step.during);
+        let mut lasts = millis(step.ms.unwrap_or_default()) + longest(&step.during, tap);
         if step.tap.is_some() {
-            lasts += TAP;
+            lasts += tap;
         }
         if let Some(to) = step.move_to {
             lasts += millis(to.ms);
@@ -120,7 +120,7 @@ impl<C: Console> Player<'_, C> {
                 tokio::time::sleep_until(*clock).await;
             }
             if let Some(code) = &step.tap {
-                lanes.tap(code, clock).await?;
+                lanes.tap(code, self.tap, clock).await?;
             }
             for code in &step.keys {
                 lanes.key(code, true, *clock)?;
@@ -171,7 +171,7 @@ impl<C: Console> Player<'_, C> {
             if moved.0.is_nan() || (distance - moved.0).abs() > 1.0 {
                 moved = (distance, Instant::now());
             } else if moved.1.elapsed() > STUCK {
-                lanes.tap("Space", &mut Instant::now()).await?;
+                lanes.tap("Space", self.tap, &mut Instant::now()).await?;
                 moved.1 = Instant::now();
             }
             tokio::time::sleep(DISTANCE_POLL).await;
@@ -245,9 +245,9 @@ impl Lanes {
             .map_err(|_| anyhow!("the keys stopped"))
     }
 
-    async fn tap(&self, code: &str, clock: &mut Instant) -> Result<()> {
+    async fn tap(&self, code: &str, lasts: Duration, clock: &mut Instant) -> Result<()> {
         self.key(code, true, *clock)?;
-        *clock += TAP;
+        *clock += lasts;
         tokio::time::sleep_until(*clock).await;
         self.key(code, false, *clock)
     }
@@ -271,7 +271,8 @@ mod tests {
                 {"keys":["KeyW"],"during":[{"ms":200},{"ms":300}],"ms":100}]"#,
         )
         .unwrap();
-        assert_eq!(longest(&steps), Duration::from_millis(72_680));
+        let tap = Duration::from_millis(80);
+        assert_eq!(longest(&steps, tap), Duration::from_millis(72_680));
     }
 
     /// A client that takes `answers` to answer and writes down what it was told, and when.
@@ -326,6 +327,7 @@ mod tests {
             console: fake,
             start: [360.0, 0.5, 680.0],
             observer: [0.0; 3],
+            tap: Duration::from_millis(120),
             mark: &|name| fake.note(&format!("mark {name}")),
             // 21 s into a period of 22 s as the script starts
             wall: &|| 22_000.0 * 7.0 + 21_000.0 + fake.started.elapsed().as_secs_f64() * 1000.0,
@@ -375,9 +377,9 @@ mod tests {
         );
         assert_eq!(at(&fake, "mark run"), [500]);
         assert_eq!(at(&fake, "mark left"), [600]);
-        assert_eq!(at(&fake, "mark end"), [880]);
+        assert_eq!(at(&fake, "mark end"), [920]);
         assert_eq!(at(&fake, "press_key KeyA --state up"), [800]);
-        assert_eq!(at(&fake, "press_key Space --state up"), [880]);
+        assert_eq!(at(&fake, "press_key Space --state up"), [920]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -37,6 +37,9 @@ fn every_field_of_the_file_is_read() {
     assert_eq!(cases.references["production"].path_ms, 64.0);
     assert_eq!(cases.references["local"].position, [20, 40]);
     assert_eq!(cases.after_hold_ms, 9000.0);
+    assert_eq!(cases.tap_ms, 80.0);
+    let settle = cases.settle.unwrap();
+    assert_eq!((settle.ms, settle.window_ms), (8000.0, 30_000.0));
 
     let all = cases.case("every-field").unwrap();
     assert_eq!(all.tier, Tier::Far);
@@ -79,6 +82,14 @@ fn a_file_that_asks_for_what_the_tool_cannot_play_is_refused() {
 
     let error = refusal(|file| file["after_hold_ms"] = json!(-1));
     assert!(error.contains("after_hold_ms -1"), "{error}");
+    let error = refusal(|file| file["tap_ms"] = json!(0));
+    assert!(error.contains("tap_ms 0"), "{error}");
+    let error = refusal(|file| drop(file.as_object_mut().unwrap().remove("tap_ms")));
+    assert!(error.contains("missing field `tap_ms`"), "{error}");
+    let error = refusal(|file| file["settle"]["ms"] = json!(30_000));
+    assert!(error.contains("settle leaves out 30000 ms"), "{error}");
+    let error = refusal(|file| file["settle"]["from_ms"] = json!(1));
+    assert!(error.contains("from_ms"), "{error}");
 
     let error = refusal(|file| file["cases"][0]["up"]["loss_pct"] = json!(100));
     assert!(

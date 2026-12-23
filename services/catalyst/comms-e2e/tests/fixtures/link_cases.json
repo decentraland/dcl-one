@@ -4,6 +4,8 @@
     "production": { "about": "A deployed server", "path_ms": 64, "position": [-115, -122] }
   },
   "after_hold_ms": 9000,
+  "tap_ms": 80,
+  "settle": { "ms": 8000, "window_ms": 30000 },
   "scripts": {
     "jog-and-hold": [
       { "mark": "stand", "ms": 500 },

@@ -477,7 +477,9 @@ impl Rig {
         };
         let limit: Duration = played
             .iter()
-            .map(|one| (longest(&one.steps) + one.after + AROUND_CASE) * times(one, reconnects))
+            .map(|one| {
+                (longest(&one.steps, one.tap) + one.after + AROUND_CASE) * times(one, reconnects)
+            })
             .sum();
         let ended = while_draining(within(limit, "the cases", cases), async || {
             let drained = async {
@@ -951,6 +953,7 @@ async fn play_case(
         console: a,
         start,
         observer,
+        tap: one.tap,
         mark: &step_mark,
         wall: &wall_ms,
         hold: &hold,
@@ -1134,6 +1137,7 @@ mod tests {
             script: "x".to_owned(),
             steps: Vec::new(),
             after: Duration::ZERO,
+            tap: Duration::ZERO,
         }
     }
 
@@ -1328,6 +1332,7 @@ mod tests {
                 script: "x".to_owned(),
                 steps: serde_json::from_str(r#"[{"ms":1}]"#).unwrap(),
                 after: Duration::ZERO,
+                tap: Duration::ZERO,
             };
             let record = play_case(
                 &played,

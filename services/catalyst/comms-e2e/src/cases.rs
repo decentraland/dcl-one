@@ -26,9 +26,23 @@ pub struct Cases {
     /// How long a play records past the end of its script when its case holds a hop: what a held
     /// burst sets off in the observer's playback lasts up to several seconds.
     pub after_hold_ms: f64,
+    /// How long a key a step taps stays down.
+    pub tap_ms: f64,
+    /// Absent, the file leaves the rule to the tools that measure.
+    pub settle: Option<Settle>,
     /// Movement scripts by name.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,
+}
+
+/// The start of a window that the measures of position leave out, while the observer's delay still
+/// settles: `ms` of a window of `window_ms` or longer. A play records the whole window whatever this
+/// says; the tools that measure the recording apply it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settle {
+    pub ms: f64,
+    pub window_ms: f64,
 }
 
 /// Where a set of recordings was made.
@@ -210,6 +224,17 @@ impl Cases {
             "after_hold_ms {} is not a length",
             self.after_hold_ms
         );
+        ensure!(
+            self.tap_ms.is_finite() && self.tap_ms > 0.0,
+            "tap_ms {} is not a length",
+            self.tap_ms
+        );
+        if let Some(Settle { ms, window_ms }) = self.settle {
+            ensure!(
+                window_ms.is_finite() && (0.0..window_ms).contains(&ms),
+                "settle leaves out {ms} ms of a window of {window_ms} ms"
+            );
+        }
         for (name, steps) in &self.scripts {
             check_steps(steps).with_context(|| format!("script `{name}`"))?;
         }

@@ -140,6 +140,8 @@ struct Played {
     steps: Vec<Step>,
     /// How long it records on after the script.
     after: Duration,
+    /// How long a key its script taps stays down.
+    tap: Duration,
 }
 
 impl Played {
@@ -200,6 +202,7 @@ impl Played {
             script,
             steps,
             after,
+            tap: Duration::from_secs_f64(cases.tap_ms / 1000.0),
         })
     }
 }
@@ -461,6 +464,7 @@ mod tests {
     const CASES: &str = r#"{
         "references": {},
         "after_hold_ms": 9000,
+        "tap_ms": 120,
         "scripts": {
             "s62": [{"keys":["KeyW"],"ms":1}],
             "shuttle-6": [{"move_to":{"x":0,"z":24,"ms":4000}}],
@@ -490,6 +494,7 @@ mod tests {
         // only a case that holds a hop records on after its script
         assert_eq!(find("pause").unwrap().after, Duration::from_secs(9));
         assert_eq!(find("clean").unwrap().after, Duration::ZERO);
+        assert_eq!(find("clean").unwrap().tap, Duration::from_millis(120));
         let refused = |asked: &str| find(asked).err().unwrap().to_string();
         assert!(refused("pause/s62").contains("no step"));
         assert!(refused("voice").contains("LiveKit"));
