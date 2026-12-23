@@ -387,7 +387,14 @@ async fn set_blocked(
             answer.insert("count".into(), json!(count));
             Json(Value::Object(answer)).into_response()
         }
-        Err(e) => internal(e),
+        // The entry is named here too: a retry of a stored removal stores another one.
+        Err(e) => {
+            let mut answer = json!({ "error": e.to_string() });
+            if let Some(entry) = detail.get("entry") {
+                answer["entry"] = entry.clone();
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(answer)).into_response()
+        }
     };
     finish(
         state,
