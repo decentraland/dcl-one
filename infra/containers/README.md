@@ -218,6 +218,10 @@ are external. Explorer images: pipeline.
   The presenter renders slides on demand. Complex Office effects can differ.
   The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
   even if all slots are occupied. Use an actual presentation to check media readiness.
+  `GET /cast-presenter-service/status` on the primary answers `{"active": true}` while a
+  presentation starts, runs or closes, else `{"active": false}`, never cached. Replacing
+  that process ends its presentations, so read the route first. A process that does not
+  host the presenter answers 404.
 - The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
   a single forward byte range for a public video active in a presentation.
   An operator can authorize additional public file IDs with the comma-separated

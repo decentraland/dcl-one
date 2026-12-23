@@ -555,6 +555,11 @@ impl Presenter {
         self.sessions.lock().len()
     }
 
+    /// Whether any bot holds a seat, one starting or shutting down included.
+    pub fn occupied(&self) -> bool {
+        !self.seats.lock().is_empty()
+    }
+
     /// Whether every slot is taken now (a hint: [`Self::create`] decides).
     pub fn at_capacity(&self) -> bool {
         let sessions = self.sessions.lock();
