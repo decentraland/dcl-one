@@ -2440,15 +2440,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a restart.
 - **A failed realm change keeps the player where they are, and a landing has no way back.**
   unity-explorer leaves the current realm before it tries the new one, so when the change fails it
-  has to change back to the previous realm and parcel. Here the change reads the new realm's
-  about, and a world's permissions, before it leaves the current realm: a realm that fails there
-  leaves the player where they are. The about, with its retries, waits at most 30 s, so a realm
-  that never answers fails the change too. The scene list and a world's manifest are read after
-  the realm is left, wait 30 s each, and are left out if they don't come. Once a change lands, a
-  content server that is down is retried behind the loading screen until its 2-minute Connection
-  Error, and the player is not sent back: a world's content is on the server that has just
-  answered, and a city's content server that is down fails everyone sent to it. A check that the
-  scenes can be fetched belongs with the reads made before the current realm is left.
+  has to change back to the previous realm and parcel. Here the change reads all it needs of the
+  new realm before it leaves the current one: a world's permissions, the about, the scene list and
+  a world's manifest. A realm that refuses or fails its about leaves the player where they are,
+  and so does one that never answers: the about, with its retries, waits at most 30 s. The scene
+  list and the manifest wait 30 s each and are left out if they don't come. A later request, or a
+  platform ban, drops a change that is still waiting. The realm the engine starts on has the same
+  limits and is not asked again: an about that takes longer than 30 s leaves the engine without a
+  realm, as one that fails does, until the player asks for one. A change that lands while the
+  starting realm still waits replaces it.
+  Once a change lands, a content server that is down is retried behind the loading screen until
+  its 2-minute Connection Error, and the player is not sent back: a world's content is on the
+  server that has just answered, and a city's content server that is down fails everyone sent to
+  it. A check that the scenes can be fetched belongs with the reads made before the current realm
+  is left.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the
