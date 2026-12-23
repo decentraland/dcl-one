@@ -119,8 +119,41 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(allow.getByTestId("shop-allow-fee")).toHaveTextContent("about 0.0001 ETH");
     expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowRentals", args: { owner: OWNER, collection: NET.land.toLowerCase() } } });
     fireEvent.click(allow.getByRole("button", { name: "Allow" }));
-    expect(confirm).toHaveBeenCalledOnce();
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+  });
+
+  it.each<[string, () => void, RegExp]>([
+    ["it left the account", () => (s.owner = TENANT), /isn't in your account anymore\. Nothing was listed\./],
+    ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented\. Nothing was listed\./],
+    ["the contract is allowed already", () => (s.allowed = true), /It can be rented for 7 days or 30 days/],
+  ])("should pay for no permission when %s since", async (_, change, text) => {
+    s.allowed = false;
+    manage();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    change();
+    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should keep a permission on its way on screen when the switch goes off, and ask for none after it", async () => {
+    s.allowed = false;
+    manage();
+    await fill();
+    await screen.findByTestId("shop-allow-confirm");
+    const off = { ...ON, "dapps-shop-email-trading": false };
+    act(() => primeRemoteFlags(off));
+    expect(await screen.findByTestId("shop-rent-out-blocked")).toBeInTheDocument();
+    act(() => primeRemoteFlags(ON));
+    await screen.findByTestId("shop-allow-confirm");
+    s.view = { ...s.view, mustStayOpen: true, send: { kind: "sending", steps: [{ step: "allow-rentals", state: "sending" }] } };
+    act(() => primeRemoteFlags({ ...ON, extra: true } as never));
+    act(() => primeRemoteFlags(off));
+    expect(screen.queryByTestId("shop-rent-out-blocked")).toBeNull();
+    expect(screen.queryByTestId("shop-allow-confirm")).toBeNull();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
   it("should list again a LAND the contract still holds, with no permission", async () => {

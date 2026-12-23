@@ -144,7 +144,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
         : null;
 
   /** The LAND as the chain has it now: this account's to rent out, with nothing of it open. Answers the indexes to sign at. */
-  async function check(self: string): Promise<[string, string, string]> {
+  async function look(self: string): Promise<{ nonces: [string, string, string]; mayMove: boolean }> {
     if (!isEthereumChain(chainId)) throw new RentalStoppedError(NOT_NOW);
     const token = { contract: contractAddress, tokenId: BigInt(tokenId), lessor: self };
     const [live, onChain, nonces] = await Promise.all([
@@ -154,22 +154,39 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
     ]);
     if (isRentalOpen(live?.rental)) throw new RentalStoppedError(ALREADY);
     if (BigInt(nonces[2]) !== onChain.index) throw new RentalStoppedError("Its rental listings just changed. Try again in a moment.");
+    let mayMove = true;
     if (onChain.lessor !== null) {
       if (onChain.lessor !== self.toLowerCase()) throw new RentalStoppedError("This isn't in your account anymore.");
       if (onChain.until >= onChain.time) throw new RentalStoppedError(ALREADY);
     } else {
-      const [owner, mayMove] = await Promise.all([
+      const [owner, may] = await Promise.all([
         readContract({ chainId, address: contractAddress as Hex, abi: ERC721_ABI, functionName: "ownerOf", args: [token.tokenId] }) as Promise<string>,
         allowed(),
       ]);
       if (!sameAddress(owner, self)) throw new RentalStoppedError("This isn't in your account anymore.");
-      if (!mayMove) {
-        qc.setQueryData(approvalKey, false);
-        throw new RentalStoppedError("The Rentals contract isn't allowed to move your LAND yet. Try again to allow it.");
-      }
+      mayMove = may;
+      qc.setQueryData(approvalKey, may);
     }
     if (!dateOpen()) throw new RentalStoppedError(DATE_PASSED);
+    return { nonces, mayMove };
+  }
+
+  async function check(self: string): Promise<[string, string, string]> {
+    const { nonces, mayMove } = await look(self);
+    if (!mayMove) throw new RentalStoppedError("The Rentals contract isn't allowed to move your LAND yet. Try again to allow it.");
     return nonces;
+  }
+
+  /** As the permission is confirmed: a LAND that can't be listed anymore says why, and nothing is paid for it. */
+  async function stillNeeded(): Promise<boolean> {
+    try {
+      const { mayMove } = await look(lessor!);
+      if (mayMove) setStage({ kind: "review" });
+      return !mayMove;
+    } catch (error) {
+      setStage({ kind: "error", message: whyNot(error, false) });
+      return false;
+    }
   }
 
   async function list() {
@@ -212,12 +229,21 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
     }
   }
 
-  if (stage.kind === "allow" && !block)
+  // Once asked for, a permission on its way stays on screen whatever stops the next one.
+  if (stage.kind === "allow")
     return (
       <AllowMarketplace
         token={asset}
         reviewed={allow}
         title="List for rent"
+        blocked={
+          block && (
+            <DialogShell title="List for rent" subject={name} testId="shop-rent-out" busy={false} onClose={() => onClose(false)} phase="form" status="">
+              <BlockedBody asset={<TokenAsset token={asset} />} block={block} onClose={() => onClose(false)} testId="shop-rent-out-blocked" />
+            </DialogShell>
+          )
+        }
+        beforeAllow={stillNeeded}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
           setStage({ kind: "review" });
