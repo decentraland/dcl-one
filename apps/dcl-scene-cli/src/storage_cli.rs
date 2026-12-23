@@ -176,6 +176,9 @@ enum Mode {
         base: String,
         signer: Option<Signer>,
         metadata: SceneMetadata,
+        /// The capability token of the preview at `base`, when `base` is a
+        /// preview of this project on this machine.
+        bearer: Option<String>,
     },
 }
 
@@ -185,8 +188,10 @@ fn resolve_mode(opts: &StorageOptions) -> Result<Mode> {
     let root = project.root.clone();
     let target = match opts.target.as_deref().map(str::trim) {
         Some("preview") => {
+            let base = opts.preview.trim_end_matches('/').to_string();
             return Ok(Mode::Http {
-                base: opts.preview.trim_end_matches('/').to_string(),
+                bearer: crate::preview_token::for_base(&root, &base),
+                base,
                 signer: None,
                 metadata: SceneMetadata::from_scene_json(&project.scene_json),
             });
@@ -219,6 +224,7 @@ fn resolve_mode(opts: &StorageOptions) -> Result<Mode> {
         ));
     }
     Ok(Mode::Http {
+        bearer: crate::preview_token::for_base(&root, base),
         base: base.to_string(),
         signer,
         metadata,
@@ -359,6 +365,7 @@ struct Service<'a> {
     base: &'a str,
     signer: Option<&'a Signer>,
     metadata: &'a SceneMetadata,
+    bearer: Option<&'a str>,
 }
 
 async fn send(
@@ -373,6 +380,7 @@ async fn send(
         base,
         signer,
         metadata,
+        bearer,
     } = svc;
     let client = remote::client()?;
     let reply = remote::forward(
@@ -387,9 +395,19 @@ async fn send(
             body: body.map(|v| v.to_string().into_bytes()),
             confirm_all,
             source: "cli",
+            bearer,
         },
     )
     .await?;
+    if reply.status == 401 && bearer.is_none() && is_local_development(base) {
+        return Err(UserError::new(
+            format!("the preview at {base} refused the request (HTTP 401)"),
+            TrySteps::one("run this from the folder dcl-scene-cli start serves, or pass --dir <that folder>")
+                .and("--preview <url> names the preview when it is not on port 8000"),
+        )
+        .why("a preview takes storage writes only with its token, which it leaves in the project's .dcl-one while it runs")
+        .into());
+    }
     if reply.status == 401 || reply.status == 403 {
         return Err(UserError::new(
             format!("{base} refused the request (HTTP {})", reply.status),
@@ -446,11 +464,13 @@ async fn value_action(mode: &Mode, scope: Scope<'_>, action: ValueAction) -> Res
             base,
             signer,
             metadata,
+            bearer,
         } => {
             let svc = Service {
                 base,
                 signer: signer.as_ref(),
                 metadata,
+                bearer: bearer.as_deref(),
             };
             Ok(match action {
                 ValueAction::Get { key } => {
@@ -613,11 +633,13 @@ async fn clear_all_players(mode: &Mode) -> Result<Outcome> {
             base,
             signer,
             metadata,
+            bearer,
         } => {
             let svc = Service {
                 base,
                 signer: signer.as_ref(),
                 metadata,
+                bearer: bearer.as_deref(),
             };
             send(svc, "DELETE", "/players", None, None, true).await?;
             Ok(Outcome::Done("cleared every player's storage".to_string()))
@@ -762,6 +784,41 @@ mod tests {
         }
     }
 
+    /// `storage --target preview` against the real routes: refused without
+    /// the token, and let in with the one the preview left in the project.
+    #[tokio::test]
+    async fn preview_mode_writes_with_the_token_the_preview_left_in_the_project() {
+        use crate::start::testkit;
+        let dir = project("preview-token");
+        let project = Project::load(&dir).unwrap();
+        let st = std::sync::Arc::new(testkit::state(vec![project.clone()]));
+        let (addr, server) = testkit::serve(&st).await;
+        let mut o = opts(&dir, Some("preview"));
+        o.preview = format!("http://{addr}/");
+        let set = || ValueAction::Set {
+            key: "k".into(),
+            value: "v".into(),
+            json: false,
+        };
+
+        let without = resolve_mode(&o).unwrap();
+        assert!(matches!(without, Mode::Http { bearer: None, .. }));
+        let refused = value_action(&without, Scope::Scene, set())
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("HTTP 401"), "{refused:#}");
+        let db = storage::open(&project.root).unwrap();
+        assert!(db.get(Scope::Scene, "k").unwrap().is_none());
+
+        let _left =
+            crate::preview_token::write(&project.root, addr.port(), testkit::token(&st)).unwrap();
+        let with = resolve_mode(&o).unwrap();
+        value_action(&with, Scope::Scene, set()).await.unwrap();
+        assert_eq!(db.get(Scope::Scene, "k").unwrap(), Some(json!("v")));
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn values_are_text_unless_json_is_asked_for() {
         assert_eq!(parse_value("7", false).unwrap(), json!("7"));
@@ -860,7 +917,12 @@ mod tests {
                 base,
                 signer,
                 metadata,
+                bearer,
             } => {
+                assert!(
+                    bearer.is_none(),
+                    "a service is never sent a preview's token"
+                );
                 assert_eq!(base, storage::ZONE_URL);
                 assert!(signer.is_none());
                 assert_eq!(metadata.parcel, "0,0");
@@ -933,6 +995,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mode = Mode::Http {
             base: base.clone(),
+            bearer: None,
             signer: None,
             metadata: SceneMetadata {
                 world: None,

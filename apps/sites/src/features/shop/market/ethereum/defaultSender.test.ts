@@ -25,6 +25,13 @@ describe("what the email trading switch holds", () => {
     expect(tradingAllowed(action("unlist"))).toBe(true);
   });
 
+  it("should sign a listing only while it is on, and an offer either way", () => {
+    for (const [on, lists] of [[true, true], [false, false], [undefined, false]] as const) {
+      primeRemoteFlags(on === undefined ? {} : { [FLAG]: on });
+      expect([tradingAllowed({ kind: "listing" }), tradingAllowed({ kind: "bid" })]).toEqual([lists, true]);
+    }
+  });
+
   it("should not hold a purchase", () => {
     primeRemoteFlags({ [FLAG]: false });
     expect(tradingAllowed({ venue: { kind: "trade" } })).toBe(true);

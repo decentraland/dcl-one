@@ -727,11 +727,15 @@ async fn handle_public_http(
                 if protocol::is_hop_by_hop(&name)
                     || name.eq_ignore_ascii_case("content-length")
                     || is_cross_tunnel_response_header(&name)
+                    || name.eq_ignore_ascii_case(header::X_CONTENT_TYPE_OPTIONS.as_str())
                 {
                     continue;
                 }
                 builder = builder.header(name, value);
             }
+            // The relay's own, whatever the agent sent: a body is only ever
+            // the type its response declares.
+            builder = builder.header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
             // The body owns the slot: a client that goes away frees it.
             let stream = futures::stream::unfold(
                 (events_rx, slot),

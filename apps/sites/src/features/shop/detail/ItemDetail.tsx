@@ -835,11 +835,12 @@ export default function ItemDetail() {
   // email account's where it may trade (`emailTrades`).
   const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
   const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
-  const canSell = marketplaceWeb3 || emailTrades;
-  const canAccept = canSell || tradesOnEthereum;
+  const canReprice = marketplaceWeb3 || emailTrades;
+  // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
+  const canSell = canReprice || tradesOnEthereum;
   // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
-  const canRemove = canSell || (sendsOnEthereum && !!listingRef.tradeId);
-  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
+  const canRemove = canReprice || (sendsOnEthereum && !!listingRef.tradeId);
+  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || canSell;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
   const utility = shownMeta?.utility ?? null;
@@ -1097,7 +1098,7 @@ export default function ItemDetail() {
                             </div>
                           </div>
                         ) : null}
-                        {canSell ? (
+                        {canReprice ? (
                           <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
                             {pdpText("itemDetail.editPrice")}
                           </LinkButton>
@@ -1125,7 +1126,7 @@ export default function ItemDetail() {
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {canAccept ? (
+                  {canSell ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
                       {marketplaceWeb3 ? <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link> : null}

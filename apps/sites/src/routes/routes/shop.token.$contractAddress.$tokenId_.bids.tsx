@@ -14,7 +14,7 @@ export const headers = shopHeaders;
 export default function ShopTokenBidsRoute() {
   return (
     <ShopPage>
-      <MarketplaceGate audience="web3" emailTrading ethereumTrading>
+      <MarketplaceGate audience="web3" emailTrading>
         <Page />
       </MarketplaceGate>
     </ShopPage>

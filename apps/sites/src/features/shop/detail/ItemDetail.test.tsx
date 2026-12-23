@@ -1272,6 +1272,7 @@ describe("the token route (one existing copy)", () => {
         const manage = await screen.findByTestId("manage-actions");
         expect(await within(manage).findByText("Bids")).toHaveAttribute("href", expect.stringMatching(/\/bids$/));
         expect(within(manage).queryByText("Manage")).toBeNull();
+        expect(within(manage).getByTestId("owner-resell")).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
       });
 
       it("neither sells nor takes offers on a copy of an Ethereum collection it doesn't sell from", async () => {
@@ -1282,6 +1283,15 @@ describe("the token route (one existing copy)", () => {
         expect(manage).toHaveTextContent("You own this");
         expect(within(manage).queryByTestId("owner-resell")).toBeNull();
         expect(within(manage).queryByText("Bids")).toBeNull();
+      });
+
+      it("takes a listed copy on Ethereum off sale while it can send there, and has no new price for it", async () => {
+        capability.on = true;
+        onTestFinished(() => void (capability.on = false));
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true, { chainId: 1, network: "ETHEREUM", contractAddress: soldCollections(1)[2]! }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        await within(manage).findByText("Bids");
+        expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
       });
 
       it("edits a listed copy's price or takes it off sale", async () => {

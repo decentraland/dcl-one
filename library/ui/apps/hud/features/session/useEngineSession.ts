@@ -139,7 +139,7 @@ import type {
   PermissionRuleLevel,
   PermissionRulesMessage,
   PermissionRuleValue,
-  PermissionUsedMessage,
+  PortableRules,
   WorldPasswordRequestMessage,
   ShopRequestMessage,
   ProximityTip,
@@ -968,12 +968,13 @@ export interface MutualFriend {
   picture?: string
 }
 
-/** The stored rules for the scene the player stands in: its hash, the realm url they were read
- *  under (what a rule row's subject carries), and the rules at each level. */
-export type PermissionRules = Omit<PermissionRulesMessage, 'kind'>
+/** The stored rules for the scene the player stands in: its hash (absent where they stand in none),
+ *  the realm url they were read under (what a rule row's subject carries), and the rules at each
+ *  level. */
+export type PermissionRules = Omit<PermissionRulesMessage, 'kind' | 'portables'>
 
 /** A "This visit" answer the player gave for `ty` in `scene` (a prompt, or the review). */
-export type VisitAnswer = Omit<PermissionUsedMessage, 'kind'>
+export type VisitAnswer = Omit<PermissionSubject, 'scope' | 'value'> & { scene: string; allowed: boolean }
 
 /** The engine's latest outcome for a permission the scene used this visit. */
 export interface TriggeredPermission {
@@ -986,10 +987,19 @@ export interface TriggeredPermission {
 export interface PermissionSubject {
   ty: string
   sceneName: string
-  scene: string
-  realm: string
+  /** Absent where the player stands in no scene: only a realm or a global rule can be set there. */
+  scene?: string
+  /** Absent for a portable: no realm rule applies to it. */
+  realm?: string
   scope: 'visit' | 'scene' | 'realm' | 'global'
   value: PermissionRuleValue
+}
+
+/** What the list shows of one running portable: what `PermissionsState` holds for the scene. */
+export interface PortablePermissions extends PortableRules {
+  visit: VisitAnswer[]
+  triggered: TriggeredPermission[]
+  inForce: string[]
 }
 
 export interface PermissionsState {
@@ -998,7 +1008,8 @@ export interface PermissionsState {
    *  being queued, until the player leaves the scene or reloads it. */
   pending: PermissionRequestMessage[]
   /** The player's "This visit" answers for the scene they stand in, in order. A scene's answers
-   *  are forgotten when the player leaves it or reloads it. */
+   *  are forgotten when the player leaves it or reloads it, a portable's when it stops. The engine
+   *  does not say when a startup portable stops: its answers last until the page reloads. */
   visit: VisitAnswer[]
   /** Permissions the scene used this visit, by type, with the engine's latest outcome. The list
    *  highlights the row that decided each: a visit answer, or the stored rule in force. */
@@ -1008,8 +1019,11 @@ export interface PermissionsState {
   inForce: string[]
   /** The hash of the scene the player stands in, which the lists above are for. */
   scene: string | undefined
+  /** The running portables, as of the last `loadRules` answer. */
+  portables: PortablePermissions[]
   /** Refusals the player did not click themselves — the HUD answering from a visit deny, or a stored
-   *  rule — by type, that the player has not opened the list for yet: the rail badge. */
+   *  rule — by type, of the scene and of each portable, that the player has not opened the list for
+   *  yet: the rail badge. */
   unseenDenied: number
   /** The list was opened: the badge clears until the next refused use. */
   markSeen: () => void
@@ -2240,18 +2254,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [createOpen, setCreateOpen] = useState(false)
   const [permissionQueue, setPermissionQueue] = useState<PermissionRequestMessage[]>([])
   const [visitAnswers, setVisitAnswers] = useState<VisitAnswer[]>([])
-  // the engine's latest outcome per permission the scene used this visit (scene hash + type)
+  // the engine's latest outcome per permission the scene, or a portable, used this visit (scene hash + type)
   const [triggeredPermissions, setTriggeredPermissions] = useState<(TriggeredPermission & { scene: string })[]>([])
   // Kept for every scene, not the current one only: a start can arrive before the scene message
   // that says the player stands there, and the engine sends it once.
   const [permissionsInForce, setPermissionsInForce] = useState<{ scene: string; ty: string }[]>([])
-  // types the scene was refused without the player clicking Deny — by a visit deny or a stored rule
-  // — and those the player has seen. The engine reports the refusal of the request the player did
-  // click Deny (or Escape) on too: that one report is skipped.
-  const [refusedTypes, setRefusedTypes] = useState<string[]>([])
-  const [seenDenied, setSeenDenied] = useState<string[]>([])
+  // types the scene, or a portable, was refused without the player clicking Deny — by a visit deny or
+  // a stored rule — and those of them the player has seen. The engine reports the refusal of the
+  // request the player did click Deny (or Escape) on too: that one report is skipped.
+  const [refusedTypes, setRefusedTypes] = useState<{ scene: string; ty: string }[]>([])
+  const [seenDenied, setSeenDenied] = useState<{ scene: string; ty: string }[]>([])
   const skipRefusal = useRef(new Set<string>())
   const [permissionRules, setPermissionRules] = useState<PermissionRules | null>(null)
+  const [portableRules, setPortableRules] = useState<PortableRules[]>([])
   // hash of the scene the player stands in (sceneInfo), for the rules lookup
   const currentScene = useRef<string | undefined>(undefined)
   const [sceneHash, setSceneHash] = useState<string | undefined>(undefined)
@@ -2259,6 +2274,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // reloads it: a boolean answers the scene's later requests too ('visit'); null does not (a
   // dismissed prompt asks again; an "Always …" answer is the engine's stored rule from here on).
   const answeredPermissions = useRef(new Map<string, boolean | null>())
+  // `scene` is left or reloaded, or is a portable that stopped: the player's answers for it this visit
+  // and what it used go. Every other scene's and portable's stay.
+  const forgetVisit = useCallback((scene: string | undefined): void => {
+    const stays = (e: { scene: string }): boolean => e.scene !== scene
+    setVisitAnswers((u) => u.filter(stays))
+    setTriggeredPermissions((t) => t.filter(stays))
+    setRefusedTypes((r) => r.filter(stays))
+    setSeenDenied((s) => s.filter(stays))
+    for (const held of [answeredPermissions.current, skipRefusal.current]) {
+      for (const key of held.keys()) if (key.startsWith(`${scene}|`)) held.delete(key)
+    }
+  }, [])
   const [worldPassword, setWorldPassword] = useState<WorldPasswordRequestMessage | null>(null)
   const [portables, setPortables] = useState<PortableInfo[]>([])
   // Each portable's last reported state, for the change toasts (null: no list yet). Toasts start
@@ -2266,6 +2293,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // first list after arriving, so logging in wearing several smart wearables does not burst toasts.
   const portableStates = useRef<Map<string, PortableState> | null>(null)
   const portableToasts = useRef(false)
+  // the scene hash of each portable loaded at the last report: a stopped one has none
+  const loadedPortables = useRef<string[]>([])
   // Stop/Restart lines the HUD ran itself: their console reply is not echoed into the chat (the
   // list's toast says what happened); a typed /stop_portable or /smart_wearable command still is.
   const ownConsoleCommands = useRef<string[]>([])
@@ -3419,22 +3448,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             }
           }
           // Leaving a scene forgets its visit answers (a neighbour's are kept until the player leaves
-          // that one); the used permissions and the badge are the current scene's only.
+          // that one); of the used permissions and the badge only the portables' stay.
           if (msg.scene !== currentScene.current) {
-            const left = currentScene.current
-            if (left != null) {
-              setVisitAnswers((u) => u.filter((e) => e.scene !== left))
-              for (const key of answeredPermissions.current.keys()) {
-                if (key.startsWith(`${left}|`)) answeredPermissions.current.delete(key)
-              }
-            }
+            forgetVisit(currentScene.current)
             currentScene.current = msg.scene
             setSceneHash(msg.scene)
-            setTriggeredPermissions([])
-            setRefusedTypes([])
-            setSeenDenied([])
             setPermissionRules(null)
-            skipRefusal.current.clear()
           }
           if (msg.title !== '' && msg.parcel != null && msg.realm && !msg.preview && (msg.genesis || msg.realm.includes('.'))) {
             const key = `${msg.realm}|${msg.title}`
@@ -3496,20 +3515,22 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             })
             break
           }
-          // a neighbouring scene's or a portable's use is not this scene's
-          if (msg.scene !== currentScene.current) break
+          const clicked = !msg.allowed && skipRefusal.current.delete(`${msg.scene}|${msg.ty}`)
+          // a neighbouring scene's use is not this scene's; a portable's counts wherever the player is
+          if (msg.scene !== currentScene.current && !msg.isPortable) break
           setTriggeredPermissions((t) => {
             const same = t.find((e) => e.scene === msg.scene && e.ty === msg.ty)
             if (same?.allowed === msg.allowed) return t
             return [...t.filter((e) => e !== same), { scene: msg.scene, ty: msg.ty, allowed: msg.allowed }]
           })
-          if (!msg.allowed && !skipRefusal.current.delete(`${msg.scene}|${msg.ty}`)) {
-            setRefusedTypes((r) => (r.includes(msg.ty) ? r : [...r, msg.ty]))
+          if (!msg.allowed && !clicked) {
+            setRefusedTypes((r) => (r.some((e) => e.scene === msg.scene && e.ty === msg.ty) ? r : [...r, { scene: msg.scene, ty: msg.ty }]))
           }
           break
         case 'permissionRules': {
-          const { kind: _kind, ...rules } = msg
+          const { kind: _kind, portables: ofPortables, ...rules } = msg
           if (msg.scene === currentScene.current) setPermissionRules(rules)
+          setPortableRules(ofPortables)
           break
         }
         case 'worldPasswordRequest':
@@ -3548,6 +3569,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (portableToasts.current && before != null) toastPortableChanges(before, msg.portables)
             portableToasts.current = true
           }
+          const loaded = msg.portables.flatMap((p) => p.hash ?? [])
+          for (const hash of loadedPortables.current) {
+            if (loaded.includes(hash)) continue
+            forgetVisit(hash)
+            setPortableRules((r) => r.filter((p) => p.scene !== hash))
+          }
+          loadedPortables.current = loaded
           setPortables(msg.portables)
           break
         }
@@ -3753,13 +3781,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const reloadScene = useCallback(() => {
     driverRef.current?.send({ kind: 'reloadScene' })
     // the reloaded scene starts afresh, so this visit's answers and uses go too
-    answeredPermissions.current.clear()
-    setVisitAnswers([])
-    setTriggeredPermissions([])
-    setRefusedTypes([])
-    setSeenDenied([])
-    skipRefusal.current.clear()
-  }, [])
+    forgetVisit(currentScene.current)
+  }, [forgetVisit])
 
   // Chat's /goto and /goto-local: the destination becomes one request to the
   // engine, and the command's answer is posted when that request ends.
@@ -4589,28 +4612,38 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [expectMinimapCamera]
   )
   const loadPermissionRules = useCallback(() => {
-    const scene = currentScene.current
-    if (scene != null) driverRef.current?.send({ kind: 'getPermissionRules', scene })
+    driverRef.current?.send({ kind: 'getPermissionRules', scene: currentScene.current })
   }, [])
 
+  // What a scene did with a permission under the previous state no longer points at a row. A changed
+  // global rule is the state of every scene and portable.
+  const forgetUses = (subject: { scene?: string; ty: string }, everywhere: boolean): void => {
+    const stays = (e: { scene: string; ty: string }): boolean => e.ty !== subject.ty || (!everywhere && e.scene !== subject.scene)
+    setTriggeredPermissions((t) => t.filter(stays))
+    setRefusedTypes((r) => r.filter(stays))
+    setSeenDenied((s) => s.filter(stays))
+  }
+
   // The HUD answered for `scene` + `ty` (a prompt or the review): remember it; a 'visit' answer is
-  // listed, an "Always …" answer shows as the stored rule once refetched. What the scene did under
-  // the previous state no longer points at a row.
-  const answerPermission = (subject: Omit<VisitAnswer, 'allowed'>, allow: boolean, level: PermissionRuleLevel): void => {
-    const key = `${subject.scene}|${subject.ty}`
-    answeredPermissions.current.set(key, level === 'visit' ? allow : null)
-    const others = (u: VisitAnswer[]): VisitAnswer[] => u.filter((e) => !(e.scene === subject.scene && e.ty === subject.ty))
-    const answer: VisitAnswer = { ty: subject.ty, sceneName: subject.sceneName, scene: subject.scene, realm: subject.realm, allowed: allow }
-    setVisitAnswers((u) => (level === 'visit' ? [...others(u), answer] : others(u)))
-    setTriggeredPermissions((t) => t.filter((e) => !(e.scene === subject.scene && e.ty === subject.ty)))
-    setRefusedTypes((r) => r.filter((ty) => ty !== subject.ty))
-    setSeenDenied((s) => s.filter((ty) => ty !== subject.ty))
+  // listed, an "Always …" answer shows as the stored rule once refetched. A global one decides before
+  // any scene's visit answer is asked for, so those go too.
+  const answerPermission = (subject: Omit<PermissionSubject, 'scope' | 'value'>, allow: boolean, level: PermissionRuleLevel): void => {
+    const { ty, sceneName, scene, realm } = subject
+    if (level === 'global') {
+      for (const k of answeredPermissions.current.keys()) if (k.endsWith(`|${ty}`)) answeredPermissions.current.delete(k)
+    }
+    if (scene != null) answeredPermissions.current.set(`${scene}|${ty}`, level === 'visit' ? allow : null)
+    const others = (u: VisitAnswer[]): VisitAnswer[] => u.filter((e) => e.ty !== ty || (level !== 'global' && e.scene !== scene))
+    setVisitAnswers((u) => (level === 'visit' && scene != null ? [...others(u), { ty, sceneName, scene, realm, allowed: allow }] : others(u)))
+    forgetUses(subject, level === 'global')
   }
 
   const setPermissionRule = useCallback(
     (subject: PermissionSubject, allow: boolean, level: PermissionRuleLevel) => {
       driverRef.current?.send({ kind: 'permissionRule', ty: subject.ty, level, allow, scene: subject.scene, realm: subject.realm })
       answerPermission(subject, allow, level)
+      // the bridge turns the global rule to Ask for a 'visit' answer
+      if (level === 'visit') forgetUses(subject, true)
       loadPermissionRules()
     },
     [loadPermissionRules]
@@ -4624,9 +4657,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       answeredPermissions.current.delete(`${subject.scene}|${subject.ty}`)
       setVisitAnswers((u) => u.filter((e) => !(e.scene === subject.scene && e.ty === subject.ty)))
-      setTriggeredPermissions((t) => t.filter((e) => !(e.scene === subject.scene && e.ty === subject.ty)))
-      setRefusedTypes((r) => r.filter((ty) => ty !== subject.ty))
-      setSeenDenied((s) => s.filter((ty) => ty !== subject.ty))
+      forgetUses(subject, subject.scope === 'global')
       loadPermissionRules()
     },
     [loadPermissionRules]
@@ -4644,7 +4675,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [loadPermissionRules])
 
   const markPermissionsSeen = useCallback(() => setSeenDenied(refusedTypes), [refusedTypes])
-  const unseenDenied = refusedTypes.filter((ty) => !seenDenied.includes(ty)).length
+  const unseenDenied = refusedTypes.filter((r) => !seenDenied.some((s) => s.scene === r.scene && s.ty === r.ty)).length
 
   const resolvePermission = useCallback(
     (id: number, allow: boolean, level: PermissionLevelChoice) => {
@@ -4653,7 +4684,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         if (req) {
           // a dismissed prompt ('once') is no answer: the scene asks again, its refusal has no row
           if (level === 'once') answeredPermissions.current.set(`${req.scene}|${req.ty}`, null)
-          else answerPermission({ ty: req.ty, sceneName: req.sceneName, scene: req.scene, realm: req.realm }, allow, level)
+          else answerPermission({ ty: req.ty, sceneName: req.sceneName, scene: req.scene, realm: req.isPortable ? undefined : req.realm }, allow, level)
           // the player refused this one themselves: its report is not a silent refusal
           if (!allow) skipRefusal.current.add(`${req.scene}|${req.ty}`)
           driverRef.current?.send({ kind: 'permissionResolve', id, ty: req.ty, allow, level, scene: req.scene, realm: req.realm })
@@ -6866,9 +6897,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     permissions: {
       pending: permissionQueue,
       visit: visitAnswers.filter((e) => e.scene === sceneHash),
-      triggered: triggeredPermissions,
+      triggered: triggeredPermissions.filter((e) => e.scene === sceneHash),
       inForce: permissionsInForce.filter((e) => e.scene === sceneHash).map((e) => e.ty),
       scene: sceneHash,
+      portables: portableRules.map((p) => ({
+        ...p,
+        visit: visitAnswers.filter((e) => e.scene === p.scene),
+        triggered: triggeredPermissions.filter((e) => e.scene === p.scene),
+        inForce: permissionsInForce.filter((e) => e.scene === p.scene).map((e) => e.ty)
+      })),
       unseenDenied,
       markSeen: markPermissionsSeen,
       rules: permissionRules,

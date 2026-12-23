@@ -14170,7 +14170,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
-      "sha256": "ebb834588586cdb42cbe186a915ee85ae57330982c2fae8ec893d1944afa625d"
+      "sha256": "90b3ef23c2098ee86f2dd302a0d64b5fa4a09f417ef4da64ce02dd5f3222e14e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
@@ -14509,8 +14509,12 @@
       "sha256": "c9c5d23d34c79093c698b5fd1d50e4733d997cbe15ea089ecbb4da5317f2cf8d"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionRules.test.ts",
+      "sha256": "046a9fb9ffea5e13f39d1a4010f4f9e51cef89dddf0fe87232b665ed3befcec4"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
-      "sha256": "248649e2f3fec4824353befaa8b4b2b4dae15fd7cfde78075f1a0a85b7959177"
+      "sha256": "a2a9d1c61decf93f9b6dd00502a2aebfc82df009acbe540551c3581de3a3c610"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
@@ -14758,7 +14762,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "e14ddad39d71e68dbca8490896d6f7ade48afad9a50adaa5ac0029b69de2c361"
+      "sha256": "aa22793cfc53c9a204c6499bdb243082288e0dce826f9c0ffe21db424151d957"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -14828,6 +14832,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePassportPreview.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionRules.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePointerPrompts.test.ts",
@@ -14954,7 +14959,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "042fc9497934435d3b37d0cf17279037543a875da15ee29856bebbb94c01e54b"
+      "sha256": "7d49eec5e4497be1d4bd33cdb2ee6213cf4b77e74927e44a278fb89f2c12f1b0"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14998,7 +15003,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "f7afc9aa5aa5ac797ff928db019ff6092fca68ade4c033cfee7724bb8d1e66f1"
+      "sha256": "463a4af97892f1706970ac84cf9498d7bd8524cca039da0f34346b51a7361fb2"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -18578,7 +18583,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionDialog.tsx",
-      "sha256": "db386b20df25c0d17711ef0dd6491773458866fb59e0da789a486afb4cbd0767"
+      "sha256": "ebd9b6455b8eb96301693959bb34b91c5e43f194be052350430c3e1a62e7bf2d"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.module.css",
@@ -18586,7 +18591,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
-      "sha256": "a71a14463357f17d9ae7307ea64303aa693fd0050cd37401376afd20d149b38c"
+      "sha256": "1b71d6d2717eda01d8119fe47aa63770b17e6118f81fd8961a8d849ab624d400"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/config.ts",
@@ -18666,7 +18671,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
-      "sha256": "95396c3cb179f6c506509ccbd5a15604132a10e43610eb731370a61ba2b47b34"
+      "sha256": "f978d7a3e2391543a171dbae3223357d8362185c0a6d7c3e354b99a327278caf"
     },
     {
       "path": "library/ui/apps/hud/features/portables/portableToasts.tsx",
@@ -18786,7 +18791,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "c34cb44a37983d1749df5adef261e6fbad89f47be71bfc8c5bf10021a4e23e3e"
+      "sha256": "d11ca08f7636d74b66ddf264e81ede08017a46cbd117eb4a5d64c7b4ca00cd4a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18850,7 +18855,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "a419b9b36b31d87ef4bef2985ba0eb3328f2ba1c6dcfadf319f49bd3519f65b2"
+      "sha256": "ea68dd18bf21aae6137aaba87020210bea4337be1e3df87556afafaf2dfc05c9"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -19274,7 +19279,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "65baf4c5894fe90c42f93475d920bc22c183675ad8000924524864dbc43232a2"
+      "sha256": "20e39abd9e264fad91134c9748e2e185f369c2f2a954749b7c4e87f2edd1e549"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -19762,7 +19767,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/permissions.test.tsx",
-      "sha256": "40873b8e7e5a2c25aacc37ae7617e3836efc642555743ecfe8b979f98bc8305a"
+      "sha256": "a46bca89e4d0c8dcf83e6b3cfdde01723f27abe7d37f2fa123ff1a4401723c70"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",
@@ -47790,6 +47795,21 @@
     {
       "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
       "to": "library/ui/apps/hud/features/permissions/PermissionsPopover.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
       "kind": "test:runtime"
     },
     {

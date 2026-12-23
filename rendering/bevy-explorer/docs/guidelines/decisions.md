@@ -981,6 +981,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   runs its ground and wall checks on continuous `RS_AVATAR` rays, and for it a slower frame is
   better than a late answer. A share of the target frame, not a fixed time, keeps the cap the same
   part of the main thread at any frame rate. See [Interaction](interaction.md#scene-raycasts).
+- **The cursor ray has no length limit.** unity-explorer ends its camera ray at 100 m, so the cursor
+  hovers and presses nothing farther there. Here, in the scene the player stands in, only an entry's
+  own distances decide its reach: one that sets `maxDistance: 200` or `maxCameraDistance: 150` works
+  that far, as the protocol says, for example under a scene camera set well back from a large scene.
+  A limit would make such an entry stop working with no "too far" hint. It would also save only
+  microseconds a ray, since the ray is cast only into the scenes within 16 m of the player. Point-at
+  needs none either: its marker hides past 100 m from the camera and its no-hit fallback is 200 m,
+  and a limit would send a point at something 120 m away to the wrong spot for other players.
+  Proximity entries follow the same rule: unity-explorer looks no farther than 3 m from the player,
+  while here 3 m is only the default for an entry that sets no `maxDistance` (#325, #5356). See
+  [Interaction](interaction.md#distances).
 
 - **The player camera turns at this engine's look speed, through unity-explorer's easing.** Each
   zoom level eases its yaw and pitch as unity-explorer's axes do: the acceleration and
@@ -1218,10 +1229,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     input modifier whose flags are all off, lists nothing.
   - A row opens a stored rule, never "This visit": that answer forgets the rules of every
     level and would not end what the scene is doing.
-  - The popover lists the scene the player stands in. What a portable experience or a
-    neighbouring scene's area does to the player is reported under that scene and is not
-    shown there; `/permissions_in_force` has it.
-  - A rule changed from the row applies from the next visit to the scene.
+  - The popover lists the scene the player stands in and, under its own name, each running
+    portable experience, startup ones included: what it is doing to the player, its "This visit"
+    answers and its scene rules. The super-user scenes (the HUD's own, the scene editor's) are
+    left out. What a neighbouring scene's area does to the player is reported under that scene
+    and is not shown there; `/permissions_in_force` has it.
+  - A rule changed from the row applies from the next visit to the scene, and for a portable,
+    which the player never leaves, from the next time it starts.
 - **Smart wearable permissions are asked on use, not at equip.** unity-explorer asks once, when a
   smart wearable is equipped (or at login for one already worn), to allow the permissions its
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a

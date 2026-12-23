@@ -29,6 +29,7 @@ pub mod netinfo;
 pub mod pack;
 pub mod play_embed;
 pub mod prebuilt;
+pub mod preview_token;
 #[cfg(feature = "rolldown")]
 pub mod rolldown_backend;
 pub mod scene;

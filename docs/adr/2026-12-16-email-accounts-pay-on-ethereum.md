@@ -12,8 +12,8 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 
 The page of one token on Ethereum offers it, and only there: its purchase when
 it is on sale, an offer on it, and its transfer when the account holds it. The
-cart, rentals, putting a token on sale and the in-world Shop keep asking for a
-web3 wallet.
+token's owner also sells it there, as "Listing for sale" says below. The cart,
+rentals and the in-world Shop keep asking for a web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -190,6 +190,29 @@ token's offers page.
   transfer offers more than a lost acceptance too.
 - An offer with conditions of its own, one signed by a contract wallet and one
   of the older kind still need a web3 wallet.
+
+### Listing for sale
+
+A listing is signed, not sent, so it costs nothing. It needs
+`dapps-shop-email-trading` too, read again before the wallet signs. The dialog
+opens from the token's page.
+
+- The permission is the same one, asked for only when it is missing, before the
+  review of the listing.
+- The in-app wallet signs a listing on Ethereum only through the signer that
+  signs its offers there, with a check of its own: one token of a collection
+  the account sells from, for MANA paid to the account, for one use, until
+  exactly the date confirmed, on the newest marketplace. An Estate carries the
+  fingerprint of the parcels its page shows.
+- On the press, the token is read again: still the account's, not on sale, and
+  the marketplace still allowed. Otherwise nothing is signed. The date and the
+  switch hold until the listing is handed to the node.
+- When the node's answer to a signed listing is lost, the dialog says that it
+  may be on sale and signs no other.
+- A new price takes two steps: the listing is taken down, which is a
+  transaction, and the token is listed again. An account that stops after the
+  first keeps the token with no listing, and the dialog says that nobody can
+  buy it in between.
 
 ## Where its state lives
 

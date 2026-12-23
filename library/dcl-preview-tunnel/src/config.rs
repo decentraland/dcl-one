@@ -6,6 +6,9 @@ pub struct Config {
     pub http_host: String,
     pub http_port: u16,
     pub public_base_url: Option<String>,
+    /// The operator's other sites (the node, its consoles). Tunnel pages run
+    /// scripts on the relay's host, so it must share that host with none.
+    pub site_origins: Vec<String>,
     pub tokens: Vec<String>,
     /// Accept trunks without a token; only for a local or test relay.
     pub allow_anonymous: bool,
@@ -28,6 +31,7 @@ impl Default for Config {
             http_host: "127.0.0.1".into(),
             http_port: 5167,
             public_base_url: None,
+            site_origins: Vec::new(),
             tokens: Vec::new(),
             allow_anonymous: false,
             allow_ids: Vec::new(),
@@ -58,6 +62,10 @@ impl Config {
             http_host: opt("HTTP_SERVER_HOST").unwrap_or(defaults.http_host),
             http_port,
             public_base_url: opt("PUBLIC_BASE_URL").map(|s| s.trim_end_matches('/').to_string()),
+            site_origins: parse_list(opt("TUNNEL_SITE_ORIGINS"))
+                .into_iter()
+                .chain(opt("PUBLIC_URL"))
+                .collect(),
             tokens: parse_list(opt("TUNNEL_TOKENS")),
             allow_anonymous: opt("TUNNEL_ALLOW_ANONYMOUS")
                 .is_some_and(|v| matches!(v.trim(), "1" | "true")),
@@ -87,11 +95,37 @@ impl Config {
     }
 
     /// Refuses an open relay: trunks need a token unless anonymous use is opted into.
+    /// Refuses a shared host: tunnel pages are a creator's own HTML and script,
+    /// served on the relay's origin, so that origin must hold nothing else.
     pub fn validate(&self) -> Result<()> {
         if self.tokens.is_empty() && !self.allow_anonymous {
             anyhow::bail!(
                 "TUNNEL_TOKENS is empty; set it, or TUNNEL_ALLOW_ANONYMOUS=true for a local relay"
             );
+        }
+        let Some(base) = &self.public_base_url else {
+            return Ok(());
+        };
+        let (host, rest) = url_host(base).context("invalid PUBLIC_BASE_URL")?;
+        if !rest.is_empty() {
+            anyhow::bail!(
+                "PUBLIC_BASE_URL must be a bare origin (https://<tunnel-host>), not a path on \
+                 another site: the relay needs its own host"
+            );
+        }
+        if is_loopback(&host) {
+            return Ok(());
+        }
+        for site in &self.site_origins {
+            let (other, _) = site_host(site).with_context(|| {
+                format!("invalid site origin {site:?} (TUNNEL_SITE_ORIGINS, PUBLIC_URL)")
+            })?;
+            if other == host {
+                anyhow::bail!(
+                    "PUBLIC_BASE_URL is on {host}, which also serves {site}: the relay needs its \
+                     own host, since every tunnel page runs scripts on the relay's origin"
+                );
+            }
         }
         Ok(())
     }
@@ -101,6 +135,50 @@ impl Config {
             .clone()
             .unwrap_or_else(|| format!("http://{}:{}", self.http_host, self.http_port))
     }
+}
+
+/// The lowercased host of an absolute http(s) URL, and what follows its authority.
+fn url_host(raw: &str) -> Result<(String, &str)> {
+    let (scheme, rest) = raw
+        .trim()
+        .split_once("://")
+        .context("expected an absolute http(s) URL")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        anyhow::bail!("the scheme must be http or https");
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, rest) = rest.split_at(end);
+    if authority.contains('@') {
+        anyhow::bail!("the URL must not carry credentials");
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').context("unterminated IPv6 host")?.0,
+        None => authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        anyhow::bail!("the URL has no host");
+    }
+    Ok((host, rest))
+}
+
+/// [`url_host`] for a listed site, which may be a bare `host[:port]`.
+fn site_host(raw: &str) -> Result<(String, &str)> {
+    if raw.contains("://") {
+        url_host(raw)
+    } else {
+        let (host, _) = url_host(&format!("https://{raw}"))?;
+        Ok((host, ""))
+    }
+}
+
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn parse_list(raw: Option<String>) -> Vec<String> {
@@ -176,6 +254,80 @@ mod tests {
             Config::from_lookup(&lookup(&[("TUNNEL_ALLOW_ANONYMOUS", "yes")])).is_err(),
             "only true or 1 opts in"
         );
+    }
+
+    fn relay(base: &str, sites: &[&str]) -> Result<()> {
+        Config {
+            tokens: vec!["t".into()],
+            public_base_url: Some(base.into()),
+            site_origins: sites.iter().map(|s| s.to_string()).collect(),
+            ..Config::default()
+        }
+        .validate()
+    }
+
+    #[test]
+    fn the_public_base_is_a_bare_origin() {
+        assert!(relay("https://tunnel.example", &[]).is_ok());
+        assert!(relay("https://tunnel.example:9000", &[]).is_ok());
+        assert!(relay("http://[::1]:5167", &[]).is_ok());
+        for shared in [
+            "https://node.example/preview",
+            "https://node.example?x=1",
+            "https://user@tunnel.example",
+            "ftp://tunnel.example",
+            "tunnel.example",
+            "https://",
+        ] {
+            assert!(relay(shared, &[]).is_err(), "{shared}");
+        }
+    }
+
+    #[test]
+    fn a_host_shared_with_another_site_is_refused() {
+        let sites = &["https://node.example/", "other.example:8443"];
+        assert!(relay("https://tunnel.example", sites).is_ok());
+        for shared in [
+            "https://node.example",
+            "https://NODE.example.:9000",
+            "http://node.example:5167",
+            "https://other.example",
+        ] {
+            let err = relay(shared, sites).unwrap_err().to_string();
+            assert!(err.contains("own host"), "{shared}: {err}");
+        }
+        assert!(relay("https://tunnel.example", &["not a url"]).is_err());
+        // One machine, two ports: a local relay beside a local node.
+        assert!(relay("http://127.0.0.1:5167", &["http://127.0.0.1:8000"]).is_ok());
+        assert!(relay("http://localhost:5167", &["http://localhost:8000"]).is_ok());
+    }
+
+    #[test]
+    fn env_names_the_sites_the_relay_must_not_share_a_host_with() {
+        let shared = Config::from_lookup(&lookup(&[
+            ("TUNNEL_TOKENS", "t"),
+            ("PUBLIC_BASE_URL", "https://node.example/"),
+            ("PUBLIC_URL", "https://node.example"),
+        ]));
+        assert!(shared.is_err());
+        let listed = Config::from_lookup(&lookup(&[
+            ("TUNNEL_TOKENS", "t"),
+            ("PUBLIC_BASE_URL", "https://node.example"),
+            (
+                "TUNNEL_SITE_ORIGINS",
+                "https://admin.example, https://node.example",
+            ),
+        ]));
+        assert!(listed.is_err());
+        let dedicated = Config::from_lookup(&lookup(&[
+            ("TUNNEL_TOKENS", "t"),
+            ("PUBLIC_BASE_URL", "https://tunnel.example/"),
+            ("PUBLIC_URL", "https://node.example"),
+            ("TUNNEL_SITE_ORIGINS", "https://admin.example"),
+        ]))
+        .unwrap();
+        assert_eq!(dedicated.public_base(), "https://tunnel.example");
+        assert_eq!(dedicated.site_origins.len(), 2);
     }
 
     #[test]

@@ -176,8 +176,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the
   transactions from its own address, takes its offers on it, and lets it transfer the token when it holds it
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
-  item on Ethereum, and takes down there a listing it signed. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there, after
-  allowing the marketplace on its collection. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. Behind
+  item on Ethereum, and takes down there a listing it signed. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
+  one for sale, each after allowing the marketplace on its collection. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. Behind
   `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
   takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
   in the page's in-app signer, an exception to the eligibility rule below

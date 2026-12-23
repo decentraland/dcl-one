@@ -44,7 +44,7 @@ import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, CancelRejectedText, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
@@ -447,13 +447,10 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   );
 }
 
-/** Which of the two takes it down is settled as the dialog opens for the account: one under way never turns into the other. */
 function RemoveListingBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
-  const { wait, env, ...rest } = props;
-  const now = useRemovesOnEthereum(props.token);
-  const [onEthereum, setOnEthereum] = useState(now);
-  if (now && !onEthereum) setOnEthereum(true);
-  return now || onEthereum ? <RemoveEthereumListing {...rest} env={env} /> : <RemoveListing {...rest} wait={wait} />;
+  const { wait, env, keep: hold, ...rest } = props;
+  const { onEthereum, keep } = useEthereumScreen(useRemovesOnEthereum(props.token), hold);
+  return onEthereum ? <RemoveEthereumListing {...rest} keep={keep} env={env} /> : <RemoveListing {...rest} keep={keep} wait={wait} />;
 }
 
 export function RemoveListingDialog({ contractAddress, tokenId, onClose, wait, env }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
