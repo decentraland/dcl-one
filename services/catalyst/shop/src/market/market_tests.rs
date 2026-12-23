@@ -13027,6 +13027,39 @@ async fn rented_land_pages_apply_the_tenant_and_the_rental_days() {
     db.drop().await;
 }
 
+/// The favorites hold item ids in lower case. A caller may send the contract
+/// with its checksum, in the path it signed or in the query.
+#[tokio::test]
+async fn favorites_take_an_item_id_in_any_case() {
+    let Some((state, own)) = state_over_own("http://127.0.0.1", true).await else {
+        return;
+    };
+    let pool = &own.pool;
+    let lower = "0x00000000000000000000000000000000000000ab-0";
+    let sent = "0x00000000000000000000000000000000000000AB-0";
+    seed_item_row(pool, lower.trim_end_matches("-0"), "0", CREATOR).await;
+    let path = format!("/v1/picks/{sent}");
+    let write = async |method: &str| {
+        let headers = signed_headers(&method.to_lowercase(), &path, "{}", true).await;
+        call(market_router(state.clone()), method, &path, headers, None).await
+    };
+    let count = async |id: &str| {
+        let uri = format!("/v1/picks/stats?itemId={id}");
+        let (status, body) = get(market_router(state.clone()), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["itemId"], id);
+        body["data"][0]["count"].as_i64().unwrap()
+    };
+    let (status, body) = write("POST").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["pickedByUser"], true);
+    assert_eq!((count(sent).await, count(lower).await), (1, 1));
+    let (status, body) = write("DELETE").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((count(sent).await, count(lower).await), (0, 0));
+    own.drop().await;
+}
+
 /// Cancelling an optional V3 statement leaves the parcel page's required
 /// rental read usable on the same snapshot.
 #[tokio::test]
