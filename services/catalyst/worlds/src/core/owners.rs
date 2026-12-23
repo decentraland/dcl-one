@@ -2,10 +2,11 @@
 //! the name authority (the upstream's 12-hourly update-owner job), so the
 //! listings, wallet stats and limits that read the column follow a NAME
 //! transfer. Admission never trusts the column while an authority is
-//! configured; this keeps the copy current and re-decides the previous
-//! holder's place in the world's live rooms. Only worlds with a local scene
-//! are asked about, in batches and outside the admission memos. A name the
-//! authority cannot answer for, or says nobody holds, keeps its stored owner.
+//! configured; this keeps the copy current, drops the grants the previous
+//! holder issued and re-decides that holder's place in the world's live
+//! rooms. Only worlds with a local scene are asked about, in batches and
+//! outside the admission memos. A name the authority cannot answer for, or
+//! says nobody holds, keeps its stored owner.
 
 use crate::comms::world_identity::WorldName;
 use crate::shared::identity::Address;
@@ -193,6 +194,9 @@ async fn reconcile_page(
         .await?
         .rows_affected();
         if changed > 0 {
+            if stored.is_some() {
+                super::store::drop_previous_owner_grants(&mut tx, &world).await?;
+            }
             crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
         }
         tx.commit().await?;

@@ -2142,7 +2142,7 @@ fn load_active_entities(
             Ok(res) => {
                 ipfas.ipfs().record_scene_batch(res.len());
                 *consecutive_fetch_fail_count = 0;
-                *fetch_count = (*fetch_count * 2).min(1000);
+                *fetch_count = (*fetch_count * 2).min(ipfs::MAX_ACTIVE_ENTITY_POINTERS);
                 res
             }
             Err(e) => {

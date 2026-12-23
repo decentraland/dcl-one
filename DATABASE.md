@@ -210,6 +210,17 @@ the data and its operations.
    - a run that never gets the lock fails and applies nothing, and the next
      run tries again. A write waits one attempt at most, never the whole of a
      long writer (an anti-wraparound vacuum, a bulk load).
+
+   A view that is already there is replaced only when its definition changed.
+   `migrate` creates the layout's text under another name, rolls that back and
+   compares PostgreSQL's own text of the two, so a column a step added under a
+   `SELECT t.*` and a definition an older binary put back count as changes.
+   The replacement takes ACCESS EXCLUSIVE, which every read of the view waits
+   behind until the commit: it comes after every other object, or just before
+   the first new object that names the view, with the views the layout lists
+   before it, in the same bounded attempts. The comparison waits for the view's
+   tables in bounded attempts too. A deadlock is not tried again: the locks an
+   earlier step took are part of it, so the run fails and frees them.
    The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
    window whose rows it superseded with `content.snapshots.outdated` (step
    `0026_content_snapshots_outdated`, a constant default without a rewrite;
@@ -740,7 +751,8 @@ Normal intervals apply after draining.
 | `fleet-rate-limit-sweep` | Fully replenished buckets. Wait five seconds after deleting rows, 30 seconds after an empty pass. | 1,000 rows |
 
 `POST /translate` probes the primary key of `social.translation_cache` for
-the requested hashes in one statement. A positive `TRANSLATE_CACHE_TTL_DAYS`
+the requested hashes in one statement. A hash covers the source language, the
+format and the text. A positive `TRANSLATE_CACHE_TTL_DAYS`
 requests a refresh on read once the last successful translation is older
 than that age. A cache hit never renews the timestamp.
 Both reads and cleanup compare age using the PostgreSQL statement clock
@@ -847,7 +859,7 @@ their publishers wrote both together. The snapshot holds at most 512 jobs, bound
 the sample-time index supports deletion of at most 128 rows older than 24 hours
 every five minutes per publisher. Each prune skips rows held by a concurrent
 heartbeat or prune with `FOR UPDATE SKIP LOCKED`. Reads consider at most 128 recent processes and return at most
-4,096 jobs, reporting truncation. The API's `sampledAt` and `stale` now
+4,096 jobs, those of the most recent processes, reporting truncation. The API's `sampledAt` and `stale` now
 describe the process heartbeat, also returned as `heartbeatAt`. Heartbeats are
 stale after 30 seconds. Job details become stale with the heartbeat or after 90 seconds.
 Progress, passes and uptime are as of `detailSampledAt`. A failed detail write leaves
@@ -955,6 +967,9 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.mls_claims_pair` (claimer:owner) | 10 an hour | the same claim, after the owner's spend; refunded with it |
 | `social.mls_blob_kib` (signer) | 16 MiB an hour, in KiB | a group create, commit or message before it stores its blobs; refunded when no blob was created |
 | `social.dm_sends` (signer) | 60 a minute | each direct message send |
+| `social.translate_requests` (source address) | 120 a minute | each `POST /translate` with a valid body |
+| `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
+| `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
 | `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
@@ -3479,9 +3494,9 @@ database holding local authority changes only through a data-safe release
 `schemas/migrations/` applied once by `catalyst schema migrate`; anything that
 drops, renames or retypes is its own reviewed release under `schemas/releases/`.
 After the steps, the object pass creates every object of `schemas/` the
-database lacks and re-creates each view it has in place, so a column a step
-adds reaches the view; a view change that drops, renames or retypes a column
-is a release, because the replacement refuses it.
+database lacks and replaces in place each view whose definition changed, so a
+column a step adds reaches the view; a view change that drops, renames or
+retypes a column is a release, because the replacement refuses it.
 The object pass runs in the migrate transaction, under the pool's statement
 timeout, and a deploy stops the writers only for a release. So an index of a
 large table that the writers keep writing is listed in
@@ -7241,6 +7256,25 @@ past-deadline rows before serving the old application.
 A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
+
+## MANA top-up recovery workload
+
+An operator can recover a confirmed transfer for its payer when the player's
+claim has no recorded block rate and the current-rate window has elapsed.
+The bearer and console grant handlers share this check. Ordinary grants do
+no payment or price lookup. The recovery reads the canonical grant key in
+`credits.idempotency`, then verifies the payment outside the write transaction.
+The block-rate check and the nearest earlier and later price observations
+use `economy.price_snapshots` in timestamp order through
+`price_snapshots_newest_idx`. Each neighbor must be within 24 hours of the
+block. Equal timestamps use the lower rate. Require at least one observation
+and cap the rate by the current quote. Round the verified value down to
+whole Credits using the claim's conversion.
+
+The purchase uses the player's claim key. The unique key on scope and
+idempotency key arbitrates concurrent claims and recoveries. One transaction
+records the paid balance increment, ledger movement, grant audit with pricing
+evidence and key. A second attempt cannot add another movement.
 
 ## Credits wallet flags workload
 

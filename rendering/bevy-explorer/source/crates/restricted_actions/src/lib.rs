@@ -190,6 +190,8 @@ enum PlayerMoveKind {
     Walk {
         stop_threshold: f32,
         timeout: Option<f32>,
+        /// the movement scene is sent no input modifier while the walk runs (engine walks only)
+        ignore_input_modifiers: bool,
     },
 }
 
@@ -218,8 +220,15 @@ pub enum PendingPlayerMove {
         target: Vec3,
         stop_threshold: f32,
         timeout: Option<f32>,
+        ignore_input_modifiers: bool,
         response: RpcResultSender<bool>,
     },
+}
+
+/// Whether a walk goes as though no scene input modifier were set: only when the engine asks.
+/// A scene's request never does, whatever it carries.
+fn walk_ignores_input_modifiers(origin: &RpcOrigin, asked: bool) -> bool {
+    asked && origin.scene().is_none()
 }
 
 impl PendingPlayerMove {
@@ -351,12 +360,17 @@ pub fn handle_player_move_requests(
                 to,
                 stop_threshold,
                 timeout,
+                ignore_input_modifiers,
                 response,
             } => PendingPlayerMove::Walk {
                 origin: ev.origin.clone(),
                 target: *to,
                 stop_threshold: *stop_threshold,
                 timeout: *timeout,
+                ignore_input_modifiers: walk_ignores_input_modifiers(
+                    &ev.origin,
+                    *ignore_input_modifiers,
+                ),
                 response: response.clone(),
             },
             _ => continue,
@@ -599,6 +613,7 @@ fn apply_player_move(
         PendingPlayerMove::Walk {
             stop_threshold,
             timeout,
+            ignore_input_modifiers,
             response,
             ..
         } => {
@@ -610,6 +625,7 @@ fn apply_player_move(
                 kind: PlayerMoveKind::Walk {
                     stop_threshold,
                     timeout,
+                    ignore_input_modifiers,
                 },
             });
         }
@@ -767,6 +783,7 @@ pub fn update_player_move(
         PlayerMoveKind::Walk {
             stop_threshold,
             timeout,
+            ignore_input_modifiers,
         } => {
             // Broadcast walk_target in world space each frame so the movement scene can drive the player.
             // AvatarMovementInfo is sent to all scenes (which have different origins), so world space
@@ -777,6 +794,10 @@ pub fn update_player_move(
                 ),
             );
             movement_info.0.walk_threshold = Some(*stop_threshold);
+            // the broadcast that sends the target sends no input modifier with it
+            if *ignore_input_modifiers {
+                movement_control.ignore_input_modifier = true;
+            }
 
             // The movement scene signals completion via walk_success on AvatarMovement.
             if movement.is_changed() {
@@ -3963,6 +3984,49 @@ mod player_move_tests {
         });
     }
 
+    fn walk(ignore_input_modifiers: bool) -> RpcCall {
+        let (response, _) = RpcResultSender::<bool>::channel();
+        RpcCall::WalkPlayer {
+            to: Vec3::new(8.0, 0.0, -8.0),
+            stop_threshold: 0.5,
+            timeout: None,
+            ignore_input_modifiers,
+            response,
+        }
+    }
+
+    #[test]
+    fn only_an_engine_walk_ignores_the_input_modifier() {
+        assert!(walk_ignores_input_modifiers(&RpcOrigin::Engine, true));
+        assert!(!walk_ignores_input_modifiers(&RpcOrigin::Engine, false));
+        let scene = RpcOrigin::Scene {
+            entity: Entity::PLACEHOLDER,
+            hash: "scene".into(),
+        };
+        assert!(!walk_ignores_input_modifiers(&scene, true));
+        assert!(!walk_ignores_input_modifiers(&scene, false));
+    }
+
+    #[test]
+    fn an_engine_walk_that_ignores_input_modifiers_says_so_each_frame_it_runs() {
+        for ignore in [true, false] {
+            let (mut app, _, _) = app();
+            app.world_mut()
+                .send_event(RpcCallEvent::engine(walk(ignore)));
+            for frame in 0..3 {
+                app.update();
+                let info = app.world().resource::<AvatarMovementInfo>();
+                assert!(info.0.walk_target.is_some(), "frame {frame}");
+                let control = app.world().resource::<EngineMovementControl>();
+                assert_eq!(control.ignore_input_modifier, ignore, "frame {frame}");
+                // the broadcast clears it; this app has none, so the test does
+                app.world_mut()
+                    .resource_mut::<EngineMovementControl>()
+                    .ignore_input_modifier = false;
+            }
+        }
+    }
+
     #[test]
     fn the_engine_moves_the_player_and_turns_its_camera_as_a_scene_does() {
         let (mut app, player, camera) = app();
@@ -4097,6 +4161,7 @@ mod player_move_tests {
                 to: DclTranslation(to).to_bevy_translation(),
                 stop_threshold: 1.0,
                 timeout: None,
+                ignore_input_modifiers: false,
                 response,
             },
         );
@@ -4402,6 +4467,7 @@ mod player_move_tests {
                 to: Vec3::new(8.0, 0.0, -8.0),
                 stop_threshold: 0.5,
                 timeout: None,
+                ignore_input_modifiers: false,
                 response,
             }));
         app.update();
@@ -4471,6 +4537,7 @@ mod player_move_tests {
                 to: Vec3::new(8.0, 0.0, -8.0),
                 stop_threshold: 0.5,
                 timeout: None,
+                ignore_input_modifiers: false,
                 response,
             }));
         app.update();

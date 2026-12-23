@@ -735,6 +735,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   or 403 as forbidden access. The player is not moved out of a scene that refused them, as
   there. Other players' scene bans and
   the admins come from the room's metadata and count only while the room is connected, as there.
+- **A scene's stand-ins switch as a whole.** The far mesh combines the scene's models and
+  has no per-object correspondence. Both levels use the far mesh's height, so load order
+  cannot move the switch. The nearest occupied parcel keeps either end of a long scene
+  detailed on approach. The camera's field of view affects the selection, so zooming in
+  can reveal finer detail within the [streaming bands](../../../../docs/adr/2026-11-09-explorer-scene-streaming.md).
+  At the normal field of view and default bias of 1, the nominal switch lies between
+  half a parcel beyond the live ring and the near start ring.
+  A new pair selects at the nominal distance. After that the target holds on each
+  side by the larger of 5% of the current switch distance and the camera's horizontal
+  distance from its focus. A turn about a fixed focus can change the distance to the
+  nearest parcel by at most the diameter of that orbit. Measuring the final pose
+  includes pitch, shoulder offset and collision response. A pitched drone can reach
+  12.37 m horizontally even with a nominal 12 m arm. The orbit contribution stops
+  one metre short of the switch so the inner edge stays positive on short rings.
+  Without a player focus only the percentage applies.
+  Adjust the minimum per side in **Scene stand-ins** or with
+  `/scene_lod_state --hysteresis 5` for the session (0 to 99, zero disables both).
+  `LodHysteresis` holds the effective fraction separately from the renderer list.
+  A change invalidates the cached travel distance and keeps the intended target,
+  even mid-fade. Stopping inside the band lets the timed transition finish.
+  Groups without this component switch at their nominal thresholds.
+  Imposter baking keeps the original live scene as its source. The baker moves that
+  scene and its camera 2,000 m below the world. Stand-ins remain at world height on
+  separate roots, so even a fade or a cull cannot choose the bake's detail. They have
+  no SDK pointer events, editor entity IDs or avatar attachments. Revisit the bake
+  source, highlight mask and attachment tags before grouping live SDK entities.
 - **Scene message trust is enforced in the engine.** Room metadata rejects banned senders
   across the string bus, binary bus and topics. New rooms without metadata grant ordinary peer
   permissions. Preview and local scene development trust peers, as Unity Explorer does for
@@ -955,6 +981,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   runs its ground and wall checks on continuous `RS_AVATAR` rays, and for it a slower frame is
   better than a late answer. A share of the target frame, not a fixed time, keeps the cap the same
   part of the main thread at any frame rate. See [Interaction](interaction.md#scene-raycasts).
+- **The cursor ray has no length limit.** unity-explorer ends its camera ray at 100 m, so the cursor
+  hovers and presses nothing farther there. Here, in the scene the player stands in, only an entry's
+  own distances decide its reach: one that sets `maxDistance: 200` or `maxCameraDistance: 150` works
+  that far, as the protocol says, for example under a scene camera set well back from a large scene.
+  A limit would make such an entry stop working with no "too far" hint. It would also save only
+  microseconds a ray, since the ray is cast only into the scenes within 16 m of the player. Point-at
+  needs none either: its marker hides past 100 m from the camera and its no-hit fallback is 200 m,
+  and a limit would send a point at something 120 m away to the wrong spot for other players.
+  Proximity entries follow the same rule: unity-explorer looks no farther than 3 m from the player,
+  while here 3 m is only the default for an entry that sets no `maxDistance` (#325, #5356). See
+  [Interaction](interaction.md#distances).
 
 - **The player camera turns at this engine's look speed, through unity-explorer's easing.** Each
   zoom level eases its yaw and pitch as unity-explorer's axes do: the acceleration and
@@ -1192,10 +1229,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     input modifier whose flags are all off, lists nothing.
   - A row opens a stored rule, never "This visit": that answer forgets the rules of every
     level and would not end what the scene is doing.
-  - The popover lists the scene the player stands in. What a portable experience or a
-    neighbouring scene's area does to the player is reported under that scene and is not
-    shown there; `/permissions_in_force` has it.
-  - A rule changed from the row applies from the next visit to the scene.
+  - The popover lists the scene the player stands in and, under its own name, each running
+    portable experience, startup ones included: what it is doing to the player, its "This visit"
+    answers and its scene rules. The super-user scenes (the HUD's own, the scene editor's) are
+    left out. What a neighbouring scene's area does to the player is reported under that scene
+    and is not shown there; `/permissions_in_force` has it.
+  - A rule changed from the row applies from the next visit to the scene, and for a portable,
+    which the player never leaves, from the next time it starts.
 - **Smart wearable permissions are asked on use, not at equip.** unity-explorer asks once, when a
   smart wearable is equipped (or at login for one already worn), to allow the permissions its
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
@@ -2441,6 +2481,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
   a restart.
+- **A failed realm change keeps the player where they are, and a landing has no way back.**
+  unity-explorer leaves the current realm before it tries the new one, so when the change fails it
+  has to change back to the previous realm and parcel. Here the change reads all it needs of the
+  new realm before it leaves the current one: a world's permissions, the about, the scene list and
+  a world's manifest. A realm that refuses or fails its about leaves the player where they are,
+  and so does one that never answers: the about, with its retries, waits at most 30 s. The scene
+  list and the manifest wait 30 s each and are left out if they don't come. A later request, or a
+  platform ban, drops a change that is still waiting. The realm the engine starts on has the same
+  limits and is not asked again: an about that takes longer than 30 s leaves the engine without a
+  realm, as one that fails does, until the player asks for one. A change that lands while the
+  starting realm still waits replaces it.
+  Once a change lands, a content server that is down is retried behind the loading screen until
+  its 2-minute Connection Error, and the player is not sent back: a world's content is on the
+  server that has just answered, and a city's content server that is down fails everyone sent to
+  it. A check that the scenes can be fetched belongs with the reads made before the current realm
+  is left.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the
@@ -2570,6 +2626,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Self-preview wearables are listed once.** A wearable named by `--self-preview-wearables` is
   one entry, whatever body shapes it fits, and the grid's category and search filter the preview
   list as they filter owned items.
+- **A billboard stops following a camera it carries, not one that is close.** The Unity client
+  leaves a billboard alone within 0.25 m of what it faces, so that it does not conflict with a
+  virtual camera on its entity or near it. Here the condition is who moves the camera: while the
+  scene camera that has the view is the billboard's entity or a descendant of it, at any distance,
+  the billboard holds the facing it had as that camera took over. Turning to it would turn the
+  camera too: one on the entity would look along the world axis, and one parented to its side would
+  never stop spinning. The held facing is re-applied over scene writes; skipping the billboard
+  instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
+  distance: walking up to a billboard, it faces the player until they pass it.
 
 ## Deliberate choices that look like mistakes
 

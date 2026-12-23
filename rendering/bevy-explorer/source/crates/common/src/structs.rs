@@ -951,6 +951,7 @@ pub struct AppConfig {
 #[serde(untagged)]
 pub enum ConfigValue {
     FpsTarget(usize),
+    RunInBackground(bool),
     /// From a host, down to [`MIN_HOST_RENDER_SCALE`].
     RenderScale(f32),
     ParcelGrass(ParcelGrassSetting),
@@ -983,6 +984,7 @@ impl ConfigValue {
     fn write(&self, config: &mut AppConfig) {
         match self {
             Self::FpsTarget(fps) => config.graphics.fps_target = *fps,
+            Self::RunInBackground(on) => config.graphics.run_in_background = *on,
             Self::RenderScale(scale) => config.graphics.render_scale = *scale,
             Self::ParcelGrass(grass) => config.parcel_grass_setting = *grass,
             Self::MaxAvatars { count, unlimited } => {
@@ -1012,6 +1014,7 @@ impl ConfigValue {
     fn read(&self, config: &AppConfig) -> Self {
         match self {
             Self::FpsTarget(_) => Self::FpsTarget(config.graphics.fps_target),
+            Self::RunInBackground(_) => Self::RunInBackground(config.graphics.run_in_background),
             Self::RenderScale(_) => Self::RenderScale(config.graphics.render_scale),
             Self::ParcelGrass(_) => Self::ParcelGrass(config.parcel_grass_setting),
             Self::MaxAvatars { .. } => Self::MaxAvatars {
@@ -1041,6 +1044,7 @@ impl ConfigValue {
     pub fn field(&self) -> ConfigField {
         match self {
             Self::FpsTarget(_) => ConfigField::Fps,
+            Self::RunInBackground(_) => ConfigField::RunInBackground,
             Self::RenderScale(_) => ConfigField::RenderScale,
             Self::ParcelGrass(_) => ConfigField::Grass,
             Self::MaxAvatars { .. } => ConfigField::MaxAvatars,
@@ -1066,6 +1070,7 @@ impl ConfigValue {
 #[strum(serialize_all = "snake_case")]
 pub enum ConfigField {
     Fps,
+    RunInBackground,
     RenderScale,
     Grass,
     MaxAvatars,
@@ -1900,6 +1905,8 @@ pub struct GraphicsSettings {
     pub log_fps: bool,
     pub msaa: AaSetting,
     pub fps_target: usize,
+    #[cfg_attr(not(target_arch = "wasm32"), serde(skip))]
+    pub run_in_background: bool,
     pub shadow_distance: f32,
     pub shadow_settings: ShadowSetting,
     pub light_count: usize,
@@ -1968,6 +1975,7 @@ impl Default for GraphicsSettings {
             // FXAA, not MSAA, so depth of field stays on (see `DofSetting::apply_to_camera`)
             msaa: AaSetting::FxaaHigh,
             fps_target: 60,
+            run_in_background: false,
             // one cascade on the 2048 map (`visuals`), so a short distance keeps its texels small
             shadow_distance: 20.0,
             // one cascade
@@ -2846,6 +2854,12 @@ pub struct EngineMovementControl {
     /// an imposed orientation survives until the scene reads the new transform and
     /// echoes it back.
     pub accept_movement_after: f64,
+    /// A console walk that ignores input modifiers is running (`/walk_player_to
+    /// --ignore-input-modifiers`): the next `AvatarMovementInfo` broadcast sends the scenes no
+    /// `active_input_modifier`, so the movement scene walks as it would with none set. The walk sets
+    /// it each frame it runs and the broadcast clears it, as it does `walk_target`. Only an
+    /// engine-origin walk sets it: a scene's never does.
+    pub ignore_input_modifier: bool,
 }
 
 impl EngineMovementControl {

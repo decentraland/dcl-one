@@ -11,7 +11,9 @@ import {
   checkEthereumPurchaseIntent,
   checkSendIntent,
   isRefusedContract,
+  MAX_PRIORITY_FEE_PER_GAS,
   MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
+  maxPriorityFee,
   OFFERS_CEILING,
   resetCallData,
   stepsOf,
@@ -733,4 +735,10 @@ describe("a transfer", () => {
       expect(check(i)).toBe(expected);
     });
   });
+});
+
+it("should let only what takes a token out offer the higher tip", () => {
+  const action = (name: string) => maxPriorityFee({ kind: "action", action: { name } } as never);
+  expect([maxPriorityFee({ kind: "transfer" } as never), action("acceptOffer")]).toEqual([MAX_TRANSFER_PRIORITY_FEE_PER_GAS, MAX_TRANSFER_PRIORITY_FEE_PER_GAS]);
+  expect([maxPriorityFee({ kind: "trade" } as never), action("allowSales"), action("unlist")]).toEqual(Array(3).fill(MAX_PRIORITY_FEE_PER_GAS));
 });

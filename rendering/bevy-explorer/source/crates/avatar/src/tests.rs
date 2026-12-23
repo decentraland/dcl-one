@@ -1368,6 +1368,7 @@ fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
         .init_asset::<SceneMaterial>()
         .init_asset::<MaskMaterial>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<SkinnedMeshInverseBindposes>()
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()

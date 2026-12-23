@@ -176,6 +176,15 @@ describe("the Ethereum purchase sender", () => {
       expect(signer.signed).toEqual([]);
     });
 
+    it("should hold it to the same over an offer's acceptance that the network lost", async () => {
+      const [lost] = records.read(signer.address);
+      records.write(signer.address, [{ ...lost!, purchase: `${TEST_CHAIN}:action:acceptOffer:${TRADES}:${LAND}:7:0x${"ab".repeat(32)}` }]);
+      await expect(send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_001n })).rejects.toMatchObject({ reason: "fee" });
+      expect(signer.signed).toEqual([]);
+      await send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_002n });
+      expect(signer.signed.at(-1)).toMatchObject({ nonce: 4 });
+    });
+
     it("should send one that raises both by an eighth, at the same nonce", async () => {
       await send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_002n });
       expect(signer.signed).toEqual([expect.objectContaining({ nonce: 4 })]);

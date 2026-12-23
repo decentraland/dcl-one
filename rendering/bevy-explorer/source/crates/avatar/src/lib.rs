@@ -1917,12 +1917,13 @@ fn process_avatar(
     mut meshes: ResMut<Assets<Mesh>>,
     gltfs: Res<Assets<Gltf>>,
     attach_points: Query<&AttachPoints>,
-    (config, inverse_bindposes, mut mat_cache, mut mask_cache, mut run): (
+    (config, inverse_bindposes, mut mat_cache, mut mask_cache, mut run, mut images): (
         Res<AppConfig>,
         Res<Assets<SkinnedMeshInverseBindposes>>,
         ResMut<AssetCache<AvatarMatKey, SceneMaterial>>,
         ResMut<AssetCache<AvatarMaskKey, MaskMaterial>>,
         ResMut<processing_timing::AvatarProcessingRun>,
+        ResMut<Assets<Image>>,
     ),
     mut emote_loader: CollectibleManager<Emote>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
@@ -2058,7 +2059,7 @@ fn process_avatar(
                 {
                     drop_vertex_colors(&mut meshes, h_mesh);
                 }
-                upload_cpu_mesh(&mut meshes, h_mesh);
+                upload_cpu_mesh(&mut meshes, &mut images, h_mesh);
 
                 let hidden = def.hides.contains(&WearableCategory::BODY_SHAPE)
                     || (name.contains("head") && def.hides.contains(&WearableCategory::HEAD));
@@ -2446,7 +2447,7 @@ fn process_avatar(
                     if !model.use_vertex_color {
                         drop_vertex_colors(&mut meshes, h_mesh);
                     }
-                    upload_cpu_mesh(&mut meshes, h_mesh);
+                    upload_cpu_mesh(&mut meshes, &mut images, h_mesh);
                     meshes_top = meshes_top.max(top_above_head(
                         scene_ent,
                         h_mesh,
@@ -3120,16 +3121,20 @@ pub(crate) fn generate_joint_bounds(meshes: &mut Assets<Mesh>, id: AssetId<Mesh>
     true
 }
 
-/// Send a mesh loaded cpu-side only (a scene's glb settings) to the GPU as well.
-pub(crate) fn upload_cpu_mesh(meshes: &mut Assets<Mesh>, mesh: impl Into<AssetId<Mesh>>) {
+/// Send a mesh loaded cpu-side only (a scene's glb settings) to the GPU as well, with its
+/// morph targets.
+pub(crate) fn upload_cpu_mesh(
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    mesh: impl Into<AssetId<Mesh>>,
+) {
     let id = mesh.into();
     if meshes
         .get(id)
         .is_some_and(|mesh| mesh.asset_usage == RenderAssetUsages::MAIN_WORLD)
     {
         if let Some(mesh) = meshes.get_mut(id) {
-            mesh.normalize_joint_weights();
-            mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+            common::util::upload_mesh(mesh, images);
         }
     }
 }

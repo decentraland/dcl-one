@@ -71,7 +71,7 @@ fn bad_tunnel_url(raw: &str, why: &str) -> anyhow::Error {
     UserError::new(
         format!("invalid --tunnel URL \"{raw}\""),
         TrySteps::one("pass the tunnel host, e.g. --tunnel wss://<tunnel-host>")
-            .and("run: dcl-scene-cli start --tunnel help \u{2014} for setup + a zero-infra ssh -R fallback"),
+            .and("run: dcl-scene-cli start --tunnel help \u{2014} for the setup"),
     )
     .why(why.to_string())
     .into()
@@ -763,19 +763,16 @@ pub fn tunnel_help() -> String {
         "  --tunnel-token-file <path> (preferred); --tunnel-token <token> also",
         "  works but exposes the secret to ps and shell history.",
         "",
-        "Option 2 \u{2014} zero-infra ssh -R fallback (any box with sshd + a public address):",
-        "  native/desktop clients (an http realm is fine for them):",
-        "    ssh -R 0.0.0.0:8100:127.0.0.1:<port> <user>@<vps-host>",
-        "    then join with realm=http://<vps-host>:8100",
-        "    (needs GatewayPorts clientspecified in the VPS sshd_config; verify with",
-        "     curl http://<vps-host>:8100/about before sharing)",
-        "  web explorer too (needs https):",
-        "    ssh -R 127.0.0.1:8100:127.0.0.1:<port> <user>@<vps-host>",
-        "    plus an https vhost on the VPS proxying to 127.0.0.1:8100 that sets",
-        "    X-Forwarded-Proto and X-Forwarded-Prefix \"\"",
-        "  second PC on this LAN whose browser blocks the http realm:",
+        "Option 2 \u{2014} a second PC of yours whose browser blocks the http realm:",
         "    ssh -L <port>:127.0.0.1:<port> <user>@<this-machine>",
         "    then join with realm=http://127.0.0.1:<port>",
+        "  Only someone with a login on this machine can open that forward.",
+        "",
+        "Do not put the preview's port on the internet with a remote port forward",
+        "(ssh -R, a router rule) or a bare reverse proxy: the preview has no login",
+        "of its own, so everyone who finds the address reads it. The tunnel service",
+        "is the supported way to share; a proxy of your own needs its own access",
+        "control and --public-url, and its visitors cannot edit.",
     ]
     .join("\n")
 }
@@ -858,9 +855,12 @@ mod tests {
     fn tunnel_help_names_both_options() {
         let help = tunnel_help();
         assert!(help.contains("--tunnel wss://<tunnel-host>"));
-        assert!(help.contains("ssh -R 0.0.0.0:8100:127.0.0.1:<port>"));
-        assert!(help.contains("GatewayPorts clientspecified"));
         assert!(help.contains("ssh -L <port>:127.0.0.1:<port>"));
+        assert!(
+            !help.contains("ssh -R 0.0.0.0") && !help.contains("GatewayPorts"),
+            "no recipe that puts the port on the internet without the tunnel's token"
+        );
+        assert!(help.contains("Do not put the preview's port on the internet"));
     }
 
     #[test]

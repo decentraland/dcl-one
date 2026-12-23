@@ -24,6 +24,7 @@ use ipfs::{
     bevy_variants::VariantEntityKind,
     ipfs_path::{IpfsPath, IpfsType},
     ActiveEntityTask, ContentMap, IpfsAssetServer, IpfsIo, IpfsModifier,
+    MAX_ACTIVE_ENTITY_POINTERS,
 };
 use serde::Deserialize;
 use urn::CollectibleUrn;
@@ -686,13 +687,7 @@ pub fn request_collectibles<T: CollectibleType>(
                 // an unknown-source urn is never returned, so it always lands here: resolve it to
                 // whichever source collection has the name
                 for urn in requested_entities {
-                    let found = source_urns::<T>(&urn).find_map(|source| {
-                        match collectibles.pointers.get(&source).map(|p| &p.result) {
-                            Some(PointerResult::Hash(hash)) => Some((source, hash.clone())),
-                            _ => None,
-                        }
-                    });
-                    if let Some((source, hash)) = found {
+                    if let Some((source, hash)) = source_hash(&collectibles, &urn) {
                         debug!("{urn} -> {source}");
                         collectibles.resolve(urn.clone(), PointerResult::Hash(hash), frame.0);
                         collectibles.aliases.insert(urn, source);
@@ -713,50 +708,92 @@ pub fn request_collectibles<T: CollectibleType>(
                 *active_task = Some((task, requested_entities, started, count));
             }
         }
-    } else {
-        let requested = std::mem::take(&mut collectibles.pointer_request);
+    } else if let Some((requested, pointers)) = plan_round(&mut collectibles, frame.0) {
+        let count = pointers.len();
+        debug!("requesting: {:?} ({:?})", requested, pointers);
+        // ask the catalyst the entities' files are fetched from (`base_url` above), not the
+        // realm's content server: a realm on another environment resolves the same pointer
+        // to a hash that catalyst doesn't have
+        *active_task = Some((
+            ipfas.ipfs().active_entities(
+                ipfs::ActiveEntitiesRequest::Pointers(pointers),
+                Some(base_wearables::base_url().as_str()),
+            ),
+            requested,
+            Instant::now(),
+            count,
+        ));
+    }
+}
 
-        let mut requested = requested
-            .into_iter()
-            .filter(|r| !collectibles.pointers.contains_key(r))
-            .collect::<HashSet<_>>();
-
-        // fetch an unknown-source name under every source collection, in the same round trip
-        let mut sources = Vec::new();
-        for source in requested.iter().flat_map(source_urns::<T>) {
-            match collectibles.pointers.get_mut(&source) {
-                // the reply resolves the name from it, so it must outlast the request
-                Some(known) => known.touch(frame.0),
-                None => sources.push(source),
-            }
+/// Takes the urns of one round from the queue: at most as many as keep its request within the
+/// content server's limit, the rest staying queued for the next round. A urn adds one pointer, an
+/// unknown-source name one per source collection, sent in the same request. A name whose sources
+/// are all settled already needs no request and is settled here. None when there is nothing to
+/// ask for.
+fn plan_round<T: CollectibleType>(
+    collectibles: &mut Collectibles<T>,
+    frame: u32,
+) -> Option<(HashSet<CollectibleUrn<T>>, Vec<String>)> {
+    let limit = MAX_ACTIVE_ENTITY_POINTERS / T::source_collections().len().max(1);
+    let mut requested = HashSet::new();
+    for urn in std::mem::take(&mut collectibles.pointer_request) {
+        if collectibles.pointers.contains_key(&urn) {
+            continue;
         }
-        requested.extend(sources);
-
-        // an unknown-source urn stays in the set (to be resolved from the results) but isn't a
-        // pointer any server knows
-        let pointers = requested
-            .iter()
-            .filter(|urn| urn.unknown_source_name().is_none())
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-
-        if !pointers.is_empty() {
-            let count = pointers.len();
-            debug!("requesting: {:?} ({:?})", requested, pointers);
-            // ask the catalyst the entities' files are fetched from (`base_url` above), not the
-            // realm's content server: a realm on another environment resolves the same pointer
-            // to a hash that catalyst doesn't have
-            *active_task = Some((
-                ipfas.ipfs().active_entities(
-                    ipfs::ActiveEntitiesRequest::Pointers(pointers),
-                    Some(base_wearables::base_url().as_str()),
-                ),
-                requested,
-                Instant::now(),
-                count,
-            ));
+        if requested.len() < limit {
+            requested.insert(urn);
+        } else {
+            collectibles.pointer_request.insert(urn);
         }
     }
+
+    // fetch an unknown-source name under every source collection, in the same round trip
+    let mut sources = Vec::new();
+    for source in requested.iter().flat_map(source_urns::<T>) {
+        match collectibles.pointers.get_mut(&source) {
+            // the reply resolves the name from it, so it must outlast the request
+            Some(known) => known.touch(frame),
+            None => sources.push(source),
+        }
+    }
+    requested.extend(sources);
+
+    // an unknown-source urn stays in the set (to be resolved from the results) but isn't a
+    // pointer any server knows
+    let pointers = requested
+        .iter()
+        .filter(|urn| urn.unknown_source_name().is_none())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+
+    if pointers.is_empty() {
+        // every name left has all its sources settled, and no reply would settle it
+        for urn in requested {
+            match source_hash(collectibles, &urn) {
+                Some((source, hash)) => {
+                    collectibles.resolve(urn.clone(), PointerResult::Hash(hash), frame);
+                    collectibles.aliases.insert(urn, source);
+                }
+                None => collectibles.resolve(urn, PointerResult::Missing, frame),
+            }
+        }
+        return None;
+    }
+    Some((requested, pointers))
+}
+
+/// The first of `urn`'s source collections, in priority order, that has the name, and its hash.
+fn source_hash<T: CollectibleType>(
+    collectibles: &Collectibles<T>,
+    urn: &CollectibleUrn<T>,
+) -> Option<(CollectibleUrn<T>, String)> {
+    source_urns::<T>(urn).find_map(|source| {
+        match collectibles.pointers.get(&source).map(|p| &p.result) {
+            Some(PointerResult::Hash(hash)) => Some((source, hash.clone())),
+            _ => None,
+        }
+    })
 }
 
 /// The places an unknown-source name may be found: the name under each of the type's
@@ -1098,5 +1135,107 @@ mod tests {
             "urn:decentraland:off-chain:base-avatars:f_eyes_00"
         )
         .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+    use crate::wearables::Wearable;
+
+    fn wearable(i: usize) -> CollectibleUrn<Wearable> {
+        CollectibleUrn::new(&format!("urn:decentraland:matic:collections-v2:0xabc:{i}")).unwrap()
+    }
+
+    fn emote(urn: &str) -> CollectibleUrn<Emote> {
+        CollectibleUrn::new(urn).unwrap()
+    }
+
+    fn result<T: CollectibleType>(
+        collectibles: &Collectibles<T>,
+        urn: &CollectibleUrn<T>,
+    ) -> Option<String> {
+        collectibles
+            .pointers
+            .get(urn)
+            .map(|pointer| match &pointer.result {
+                PointerResult::Hash(hash) => hash.clone(),
+                PointerResult::Missing => "missing".to_owned(),
+                PointerResult::Builtin(_) => "builtin".to_owned(),
+            })
+    }
+
+    #[test]
+    fn a_round_over_the_server_limit_sends_a_request_worth_and_keeps_the_rest_queued() {
+        let mut collectibles = Collectibles::<Wearable>::default();
+        let urns = (0..2500).map(wearable).collect::<HashSet<_>>();
+        collectibles.pointer_request.extend(urns.iter().cloned());
+
+        let (requested, pointers) = plan_round(&mut collectibles, 0).expect("a request");
+
+        assert_eq!(pointers.len(), ipfs::MAX_ACTIVE_ENTITY_POINTERS);
+        assert_eq!(requested.len(), ipfs::MAX_ACTIVE_ENTITY_POINTERS);
+        assert_eq!(collectibles.pointer_request.len(), 1500);
+        assert!(requested.is_disjoint(&collectibles.pointer_request));
+        let all = requested
+            .union(&collectibles.pointer_request)
+            .cloned()
+            .collect::<HashSet<_>>();
+        assert_eq!(all, urns, "every urn is sent or still queued");
+    }
+
+    #[test]
+    fn a_round_of_emote_names_keeps_each_name_with_its_sources_within_the_limit() {
+        let mut collectibles = Collectibles::<Emote>::default();
+        let names = (0..1200)
+            .map(|i| emote(&format!("wave{i}")))
+            .collect::<Vec<_>>();
+        collectibles.pointer_request.extend(names.iter().cloned());
+
+        let (requested, pointers) = plan_round(&mut collectibles, 0).expect("a request");
+
+        assert!(pointers.len() <= ipfs::MAX_ACTIVE_ENTITY_POINTERS);
+        let sent = names
+            .iter()
+            .filter(|name| requested.contains(*name))
+            .collect::<Vec<_>>();
+        assert_eq!(sent.len(), 500);
+        for name in &sent {
+            for source in source_urns(name) {
+                assert!(pointers.contains(&source.to_string()), "{source}");
+            }
+        }
+        assert_eq!(pointers.len(), 1000);
+        assert_eq!(collectibles.pointer_request.len(), 700);
+    }
+
+    #[test]
+    fn a_name_whose_sources_are_settled_resolves_without_a_request() {
+        let mut collectibles = Collectibles::<Emote>::default();
+        let found = emote("urn:decentraland:off-chain:base-emotes:wave");
+        collectibles.resolve(
+            found.clone(),
+            PointerResult::Hash("wave-hash".to_owned()),
+            0,
+        );
+        collectibles.resolve(
+            emote("urn:decentraland:off-chain:base-scene-emotes:wave"),
+            PointerResult::Missing,
+            0,
+        );
+        for source in Emote::source_collections() {
+            collectibles.resolve(emote(&format!("{source}:nod")), PointerResult::Missing, 0);
+        }
+        let (wave, nod) = (emote("wave"), emote("nod"));
+        collectibles
+            .pointer_request
+            .extend([wave.clone(), nod.clone()]);
+
+        assert!(plan_round(&mut collectibles, 0).is_none(), "no request");
+
+        assert_eq!(result(&collectibles, &wave).as_deref(), Some("wave-hash"));
+        assert_eq!(collectibles.aliases.get(&wave), Some(&found));
+        assert_eq!(result(&collectibles, &nod).as_deref(), Some("missing"));
+        assert!(collectibles.pointer_request.is_empty());
     }
 }
