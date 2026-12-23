@@ -1,5 +1,6 @@
 use super::*;
-use crate::audio_source::{AudioSource, ClipLoad, LastPropagatedAudioState, Playing};
+use crate::audio_source::{clip_load, AudioSource, LastPropagatedAudioState, Playing};
+use bevy::asset::LoadState;
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
@@ -84,10 +85,11 @@ fn media_state(
     clips: Query<(
         &AudioSource,
         &SceneEntity,
-        Option<&ClipLoad>,
+        Option<&common::structs::AudioEmitter>,
         Has<Playing>,
         Option<&LastPropagatedAudioState>,
     )>,
+    asset_server: Res<AssetServer>,
     scenes: Query<&RendererSceneContext>,
     player: Query<Entity, With<PrimaryUser>>,
     containing: ContainingScene,
@@ -148,10 +150,12 @@ fn media_state(
     // AudioSource clips: what the scene asked, where the clip is and the last state it was told
     let clip_rows = clips
         .iter()
-        .map(|(source, entity, load, playing, last)| {
+        .map(|(source, entity, emitter, playing, last)| {
+            let load_state =
+                emitter.map(|emitter| load_state_name(clip_load(&asset_server, Some(emitter))));
             json!({"entity":entity.id.to_string(), "scene":scenes.get(entity.root).ok().map(|ctx| &ctx.title),
                    "clip":source_label(&source.0.audio_clip_url), "requested":source.0.playing(),
-                   "playing":playing, "loop":source.0.r#loop(), "loadState":load.map(|load| format!("{load:?}")),
+                   "playing":playing, "loop":source.0.r#loop(), "loadState":load_state,
                    "lastEvent":last.map(|last| last.0.as_str_name())})
         })
         .collect::<Vec<_>>();
@@ -164,6 +168,16 @@ fn media_state(
     };
     cmd.reply_ok(json!({"backend":backend, "scene":scene, "video":video.iter().len(), "audio":audio.iter().len(), "clipCount":clip_rows.len(), "parcelVideo":parcel_video, "parcelAudio":parcel_audio, "parcelExternal":parcel_external, "players":rows, "clips":clip_rows,
         "unavailable":{"scene":"No loaded scene at the player's parcel."}}).to_string());
+}
+
+/// How `/media_state` names where a clip is: the asset server's state for it, with a clip the
+/// server has not started on, or does not know, read as loading.
+fn load_state_name(load: Option<LoadState>) -> &'static str {
+    match load {
+        Some(LoadState::Loaded) => "Loaded",
+        Some(LoadState::Failed(_)) => "Failed",
+        Some(LoadState::NotLoaded | LoadState::Loading) | None => "Loading",
+    }
 }
 
 // Stream paths and queries can contain credentials. A remote origin or a local content key

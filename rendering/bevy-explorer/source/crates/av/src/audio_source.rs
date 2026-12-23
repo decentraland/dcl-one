@@ -38,12 +38,16 @@ pub struct Playing;
 #[derive(Component)]
 pub struct RetryEmitter;
 
-/// Where the emitter's clip asset is, as the asset server last reported it.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClipLoad {
-    Loading,
-    Loaded,
-    Failed,
+/// Where an emitter's clip is, as the asset server holds it now. It is asked each time the clip
+/// is looked at and kept nowhere: the engine loads a failed clip again under the same handle (its
+/// original after a variant that does not decode, or a fresh download after a bad cache entry),
+/// without touching the emitter. `None` for a source with no emitter yet, or a handle the server
+/// does not know.
+pub(crate) fn clip_load(
+    asset_server: &AssetServer,
+    emitter: Option<&AudioEmitter>,
+) -> Option<LoadState> {
+    asset_server.get_load_state(emitter?.handle.id())
 }
 
 /// The clip's state can change without a write from its scene: its clip is loading or failed,
@@ -57,12 +61,12 @@ pub(crate) struct ActiveClip;
 /// as the engine may load it again.
 pub(crate) fn clip_rests(
     url_empty: bool,
-    load: Option<ClipLoad>,
+    loaded: bool,
     asked_to_play: bool,
     playing: bool,
     queued: bool,
 ) -> bool {
-    !playing && !queued && (url_empty || (load == Some(ClipLoad::Loaded) && !asked_to_play))
+    !playing && !queued && (url_empty || (loaded && !asked_to_play))
 }
 
 /// The timestamp of the `playing = false` the scene was sent when its clip ended. A scene write
@@ -113,7 +117,6 @@ impl Plugin for AudioSourcePlugin {
             Update,
             (
                 map_scene_audio_sources,
-                track_clip_load,
                 crate::audio_events::report_audio_source_events,
             )
                 .chain()
@@ -307,42 +310,6 @@ fn map_scene_audio_sources(
     }
 }
 
-/// Whether the asset server is asked again where an emitter's clip is. A loaded clip stays loaded
-/// until the emitter changes. A failed one is asked about every frame: the engine loads a failed
-/// clip again under the same handle (its original after a variant that does not decode, or a
-/// fresh download after a bad cache entry), without touching the emitter.
-fn reads_clip_load(load: Option<ClipLoad>, emitter_changed: bool) -> bool {
-    emitter_changed || load != Some(ClipLoad::Loaded)
-}
-
-/// Mirrors the asset server's view of a clip into [`ClipLoad`], writing only on a change, for
-/// the emitters written this frame and the clips that are not at rest.
-fn track_clip_load(
-    mut commands: Commands,
-    emitters: Query<
-        (Entity, Ref<AudioEmitter>, Option<&ClipLoad>),
-        (
-            With<AudioSource>,
-            Or<(Changed<AudioEmitter>, With<ActiveClip>)>,
-        ),
-    >,
-    asset_server: Res<AssetServer>,
-) {
-    for (ent, emitter, maybe_load) in emitters.iter() {
-        if !reads_clip_load(maybe_load.copied(), emitter.is_changed()) {
-            continue;
-        }
-        let load = match asset_server.get_load_state(emitter.handle.id()) {
-            Some(LoadState::Loaded) => ClipLoad::Loaded,
-            Some(LoadState::Failed(_)) => ClipLoad::Failed,
-            Some(LoadState::NotLoaded | LoadState::Loading) | None => ClipLoad::Loading,
-        };
-        if maybe_load != Some(&load) {
-            commands.entity(ent).try_insert(load);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -351,35 +318,23 @@ mod tests {
     use common::structs::AudioEmitter;
 
     use super::{
-        advance_clip_clock, asks_to_seek, clip_clock, clip_rests, continues_play, reads_clip_load,
-        replays, ClipLoad, PbAudioSource,
+        advance_clip_clock, asks_to_seek, clip_clock, clip_rests, continues_play, replays,
+        PbAudioSource,
     };
 
     #[test]
-    fn a_failed_clip_is_asked_about_again_and_a_loaded_one_is_not() {
-        assert!(reads_clip_load(None, false));
-        assert!(reads_clip_load(Some(ClipLoad::Loading), false));
-        assert!(reads_clip_load(Some(ClipLoad::Failed), false));
-        assert!(!reads_clip_load(Some(ClipLoad::Loaded), false));
-        // a changed emitter may name another clip
-        assert!(reads_clip_load(Some(ClipLoad::Loaded), true));
-    }
-
-    #[test]
     fn a_clip_rests_only_when_loaded_and_not_asked_to_play() {
-        use ClipLoad::*;
-        // (url_empty, load, asked_to_play, playing, queued)
-        assert!(clip_rests(false, Some(Loaded), false, false, false));
-        assert!(clip_rests(true, None, false, false, false));
-        assert!(clip_rests(true, Some(Failed), true, false, false));
+        // (url_empty, loaded, asked_to_play, playing, queued)
+        assert!(clip_rests(false, true, false, false, false));
+        assert!(clip_rests(true, false, false, false, false));
+        assert!(clip_rests(true, false, true, false, false));
         // asked to play: its play is about to start, or its end is about to be written back
-        assert!(!clip_rests(false, Some(Loaded), true, false, false));
-        assert!(!clip_rests(false, Some(Loaded), false, true, false));
-        assert!(!clip_rests(false, Some(Loaded), false, false, true));
-        assert!(!clip_rests(true, None, true, false, true));
-        assert!(!clip_rests(false, None, false, false, false));
-        assert!(!clip_rests(false, Some(Loading), false, false, false));
-        assert!(!clip_rests(false, Some(Failed), false, false, false));
+        assert!(!clip_rests(false, true, true, false, false));
+        assert!(!clip_rests(false, true, false, true, false));
+        assert!(!clip_rests(false, true, false, false, true));
+        assert!(!clip_rests(true, false, true, false, true));
+        // loading or failed: the asset server may yet change what the clip reads
+        assert!(!clip_rests(false, false, false, false, false));
     }
 
     fn sent(seek_time: Option<f32>) -> AudioEmitter {

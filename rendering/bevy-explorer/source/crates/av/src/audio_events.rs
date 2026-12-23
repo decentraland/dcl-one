@@ -3,7 +3,7 @@
 //! `playing = false` back into the scene's `PBAudioSource`, so the scene can tell a clip it asked
 //! for from one that is sounding, and play it again by sending `playing = true`.
 
-use bevy::prelude::*;
+use bevy::{asset::LoadState, prelude::*};
 use common::structs::{AudioEmitter, MonotonicTimestamp};
 use dcl_component::{
     proto_components::sdk::components::{common::MediaState, PbAudioEvent, PbAudioSource},
@@ -18,7 +18,7 @@ use scene_runner::{
 
 use crate::{
     audio_source::{
-        clip_rests, replays, ActiveClip, AudioSource, ClipLoad, LastPropagatedAudioState, Playing,
+        clip_load, clip_rests, replays, ActiveClip, AudioSource, LastPropagatedAudioState, Playing,
         ReportedFinish, RetryEmitter,
     },
     plugin::push_audio_event,
@@ -27,13 +27,16 @@ use crate::{
 /// The state a clip reports: nothing to play, the clip loading, a load failure, or playing
 /// versus ready. A stopped or finished clip is `Ready`: clips have no paused or finished state.
 ///
+/// `load` is where the asset server has the clip ([`clip_load`]). A clip it has not started on,
+/// or does not know, is loading.
+///
 /// `playing` is a started play ([`Playing`]: kira's instance, the page's graph). A `queued` play
 /// ([`RetryEmitter`]: kira has no instance yet, or the page no buffer) is not playing: it reads
 /// `Loading` until it starts, or stays `Ready` when a ready clip is played again, so a replay
 /// goes from `Ready` straight to `Playing`.
 pub(crate) fn audio_source_state(
     url_empty: bool,
-    load: Option<ClipLoad>,
+    load: Option<&LoadState>,
     playing: bool,
     queued: bool,
     last: MediaState,
@@ -42,11 +45,11 @@ pub(crate) fn audio_source_state(
         return MediaState::MsNone;
     }
     match load {
-        None | Some(ClipLoad::Loading) => MediaState::MsLoading,
-        Some(ClipLoad::Failed) => MediaState::MsError,
-        Some(ClipLoad::Loaded) if playing => MediaState::MsPlaying,
-        Some(ClipLoad::Loaded) if queued && last != MediaState::MsReady => MediaState::MsLoading,
-        Some(ClipLoad::Loaded) => MediaState::MsReady,
+        None | Some(LoadState::NotLoaded | LoadState::Loading) => MediaState::MsLoading,
+        Some(LoadState::Failed(_)) => MediaState::MsError,
+        Some(LoadState::Loaded) if playing => MediaState::MsPlaying,
+        Some(LoadState::Loaded) if queued && last != MediaState::MsReady => MediaState::MsLoading,
+        Some(LoadState::Loaded) => MediaState::MsReady,
     }
 }
 
@@ -74,7 +77,7 @@ pub(crate) fn is_natural_finish(
 /// are kept and the end is written back over it.
 ///
 /// Only the sources written this frame and the clips that are not at rest ([`ActiveClip`]) are
-/// looked at.
+/// looked at, and only for those is the asset server asked where the clip is.
 #[expect(clippy::type_complexity)]
 pub(crate) fn report_audio_source_events(
     mut commands: Commands,
@@ -84,7 +87,6 @@ pub(crate) fn report_audio_source_events(
             &ContainerEntity,
             &mut AudioSource,
             Option<&mut AudioEmitter>,
-            Option<&ClipLoad>,
             Has<Playing>,
             Has<RetryEmitter>,
             &mut LastPropagatedAudioState,
@@ -94,12 +96,13 @@ pub(crate) fn report_audio_source_events(
     >,
     mut scenes: Query<&mut RendererSceneContext>,
     timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
+    asset_server: Res<AssetServer>,
 ) {
-    for (ent, container, mut source, mut emitter, maybe_load, playing, queued, mut last, active) in
+    for (ent, container, mut source, mut emitter, playing, queued, mut last, active) in
         sources.iter_mut()
     {
         let url_empty = source.0.audio_clip_url.is_empty();
-        let load = maybe_load.copied();
+        let load = clip_load(&asset_server, emitter.as_deref());
         // this frame's write keeps the play the emitter already asked for
         let continues = emitter.as_ref().is_some_and(|emitter| emitter.continues);
         // the backend queues or starts a play written this frame only in `PostUpdate`
@@ -107,7 +110,13 @@ pub(crate) fn report_audio_source_events(
             && source.0.playing()
             && !continues
             && last.0 != MediaState::MsPlaying;
-        let state = audio_source_state(url_empty, load, playing, queued || asked_now, last.0);
+        let state = audio_source_state(
+            url_empty,
+            load.as_ref(),
+            playing,
+            queued || asked_now,
+            last.0,
+        );
         if state != last.0 {
             if let Ok(mut context) = scenes.get_mut(container.root) {
                 let finished = (!source.is_changed() || continues)
@@ -141,7 +150,8 @@ pub(crate) fn report_audio_source_events(
             }
         }
 
-        let rests = clip_rests(url_empty, load, source.0.playing(), playing, queued);
+        let loaded = matches!(load, Some(LoadState::Loaded));
+        let rests = clip_rests(url_empty, loaded, source.0.playing(), playing, queued);
         if rests && active {
             commands.entity(ent).try_remove::<ActiveClip>();
         } else if !rests && !active {
@@ -238,12 +248,9 @@ pub(crate) fn forget_removed_audio_source(
     timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
 ) {
     let ent = trigger.target();
-    commands.entity(ent).try_remove::<(
-        LastPropagatedAudioState,
-        ClipLoad,
-        ActiveClip,
-        ReportedFinish,
-    )>();
+    commands
+        .entity(ent)
+        .try_remove::<(LastPropagatedAudioState, ActiveClip, ReportedFinish)>();
     let Ok((container, last)) = sources.get(ent) else {
         return;
     };
@@ -266,22 +273,40 @@ pub(crate) fn forget_removed_audio_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::platform::collections::HashSet;
+    use bevy::{
+        asset::{handle_internal_asset_events, io::AssetReaderError, AssetLoadError},
+        platform::collections::HashSet,
+    };
     use dcl_component::{DclReader, DclWriter, FromDclReader, SceneCrdtTimestamp};
     use dcl_types::{interface::CrdtStore, SceneId};
     use scene_runner::{update_world::process_crdt_lww_updates, DeletedSceneEntities};
+    use std::{sync::Arc, time::Duration};
+
+    /// The asset server's state for a clip whose load failed.
+    fn failed() -> LoadState {
+        let error = AssetReaderError::NotFound("sounds/clip.ogg".into());
+        LoadState::Failed(Arc::new(AssetLoadError::from(error)))
+    }
 
     #[test]
     fn clip_states_follow_the_clip_and_its_play() {
-        use ClipLoad::*;
+        use LoadState::{Loaded, Loading, NotLoaded};
         use MediaState::*;
-        let state = |url_empty, load, playing, queued, last| {
-            audio_source_state(url_empty, load, playing, queued, last)
+        let state = |url_empty, load: Option<LoadState>, playing, queued, last| {
+            audio_source_state(url_empty, load.as_ref(), playing, queued, last)
         };
         assert_eq!(state(true, Some(Loaded), true, false, MsPlaying), MsNone);
+        // a clip the asset server has not started on, or does not know, is loading
         assert_eq!(state(false, None, false, true, MsNone), MsLoading);
+        assert_eq!(
+            state(false, Some(NotLoaded), false, true, MsNone),
+            MsLoading
+        );
         assert_eq!(state(false, Some(Loading), true, false, MsNone), MsLoading);
-        assert_eq!(state(false, Some(Failed), false, true, MsLoading), MsError);
+        assert_eq!(
+            state(false, Some(failed()), false, true, MsLoading),
+            MsError
+        );
         assert_eq!(
             state(false, Some(Loaded), true, false, MsLoading),
             MsPlaying
@@ -291,25 +316,26 @@ mod tests {
 
     #[test]
     fn a_queued_play_is_not_playing() {
-        use ClipLoad::*;
         use MediaState::*;
+        let loaded = LoadState::Loaded;
+        let loaded = Some(&loaded);
         // loaded, but kira has no instance or the page no buffer yet
         assert_eq!(
-            audio_source_state(false, Some(Loaded), false, true, MsLoading),
+            audio_source_state(false, loaded, false, true, MsLoading),
             MsLoading
         );
         assert_eq!(
-            audio_source_state(false, Some(Loaded), false, true, MsNone),
+            audio_source_state(false, loaded, false, true, MsNone),
             MsLoading
         );
         // a ready clip played again stays ready until its play starts
         assert_eq!(
-            audio_source_state(false, Some(Loaded), false, true, MsReady),
+            audio_source_state(false, loaded, false, true, MsReady),
             MsReady
         );
         // a play that replaces a sounding one keeps playing
         assert_eq!(
-            audio_source_state(false, Some(Loaded), true, true, MsPlaying),
+            audio_source_state(false, loaded, true, true, MsPlaying),
             MsPlaying
         );
     }
@@ -373,13 +399,54 @@ mod tests {
         clip: Entity,
     }
 
+    /// A clip with no sound in it.
+    fn silent_clip() -> bevy_kira_audio::AudioSource {
+        use bevy_kira_audio::prelude::{StaticSoundData, StaticSoundSettings};
+
+        bevy_kira_audio::AudioSource {
+            sound: StaticSoundData {
+                sample_rate: 1,
+                frames: Vec::new().into(),
+                settings: StaticSoundSettings::default(),
+                slice: None,
+            },
+        }
+    }
+
+    /// A clip the asset server holds as loaded.
+    fn loaded_clip(app: &mut App) -> Handle<bevy_kira_audio::AudioSource> {
+        let clip = app.world().resource::<AssetServer>().add(silent_clip());
+        handle_internal_asset_events(app.world_mut());
+        clip
+    }
+
+    /// A clip whose load the asset server holds as failed.
+    fn failed_clip(app: &mut App) -> Handle<bevy_kira_audio::AudioSource> {
+        let server = app.world().resource::<AssetServer>().clone();
+        let clip = server.add_async(async {
+            Err::<bevy_kira_audio::AudioSource, _>(std::io::Error::other("no such clip"))
+        });
+        // the load runs on a task: wait for its result to reach the asset server
+        for _ in 0..5000 {
+            handle_internal_asset_events(app.world_mut());
+            if matches!(server.get_load_state(clip.id()), Some(LoadState::Failed(_))) {
+                return clip;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the load did not fail");
+    }
+
     /// A loaded clip whose scene was last told `previous`, playing or not, after a first frame:
     /// the spawn is not a scene write in the frames the tests look at. The clip is looked at in
     /// the next frame whether or not it is at rest. A scene's writes are settled and applied
-    /// before the report, as in the engine's frame.
+    /// before the report, as in the engine's frame. Where the clip is comes from the asset
+    /// server, through the clip its emitter holds.
     fn harness(source: PbAudioSource, previous: MediaState, playing: bool) -> Harness {
         let mut app = App::new();
-        app.init_resource::<MonotonicTimestamp<PbAudioEvent>>()
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy_kira_audio::AudioSource>()
+            .init_resource::<MonotonicTimestamp<PbAudioEvent>>()
             .add_systems(
                 Update,
                 (
@@ -393,6 +460,11 @@ mod tests {
             .world_mut()
             .spawn((scene_context(), DeletedSceneEntities::default()))
             .id();
+        let emitter = AudioEmitter {
+            handle: loaded_clip(&mut app),
+            playing: source.playing(),
+            ..Default::default()
+        };
         let mut clip = app.world_mut().spawn((
             AudioSource(source),
             ContainerEntity {
@@ -400,7 +472,7 @@ mod tests {
                 root: scene,
                 container_id: entity_id(),
             },
-            ClipLoad::Loaded,
+            emitter,
             LastPropagatedAudioState(previous),
         ));
         if playing {
@@ -442,6 +514,27 @@ mod tests {
                 .world_mut()
                 .entity_mut(self.clip)
                 .insert(AudioSource(source));
+        }
+
+        /// The clip the emitter holds, changed without a write of the emitter: the report asks
+        /// the asset server about it each time it looks at the source.
+        fn set_clip(&mut self, clip: Handle<bevy_kira_audio::AudioSource>) {
+            self.app
+                .world_mut()
+                .get_mut::<AudioEmitter>(self.clip)
+                .unwrap()
+                .bypass_change_detection()
+                .handle = clip;
+        }
+
+        fn clip_fails(&mut self) {
+            let clip = failed_clip(&mut self.app);
+            self.set_clip(clip);
+        }
+
+        fn clip_loads(&mut self) {
+            let clip = loaded_clip(&mut self.app);
+            self.set_clip(clip);
         }
 
         fn is_active(&self) -> bool {
@@ -650,7 +743,7 @@ mod tests {
     fn a_scene_write_that_asks_for_a_play_in_the_frame_of_the_end_is_kept() {
         let mut h = harness(source(true, false), MediaState::MsPlaying, true);
         h.set_playing(false);
-        // the scene asks for the clip again as it ends (no emitter here says the write
+        // the scene asks for the clip again as it ends (its emitter does not say the write
         // continues the ended play): the backend plays it again
         let mut again = source(true, false);
         again.volume = Some(0.75);
@@ -668,10 +761,11 @@ mod tests {
         let mut h = harness(source(true, false), MediaState::MsPlaying, true);
         // the emitter of a scene that fades the clip in every frame: each write keeps the play
         // the one before it asked for
-        h.app.world_mut().entity_mut(h.clip).insert(AudioEmitter {
-            continues: true,
-            ..Default::default()
-        });
+        h.app
+            .world_mut()
+            .get_mut::<AudioEmitter>(h.clip)
+            .unwrap()
+            .continues = true;
         h.set_playing(false);
         let mut fading = source(true, false);
         fading.volume = Some(0.25);
@@ -742,10 +836,9 @@ mod tests {
         assert!(written.is_none());
         let clip = h.app.world().entity(h.clip);
         assert!(!clip.contains::<LastPropagatedAudioState>());
-        assert!(!clip.contains::<ClipLoad>());
         assert!(!clip.contains::<ActiveClip>());
 
-        // added again: its clip is asked about anew, with no state left to compare with
+        // added again: its play is asked for anew, with no state left to compare with
         h.scene_sets(source(true, false));
         h.update();
         let (events, _) = h.take();
@@ -811,10 +904,7 @@ mod tests {
     #[test]
     fn a_failed_load_and_an_empty_url_are_reported() {
         let mut h = harness(source(true, false), MediaState::MsNone, false);
-        h.app
-            .world_mut()
-            .entity_mut(h.clip)
-            .insert(ClipLoad::Failed);
+        h.clip_fails();
         h.update();
         let (events, _) = h.take();
         assert_eq!(events.len(), 1);
@@ -832,21 +922,17 @@ mod tests {
     #[test]
     fn a_repaired_clip_leaves_ms_error() {
         let mut h = harness(source(true, false), MediaState::MsLoading, false);
-        h.app
-            .world_mut()
-            .entity_mut(h.clip)
-            .insert(ClipLoad::Failed);
+        h.clip_fails();
         h.update();
         let (events, _) = h.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].state, MediaState::MsError as i32);
         assert!(h.is_active(), "a failed clip is still looked at");
 
-        // the engine loads the clip again under the same handle, and its queued play starts
-        h.app
-            .world_mut()
-            .entity_mut(h.clip)
-            .insert((ClipLoad::Loaded, RetryEmitter));
+        // the engine loads the clip again, with no write of the emitter, and its queued play
+        // starts
+        h.clip_loads();
+        h.app.world_mut().entity_mut(h.clip).insert(RetryEmitter);
         h.update();
         let (events, _) = h.take();
         assert_eq!(events.len(), 1);
