@@ -17,7 +17,7 @@ import { Alert, Button, CheckboxLabel, InputWebCreatorTools, ShopManaMark } from
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { addressHref, ensureOperatorApproval, erc721Abi, readContract, txHref, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { addressHref, ensureOperatorApproval, erc721Abi, readContract, TxRevertedError, txHref, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { Mana } from "./format";
 import {
   daysByPeriod,
@@ -56,6 +56,8 @@ export type RentalListingModalProps = {
   onDone(rental: RentalListing): void;
   /** Remove the open listing instead (the separate remove flow). */
   onRemove?(): void;
+  /** The removal's transaction, as it is sent; null once the network reverted it, and it may be sent again. */
+  onSent?(txHash: string | null): void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Poll and receipt tuning, for tests. */
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
@@ -96,6 +98,7 @@ function RentalListingDialog({
   onClose,
   onDone,
   onRemove,
+  onSent,
   returnFocusRef,
   timing,
 }: RentalListingModalProps) {
@@ -107,7 +110,7 @@ function RentalListingDialog({
   useLeaveHold(busy);
   const [problem, setProblem] = useState<{ text: string; tone: "error" | "warning" } | null>(null);
   const [stepOneDone, setStepOneDone] = useState(false);
-  /** The removal, once it was sent: it is never offered again, whatever its wait ends in. */
+  /** The removal, once it was sent: it is offered again only if the network reverted it. */
   const [removalHash, setRemovalHash] = useState<string | null>(null);
 
   const oldPrice = rental ? weiToMana(maxPriceOfPeriods(rental)) : "";
@@ -204,22 +207,30 @@ function RentalListingDialog({
 
   const removeOld = () =>
     run(async (review) => {
+      const sent = (hash: string | null) => {
+        setRemovalHash(hash);
+        onSent?.(hash);
+      };
       await removeRental({
         provider,
         review,
         account,
         asset: { chainId: asset.chainId, contractAddress: asset.contractAddress, tokenId: asset.tokenId, openRentalId: asset.openRentalId },
         client,
-        onSubmitted: setRemovalHash,
+        onSubmitted: sent,
         poll: timing?.poll,
         wait: timing?.wait,
+      }).catch((e: unknown) => {
+        if (e instanceof TxRevertedError) sent(null);
+        throw e;
       });
       setStepOneDone(true);
     }, "remove_land_rental");
 
   const title =
     step === "confirm" ? "Confirm listing" : step === "editConfirm" ? "Edit listing" : listForRentAgain ? "List for rent again" : editing ? "Edit listing" : "List for rent";
-  const closable = !busy && !(step === "editConfirm" && stepOneDone);
+  // Between the removal and the signature the LAND isn't listed: it can be left so only once the signature didn't go through.
+  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem);
   const working =
     step === "authorize"
       ? "Confirm in your wallet…"
@@ -255,7 +266,13 @@ function RentalListingDialog({
       returnFocusRef={returnFocusRef}
     >
       {busy ? (
-        <ProcessingBody text={working} />
+        <ProcessingBody text={working}>
+          {removalHash && !stepOneDone ? (
+            <DialogLinkButton variant="secondary" href={txHref(asset.chainId, removalHash)} target="_blank" rel="noreferrer">
+              View transaction
+            </DialogLinkButton>
+          ) : null}
+        </ProcessingBody>
       ) : step === "checking" ? (
         <LoadingBody />
       ) : step === "authorize" ? (
@@ -282,6 +299,7 @@ function RentalListingDialog({
           {item}
           <DialogNote>List this {assetWord} for rent again, for free.</DialogNote>
           <DialogHint>The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.</DialogHint>
+          {alert}
           <DialogCtas>
             {cancel}
             <DialogButton variant="primary" onClick={() => setStep("form")}>
@@ -301,7 +319,7 @@ function RentalListingDialog({
           >
             <div className={styles.fields}>
               <InputWebCreatorTools
-                label="Price per day"
+                label={<>Price per day<span className="u-sr-only"> in MANA</span></>}
                 inputMode="decimal"
                 placeholder={String(RENTAL_MIN_PRICE_MANA)}
                 value={price}
@@ -333,6 +351,7 @@ function RentalListingDialog({
             <DialogHint>
               2.5% of the price goes to the DAO. {editing ? "Editing the listing removes the previous one first, with a network fee." : "Listing is free. Editing or removing the listing later has a network fee."}
             </DialogHint>
+            {alert}
             <DialogCtas stack={editing}>
               {editing && onRemove ? (
                 <DialogButton variant="secondary" onClick={onRemove}>
@@ -393,11 +412,15 @@ function RentalListingDialog({
           />
           {alert}
           <DialogCtas stack>
-            {stepOneDone ? null : (
+            {!stepOneDone ? (
               <DialogButton variant="secondary" onClick={() => back()}>
                 Back
               </DialogButton>
-            )}
+            ) : closable ? (
+              <DialogButton variant="secondary" onClick={onClose}>
+                Close
+              </DialogButton>
+            ) : null}
             {stepOneDone ? (
               <DialogButton variant="primary" onClick={() => void sign()}>
                 Sign message

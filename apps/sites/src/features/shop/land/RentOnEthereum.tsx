@@ -296,7 +296,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
           >
             <div className={styles.fields}>
               <InputWebCreatorTools
-                label="Price per day"
+                label={<>Price per day<span className="u-sr-only"> in MANA</span></>}
                 inputMode="decimal"
                 placeholder={String(RENTAL_MIN_PRICE_MANA)}
                 value={price}
