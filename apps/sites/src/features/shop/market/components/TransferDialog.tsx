@@ -35,7 +35,7 @@ import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { readRecipient } from "../purchase/recipient";
+import { otherChain, readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
 import { useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
@@ -44,7 +44,7 @@ import styles from "./tokenDialog.module.css";
 
 const PROBLEM_TEXT: Record<TransferProblem, string> = {
   invalidAddress: "That's not a valid address.",
-  zeroAddress: "That address can't receive items.",
+  lost: "That address can't receive items.",
   sameAddress: "That's your own address. Enter a different one.",
   mistyped: "Check this address: one of its characters looks mistyped.",
 };
@@ -276,6 +276,14 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
               {at.data?.contract ? (
                 <DialogWarning testId="shop-transfer-contract" alert>
                   This address is a smart contract. Only send it if you know who controls it.
+                </DialogWarning>
+              ) : at.data?.onOtherChain ? (
+                <DialogWarning testId="shop-transfer-other-chain" alert>
+                  This address is a contract on {chainLabel(otherChain(token.chainId))}, but not on {network}. What you send to it on {network} can be lost.
+                </DialogWarning>
+              ) : at.data?.onOtherChain === null ? (
+                <DialogWarning testId="shop-transfer-other-chain-unread">
+                  We couldn&apos;t check whether this address is a contract on {chainLabel(otherChain(token.chainId))}. If it is, what you send to it on {network} can be lost.
                 </DialogWarning>
               ) : null}
               <DialogWarning testId="shop-transfer-warning">

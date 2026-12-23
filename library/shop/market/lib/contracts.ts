@@ -98,11 +98,15 @@ export const LEGACY_MARKETPLACE: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.AMOY]: c(CHAIN.AMOY, "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0", "Decentraland Marketplace", "2"),
 };
 
-/** Contracts that support cancelling an existing on-chain order. */
+/** Every book whose orders the seller can remove, including the first Polygon marketplace. */
+export function orderMarketplaces(chainId: number): string[] {
+  const book = LEGACY_MARKETPLACE[chainId]?.address;
+  if (!book) return [];
+  return chainId === CHAIN.POLYGON ? [book, "0x02080031b45a3c67d338dd4a2cc309d28756a160"] : [book];
+}
+
 export function isOrderMarketplace(chainId: number, address: string): boolean {
-  const market = address.toLowerCase();
-  return market === LEGACY_MARKETPLACE[chainId]?.address ||
-    (chainId === CHAIN.POLYGON && market === "0x02080031b45a3c67d338dd4a2cc309d28756a160");
+  return orderMarketplaces(chainId).includes(address.toLowerCase());
 }
 
 /** The legacy on-chain Bid contracts (a bid without a trade id). */

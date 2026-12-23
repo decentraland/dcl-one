@@ -314,6 +314,7 @@ for suffix in ("/parcels", "/peers", "/islands"):
 add("/stats/health")
 for probe in ("live", "ready", "startup"):
     add(f"/health/{probe}")
+    add(f"/realm-provider-ea/health/{probe}")
 add("/archipelago-ea-stats/stats/health")
 add("/ws", name="GET /ws (no upgrade)")
 add("/parcels", "HEAD")
@@ -322,6 +323,9 @@ add("/parcels", "OPTIONS", {"Origin": "https://example.com", "Access-Control-Req
     "OPTIONS /parcels (CORS preflight)")
 add("/islands", "GET", {"Origin": "https://example.com"}, "GET /islands (Origin header)")
 add("/hot-scenes", "GET", {"Origin": "https://example.com"}, "GET /hot-scenes (Origin header)")
+add("/realm-provider-ea/hot-scenes")
+add("/realm-provider-ea/hot-scenes", "GET", {"Origin": "https://example.com"},
+    "GET /realm-provider-ea/hot-scenes (Origin header)")
 for path in ("/about", "/lambdas/explore/realms", "/realm-provider-ea/about", "/realm-provider-ea/main",
              "/realm-provider-ea/main/about", "/realm-provider-ea/realms", "/live-data",
              "/health", "/presence/current", "/presence/current/scenes", "/presence/current/worlds",

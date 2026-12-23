@@ -99,6 +99,7 @@ pub(super) async fn ops_states(
         http_client.clone(),
         pool.clone(),
     );
+    rpc.follow_methods(jobs).await;
 
     // The upstream is checked like every mirror source: public, and not this node.
     let imposters_upstream =

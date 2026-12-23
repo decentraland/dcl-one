@@ -1,6 +1,8 @@
+use std::{future::Future, time::Duration};
+
 use anyhow::{anyhow, bail};
 use bevy::{
-    platform::collections::HashMap,
+    platform::{collections::HashMap, time::Instant},
     prelude::*,
     tasks::{IoTaskPool, Task},
 };
@@ -21,6 +23,7 @@ use wallet::Wallet;
 use crate::{
     adapter::{parse_adapter, AdapterKind},
     global_crdt::GlobalCrdtState,
+    pulse::reconnect::random_jitter,
     room_connection::{
         AdmissionError, ConnectionHealth, CredentialRequest, FailureKind, NeedsAdapter,
         RoomRecovery, RoomSuspended,
@@ -102,6 +105,36 @@ pub struct ArchipelagoTransport {
     pub address: String,
     pub receiver: Option<Receiver<NetworkMessage>>,
     generation: u64,
+}
+
+/// When a server that says nothing counts as gone: its machine or the network can vanish without
+/// closing the socket.
+struct Liveness {
+    /// For the upgrade and each step after it. The connector gives this client 10 s to ask for its
+    /// challenge and 60 s to sign it.
+    handshake: Duration,
+    ping_interval: Duration,
+    /// Longer than two intervals, so that one lost or late pong doesn't end a working socket.
+    silence: Duration,
+}
+
+const LIVENESS: Liveness = Liveness {
+    handshake: Duration::from_secs(60),
+    ping_interval: Duration::from_secs(15),
+    silence: Duration::from_secs(40),
+};
+
+/// `next`, given up on after `limit`.
+async fn heard_within<T>(
+    limit: Option<Duration>,
+    next: impl Future<Output = T>,
+) -> Result<T, AdmissionError> {
+    let Some(limit) = limit else {
+        return Ok(next.await);
+    };
+    platform::http::within(limit, next)
+        .await
+        .ok_or(AdmissionError::new(FailureKind::Transient))
 }
 
 #[derive(Component)]
@@ -474,6 +507,7 @@ fn connect_websocket(
             receiver,
             sender,
             health.clone(),
+            LIVENESS,
         ));
         commands.entity(transport_id).try_insert((
             ArchipelagoConnection {
@@ -541,7 +575,13 @@ fn reconnect_websocket(
                 commands.entity(entity).try_insert(RereadAdapter::default());
             }
             warn!(?entity, kind = ?error.kind, "archipelago disconnected");
-            recovery.fail(time.elapsed_secs_f64(), error);
+            let now = time.elapsed_secs_f64();
+            let told = error.retry_after.is_some();
+            recovery.fail(now, error);
+            if !told {
+                // A server that ends takes every client's socket with it: spread their return.
+                recovery.retry.scale_wait(now, random_jitter());
+            }
         }
     }
 }
@@ -648,6 +688,7 @@ async fn archipelago_handler(
     mut receiver: Receiver<NetworkMessage>,
     sender: Sender<StartIsland>,
     health: ConnectionHealth,
+    liveness: Liveness,
 ) -> (Receiver<NetworkMessage>, anyhow::Error) {
     let _health_lifetime = health.reset_on_drop();
     let res = archipelago_handler_inner(
@@ -658,9 +699,24 @@ async fn archipelago_handler(
         &mut receiver,
         sender,
         &health,
+        &liveness,
     )
     .await;
     (receiver, res.err().unwrap_or(anyhow!("connection closed")))
+}
+
+/// Keeps the wait a server asks for when it refuses the socket, a minute at most. A browser never shows a page that answer.
+fn refused_upgrade(error: anyhow::Error) -> anyhow::Error {
+    let Some(headers) = platform::refusal_headers(&error) else {
+        return error;
+    };
+    let mut refusal = AdmissionError::new(FailureKind::Transient);
+    refusal.retry_after = headers
+        .get(http::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(platform::http::capped_retry_after)
+        .map(|wait| wait.as_secs_f64());
+    refusal.into()
 }
 
 async fn archipelago_handler_inner(
@@ -671,6 +727,7 @@ async fn archipelago_handler_inner(
     receiver: &mut Receiver<NetworkMessage>,
     sender: Sender<StartIsland>,
     health: &ConnectionHealth,
+    liveness: &Liveness,
 ) -> Result<(), anyhow::Error> {
     debug!("connecting archipelago");
 
@@ -694,7 +751,9 @@ async fn archipelago_handler_inner(
         HeaderValue::from_static("archipelago"),
     );
 
-    let mut stream = platform::websocket(request).await?;
+    let mut stream = heard_within(Some(liveness.handshake), platform::websocket(request))
+        .await?
+        .map_err(refused_upgrade)?;
     debug!("<< stream connected");
 
     // send peer identification
@@ -714,11 +773,19 @@ async fn archipelago_handler_inner(
 
     // challenge / welcome
     loop {
-        let Some(response) = stream.next().await else {
+        // One limit for the step, whatever pings come meanwhile.
+        let response = heard_within(Some(liveness.handshake), async {
+            loop {
+                match stream.next().await {
+                    Some(Ok(ping)) if ping.is_ping() => {}
+                    response => break response,
+                }
+            }
+        });
+        let Some(response) = response.await? else {
             bail!("stream closed unexpectedly awaiting challenge")
         };
-        let response = response?;
-        let response = ServerPacket::decode(response.into_data().as_slice())?;
+        let response = ServerPacket::decode(response?.into_data().as_slice())?;
         let Some(message) = response.message else {
             bail!("received empty packet")
         };
@@ -738,9 +805,22 @@ async fn archipelago_handler_inner(
 
     let (mut write, mut read) = stream.split();
 
-    // wrap and transmit outbound heartbeat
+    // wrap and transmit outbound heartbeat, and ping between them
     let f_write = async move {
-        while let Some(next) = receiver.recv().await {
+        let mut next_ping = Instant::now();
+        loop {
+            let until_ping = next_ping.saturating_duration_since(Instant::now());
+            if until_ping.is_zero() {
+                write.ping().await?;
+                next_ping = Instant::now() + liveness.ping_interval;
+                continue;
+            }
+            let Some(next) = platform::http::within(until_ping, receiver.recv()).await else {
+                continue;
+            };
+            let Some(next) = next else {
+                break;
+            };
             let Some(bytes) = next.message.to_rfc4() else {
                 continue;
             };
@@ -776,8 +856,17 @@ async fn archipelago_handler_inner(
 
     // unwrap and forward inbound messages
     let f_read = async move {
-        while let Some(next) = read.next().await {
+        // Unset until a pong comes: a browser shows none, and a server may answer none.
+        let mut silence = None;
+        while let Some(next) = heard_within(silence, read.next()).await? {
             let next = next?;
+            if next.is_pong() {
+                silence = Some(liveness.silence);
+            }
+            // a ping has been answered by the socket itself
+            if next.is_ping() || next.is_pong() {
+                continue;
+            }
             let next = ServerPacket::decode(next.into_data().as_slice())?;
             let Some(message) = next.message else {
                 bail!("received empty packet")
@@ -979,6 +1068,9 @@ fn control_error(error: &ControlError) -> AdmissionError {
 }
 
 #[cfg(test)]
+mod liveness_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{signed_login::StartSignedLogin, websocket_room::StartWsRoom};
@@ -1122,6 +1214,55 @@ mod tests {
         let mut recovery = app.world_mut().get_mut::<RoomRecovery>(room).unwrap();
         recovery.fail(30.0, AdmissionError::new(FailureKind::Transient));
         assert_eq!(recovery.retry.due, 31.0);
+    }
+
+    #[test]
+    fn clients_of_a_server_that_ended_return_at_times_of_their_own() {
+        /// The waits of twenty clients whose fifth failure in a row is `error`.
+        fn waits(error: AdmissionError) -> Vec<f64> {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .add_systems(Update, reconnect_websocket);
+            for _ in 0..20 {
+                let (_, receiver) = tokio::sync::mpsc::channel(1);
+                let ended = (receiver, error.clone().into());
+                let mut recovery = RoomRecovery::default();
+                for _ in 0..4 {
+                    recovery.fail(0.0, AdmissionError::new(FailureKind::Transient));
+                }
+                app.world_mut().spawn((
+                    ArchipelagoTransport {
+                        address: String::new(),
+                        receiver: None,
+                        generation: 0,
+                    },
+                    ArchipelagoConnection {
+                        task: IoTaskPool::get_or_init(Default::default).spawn(async { ended }),
+                        authenticated: false,
+                    },
+                    recovery,
+                ));
+            }
+            let world = app.world_mut();
+            let mut open = world.query_filtered::<(), With<ArchipelagoConnection>>();
+            while open.iter(app.world()).next().is_some() {
+                std::thread::sleep(Duration::from_millis(1));
+                app.update();
+            }
+            let mut recoveries = app.world_mut().query::<&RoomRecovery>();
+            recoveries
+                .iter(app.world())
+                .map(|recovery| recovery.retry.due)
+                .collect()
+        }
+
+        let mut error = AdmissionError::new(FailureKind::Transient);
+        let spread = waits(error.clone());
+        assert!(spread.iter().all(|wait| (4.0..=6.0).contains(wait)));
+        assert!(spread.iter().any(|wait| wait != &spread[0]), "{spread:?}");
+
+        error.retry_after = Some(30.0);
+        assert_eq!(waits(error), [30.0; 20], "a time the server gave is kept");
     }
 
     #[test]
