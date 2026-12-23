@@ -13,7 +13,7 @@ const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/components/useTxWatch", async (original) => ({ ...(await original<object>()), lookAtReceipt: vi.fn(async () => "waiting") }));
 const capability = vi.hoisted(() => ({ on: false }));
-vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAt: vi.fn(async () => "waiting"), lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 vi.mock("../market/lib/failureReport", async (original) => ({ ...(await original<object>()), reportShopFailure: vi.fn(async () => {}) }));
@@ -525,6 +525,13 @@ describe("/shop/lands", () => {
     const q = nftReads(client).at(-1)!;
     expect([q.get("search"), q.get("sortBy"), q.get("isLand"), q.get("category")]).toEqual(["plaza", "name", "true", null]);
     expect(q.get("owner")).not.toBeNull();
+  });
+
+  it("asks again for the account's own LAND on the map when the server was too busy for it", async () => {
+    let asked = 0;
+    const client = renderLands("web3", "/shop/lands?isMap=true", { "GET /shop-api/v1/nfts": () => (++asked === 1 ? { status: 503, body: { error: "busy" } } : { body: { data: [], total: 0 } }) });
+    await waitFor(() => expect(asked).toBe(2), { timeout: 3000 });
+    expect(nftReads(client).map((q) => [q.get("isLand"), q.get("skip")])).toEqual([["true", "0"], ["true", "0"]]);
   });
 
   it("offers Not for Sale, which asks the index for LAND with no open order and has no price filter", async () => {

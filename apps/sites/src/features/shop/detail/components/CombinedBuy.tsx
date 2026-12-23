@@ -631,6 +631,7 @@ export function useCombinedBuy({
           ...(target.kind === "trade" ? { tradeId: target.trade.id } : {}),
           ...(item ? { item } : {}),
           source: isIapMode() ? "mobile" : "website",
+          shopCheckout: "buy_now",
           creditsCents: mixed.creditsCents,
           // The session the quote was asked with, signed: the node authorizes a part only for a web3 wallet.
           session: { walletKind: wallet.session.kind === "web3" ? "web3" : "web2" },

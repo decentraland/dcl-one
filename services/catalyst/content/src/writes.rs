@@ -12,7 +12,7 @@
 //! the body is read, so a body that is not a form at all gets its 400 only
 //! on a node that takes deploys (the fixture `create-entity-400-not-multipart`).
 //!
-//! The console's read-only toggle (`ContentState::read_only`, upstream's
+//! The console's read-only switch (`ContentState::is_read_only`, upstream's
 //! `READ_ONLY`) is checked first: upstream does not register the write route
 //! in that mode, so both routes answer this router's not-found, the answer a
 //! client or forwarder reads as a read-only catalyst.

@@ -21,7 +21,8 @@ export function applyDefaultFraming(request: Request, headers: Headers): void {
   if (headers.has("X-Frame-Options") || /(^|[;,])\s*frame-ancestors\b/i.test(headers.get("Content-Security-Policy") ?? "")) {
     return;
   }
-  if (new URL(request.url).pathname === "/blog/preview") return;
+  // The router matches paths case-insensitively and with a trailing slash, so the exemption does too.
+  if (/^\/blog\/preview\/?$/i.test(new URL(request.url).pathname)) return;
   // A policy of the route's own without frame-ancestors stays: a second policy is enforced beside it.
   headers.append("Content-Security-Policy", SAME_ORIGIN_FRAMES["Content-Security-Policy"]);
   headers.set("X-Frame-Options", SAME_ORIGIN_FRAMES["X-Frame-Options"]);

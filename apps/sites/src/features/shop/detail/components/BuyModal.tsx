@@ -213,7 +213,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // The resume confirms on its own (below), once and only at the agreed price: never the hook's standing auto-confirm.
   // Each confirmation runs on a review token of its own, revoked for good by the first change of the listing (`changed`)
   // and when the dialog goes: nothing more of it is signed for or sent, even if the page comes back to the same listing.
-  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, changed });
+  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, shopCheckout: "buy_now", changed });
   // The pack checkout's own confirmation, on the same terms.
   const packs = useReviewAttempts(changed);
   const display: CartLineDisplay = line.display;
@@ -564,7 +564,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         ) : null}
 
         {phase === "pending" ? (
-          <PendingBody text={pendingText} testId="buy-modal-pending">
+          <PendingBody text={pendingText} wait={result?.status === "pending" ? result.wait : undefined} testId="buy-modal-pending">
             {splitSent && combined.notice ? (
               <p role="status" data-testid="buy-modal-check-notice">
                 {combined.notice}

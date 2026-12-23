@@ -148,6 +148,56 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
 }
 
 #[tokio::test]
+async fn console_grant_treats_the_key_as_opaque() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let user = random_address();
+    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
+    let request =
+        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")});
+    for replayed in [false, true] {
+        let (status, body) = post(&app, &cookie, "/admin/api/credits/grant", request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["replayed"], replayed);
+    }
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
+         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
+    )
+    .bind(&user)
+    .bind(&actor)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 1);
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
 async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
         return;
@@ -165,7 +215,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
             crate::shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ))
@@ -184,7 +233,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         crate::shop::credits::Sources {
             market: None,
             price: None,
-            economy: None,
         },
         None,
     ));
@@ -1210,7 +1258,7 @@ async fn creator_calls_follow_the_create_gate() {
 
 #[tokio::test]
 async fn relay_calls_are_open_while_writes_are_off_and_audit_the_host_only() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     let relay = |token: Option<&str>| {

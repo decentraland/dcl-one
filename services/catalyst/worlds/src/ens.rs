@@ -151,7 +151,7 @@ impl EnsResolver {
             return Ok(None);
         }
         self.cache
-            .get_or_fetch(name.clone(), || async move {
+            .get_or_fetch_shared(name.clone(), || async move {
                 let mut owners = self.owners_uncached(std::slice::from_ref(&name)).await;
                 owners.remove(&name).unwrap_or(Ok(None)).map(Arc::new)
             })
@@ -512,6 +512,26 @@ mod tests {
                 "{unresolved}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_ens_owner_reads_share_one_fault_then_retry() {
+        use std::sync::atomic::Ordering;
+
+        let (r, ens) = resolver().await;
+        let owner = wallet();
+        ens.register("shared.eth", &owner);
+        ens.set_down(true);
+        let name = world("shared.eth");
+        let alias = world("Shared.eth");
+        let (first, second) = tokio::join!(r.owner(&name), r.owner(&alias));
+        assert_eq!(first.unwrap_err(), second.unwrap_err());
+        assert_eq!(ens.requests.load(Ordering::Relaxed), 1);
+
+        ens.set_down(false);
+        assert_eq!(r.owner(&name).await.unwrap(), Some(owner.clone()));
+        assert_eq!(r.owner(&alias).await.unwrap(), Some(owner));
+        assert_eq!(ens.requests.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]

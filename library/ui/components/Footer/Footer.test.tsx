@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { parse } from 'postcss'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { DECENTRALAND_SOCIALS, Footer, type FooterColumn } from './Footer'
 
@@ -38,6 +39,52 @@ function menuButton(name: string) {
 }
 
 describe('Footer', () => {
+  describe('when laying out the footer', () => {
+    const css = parse(
+      readFileSync(join(process.cwd(), 'components/Footer/Footer.module.css'), 'utf8')
+    )
+
+    function declarations(selector: string, media?: string) {
+      const values: Record<string, string> = {}
+      css.walkRules(selector, (rule) => {
+        const parent = rule.parent
+        const query =
+          parent?.type === 'atrule' && parent.name === 'media' ? parent.params : undefined
+        if (query === media) {
+          rule.walkDecls(({ prop, value }) => {
+            values[prop] = value
+          })
+        }
+      })
+      return values
+    }
+
+    it('should use the page margin except in the accordion layout', () => {
+      expect(declarations('.main').padding).toBe('var(--dcl-space-32) var(--dcl-layout-margin-x)')
+      expect(declarations('.main', '(max-width: 990px)').padding).toBe(
+        'var(--dcl-space-48) var(--dcl-space-16)'
+      )
+      expect(css.toString()).not.toMatch(/@media[^{]*1536px/)
+    })
+
+    it('should keep section titles stronger than the white links', () => {
+      expect(declarations('.title')['font-weight']).toBe('600')
+      expect(declarations('.link')).toMatchObject({
+        'font-weight': '400',
+        color: 'var(--dcl-neutrals-white)',
+        'text-decoration': 'none'
+      })
+      expect(declarations('.link:hover')['text-decoration']).toBe('underline')
+    })
+
+    it('should keep the wordmark left aligned above the narrow accordion', () => {
+      const narrow = '(max-width: 990px)'
+      expect(declarations('.start', narrow)['align-items']).not.toBe('center')
+      expect(declarations('.menu', narrow).display).toBe('flex')
+      expect(declarations('.columns', narrow).display).toBe('none')
+    })
+  })
+
   describe('when it renders', () => {
     it('should draw the logo, the newsletter, the language and the copyright slots', () => {
       renderFooter()

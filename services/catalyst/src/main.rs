@@ -25,6 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sign authorized LAND scene deployments in a separate process.
+    Linker(Box<catalyst::linker::Options>),
     /// Verify the schema, attach the workers and serve HTTP.
     Serve(Box<Config>),
     /// Run chain indexes and marketplace mirrors with a private metrics listener.
@@ -705,6 +707,14 @@ fn schema_layout() -> String {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A renderer consumes only its private pipe. It must install limits
+    // before reading the deck, loading server settings or starting V8.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--cast-render")
+    {
+        return catalyst::comms::cast_presenter::render_once().map_err(Into::into);
+    }
     // The posture writes the environment clap reads, so it expands first.
     // SAFETY: no other thread has started yet.
     #[allow(unsafe_code, reason = "the posture writes the process environment")]
@@ -726,25 +736,19 @@ fn main() -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("CLI parser thread panicked"))?;
     let (mut cli, matches) = parsed.unwrap_or_else(|error| error.exit());
+    let env = |key: &str| std::env::var(key).ok();
+    if let Command::Serve(config) | Command::Index(config) | Command::ProfileImages(config) =
+        &mut cli.command
+    {
+        config.check_subcommand_args(&matches, &env)?;
+    }
     match &mut cli.command {
         Command::Serve(config) => {
-            if let Some(arguments) = matches.subcommand_matches("serve") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            serve_preflight(config, &|key: &str| std::env::var(key).ok())?;
+            serve_preflight(config, &env)?;
             catalyst::worlds::scene_state::jsruntime::ensure_v8_initialized();
         }
-        Command::Index(config) => {
-            if let Some(arguments) = matches.subcommand_matches("index") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            check_posture(config)?;
-        }
-        Command::ProfileImages(config) => {
-            if let Some(arguments) = matches.subcommand_matches("profile-images") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            check_posture(config)?;
+        Command::Index(config) | Command::ProfileImages(config) => {
+            posture::check(config, &env)?;
         }
         _ => {}
     }
@@ -755,16 +759,13 @@ fn main() -> anyhow::Result<()> {
         .block_on(run(cli))
 }
 
-/// The refusals of [`posture::check`] against this process's environment.
-fn check_posture(config: &Config) -> anyhow::Result<()> {
-    posture::check(config, &|key: &str| std::env::var(key).ok())
-}
-
 /// Checks Serve's configuration before initializing V8 or starting the runtime:
-/// the shared posture checks, the DCL NAME reader that world writes need, the
-/// score API a mirror's user writes need (`index` takes neither write), then
-/// the messaging configuration.
+/// the retired download settings, the shared posture checks, the DCL NAME
+/// reader that world writes need, the score API a mirror's user writes need
+/// (`index` takes neither write), then the messaging configuration.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
+    posture::refuse_satellite_mirror(env)?;
+    posture::refuse_manifest_copy(env)?;
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
     posture::unscored_votes(config)?;
@@ -777,6 +778,7 @@ fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()>
 )]
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::Linker(options) => catalyst::linker::run(*options).await,
         Command::Serve(config) => catalyst::serve::serve(*config).await,
         Command::Index(config) => catalyst::index::run(*config).await,
         Command::ProfileImages(config) => catalyst::profile_images::run(*config).await,
@@ -849,6 +851,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if !done.created.is_empty() {
                     println!("schema migrate: created {} object(s):", done.created.len());
                     for o in &done.created {
+                        println!("  {o}");
+                    }
+                }
+                if !done.views.is_empty() {
+                    println!("schema migrate: replaced {} view(s):", done.views.len());
+                    for o in &done.views {
                         println!("  {o}");
                     }
                 }

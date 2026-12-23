@@ -40,6 +40,18 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
 
+// A status check cannot recover the original relay headers. Keep the wait only while that payment is unresolved.
+function watchedResults(prev: Record<string, GroupResult>, next: Record<string, GroupResult>) {
+  const merged = { ...prev, ...next };
+  for (const [key, result] of Object.entries(next)) {
+    const old = prev[key];
+    if (result.status === "pending" && !result.wait && old?.status === "pending" && old.wait) {
+      merged[key] = { ...result, wait: old.wait };
+    }
+  }
+  return merged;
+}
+
 /** The blocker of a cart the credit balance does not cover: the summary offers a top-up instead of stating it. */
 export const CREDITS_SHORT = "Your Credits balance doesn't cover the Credits part of this cart.";
 
@@ -225,6 +237,7 @@ export function useCheckout(
     autoConfirm?: boolean;
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
+    shopCheckout?: CheckoutDeps["shopCheckout"];
     /**
      * The page has moved from what the buyer reviewed (Buy now's listing). Each confirmation begins a review token
      * (`useReviewAttempts`) that every approval, credit and sale of its run reads; this revokes it at once, and it stays
@@ -557,9 +570,9 @@ export function useCheckout(
   const deps = useCallback(
     (review: ReviewToken, intent?: PurchaseIntent): CheckoutDeps | null => {
       const ctx = railContext(review, intent);
-      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, approvalStepAlways: web2 } : null;
+      return ctx ? { ctx, store: services.cart, shopCheckout: opts.shopCheckout, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, approvalStepAlways: web2 } : null;
     },
-    [railContext, services.cart, requestApproval, web2],
+    [railContext, services.cart, requestApproval, web2, opts.shopCheckout],
   );
 
   const settle = useCallback(
@@ -761,7 +774,7 @@ export function useCheckout(
     async (state: PurchaseState, d: CheckoutDeps) => {
       const out: Record<string, GroupResult> = {};
       for (const g of state.groups) if (g.status === "submitted" || g.status === "pending") out[g.keyId] = await watchGroup(d, g);
-      setResults((prev) => ({ ...prev, ...out }));
+      setResults((prev) => watchedResults(prev, out));
       finish(inFlightGroups, out, new Map());
     },
     [inFlightGroups, finish],
@@ -801,7 +814,7 @@ export function useCheckout(
       // A group with a line settlement left out doesn't run (runGroup skips it), so the review keeps only those that do.
       narrowReview(reviewedCart.current, groups.filter((g) => g.lineIds.every((id) => resolved.has(id))));
       const out = await resumeCheckout(d, state, groups, resolved);
-      setResults((prev) => ({ ...prev, ...out }));
+      setResults((prev) => watchedResults(prev, out));
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
@@ -832,7 +845,7 @@ export function useCheckout(
       if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(`${g.keyId}:${g.attempts}`)) continue;
       watched.current.add(`${g.keyId}:${g.attempts}`);
       void watchGroup(d, g).then((r) => {
-        setResults((prev) => ({ ...prev, [g.keyId]: r }));
+        setResults((prev) => watchedResults(prev, { [g.keyId]: r }));
         if (r.status !== "confirmed") return;
         if (runningNow.current) {
           // a run is under way: its own finish receipts the group, from the stored record, and removes its lines

@@ -123,6 +123,19 @@
     const act = btn.dataset.act;
     const row = btn.closest('[data-key]');
     try {
+      if (act === 'export') {
+        // a read behind the token, which a followed link cannot send:
+        // fetch the snapshot and save the answer
+        event.preventDefault();
+        const res = await call(btn.href);
+        const url = URL.createObjectURL(await res.blob());
+        const save = document.createElement('a');
+        save.href = url;
+        save.download = btn.getAttribute('download') || 'server-storage.json';
+        save.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+        return;
+      }
       if (act === 'edit') return startEdit(row);
       if (act === 'cancel') {
         const pending = row.closest?.('.sto__pending');

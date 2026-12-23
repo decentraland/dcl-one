@@ -1,4 +1,4 @@
-import { ProfileReferrals } from "@dcl/one-ui";
+import { profileCopy, ProfileReferrals, useProfileCopy } from "@dcl/one-ui";
 
 import { useAuth } from "@/data/lib/auth/index";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
@@ -15,11 +15,9 @@ import { useReferralProgress, useReferralTiersSeen } from "./hooks";
 
 export const REFERRAL_TERMS_HREF = "/referral-terms";
 
-const SHARE_TEXT =
-  "Wanna hang out in Decentraland? Use my referral link to make your account and download Decentraland so we can explore together! #DCL #Decentraland";
-
-export function shareOnXHref(inviteUrl: string): string {
-  return `https://twitter.com/intent/tweet?text=${encodeURIComponent(SHARE_TEXT)}&url=${encodeURIComponent(inviteUrl)}`;
+/** Prefill the X post with the localized message and the invite URL. */
+export function shareOnXHref(inviteUrl: string, text: string = profileCopy.en.referrals.shareText): string {
+  return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(inviteUrl)}`;
 }
 
 export type ProfileReferralsScreenProps = {
@@ -34,6 +32,7 @@ export type ProfileReferralsScreenProps = {
  */
 export function ProfileReferralsScreen({ profile, own }: ProfileReferralsScreenProps) {
   const { identity } = useAuth();
+  const copy = useProfileCopy();
   const signed = signsFor(identity, profile.address);
   const query = useReferralProgress(profile.address, identity);
   const tiersSeen = useReferralTiersSeen(profile.address, identity);
@@ -58,7 +57,7 @@ export function ProfileReferralsScreen({ profile, own }: ProfileReferralsScreenP
       journey={journey}
       profileAddress={profile.address}
       inviteUrl={inviteUrl}
-      shareHref={shareOnXHref(inviteUrl)}
+      shareHref={shareOnXHref(inviteUrl, copy.referrals.shareText)}
       termsHref={REFERRAL_TERMS_HREF}
       onShown={tiersSeen}
       requireSignIn={!signed && !own}

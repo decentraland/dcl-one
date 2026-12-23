@@ -7,13 +7,15 @@ import { landNetwork } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { ReviewEndedError } from "@shop/model/review";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
-import type { BidIntent } from "@shop/market/lib/signingIntent";
+import type { BidIntent, ListingIntent } from "@shop/market/lib/signingIntent";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
-import { createBidTrade } from "../lib/trades";
+import { createBidTrade, createManaListing } from "../lib/trades";
+import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { magicSignTypedData, resetMagicForTests, setMagicConnectForTests } from "./magic";
 import { createOfferSigner } from "./offerSigner";
 import { SIGNER_DEADLINE_MS } from "./sender";
 import { fakeMagic } from "./testing";
+import { InAppSignerUnavailableError, SignInEndedError } from "./thirdweb";
 import { createOfferSign } from "./wallets";
 
 const { land, estate } = landNetwork(CHAIN.ETHEREUM);
@@ -27,7 +29,7 @@ describe("an email account's offer on Ethereum", () => {
   const key = privateKeyToAccount(generatePrivateKey());
   const account = key.address.toLowerCase();
   let expiresAtMs: number;
-  let capable: boolean;
+  let holds: boolean;
   let live: boolean;
   const asked = vi.fn();
   const sign = vi.fn(async (typed: unknown): Promise<string | null> => key.signTypedData(typed as never));
@@ -37,14 +39,14 @@ describe("an email account's offer on Ethereum", () => {
 
   beforeEach(() => {
     expiresAtMs = Math.floor(Date.now() / 1000) * 1000 + WEEK;
-    capable = true;
+    holds = true;
     live = true;
     vi.clearAllMocks();
     sign.mockImplementation(async (typed) => key.signTypedData(typed as never));
   });
 
   const bid = (over: Partial<BidIntent> = {}): BidIntent => ({ kind: "bid", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, priceWei: PRICE, expiresAtMs, ...over });
-  const wallet = (signOffer = createOfferSigner({ buildChainId: () => CHAIN.ETHEREUM, capable: () => capable, sign })) => managedShopProvider(account, asked, everyday, undefined, signOffer);
+  const wallet = (signOffer = createOfferSigner({ buildChainId: () => CHAIN.ETHEREUM, held: () => holds, sign })) => managedShopProvider(account, asked, everyday, undefined, signOffer);
   /** Signs the trade the offer dialog builds, through the wallet bound to `intent`. */
   const make = (intent: BidIntent, over: { priceWei?: bigint; fingerprint?: string; contractAddress?: string; tokenId?: string } = {}, from = wallet()) =>
     createBidTrade(
@@ -85,14 +87,14 @@ describe("an email account's offer on Ethereum", () => {
   });
 
   it("should not be signed with the switch off or the session gone", async () => {
-    capable = false;
+    holds = false;
     await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
     expect(sign).not.toHaveBeenCalled();
   });
 
   it("should not be handed back when that changed while it was signed", async () => {
     sign.mockImplementation(async (typed) => {
-      capable = false;
+      holds = false;
       return key.signTypedData(typed as never);
     });
     await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
@@ -102,10 +104,43 @@ describe("an email account's offer on Ethereum", () => {
     ["another key signed it", async () => privateKeyToAccount(generatePrivateKey()).signTypedData({ domain: {}, types: { A: [{ name: "a", type: "uint256" }] }, primaryType: "A", message: { a: 1n } })],
     ["there is no session to sign with", async () => null],
     ["the wallet fails", async () => Promise.reject(new Error("down"))],
+    ["the wallet can't sign here", async () => Promise.reject(new InAppSignerUnavailableError("down"))],
     ["what it answers is no signature", async () => "0x1234"],
   ])("should not be handed back when %s", async (_, answer) => {
     sign.mockImplementation(answer);
     await expect(make(bid())).rejects.toMatchObject({ reason: "signer" });
+  });
+
+  it("should say the sign-in ended, not that the wallet failed, when it ended while the wallet signed", async () => {
+    sign.mockImplementation(async () => Promise.reject(new SignInEndedError("The account's sign-in changed.")));
+    await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
+  });
+
+  it("should say the sign-in ended, not that the wallet failed, when it ended while another key's signature came back", async () => {
+    sign.mockImplementation(async () => {
+      holds = false;
+      return privateKeyToAccount(generatePrivateKey()).signTypedData({ domain: {}, types: { A: [{ name: "a", type: "uint256" }] }, primaryType: "A", message: { a: 1n } });
+    });
+    await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
+  });
+
+  it.each([
+    ["the sign-in ended when thirdweb fails after the account's wallet changed", true, "capability"],
+    ["the wallet failed when thirdweb fails on the same sign-in", false, "signer"],
+  ] as const)("should say %s", async (_, changes, reason) => {
+    let current: { kind: "thirdweb"; session: string } = { kind: "thirdweb", session: "one sign-in" };
+    const magic = vi.fn();
+    const thirdweb = vi.fn(async () => {
+      if (changes) current = { kind: "thirdweb", session: "another sign-in" };
+      throw new Error("thirdweb is down");
+    });
+    const picked = createOfferSign({ wallet: () => current, buildChainId: () => CHAIN.ETHEREUM, thirdweb, magic });
+    await expect(make(bid(), {}, wallet(createOfferSigner({ buildChainId: () => CHAIN.ETHEREUM, held: () => holds, sign: picked })))).rejects.toMatchObject({ reason });
+    expect(thirdweb).toHaveBeenCalledOnce();
+    // Nothing falls back to Magic or to the everyday signer.
+    expect(magic).not.toHaveBeenCalled();
+    expect(everyday).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
   });
 
   it("should be refused where no host handed the wallet a signer of offers", async () => {
@@ -120,17 +155,37 @@ describe("an email account's offer on Ethereum", () => {
     expect(sign).not.toHaveBeenCalled();
   });
 
-  it("should leave a listing on Ethereum to the everyday check, which refuses it", async () => {
-    const signOffer = vi.fn();
-    const provider = managedShopProvider(account, asked, everyday, undefined, signOffer);
-    const { createManaListing } = await import("../lib/trades");
-    const listing = confirmIntent({ kind: "listing" as const, account, chainId: CHAIN.ETHEREUM, asset: { kind: "token" as const, contract: land, tokenId: 7n }, price: { kind: "mana" as const, wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs });
-    const deps = { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) };
-    await expect(
-      createManaListing({ provider: intentProvider(provider, listing, () => true), review: REVIEW, nft: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" }, priceWei: PRICE, expiresAtMs }, deps),
-    ).rejects.toThrow("Polygon only");
-    expect(signOffer).not.toHaveBeenCalled();
-    expect(asked).not.toHaveBeenCalled();
+  describe("when it is a listing", () => {
+    const listing = (over: Partial<ListingIntent> = {}): ListingIntent => ({ kind: "listing", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, price: { kind: "mana", wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs, ...over });
+    const list = (intent: ListingIntent, priceWei = PRICE, from = wallet()) =>
+      createManaListing(
+        { provider: intentProvider(from, confirmIntent(intent), () => live), review: REVIEW, nft: { contractAddress: (intent.asset as { contract: string }).contract, chainId: intent.chainId, tokenId: "7" }, priceWei, expiresAtMs },
+        { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
+      );
+
+    it("should be signed as its builder makes it, by the account, and by nothing else of the wallet", async () => {
+      await expect(list(listing())).resolves.toMatchObject({ signer: account, type: "public_nft_order", chainId: CHAIN.ETHEREUM, received: [{ amount: PRICE.toString(), beneficiary: account }] });
+      expect(sign).toHaveBeenCalledOnce();
+      expect([asked.mock.calls.length, everyday.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it("should not be signed at another price, for a NAME, or once the wallet isn't the one it was confirmed with", async () => {
+      await expect(list(listing(), PRICE - 1n)).rejects.toMatchObject({ code: 4100 });
+      await expect(list(listing({ asset: { kind: "token", contract: landNetwork(CHAIN.ETHEREUM).nameRegistrar, tokenId: 7n } }))).rejects.toThrow();
+      holds = false;
+      await expect(list(listing())).rejects.toMatchObject({ reason: "capability" });
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it("should not be signed where no host hands the wallet a signer for it, whatever a resale's word is", async () => {
+      await expect(list(listing(), PRICE, managedShopProvider(account, asked, everyday, undefined, undefined, async () => () => true))).rejects.toMatchObject({ code: 4200 });
+      expect([asked.mock.calls.length, everyday.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it("should leave one on Polygon to the resale's own rule", async () => {
+      await expect(list(listing({ chainId: CHAIN.POLYGON }))).rejects.toMatchObject({ code: 4100 });
+      expect(sign).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -157,8 +212,8 @@ describe("an offer on Ethereum signed through Magic", () => {
     const intent: BidIntent = { kind: "bid", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, priceWei: PRICE, expiresAtMs };
     const signOffer = createOfferSigner({
       buildChainId: () => CHAIN.ETHEREUM,
-      capable: () => true,
-      sign: createOfferSign({ wallet: () => ({ kind: "magic", key: "pk_example_magic" }), buildChainId: () => CHAIN.ETHEREUM, thirdweb: () => null, magic: magicSignTypedData }),
+      held: () => true,
+      sign: createOfferSign({ wallet: () => ({ kind: "magic", key: "pk_example_magic", mark: "example-mark-1" }), buildChainId: () => CHAIN.ETHEREUM, thirdweb: () => null, magic: magicSignTypedData }),
     });
     return createBidTrade(
       {
@@ -171,6 +226,75 @@ describe("an offer on Ethereum signed through Magic", () => {
       { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
     );
   };
+
+  describe("held to the Magic sign-in it was confirmed with", () => {
+    let mark: string;
+    beforeEach(() => void (mark = "example-mark-1"));
+    /** The account's wallet now: its Magic sign-in, whose mark changes when the account signs in through Magic again. */
+    const now = (): EthereumWallet => ({ kind: "magic", key: "pk_example_magic", mark });
+    /**
+     * The offer as the dialog makes it, held to the wallet the account had when it confirmed (`walletHeld`). `setup` runs
+     * once it was confirmed and before it is signed, as the offer reads the chain.
+     */
+    const heldOffer = (live: () => boolean = () => true, setup: () => void = () => {}) => {
+      const account = magic.state.address;
+      const expiresAtMs = Math.floor(Date.now() / 1000) * 1000 + WEEK;
+      const intent: BidIntent = { kind: "bid", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, priceWei: PRICE, expiresAtMs };
+      const confirmedWith = now();
+      const signOffer = createOfferSigner({
+        buildChainId: () => CHAIN.ETHEREUM,
+        held: () => sameEthereumWallet(now(), confirmedWith),
+        sign: createOfferSign({ wallet: now, buildChainId: () => CHAIN.ETHEREUM, thirdweb: () => null, magic: magicSignTypedData }),
+      });
+      return createBidTrade(
+        {
+          provider: intentProvider(managedShopProvider(account, asked, everyday, undefined, signOffer), confirmIntent(intent), live),
+          review: { live },
+          asset: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" },
+          priceWei: PRICE,
+          expiresAtMs,
+        },
+        { readIndexes: async () => (setup(), { contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
+      );
+    };
+    /** Signatures Magic was asked for. */
+    const signatures = () => magic.state.asked.filter((method) => method === "eth_signTypedData_v4").length;
+
+    it("should be signed while the sign-in stays the one it was confirmed with", async () => {
+      await expect(heldOffer()).resolves.toMatchObject({ signer: magic.state.address });
+      expect(signatures()).toBe(1);
+    });
+
+    it("should ask Magic for no signature once the account signed in through Magic again before the offer was signed", async () => {
+      await expect(heldOffer(undefined, () => void (mark = "example-mark-2"))).rejects.toMatchObject({ reason: "capability" });
+      expect(signatures()).toBe(0);
+    });
+
+    it("should hand back no signature once the account signed in through Magic again while Magic signed", async () => {
+      let release!: () => void;
+      magic.state.gate = new Promise<void>((resolve) => (release = resolve));
+      const attempt = heldOffer().catch((e: unknown) => e);
+      await vi.waitFor(() => expect(signatures()).toBe(1));
+      mark = "example-mark-2";
+      release();
+      expect(await attempt).toMatchObject({ reason: "capability" });
+    });
+
+    it.each([
+      ["say the review ended when it ended while Magic's client was made, and the client then failed", true],
+      ["keep it the wallet's failure when Magic's client fails with nothing else changed", false],
+    ] as const)("should %s", async (_, ends) => {
+      let live = true;
+      setMagicConnectForTests(async () => {
+        if (ends) live = false;
+        throw new Error("connect failed");
+      });
+      const answer = await heldOffer(() => live).catch((e: unknown) => e);
+      if (ends) expect(answer).toBeInstanceOf(ReviewEndedError);
+      else expect(answer).toMatchObject({ reason: "signer" });
+      expect(signatures()).toBe(0);
+    });
+  });
 
   it("should be signed by the account's Magic client on Ethereum", async () => {
     await expect(make(magic.state.address)).resolves.toMatchObject({ signer: magic.state.address, type: "bid", chainId: CHAIN.ETHEREUM });
@@ -210,9 +334,15 @@ describe("an offer on Ethereum signed through Magic", () => {
     },
   );
 
-  it("should not be handed back when Magic is logged in as another account", async () => {
+  it("should not be handed back, and keep it the wallet's failure, when Magic's account is no address", async () => {
+    magic.state.accounts = ["not-an-address"];
+    await expect(make(magic.state.address)).rejects.toMatchObject({ reason: "signer" });
+    expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
+  });
+
+  it("should not be handed back, and say the sign-in ended, when Magic is logged in as another account", async () => {
     const other = privateKeyToAccount(generatePrivateKey()).address.toLowerCase();
-    await expect(make(other)).rejects.toMatchObject({ reason: "signer" });
+    await expect(make(other)).rejects.toMatchObject({ reason: "capability" });
     expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
   });
 });

@@ -380,25 +380,23 @@ impl Storage {
     }
 
     /// Sweep due CID trees and wake at the earliest tree deadline, accounting
-    /// for time spent walking subsequent trees.
+    /// for time spent walking subsequent trees. Fails while a tree is unavailable.
     pub async fn sweep_due_staging(
         &self,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> std::time::Duration {
+    ) -> Result<std::time::Duration, StorageError> {
         let mut next = None;
         for tree in self.cid_trees() {
             if cancel.is_cancelled() {
                 break;
             }
-            if tree.require_available().await.is_err() {
-                return std::time::Duration::from_secs(5);
-            }
+            tree.require_available().await?;
             let (_, due) = super::sweep_tree(&tree.root, tree.kind, Some(cancel.clone())).await;
             next = Some(due.min(next.unwrap_or(due)));
         }
-        next.map_or(crate::STAGING_SWEEP_INTERVAL, |deadline| {
+        Ok(next.map_or(crate::STAGING_SWEEP_INTERVAL, |deadline| {
             deadline.saturating_duration_since(std::time::Instant::now())
-        })
+        }))
     }
 
     /// A staging path beside `final_path` that no other writer of this store uses, including
