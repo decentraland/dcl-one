@@ -4,7 +4,7 @@ import { failureEvidence, withinBudget } from './evidence.ts'
 import type { Explorer, WorldState } from './explorer.ts'
 import { waitFirstRingReady } from './loading-time.ts'
 import { ClientGoneError } from './console.ts'
-import type { ArrivalOptions, Place, RunContext, Scenario } from './scenario.ts'
+import type { ArrivalOptions, Place, Player, RunContext, Scenario } from './scenario.ts'
 import { scenarioRan } from './scenario.ts'
 import { safeName } from './report.ts'
 import { until } from './wait.ts'
@@ -52,6 +52,8 @@ export interface RunOptions {
   hold?: 'skip' | 'scenario' | number
   onPhase?: (phase: Phase) => void
   measure?: Measure
+  /** Bring another player to its lobby. It gives up, and leaves nothing open, once `signal` aborts. */
+  open?: (name: string, signal: AbortSignal) => Promise<ScenarioClient>
 }
 
 export interface RunResult {
@@ -61,6 +63,9 @@ export interface RunResult {
   /** What the run keeps, by file name. */
   files: Record<string, Uint8Array | string>
 }
+
+/** Date a moment of a phase. */
+type Mark = (name: string, atMs?: number) => void
 
 const PANIC = /\bpanicked at\b/
 const REFUSED = /failed to retrieve `([^`]+\/contents\/[^`]+)`: server responded with status 429\b/
@@ -140,8 +145,11 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   const samplers: Promise<void>[] = []
   const unlisten: (() => void)[] = []
   const over = new AbortController()
+  const others = new Map<string, Promise<ScenarioClient>>()
+  const opened: [string, ScenarioClient][] = []
+  /** Ends the opening of the others. Their undos come first. */
+  const leaving = new AbortController()
   let current: { name: string; end(error?: unknown): void } | undefined
-  let entered = false
 
   const pause = (ms: number): Promise<void> =>
     new Promise((resolve) => {
@@ -155,7 +163,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       over.signal.addEventListener('abort', done)
     })
 
-  const phase = async <T>(name: string, holdMs: number, action: (mark: (name: string, atMs?: number) => void, record: Phase) => Promise<T>): Promise<T> => {
+  const phase = async <T>(name: string, holdMs: number, action: (mark: Mark, record: Phase) => Promise<T>): Promise<T> => {
     if (over.signal.aborted) throw new Error(`the run is over: "${name}" does not start`)
     if (current) throw new Error(`the phase "${name}" starts inside "${current.name}"`)
     let start = performance.now()
@@ -196,7 +204,8 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   }
 
   /** Be at `place`, with its scene running and everything around it loaded. */
-  const arrive = async (place: Place, mark: (name: string, atMs?: number) => void, record: Phase): Promise<void> => {
+  const arrive = async (client: ScenarioClient, place: Place, mark: Mark, record: Pick<Phase, 'scene'>): Promise<void> => {
+    const { explorer } = client
     let state = await explorer.worldState()
     if (!inRealm(state, place, client)) {
       const realm = place.realm ?? client.home.url
@@ -214,32 +223,62 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     }
   }
 
-  const go = async (name: string, place: Place, { warmupSeconds = 0 }: ArrivalOptions, leave: (mark: (name: string) => void) => Promise<void>): Promise<WorldState> => {
-    await phase(name, 0, async (mark, record) => {
-      await leave(mark)
-      await arrive(place, mark, record)
-    })
-    await place.prepare?.(explorer)
-    await pause(warmupSeconds * 1000)
-    return explorer.worldState()
+  /** What anyone in the world can do. `step` runs each trip. */
+  const player = (client: ScenarioClient, step: (name: string, trip: (mark: Mark, record: Pick<Phase, 'scene'>) => Promise<void>) => Promise<void>): Player => {
+    const { explorer } = client
+    let entered = false
+    const go = async (name: string, place: Place, { warmupSeconds = 0 }: ArrivalOptions, leave: (mark: Mark) => Promise<void>): Promise<WorldState> => {
+      await step(name, async (mark, record) => {
+        await leave(mark)
+        await arrive(client, place, mark, record)
+      })
+      await place.prepare?.(explorer)
+      await pause(warmupSeconds * 1000)
+      return explorer.worldState()
+    }
+    return {
+      explorer,
+      async enter(place, arrival = {}) {
+        if (entered) throw new Error('enter() leaves the lobby, once: use travel() from then on')
+        entered = true
+        await explorer.hud.wait(JUMP_IN, { state: 'actionable', timeoutMs: 90_000 })
+        return go(`enter ${place.name}`, place, arrival, async (mark) => {
+          await explorer.hud.click(JUMP_IN)
+          await explorer.waitInWorld(ARRIVAL_TIMEOUT_MS)
+          mark('in world')
+        })
+      },
+      async travel(place, arrival = {}) {
+        if (!entered) throw new Error('travel() needs a player in the world: call enter() first')
+        return go(`to ${place.name}`, place, arrival, async () => {})
+      },
+      lines(pattern) {
+        // a `g` or `y` pattern keeps its place from one test to the next
+        const each = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''))
+        const found: string[] = []
+        unlisten.push(client.messages.listen(({ text }) => each.test(text) && found.push(text)))
+        return found
+      }
+    }
   }
 
   const context: RunContext = {
-    explorer,
+    ...player(client, (name, trip) => phase(name, 0, trip)),
     params,
-    async enter(place, arrival = {}) {
-      if (entered) throw new Error('enter() leaves the lobby, once: use travel() from then on')
-      entered = true
-      await explorer.hud.wait(JUMP_IN, { state: 'actionable', timeoutMs: 90_000 })
-      return go(`enter ${place.name}`, place, arrival, async (mark) => {
-        await explorer.hud.click(JUMP_IN)
-        await explorer.waitInWorld(ARRIVAL_TIMEOUT_MS)
-        mark('in world')
+    async open(name) {
+      if (!options.open) throw new Error('no other player can be opened here')
+      if (over.signal.aborted) throw new Error(`the run is over: "${name}" does not open`)
+      if (others.has(name)) throw new Error(`there is a player "${name}" already`)
+      const opening = options.open(name, leaving.signal)
+      others.set(name, opening)
+      const other = await opening
+      opened.push([name, other])
+      watch(other, name)
+      return player(other, async (trip, go) => {
+        await go(() => {}, {}).catch((error: unknown) => {
+          throw new Error(`${name}, ${trip}: ${message(error)}`, { cause: error })
+        })
       })
-    },
-    async travel(place, arrival = {}) {
-      if (!entered) throw new Error('travel() needs a player in the world: call enter() first')
-      return go(`to ${place.name}`, place, arrival, async () => {})
     },
     async phase(name, { holdSeconds = 0 }, action) {
       const hold = options.hold ?? 'scenario'
@@ -260,13 +299,6 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
         })()
       )
     },
-    lines(pattern) {
-      // a `g` or `y` pattern keeps its place from one test to the next
-      const each = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''))
-      const found: string[] = []
-      unlisten.push(client.messages.listen(({ text }) => each.test(text) && found.push(text)))
-      return found
-    },
     artifact(name, content) {
       files[safeName(name)] = content
     },
@@ -275,22 +307,26 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     }
   }
 
-  /** Rejects once the client is lost, even while the scenario only waits. */
-  const lost = new Promise<never>((_, reject) => {
+  /** Rejects once a client is lost, even while the scenario only waits. */
+  let lose!: (error: unknown) => void
+  const lost = new Promise<never>((_, reject) => (lose = reject))
+  lost.catch(() => {})
+  const watch = ({ explorer, messages }: ScenarioClient, name?: string): void => {
+    const who = name === undefined ? '' : `${name}: `
     unlisten.push(
-      client.messages.listen(({ kind, text }) => {
+      messages.listen(({ kind, text }) => {
         if (kind === 'crash') {
           // a frame of another site may crash without the client: ask the client itself
-          explorer.worldState().catch((error: unknown) => error instanceof ClientGoneError && reject(error))
+          explorer.worldState().catch((error: unknown) => error instanceof ClientGoneError && lose(name === undefined ? error : new Error(`${who}${error.message}`, { cause: error })))
         } else if (PANIC.test(text) && scenario.client?.panics !== 'record') {
-          reject(new Error(`the engine panicked: ${text.slice(0, 500)}`))
+          lose(new Error(`${who}the engine panicked: ${text.slice(0, 500)}`))
         } else if (REFUSED.test(text)) {
-          reject(new RefusedError(REFUSED.exec(text)![1]!))
+          lose(new RefusedError(REFUSED.exec(text)![1]!))
         }
       })
     )
-  })
-  lost.catch(() => {})
+  }
+  watch(client)
 
   const timeoutMs = scenario.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS
   const errors: unknown[] = []
@@ -304,7 +340,11 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   } catch (error) {
     errors.push(error)
     current?.end(error)
-    Object.assign(files, await failureEvidence(explorer.console).catch((problem: unknown) => ({ 'page.txt': `no page evidence: ${message(problem)}\n` })))
+    const evidence = async (from: Explorer, prefix = ''): Promise<void> => {
+      const found = await failureEvidence(from.console).catch((problem: unknown) => ({ 'page.txt': `no page evidence: ${message(problem)}\n` }))
+      for (const [name, content] of Object.entries(found)) files[`${prefix}${name}`] = content
+    }
+    await Promise.all([evidence(explorer), ...opened.map(([name, other]) => evidence(other.explorer, `${safeName(name)}-`))])
   }
   over.abort()
   // it can fail with the client, or wait for it: neither may hide why the run ended or hold its close
@@ -317,8 +357,9 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       errors.push(error)
     }
   }
-  // closing the client ends whatever the scenario still waits for
-  await client.close()
+  leaving.abort()
+  // closing the clients ends whatever the scenario still waits for
+  await Promise.all([client.close(), ...[...others.values()].map((opening) => opening.then((other) => other.close(), () => {}))])
   await withinBudget(ended, STOP_TIMEOUT_MS, 'the scenario to stop').catch(() => {})
   for (const stop of unlisten) stop()
   const error = errors.length > 1 ? new AggregateError(errors, errors.map(message).join('; and then: ')) : errors[0]

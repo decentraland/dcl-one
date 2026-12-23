@@ -30,6 +30,11 @@ measures runs the same file.
 - **A loaded scenario that never ran is a failure,** since the test runner reports a file with no test
   in it as passed.
 
+- **A run belongs to one player.** `open` brings others, each a guest in a browser of its own, for what
+  takes two: seeing, hearing, crowding. Only the first one's trips are phases and only its client is
+  measured, so a scenario with a friend reads like one without. A lost client fails the run whoever's it
+  is.
+
 Measuring keeps to the same rule:
 
 - **A probe reads, it never patches.** Readings come from the engine's console commands, once a second,

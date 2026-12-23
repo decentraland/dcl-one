@@ -24,6 +24,7 @@ A scenario is a file of yours, or the name of one in `profile/scenarios`:
 | `stand` | Goes to a place and stays 45 s | `place=genesis` |
 | `tour` | Visits places in turn, over and over, 15 s each | `places="genesis flagtag.dcl.eth"`, `visits=6` |
 | `there-and-back` | Walks in the Plaza, visits a world and comes back | `world=flagtag.dcl.eth` |
+| `meet` | Two players meet in a world and each sees the other wave | `world=flagtag.dcl.eth` |
 
 A place is `genesis`, a world's name or a parcel such as `-71,-18`.
 
@@ -62,6 +63,7 @@ export default defineScenario({
 | `sample(name, everyMs, read)` | A value read until the run ends, into `<name>.jsonl` |
 | `artifact(name, content)` | A file to keep |
 | `restore(undo)` | Undoes a change at the end, whatever the outcome |
+| `open(name)` | Another player, in its lobby: see below |
 
 `enter` and `travel` wait until the scene runs and everything around the player has loaded, and fail
 when the scene there is not the one `title` names. `PLAZA` also ends the Plaza's guide, which takes
@@ -70,6 +72,29 @@ the camera a few seconds after the first arrival. Each records a phase of its ow
 
 `client: { connections: 'required' }` also waits for Pulse and the rooms after each arrival.
 `needs: ['/command']` fails at once on a client without that console command.
+
+### With another player
+
+```ts
+await enter(world)
+const friend = await open('friend')
+await friend.enter(world)
+await phase('the friend waves', { holdSeconds: 5 }, () => friend.explorer.emote('wave'))
+```
+
+`open` starts a second browser on the same build with a guest of its own, kept for the next run too.
+It has `explorer`, `enter`, `travel` and `lines`. What it does belongs to the phase it does it in: it
+records none itself, and nothing is measured of it. A crash or a panic of either one ends the run, and
+a run that fails keeps the friend's page as `friend-page.jpg` and `friend-console.txt`.
+
+- Find a player by its address (`(await friend.explorer.myAvatar()).address`): strangers may be there,
+  and guests share a name.
+- Open it once the first player has arrived. Each guest's first visit fills a cache of its own: two new
+  guests fit in `flagtag.dcl.eth` (about 900 files each), but in Genesis Plaza they can ask for more
+  than the 3,000 an hour that dcl.dev gives.
+- Both clients share the computer, so compare frame times only with other runs of two.
+
+`profile/scenarios/meet.ts` is a whole example.
 
 A scenario file is not a test file. `node --test my-scenario.ts` fails and says how to run it.
 

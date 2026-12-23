@@ -189,7 +189,7 @@ describe('when a scenario file is loaded', () => {
     assert.equal(scenario.name, 'there and back')
   })
 
-  for (const name of ['stand', 'tour', 'there-and-back']) {
+  for (const name of ['stand', 'tour', 'there-and-back', 'meet']) {
     it(`should find ${name} by its name`, async () => {
       const scenario = await loadScenario(name)
       scenarioRan(scenario)

@@ -33,21 +33,30 @@ export interface ArrivalOptions {
   warmupSeconds?: number
 }
 
-export interface RunContext {
+/** Someone in the world: a guest in a browser of its own. */
+export interface Player {
   readonly explorer: Explorer
-  /** The scenario's `params`, with the values the command line gave. */
-  readonly params: Readonly<Record<string, string>>
-  /** Leave the lobby for `place`, once and first. Its phase starts at the lobby's Jump In. */
+  /** Leave the lobby for `place`, once and first. */
   enter(place: Place, options?: ArrivalOptions): Promise<WorldState>
   /** Go from one place to another. */
   travel(place: Place, options?: ArrivalOptions): Promise<WorldState>
+  /** What the page and its workers said that matches, from its launch on; it grows as they speak. */
+  lines(pattern: RegExp): readonly string[]
+}
+
+/** The run is its own player's: each `enter`, from the lobby's Jump In on, and each `travel` of it
+ *  is a phase. */
+export interface RunContext extends Player {
+  /** The scenario's `params`, with the values the command line gave. */
+  readonly params: Readonly<Record<string, string>>
+  /** Bring another player to its lobby, on the same client build. What it does is part of the phase
+   *  it does it in, and nothing is measured of it. */
+  open(name: string): Promise<Player>
   /** A stretch of the run that is reported, and measured when the run measures: `action`, then
    *  `holdSeconds` more. A check does not hold. */
   phase<T = void>(name: string, options: { holdSeconds?: number }, action?: () => Promise<T>): Promise<T | undefined>
   /** Read a value every `everyMs` until the run ends, into `<name>.jsonl`. */
   sample(name: string, everyMs: number, read: () => Promise<unknown>): void
-  /** What the page and its workers said that matches, from its launch on; it grows as they speak. */
-  lines(pattern: RegExp): readonly string[]
   /** Keep a file with the run's results. */
   artifact(name: string, content: Uint8Array | string): void
   /** Register how to undo a change; the undos run at the end whatever the outcome, last first. */

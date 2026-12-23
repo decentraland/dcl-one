@@ -39,7 +39,7 @@ const USAGE = `usage: pnpm run perf doctor [options]               can this comp
        pnpm run perf report <results>... [--out f]  put measured runs on one page
 
   A scenario is a file, or one of the tool's own: stand (the default), tour (compare's default),
-  there-and-back.
+  there-and-back, meet.
   Results are the folders that runs left.
 
   --app <folder>        a web build to serve and open; the live dcl.dev page by default
@@ -198,20 +198,36 @@ function say(line: string, client?: DclDevClient): void {
   process.stdout.write(`${client ? client.redact(line) : scrubCredentials(line)}\n`)
 }
 
-/** Open the client in this machine's profile and give it to `use`, whatever ends the program. Gives
- *  undefined when a signal did: its own exit follows, so nothing may start after it. */
-async function withClient<T>(options: ClientOptions & { slot?: Slot }, use: (client: DclDevClient, ending: { readonly ended: boolean }) => Promise<T | undefined>): Promise<T | undefined> {
-  const slot = options.slot ?? (await (options.fresh ? freshSlot() : takeSlot(slotsDir())))
+/** The profile and guest of each player of a launch. */
+type Slots = (player: number) => Promise<Slot>
+
+/** Open the client in this machine's profile and give it to `use`, with what opens another player's.
+ *  Whatever ends the program closes them all. Gives undefined when a signal did: its own exit
+ *  follows, so nothing may start after it. */
+async function withClient<T>(
+  options: ClientOptions & { slots?: Slots },
+  use: (client: DclDevClient, ending: { readonly ended: boolean }, open: (signal: AbortSignal) => Promise<DclDevClient>) => Promise<T | undefined>
+): Promise<T | undefined> {
+  const slots = options.slots ?? (() => (options.fresh ? freshSlot() : takeSlot(slotsDir())))
   const giveUp = new AbortController()
-  const opened = openDclDev({ app: options.app, slot, headless: options.headless, windowSize: options.windowSize, signal: giveUp.signal })
+  const clients: Promise<DclDevClient>[] = []
+  const open = (signal: AbortSignal): Promise<DclDevClient> => {
+    const player = clients.length
+    const opening = slots(player).then((slot) =>
+      openDclDev({ app: options.app, slot, headless: options.headless, windowSize: options.windowSize, guestName: player === 0 ? undefined : `e2etester${player + 1}`, signal })
+    )
+    clients.push(opening)
+    return opening
+  }
+  const opened = open(giveUp.signal)
   const ending = closeOnSignal(async () => {
     giveUp.abort()
-    await opened.then((client) => client.close(), () => {})
+    await Promise.all(clients.map((opening) => opening.then((client) => client.close(), () => {})))
   })
   try {
     const client = await opened
     try {
-      const used = await use(client, ending)
+      const used = await use(client, ending, (signal) => open(AbortSignal.any([giveUp.signal, signal])))
       return ending.ended ? undefined : used
     } finally {
       await client.close()
@@ -249,13 +265,13 @@ async function start(options: ScenarioCommand): Promise<number> {
 
 /** Open the client once, run the scenario and keep what it leaves in `out`. Gives undefined when a
  *  signal ended it. */
-async function launch(options: ScenarioCommand & { slot?: Slot }, scenario: Scenario, params: Record<string, string>, out: string, tell = say): Promise<Required<Launched> | undefined> {
+async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Scenario, params: Record<string, string>, out: string, tell = say): Promise<Required<Launched> | undefined> {
   const explains = options.command === 'explain'
   const startedAt = Date.now()
   const load = loadPerCore()
   tell(`${scenario.name}: opening ${options.app ?? 'https://dcl.dev/play'}`)
   const fresh = options.fresh || scenario.client?.profile === 'fresh'
-  return withClient({ ...options, fresh, windowSize: options.windowSize ?? scenario.client?.windowSize }, async (client, ending) => {
+  return withClient({ ...options, fresh, windowSize: options.windowSize ?? scenario.client?.windowSize }, async (client, ending, open) => {
     const { facts } = client
     tell(`  ${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${seconds(Date.now() - startedAt)}`, client)
     if (options.app && !facts.versionChecked) tell('  the folder has no build-info.json, so nothing says which build this is')
@@ -269,6 +285,11 @@ async function launch(options: ScenarioCommand & { slot?: Slot }, scenario: Scen
       params,
       hold,
       onPhase: (phase) => tell(phaseLine(phase), client),
+      open: async (name, signal) => {
+        const other = await open(signal)
+        tell(`  ${name}: ${other.facts.guest} guest, in the lobby`, other)
+        return other
+      },
       measure: tracing ?? (measures ? new PhaseMeasure(memoryProbes(client, (problem) => notes.add(problem))) : undefined)
     })
     if (ending.ended) return undefined
@@ -366,20 +387,20 @@ async function compare(options: CompareCommand): Promise<number> {
   const [base, change] = [await readBuild(builds.base), await readBuild(builds.change)].map((build) => build?.engine?.optimized)
   if (base !== undefined && change !== undefined && base !== change) throw new Error(`only the ${base ? 'base' : 'change'} is optimized, and that changes more than the code does. CI optimizes a pull request's build once it has the performance-suite label`)
   // another slot has another cache and guest, and the launches must differ in the build alone
-  const slot = shareSlot(await takeSlot(slotsDir()))
+  const shared: ReturnType<typeof shareSlot>[] = []
   try {
-    return await comparePairsIn(slot.each, options, scenario, params, [base, change].includes(undefined))
+    return await comparePairsIn(async (player) => (shared[player] ??= shareSlot(await takeSlot(slotsDir()))).each, options, scenario, params, [base, change].includes(undefined))
   } finally {
-    await slot.release()
+    for (const slot of shared) await slot.release()
   }
 }
 
-async function comparePairsIn(slot: Slot, { builds, metric, pairs, ...options }: CompareCommand, scenario: Scenario, params: Record<string, string>, unsure: boolean): Promise<number> {
+async function comparePairsIn(slots: Slots, { builds, metric, pairs, ...options }: CompareCommand, scenario: Scenario, params: Record<string, string>, unsure: boolean): Promise<number> {
   const out = options.out ?? resultsFolder(scenario)
   const folders: string[] = []
   const once = async (side: Side, command: 'check' | 'run', name: string): Promise<Launched | undefined> => {
     const folder = path.join(out, name)
-    const launched = await launch({ ...options, command, app: builds[side], slot, fresh: false, keepTrace: false }, scenario, params, folder, () => {}).catch((error: unknown) => ({ error }))
+    const launched = await launch({ ...options, command, app: builds[side], slots, fresh: false, keepTrace: false }, scenario, params, folder, () => {}).catch((error: unknown) => ({ error }))
     if (command === 'run' && launched && 'record' in launched) folders.push(folder)
     return launched
   }
