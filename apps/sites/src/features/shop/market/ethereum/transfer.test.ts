@@ -902,9 +902,17 @@ describe("a transfer on Ethereum", () => {
         controller = call.block! < moved ? ANA : SOMEBODY;
         return recordOwner(call);
       });
+      // And each time the head is asked for: two reads of it never answer one block.
+      chain.headAnswers = {
+        get length() {
+          return 1;
+        },
+        shift: () => (chain.block += 1n),
+      } as unknown as bigint[];
       const again = store(name());
       again.start();
       await until(() => again.snapshot().send !== null);
+      chain.headAnswers = undefined;
       const at = read.record.at(-1)!;
       expect(read.name.at(-1)).toBe(at);
       // As it was at that block: still the account's and controlled by the recipient, or neither.
