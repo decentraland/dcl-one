@@ -3,8 +3,9 @@
 import type { ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
 import { keccak256 } from "viem";
 
-import type { EthereumAction, EthereumActionArgs, EthereumActionName, SalesPermission } from "@shop/market/lib/ethereumActions";
+import type { EthereumAction, EthereumActionArgs, EthereumActionName, RentedAsset, SalesPermission } from "@shop/market/lib/ethereumActions";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { landCategoryOf } from "@shop/land/contracts";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { onChainTrade, type Trade } from "../lib/trades";
 import type { VenueState } from "./venue";
@@ -13,7 +14,9 @@ import type { VenueState } from "./venue";
 export type ActionReads = {
   /** Whether a trade the account signed can still be taken: `ended` with `accepted` once its uses are spent, `over` once nobody can. */
   signed(marketplace: string, trade: OnChainTrade): Promise<VenueState>;
-  /** Whether a marketplace may move every token an account has in a collection. */
+  /** What the Rentals contract says of a LAND: who rents it out, null for nobody, until when, and the index `lessor` signs its listings at. */
+  rented(asset: RentedAsset): Promise<{ lessor: string | null; until: bigint; index: bigint; time: bigint }>;
+  /** Whether a marketplace, or the Rentals contract, may move every token an account has in a collection. */
   allowed(permission: SalesPermission): Promise<boolean>;
   offer(args: EthereumActionArgs["acceptOffer"]): Promise<OfferReads>;
 };
@@ -22,7 +25,7 @@ export type ActionReads = {
 export type OfferReads = { open: boolean; owner: string; allowed: boolean; paid: boolean; parcels: boolean; time: bigint };
 
 /** How an action ends once nothing is left to send. */
-export type ActionDone = "unlisted" | "allowed" | "sold";
+export type ActionDone = "unlisted" | "taken-back" | "allowed" | "sold";
 
 type ActionEntry<Args> = {
   /** What tells one from another of its name, lowercase and without a colon at either end: two alike are the same send. */
@@ -38,7 +41,7 @@ type ActionEntry<Args> = {
   waitsForNobody: boolean;
   /** The same one can be needed again after it went through, so a settled record of it says nothing: the chain does. */
   again?: true;
-  /** It sells: the email trading switch must be on too. */
+  /** It sells, or rents out: the email trading switch must be on too. */
   trades?: true;
 };
 
@@ -54,6 +57,37 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
     done: "unlisted",
     waitsForNobody: true,
   },
+  withdrawRental: {
+    // The index makes a later listing's withdrawal another one.
+    key: ({ index, expiresAt: _, ...asset }) => `${assetKey(asset)}:${index}`,
+    async state(args, reads) {
+      const now = await reads.rented(args);
+      if (now.index < args.index) return { kind: "unknown" };
+      // It ends by itself: the contract still takes it in its last second.
+      if (now.index === args.index) return now.time > args.expiresAt ? { kind: "ended", cause: "listing-ended" } : { kind: "live" };
+      // Taking a listing moves the index too: a rental that ends later than the one the page read is that.
+      return isOwn(now.lessor, args) && now.until > args.until ? { kind: "ended", cause: "rented" } : { kind: "over" };
+    },
+    causes: ["rented", "listing-ended"],
+    step: "unlist",
+    done: "unlisted",
+    waitsForNobody: true,
+  },
+  takeBack: {
+    // Its end makes a later rental's another one.
+    key: (asset) => `${assetKey(asset)}:${asset.until}`,
+    async state(args, reads) {
+      const now = await reads.rented(args);
+      if (!isOwn(now.lessor, args)) return { kind: "over" };
+      // Its open listing can be taken again without it leaving the contract.
+      if (now.until > args.until) return { kind: "ended", cause: "rented" };
+      return now.until === args.until && now.until < now.time ? { kind: "live" } : { kind: "unknown" };
+    },
+    causes: ["rented"],
+    step: "take-back",
+    done: "taken-back",
+    waitsForNobody: true,
+  },
   allowSales: {
     key: ({ collection, marketplace }) => `${collection.toLowerCase()}:${marketplace.toLowerCase()}`,
     state: async (args, reads) => ((await reads.allowed(args)) ? { kind: "over" } : { kind: "live" }),
@@ -62,6 +96,16 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
     done: "allowed",
     waitsForNobody: true,
     // Revoked since, it is given again.
+    again: true,
+    trades: true,
+  },
+  allowRentals: {
+    key: ({ collection }) => collection.toLowerCase(),
+    state: async (args, reads) => ((await reads.allowed({ ...args, marketplace: landCategoryOf(args.collection)!.network.rentals })) ? { kind: "over" } : { kind: "live" }),
+    causes: [],
+    step: "allow-rentals",
+    done: "allowed",
+    waitsForNobody: true,
     again: true,
     trades: true,
   },
@@ -91,6 +135,7 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
 
 /** One token, as an action's record names it. */
 const assetKey = ({ contract, tokenId }: { contract: string; tokenId: bigint }): string => `${contract.toLowerCase()}:${tokenId}`;
+const isOwn = (lessor: string | null, args: RentedAsset): boolean => lessor?.toLowerCase() === args.lessor.toLowerCase();
 
 const entryOf = (action: EthereumAction): ActionEntry<EthereumActionArgs[EthereumActionName]> => ACTIONS[action.name] as ActionEntry<EthereumActionArgs[EthereumActionName]>;
 

@@ -21,7 +21,7 @@ use sqlx::PgPool;
 
 use super::receipts::{self, BuyerNames, Links, Sender};
 use super::tests::{
-    FakeMarket, MockPayments, OwnDatabase, WEBHOOK_SECRET, app, deliver, scratch_wallet, send,
+    FakeMarket, OwnDatabase, WEBHOOK_SECRET, app, deliver, scratch_wallet, send,
     session_order_fixture, stub_stripe, unique,
 };
 use super::{RawSettings, Settings, SharedState, State};
@@ -155,7 +155,6 @@ pub(super) fn receipts_state(
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ));
     assert!(state.receipts.set(Arc::new(sender(mailer))).is_ok());
@@ -904,7 +903,6 @@ async fn the_operator_sends_a_test_receipt() {
         Outbound::for_tests(),
         state.settings.clone(),
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ));
     let (status, _, v) = send(
@@ -924,7 +922,6 @@ async fn the_operator_sends_a_test_receipt() {
         Outbound::for_tests(),
         read_only,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ));
     assert!(gated.receipts.set(Arc::new(sender(mailer.clone()))).is_ok());
