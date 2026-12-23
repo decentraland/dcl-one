@@ -38,6 +38,9 @@ Measuring keeps to the same rule:
 - **What was not read is null,** never 0, and the run's record says why two runs can't be compared.
 - **One launch is one sample.** A run reports how memory grew from visit to visit and does not judge
   it: two runs of one build differ too.
+- **The record is the only source of a report.** Pages are made from `run.json` alone, so a run can be
+  shown again or beside others later. It holds the settings that change a reading, and a page says
+  where they differ.
 - **It gives no verdict on frame time or peak memory.** The laptop benchmark
   (`rendering/bevy-explorer/docs/guidelines/benchmark.md`) stays the judge of those for a pull request.
 

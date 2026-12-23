@@ -7,7 +7,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { scrubCredentials } from '../driver/console.ts'
 import { PACKAGE_ROOT } from '../driver/paths.ts'
-import { keep, loadScenario, parseCommand, UsageError } from '../profile/cli.ts'
+import { keep, loadScenario, parseCommand, type ScenarioCommand, UsageError } from '../profile/cli.ts'
 import type { RunRecord } from '../profile/record.ts'
 import { phaseLine } from '../profile/summary.ts'
 import { scenarioRan } from '../driver/scenario.ts'
@@ -24,17 +24,21 @@ function node(...args: string[]): { status: number | null; output: string } {
 
 describe('when a command line is read', () => {
   it('should take the file, the build and the parameters', () => {
-    const { file, app, params, fresh } = parseCommand(['check', 'route.ts', '--app', 'dist/web', '--param', 'world=x.dcl.eth', '--param', 'query=a=b', '--fresh'])
+    const { file, app, params, fresh } = parseCommand(['check', 'route.ts', '--app', 'dist/web', '--param', 'world=x.dcl.eth', '--param', 'query=a=b', '--fresh']) as ScenarioCommand
     assert.deepEqual({ file, app, params, fresh }, { file: 'route.ts', app: 'dist/web', params: { world: 'x.dcl.eth', query: 'a=b' }, fresh: true })
   })
 
   it('should measure standing in the Plaza when it names no scenario', () => {
-    const { command, file, holdSeconds } = parseCommand(['run'])
+    const { command, file, holdSeconds } = parseCommand(['run']) as ScenarioCommand
     assert.deepEqual({ command, file, holdSeconds }, { command: 'run', file: 'stand', holdSeconds: undefined })
   })
 
   it('should take how long every phase holds', () => {
-    assert.equal(parseCommand(['run', 'tour', '--hold', '0']).holdSeconds, 0)
+    assert.equal((parseCommand(['run', 'tour', '--hold', '0']) as ScenarioCommand).holdSeconds, 0)
+  })
+
+  it('should take the runs to put on one page', () => {
+    assert.deepEqual(parseCommand(['report', 'a', 'b', '--out', 'x.html']), { command: 'report', runs: ['a', 'b'], out: 'x.html' })
   })
 
   for (const [what, args, says] of [
@@ -42,7 +46,11 @@ describe('when a command line is read', () => {
     ['an unknown command', ['fly', 'route.ts'], /there is no command "fly"/],
     ['no file to check', ['check'], /takes one scenario/],
     ['two files', ['check', 'a.ts', 'b.ts'], /takes one scenario/],
-    ['a hold in a check', ['check', 'a.ts', '--hold', '5'], /a check does not hold/],
+    ['a hold in a check', ['check', 'a.ts', '--hold', '5'], /check takes no --hold/],
+    ['a report of nothing', ['report'], /takes the results folder/],
+    ['a report of a build', ['report', 'a', '--app', 'dist'], /report takes no --app/],
+    ['a scenario to examine', ['doctor', 'tour'], /doctor takes no scenario/],
+    ['a name every object has', ['toString'], /there is no command "toString"/],
     ['a hold that is no time', ['run', '--hold', 'long'], /--hold takes seconds/],
     ['a parameter without a value', ['check', 'a.ts', '--param', 'world'], /--param takes name=value/],
     ['an unknown option', ['check', 'a.ts', '--fast'], /--fast/],
@@ -56,7 +64,37 @@ describe('when a command line is read', () => {
   it('should exit with 2 and say how to use it', () => {
     const { status, output } = node(PERF, 'fly')
     assert.equal(status, 2)
-    assert.match(output, /usage: pnpm run perf check/)
+    assert.match(output, /usage: pnpm run perf doctor/)
+  })
+})
+
+describe('when runs are reported', () => {
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'perf-report-'))
+    const phases = [{ name: 'at plaza', startMs: 0, durationMs: 1, marks: {} }]
+    for (const run of ['one', 'two']) {
+      const record = { schema: 1, kind: 'measure', scenario: 'stand', params: {}, startedAt: '2026-12-23T09:00:00.000Z', settings: { gpu: 'GPU', view: { width: 1, height: 1, pixelRatio: 1 }, headless: false, holdSeconds: null }, client: { target: 'app', version: 'bevy-web-1', browser: 'Chrome' }, machine: {}, load: { before: 0, after: 0 }, phases, invalid: [], notes: [] }
+      await keep(path.join(dir, run), { redact: scrubCredentials }, record as unknown as RunRecord, {})
+    }
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('should put both on a page of their own, beside the one each run left', async () => {
+    const { status } = node(PERF, 'report', path.join(dir, 'one'), path.join(dir, 'two'))
+    assert.equal(status, 0)
+    assert.match(await readFile(path.join(dir, 'one', 'report.html'), 'utf8'), /1 run of/)
+    assert.match(await readFile(path.join(dir, 'one', 'comparison.html'), 'utf8'), /2 runs of/)
+  })
+
+  it('should fail for a folder without results', () => {
+    const { status, output } = node(PERF, 'report', path.join(dir, 'one'), dir)
+    assert.equal(status, 1)
+    assert.match(output, /holds no results of a run/)
   })
 })
 

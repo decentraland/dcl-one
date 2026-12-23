@@ -6,10 +6,12 @@ result. With the web client on dcl.dev, `pnpm run perf check` says whether it pa
 `apps/bevy-explorer/e2e`.
 
 ```sh
+pnpm run perf doctor                                     # can this computer measure?
 pnpm run perf check there-and-back                       # does it pass on the live page?
 pnpm run perf check there-and-back --app <build folder>  # and on your build?
 pnpm run perf run                                        # measure standing in Genesis Plaza
 pnpm run perf run tour --app <build folder>              # what stays in memory between visits?
+pnpm run perf report <results> <more results>            # several runs on one page
 ```
 
 A scenario is a file of yours, or the name of one in `profile/scenarios`:
@@ -21,6 +23,10 @@ A scenario is a file of yours, or the name of one in `profile/scenarios`:
 | `there-and-back` | Walks in the Plaza, visits a world and comes back | `world=flagtag.dcl.eth` |
 
 A place is `genesis`, a world's name or a parcel such as `-71,-18`.
+
+`doctor` names what is missing and what to do about it: Node, Chrome, a GPU, disk space, a quiet
+computer, the browser's memory and dcl.dev's file limit. It stays in the lobby, so it uses none of that
+limit.
 
 A build folder is the CI artifact `bevy-explorer-web-<sha>` unpacked, or `apps/bevy-explorer/dist/web`
 after `make web`. The window has to stay visible: a hidden page pauses the engine.
@@ -86,14 +92,20 @@ because caches fill in them, and it needs three more. Growth is not a leak yet: 
 growth of a build you trust. On three tours of one build with `--hold 10`, the engine's memory grew
 2 to 3 MiB a visit, and the page's process 4 to 73, so look for a small growth in the engine's.
 
-The results folder holds `run.json`, with everything read, the settings and the machine, and the
-printed `summary.txt`. A phase that fails, in a crash say, keeps its last readings. `NOT COMPARABLE`
-means the world changed during the run: a scene was deployed again, the connection was lost or many
-files failed. Run it again.
+The results folder holds `report.html`, a page to read or send, `run.json`, with everything read,
+the settings and the machine, and the printed `summary.txt`. A phase that fails, in a crash say,
+keeps its last readings. `NOT COMPARABLE` means the world changed during the run: a scene was
+deployed again, the connection was lost or many files failed. Run it again.
 
 One run is one sample. Two runs of the same build differ, so a difference between two single runs
 proves nothing. Close what else keeps the computer busy, and set side by side only runs that both
 found their files in the cache. Runs at the same time meet each other: each counts one player more.
+
+`report` puts the runs you name on one page: a line for each run, a colour for each build. It says
+what else than the build differs between them, such as the window's size, and which runs were a
+first visit. A build is named by its revision and a digest of its engine, so two builds of one
+revision stay apart. The page, `comparison.html` in the first folder or the file `--out` names,
+needs no server and loads nothing.
 
 ## When it fails
 
@@ -113,10 +125,11 @@ Everything comes from dcl.dev except converted assets and feature flags, which i
 `.org` host.
 
 Runs share a guest account and a browser profile, kept in the folder `dcl-one-explorer` of your
-user's cache folder, so scenes are cached from the second run on, in every checkout. Runs at the same
-time each get their own. `--fresh` starts as a new visitor instead, with an empty cache and a new
-guest. Delete the folder to start over: each pair takes 1 to 2 GB. It holds the guest's key, so never
-share it.
+user's cache folder, so scenes are cached from the second run on, in every checkout. Chrome caches
+for the live page and for a build apart: each has a first visit of its own. Runs at the same time
+each get their own. `--fresh` starts as a new visitor instead, with an empty cache and a new guest.
+Delete the folder to start over: each pair takes 1 to 2 GB. It holds the guest's key, so never share
+it.
 
 dcl.dev gives each network 1,000 scene files a minute and 3,000 an hour, and Genesis Plaza alone has
 1,600. So use `--fresh` only when the first visit is what you test: a few in an hour use the limit up

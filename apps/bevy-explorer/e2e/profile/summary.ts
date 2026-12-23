@@ -1,11 +1,11 @@
 // What a run's record says, in text.
 import type { Phase } from '../driver/run-scenario.ts'
-import type { RunRecord } from './record.ts'
-import { growth, WARMUP_VISITS } from './stats.ts'
+import { isCold, type RunRecord } from './record.ts'
+import { growth, type Growth, WARMUP_VISITS } from './stats.ts'
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`
-const whole = (value: number | null | undefined): string => (value == null ? '-' : Math.round(value).toLocaleString('en-US'))
-const signed = (value: number): string => `${value < 0 ? '-' : '+'}${Math.abs(value).toFixed(1)}`
+export const whole = (value: number | null | undefined): string => (value == null ? '-' : Math.round(value).toLocaleString('en-US'))
+export const signed = (value: number): string => `${value < 0 ? '-' : '+'}${Math.abs(value).toFixed(1)}`
 
 export function phaseLine({ name, durationMs, marks, error }: Phase): string {
   const moments = Object.entries(marks).map(([event, ms]) => `${event} ${seconds(ms)}`).join(', ')
@@ -30,24 +30,42 @@ function table(rows: string[][]): string[] {
   return rows.map((row) => `  ${row.map((cell, column) => (column === 0 ? cell.padEnd(widths[column]!) : cell.padStart(widths[column]!))).join('  ')}`.trimEnd())
 }
 
-/** The memory of each phase the run came back to, from visit to visit. */
-export function growthLines(phases: readonly Phase[]): string[] {
-  const lines: string[] = []
+/** The titles, then a row for each phase. */
+export function phaseRows(phases: readonly Phase[]): string[][] {
+  return [COLUMNS.map(({ title }) => title), ...phases.map((phase) => COLUMNS.map(({ of }) => of(phase)))]
+}
+
+export interface Visits {
+  place: string
+  measure: 'engine' | 'page'
+  /** MiB at each visit. */
+  values: (number | null)[]
+  growth: Growth | undefined
+}
+
+/** The memory of each phase the run held in more than once, from visit to visit. */
+export function visitsOf(phases: readonly Phase[]): Visits[] {
+  const found: Visits[] = []
   for (const name of new Set(phases.filter(({ heldMs, error }) => heldMs && !error).map((phase) => phase.name))) {
     const visits = phases.filter((phase) => phase.name === name && !phase.error)
-    for (const [key, what] of [['engineMiB', 'engine'], ['rendererMiB', 'page']] as const) {
+    if (visits.length < 2) continue
+    for (const [key, measure] of [['engineMiB', 'engine'], ['rendererMiB', 'page']] as const) {
       const values = visits.map(({ readings }) => readings?.[key]?.value ?? null)
-      const grown = growth(values)
-      if (!grown) continue
-      lines.push(`  ${name}, ${what}: ${values.map(whole).join(' → ')} MiB; after ${WARMUP_VISITS} visits ${signed(grown.total)} over ${grown.visits}, ${signed(grown.perVisit)} a visit`)
+      found.push({ place: name, measure, values, growth: growth(values) })
     }
   }
-  return lines
+  return found
+}
+
+export function growthLines(phases: readonly Phase[]): string[] {
+  return visitsOf(phases).flatMap(({ place, measure, values, growth: grown }) =>
+    grown ? [`  ${place}, ${measure}: ${values.map(whole).join(' → ')} MiB; after ${WARMUP_VISITS} visits ${signed(grown.total)} over ${grown.visits}, ${signed(grown.perVisit)} a visit`] : []
+  )
 }
 
 export function summary(record: RunRecord): string[] {
   const { phases, settings, load, invalid, notes } = record
-  const lines = table([COLUMNS.map(({ title }) => title), ...phases.map((phase) => COLUMNS.map(({ of }) => of(phase)))])
+  const lines = table(phaseRows(phases))
   const grown = growthLines(phases)
   if (grown.length > 0) lines.push('', 'Memory from visit to visit:', ...grown)
   const sum = (key: string): number => phases.reduce((total, { readings }) => total + (readings?.[key]?.value ?? 0), 0)
@@ -57,6 +75,7 @@ export function summary(record: RunRecord): string[] {
   for (const note of notes) lines.push(`Not read: ${note}.`)
   lines.push(`Drawn at ${settings.view.width}x${settings.view.height}, pixel ratio ${settings.view.pixelRatio}${settings.headless ? ', without a window' : ''}, by ${settings.gpu}.`)
   if (load.before !== null) lines.push(`System load for each core: ${load.before} at the start, ${load.after} at the end.`)
+  if (isCold(record)) lines.push('FIRST VISIT: most files were downloaded, not cached. Run it again before you compare it.')
   for (const reason of invalid) lines.push(`NOT COMPARABLE: ${reason}.`)
   return lines
 }
