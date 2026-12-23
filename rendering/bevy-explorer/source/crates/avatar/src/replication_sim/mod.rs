@@ -7,6 +7,9 @@
 //! [`perception`] measures what an observer notices of the path. [`dump`] writes a cell's runs in
 //! the self replica's recording format, for the analyzers that read the other test layers, and
 //! [`spec_run`] plays the shared case spec's cases as the live tools do, into the same format.
+//! The cases of the environment play on the [`scenery`] of the scene they are set in: the client's
+//! own step moves the source over its colliders ([`walker`]), and the client's own sweep moves the
+//! observer's run-ons through them.
 //!
 //! [`Loopback`]: crate::self_replica::loopback::Loopback
 //!
@@ -35,10 +38,12 @@ mod dump;
 mod metrics;
 mod perception;
 mod rig;
+mod scenery;
 mod sender;
 mod silence;
 mod source;
 mod spec_run;
+mod walker;
 
 use std::collections::BTreeMap;
 

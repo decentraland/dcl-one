@@ -85,3 +85,6 @@ tokio = { workspace = true }
 half = { workspace = true }
 # reads and writes the Pulse messages of the server model's conformance test
 prost = { workspace = true }
+# the engine's movement step of the local player, which moves the replication rig's sender over the
+# scenery; user_input depends on this crate, which a dev-dependency may close a cycle with
+user_input = { workspace = true }

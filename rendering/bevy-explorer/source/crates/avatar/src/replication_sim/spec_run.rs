@@ -10,7 +10,9 @@
 //! released, under the movement scene's clips on Pulse ([`Scenario::keys`]); `ControlLeft` toggles
 //! the walk, and `Space` jumps, jumps again in the air and, held after that, opens the glider. A
 //! `move_to` over some time moves the source at one velocity; the rig sends no teleport, so one at
-//! once does not expand. A case that holds a hop plays on past its script, the source standing, for
+//! once does not expand. A step that waits for a moment of a scene's clock stands until the rig's
+//! clock is there: it reads zero where every platform starts its loop. A case that starts at a place
+//! of its own plays on the scenery of that place, the Locomotion Track's ([`super::scenery`]). A case that holds a hop plays on past its script, the source standing, for
 //! the file's `after_hold_ms`, as the live runner records it. The rig places no observer, so a step
 //! that lasts until the observer is at a distance (`aoi-exit`) does not expand, and the observer's
 //! tier is the case's for the whole run.
@@ -38,7 +40,10 @@ use std::sync::{Arc, LazyLock};
 
 use bevy::math::Vec3;
 
-use super::source::{Held, Key, Moved, Scenario, Track};
+use super::{
+    scenery::engine_place,
+    source::{Held, Key, Moved, Scenario, Track},
+};
 use crate::{
     link_cases::{self, Case, Reference, Step, Tier as CaseTier, SCENARIOS},
     link_sim::Net,
@@ -125,8 +130,15 @@ fn expand(
                     .into(),
             );
         }
-        if step.until_clock.is_some() {
-            return Err("a step that waits for a moment of a scene, and the rig runs none".into());
+        if let Some(clock) = step.until_clock {
+            let wait = (clock._at_ms - *at).rem_euclid(clock._every_ms);
+            out.held.push(Held {
+                from: *at / 1000.0,
+                to: (*at + wait) / 1000.0,
+                keys: keys.clone(),
+                walk: *walk,
+            });
+            *at += wait;
         }
         let outer = keys.len();
         for code in &step._keys {
@@ -245,9 +257,6 @@ pub(super) fn scenario(
     if case._real_realm {
         return Err("it runs on a deployed realm's own server and network".into());
     }
-    if case._start.is_some() {
-        return Err("it starts at a place of its own, and the rig's ground is flat".into());
-    }
     let net = case.net_live(reference)?;
     let mut timeline = timeline(script)?;
     if case.hold.is_some() {
@@ -260,7 +269,19 @@ pub(super) fn scenario(
     };
     let scenario = match track {
         Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
-        None => Scenario::timed(script, timeline.held, timeline.jumps, timeline.moves),
+        None => {
+            let walks = timeline.jumps.is_empty() && timeline.moves.is_empty();
+            let keys = Scenario::timed(script, timeline.held, timeline.jumps, timeline.moves);
+            match case._start {
+                Some(_) if !walks => {
+                    return Err("a jump or a move on the scenery, where the rig only walks".into())
+                }
+                Some(start) => {
+                    keys.on_scenery(engine_place(start._at), engine_place(start._look_at))
+                }
+                None => keys,
+            }
+        }
     };
     Ok((scenario.at_tier(tier), net))
 }
@@ -276,7 +297,7 @@ mod tests {
         dump,
         metrics::measure_from,
         rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
-        source::SOURCE_FRAME,
+        source::{SourceFrame, SOURCE_FRAME},
     };
 
     fn local() -> &'static Reference {
@@ -497,17 +518,10 @@ mod tests {
                 assert!(case._model_gap.is_some(), "{}: {why}", case.name);
             }
         }
-        for (name, why) in [
-            ("teleport-run", "teleport"),
-            ("ledge", "flat"),
-            ("stairs", "flat"),
-            ("platform-ride", "flat"),
-        ] {
+        for (name, why) in [("teleport-run", "teleport"), ("aoi-exit", "distance")] {
             let error = scenario(link_cases::find(name).unwrap(), None, local()).err();
             assert!(error.is_some_and(|error| error.contains(why)), "{name}");
         }
-        let error = timeline("platform-ride").err();
-        assert!(error.is_some_and(|error| error.contains("moment of a scene")));
         let mid = link_cases::find("clean-mid").unwrap();
         assert_eq!(scenario(mid, None, local()).unwrap().0.tier, Tier::Mid);
     }
@@ -560,6 +574,174 @@ mod tests {
         assert!((last.pos - first.pos).length() < 0.01);
         let farthest = shuttle.frames.iter().map(|f| (f.pos - first.pos).length());
         assert!((farthest.fold(0.0, f32::max) - 24.0).abs() < 0.02);
+    }
+
+    /// The source's play of the case `name`, and its frame at `after` seconds past the start of the
+    /// script's step `mark`.
+    fn on_scenery(name: &str) -> (Scenario, impl Fn(&str, f64) -> usize) {
+        let case = link_cases::find(name).unwrap();
+        let played = scenario(case, None, local()).unwrap().0;
+        assert!(played.has_scenery(), "{name}");
+        let marks = timeline(&case.script).unwrap().marks;
+        let at = move |mark: &str, after: f64| {
+            let (_, ms) = marks.iter().find(|(m, _)| m == mark).unwrap();
+            ((ms / 1000.0 + after) / SOURCE_FRAME).round() as usize
+        };
+        (played, at)
+    }
+
+    /// The highest the source stands from frame `from` to frame `to`.
+    fn highest(source: &Scenario, from: usize, to: usize) -> f32 {
+        let frames = source.frames[from..=to].iter();
+        frames.map(|f| f.pos.y).fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// The scripts of the platforms wait for a moment of a period a platform of the scene has.
+    #[test]
+    fn the_scripts_wait_for_the_platforms_own_periods() {
+        fn periods(steps: &[Step], out: &mut Vec<f64>) {
+            for step in steps {
+                out.extend(step.until_clock.map(|clock| clock._every_ms));
+                periods(&step.during, out);
+            }
+        }
+        let mut waits = Vec::new();
+        for steps in link_cases::spec().scripts.values() {
+            periods(steps, &mut waits);
+        }
+        assert!(!waits.is_empty());
+        let platforms = crate::replication_sim::scenery::platform_periods();
+        for wait in waits {
+            assert!(
+                platforms.iter().any(|every| (every - wait).abs() < 0.1),
+                "no platform comes round every {wait} ms: {platforms:?}"
+            );
+        }
+    }
+
+    /// The source steps onto the platforms, goes where they take it with no velocity of its own,
+    /// sends the velocity they carry it at, and steps off: the level one 20 m north and back, the
+    /// lift 6 m up and down, the turning one a turn about its centre.
+    #[test]
+    fn the_platforms_of_the_scene_carry_the_source() {
+        let (ride, at) = on_scenery("platform-ride");
+        let on = &ride.frames[at("ride", 0.5)];
+        assert!((on.pos.y - 0.3).abs() < 0.01, "{on:?}");
+        let carried = &ride.frames[at("ride", 5.0)];
+        assert_eq!(carried.vel, Vec3::ZERO);
+        assert!(
+            (carried.carry - Vec3::NEG_Z * 2.0).length() < 0.02,
+            "{carried:?}"
+        );
+        assert!(carried.ground.is_some() && carried.grounded);
+        let far = &ride.frames[at("ride", 10.0)];
+        assert!((on.pos.z - far.pos.z - 19.0).abs() < 1.5, "{on:?} {far:?}");
+        let end = ride.frames.last().unwrap();
+        assert!(end.pos.y < 0.01 && end.ground.is_none(), "{end:?}");
+        assert!((end.pos - ride.frames[0].pos).length() < 1.0, "{end:?}");
+
+        let (lift, at) = on_scenery("platform-lift");
+        let top = highest(&lift, at("ride", 0.0), at("wait-bottom", 0.0));
+        assert!((top - 6.3).abs() < 0.01, "{top} m");
+        let rising = &lift.frames[at("ride", 3.0)];
+        assert!((rising.carry - Vec3::Y * 1.5).length() < 0.02, "{rising:?}");
+        assert!(lift.frames.last().unwrap().pos.y < 0.01);
+
+        let (turning, at) = on_scenery("platform-rotate");
+        let (from, to) = (at("ride", 1.0), at("ride", 4.0));
+        let turned = turning.frames[to].yaw - turning.frames[from].yaw;
+        let turned = turned.to_degrees().rem_euclid(360.0);
+        // a quarter turn in 3 s, whichever way
+        assert!(
+            (turned - 90.0).abs() < 2.0 || (turned - 270.0).abs() < 2.0,
+            "{turned} degrees"
+        );
+        assert!(turning.frames[from..to].iter().all(|f| f.ground.is_some()));
+        assert!(turning.frames.last().unwrap().ground.is_none());
+    }
+
+    /// The source climbs the scene's steps and slopes, crosses its ridges, stops at its wall and
+    /// falls off its ledge, as the live clients' players do on the same scripts.
+    #[test]
+    fn the_source_moves_over_the_scenes_colliders() {
+        let (stairs, at) = on_scenery("stairs");
+        let landing = &stairs.frames[at("top1", 1.0)];
+        assert!((landing.pos.y - 1.8).abs() < 0.01, "{landing:?}");
+        let climbed: Vec<f32> = stairs.frames[at("walk-up", 0.0)..at("top1", 0.0)]
+            .iter()
+            .map(|f| f.pos.y)
+            .collect();
+        assert!(
+            climbed.windows(2).all(|w| w[1] > w[0] - 0.02),
+            "{climbed:?}"
+        );
+        assert!(stairs.frames[at("stop1", 1.0)].pos.y < 0.01);
+
+        let (slopes, at) = on_scenery("slopes");
+        let top = slopes.frames[at("top1", 0.5)].pos.y;
+        assert!((2.9..=3.3).contains(&top), "{top} m");
+        assert!(slopes.frames[at("stop1", 0.5)].pos.y < 0.01);
+        // a jog of 8 m/s goes up 10 degrees at 7.5 and down 20 at 9
+        let speed =
+            |mark: &str, after: f64| slopes.frames[at(mark, after)].vel.with_y(0.0).length();
+        assert!((speed("jog-up-10", 1.5) - 7.49).abs() < 0.05);
+        assert!(slopes.frames[at("jog-down-20", 1.0)].vel.y < -2.0);
+
+        let (bumps, at) = on_scenery("bumps");
+        let over = highest(&bumps, at("jog-out", 0.0), at("stop1", 0.0));
+        assert!((0.4..=0.75).contains(&over), "{over} m");
+        assert!(bumps.frames.last().unwrap().pos.y < 0.5);
+
+        let (wall, at) = on_scenery("wall");
+        let held = &wall.frames[at("jog-in", 2.4)];
+        assert!(held.vel.length() < 0.05, "{held:?}");
+        assert!((held.pos.x - 469.7).abs() < 0.02, "{held:?}");
+        let along = (wall.frames[at("end", 0.0)].pos.z - wall.frames[at("along", 0.0)].pos.z).abs();
+        assert!((1.0..=4.0).contains(&along), "{along} m along the wall");
+
+        let (ledge, at) = on_scenery("ledge");
+        assert!((ledge.frames[0].pos.y - 4.7).abs() < 0.01);
+        let fall: Vec<&SourceFrame> = ledge.frames[at("jog", 0.0)..]
+            .iter()
+            .filter(|f| !f.grounded)
+            .collect();
+        let secs = fall.len() as f64 * SOURCE_FRAME;
+        // 4.7 m at 10 m/s²
+        assert!((secs - 0.97).abs() < 0.05, "{secs} s in the air");
+        assert!(
+            fall.iter().any(|f| f.pos.y - f.terrain > 1.0),
+            "in the air to the sender"
+        );
+        assert!(ledge.frames.last().unwrap().pos.y < 0.01);
+    }
+
+    /// An observer that hears nothing past the source's stop at a wall runs its avatar on by the
+    /// client's own sweep, which stops it at the wall; over flat ground, without the wall's
+    /// collider, it ran on into the wall.
+    #[test]
+    fn a_run_on_stops_at_the_scenes_wall() {
+        use crate::link_sim::Stall;
+        let (wall, at) = on_scenery("wall");
+        let source = &wall.frames;
+        // the frame the source reaches the wall on, and a hole from just before it, while the
+        // source still jogs
+        let face = source[at("jog-in", 2.4)].pos.x;
+        let reached = source.iter().position(|f| f.pos.x > face - 0.02).unwrap();
+        let from = (source[reached].t - 0.1) * 1000.0;
+        let net = Net {
+            observer_stall: Some(Stall::once(from, from + 1200.0)),
+            ..Net::N0
+        };
+        let farthest = |mut receiver: CurrentReceiver| {
+            let recording = run(&wall, &net, Frames::at(60.0), 1, &mut receiver);
+            let until = source[at("stop1", 0.0)].t;
+            let drawn = recording.observer.iter().filter(|s| s.t < until);
+            drawn.map(|s| s.pos.x).fold(f32::NEG_INFINITY, f32::max)
+        };
+        let swept = farthest(CurrentReceiver::of(SOURCE_WALLET, &wall));
+        let through = farthest(CurrentReceiver::new(SOURCE_WALLET));
+        assert!(swept <= face + 0.05, "{swept} past the wall at {face}");
+        assert!(through > face + 0.3, "{through}: the hole draws no run-on");
     }
 
     fn spec_run_of(case: &'static Case, seed: u64) -> (Scenario, Net, Recording, Vec<String>) {
@@ -1150,7 +1332,7 @@ mod tests {
                     &net,
                     frames,
                     seed,
-                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
                 );
                 let m = measure_from(&recording, scenario.warm_up);
                 dump::write(

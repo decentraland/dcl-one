@@ -993,15 +993,14 @@
     {
       "name": "ledge",
       "about": "a jog west off the Locomotion Track's 4.7 m ledge and the fall from it",
-      "layers": ["live"],
+      "layers": ["ci", "live"],
       "up": {},
       "down": {},
       "livekit": {},
       "start": { "at": [456, 4.7, 668], "look_at": [356, 4.7, 668] },
       "tier": "near",
       "distance_m": 17,
-      "script": "ledge",
-      "model_gap": "the rig's ground is flat: it has no colliders to fall off"
+      "script": "ledge"
     },
     {
       "name": "platform-ride",
@@ -1014,8 +1013,7 @@
       "observer": { "at": [457, 4.7, 668.5], "look_at": [463, 1, 648] },
       "tier": "near",
       "distance_m": 27.8,
-      "script": "platform-ride",
-      "model_gap": "the rig plays its own platform scenario in its cells: it has no scene to step onto a platform of"
+      "script": "platform-ride"
     },
     {
       "name": "platform-walk",
@@ -1028,13 +1026,12 @@
       "observer": { "at": [457, 4.7, 668.5], "look_at": [463, 1, 648] },
       "tier": "near",
       "distance_m": 27.8,
-      "script": "platform-walk",
-      "model_gap": "the rig plays its own platform scenario in its cells: it has no scene to step onto a platform of"
+      "script": "platform-walk"
     },
     {
       "name": "platform-lift",
       "about": "a step onto a lift, 6 m up and down at 1.5 m/s, and a step off",
-      "layers": ["self-replica", "live"],
+      "layers": ["ci", "self-replica", "live"],
       "up": {},
       "down": {},
       "livekit": {},
@@ -1042,13 +1039,12 @@
       "observer": { "at": [457.5, 2, 656], "look_at": [466, 3, 644] },
       "tier": "near",
       "distance_m": 17.1,
-      "script": "platform-lift",
-      "model_gap": "the rig's platforms move on the flat only"
+      "script": "platform-lift"
     },
     {
       "name": "platform-rotate",
       "about": "a step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off",
-      "layers": ["self-replica", "live"],
+      "layers": ["ci", "self-replica", "live"],
       "up": {},
       "down": {},
       "livekit": {},
@@ -1056,13 +1052,12 @@
       "observer": { "at": [448, 0, 746], "look_at": [458, 1, 746] },
       "tier": "near",
       "distance_m": 11.3,
-      "script": "platform-rotate",
-      "model_gap": "the rig's platforms move in a straight line only"
+      "script": "platform-rotate"
     },
     {
       "name": "stairs",
       "about": "six 0.3 m steps up and down, at a walk and at a jog",
-      "layers": ["self-replica", "live"],
+      "layers": ["ci", "self-replica", "live"],
       "up": {},
       "down": {},
       "livekit": {},
@@ -1070,13 +1065,12 @@
       "observer": { "at": [444, 0, 678], "look_at": [452, 1, 689.5] },
       "tier": "near",
       "distance_m": 11.7,
-      "script": "stairs",
-      "model_gap": "the rig's ground is flat, with no colliders"
+      "script": "stairs"
     },
     {
       "name": "slopes",
       "about": "a jog up a 10° slope, down a 20° one, and up and down a 30° one",
-      "layers": ["self-replica", "live"],
+      "layers": ["ci", "self-replica", "live"],
       "up": {},
       "down": {},
       "livekit": {},
@@ -1084,13 +1078,12 @@
       "observer": { "at": [461, 3, 705.5], "look_at": [462, 1, 714] },
       "tier": "near",
       "distance_m": 16.0,
-      "script": "slopes",
-      "model_gap": "the rig's ground is flat, with no colliders"
+      "script": "slopes"
     },
     {
       "name": "bumps",
       "about": "a jog there and back and a walk over ridges 0.27 and 0.47 m high in turn, 2 m apart",
-      "layers": ["self-replica", "live"],
+      "layers": ["ci", "self-replica", "live"],
       "up": {},
       "down": {},
       "livekit": {},
@@ -1098,13 +1091,12 @@
       "observer": { "at": [459, 0, 753], "look_at": [459, 1, 763] },
       "tier": "near",
       "distance_m": 14.1,
-      "script": "bumps",
-      "model_gap": "the rig's ground is flat, with no colliders"
+      "script": "bumps"
     },
     {
       "name": "wall",
       "about": "a jog straight into a wall, held there, then into it at an angle and along it",
-      "layers": ["self-replica", "live"],
+      "layers": ["ci", "self-replica", "live"],
       "up": {},
       "down": {},
       "livekit": {},
@@ -1112,8 +1104,7 @@
       "observer": { "at": [464, 0, 743], "look_at": [469, 1, 757] },
       "tier": "near",
       "distance_m": 12.6,
-      "script": "wall",
-      "model_gap": "the rig's ground is flat, with no colliders"
+      "script": "wall"
     },
     {
       "name": "real-realm",

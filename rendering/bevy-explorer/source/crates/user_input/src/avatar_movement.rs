@@ -2,6 +2,7 @@ use std::f32::consts::TAU;
 
 use bevy::{
     diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, FrameCount, RegisterDiagnostic},
+    ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
     math::{DVec2, DVec3},
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -68,15 +69,11 @@ impl Plugin for AvatarMovementPlugin {
             ComponentPosition::EntityOnly,
         );
 
-        app.init_resource::<AvatarMovementInfo>();
+        init_player_step(app.world_mut());
         app.add_event::<PlayerTeleported>();
-        app.init_resource::<LastMovementStep>();
         app.register_diagnostic(reused_reply_diagnostic());
         app.register_required_components::<PrimaryUser, LocomotionSpeeds>();
         app.register_required_components::<RendererSceneContext, MovementPeriod>();
-        app.init_resource::<CollisionPush>();
-        app.init_resource::<CentralCollisions>();
-        app.init_resource::<PenetrationBounds>();
         app.init_resource::<SceneDrivenAnimationFeedback>();
 
         app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
@@ -106,11 +103,7 @@ impl Plugin for AvatarMovementPlugin {
         app.add_systems(
             PostUpdate,
             (
-                apply_rotation,
-                apply_ground_collider_movement,
-                resolve_collisions,
-                apply_impulses,
-                apply_movement,
+                player_step(),
                 record_own_movement,
                 accumulate_movement_periods,
             )
@@ -118,6 +111,31 @@ impl Plugin for AvatarMovementPlugin {
                 .in_set(PostUpdateSets::PlayerUpdate),
         );
     }
+}
+
+/// The engine's step of the local player on a frame: it takes the facing its controller scene sent,
+/// the move of the ground it stands on, the way out of the colliders that reached it and the
+/// scenes' pushes, then sweeps the velocity the controller asks for through the scenes' colliders
+/// and finds the ground under it. [`AvatarMovementPlugin`] runs it every frame; the replication rig
+/// (`avatar`'s `replication_sim`) runs it for its sending player, so both move one way.
+pub fn player_step() -> ScheduleConfigs<ScheduleSystem> {
+    (
+        apply_rotation,
+        apply_ground_collider_movement,
+        resolve_collisions,
+        apply_impulses,
+        apply_movement,
+    )
+        .chain()
+}
+
+/// The resources [`player_step`] keeps of its own between frames.
+pub fn init_player_step(world: &mut World) {
+    world.init_resource::<AvatarMovementInfo>();
+    world.init_resource::<LastMovementStep>();
+    world.init_resource::<CollisionPush>();
+    world.init_resource::<CentralCollisions>();
+    world.init_resource::<PenetrationBounds>();
 }
 
 /// The speeds the active locomotion settings give; a speed they leave unset is the player's own

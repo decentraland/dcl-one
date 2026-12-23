@@ -756,7 +756,7 @@ fn print_cell(
     runs: &[(u64, Frames)],
 ) -> (Metrics, String) {
     let m = measure_cell(dump_as, scenario, net, runs, || {
-        let receiver = CurrentReceiver::new(SOURCE_WALLET).with_edges(edges);
+        let receiver = CurrentReceiver::of(SOURCE_WALLET, scenario).with_edges(edges);
         if scenario.clips_over_pulse {
             receiver.with_pulse_clips()
         } else {
@@ -1126,6 +1126,74 @@ shared_cells! {
     glide_clean_shared: Scenario::glide(), Net::N0 => [Latency(165.0), LagPeak(211.6), Peak(17.4), WeightsP95(0.556), ClipOffset(145.8), DvEvents(1.13), PerceivedDv(0.637), TakeOffLag(2.04), GravityLow(-0.646), TempoHigh(1.07)];
     platform_ride_clean_shared: Scenario::platform_ride(false), Net::N0 => [Latency(180.0), LagPeak(210.2), DvEvents(0.557), TempoHigh(1.07)];
     platform_walk_clean_shared: Scenario::platform_walk(), Net::N0 => [Latency(165.0), LagPeak(202.3), ClipOffset(200.0), DvEvents(0.966), DvStrictRate(6.00), PerceivedDv(0.594), GhostMove(1.0), RestDrift(1.45), TempoHigh(1.08)];
+}
+
+/// The shared spec's case `name` of the environment as the spec run plays it: its key script on
+/// the scenery it names ([`Scenario::on_scenery`]).
+fn on_scenery(name: &str) -> Scenario {
+    let case = crate::link_cases::find(name).unwrap_or_else(|| panic!("no case `{name}`"));
+    let local = crate::link_cases::reference("local").expect("the local reference");
+    let (scenario, _) = super::spec_run::scenario(case, None, local)
+        .unwrap_or_else(|why| panic!("case `{name}`: {why}"));
+    assert!(scenario.has_scenery(), "case `{name}`");
+    scenario
+}
+
+/// Cells of the environment's cases, each under a network of the rig's. The observer's client has
+/// the scenery too, so its run-ons past the newest state go through the colliders by the client's
+/// own sweep.
+macro_rules! scenery_cells {
+    ($($name:ident: $case:literal, $net:expr => [$($miss:ident($worst:expr)),*];)*) => {
+        /// The cases the cells below play.
+        const ON_SCENERY: &[&str] = &[$($case),*];
+
+        $(
+            #[test]
+            fn $name() {
+                hold(
+                    stringify!($name),
+                    on_scenery($case),
+                    $net,
+                    &RUNS,
+                    &[$((Miss::$miss, $worst)),*],
+                );
+            }
+        )*
+    };
+}
+
+scenery_cells! {
+    ledge_scenery_clean: "ledge", Net::N0 => [Latency(165.0), VelocityJumps(1.01), DvEvents(1.36), DvStrictRate(6.00), PerceivedDv(0.794), TempoHigh(1.07)];
+    ledge_scenery_n1: "ledge", Net::N1 => [Latency(175.0), DvEvents(1.43), DvStrictRate(10.0), PerceivedDv(1.04), TempoHigh(1.08)];
+    platform_ride_scenery_clean: "platform-ride", Net::N0 => [Latency(165.0), LagPeak(221.1), ClipOffset(66.7), DvEvents(0.928), PerceivedDv(1.38), GravityLow(-0.627), Backward(1.0), GhostMove(2.0), RestDrift(3.37)];
+    platform_ride_scenery_n1: "platform-ride", Net::N1 => [Latency(160.0), LagPeak(209.4), ClipOffset(66.7), DvEvents(0.798), PerceivedDv(1.46), GravityLow(-0.639), Backward(1.0), GhostMove(2.0), RestDrift(3.64)];
+    platform_walk_scenery_clean: "platform-walk", Net::N0 => [Latency(155.0), LagPeak(221.1), ClipOffset(66.7), DvEvents(1.20), PerceivedDv(1.38), GravityLow(-0.580), GhostMove(1.0), RestDrift(3.37), TurnOver(7.65), TurnLag(42.4)];
+    platform_walk_scenery_n1: "platform-walk", Net::N1 => [Latency(150.0), LagPeak(209.4), ClipOffset(69.4), DvEvents(1.32), PerceivedDv(1.46), GravityLow(-0.599), GhostMove(1.0), RestDrift(3.64), Heading(0.346), TurnLag(40.7)];
+    platform_lift_scenery_clean: "platform-lift", Net::N0 => [Latency(170.0), LagPeak(221.8), ClipOffset(100.0), DvEvents(1.30), PerceivedDv(1.39), GhostMove(1.0), RestDrift(2.85)];
+    platform_lift_scenery_n1: "platform-lift", Net::N1 => [Latency(165.0), LagPeak(205.8), ClipOffset(100.0), DvEvents(1.13), PerceivedDv(1.08), GhostMove(1.0), RestDrift(3.01)];
+    platform_rotate_scenery_clean: "platform-rotate", Net::N0 => [LagPeak(201.3), Extrapolating(15.5), DvEvents(0.969), PerceivedDv(1.25), TakeOffLag(1.01), Heading(0.258), TurnLag(48.7), TempoHigh(1.09)];
+    platform_rotate_scenery_n1: "platform-rotate", Net::N1 => [LagPeak(209.0), Extrapolating(15.7), DvEvents(1.10), PerceivedDv(1.32), GravityLow(-0.758), GhostMove(1.0), RestDrift(0.990), Heading(0.0534), TempoHigh(1.10)];
+    stairs_scenery_clean: "stairs", Net::N0 => [Peak(20.8), Jerks(2.0), VelocityJumps(1.02), ClipOffset(100.0), DvEvents(1.48), SpeedModulationMax(13.2), PerceivedDv(0.768), StopBack(2.55), TakeOffLag(17.5), TakeOffDip(54.6), GravityLow(-0.185), GravityHigh(1.31), GhostMove(1.0), RestDrift(1.79), TurnLag(40.4), TempoHigh(1.08)];
+    stairs_scenery_n1: "stairs", Net::N1 => [Latency(150.0), Peak(22.4), Jerks(2.0), VelocityJumps(1.11), ClipOffset(100.0), DvEvents(1.62), SpeedModulationMax(19.9), PerceivedDv(0.818), TakeOffLag(17.5), TakeOffDip(54.5), GravityLow(-0.164), GravityHigh(1.93), GhostMove(2.0), RestDrift(1.69), TurnLag(33.6), TempoHigh(1.07)];
+    slopes_scenery_clean: "slopes", Net::N0 => [Latency(170.0), Peak(5.07), VelocityJumps(1.29), DvSmooth(0.544), DvEvents(2.27), DvStrictRate(3.15), DvSeenRate(1.37), PerceivedDv(1.26), TakeOffLag(72.0), GhostMove(3.0), RestDrift(1.84), TempoHigh(1.06)];
+    slopes_scenery_n1: "slopes", Net::N1 => [Latency(160.0), VelocityJumps(1.00), DvSmooth(0.555), DvEvents(1.75), DvStrictRate(3.20), DvSeenRate(1.57), PerceivedDv(1.16), TakeOffLag(72.0), GhostMove(3.0), RestDrift(1.75), TempoHigh(1.06)];
+    bumps_scenery_clean: "bumps", Net::N0 => [Latency(155.0), Peak(6.45), VelocityJumps(1.44), ClipOffset(100.0), DvEvents(1.89), DvStrictRate(1.42), PerceivedDv(1.14), TakeOffLag(15.0), GravityLow(-0.765), GhostMove(1.0), RestDrift(0.845), TempoHigh(1.07)];
+    bumps_scenery_n1: "bumps", Net::N1 => [Latency(150.0), Peak(5.77), VelocityJumps(1.43), ClipOffset(100.0), DvEvents(1.88), DvStrictRate(0.937), PerceivedDv(1.17), StopBack(0.978), TakeOffLag(15.0), GravityLow(-0.782), GhostMove(2.0), RestDrift(1.01), TempoHigh(1.06)];
+    wall_scenery_clean: "wall", Net::N0 => [Latency(165.0), VelocityJumps(1.04), DvSmooth(0.496), DvEvents(1.55), DvStrictRate(4.74), DvSeenRate(0.789), PerceivedDv(0.996), Heading(0.935), TempoHigh(1.07)];
+    wall_scenery_n1: "wall", Net::N1 => [Latency(170.0), VelocityJumps(1.28), DvSmooth(0.460), DvEvents(1.62), DvStrictRate(3.85), DvSeenRate(1.56), PerceivedDv(1.26), Heading(0.943), TurnLag(30.4), TempoHigh(1.08)];
+}
+
+/// Every case of the spec that starts at a place of its own has a cell.
+#[test]
+fn every_case_on_the_scenery_has_a_cell() {
+    for case in &crate::link_cases::spec().cases {
+        assert_eq!(
+            case._start.is_some(),
+            ON_SCENERY.contains(&case.name.as_str()),
+            "{}",
+            case.name
+        );
+    }
 }
 
 fn every_scenario() -> [Scenario; 18] {

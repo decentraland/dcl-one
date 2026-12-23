@@ -157,13 +157,17 @@ impl Plugin for PlayerMovementPlugin {
         add_playback_systems(app);
         // The scenes' colliders are only in the Explorer. Without them a run-on past the newest
         // state goes through whatever is in its way.
-        app.add_systems(
-            Update,
-            slide_remote_run_ons
-                .after(advance_remote_playheads)
-                .before(sample_remote_poses),
-        );
+        add_run_on_sweep(app);
     }
+}
+
+pub(crate) fn add_run_on_sweep(app: &mut App) {
+    app.add_systems(
+        Update,
+        slide_remote_run_ons
+            .after(advance_remote_playheads)
+            .before(sample_remote_poses),
+    );
 }
 
 pub(crate) fn add_playback_systems(app: &mut App) {

@@ -1469,6 +1469,7 @@ dependencies = [
  "texture_camera",
  "tokio",
  "ui_core",
+ "user_input",
  "wallet",
 ]
 

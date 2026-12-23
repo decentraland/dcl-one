@@ -125,21 +125,37 @@ that reference adds it.
 | `glide` | On a jog, a jump, an air jump, the glider open for 1.8 s and closed in the air | CI, live |
 | `turn-into-jump` | A jog that turns 90° as it jumps and 90° again near the landing | CI |
 | `teleport-run` | A jog moved 20 m aside at once, and back, with the key held | CI, live |
-| `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | live |
-| `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI (the rig's own `platform_ride`), self replica, live |
-| `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI (the rig's own `platform_walk`), self replica, live |
-| `platform-lift` | A step onto a lift, 6 m up and down at 1.5 m/s, and a step off | self replica, live |
-| `platform-rotate` | A step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off | self replica, live |
-| `stairs` | Six 0.3 m steps up and down, at a walk and at a jog | self replica, live |
-| `slopes` | A jog up a 10° slope, down a 20° one, and up and down a 30° one | self replica, live |
-| `bumps` | A jog there and back and a walk over ridges 0.27 and 0.47 m high in turn, 2 m apart | self replica, live |
-| `wall` | A jog straight into a wall, held there, then into it at an angle and along it | self replica, live |
+| `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | CI, live |
+| `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI, self replica, live |
+| `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI, self replica, live |
+| `platform-lift` | A step onto a lift, 6 m up and down at 1.5 m/s, and a step off | CI, self replica, live |
+| `platform-rotate` | A step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off | CI, self replica, live |
+| `stairs` | Six 0.3 m steps up and down, at a walk and at a jog | CI, self replica, live |
+| `slopes` | A jog up a 10° slope, down a 20° one, and up and down a 30° one | CI, self replica, live |
+| `bumps` | A jog there and back and a walk over ridges 0.27 and 0.47 m high in turn, 2 m apart | CI, self replica, live |
+| `wall` | A jog straight into a wall, held there, then into it at an angle and along it | CI, self replica, live |
 
 The cases from `ledge` down meet scenery of the Locomotion Track, the scene of the `local` reference, so they
 play only there. Its platforms start each round trip at a multiple of their period (22 s across, 11 s for the
 lift) of the wall clock, and wait at the start for 1 and 2 s: the scripts step on in that wait. The turning
-one never stops: at a multiple of its 12 s it has a side to the player, and the script steps on then. The rig has no colliders: it plays the
-two level platforms with scenarios of its own, and the others name that in `model_gap`.
+one never stops: at a multiple of its 12 s it has a side to the player, and the script steps on then.
+
+The rig plays them on the scene's colliders. `track-geometry.json` holds every box of the scene and the path
+of each platform, written from the scene's own source, so no number of it is typed twice:
+
+```sh
+(cd movement-scene && pnpm install)
+node local-harness/replication/track-geometry.mjs <sdk7-test-scenes>/scenes/20,40-locomotion-track          # write
+node local-harness/replication/track-geometry.mjs <sdk7-test-scenes>/scenes/20,40-locomotion-track --check  # compare
+```
+
+The source moves by the client's own step of the local player (`player_step` in `crates/user_input`: the
+carry of a platform, the way out of a collider, the sweep, the ground), and the observer's run-ons through
+the same colliders by the client's own sweep. What asks for the player's velocity in a client is the movement
+scene, which runs in a scene runtime; the rig stands in for its ground half
+(`crates/avatar/src/replication_sim/walker.rs`) with its constants, which a test compares. So a run of the
+rig differs from a live one where the scene misses a frame: a live player's climb or landing can then run a
+frame long. The rig's clock reads zero where every platform starts its round trip.
 `cargo test -p avatar --lib -- in_the_spec` fails when a network or a scenario of the rig is missing here.
 
 A play of a case against the reference `production` adds its `path_ms` to the sender's uplink, the
@@ -261,7 +277,7 @@ way to the observer shows at the next delta, as on the live rig, not after a sec
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
 model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport
-(`teleport-run`), or a start at a place of its own (`ledge` and the other cases of scenery). A
+(`teleport-run`). A
 case's `model_gap` is printed beside its runs. Each run is written as `<case>__60fps_s<seed>.jsonl`:
 
 ```sh
