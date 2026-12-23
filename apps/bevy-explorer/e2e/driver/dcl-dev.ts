@@ -161,12 +161,14 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
 
 /** A build that names dcl.dev as its gateway asks first whether its link is trusted: this run made
  *  the link. The answer is for this launch only. */
-async function acceptOwnLink(page: Console): Promise<void> {
+/** Get past the start screen's warning about a link that sets its own servers. */
+export async function acceptOwnLink(page: Console): Promise<void> {
   const { hud } = new Explorer(page)
   const advanced = { name: 'Advanced', role: 'button' }
   await hud.wait(advanced, { state: 'actionable', timeoutMs: 30_000 })
   await hud.click(advanced)
-  await hud.click({ name: 'Continue anyway', role: 'button' })
+  // it comes up under the pointer, and a click is refused while its hover fades in
+  await until(() => hud.click({ name: 'Continue anyway', role: 'button' }), () => true, { timeoutMs: 30_000, intervalMs: 100, what: 'the click on Continue anyway' })
 }
 
 export async function readBuild(folder: string): Promise<BuildInfo | undefined> {
