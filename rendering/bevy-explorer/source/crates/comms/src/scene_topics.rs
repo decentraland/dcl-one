@@ -75,11 +75,6 @@ pub fn is_topic_frame(data: &[u8]) -> bool {
         && data.len() <= MAX_TOPIC_MESSAGE_BYTES
 }
 
-/// Whether a scene's message is a string, which only the deprecated `MessageBus` sends.
-pub fn is_string_frame(data: &[u8]) -> bool {
-    data.first() == Some(&(CommsMessageType::String as u8))
-}
-
 fn subscribe_scene_topics(mut commands: Commands, mut events: EventReader<RpcCallEvent>) {
     for ev in events.read() {
         if let (RpcOrigin::Scene { entity, hash }, RpcCall::SubscribeSceneTopics { sender }) =

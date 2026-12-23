@@ -2051,9 +2051,6 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene it is dropped. The flag is true only while that room is connected. A client's room carries
   the scene the player is in. In a local preview or a world with one scene it carries every scene
   of the realm.
-- **In a scene with a server, a client sends its binary scene messages to the server alone and
-  its message bus strings to every player**. The strings are the SDK's
-  deprecated `MessageBus`, which keeps working from player to player.
 - **Native HUD preferences are persisted by the engine** (`hud-prefs.json`), because CEF's
   `localStorage` does not survive.
 - **Web is Chrome only.**
