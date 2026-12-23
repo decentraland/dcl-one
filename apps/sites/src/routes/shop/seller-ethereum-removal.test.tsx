@@ -16,6 +16,7 @@ import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import type { EthereumPurchase } from "@/features/shop/market/ethereum/venue";
 import { createManaListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import * as manageCache from "@/features/shop/seller/lib/manage-cache";
 import { mountShop } from "./market-test-harness";
 
 // The store is tested over a chain in market/ethereum/actions.test.ts. Here: what the page hands it, and what it shows of it.
@@ -158,6 +159,69 @@ describe("when an email account takes its listing on Ethereum down from its own 
     await waitFor(() => expect(handed()).toBeDefined());
     expect(handed()!.action.args.trade.signature).toBe(second.signature);
     expect(second.signature).not.toBe(first.signature);
+  });
+
+  /** Two signed listings of the parcel, the second at 7 MANA; the Shop's token names the first. */
+  async function two(wallet: FakeWallet) {
+    const [first, made] = [await signedListing(wallet), await createManaListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: BOOK.land, tokenId: ID, chainId: CHAIN.ETHEREUM }, priceWei: 7n * 10n ** 18n, expiresAtMs: LISTED_UNTIL })];
+    const second = { ...made, id: "old-2", contract: MARKET } as Trade;
+    const rows = [rowOf(wallet), rowOf(wallet, { id: "order-2", tradeId: "old-2", price: MANA(7) })];
+    const trades: FakeRoute[] = [reads(first), { method: "GET", path: /^\/v1\/trades\/old-2$/, reply: () => ({ body: { ok: true, data: second } }) }];
+    return { first, second, rows, trades };
+  }
+
+  it.each([
+    ["failed", { kind: "failed", reason: "rejected", steps: [{ step: "unlist", state: "waiting" }] }],
+    ["was lost", { kind: "unconfirmed" }],
+  ])("should send the listing chosen now, not the one whose removal %s before", async (_, ended) => {
+    const wallet = account();
+    const { first, second, rows, trades } = await two(wallet);
+    const view = mount(wallet, [nfts(parcel(wallet)), book(...rows), ...trades]);
+    fireEvent.click((await confirm()).getAllByRole("radio")[0]!);
+    await waitFor(() => expect(handed()?.action.args.trade.signature).toBe(first.signature));
+    show({ send: ended, review: null });
+    view.setHost({});
+    await waitFor(() => expect(screen.queryByTestId("shop-remove-confirm")).toBeNull());
+    // Reviewed again: nothing is under way.
+    show();
+    view.setHost({ provider: () => wallet });
+    fireEvent.click((await confirm()).getAllByRole("radio")[1]!);
+    await waitFor(() => expect(handed()!.action.args.trade.signature).toBe(second.signature));
+    fireEvent.click((await confirm()).getByRole("button", { name: "Remove listing" }));
+    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(handed()!.action.args.trade.signature).toBe(second.signature);
+  });
+
+  it("should show the price of the listing it removes while the Shop still names one already removed", async () => {
+    const wallet = account();
+    const { rows, trades } = await two(wallet);
+    mount(wallet, [nfts(parcel(wallet)), book(rows[1]!), ...trades]);
+    const dialog = await confirm();
+    expect(dialog.getByText("7")).toBeInTheDocument();
+    expect(dialog.queryByText("5")).toBeNull();
+  });
+
+  it("should not call the token off sale while another listing of it is live", async () => {
+    const wallet = account();
+    const { rows, trades } = await two(wallet);
+    let listed = rows;
+    const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: listed, total: listed.length } }) };
+    const patched = vi.spyOn(manageCache, "patchManageCaches");
+    const view = mount(wallet, [nfts(parcel(wallet)), orders, ...trades]);
+    fireEvent.click((await confirm()).getAllByRole("radio")[0]!);
+    await waitFor(() => expect(handed()).toBeDefined());
+    show({ send: { kind: "sending", steps: [{ step: "unlist", state: "waiting" }] }, mustStayOpen: true });
+    view.setHost({});
+    await screen.findByRole("dialog", { name: "Removing your listing" });
+    // The list is read again meanwhile, and shows only the other one.
+    listed = rows.slice(1);
+    await act(async () => void (await view.client.invalidateQueries()));
+    show({ done: { kind: "unlisted", steps: [] } });
+    view.setHost({ provider: () => wallet });
+    await screen.findByTestId("shop-remove-done");
+    expect(view.client.getQueryData(["cancelled-listings"])).toEqual(["old-1"]);
+    expect(patched).not.toHaveBeenCalled();
+    patched.mockRestore();
   });
 
   it("should say that somebody else's token isn't the account's to take off sale", async () => {

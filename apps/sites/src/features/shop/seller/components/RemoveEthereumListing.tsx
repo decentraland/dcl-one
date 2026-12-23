@@ -9,10 +9,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { parseManaWei } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
 import { listingLabel } from "../../market/components/AssetTile";
-import { formatDate, useRelaysOnly } from "../../market/components/kit";
+import { formatDate, ManaAmount, manaNetworkOf, useRelaysOnly } from "../../market/components/kit";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { useEthereumAction } from "../../market/components/useEthereumAction";
@@ -20,7 +21,7 @@ import { listingRemoval } from "../../market/ethereum/actions";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../../market/ethereum/venue";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
-import { liveOrders, orderKey, sameOrder, type SellerOrder } from "../../market/purchase/ownListing";
+import { listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, type SellerOrder } from "../../market/purchase/ownListing";
 import { patchManageCaches } from "../lib/manage-cache";
 import { usePreparedListing } from "../lib/usePreparedListing";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
@@ -49,7 +50,8 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   const gone = !!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice));
   const older = !!selected && !selected.tradeId;
   const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account);
-  const listing = prepared.kind === "ready" ? prepared.listing : null;
+  // The one read for the listing chosen now: a choice just changed has none yet.
+  const listing = prepared.kind === "ready" && prepared.listing.id === selected?.tradeId ? prepared.listing : null;
   const reviewed = useMemo<Removal | null>(() => {
     const action = listing && selected && account ? listingRemoval(listing.trade, token, account) : null;
     return action && selected ? { purchase: { kind: "action", chainId: token.chainId, action, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }, order: selected } : null;
@@ -59,8 +61,8 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   // It stays on the removal it started: the account's list stops showing it meanwhile.
   const { action: removal, view, done, under, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "unlist", done: "unlisted", feeTestId: "shop-remove-fee", onClose, env });
   useKeptScreen(keep, under);
-  const only = orders.length <= 1;
   const removedId = done ? (removal?.order.tradeId ?? null) : null;
+  const only = orders.every((row) => row.tradeId === removedId);
   useEffect(() => {
     if (!removedId) return;
     markListingCancelled(qc, removedId);
@@ -104,7 +106,11 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
               ? { text: <>{named} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</> }
               : null;
   const choices = multiple ? <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} /> : null;
-  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple ? listingLabel(token) : null} />;
+  // The price of the listing being removed. The token's own may be another one's, until the Shop catches up.
+  const removing = removal ? parseManaWei(removal.order.price) : null;
+  const shown = listingOf(token, () => false);
+  const tokens = token.isOnSale && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
+  const asset = <TokenAsset token={token} price={multiple ? null : removing !== null ? <ManaAmount wei={removing} network={manaNetworkOf(token.chainId)} /> : tokens} />;
   const shell = { title: "Remove listing", subject: name, testId: "shop-remove", onClose: close, phase: "review", status: "" };
   if (block)
     return (
@@ -120,7 +126,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
     );
   // The listing is confirmed only under the sign-in it was read with: signed in anew since, it is read again.
   const confirm = () => {
-    if (prepared.kind !== "ready") return;
+    if (prepared.kind !== "ready" || !removal || !selected || !sameOrder(removal.order, selected)) return;
     if (!prepared.signedIn()) return again();
     void view.confirm();
   };
