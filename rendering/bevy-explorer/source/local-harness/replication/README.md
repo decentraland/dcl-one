@@ -43,7 +43,8 @@ cannot model of a case; one that still runs is read with that limit, which the r
 the recording's `.meta.json`. A field the file does not define fails the parse.
 
 A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
-case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
+case has one. A script's step presses `keys`, taps one (down for the file's `tap_ms`, which every layer
+reads), waits `ms`, plays steps `during` it, or moves the
 player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
 speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
 (world metres, `z` north), and `observer` where a live run stands the observer of it; absent, the live
@@ -271,7 +272,8 @@ cargo test -p avatar --lib replication_sim::cells::looped -- --ignored --nocaptu
 
 To read the rig's runs with the analyzers of the other layers, set `REPLICATION_SIM_DUMP` to a
 directory (a relative one from this workspace, `rendering/bevy-explorer/source`, where these
-commands run): each run of each cell is written there as a self-replica recording
+commands run): each run of each cell, but the bad network's and the one stamped on
+arrival, is written there as a self-replica recording
 (`<cell>__<fps>fps_s<seed>.jsonl`, `<cell>_looped__…` for a looped cell; format in
 `crates/avatar/src/replication_sim/dump.rs`), with the rig's own measures of the run in its
 footer, and each cell also prints its 60 fps run's report as an `fps60 <cell> | …` line beside the
@@ -283,9 +285,16 @@ The spec run plays the cases of `cases.json` as the live tools play them: each h
 the case, its key script (`s62`, `j4p`) expanded step by step as the live drivers press the keys,
 its length and its tier, at 60 observer frames a second. The keys move the source at the movement
 scene's walk, jog and sprint with the camera facing north, `Space` jumps, jumps again in the air and
-opens the glider, and a `move_to` moves the source at one velocity; it starts at 20 m/s², and turning and
-stopping in the frame the keys change, as the live clients' players move; the cells' scenarios
-keep turning and slowing at 20 m/s². The source plays under the movement scene, its clips on
+opens the glider, and a `move_to` moves the source at one velocity. On the ground each axis moves on
+its own, as in the movement scene (`horizontal.ts`): a held one speeds up at 20 m/s², 25 once keys
+have been held a while, and keeps its speed when its key flips sign; a released one stops at once.
+So a reversal takes one frame, and a turn from one axis to the other starts from rest. The cells'
+scenarios keep turning and slowing at 20 m/s². In the air every source, the cells' included, moves as
+in the scene (`vertical.ts`, `horizontal.ts`), at the numbers the rig reads from its `constants.ts` as
+it compiles: a held key slows the rise and the fall half as much, so a tap from standing rises 1.34 m
+and lands after 0.77 s; an air jump waits 0.32 s from the first press, holds the height for 0.2 s and
+launches at 8 m/s along the keys; the glider opens 0.52 s after the air jump's press at the soonest.
+The source plays under the movement scene, its clips on
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
 movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.
@@ -325,7 +334,7 @@ different measures, so compare a live session on the parcel with the rig on `s62
 `s62`.
 
 On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
-either side: its jumps on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
+either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
 as_the_local_sessions_do`).
 
 A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's
@@ -362,7 +371,8 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 14
    scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
    self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
-   sessions do. A cell under a case of `cases.json` (`clean` among the four) runs only when
+   sessions do. The page asks before it takes either from a link; the recorder answers that gate
+   for these two values and stops at any other. A cell under a case of `cases.json` (`clean` among the four) runs only when
    `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the
    scene animation, as the live clients' does, so the clip and its speed go in its Pulse inputs
    and a stop lost on the way to the ghost shows at the next delta. Without it the clips go in

@@ -1,6 +1,6 @@
 //! The spec run: the cases of the shared case spec (`local-harness/replication/cases.json`, read
 //! through [`crate::link_cases`]) played as the live tools play them, each with its own network on
-//! each hop ([`Case::net`]), its key script, its length and its tier, so the rig's runs compare with
+//! each hop ([`Case::net_live`]), its key script, its length and its tier, so the rig's runs compare with
 //! the live clients' case by case. The cells keep their own scenarios and are untouched by it.
 //!
 //! A key script's steps expand as the live drivers play them ([`timeline`]): a step marks its
@@ -9,6 +9,8 @@
 //! movement scene's speeds, with the camera facing north, and it stops in the frame they are
 //! released, under the movement scene's clips on Pulse ([`Scenario::keys`]); `ControlLeft` toggles
 //! the walk, and `Space` jumps, jumps again in the air and, held after that, opens the glider. A
+//! tap takes no time of the steps after it, where the live drivers release the key first, so the keys
+//! of a step that follows a tap at once go down `tap_ms` later live, and up at the same moment. A
 //! `move_to` over some time moves the source at one velocity; the rig sends no teleport, so one at
 //! once does not expand. A step that waits for a moment of a scene's clock stands until the rig's
 //! clock is there: it reads zero where every platform starts its loop. A case that starts at a place
@@ -60,7 +62,7 @@ const JUMP: &str = "Space";
 #[derive(Debug, Default)]
 pub(super) struct Timeline {
     pub held: Vec<Held>,
-    /// When the jump key goes down, seconds.
+    /// When the jump key is tapped, seconds.
     pub jumps: Vec<f64>,
     /// The stretches over which the engine moves the player.
     pub moves: Vec<Moved>,
@@ -142,11 +144,7 @@ fn expand(
         }
         let outer = keys.len();
         for code in &step._keys {
-            let key = key(code)?;
-            if key == Key::Jump {
-                out.jumps.push(*at / 1000.0);
-            }
-            keys.push(key);
+            keys.push(key(code)?);
         }
         if let Some(to) = step.move_to {
             if to.ms <= 0.0 {
@@ -737,11 +735,11 @@ mod tests {
         use crate::link_sim::Stall;
         let (wall, at) = on_scenery("wall");
         let source = &wall.frames;
-        // the frame the source reaches the wall on, and a hole from just before it, while the
-        // source still jogs
+        // the frame the source reaches the wall on, and a hole from then: the last state before it
+        // left within a send's 0.1 s before, while the source still jogged
         let face = source[at("jog-in", 2.4)].pos.x;
         let reached = source.iter().position(|f| f.pos.x > face - 0.02).unwrap();
-        let from = (source[reached].t - 0.1) * 1000.0;
+        let from = source[reached].t * 1000.0;
         let net = Net {
             observer_stall: Some(Stall::once(from, from + 1200.0)),
             ..Net::N0
@@ -780,7 +778,7 @@ mod tests {
             &net,
             frames,
             seed,
-            &mut CurrentReceiver::new(SOURCE_WALLET),
+            &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
         );
         let m = measure_from(&recording, scenario.warm_up);
         let lines = dump::lines(&case.name, &scenario, &net, frames, seed, &recording, &m);
@@ -923,7 +921,7 @@ mod tests {
                 &net,
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::new(SOURCE_WALLET),
+                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             found.extend(holes(&recording).into_iter().map(|hole| (seed, hole)));
         }
@@ -1025,6 +1023,7 @@ mod tests {
                 t_play: None,
                 playback: None,
                 ground: None,
+                grounded: f.grounded,
                 pair: None,
             })
             .collect();
@@ -1161,7 +1160,7 @@ mod tests {
                 &net,
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::new(SOURCE_WALLET),
+                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             let (n, s) = analyzer_jumps(&recording);
             jumps += n;
@@ -1186,7 +1185,7 @@ mod tests {
         let (scenario, net) = scenario(clean, None, local()).unwrap();
         let mut off: Vec<f64> = (1..=seeds("clean"))
             .flat_map(|seed| {
-                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
+                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
                 analyzer_window(&run(&scenario, &net, Frames::at(60.0), seed, &mut receiver)).off
             })
             .collect();
@@ -1273,7 +1272,7 @@ mod tests {
                     &net,
                     Frames::at(60.0),
                     seed,
-                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
                 ))
             })
             .collect();
@@ -1296,7 +1295,7 @@ mod tests {
                     net,
                     Frames::at(60.0),
                     seed,
-                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                    &mut CurrentReceiver::of(SOURCE_WALLET, scenario),
                 );
                 analyzer_window(&recording).k as f64 * GRID * 1000.0
             })
@@ -1356,6 +1355,12 @@ mod tests {
             .ok()
             .map(|s| s.parse().expect("REPLICATION_SIM_SEEDS is a count"));
         let only = env_list("REPLICATION_SIM_CASES");
+        for name in only.iter().flatten() {
+            assert!(
+                link_cases::find(name).is_some(),
+                "REPLICATION_SIM_CASES: `{name}` is no case of cases.json"
+            );
+        }
         let script = std::env::var("REPLICATION_SIM_SCRIPT")
             .ok()
             .filter(|s| !s.is_empty());

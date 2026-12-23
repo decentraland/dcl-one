@@ -13,6 +13,7 @@
     }
   },
   "after_hold_ms": 9000,
+  "tap_ms": 80,
   "scripts": {
     "s62": [
       { "mark": "stand", "ms": 3000 },

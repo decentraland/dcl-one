@@ -15,11 +15,9 @@
 //! - the platforms' scene ticks every frame, for exactly the frame's length, so the carry is the
 //!   platform's own velocity; [`super::scene_ticks`] then gives the sender what a live client reads
 //!   of it, some of whose ticks are answered a frame late;
-//! - in the air the player's own speed changes at the ground's acceleration, not at the scene's
-//!   lower one with its drag;
 //! - there are no jumps, no slide down a face too steep to stand on and no landing stun: no case of
 //!   the environment has one;
-//! - the start-up, the facing's turn and the clips are the rig's own for every key script
+//! - the facing's turn and the clips are the rig's own for every key script
 //!   ([`super::source`]).
 //!
 //! [`scenery`]: super::scenery
@@ -646,8 +644,6 @@ mod tests {
             env!("DCL_ONE_ROOT"),
             "/rendering/bevy-explorer/source/movement-scene/src/vertical.ts"
         ));
-        assert!(CONSTANTS.contains("GRAVITY = Vector3.scale(Vector3.Down(), 10.0)"));
-        assert_eq!(GRAVITY, 10.0);
         // the number `source` gives the constant `name`
         let of = |source: &str, name: &str| -> f32 {
             let start = format!("const {name} = ");

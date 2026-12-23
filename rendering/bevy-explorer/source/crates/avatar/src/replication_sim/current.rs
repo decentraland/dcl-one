@@ -136,12 +136,6 @@ impl CurrentReceiver {
         Self::on(sender, false)
     }
 
-    /// The receive path of `scenario`'s observer: with the scenery the player is on, when it is on
-    /// one ([`Scenario::on_scenery`]).
-    pub fn of(sender: Address, scenario: &Scenario) -> Self {
-        Self::on(sender, scenario.has_scenery())
-    }
-
     fn on(sender: Address, scenery: bool) -> Self {
         let clock = Instant::now();
         let mut app = App::new();
@@ -205,11 +199,18 @@ impl CurrentReceiver {
         }
     }
 
-    /// This receive path on a Pulse server that carries the scene-driven animation: it takes the
-    /// clips its Pulse states bring.
-    pub fn with_pulse_clips(mut self) -> Self {
-        self.app.insert_resource(PulseCarriesSceneAnimation(true));
-        self
+    /// The receive path for the player of wallet `sender` in `scenario`: with the scenery the
+    /// player is on, when it is on one ([`Scenario::on_scenery`]), and on a Pulse server that
+    /// carries the scene-driven animation, when the scenario's does
+    /// ([`Scenario::clips_over_pulse`]), taking the clips its Pulse states bring.
+    pub fn of(sender: Address, scenario: &Scenario) -> Self {
+        let mut receiver = Self::on(sender, scenario.has_scenery());
+        if scenario.clips_over_pulse {
+            receiver
+                .app
+                .insert_resource(PulseCarriesSceneAnimation(true));
+        }
+        receiver
     }
 
     /// This receive path drawing its pairs with `edges`, as `/remote_playback edges` sets them.
