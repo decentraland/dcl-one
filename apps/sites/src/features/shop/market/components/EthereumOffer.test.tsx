@@ -143,7 +143,7 @@ describe("the wallet an offer is held to", () => {
     await mount();
     await type();
     await waitFor(() => expect(sendButton()).toBeEnabled());
-    // An order of ETH that ends meanwhile reads the review again.
+    // Whatever reads the review again meanwhile, as an offer that changed does.
     api.open.mockImplementationOnce(async () => {
       show({ review: { ...REVIEW, fee: { likely: 2n * 10n ** 15n, max: 4n * 10n ** 15n } } });
       return 0n;
