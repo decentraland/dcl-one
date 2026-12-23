@@ -22383,11 +22383,11 @@
     },
     {
       "path": "library/ui/components/Chip/Chip.module.css",
-      "sha256": "19c20ba8d0749ba41e8f5909bb4db8047d9e036b6f08e82571de913235a94945"
+      "sha256": "928d4d12544df93df9d599a27abc610e01603826da4ed8ed9fa541217a1f78a3"
     },
     {
       "path": "library/ui/components/Chip/Chip.tsx",
-      "sha256": "60ca725e344042680d3eed6ebcf5e306d9e2c5cc0c520c8a2adc1d7fa324b4db"
+      "sha256": "3e913726f2c7cccd3df6ad68435a0f07036d4d6d9b89ceb25961af531e2bcbaf"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",

@@ -657,7 +657,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
           )}
         </section>
       ) : isEmpty ? (
-        <section className={shared.panel} data-testid="collection-no-items">
+        <section className={`${shared.panel} ${detail.fill}`} data-testid="collection-no-items">
           <h2 className={shared.panelTitle}>{t('linked_collection.no_results.title')}</h2>
           <p className={shared.panelText}>{t('linked_collection.no_results.description')}</p>
         </section>
