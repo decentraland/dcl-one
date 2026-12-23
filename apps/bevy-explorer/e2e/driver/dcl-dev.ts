@@ -49,6 +49,8 @@ export interface DclDevClient extends ScenarioClient {
 }
 
 export interface DclDevOptions {
+  /** What the guest is called; `e2etester` by default. */
+  guestName?: string
   /** A build folder to serve; the live page by default. */
   app?: string
   slot: Slot
@@ -142,7 +144,7 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
       signal: options.signal
     })
     explorer = new Explorer(console_)
-    await explorer.hudLogin(buildAuthIdentity(slot.guestKey), { guest: true, name: 'e2etester', look: 1 })
+    await explorer.hudLogin(buildAuthIdentity(slot.guestKey), { guest: true, name: options.guestName ?? 'e2etester', look: 1 })
     await explorer.hud.wait(JUMP_IN, { state: 'actionable', timeoutMs: 90_000 })
     const facts = { target: server ? 'app' : 'deployed', ...(await readFacts(explorer, live, build)), browser: console_.product, guest: slot.reused ? 'reused' : 'new' } as const
     options.signal?.throwIfAborted()
@@ -165,9 +167,8 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
   }
 }
 
-/** A build that names dcl.dev as its gateway asks first whether its link is trusted: this run made
- *  the link. The answer is for this launch only. */
-/** Get past the start screen's warning about a link that sets its own servers. */
+/** Get past the start screen's question whether a link that sets its own servers is trusted: this
+ *  run made the link. The answer is for this launch only. */
 export async function acceptOwnLink(page: Console): Promise<void> {
   const { hud } = new Explorer(page)
   const advanced = { name: 'Advanced', role: 'button' }

@@ -315,6 +315,172 @@ describe('when a scenario runs', () => {
   })
 })
 
+describe('when a scenario opens another player', () => {
+  const WORLD = { name: 'flagtag', realm: 'flagtag.dcl.eth' }
+  let engine: FakeEngine
+  let friend: FakeEngine
+  let closed: string[]
+  let result: RunResult
+  /** What opens the friend; it is in its lobby at once. */
+  let open: (name: string, signal: AbortSignal) => Promise<ScenarioClient>
+  const run = (scenario: Omit<Scenario, 'name'>): Promise<RunResult> => runScenario(defineScenario({ name: 'meet', ...scenario }), engine.client, { hold: 'skip', open: (name, signal) => open(name, signal) })
+
+  beforeEach(() => {
+    engine = new FakeEngine()
+    friend = new FakeEngine()
+    closed = []
+    engine.client.close = async () => void closed.push('player')
+    friend.client.close = async () => void closed.push('friend')
+    open = async () => friend.client
+  })
+
+  describe('and both go to a world', () => {
+    beforeEach(async () => {
+      result = await run({
+        async run({ enter, open, phase }) {
+          await enter(WORLD)
+          const other = await open('friend')
+          await phase('meet', {}, () => other.enter(WORLD).then(() => {}))
+        }
+      })
+    })
+
+    it("should take the friend there without a phase of the friend's own", () => {
+      assert.equal(result.error, undefined)
+      assert.deepEqual([names(result.phases), friend.realmName], [['enter flagtag', 'meet'], 'flagtag.dcl.eth'])
+    })
+
+    it('should close both', () => {
+      assert.deepEqual(closed.sort(), ['friend', 'player'])
+    })
+  })
+
+  describe('and the friend says something that is waited for', () => {
+    let said: readonly string[]
+
+    beforeEach(async () => {
+      await run({
+        async run({ enter, open }) {
+          await enter(WORLD)
+          said = (await open('friend')).lines(/hello/)
+          engine.say('hello from the player')
+          friend.say('hello from the friend')
+        }
+      })
+    })
+
+    it("should give the friend's lines alone", () => {
+      assert.deepEqual(said, ['hello from the friend'])
+    })
+  })
+
+  for (const [what, happen, why] of [
+    ['crashes', () => ((friend.gone = true), friend.say('Inspector.targetCrashed', 'crash')), /^friend: .*the page crashed/],
+    ['panics', () => friend.say("thread 'main' panicked at src/a.rs:1"), /^friend: the engine panicked/],
+    ['is refused a file', () => friend.say('failed to retrieve `https://dcl.example/contents/a`: server responded with status 429'), /too many requests/]
+  ] as const) {
+    describe(`and the friend's client ${what} while the player only waits`, () => {
+      beforeEach(async () => {
+        result = await run({
+          async run({ enter, open, phase }) {
+            await enter(WORLD)
+            await open('friend')
+            setTimeout(happen, 5)
+            await phase('wait', {}, () => new Promise(() => {}))
+          }
+        })
+      })
+
+      it('should fail at once, say whose it was and close both', () => {
+        assert.match((result.error as Error).message, why)
+        assert.deepEqual(closed.sort(), ['friend', 'player'])
+      })
+    })
+  }
+
+  describe('and the friend does not arrive', () => {
+    beforeEach(async () => {
+      Object.assign(engine.console, { evidence: async () => ({ console: ['the player'] }) })
+      Object.assign(friend.console, { evidence: async () => ({ console: ['the friend'] }) })
+      result = await run({
+        async run({ enter, open }) {
+          await enter(WORLD)
+          await (await open('friend')).enter({ ...WORLD, title: /another scene/ })
+        }
+      })
+    })
+
+    it('should name the friend and the trip', () => {
+      assert.match((result.error as Error).message, /^friend, enter flagtag: /)
+    })
+
+    it('should keep what both pages said', () => {
+      assert.deepEqual(result.files, { 'console.txt': 'the player\n', 'friend-console.txt': 'the friend\n' })
+    })
+  })
+
+  describe('and the run ends while the friend still opens', () => {
+    let gaveUp: boolean
+
+    beforeEach(async () => {
+      gaveUp = false
+      open = (_, signal) =>
+        new Promise((_, reject) =>
+          signal.addEventListener('abort', () => {
+            gaveUp = true
+            reject(new Error('given up'))
+          })
+        )
+      result = await run({
+        timeoutMs: 500,
+        async run({ enter, open }) {
+          await enter(WORLD)
+          await open('friend')
+        }
+      })
+    })
+
+    it('should give the opening up', () => {
+      assert.match((result.error as Error).message, /"meet" to finish/)
+      assert.deepEqual([gaveUp, closed], [true, ['player']])
+    })
+  })
+
+  describe('and it undoes a change of the friend', () => {
+    let openThen: boolean
+
+    beforeEach(async () => {
+      await run({
+        async run({ enter, open, restore }) {
+          await enter(WORLD)
+          await open('friend')
+          restore(async () => void (openThen = !closed.includes('friend')))
+        }
+      })
+    })
+
+    it('should undo it before the friend leaves', () => {
+      assert.equal(openThen, true)
+    })
+  })
+
+  describe('and there is one of that name', () => {
+    beforeEach(async () => {
+      result = await run({
+        async run({ enter, open }) {
+          await enter(WORLD)
+          await open('friend')
+          await open('friend')
+        }
+      })
+    })
+
+    it('should fail', () => {
+      assert.match((result.error as Error).message, /there is a player "friend" already/)
+    })
+  })
+})
+
 describe('when the command line gives parameters', () => {
   let scenario: Scenario
 
