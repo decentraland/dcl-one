@@ -1203,6 +1203,15 @@ describe("the token route (one existing copy)", () => {
       expect(manage.textContent).toContain("You own this");
     });
 
+    it("takes what it listed on Ethereum off sale where it can send there, without editing its price", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true, { chainId: 1, network: "ETHEREUM" }) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(await within(manage).findByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+    });
+
     describe("while the web Shop lets email accounts trade their resales (dapps-shop-email-trading)", () => {
       const trading = { "dapps-shop-email-trading": true };
       beforeEach(() => {
