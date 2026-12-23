@@ -101,7 +101,8 @@ node.
   change goes on with it when the last pass is at most five minutes old. A
   pass that waits for content or a pass that fails starts the hour again.
   That includes a failure of the write that would accept the smaller
-  manifest.
+  manifest. On a node that syncs, every takeover of the sync lease, by any
+  process, is followed by a pass that waits for content.
 - The sync guard reads the configuration of the process that runs the job. In
   a fleet where that process does not sync while another one does, the job
   can publish before the sync finishes.
