@@ -14,19 +14,30 @@ use super::CoreState;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileReport {
-    pub checked: usize,
     pub updated: usize,
+    pub ens: Lookups,
+    pub dcl: Lookups,
+}
+
+/// The worlds asked about at one name authority.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Lookups {
+    pub checked: usize,
     pub unresolved: usize,
 }
 
 impl ReconcileReport {
-    /// A few unanswered names are normal. When most go unanswered the authority is down.
+    /// A few unanswered names are normal. When most of an authority's go unanswered it is down.
     pub(super) fn check_outcome(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.unresolved * 2 <= self.checked,
-            "world owners unresolved for {} of {} worlds",
-            self.unresolved,
-            self.checked
+            [self.ens, self.dcl]
+                .iter()
+                .all(|names| names.unresolved * 2 <= names.checked),
+            "world owners unresolved for {} of {} ENS and {} of {} DCL NAME worlds",
+            self.ens.unresolved,
+            self.ens.checked,
+            self.dcl.unresolved,
+            self.dcl.checked
         );
         Ok(())
     }
@@ -180,13 +191,18 @@ async fn reconcile_page(
         let Some(holder) = holders.remove(world.key()) else {
             continue;
         };
-        report.checked += 1;
+        let names = if world.is_ens_world() {
+            &mut report.ens
+        } else {
+            &mut report.dcl
+        };
+        names.checked += 1;
         let holder = match holder {
             Ok(Some(holder)) => holder,
             Ok(None) => continue,
             Err(error) => {
                 tracing::warn!(%world, %error, "world owner unresolved; stored owner kept");
-                report.unresolved += 1;
+                names.unresolved += 1;
                 continue;
             }
         };

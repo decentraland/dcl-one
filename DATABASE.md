@@ -2355,7 +2355,8 @@ See the [quota plan measurements](METRICS.md#wallet-presence-and-world-quota-loo
 The leased `worlds-quota` pass runs at startup and every twelve hours. A pass
 that could not check most wallets, or stopped after five failures in a row,
 fails and runs again within ten minutes, keeping the blocks it did not verify.
-Owner reconciliation does the same when most names stay unresolved. With
+Owner reconciliation does the same when most names of one authority, ENS or DCL
+NAMEs, stay unresolved. With
 unlimited storage allowances it first checks whether `worlds.quota_blocks`
 contains any rows. An empty table ends the pass before the catalogue scan.
 Both quota and owner reconciliation read local scenes in pages of 256 world

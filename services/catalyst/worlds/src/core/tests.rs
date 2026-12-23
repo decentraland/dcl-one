@@ -8640,62 +8640,73 @@ async fn a_quota_pass_cut_short_fails_after_lifting_the_blocks_it_verified() {
     )
     .await;
     let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
-    let mut wallets = (1..=7).map(|n| Address::parse(&format!("0x{n:040x}")).unwrap());
-    let verified = wallets.next().unwrap();
-    let mut unchecked = Vec::new();
-    for wallet in wallets {
-        f.allowance.set(&wallet, None);
-        unchecked.push(wallet.as_str().to_string());
-    }
-    sqlx::query(
-        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) \
-         SELECT wallet, $2, $2 FROM unnest($1::text[]) AS wallet",
-    )
-    .bind(
-        std::iter::once(verified.as_str().to_string())
-            .chain(unchecked.clone())
-            .collect::<Vec<_>>(),
-    )
-    .bind(old)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-
-    let error = f.state.quota_pass().await.unwrap_err().to_string();
-    assert!(error.contains("6 of 7 wallets unchecked"), "{error}");
-    let kept: Vec<String> =
-        sqlx::query_scalar("SELECT wallet FROM worlds.quota_blocks ORDER BY wallet")
-            .fetch_all(&f.pool)
-            .await
-            .unwrap();
-    assert_eq!(kept, unchecked);
-
-    for wallet in &unchecked {
-        f.allowance
-            .set(&Address::parse(wallet).unwrap(), Some(1000));
-    }
-    f.state.quota_pass().await.unwrap();
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
-        .fetch_one(&f.pool)
+    let wallet = |n: i32| Address::parse(&format!("0x{n:040x}")).unwrap();
+    // Five failures in a row among few, then most wallets without five in a row.
+    for (checked, failing) in [(12, vec![8, 9, 10, 11, 12]), (5, vec![1, 2, 4])] {
+        for n in &failing {
+            f.allowance.set(&wallet(*n), None);
+        }
+        sqlx::query(
+            "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) \
+             SELECT wallet, $2, $2 FROM unnest($1::text[]) AS wallet",
+        )
+        .bind(
+            (1..=checked)
+                .map(|n| wallet(n).as_str().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .bind(old)
+        .execute(&f.pool)
         .await
         .unwrap();
-    assert_eq!(left, 0);
+
+        let error = f.state.quota_pass().await.unwrap_err().to_string();
+        let expected = format!("{} of {checked} wallets unchecked", failing.len());
+        assert!(error.contains(&expected), "{error}");
+        let kept: Vec<String> =
+            sqlx::query_scalar("SELECT wallet FROM worlds.quota_blocks ORDER BY wallet")
+                .fetch_all(&f.pool)
+                .await
+                .unwrap();
+        let unchecked: Vec<_> = failing.iter().map(|n| wallet(*n)).collect();
+        assert_eq!(
+            kept,
+            unchecked.iter().map(|w| w.as_str()).collect::<Vec<_>>()
+        );
+
+        for wallet in &unchecked {
+            f.allowance.set(wallet, Some(1000));
+        }
+        f.state.quota_pass().await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
     database.drop().await;
 }
 
 #[test]
 fn a_few_unresolved_names_do_not_fail_the_owner_reconcile() {
-    let outcome = |checked, unresolved| {
+    let lookups = |(checked, unresolved)| super::owners::Lookups {
+        checked,
+        unresolved,
+    };
+    let passes = |ens, dcl| {
         super::owners::ReconcileReport {
-            checked,
             updated: 0,
-            unresolved,
+            ens: lookups(ens),
+            dcl: lookups(dcl),
         }
         .check_outcome()
+        .is_ok()
     };
-    assert!(outcome(0, 0).is_ok());
-    assert!(outcome(10, 5).is_ok());
-    assert!(outcome(10, 6).is_err());
+    assert!(passes((0, 0), (0, 0)));
+    assert!(passes((10, 5), (10, 5)));
+    assert!(!passes((0, 0), (10, 6)));
+    assert!(!passes((100, 0), (90, 90)), "one authority is down");
+    assert!(!passes((90, 90), (100, 0)), "one authority is down");
 }
 
 #[tokio::test]
@@ -9091,7 +9102,10 @@ async fn the_owner_reconcile_follows_a_name_transfer() {
     ens.set_down(true);
 
     let report = super::owners::reconcile_owners(&f.state).await.unwrap();
-    assert!(report.updated >= 1 && report.unresolved >= 1, "{report:?}");
+    assert!(
+        report.updated >= 1 && report.ens.unresolved >= 1,
+        "{report:?}"
+    );
     assert_eq!(
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(new.address.as_str())

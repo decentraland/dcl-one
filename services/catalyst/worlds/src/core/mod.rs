@@ -106,7 +106,7 @@ pub use upload_limits::UploadLimits;
 /// Rows per multi-row access-log INSERT; the drain takes whatever is queued up to this.
 const ACCESS_LOG_BATCH: usize = 256;
 
-/// The first retry of a failed owner or quota pass.
+/// The longest wait before a failed owner or quota pass is repeated.
 const MAINTENANCE_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// `WORLDS_OWNER_RECONCILE_INTERVAL_SECS`' default: 12 h, as the upstream's job.

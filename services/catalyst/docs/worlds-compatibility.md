@@ -317,7 +317,7 @@ A difference not listed here is a gap, not a decision.
 - **Owner reconcile.** `worlds.owner` is rewritten from the name authority
   every `WORLDS_OWNER_RECONCILE_INTERVAL_SECS` (default 12 hours, as
   upstream) for worlds with a locally published scene, ENS worlds
-  included. A pass that leaves most names unresolved runs again within
+  included. A pass that leaves most ENS or most DCL NAMEs unresolved runs again within
   ten minutes. A previous holder the world's access setting no longer admits
   is removed from the world's live rooms, as it is when a new holder's
   publish replaces the stored owner.

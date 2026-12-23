@@ -255,7 +255,7 @@ async fn owner_reconcile_shares_errors_and_records_unresolved_names() {
         .await
         .unwrap();
     assert_eq!(
-        (report.checked, report.updated, report.unresolved),
+        (report.dcl.checked, report.updated, report.dcl.unresolved),
         (1, 0, 1)
     );
     assert!(
