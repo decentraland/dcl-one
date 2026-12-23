@@ -166,8 +166,9 @@ describe("when an email account manages a LAND it rents out", () => {
 
   it("should offer no removal of a sale signed with the older marketplace", async () => {
     manage(parcelResult({ order: { ...saleOrder("5000000000000000000"), tradeId: undefined } as never }));
-    expect(await screen.findByRole("button", { name: "Remove listing" })).toBeDisabled();
+    expect(await screen.findByText(/on sale with an older kind of listing, so it can't be removed from this account\./)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Remove listing" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove listing|Edit listing/ })).toBeNull();
   });
 
   it("should offer to read the contract again when it couldn't", async () => {

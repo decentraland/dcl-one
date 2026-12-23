@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], held: {} as { lessor: string | null; until: bigint; index: bigint; time: bigint }, nonces: ["0", "1", "4"], allowed: true, owner: "" }));
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], held: {} as { lessor: string | null; until: bigint; index: bigint; time: bigint }, nonces: ["0", "1", "4"], allowed: true, unread: false, owner: "" }));
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
 vi.mock("../market/ethereum/useEthereumPurchase", async (original) => ({
   ...(await original<object>()),
@@ -16,7 +16,7 @@ vi.mock("../market/ethereum/useEthereumPurchase", async (original) => ({
 vi.mock("../market/ethereum/chain", async (original) => ({ ...(await original<object>()), headBlock: async () => 100n }));
 vi.mock("../market/ethereum/venue", async (original) => ({ ...(await original<object>()), rentedAssetAt: async () => s.held }));
 vi.mock("./rentals", async (original) => ({ ...(await original<object>()), readRentalNonces: async () => s.nonces }));
-vi.mock("../market/lib/trades", async (original) => ({ ...(await original<object>()), hasApproval: async () => s.allowed }));
+vi.mock("../market/lib/trades", async (original) => ({ ...(await original<object>()), hasApproval: async () => { if (s.unread) throw new Error("no answer"); return s.allowed; } }));
 vi.mock("../market/lib/rpc", async (original) => ({ ...(await original<object>()), readContract: async () => s.owner }));
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
@@ -55,13 +55,15 @@ function manage(result = parcelResult({ owner: OWNER }), answers: Record<string,
     "POST /shop-api/v1/rentals-listings": (request) => (posted.push(JSON.parse(String(request.body))), answer()),
     ...answers,
   });
+  const queries = new QueryClient();
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queries}>
       <ShopHarness session="web2" account={OWNER} host={{ identity: testIdentity(OWNER, YEAR), provider: () => wallet }} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/manage`} route="/shop/token/:contractAddress/:tokenId/manage">
         <ManageAsset client={client} loadTiles={async () => ({ tiles: sampleTiles(), lastModified: null })} />
       </ShopHarness>
     </QueryClientProvider>,
   );
+  return queries;
 }
 async function fill(price = "5", button = "List for rent") {
   fireEvent.click(await screen.findByRole("button", { name: button }));
@@ -84,7 +86,7 @@ beforeEach(() => {
   sign.mockReset();
   sign.mockImplementation(async (typed) => key.signTypedData(typed as never));
   const view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["allow-rentals"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmFee: vi.fn() };
-  Object.assign(s, { view, seen: [], held: { lessor: null, until: 0n, index: 4n, time: NOW }, nonces: ["0", "1", "4"], allowed: true, owner: OWNER });
+  Object.assign(s, { view, seen: [], held: { lessor: null, until: 0n, index: 4n, time: NOW }, nonces: ["0", "1", "4"], allowed: true, unread: false, owner: OWNER });
   posted = [];
   answer = () => ({ status: 201, body: { ok: true, data: rentalListing({ status: "open" }) } });
   primeRemoteFlags(ON);
@@ -248,6 +250,20 @@ describe("when an email account puts its LAND up for rent", () => {
     fireEvent.click(dialog.getByRole("button", { name: allowed ? "List for rent" : "Allow" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
+  it("should keep the permission it read when reading it again fails on the review", async () => {
+    const queries = manage();
+    await fill();
+    const review = within(await screen.findByTestId("shop-rent-out-confirm"));
+    s.unread = true;
+    await act(async () => {
+      await queries.refetchQueries({ queryKey: ["rentals-approval"] });
+      // The page hears of it a tick later.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(queries.getQueryCache().find({ queryKey: ["rentals-approval"], exact: false })?.state.status).toBe("error");
+    expect(review.getByRole("button", { name: "List for rent" })).toBeEnabled();
   });
 
   it("should not list an Estate with no parcels", async () => {

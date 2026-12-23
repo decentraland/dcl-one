@@ -162,6 +162,9 @@ export default function ManageAsset(props: ManageAssetProps) {
     asset.reload();
   };
 
+  // An email account takes down only a signed listing: the older marketplace's isn't sent from here.
+  const olderSale = sendsHere && !!order && !order.tradeId;
+
   // The listing shows what the chain did once the node read it: asked for as it ends, and shown as it is known.
   const settled = ({ kind, rental: of }: { kind: RentalTxKind; rental: RentalListing }) =>
     void (kind === "claim" ? waitUntilClaimed(of, result.nft, { client: props.client, ...props.timing?.poll }) : waitUntilRentalChangesStatus(of.id, "cancelled", { client: props.client, ...props.timing?.poll })).then(asset.reload, asset.reload);
@@ -253,11 +256,7 @@ export default function ManageAsset(props: ManageAssetProps) {
           <section className="shop-land-box" aria-labelledby="shop-land-sell">
             <div className="shop-land-box__head">
               <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
-              {sendsHere && order && !order.tradeId && !locked ? (
-                <Button size="sm" variant="secondary" disabled title="It's on sale with an older kind of listing, so it can't be removed from this account.">
-                  Remove listing
-                </Button>
-              ) : sendsHere && order && !locked ? (
+              {olderSale && !locked ? null : sendsHere && order && !locked ? (
                 <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
                   Remove listing
                 </Button>
@@ -283,6 +282,7 @@ export default function ManageAsset(props: ManageAssetProps) {
                 </div>
               </div>
             ) : null}
+            {olderSale ? <p className="shop-land-page__sub">It&apos;s on sale with an older kind of listing, so it can&apos;t be removed from this account.</p> : null}
           </section>
 
           <RentBox

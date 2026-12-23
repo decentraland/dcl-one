@@ -80,8 +80,9 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done]);
   // Somebody can rent it right before its removal: the contract, as it is after, says so.
+  const looksAgain = !!done && !claim && !!held && !!account && isEthereumChain(chainId);
   const after = useResource(
-    done && !claim && held && account && isEthereumChain(chainId)
+    looksAgain
       ? async () => {
           for (let i = 0; i < 5; i++) {
             const now = await rentedAssetAt({ contract, tokenId: BigInt(tokenId), lessor: account }, chainId, await headBlock(chainId), pause);
@@ -98,7 +99,7 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
   const named = <strong>{asset.name}</strong>;
   const finish = () => onClose(true);
 
-  if (done && !claim && (after.status === "idle" || after.status === "loading"))
+  if (looksAgain && (after.status === "idle" || after.status === "loading"))
     return (
       <DialogShell title="Remove rental listing" subject={asset.name} testId={testId} busy={false} onClose={finish} phase="done" status="Checking the rental…">
         <ProcessingBody text="Checking the rental…" />
@@ -118,7 +119,7 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
   if (done)
     return (
       <DialogShell title={claim ? "LAND claimed back!" : "Listing removed!"} titleIcon={<GeneralVerified size={32} />} subject={asset.name} testId={testId} busy={false} onClose={finish} phase="done" status={claim ? `${asset.name} is back in your account.` : `Rental listing removed for ${asset.name}.`}>
-        <TokenDoneBody testId={`${testId}-done`} text={claim ? <>{named} is back in your account.</> : <>Your open rental listings of {named} are removed, so nobody can rent it from them. They can still show in the Shop for a few minutes.{after.status === "error" ? " We couldn't check whether someone rented it right before: look at its page in a few minutes." : null}</>}>
+        <TokenDoneBody testId={`${testId}-done`} text={claim ? <>{named} is back in your account.</> : <>Your open rental listings of {named} are removed, so nobody can rent it from them. They can still show in the Shop for a few minutes.{after.status !== "ready" ? " We couldn't check whether someone rented it right before: look at its page in a few minutes." : null}</>}>
           <DialogCtas stack>
             {view.txUrl ? (
               <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
