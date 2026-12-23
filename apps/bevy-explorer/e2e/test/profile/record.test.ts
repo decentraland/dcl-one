@@ -5,7 +5,7 @@ import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import type { Phase } from '../../driver/run-scenario.ts'
-import { engineDigest, invalidity, machine, makeRecord, type RunRecord } from '../../profile/record.ts'
+import { differences, engineDigest, invalidity, machine, makeRecord, type RunRecord } from '../../profile/record.ts'
 import { growthLines, summary } from '../../profile/summary.ts'
 
 type Values = Record<string, number | null>
@@ -45,6 +45,18 @@ describe('when a record is made', () => {
   it('should not name the machine, its user or a folder of theirs', () => {
     const text = JSON.stringify(record([phase('at plaza', { engineMiB: 400 })]))
     for (const name of [hostname(), userInfo().username, homedir()]) assert.ok(!text.includes(name), name)
+  })
+})
+
+describe('when records are set side by side', () => {
+  const built = (optimized: boolean | null): RunRecord => record([phase('at plaza')], { client: { optimized } as RunRecord['client'] })
+
+  it('should tell an optimized build from one that is not', () => {
+    assert.deepEqual(differences([built(true), built(false)]), ['optimized: yes / no'])
+  })
+
+  it('should not take a folder that does not say for a difference', () => {
+    assert.deepEqual(differences([built(true), built(null), built(true)]), [])
   })
 })
 

@@ -39,6 +39,25 @@ export function plainName(name: string): string {
   return out.replace(/::(?=::|$)/g, '').replace(/::\{(?:closure|shim)[^}]*\}/g, '').replace(/::(?=::|$)/g, '')
 }
 
+/** `plainName`, with the types a generic function was made for by their last names: `a::run<b::C<D>>`
+ *  is `a::run<C>`. */
+export function nameWithTypes(name: string): string {
+  const plain = plainName(name)
+  const text = name.replace(/\[[0-9a-f]{8,16}\]/g, '')
+  let at = text.startsWith('<') ? closing(text, 0) + 1 : 0
+  while (at < text.length && !(text[at] === '<' && closing(text, at) === text.length - 1)) at = text[at] === '<' ? closing(text, at) + 1 : at + 1
+  if (at >= text.length) return plain
+  const types: string[] = []
+  let from = at + 1
+  for (let index = from; index < text.length; index++) {
+    if (text[index] === '<' && index > at) index = closing(text, index)
+    if (text[index] !== ',' && index !== text.length - 1) continue
+    types.push(plainName(text.slice(from, index).trim()).split('::').at(-1)!)
+    from = index + 1
+  }
+  return `${plain}<${types.join(', ')}>`
+}
+
 /** For a line of text: `a::b::C::run` is `a: C::run`, and `a::b::run` is `a: run`. */
 export function shortName(plain: string): string {
   const crate = crateOf(plain)

@@ -40,11 +40,11 @@ interface Client {
   marks?: [string, number][]
 }
 
-/** A run with one phase, from 0 to 1,000 ms, and one frame that takes from 100 to 300. */
+/** A run with one phase, from 0 to 330 ms, and one frame that takes from 100 to 300. */
 function run({ engine, renderer, others = [], gpu = timeline(), frames = [50, 100, 300, 310], marks }: Client): Trace {
   const { from, to } = phaseMarks(0)
   return {
-    marks: new Map((marks ?? [[from, 0], [to, 1000]]).map(([name, at]) => [name, at * MS])),
+    marks: new Map((marks ?? [[from, 0], [to, 330]]).map(([name, at]) => [name, at * MS])),
     frames: new Map([[renderer.id, frames.map((at) => at * MS)]]),
     threads: [engine, renderer, ...others],
     gpu
@@ -93,6 +93,59 @@ describe('when a slow frame is explained', () => {
 
     it('should charge the renderer, not the engine that waited for it', () => {
       assert.deepEqual(shares(phase), { 'renderer: wgpu::compile': 90, 'nobody: nothing was working': 10 })
+    })
+  })
+
+  describe('and the engine only seemed to be busy for longer', () => {
+    beforeEach(() => {
+      renderer = thread(2, [[0, [RENDER]], [100, [RENDER, 'wgpu::compile']], [180, IDLE], [2000, IDLE]])
+    })
+
+    describe('and it waited for tasks that nobody was at', () => {
+      beforeEach(() => {
+        engine = thread(1, [[0, [UPDATE]], [100, [UPDATE, system('world::spread'), PARK]], [300, IDLE], [2000, IDLE]])
+        phase = explain(run({ engine, renderer }), [{ name: 'a' }]).phases[0]!
+      })
+
+      it('should charge the renderer while it worked, and say who waited after', () => {
+        assert.deepEqual(shares(phase), { 'renderer: wgpu::compile': 40, 'engine: world::spread (waiting)': 60 })
+      })
+    })
+
+    describe('and it was inside the browser, which may be a wait', () => {
+      beforeEach(() => {
+        engine = thread(1, [[0, [UPDATE]], [100, [UPDATE, '(program)']], [300, IDLE], [2000, IDLE]])
+        phase = explain(run({ engine, renderer }), [{ name: 'a' }]).phases[0]!
+      })
+
+      it('should charge the renderer while it worked', () => {
+        assert.deepEqual(shares(phase), { 'renderer: wgpu::compile': 40, 'engine: inside the browser': 60 })
+      })
+    })
+  })
+
+  describe('and one system runs for two types', () => {
+    const prepare = (type: string): string => system(`bevy_render::prepare_assets<${type}>`)
+
+    beforeEach(() => {
+      engine = thread(1, [[0, [UPDATE]], [100, [UPDATE, prepare('bevy_render::mesh::RenderMesh')]], [160, [UPDATE, prepare('bevy_render::texture::GpuImage')]], [300, IDLE], [2000, IDLE]])
+      phase = explain(run({ engine, renderer }), [{ name: 'a' }]).phases[0]!
+    })
+
+    it('should keep them apart', () => {
+      assert.deepEqual(shares(phase), { 'engine: bevy_render::prepare_assets<GpuImage>': 70, 'engine: bevy_render::prepare_assets<RenderMesh>': 30 })
+    })
+  })
+
+  describe('and the recording ends in a freeze', () => {
+    beforeEach(() => {
+      engine = thread(1, [[0, [UPDATE, 'a::work']], [330, IDLE]])
+      renderer = thread(2, [[0, [RENDER]], [330, IDLE]])
+      phase = explain(run({ engine, renderer, frames: [10, 20] }), [{ name: 'a' }]).phases[0]!
+    })
+
+    it('should count the frame that never came', () => {
+      assert.deepEqual([phase.slow, phase.longestMs, shares(phase)], [1, 310, { 'engine: a::work': 100 }])
     })
   })
 
@@ -218,8 +271,20 @@ describe('when the phases of a run are explained', () => {
       client.frames = [10, 110, 400, 500, 800]
     })
 
-    it('should leave those out', () => {
-      assert.deepEqual(explain(run(client), [{ name: 'a' }, { name: 'b' }]).phases.map(({ name, slow, slowMs }) => [name, slow, slowMs]), [['a', 1, 100], ['b', 1, 100]])
+    it('should give each phase the part that is in it, and tell how long the frame was', () => {
+      const { phases } = explain(run(client), [{ name: 'a' }, { name: 'b' }])
+      assert.deepEqual(phases.map(({ name, slow, slowMs }) => [name, slow, slowMs]), [['a', 2, 190], ['b', 3, 450]])
+      assert.deepEqual(phases.map(({ worst }) => worst.map(({ atMs, ms }) => [atMs, ms])), [[[110, 290], [10, 100]], [[250, 300], [0, 290], [150, 100]]])
+    })
+
+    describe('and one barely reaches into the next', () => {
+      beforeEach(() => {
+        client.frames = [10, 110, 190, 270, 280]
+      })
+
+      it('should leave it out of the phase that has too little of it', () => {
+        assert.deepEqual(explain(run(client), [{ name: 'a' }, { name: 'b' }]).phases.map(({ name, slow }) => [name, slow]), [['a', 2], ['b', 1]])
+      })
     })
   })
 
@@ -231,12 +296,12 @@ describe('when the phases of a run are explained', () => {
 
     it('should explain one that failed up to the end of the recording', () => {
       const { phases, missing } = explain(run(client), [{ name: 'a', error: 'it failed' }])
-      assert.deepEqual([phases[0]!.slow, missing], [2, []])
+      assert.deepEqual([phases[0]!.slow, missing], [3, []])
     })
 
     it('should say that the end of one that did not fail is missing', () => {
       const { phases, missing } = explain(run(client), [{ name: 'a' }])
-      assert.deepEqual([phases[0]!.slow, missing], [2, ['the end of "a"']])
+      assert.deepEqual([phases[0]!.slow, missing], [3, ['the end of "a"']])
     })
   })
 
@@ -247,7 +312,7 @@ describe('when the phases of a run are explained', () => {
     })
 
     it('should end it where the next one begins', () => {
-      assert.deepEqual(explain(run(client), [{ name: 'a', error: 'it failed' }, { name: 'b' }]).phases.map(({ name, slow }) => [name, slow]), [['a', 1], ['b', 0]])
+      assert.deepEqual(explain(run(client), [{ name: 'a', error: 'it failed' }, { name: 'b' }]).phases.map(({ name, slow }) => [name, slow]), [['a', 2], ['b', 2]])
     })
   })
 
@@ -286,10 +351,21 @@ describe('when the phases of a run are explained', () => {
   describe('and the functions have no names', () => {
     beforeEach(() => {
       client.engine = thread(1, [[0, ['wasm-function[1]', 'wasm-function[2]']], [5000, IDLE]])
+      client.renderer = thread(2, [[0, ['wasm-function[3]']], [5000, IDLE]])
     })
 
     it('should refuse the build', () => {
-      assert.throws(() => explain(run(client), [{ name: 'a' }]), NoNamesError)
+      assert.throws(() => explain(run(client), [{ name: 'a' }]), (error) => error instanceof NoNamesError && /needs a build with function names/.test(error.message))
+    })
+
+    describe('and others do, not the ones that tell the threads apart', () => {
+      beforeEach(() => {
+        client.engine = thread(1, [[0, ['bevy_app::another::name', 'a::work']], [5000, IDLE]])
+      })
+
+      it('should not blame the build', () => {
+        assert.throws(() => explain(run(client), [{ name: 'a' }]), /has to learn the engine's new names/)
+      })
     })
   })
 })
@@ -302,8 +378,8 @@ describe('when what filled the slow frames is written', () => {
     const cause = { place: 'engine', what: 'a::b::run', inside: ['a::one', 'a::two', 'a::Three::four'], waiting: false, share: 0.7, frames: 2 } satisfies Cause as Cause
     explained = {
       phases: [
-        { name: 'at plaza', frames: 1000, slow: 2, slowMs: 300, causes: [cause, { ...cause, what: 'a::wait', inside: [], waiting: true, share: 0.29, frames: 1 }, { ...cause, what: 'a::small', share: 0.01, frames: 0 }], worst: [{ atMs: 1500, ms: 200, causes: [{ place: 'engine', what: 'a::b::run', waiting: false, share: 0.6 }, { place: 'engine', what: 'a::wait', waiting: true, share: 0.4 }] }] },
-        { name: 'at home', frames: 500, slow: 0, slowMs: 0, causes: [], worst: [] }
+        { name: 'at plaza', frames: 1000, longestMs: 200, slow: 2, slowMs: 300, causes: [cause, { ...cause, what: 'a::wait', inside: [], waiting: true, share: 0.29, frames: 1 }, { ...cause, what: 'a::small', share: 0.01, frames: 0 }], worst: [{ atMs: 1500, ms: 200, causes: [{ place: 'engine', what: 'a::b::run', waiting: false, share: 0.6 }, { place: 'engine', what: 'a::wait', waiting: true, share: 0.4 }] }] },
+        { name: 'at home', frames: 500, longestMs: 48.4, slow: 0, slowMs: 0, causes: [], worst: [] }
       ],
       missing: []
     }
@@ -320,7 +396,7 @@ describe('when what filled the slow frames is written', () => {
       '  The slowest:',
       '    200 ms, 1.5 s in: 60 % a: run, 40 % a: wait (waiting)',
       '',
-      'at home: none of 500 frames was slow'
+      'at home: none of 500 frames took over 50 ms; the longest took 48'
     ])
   })
 

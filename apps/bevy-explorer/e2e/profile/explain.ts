@@ -4,7 +4,7 @@
 // up to all of it. Recording slows the client down: shares are what it can tell, never times to
 // compare with another run.
 import type { Phase } from '../driver/run-scenario.ts'
-import { crateOf, plainName } from './function-name.ts'
+import { crateOf, nameWithTypes, plainName } from './function-name.ts'
 import { indexAt, type Thread, type Timeline, type Trace, whatAt } from './trace.ts'
 
 /** The engine counts a frame as a hiccup from here on. */
@@ -29,8 +29,9 @@ export interface Cause {
 }
 
 export interface SlowFrame {
-  /** From the phase's start. */
+  /** From the phase's start; 0 for one that was under way. */
   atMs: number
+  /** All of it, also what lies outside the phase. */
   ms: number
   causes: Pick<Cause, 'place' | 'what' | 'waiting' | 'share'>[]
 }
@@ -38,8 +39,9 @@ export interface SlowFrame {
 export interface ExplainedPhase {
   name: string
   frames: number
+  longestMs: number
   slow: number
-  /** The slow frames' time, all together. */
+  /** The slow frames' time in the phase, all together. */
   slowMs: number
   causes: Cause[]
   /** The slowest first. */
@@ -53,8 +55,8 @@ export interface Explained {
 }
 
 export class NoNamesError extends Error {
-  constructor() {
-    super('the trace shows no engine function by its name: this needs a build with function names')
+  constructor(named: boolean) {
+    super(named ? "the trace names functions, but not the ones that tell the engine's threads apart: this tool has to learn the engine's new names" : 'the trace shows no engine function by its name: this needs a build with function names')
     this.name = 'NoNamesError'
   }
 }
@@ -84,7 +86,8 @@ interface Frame {
 function frameOf(name: string): Frame {
   const system = systemOf(name)
   const known = (one: string): boolean => PLUMBING.has(crateOf(one) ?? '')
-  const plain = system !== undefined && !known(system) ? system : plainName(name)
+  if (system !== undefined && !known(system)) return { name: system, passes: GLUE.test(system) || PASSES_ON.test(system) }
+  const plain = plainName(name)
   return { name: plain, passes: GLUE.test(plain) || PASSES_ON.test(plain) || known(plain) }
 }
 
@@ -98,7 +101,7 @@ function systemOf(name: string): string | undefined {
     const char = name[index]
     if ('<([{'.includes(char!)) depth++
     else if (char === ',' && depth === 0) from = index + 1
-    else if ('>)]}'.includes(char!) && name[index - 1] !== '-' && depth-- === 0) return plainName(name.slice(from, index).trim())
+    else if ('>)]}'.includes(char!) && name[index - 1] !== '-' && depth-- === 0) return nameWithTypes(name.slice(from, index).trim())
   }
 }
 
@@ -167,7 +170,8 @@ function stateOf(path: Frame[]): State {
 export function blame(path: Frame[]): { what: string; below: string[] } {
   const [first, ...rest] = path.filter(({ passes }) => !passes).map(({ name }) => name)
   if (first === undefined) return { what: BROWSER[path.at(-1)!.name] ?? SCHEDULER, below: [] }
-  return { what: first, below: rest.filter((name, index) => name !== (rest[index - 1] ?? first)) }
+  const plain = first.replace(/<.*>$/, '')
+  return { what: first, below: rest.filter((name, index) => name !== (rest[index - 1] ?? plain)) }
 }
 
 interface Tally {
@@ -188,10 +192,8 @@ class Account {
     this.#add(place, what, below, us, waiting)
   }
 
-  /** Time in which none of the threads that make a frame was working. */
-  addElse({ page, gpu }: Roles, at: number, us: number): void {
-    const own = page?.pathAt(at) ?? []
-    if (stateOf(own) === 'works') return this.add('page', own, us)
+  /** Time in which no thread of the page was working. */
+  addElse({ gpu }: Roles, at: number, us: number): void {
     const does = whatAt(gpu, at)
     if (does === undefined) this.#add('nobody', 'nothing was working', [], us, false)
     else this.#add('GPU process', GPU_WAIT.test(does) ? 'the GPU itself' : does, [], us, false)
@@ -257,7 +259,7 @@ export function rolesOf({ threads, gpu }: Pick<Trace, 'threads' | 'gpu'>): Roles
   const all = threads.map((thread) => new Stacks(thread))
   const engine = all.find((one) => one.runs(/^bevy_app::app::App::update$/))
   const renderer = all.find((one) => one.runs(/PipelinedRenderingPlugin::cleanup$/))
-  if (!engine || !renderer) throw new NoNamesError()
+  if (!engine || !renderer) throw new NoNamesError(threads.some(({ nodes }) => [...nodes.values()].some(({ name, url }) => name.includes('::') && url.includes('webgpu_build_bg.wasm'))))
   const rest = all.filter((one) => one !== engine && one !== renderer)
   return {
     engine,
@@ -270,66 +272,81 @@ export function rolesOf({ threads, gpu }: Pick<Trace, 'threads' | 'gpu'>): Roles
   }
 }
 
-/** Charge the time between two frames to what kept the second one waiting. */
+/** Whoever does the work a thread is at: itself, or those it waits for. None when it waits for nobody
+ *  who works, or is inside the browser, which may be a wait too. */
+function workers({ pool, scenes }: Roles, place: 'engine' | 'renderer', path: Frame[], at: number): { place: Place; path: Frame[] }[] {
+  const state = stateOf(path)
+  if (state === 'works') return path.at(-1)!.name === '(program)' ? [] : [{ place, path }]
+  if (state === 'idle' || state === 'waits for the renderer') return []
+  const [whose, helpers] = state === 'waits for a scene' ? (['scene', scenes] as const) : (['task pool', pool] as const)
+  const working = helpers.map((one) => one.pathAt(at)).filter((one) => stateOf(one) === 'works')
+  if (working.length > 0) return working.map((path) => ({ place: whose, path }))
+  return state === 'schedules' ? [{ place, path }] : []
+}
+
+/** Charge the time between two moments of a frame to what kept the frame waiting. */
 function account(roles: Roles, from: number, to: number): Account {
-  const { engine, renderer, pool, scenes, page } = roles
-  const own = (stacks: Stacks): number => {
+  const { page } = roles
+  const busy = (place: 'engine' | 'renderer'): number => {
     let us = 0
-    for (const stretch of stacks.between(from, to)) if (!['idle', 'waits for the renderer'].includes(stateOf(stretch.path))) us += stretch.to - stretch.from
+    for (const stretch of roles[place].between(from, to)) if (workers(roles, place, stretch.path, (stretch.from + stretch.to) / 2).length > 0) us += stretch.to - stretch.from
     return us
   }
   // the two work side by side, and the frame lasts as long as the busier one
-  const [first, second] = own(engine) >= own(renderer) ? (['engine', 'renderer'] as const) : (['renderer', 'engine'] as const)
-  const stacks = { engine, renderer }
+  const [first, second] = busy('engine') >= busy('renderer') ? (['engine', 'renderer'] as const) : (['renderer', 'engine'] as const)
   const found = new Account()
   let missing = to - from
-  for (const { from: start, to: end, path } of stacks[first].between(from, to)) {
+  for (const { from: start, to: end, path } of roles[first].between(from, to)) {
     const us = end - start
     missing -= us
     const middle = (start + end) / 2
-    const state = stateOf(path)
-    if (state === 'works') {
-      found.add(first, path, us)
-    } else if (state !== 'idle' && state !== 'waits for the renderer') {
-      const [place, helpers] = state === 'waits for a scene' ? (['scene', scenes] as const) : (['task pool', pool] as const)
-      const working = helpers.map((one) => one.pathAt(middle)).filter((one) => stateOf(one) === 'works')
-      const own = page?.pathAt(middle) ?? []
-      if (working.length > 0) for (const one of working) found.add(place, one, us / working.length)
-      else if (state === 'schedules') found.add(first, path, us)
-      else if (stateOf(own) === 'works') found.add('page', own, us)
-      else found.add(first, path, us, true)
-    } else {
-      const other = stacks[second].pathAt(middle)
-      const does = stateOf(other)
-      if (does === 'works' || does === 'schedules') found.add(second, other, us)
-      else found.addElse(roles, middle, us)
-    }
+    const other = roles[second].pathAt(middle)
+    let working = workers(roles, first, path, middle)
+    if (working.length === 0) working = workers(roles, second, other, middle)
+    for (const one of working) found.add(one.place, one.path, us / working.length)
+    if (working.length > 0) continue
+    // nobody is known to work: say where each of them stood
+    const stood = [{ place: first, path, state: stateOf(path) }, { place: second, path: other, state: stateOf(other) }]
+    const inside = stood.find(({ state }) => state === 'works')
+    const waits = stood.find(({ state }) => state === 'waits for a task' || state === 'waits for a scene')
+    const own = page?.pathAt(middle) ?? []
+    if (inside) found.add(inside.place, inside.path, us)
+    else if (stateOf(own) === 'works') found.add('page', own, us)
+    else if (waits) found.add(waits.place, waits.path, us, true)
+    else found.addElse(roles, middle, us)
   }
   if (missing > 0) found.addMissing(missing)
   return found
 }
 
-/** The slow frames of the stretch between two marks. */
+/** The slow frames of the stretch between two marks. One that lies across a mark is of both sides if
+ *  either has half of it or as much as makes a frame slow: a freeze must not fall between two. */
 export function explainPhase(name: string, roles: Roles, frames: readonly number[], from: number, to: number, slowMs = SLOW_FRAME_MS): ExplainedPhase {
   const all = new Account()
   const counts = new Map<string, number>()
   const slow: SlowFrame[] = []
   let count = 0
   let total = 0
+  let longest = 0
   frames.forEach((at, index) => {
     const before = frames[index - 1]
-    if (before === undefined || before < from || at > to) return
+    if (before === undefined) return
+    const [start, end] = [Math.max(before, from), Math.min(at, to)]
+    const inside = end - start
+    if (inside < (at - before) / 2 && inside <= slowMs * 1000) return
     count++
+    longest = Math.max(longest, at - before)
     if (at - before <= slowMs * 1000) return
-    const found = account(roles, before, at)
+    const found = account(roles, start, end)
     all.merge(found)
-    total += at - before
-    for (const [key, { us }] of found.tallies) if (us >= (at - before) / 10) counts.set(key, (counts.get(key) ?? 0) + 1)
-    slow.push({ atMs: (before - from) / 1000, ms: (at - before) / 1000, causes: found.sorted().slice(0, 3).map(({ place, what, waiting, us }) => ({ place, what, waiting, share: us / (at - before) })) })
+    total += inside
+    for (const [key, { us }] of found.tallies) if (us >= inside / 10) counts.set(key, (counts.get(key) ?? 0) + 1)
+    slow.push({ atMs: (start - from) / 1000, ms: (at - before) / 1000, causes: found.sorted().slice(0, 3).map(({ place, what, waiting, us }) => ({ place, what, waiting, share: us / inside })) })
   })
   return {
     name,
     frames: count,
+    longestMs: longest / 1000,
     slow: slow.length,
     slowMs: total / 1000,
     causes: all.sorted().map((tally) => ({
@@ -349,8 +366,10 @@ export const phaseMarks = (index: number): { from: string; to: string } => ({ fr
 
 export function explain(trace: Trace, phases: readonly Pick<Phase, 'name' | 'error'>[]): Explained {
   const roles = rolesOf(trace)
-  const frames = trace.frames.get(roles.renderer.thread.id) ?? []
   const recorded = Math.min(roles.engine.thread.at.at(-1) ?? 0, roles.renderer.thread.at.at(-1) ?? 0)
+  const drawn = trace.frames.get(roles.renderer.thread.id) ?? []
+  // a freeze at the end of the trace has no frame after it
+  const frames = drawn.length > 0 && drawn.at(-1)! < recorded ? [...drawn, recorded] : drawn
   const missing: string[] = []
   const explained = phases.flatMap(({ name, error }, index) => {
     const marks = phaseMarks(index)

@@ -53,9 +53,13 @@ export interface Pair {
   dropped: string[]
 }
 
+/** How many launches of a build were made, and how many of them failed by themselves. */
+export type Launches = Record<Side, { made: number; failed: number }>
+
 export interface Compared {
   metric: string
   pairs: Pair[]
+  launches: Launches
   /** The change's number less the base's, over the pairs that count. */
   median?: number
   interval?: Interval
@@ -72,6 +76,7 @@ export async function comparePairs(name: string, count: number, run: (side: Side
   const metric = METRICS[name]!
   const pairs: Pair[] = []
   const builds: Partial<Record<Side, string>> = {}
+  const launches: Launches = { base: { made: 0, failed: 0 }, change: { made: 0, failed: 0 } }
   let ended: string | undefined
   const counted = (): Pair[] => pairs.filter(({ dropped }) => dropped.length === 0)
   while (ended === undefined && counted().length < count) {
@@ -86,7 +91,9 @@ export async function comparePairs(name: string, count: number, run: (side: Side
       const launched = await run(side, pairs.length + 1)
       if (!launched) return undefined
       const { record, error } = launched
+      launches[side].made++
       if (error instanceof RefusedError) ended = 'dcl.dev refused a file'
+      else if (error !== undefined) launches[side].failed++
       if (record) {
         records[side] = record
         const build = `${record.client.version} ${record.client.engine}`
@@ -108,12 +115,12 @@ export async function comparePairs(name: string, count: number, run: (side: Side
     pairs.push(pair)
     onPair(pair, pairs.length)
   }
-  return judge(name, pairs, ended)
+  return judge(name, pairs, launches, ended)
 }
 
 /** Why a launch can't be set beside another, whatever its number. */
 function unusable(record: RunRecord): string[] {
-  return [...(record.error === undefined ? [] : [`it failed: ${record.error}`]), ...record.invalid, ...(isCold(record) ? ['most of its files were downloaded, not cached'] : [])]
+  return [...(record.error === undefined ? [] : [`it failed: ${record.error}`]), ...record.invalid, ...(isCold(record) ? ['a fifth of its files or more were downloaded, not cached'] : [])]
 }
 
 /** What differs between the two launches of a pair, beside the build. */
@@ -123,12 +130,13 @@ function mismatches(base: RunRecord, change: RunRecord): string[] {
   return [...differences([base, change]), ...[...new Set(moved)].map((place) => `the scene at ${place} was deployed again between the two`)]
 }
 
-export function judge(metric: string, pairs: Pair[], ended?: string): Compared {
+export function judge(metric: string, pairs: Pair[], launches: Launches, ended?: string): Compared {
   const found = pairs.flatMap(({ values, dropped }) => (dropped.length === 0 ? [values.change! - values.base!] : []))
   const interval = medianInterval(found)
   return {
     metric,
     pairs,
+    launches,
     ...(found.length > 0 ? { median: median(found) } : {}),
     ...(interval ? { interval } : {}),
     verdict: !interval || (interval.low <= 0 && interval.high >= 0) ? 'none' : interval.low > 0 ? 'more' : 'less',
@@ -142,7 +150,7 @@ export function pairLine({ values, first, dropped }: Pair, index: number): strin
   return dropped.length > 0 ? `${row}, does not count: ${dropped.join('; ')}` : `${row}, difference ${signed(change! - base!)} (${first} first)`
 }
 
-export function comparedLines({ metric, pairs, median: middle, interval, verdict, ended }: Compared): string[] {
+export function comparedLines({ metric, pairs, launches: { base, change }, median: middle, interval, verdict, ended }: Compared): string[] {
   const counted = pairs.filter(({ dropped }) => dropped.length === 0)
   const cell = (value: number | undefined, text: (value: number) => string): string => (value === undefined ? '-' : text(value))
   const fixed = (value: number): string => value.toFixed(1)
@@ -157,6 +165,8 @@ export function comparedLines({ metric, pairs, median: middle, interval, verdict
     ),
     ''
   ]
+  // the launches that failed gave no number, so the verdict knows nothing of them
+  if (change.failed > base.failed) lines.push(`THE CHANGE FAILS MORE: ${change.failed} of its ${change.made} launches failed, and ${base.failed} of the base's ${base.made}. Find out why before you read the rest.`)
   const range = interval && `${signed(interval.low)} to ${signed(interval.high)} MiB (${(interval.confidence * 100).toFixed(0)} % interval)`
   if (verdict !== 'none') lines.push(`${verdict.toUpperCase()} with the change: ${signed(middle!)} MiB, ${range}.`)
   else if (interval) lines.push(`NO VERDICT: ${signed(middle!)} MiB, ${range}. It includes zero, so the pairs can't tell the builds apart. A difference of that size can still be there.`)

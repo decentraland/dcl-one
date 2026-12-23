@@ -118,7 +118,7 @@ function notices(runs: readonly NamedRun[]): Html[] {
     ...runs.flatMap(({ name, record }) => [
       ...(record.error ? [told('Failed', `${name}: ${record.error}`)] : []),
       ...record.invalid.map((reason) => told('Not comparable', `${name}: ${reason}`)),
-      ...(isCold(record) ? [told('First visit', `${name} downloaded most of its files. Run it again before you compare it.`)] : []),
+      ...(isCold(record) ? [told('First visit', `${name} downloaded a fifth of its files or more. Run it again before you compare it.`)] : []),
       ...record.notes.map((note) => told('Not read', `${name}: ${note}`))
     ]),
     ...(differ.length > 0 ? [told('Run differently', `these runs differ in more than their build. ${differ.join('; ')}`)] : [])

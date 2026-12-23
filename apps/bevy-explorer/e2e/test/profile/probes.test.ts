@@ -10,32 +10,33 @@ describe("when the engine's frames are read", () => {
   let takenAt: number | null
   let p50: number
   let status: 'sampling' | 'paused'
+  let hiccups: number
   let probe: Probe
+  let notes: string[]
+  /** What the engine answers, by the name of its field. */
+  let engine: Record<string, unknown>
 
   beforeEach(() => {
     takenAt = null
     p50 = 1
     status = 'sampling'
-    probe = engineProbe(
-      new Explorer(
-        new FakeConsole({
-          performance_state: () =>
-            JSON.stringify({
-              fps: 60,
-              engineMemoryMiB: 400,
-              entityCount: 9,
-              sampling: { status, pausedReason: null },
-              snapshot: takenAt === null ? null : { takenAtRealSeconds: takenAt },
-              cpuFrameTimes: takenAt === null ? null : { p50Ms: p50, p95Ms: p50 * 2, framesOverHiccupThresholdCount: 3 }
-            })
-        })
-      )
-    )
+    hiccups = 0
+    notes = []
+    engine = { fps: 60, engineMemoryMiB: 400, entityCount: 9 }
+    const performance_state = (): string =>
+      JSON.stringify({
+        ...engine,
+        sampling: { status, pausedReason: null },
+        snapshot: takenAt === null ? null : { takenAtRealSeconds: takenAt, durationSeconds: 15 },
+        cpuFrameTimes: takenAt === null ? null : { p50Ms: p50, p95Ms: p50 * 2, maxMs: p50 * 10, framesOverHiccupThresholdCount: hiccups, hiccupThresholdMs: 50 }
+      })
+    probe = engineProbe(new Explorer(new FakeConsole({ performance_state })), (note) => notes.push(note))
   })
 
-  const window = async (at: number, ms: number): Promise<void> => {
+  const window = async (at: number, ms: number, slow = 0): Promise<void> => {
     takenAt = at
     p50 = ms
+    hiccups = slow
     await probe.sample!()
     await probe.sample!()
   }
@@ -43,10 +44,27 @@ describe("when the engine's frames are read", () => {
   it('should leave out the window that began before the phase', async () => {
     await window(10, 99)
     await probe.begin!()
-    await window(25, 50)
+    await window(25, 50, 9)
     await window(40, 16)
     await window(55, 18)
-    assert.deepEqual(await probe.end!(), { frameP50Ms: 17, frameP95Ms: 34, hiccups: 3 })
+    assert.deepEqual(await probe.end!(), { frameP50Ms: 17, frameP95Ms: 34, frameMaxMs: 180, hiccups: 0, hiccupMs: 50, frameSeconds: 30 })
+  })
+
+  it('should add up the freezes of every window and keep the worst frame', async () => {
+    await probe.begin!()
+    await window(10, 10)
+    await window(25, 40, 1)
+    await window(40, 16)
+    await window(55, 16, 2)
+    await window(70, 16)
+    const { hiccups: all, frameMaxMs, frameSeconds } = await probe.end!()
+    assert.deepEqual([all, frameMaxMs, frameSeconds], [3, 400, 60])
+  })
+
+  it('should say which field the engine does not have, not read it as nothing', async () => {
+    engine = { fps: 60, engineMemoryMB: 400, entityCount: null }
+    assert.deepEqual(await probe.sample!(), { engineMiB: null, entities: null, fps: 60 })
+    assert.deepEqual(notes, ['/performance_state has no engineMemoryMiB, so this tool and this engine do not match'])
   })
 
   it('should leave it out too when another ended just before the phase', async () => {
@@ -64,7 +82,7 @@ describe("when the engine's frames are read", () => {
     await probe.begin!()
     await window(10, 99)
     await window(25, 50)
-    assert.deepEqual(await probe.end!(), { frameP50Ms: null, frameP95Ms: null, hiccups: null })
+    assert.deepEqual(await probe.end!(), { frameP50Ms: null, frameP95Ms: null, frameMaxMs: null, hiccups: null, hiccupMs: null, frameSeconds: null })
   })
 
   it('should give no frame rate while the engine does not count frames', async () => {
@@ -74,6 +92,14 @@ describe("when the engine's frames are read", () => {
 })
 
 describe('when downloads are counted', () => {
+  it('should give none for a count the engine calls something else, and say so', async () => {
+    const notes: string[] = []
+    const probe = downloadsProbe(new Explorer(new FakeConsole({ content_request_state: JSON.stringify({ ok: 10, cached: 5, failed: 1, bytes: 0 }), bevy_variants: JSON.stringify({ loadsByKind: 'scenes=3' }) })), (note) => notes.push(note))
+    await probe.begin!()
+    assert.deepEqual(await probe.end!(), { filesDownloaded: null, filesCached: 0, filesFailed: 0, downloadedMiB: 0, sceneFiles: null, sceneFilesConverted: null })
+    assert.deepEqual([...new Set(notes)].length, 2)
+  })
+
   it("should count the phase's own", async () => {
     let state = { success: 10, cached: 5, failed: 1, bytes: 0 }
     let loadsByKind = 'scene: 2 of 8\nemote: 1 of 4'

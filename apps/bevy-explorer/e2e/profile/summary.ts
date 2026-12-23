@@ -29,6 +29,8 @@ const COLUMNS: Column[] = [
   { title: 'entities', of: ({ readings }) => whole(readings?.entities?.value) },
   { title: 'players', of: ({ readings }) => whole(readings?.players?.value) },
   { title: 'frame p50/p95 ms', of: ({ readings }) => (readings?.frameP50Ms?.value == null ? '-' : `${readings.frameP50Ms.value.toFixed(1)} / ${readings.frameP95Ms?.value?.toFixed(1) ?? '-'}`) },
+  { title: 'worst ms', of: ({ readings }) => whole(readings?.frameMaxMs?.value) },
+  { title: 'hiccups', of: ({ readings }) => (readings?.hiccups?.value == null ? '-' : `${whole(readings.hiccups.value)} in ${whole(readings.frameSeconds?.value)} s`) },
   { title: 'downloaded', of: ({ readings }) => whole(readings?.filesDownloaded?.value) }
 ]
 
@@ -91,11 +93,13 @@ export function summary(record: RunRecord): string[] {
   const sum = (key: string): number => phases.reduce((total, { readings }) => total + (readings?.[key]?.value ?? 0), 0)
   lines.push('')
   if (sum('sceneFiles') > 0) lines.push(`${sum('sceneFilesConverted')} of ${sum('sceneFiles')} scene files came converted.`)
+  const hiccup = phases.map(({ readings }) => readings?.hiccupMs?.value).find((ms) => ms != null)
+  if (hiccup != null) lines.push(`A hiccup is a frame that took ${hiccup} ms or more.`)
   if (!phases.some(({ readings }) => readings?.frameP50Ms?.value != null)) lines.push('No frame times: they need a phase of 30 s or more.')
   for (const note of notes) lines.push(`Not read: ${note}.`)
   lines.push(`Drawn at ${settings.view.width}x${settings.view.height}, pixel ratio ${settings.view.pixelRatio}${settings.headless ? ', without a window' : ''}, by ${settings.gpu}.`)
   if (load.before !== null) lines.push(`System load for each core: ${load.before} at the start, ${load.after} at the end.`)
-  if (isCold(record)) lines.push('FIRST VISIT: most files were downloaded, not cached. Run it again before you compare it.')
+  if (isCold(record)) lines.push('FIRST VISIT: a fifth of the files or more were downloaded, not cached. Run it again before you compare it.')
   for (const reason of invalid) lines.push(`NOT COMPARABLE: ${reason}.`)
   return lines
 }
@@ -116,9 +120,9 @@ function causeText(cause: Cause): string {
   return [named(cause), ...(inside.length > 2 ? ['…'] : []), ...inside.slice(-2).map(shortName)].join(' > ')
 }
 
-function explainedPhaseLines({ name, frames, slow, slowMs, causes, worst }: ExplainedPhase): string[] {
+function explainedPhaseLines({ name, frames, longestMs, slow, slowMs, causes, worst }: ExplainedPhase): string[] {
   if (frames === 0) return [`${name}: no frame was drawn`]
-  if (slow === 0) return [`${name}: none of ${whole(frames)} frames was slow`]
+  if (slow === 0) return [`${name}: none of ${whole(frames)} frames took over ${SLOW_FRAME_MS} ms; the longest took ${whole(longestMs)}`]
   const shown = causes.filter(({ share }) => share >= LEAST_SHARE)
   const rest = causes.length - shown.length
   const left = causes.slice(shown.length).reduce((sum, { share }) => sum + share, 0)

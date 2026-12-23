@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readTarget, spec, until } from '../driver/index.ts'
+import { memoryProbes } from '../profile/probes.ts'
 
 const scenario = spec(import.meta.url)
 const panel = { role: 'dialog', name: 'Debug panel' } as const
@@ -222,6 +223,16 @@ scenario('the performance sampler samples in world and scales the hiccup thresho
       { timeoutMs: 40_000, what: 'a snapshot taken at the 30 FPS cap, with its 66.7 ms threshold' })
     assert.ok(capped.cpuFrameTimes!.sampleCount > 0)
     assert.ok(capped.cpuFrameTimes!.p99Ms > 0)
+    if (explorer.console.kind !== 'native') {
+      // `perf` reads the web client by these names, and says when one is not there
+      const notes: string[] = []
+      for (const probe of memoryProbes({ explorer, processes: async () => [] }, (note) => notes.push(note))) {
+        await probe.begin?.()
+        await probe.sample?.()
+        await probe.end?.()
+      }
+      assert.deepEqual(notes.filter((note) => note.includes('do not match')), [])
+    }
   } finally {
     await explorer.run(before.overrideFps == null ? '/session_graphics fps' : '/session_graphics fps ' + before.overrideFps)
   }

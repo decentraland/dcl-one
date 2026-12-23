@@ -1,7 +1,7 @@
 // How Rust's function names are shortened.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { crateOf, plainName, shortName } from '../../profile/function-name.ts'
+import { crateOf, nameWithTypes, plainName, shortName } from '../../profile/function-name.ts'
 
 describe('when a function name is made plain', () => {
   for (const [what, name, plain] of [
@@ -25,6 +25,19 @@ describe('when a function name is made plain', () => {
   it("should keep the browser's own names", () => {
     assert.deepEqual(['(idle)', '(garbage collector)', 'setBindGroup'].map(plainName), ['(idle)', '(garbage collector)', 'setBindGroup'])
   })
+})
+
+describe('when the types of a generic function matter', () => {
+  for (const [what, name, given] of [
+    ['its last type', 'a[23338421e3640e62]::run::<b::c::D>', 'a::run<D>'],
+    ['each of them', 'a::run<b::C, d::E<f::G, h::I>>', 'a::run<C, E>'],
+    ['nothing more of one that is not generic', '<a::B<C> as d::E>::run', 'a::B::run'],
+    ['the types of a method', '<a::B<C>>::push::<e::F>', 'a::B::push<F>']
+  ] as const) {
+    it(`should give ${what}`, () => {
+      assert.equal(nameWithTypes(name), given)
+    })
+  }
 })
 
 describe('when a plain name is put in a line', () => {

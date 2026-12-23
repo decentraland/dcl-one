@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 import { RefusedError, type Phase } from '../../driver/run-scenario.ts'
-import { comparedLines, comparePairs, judge, METRICS, type Compared, type Launched, type Pair, pairLine, type Side } from '../../profile/compare.ts'
+import { comparedLines, comparePairs, judge, METRICS, type Compared, type Launched, type Launches, type Pair, pairLine, type Side } from '../../profile/compare.ts'
 import type { RunRecord } from '../../profile/record.ts'
 
 /** A stay in a place, with the engine's memory there. */
@@ -29,6 +29,8 @@ function record(phases: Phase[], more: Partial<RunRecord> = {}): RunRecord {
 /** A run that comes back to a place with `left` MiB more. */
 const leaves = (left: number, more: Partial<RunRecord> = {}): RunRecord => record([stay('plaza', 100), stay('world', 0), stay('plaza', 100 + left)], more)
 
+/** Every launch of the pairs gave its number. */
+const fine: Launches = { base: { made: 6, failed: 0 }, change: { made: 6, failed: 0 } }
 const pairs = (...values: number[]): Pair[] => values.map((value) => ({ first: 'base', values: { base: 0, change: value }, dropped: [] }))
 
 describe('when a run is reduced to one number', () => {
@@ -63,12 +65,12 @@ describe('when pairs are judged', () => {
     ['there are none', [], 'none']
   ] as const) {
     it(`should say ${verdict} when ${what}`, () => {
-      assert.equal(judge('engineLeft', pairs(...values)).verdict, verdict)
+      assert.equal(judge('engineLeft', pairs(...values), fine).verdict, verdict)
     })
   }
 
   it('should leave out a pair that does not count', () => {
-    const { median, interval } = judge('engineLeft', [...pairs(1, 1, 1, 1, 1, 1), { first: 'base', values: { base: 0, change: -100 }, dropped: ['why'] }])
+    const { median, interval } = judge('engineLeft', [...pairs(1, 1, 1, 1, 1, 1), { first: 'base', values: { base: 0, change: -100 }, dropped: ['why'] }], fine)
     assert.deepEqual([median, interval], [1, { low: 1, high: 1, confidence: 0.96875 }])
   })
 })
@@ -97,6 +99,18 @@ describe('when two builds are run in pairs', () => {
     assert.deepEqual((await compare(6))!.interval, { low: 5, high: 5, confidence: 0.96875 })
   })
 
+  describe("and launches of the change crash", () => {
+    beforeEach(() => {
+      answer = (side, pair) => ({ record: leaves(side === 'base' ? 10 : 5), ...(side === 'change' && pair % 3 === 0 ? { error: new Error('the page crashed') } : {}) })
+    })
+
+    it('should count them, whatever the pairs that are left say', async () => {
+      const { launches: made, verdict } = (await compare(6))!
+      assert.deepEqual([made.base.failed, made.change.failed > 0, verdict], [0, true, 'less'])
+      assert.equal(made.base.made + made.change.made, launches.length)
+    })
+  })
+
   describe('and the scenario gives no such number', () => {
     beforeEach(() => {
       answer = () => ({ record: record([stay('plaza', 100)]) })
@@ -123,7 +137,7 @@ describe('when two builds are run in pairs', () => {
     ['a scenario that failed', { record: leaves(1, { error: 'it fell' }), error: new Error('it fell') }, /^base: it failed: it fell$/],
     ['a client that did not open', { error: new Error('no lobby') }, /^base: it did not open: no lobby$/],
     ['a lost connection', { record: leaves(1, { invalid: ['the connection was lost in: at plaza'] }) }, /^base: the connection was lost/],
-    ['an empty cache', { record: record([stay('plaza', 1, { readings: { engineMiB: { value: 1, peak: 1 }, filesDownloaded: { value: 9, peak: 9 } } }), stay('plaza', 2)]) }, /^base: most of its files were downloaded/]
+    ['an empty cache', { record: record([stay('plaza', 1, { readings: { engineMiB: { value: 1, peak: 1 }, filesDownloaded: { value: 9, peak: 9 } } }), stay('plaza', 2)]) }, /^base: a fifth of its files or more were downloaded/]
   ] as const) {
     describe(`and one launch had ${what}`, () => {
       beforeEach(() => {
@@ -197,22 +211,32 @@ describe('when two builds are run in pairs', () => {
 
 describe('when a comparison is written', () => {
   it('should give the size and the interval of a verdict', () => {
-    assert.match(comparedLines(judge('engineLeft', pairs(1, 2, 3, 4, 5, 6))).join('\n'), /^MORE with the change: \+3\.5 MiB, \+1\.0 to \+6\.0 MiB \(97 % interval\)\.$/m)
+    assert.match(comparedLines(judge('engineLeft', pairs(1, 2, 3, 4, 5, 6), fine)).join('\n'), /^MORE with the change: \+3\.5 MiB, \+1\.0 to \+6\.0 MiB \(97 % interval\)\.$/m)
+  })
+
+  it('should put launches of the change that failed before a verdict that knows nothing of them', () => {
+    const launches: Launches = { base: { made: 9, failed: 0 }, change: { made: 9, failed: 3 } }
+    assert.match(comparedLines(judge('engineLeft', pairs(-1, -2, -3, -4, -5, -6), launches)).join('\n'), /^THE CHANGE FAILS MORE: 3 of its 9 launches failed, and 0 of the base's 9\..*\nLESS with the change/m)
+  })
+
+  it('should say nothing of launches when the base failed as often', () => {
+    const launches: Launches = { base: { made: 9, failed: 3 }, change: { made: 9, failed: 3 } }
+    assert.doesNotMatch(comparedLines(judge('engineLeft', pairs(1), launches)).join('\n'), /FAILS/)
   })
 
   it('should never call an interval that holds zero no difference', () => {
-    const text = comparedLines(judge('engineLeft', pairs(1, 2, 3, 4, 5, -6))).join('\n')
+    const text = comparedLines(judge('engineLeft', pairs(1, 2, 3, 4, 5, -6), fine)).join('\n')
     assert.match(text, /^NO VERDICT: \+2\.5 MiB, -6\.0 to \+5\.0 MiB/m)
     assert.match(text, /A difference of that size can still be there/)
   })
 
   it('should say how many pairs a verdict takes', () => {
-    assert.match(comparedLines(judge('engineLeft', pairs(1))).join('\n'), /NO VERDICT: a verdict takes six pairs that count, and there is 1\./)
+    assert.match(comparedLines(judge('engineLeft', pairs(1), fine)).join('\n'), /NO VERDICT: a verdict takes six pairs that count, and there is 1\./)
   })
 
   it('should list the pairs that did not count', () => {
     const dropped: Pair = { first: 'change', values: { change: 2 }, dropped: ['base: it failed: no lobby'] }
-    assert.match(comparedLines(judge('engineLeft', [...pairs(1), dropped], 'dcl.dev refused a file')).join('\n'), /It ended early: dcl\.dev refused a file\.\n1 of 2 pairs did not count:\n {2}pair 2, base: it failed: no lobby$/)
+    assert.match(comparedLines(judge('engineLeft', [...pairs(1), dropped], fine, 'dcl.dev refused a file')).join('\n'), /It ended early: dcl\.dev refused a file\.\n1 of 2 pairs did not count:\n {2}pair 2, base: it failed: no lobby$/)
     assert.equal(pairLine(dropped, 2), '  pair 2: base -, change 2.0, does not count: base: it failed: no lobby')
   })
 })

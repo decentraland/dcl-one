@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { arch, cpus, loadavg, platform, release, totalmem } from 'node:os'
 import path from 'node:path'
-import type { ClientFacts } from '../driver/dcl-dev.ts'
+import { type ClientFacts, ENGINE_WASM } from '../driver/dcl-dev.ts'
 import { message, type Phase } from '../driver/run-scenario.ts'
 
 export const RECORD_SCHEMA = 1
@@ -53,7 +53,7 @@ export function loadPerCore(): number | null {
 /** The engine a folder holds, in 16 hex digits. */
 export async function engineDigest(folder: string): Promise<string> {
   const hash = createHash('sha256')
-  for (const file of ['engine/engine.js', 'engine/pkg/webgpu_build.js', 'engine/pkg/webgpu_build_bg.wasm']) {
+  for (const file of ['engine/engine.js', 'engine/pkg/webgpu_build.js', ENGINE_WASM]) {
     for await (const chunk of createReadStream(path.join(folder, file))) hash.update(chunk as Buffer)
   }
   return hash.digest('hex').slice(0, 16)
@@ -78,7 +78,7 @@ export function invalidity(phases: readonly Phase[]): string[] {
   return found
 }
 
-/** The run's files were mostly downloaded, not cached: loading and memory are a first visit's. */
+/** Too many of the run's files were downloaded, not cached: loading and memory are a first visit's. */
 export function isCold({ phases }: Pick<RunRecord, 'phases'>): boolean {
   const first = phases.find(({ readings }) => (readings?.filesDownloaded?.value ?? 0) + (readings?.filesCached?.value ?? 0) > 0)?.readings
   const downloaded = first?.filesDownloaded?.value ?? 0
@@ -94,13 +94,15 @@ export function differences(records: readonly RunRecord[]): string[] {
     'page size': ({ settings: { view } }) => `${view.width}x${view.height} at ${view.pixelRatio}`,
     window: ({ settings }) => (settings.headless ? 'none' : 'yes'),
     GPU: ({ settings }) => settings.gpu,
+    // a folder that doesn't say is compared as it is
+    optimized: ({ client }) => (client.optimized === null ? undefined : client.optimized ? 'yes' : 'no'),
     browser: ({ client }) => client.browser,
     system: ({ machine }) => `${machine.os} ${machine.cpu}`,
     'GPU objects counted': ({ phases }) => (phases.some(({ readings }) => readings && 'gpuBuffers' in readings) ? 'yes' : 'no'),
     'first visit': (record) => (isCold(record) ? 'yes' : 'no')
   }
   return Object.entries(read).flatMap(([name, of]) => {
-    const values = [...new Set(records.map((record) => String(of(record))))]
+    const values = [...new Set(records.map(of).filter((value) => value !== undefined).map(String))]
     return values.length > 1 ? [`${name}: ${values.join(' / ')}`] : []
   })
 }
