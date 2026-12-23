@@ -5,6 +5,7 @@ import { keccak256 } from "viem";
 
 import type { EthereumAction, EthereumActionArgs, EthereumActionName, RentedAsset, SalesPermission } from "@shop/market/lib/ethereumActions";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { landCategoryOf } from "@shop/land/contracts";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { onChainTrade, type Trade } from "../lib/trades";
 import type { VenueState } from "./venue";
@@ -15,7 +16,7 @@ export type ActionReads = {
   signed(marketplace: string, trade: OnChainTrade): Promise<VenueState>;
   /** What the Rentals contract says of a LAND: who rents it out, null for nobody, until when, and the index `lessor` signs its listings at. */
   rented(asset: RentedAsset): Promise<{ lessor: string | null; until: bigint; index: bigint; time: bigint }>;
-  /** Whether a marketplace may move every token an account has in a collection. */
+  /** Whether a marketplace, or the Rentals contract, may move every token an account has in a collection. */
   allowed(permission: SalesPermission): Promise<boolean>;
   offer(args: EthereumActionArgs["acceptOffer"]): Promise<OfferReads>;
 };
@@ -40,7 +41,7 @@ type ActionEntry<Args> = {
   waitsForNobody: boolean;
   /** The same one can be needed again after it went through, so a settled record of it says nothing: the chain does. */
   again?: true;
-  /** It sells: the email trading switch must be on too. */
+  /** It sells, or rents out: the email trading switch must be on too. */
   trades?: true;
 };
 
@@ -94,6 +95,16 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
     done: "allowed",
     waitsForNobody: true,
     // Revoked since, it is given again.
+    again: true,
+    trades: true,
+  },
+  allowRentals: {
+    key: ({ collection }) => collection.toLowerCase(),
+    state: async (args, reads) => ((await reads.allowed({ ...args, marketplace: landCategoryOf(args.collection)!.network.rentals })) ? { kind: "over" } : { kind: "live" }),
+    causes: [],
+    step: "allow-rentals",
+    done: "allowed",
+    waitsForNobody: true,
     again: true,
     trades: true,
   },

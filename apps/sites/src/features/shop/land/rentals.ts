@@ -204,16 +204,22 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
   await requireChain(provider, asset.chainId);
   const reader = input.reader ?? walletReader(provider, asset.chainId);
   const nonces = await readRentalNonces(reader, asset, input.account);
-  const typed = rentalTypedData(asset.chainId, { signer: input.account, contractAddress: asset.contractAddress, tokenId: asset.tokenId, expiration: input.expiresAt, nonces, periods });
-  assertReviewLive(input.review);
-  const raw = await provider.request({ method: "eth_signTypedData_v4", params: [input.account, JSON.stringify(typed)] });
+  const creation = await signRental({ provider, account: input.account, asset, periods, expiresAt: input.expiresAt, nonces, review: input.review });
+  return postRental(creation, input);
+}
+
+/** Signs a listing with the wallet, as the signatures server takes it. The confirmation is read before and after it is asked. */
+export async function signRental({ provider, account, asset, periods, expiresAt, nonces, review }: Pick<UpsertRentalInput, "provider" | "account" | "asset" | "expiresAt" | "review"> & Pick<RentalListingCreation, "periods" | "nonces">): Promise<RentalListingCreation> {
+  const typed = rentalTypedData(asset.chainId, { signer: account, contractAddress: asset.contractAddress, tokenId: asset.tokenId, expiration: expiresAt, nonces, periods });
+  assertReviewLive(review);
+  const raw = await provider.request({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] });
   if (typeof raw !== "string" || !raw.startsWith("0x")) throw new Error("The wallet returned no signature.");
   // The wallet's wait: the confirmation may have ended while it asked.
-  assertReviewLive(input.review);
-  const creation: RentalListingCreation = {
+  assertReviewLive(review);
+  return {
     network: "ETHEREUM",
     chainId: asset.chainId,
-    expiration: input.expiresAt,
+    expiration: expiresAt,
     contractAddress: asset.contractAddress.toLowerCase(),
     tokenId: asset.tokenId,
     nonces,
@@ -222,9 +228,11 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
     signature: generateECDSASignatureWithValidV(raw),
     target: ZERO_ADDRESS,
   };
-  const client = input.client ?? shopClient();
-  // Read again after the request is signed, right before it is sent (the Shop client).
-  return unwrapRentalResponse<RentalListing>(await client.rentals.create<unknown>(creation, { review: input.review }));
+}
+
+/** Hands a signed listing to the server, once. The confirmation is read again after the request is signed, right before it is sent (the Shop client). */
+export async function postRental(creation: RentalListingCreation, { client, review }: Pick<UpsertRentalInput, "client" | "review">): Promise<RentalListing> {
+  return unwrapRentalResponse<RentalListing>(await (client ?? shopClient()).rentals.create<unknown>(creation, { review }));
 }
 
 export type RentalTxStage = ApprovalStage | "awaiting-confirmation" | "confirming" | "indexing";

@@ -730,10 +730,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
   const offersHere = useSendsOnEthereum(nft);
-  // And it puts its own up for sale, once it may sell.
+  // What it can manage from there: a rental listing to remove, a LAND to claim back, and its LAND to put up for sale or for rent.
   const tradesHere = useTradesOnEthereum(nft);
-  // What it can manage from there: a rental listing to remove, or a LAND to claim back.
-  const managesRental = offersHere && !!rental && !!account && (rentalOpen || canBeClaimed(account, rental, asset));
+  const manages = tradesHere || (offersHere && !!rental && !!account && (rentalOpen || canBeClaimed(account, rental, asset)));
   const onEthereum = useEthereumPay({
     token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
@@ -865,20 +864,15 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             ) : null}
           </>
         )}
-        {isOwner && (web3 || managesRental) ? (
+        {isOwner && (web3 || manages) ? (
           <LinkButton to={shopPath("tokenManage", params)} testId="land-manage" variant="secondary">
             Manage
           </LinkButton>
         ) : null}
         {isOwner && !web3 && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address.
+          // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
           <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
             Remove listing
-          </LinkButton>
-        ) : isOwner && tradesHere && !order && !offersLocked ? (
-          // Not one the Rentals contract holds, a parcel inside an Estate or an Estate with no LAND: what can't take offers can't be sold.
-          <LinkButton to={shopPath("tokenSell", params)} testId="land-sell" variant="secondary">
-            List for sale
           </LinkButton>
         ) : null}
       </div>

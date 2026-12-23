@@ -32,6 +32,9 @@ const STATE = parseAbi([
   "function signerSignatureIndex(address) view returns (uint256)",
 ]);
 const ITEM = { name: "Parcel", kind: "LAND" };
+const never = async () => Promise.reject(new Error("not read"));
+/** The reads a rental's action never makes. */
+const NEVER = { signed: never, allowed: never, offer: never };
 
 describe("an account's listing taken down on Ethereum", () => {
   let chain: FakeChain;
@@ -725,4 +728,20 @@ describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the
     expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected" });
     expect(chain.sent).toEqual([]);
   });
+});
+
+it("should withdraw the listings of a LAND whose earlier rental is over, or that never had one", async () => {
+  // Covered by `state`: only a rental that ends after the one the page read is somebody renting it.
+  const reads = (until: bigint) => ({ rented: async () => ({ lessor: SELLER, until, index: 3n, time: 100n }), ...NEVER });
+  const action = { name: "withdrawRental" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 50n, index: 2n } };
+  expect(await actionState(action, reads(50n))).toEqual({ kind: "over" });
+  expect(await actionState(action, reads(51n))).toEqual({ kind: "ended", cause: "rented" });
+});
+
+it("should take a LAND back only once the block is past the end of its rental", async () => {
+  const at = (time: bigint) => ({ rented: async () => ({ lessor: SELLER, until: 50n, index: 3n, time }), ...NEVER });
+  const action = { name: "takeBack" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 50n } };
+  // The contract still counts its last second as rented.
+  expect(await actionState(action, at(50n))).toEqual({ kind: "unknown" });
+  expect(await actionState(action, at(51n))).toEqual({ kind: "live" });
 });

@@ -13,7 +13,10 @@ import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { manaToken } from "@shop/market/lib/contracts";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
-import { readRentalNonces, rentalTypedData } from "../../land/rentals";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { PeriodOption } from "@shop/land/rentalTerms";
+import { listingPeriods, readRentalNonces, signRental } from "../../land/rentals";
+import { createOfferSigner } from "./offerSigner";
 import { setShopRpc } from "../lib/rpc";
 import { EthereumPurchaseStore } from "./purchase";
 import { createEthereumSender } from "./sender";
@@ -77,6 +80,7 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
       async () => Promise.reject(new Error("never the everyday signer")),
       async () => Promise.reject(new Error("never the everyday check")),
       createEthereumSender({ buildChainId: () => 1, now: Date.now, sleep, lock, records, signer: async () => ({ address: account, signTransaction: (tx) => key.signTransaction({ type: "eip1559", ...tx }) }), held: () => true }),
+      createOfferSigner({ buildChainId: () => 1, held: () => true, sign: (typed) => key.signTypedData(typed as never) }),
     );
     const store = (action: EthereumAction) =>
       new EthereumPurchaseStore({ kind: "action", chainId: 1, action, item: { name: what, kind: "LAND" } }, { chainId: 1, account, provider: () => wallet, records, lock, turn: pageTurn(), signedIn: () => true, now: Date.now, sleep });
@@ -89,9 +93,8 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
     const list = async (): Promise<Hex> => {
       const nonces = await readRentalNonces(reader as never, { contractAddress: contract, tokenId: tokenId.toString() }, account);
       const expiration = Date.now() + 90 * 86_400_000;
-      const { domain, types, message } = rentalTypedData(1, { signer: account, contractAddress: contract, tokenId: tokenId.toString(), expiration, nonces, periods: [{ minDays: 7, maxDays: 7, pricePerDay: PER_DAY.toString() }] });
-      const { EIP712Domain: _domain, ...rest } = types;
-      const signature = await (key.signTypedData as unknown as (args: object) => Promise<Hex>)({ domain, types: rest, primaryType: "Listing", message });
+      const intent = confirmIntent({ kind: "rentalListing" as const, account, chainId: 1 as const, contract, tokenId, pricePerDay: PER_DAY, days: [7], expiresAtMs: expiration, indexes: [BigInt(nonces[0]), BigInt(nonces[1]), BigInt(nonces[2])] as const });
+      const { signature } = await signRental({ provider: intentProvider(wallet, intent, () => true), review: { live: () => true }, account, asset: { chainId: 1, contractAddress: contract, tokenId: tokenId.toString() }, periods: listingPeriods("1", [PeriodOption.ONE_WEEK]), expiresAt: expiration, nonces });
       const listing = { signer: account, contractAddress: contract, tokenId, expiration: BigInt(Math.trunc(expiration / 1000)), indexes: nonces.map(BigInt), pricePerDay: [PER_DAY], maxDays: [7n], minDays: [7n], target: NOBODY, signature };
       return encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [listing, tenant, 0n, 7n, fingerprint] } as never);
     };
@@ -99,7 +102,19 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
 
     const owner = await read<Hex>(contract, "ownerOf", [tokenId]);
     expect(await send(owner, contract, encodeFunctionData({ abi: ABI, functionName: "transferFrom", args: [owner, account, tokenId] }))).toBe(true);
-    expect(await send(account, contract, encodeFunctionData({ abi: ABI, functionName: "setApprovalForAll", args: [RENTALS, true] }))).toBe(true);
+    const older = await list();
+    expect(await send(tenant, RENTALS, older)).toBe(false);
+    const allow = store({ name: "allowRentals", args: { owner: account, collection: contract.toLowerCase() } });
+    await test.setBalance({ address: account, value: 10n ** 21n });
+    await allow.refresh();
+    expect(allow.snapshot().review).toMatchObject({ price: 0n, approve: null, steps: ["allow-rentals"] });
+    expect(await allow.confirm()).toBe(true);
+    expect(allow.snapshot()).toMatchObject({ done: { kind: "allowed" } });
+    console.info(`${what}: allow the Rentals contract: ${await gasOf()} gas`);
+    // A listing signed before the permission can be rented from then on, as its review says.
+    const allowed = await test.snapshot();
+    expect(await send(tenant, RENTALS, older)).toBe(true);
+    await test.revert({ id: allowed });
 
     const first = await list();
     const withdraw = store({ name: "withdrawRental", args: { lessor: account, contract, tokenId, ...(await held()) } });
@@ -118,12 +133,18 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
     expect(late.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "rented" } });
 
     const { until } = await held();
+    const again = await list();
     const back: EthereumAction = { name: "takeBack", args: { lessor: account, contract, tokenId, until } };
     const early = store(back);
     await early.refresh();
     expect(early.snapshot().review).toBeNull();
     await test.increaseTime({ seconds: WEEK + 60 });
     await test.mine({ blocks: 1 });
+    // Still in the contract, it is listed again and rented with no permission of its own.
+    const kept = await test.snapshot();
+    await send(account, contract, encodeFunctionData({ abi: ABI, functionName: "setApprovalForAll", args: [RENTALS, false] }));
+    expect(await send(tenant, RENTALS, again)).toBe(true);
+    await test.revert({ id: kept });
     const s = store(back);
     await s.refresh();
     expect(await s.confirm()).toBe(true);

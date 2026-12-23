@@ -160,6 +160,7 @@ describe('ShopEthereumSend, by what is sent', () => {
     ['unlist', 'unlist', 'Removing your listing', "Your listing wasn't removed", "so your listing wasn't removed."],
     ['take-back', 'take-back', 'Claiming your LAND back', "Your LAND wasn't claimed back", 'so your LAND is still in the Rentals contract.'],
     ['allow', 'allow', 'Allowing the marketplace', "The marketplace wasn't allowed", "so the marketplace can't move your items."],
+    ['allow-rentals', 'allow-rentals', 'Allowing the Rentals contract', "The Rentals contract wasn't allowed", "so your LAND can't be listed for rent yet."],
     ['accept', 'accept', 'Accepting the offer', "The offer wasn't accepted", "so the item wasn't sold."],
     ['transfer', 'transfer', 'Transfer in progress', "The transfer didn't go through", "so it didn't go to that address."]
   ] as const)('should name it in the title for %s and say what its failure leaves', (purpose, step, sending, failed, left) => {

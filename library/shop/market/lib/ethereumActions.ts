@@ -27,11 +27,14 @@ export type EthereumActionArgs = {
   takeBack: RentedAsset;
   /** `marketplace` let move every token `owner` has in `collection`, until it is revoked: what a sale there needs first. */
   allowSales: SalesPermission;
+  /** The Rentals contract let move every LAND, or every Estate, `owner` has, until it is revoked: what renting one out needs first. */
+  allowRentals: RentalsPermission;
   /** The account's `token` given for an offer signed on `marketplace`, for `price`. `trade`: as reviewed, paid to the account. */
   acceptOffer: { marketplace: string; token: { contract: string; tokenId: bigint }; price: bigint; trade: OnChainTrade };
 };
 
 export type SalesPermission = { owner: string; collection: string; marketplace: string };
+export type RentalsPermission = Omit<SalesPermission, "marketplace">;
 
 /** `lessor`: the account it is rented by, which its call doesn't name. `until` in seconds. */
 export type RentedAsset = { lessor: string; contract: string; tokenId: bigint; until: bigint };
@@ -174,8 +177,24 @@ const acceptOffer: EthereumActionEntry<EthereumActionArgs["acceptOffer"]> = {
   call: ({ trade }) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[trade]] } as never),
 };
 
+/** It names no operator: the Rentals contract is the only one there is on its LAND's chain. */
+const allowRentals: EthereumActionEntry<EthereumActionArgs["allowRentals"]> = {
+  contracts(chainId) {
+    const { land, estate } = landNetwork(chainId);
+    return [land.toLowerCase(), estate.toLowerCase()];
+  },
+  contract: ({ collection }) => collection.toLowerCase(),
+  selector: allowSales.selector,
+  value: 0n,
+  gasCeiling: allowSales.gasCeiling,
+  check({ owner }, _chainId, account) {
+    if (!same(owner, account)) mismatch("from");
+  },
+  call: ({ collection }) => encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [rentalsOf(collection) as Hex, true] }),
+};
+
 /** Every action, by name. */
-export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, withdrawRental, takeBack, allowSales, acceptOffer });
+export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, withdrawRental, takeBack, allowSales, allowRentals, acceptOffer });
 
 function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs[EthereumActionName]> {
   if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");

@@ -31,6 +31,7 @@ const removing = (trade: Partial<OnChainTrade>) => removal({ trade: listing(trad
 
 const NET = landNetwork(CHAIN_ID);
 const permission = (over: Partial<EthereumActionArgs["allowSales"]> = {}): EthereumAction => ({ name: "allowSales", args: { owner: ACCOUNT, collection: LAND, marketplace: LATEST, ...over } });
+const renting = (over: Partial<EthereumActionArgs["allowRentals"]> = {}): EthereumAction => ({ name: "allowRentals", args: { owner: ACCOUNT, collection: LAND, ...over } });
 const offer = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
   ...listing(),
   signer: OTHER,
@@ -102,6 +103,17 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
       ["a marketplace of another chain", permission({ marketplace: deployedOffChainMarketplaces(CHAIN.POLYGON)[0]!.address }), "approve"],
       ["NAMEs", permission({ collection: NET.nameRegistrar }), "venue"],
       ["MANA", permission({ collection: MANA }), "venue"],
+    ],
+  },
+  allowRentals: {
+    good: renting(),
+    call: encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [NET.rentals as Hex, true] }),
+    elsewhere: renting({ collection: landNetwork(CHAIN.SEPOLIA).land }),
+    refused: [
+      ["somebody else's LAND", renting({ owner: OTHER }), "from"],
+      ["NAMEs", renting({ collection: NET.nameRegistrar }), "venue"],
+      ["another collection", renting({ collection: OTHER }), "venue"],
+      ["MANA", renting({ collection: MANA }), "venue"],
     ],
   },
   acceptOffer: {
