@@ -2342,8 +2342,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     climbing it (next bullet; `slideResync` in `vertical.ts`).
   - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
     speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
-    frame: the velocity it applied and the one the avatar moved at, since the transform the
-    scene is sent misses a slow move on most ticks (`updateSlope` in `slope.ts`). A stuck
+    frame: the velocity it applied and the one the avatar moved at (`updateSlope` in
+    `slope.ts`). A stuck
     avatar presses down the face at 0.3 m/s, so it slides again once the faces let it go.
     unity-explorer counts a move of at most 3.2 mm in a frame, which depends on the frame rate,
     and its gravity always asks for a frame of speed down the face. Here a slide the faces hold
