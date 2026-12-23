@@ -1,13 +1,26 @@
 # Explorer scenarios
 
 A scenario is a short file that says what a player does: go somewhere, do something, check the
-result. `pnpm run perf check` runs it with the web client on dcl.dev and says whether it passes.
-You need Node 24, Chrome and `pnpm install` in `apps/bevy-explorer/e2e`.
+result. With the web client on dcl.dev, `pnpm run perf check` says whether it passes and
+`pnpm run perf run` measures it. You need Node 24, Chrome and `pnpm install` in
+`apps/bevy-explorer/e2e`.
 
 ```sh
-pnpm run perf check profile/scenarios/there-and-back.ts                       # the live page
-pnpm run perf check profile/scenarios/there-and-back.ts --app <build folder>  # your build
+pnpm run perf check there-and-back                       # does it pass on the live page?
+pnpm run perf check there-and-back --app <build folder>  # and on your build?
+pnpm run perf run                                        # measure standing in Genesis Plaza
+pnpm run perf run tour --app <build folder>              # what stays in memory between visits?
 ```
+
+A scenario is a file of yours, or the name of one in `profile/scenarios`:
+
+| Name | What the player does | Parameters |
+| --- | --- | --- |
+| `stand` | Goes to a place and stays 45 s | `place=genesis` |
+| `tour` | Visits places in turn, over and over, 15 s each | `places="genesis flagtag.dcl.eth"`, `visits=6` |
+| `there-and-back` | Walks in the Plaza, visits a world and comes back | `world=flagtag.dcl.eth` |
+
+A place is `genesis`, a world's name or a parcel such as `-71,-18`.
 
 A build folder is the CI artifact `bevy-explorer-web-<sha>` unpacked, or `apps/bevy-explorer/dist/web`
 after `make web`. The window has to stay visible: a hidden page pauses the engine.
@@ -49,6 +62,37 @@ the camera a few seconds after the first arrival. Each records a phase of its ow
 `needs: ['/command']` fails at once on a client without that console command.
 
 A scenario file is not a test file. `node --test my-scenario.ts` fails and says how to run it.
+
+## Measure
+
+`run` reads the client while the scenario runs, adds nothing to the page, and prints one row for each
+phase. `--hold <seconds>` changes how long every phase holds.
+
+| Reading | What it is |
+| --- | --- |
+| `engineMiB` | The memory the engine's own code has in use. Compare this one first: it moves least between runs |
+| `rendererMiB`, `gpuProcessMiB`, `browserMiB` | The page's process, the GPU's and the whole browser, as the system counts them. Each system counts differently, so compare only runs of one system |
+| `entities`, `textures`, `textureMiB`, `scenes`, `players` | What the engine holds, and how many others are there |
+| `frameP50Ms`, `frameP95Ms`, `hiccups` | The engine's time for a frame, over whole windows of 15 s that lie inside the phase |
+| `filesDownloaded`, `filesCached`, `filesFailed`, `downloadedMiB` | The content the phase asked for |
+| `sceneFiles`, `sceneFilesConverted` | The scene files it loaded, and how many came as converted assets |
+
+A reading's `value` is the median over the second half of the hold, and its `peak` the most it read in
+the phase. What could not be read is `null`, and `-` in the table, never 0. Frame times need a hold of
+30 s or more and the window in front: the engine does not count frames without the focus.
+
+A phase that a run comes back to also gets a line on its growth. The first two visits are left out,
+because caches fill in them, and it needs three more. Growth is not a leak yet: compare it with the
+growth of a build you trust. On three tours of one build the engine's memory grew 2 to 3 MiB a visit,
+and the page's process 4 to 73, so look for a small growth in the engine's.
+
+The results folder holds `run.json`, with everything read and what it was read on, and the printed
+`summary.txt`. `NOT COMPARABLE` means the world changed during the run: a scene was deployed again, the
+connection was lost or many files failed. Run it again.
+
+One run is one sample. Two runs of the same build differ, so a difference between two single runs
+proves nothing. Close what else keeps the computer busy, and set side by side only runs that both
+found their files in the cache. Runs at the same time meet each other: each counts one player more.
 
 ## When it fails
 

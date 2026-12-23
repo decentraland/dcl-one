@@ -1,0 +1,85 @@
+// The run's record and what it says in text.
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { homedir, hostname, tmpdir, userInfo } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import type { Phase } from '../../driver/run-scenario.ts'
+import { engineDigest, invalidity, machine, makeRecord, type RunRecord } from '../../profile/record.ts'
+import { growthLines, summary } from '../../profile/summary.ts'
+
+type Values = Record<string, number | null>
+
+function phase(name: string, values: Values = {}, more: Partial<Phase> = {}): Phase {
+  return { name, startMs: 0, durationMs: 1_000, marks: {}, readings: Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { value, peak: value }])), ...more }
+}
+
+const visits = (name: string, ...engine: number[]): Phase[] => engine.map((engineMiB) => phase(name, { engineMiB }, { heldMs: 10_000 }))
+
+function record(phases: Phase[], more: Partial<RunRecord> = {}): RunRecord {
+  return { ...makeRecord({ kind: 'measure', scenario: 'x', params: {}, startedAt: '', client: {} as RunRecord['client'], machine: machine(), load: { before: 0.2, after: 0.3 }, phases }), ...more }
+}
+
+describe('when a run is judged comparable', () => {
+  it('should be, while the world stayed the same', () => {
+    assert.deepEqual(invalidity([phase('enter plaza', {}, { scene: 'a' }), phase('to mall', {}, { scene: 'b' }), phase('to plaza', { disconnectedReads: 0 }, { scene: 'a' })]), [])
+  })
+
+  it('should not be when a scene was deployed again', () => {
+    assert.deepEqual(invalidity([phase('enter plaza', {}, { scene: 'a' }), phase('to plaza', {}, { scene: 'c' })]), ['the scene at plaza was deployed again during the run'])
+  })
+
+  it('should not be when the connection was lost', () => {
+    assert.deepEqual(invalidity([phase('at plaza', { disconnectedReads: 2 }), phase('at plaza', { disconnectedReads: 1 })]), ['the connection was lost in: at plaza'])
+  })
+
+  it('should not be when many files failed, though a few always do', () => {
+    assert.deepEqual(invalidity([phase('enter plaza', { filesDownloaded: 40, filesCached: 960, filesFailed: 22 })]), [])
+    assert.deepEqual(invalidity([phase('enter plaza', { filesDownloaded: 40, filesCached: 60, filesFailed: 22 })]), ['22 files could not be loaded'])
+  })
+})
+
+describe('when a record is made', () => {
+  it('should not name the machine, its user or a folder of theirs', () => {
+    const text = JSON.stringify(record([phase('at plaza', { engineMiB: 400 })]))
+    for (const name of [hostname(), userInfo().username, homedir()]) assert.ok(!text.includes(name), name)
+  })
+})
+
+describe('when a record is told in text', () => {
+  it('should tell growth for what was visited often enough, and never call it a leak', () => {
+    const lines = growthLines([...visits('at plaza', 400, 430, 440, 445, 450, 455), ...visits('at mall', 300, 310)])
+    assert.deepEqual(lines, ['  at plaza, engine: 400 → 430 → 440 → 445 → 450 → 455 MiB; after 2 visits +15.0 over 4, +5.0 a visit'])
+  })
+
+  it('should show what was not read as a dash', () => {
+    const [, row] = summary(record([phase('at plaza', { engineMiB: 430, rendererMiB: null })]))
+    assert.match(row!, /at plaza +1\.0 s +430 +430 +- +- /)
+  })
+
+  it('should say why there are no frame times', () => {
+    assert.ok(summary(record([phase('at plaza', { frameP50Ms: null })])).some((line) => line.startsWith('No frame times')))
+  })
+
+  it('should say loudly that a run is not comparable', () => {
+    assert.ok(summary(record([], { invalid: ['the scene moved'] })).includes('NOT COMPARABLE: the scene moved.'))
+  })
+})
+
+describe("when a build's engine is identified", () => {
+  let folder: string
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'digest-test-'))
+    await mkdir(path.join(folder, 'engine', 'pkg'), { recursive: true })
+    for (const file of ['engine/engine.js', 'engine/pkg/webgpu_build.js', 'engine/pkg/webgpu_build_bg.wasm']) await writeFile(path.join(folder, file), file)
+  })
+
+  afterEach(() => rm(folder, { recursive: true, force: true }))
+
+  it('should tell two builds of one revision apart', async () => {
+    const before = await engineDigest(folder)
+    await writeFile(path.join(folder, 'engine/engine.js'), 'changed')
+    assert.notEqual(await engineDigest(folder), before)
+  })
+})

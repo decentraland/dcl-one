@@ -229,7 +229,7 @@ and some poses held again when the crowd exceeds the limit. Ordinary demo avatar
 
 ## Scenarios on dcl.dev
 
-`pnpm run perf check <scenario file>` runs what a player does (enter, travel, act) on the live dcl.dev
+`pnpm run perf check <scenario>` runs what a player does (enter, travel, act) on the live dcl.dev
 client or on a web build, as a guest, and says whether it passes. It needs no account, no realm of
 its own and no GPU runner. [`profile/README.md`](profile/README.md) is its guide and the
 [decision](../../../docs/adr/2026-12-23-explorer-scenarios.md) says why it is apart from the specs.
@@ -698,7 +698,8 @@ change on the left updates what is on the right in the same change, then runs th
 | `/screenshot` (bare reply, options, or its `--count`, `--frame` and `--state` forms) | `screenshot`, `captureSequence`, `captureFrame`, `captureState` and `saveCaptureFrames` in `driver/explorer.ts`, `test/explorer.test.ts`; the Creator Hub's `BevyRenderer.ts` and the editor host read the bare reply | `pnpm test`; a Visual scenario for the bare frame, e.g. `pnpm run e2e --visual --filter 'core matches its reference'` (it writes `frame.png`; the comparison needs the CI references) |
 | The link that opens a CI build on dcl.dev (`PREVIEW_PARAMS` in `.github/actions/bevy-explorer-ci-status/explorer-ci-sections.sh`); `pulseServer` or `abgenCdn` in the live page's `__DCL_PUBLIC__`; the start screen's launch warning (`Advanced`, `Continue anyway`); the replies of `/feature_flags` (`source`), `/bevy_variants` (`base`) or `/performance_state` (`version`); `build-info.json` | `driver/dcl-dev.ts`, `test/dcl-dev.test.ts`; `profile/README.md` | `pnpm test`; `pnpm run perf check profile/scenarios/there-and-back.ts`, live and with `--app` |
 | How the engine logs a panic (`panicked at`) or a file it could not get (`failed to retrieve … status 429`) | `PANIC` and `REFUSED` in `driver/run-scenario.ts`, `test/run-scenario.test.ts` | `pnpm test` |
-| `defineScenario`, what `enter`, `travel` or `phase` do, or the `perf` command line | `driver/scenario.ts`, `driver/run-scenario.ts`, `profile/cli.ts` and their tests; `profile/README.md` | the same |
+| The replies a measured run reads: `/performance_state` (`engineMemoryMiB`, `entityCount`, `sampling`, `snapshot`, `cpuFrameTimes`), `/texture_cache_state`, `/content_request_state` (`success`, `cached`, `failed`, `bytes`), `/bevy_variants` (`loadsByKind`) | `profile/probes.ts`, `test/profile/probes.test.ts`; "Measure" in `profile/README.md` | `pnpm test`; `pnpm run perf run` |
+| `defineScenario`, what `enter`, `travel` or `phase` do, or the `perf` command line | `driver/scenario.ts`, `driver/run-scenario.ts`, `profile/cli.ts` and their tests; `profile/README.md` | `pnpm test` |
 | `scripts/drive.ts`: its flags, its stdin lines or its JSON lines | "Drive a scene by hand or by agent" above, the Explorer readme's "Agents and tests", `test/drive.test.ts` | `pnpm test` |
 | A path moved under `apps/bevy-explorer/e2e`, `local-harness/web-driver`, `tooling/bevy-e2e-*.py` or the workflow, or a new read outside this folder | The workflow's `paths` filters and the scenarios job's `sparse-checkout`, `tooling/bevy-ci.py` and `tooling/tests/test_bevy_ci.py`, the LFS patterns in `.gitattributes`, the links in this README | the tooling tests |
 | A file under `apps/bevy-explorer/src/play` (the Sites `/play` web host, which Sites compiles) | Nothing here: the suite drives `react-web`'s web artifact and reads none of that folder, and this workflow's `paths` filter excludes it. A change to the shared HUD it hosts (`library/ui/apps/hud`, `library/explorer-core`) follows the rows above | none |

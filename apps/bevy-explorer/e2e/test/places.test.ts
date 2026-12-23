@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 import { ConsoleError, FakeConsole } from '../driver/console.ts'
 import { Explorer } from '../driver/explorer.ts'
-import { endGuide } from '../driver/places.ts'
+import { endGuide, parsePlaces, PLAZA } from '../driver/places.ts'
 
 const HELD = '{"cause":{"holder":"scene","mode":"cinematic","scene":"Genesis Plaza"}}'
 const QUICK = { startMs: 60, pollMs: 1 }
@@ -83,5 +83,15 @@ describe('when the player has arrived at the Plaza', () => {
       })
       await assert.rejects(endGuide(new Explorer(console_), QUICK), /no player/)
     })
+  })
+})
+
+describe('when places are read from a parameter', () => {
+  it('should tell the Plaza, worlds and parcels apart', () => {
+    assert.deepEqual(parsePlaces(' genesis  flagtag.dcl.eth -71,-18 '), [PLAZA, { name: 'flagtag.dcl.eth', realm: 'flagtag.dcl.eth' }, { name: '-71,-18', position: [-71, -18] }])
+  })
+
+  it('should refuse what is no place', () => {
+    assert.throws(() => parsePlaces('genesis plaza'), /"plaza" is no place/)
   })
 })

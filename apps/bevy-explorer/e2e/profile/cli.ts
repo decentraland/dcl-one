@@ -1,23 +1,31 @@
-// `pnpm run perf`: run an Explorer scenario on dcl.dev. `check` says whether it passes; it
-// measures nothing and does not hold. profile/README.md is its guide.
+// `pnpm run perf`: run an Explorer scenario on dcl.dev. `check` says whether it passes: it measures
+// nothing and does not hold. `run` measures it. profile/README.md is its guide.
 import { access, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { scrubCredentials } from '../driver/console.ts'
 import { openDclDev, refusedUntil, type DclDevClient } from '../driver/dcl-dev.ts'
-import { REPORT_DIR } from '../driver/paths.ts'
+import { PACKAGE_ROOT, REPORT_DIR } from '../driver/paths.ts'
 import { safeName } from '../driver/report.ts'
-import { message, RefusedError, runParams, runScenario, type Phase, type RunResult } from '../driver/run-scenario.ts'
+import { message, RefusedError, runParams, runScenario, type RunResult } from '../driver/run-scenario.ts'
 import { scenarioRan, type Scenario } from '../driver/scenario.ts'
 import { freshSlot, slotsDir, takeSlot } from '../driver/slot.ts'
 import { parseWindowSize } from '../driver/target.ts'
 import { BootError } from '../driver/web.ts'
 import { closeOnSignal } from '../scripts/drive.ts'
+import { PhaseMeasure } from './measure.ts'
+import { memoryProbes } from './probes.ts'
+import { engineDigest, loadPerCore, machine, makeRecord, type RunRecord } from './record.ts'
+import { phaseLine, summary } from './summary.ts'
 
-const USAGE = `usage: pnpm run perf check <scenario file> [options]
+const USAGE = `usage: pnpm run perf check <scenario> [options]   does it pass?
+       pnpm run perf run [scenario] [options]     measure its memory and frames
+
+  A scenario is a file, or one of the tool's own: stand (the default), tour, there-and-back.
 
   --app <folder>        a web build to serve and open; the live dcl.dev page by default
+  --hold <seconds>      run only: hold every phase this long instead of as long as it says
   --param <name=value>  change one of the scenario's parameters; repeat it for more
   --fresh               a new guest in an empty browser profile, instead of this machine's
   --headless            no window; the browser may then draw with a slower renderer
@@ -25,7 +33,9 @@ const USAGE = `usage: pnpm run perf check <scenario file> [options]
   --out <folder>        where to keep the results; report/perf/<scenario>/<time> by default`
 
 export interface CheckOptions {
+  command: 'check' | 'run'
   file: string
+  holdSeconds?: number
   app?: string
   params: Record<string, string>
   fresh: boolean
@@ -44,6 +54,7 @@ export function parseCommand(argv: string[]): CheckOptions {
       allowPositionals: true,
       options: {
         app: { type: 'string' },
+        hold: { type: 'string' },
         param: { type: 'string', multiple: true, default: [] },
         fresh: { type: 'boolean', default: false },
         headless: { type: 'boolean', default: false },
@@ -55,9 +66,14 @@ export function parseCommand(argv: string[]): CheckOptions {
     throw new UsageError(message(error))
   }
   const { values, positionals } = parsed
-  const [command, file, ...rest] = positionals
-  if (command !== 'check') throw new UsageError(command ? `there is no command "${command}"` : 'say what to do')
-  if (!file || rest.length > 0) throw new UsageError('check takes one scenario file')
+  const [command, given, ...rest] = positionals
+  if (command !== 'check' && command !== 'run') throw new UsageError(command ? `there is no command "${command}"` : 'say what to do')
+  const file = given ?? (command === 'run' ? 'stand' : undefined)
+  if (!file || rest.length > 0) throw new UsageError(`${command} takes one scenario`)
+  const holdSeconds = values.hold === undefined ? undefined : Number(values.hold)
+  if (holdSeconds !== undefined && (command === 'check' || !(holdSeconds >= 0 && holdSeconds <= 3600))) {
+    throw new UsageError(command === 'check' ? 'a check does not hold: use run' : `--hold takes seconds, not "${values.hold}"`)
+  }
   if (values.window !== undefined && !/^\d+x\d+$/.test(values.window)) throw new UsageError(`--window takes <width>x<height>, not "${values.window}"`)
   const params: Record<string, string> = {}
   for (const given of values.param) {
@@ -66,7 +82,9 @@ export function parseCommand(argv: string[]): CheckOptions {
     params[given.slice(0, at)] = given.slice(at + 1)
   }
   return {
+    command,
     file,
+    holdSeconds,
     app: values.app,
     params,
     fresh: values.fresh,
@@ -76,10 +94,11 @@ export function parseCommand(argv: string[]): CheckOptions {
   }
 }
 
-/** The scenario a file exports by default. */
-export async function loadScenario(file: string): Promise<Scenario> {
+/** The scenario a file exports by default; a bare name is one of the tool's own. */
+export async function loadScenario(name: string): Promise<Scenario> {
+  const file = /^[a-z-]+$/.test(name) ? path.join(PACKAGE_ROOT, 'profile', 'scenarios', `${name}.ts`) : name
   await access(file).catch(() => {
-    throw new UsageError(`there is no file ${file}`)
+    throw new UsageError(file === name ? `there is no file ${file}` : `there is no scenario "${name}"`)
   })
   const module = (await import(pathToFileURL(path.resolve(file)).href)) as { default?: Partial<Scenario> }
   const scenario = module.default
@@ -89,17 +108,11 @@ export async function loadScenario(file: string): Promise<Scenario> {
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`
 
-export function phaseLine({ name, durationMs, marks, error }: Phase): string {
-  const moments = Object.entries(marks).map(([event, ms]) => `${event} ${seconds(ms)}`).join(', ')
-  return `  ${name.padEnd(28)} ${seconds(durationMs).padStart(8)}${moments ? `   ${moments}` : ''}${error ? '   FAILED' : ''}`
-}
-
 /** Everything a run leaves, without credentials. */
-export async function keep(dir: string, client: Pick<DclDevClient, 'facts' | 'redact'>, result: RunResult): Promise<void> {
+export async function keep(dir: string, client: Pick<DclDevClient, 'redact'>, record: RunRecord, files: RunResult['files']): Promise<void> {
   await mkdir(dir, { recursive: true })
-  const { phases, error, files } = result
-  const run = { client: client.facts, phases, ...(error === undefined ? {} : { error: message(error) }) }
-  const all: RunResult['files'] = { ...files, 'run.json': `${JSON.stringify(run, null, 2)}\n` }
+  const all: RunResult['files'] = { ...files, 'run.json': `${JSON.stringify(record, null, 2)}\n` }
+  if (record.kind === 'measure') all['summary.txt'] = `${summary(record).join('\n')}\n`
   for (const [name, content] of Object.entries(all)) await writeFile(path.join(dir, name), typeof content === 'string' ? client.redact(content) : content)
 }
 
@@ -108,16 +121,18 @@ function say(line: string, client?: DclDevClient): void {
   process.stdout.write(`${client ? client.redact(line) : scrubCredentials(line)}\n`)
 }
 
-async function check(options: CheckOptions): Promise<number> {
+async function start(options: CheckOptions): Promise<number> {
   const scenario = await loadScenario(options.file)
   // before a browser opens for a run that cannot start
   scenarioRan(scenario)
+  let params: Record<string, string>
   try {
-    runParams(scenario, options.params)
+    params = runParams(scenario, options.params)
   } catch (error) {
     throw new UsageError(message(error))
   }
   const startedAt = Date.now()
+  const load = loadPerCore()
   say(`${scenario.name}: opening ${options.app ?? 'https://dcl.dev/play'}`)
   const slot = await (options.fresh || scenario.client?.profile === 'fresh' ? freshSlot() : takeSlot(slotsDir()))
   const giveUp = new AbortController()
@@ -131,10 +146,28 @@ async function check(options: CheckOptions): Promise<number> {
     const { facts } = client
     say(`  ${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${seconds(Date.now() - startedAt)}`, client)
     if (options.app && !facts.versionChecked) say('  the folder has no build-info.json, so nothing says which build this is')
-    const result = await runScenario(scenario, client, { params: options.params, hold: 'skip', onPhase: (phase) => say(phaseLine(phase), client) })
+    const measures = options.command === 'run'
+    const result = await runScenario(scenario, client, {
+      params,
+      hold: measures ? (options.holdSeconds ?? 'scenario') : 'skip',
+      onPhase: (phase) => say(phaseLine(phase), client),
+      measure: measures ? new PhaseMeasure(memoryProbes(client)) : undefined
+    })
     if (ending.ended) return 1
+    const record = makeRecord({
+      kind: measures ? 'measure' : 'check',
+      scenario: scenario.name,
+      params,
+      startedAt: new Date(startedAt).toISOString(),
+      client: { ...facts, ...(options.app ? { engine: await engineDigest(options.app) } : {}) },
+      machine: machine(),
+      load: { before: load, after: loadPerCore() },
+      phases: result.phases,
+      error: result.error
+    })
     const out = options.out ?? path.join(REPORT_DIR, 'perf', safeName(scenario.name), new Date(startedAt).toISOString().replace(/[:.]/g, '-'))
-    await keep(out, client, result)
+    await keep(out, client, record, result.files)
+    if (measures) say(`\n${summary(record).join('\n')}\n`, client)
     say(result.error === undefined ? `PASS in ${seconds(Date.now() - startedAt)}` : `FAIL: ${message(result.error)}`, client)
     if (result.error instanceof RefusedError) {
       const when = await refusedUntil(result.error.url)
@@ -153,7 +186,7 @@ async function check(options: CheckOptions): Promise<number> {
 
 async function main(argv: string[]): Promise<number> {
   try {
-    return await check(parseCommand(argv))
+    return await start(parseCommand(argv))
   } catch (error) {
     if (error instanceof UsageError) {
       say(`${error.message}\n\n${USAGE}`)

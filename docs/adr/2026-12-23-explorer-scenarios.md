@@ -30,6 +30,17 @@ measures runs the same file.
 - **A loaded scenario that never ran is a failure,** since the test runner reports a file with no test
   in it as passed.
 
+Measuring keeps to the same rule:
+
+- **A probe reads, it never patches.** Readings come from the engine's console commands, once a second,
+  and from the system's own count of each browser process. Chrome's memory report is not used: it
+  leaves the page's main process out.
+- **What was not read is null,** never 0, and the run's record says why two runs can't be compared.
+- **One launch is one sample.** A run reports how memory grew from visit to visit and does not judge
+  it: two runs of one build differ too.
+- **It gives no verdict on frame time or peak memory.** The laptop benchmark
+  (`rendering/bevy-explorer/docs/guidelines/benchmark.md`) stays the judge of those for a pull request.
+
 Feature tests keep `spec()` and `scenario()` (`driver/harness.ts`): they need the shared client, the
 automation account and the visual references.
 
@@ -38,7 +49,7 @@ automation account and the visual references.
 | Environment | Outcome | Evidence |
 | --- | --- | --- |
 | macOS, Chrome 159 | Works | The same scenario passes on the live page and on a CI build, with Pulse and the rooms connected |
-| Windows and Linux, Chrome | Expected to work, not run | The driver and the server are the ones the test suite runs there |
+| Windows and Linux, Chrome | Expected to work, not run | The driver and the server are the ones the test suite runs there. The memory reader ran on Linux; on Windows only its parser is tested |
 | Standalone client | Not covered | It has no page to serve or to patch. Scenarios don't name the browser, so a target can be added |
 | Avatar preview | Not covered | It has no world or sign-in. It keeps `rendering/avatar-preview/tools/contract-check.mjs` |
 

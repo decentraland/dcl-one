@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 import { ClientGoneError, FakeConsole } from '../driver/console.ts'
 import { Explorer } from '../driver/explorer.ts'
-import { inRealm, PageMessages, RefusedError, runParams, runScenario, type Phase, type RunResult, type ScenarioClient } from '../driver/run-scenario.ts'
+import { inRealm, PageMessages, RefusedError, runParams, runScenario, type Measure, type Phase, type RunResult, type ScenarioClient } from '../driver/run-scenario.ts'
 import { defineScenario, type Scenario } from '../driver/scenario.ts'
 
 const HOME = { url: 'https://dcl.dev', name: 'dcl-one-poc' }
@@ -345,5 +345,84 @@ describe('when a place is compared with where the player is', () => {
 
   it("should match the target's realm despite a trailing slash", () => {
     assert.equal(inRealm(at(HOME.name, `${HOME.url}/`), {}, { home: HOME }), true)
+  })
+})
+
+describe('when a run is measured', () => {
+  let engine: FakeEngine
+  let calls: string[]
+  let measure: Measure
+  let closed: boolean
+
+  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+  const stand = (action?: () => Promise<void>): Scenario =>
+    defineScenario({
+      name: 'stand',
+      async run({ enter, phase }) {
+        await enter(PLAZA)
+        await phase('stand', { holdSeconds: 0.02 }, async () => {
+          calls.push('action')
+          await action?.()
+        })
+      }
+    })
+
+  beforeEach(() => {
+    engine = new FakeEngine()
+    calls = []
+    closed = false
+    const close = engine.client.close
+    engine.client.close = async () => {
+      closed = true
+      await close()
+    }
+    measure = {
+      begin: async () => {
+        await wait(60)
+        calls.push('begin')
+      },
+      hold: () => void calls.push('hold'),
+      end: async () => {
+        await wait(60)
+        calls.push('end')
+        return { memory: { value: 5, peak: 9 } }
+      },
+      stop: async () => void calls.push('stop')
+    }
+  })
+
+  it('should measure each phase around its action and its hold', async () => {
+    const { phases } = await runScenario(stand(), engine.client, { measure })
+    assert.deepEqual(calls, ['begin', 'hold', 'end', 'begin', 'action', 'hold', 'end', 'stop'])
+    assert.deepEqual(phases.map(({ readings }) => readings), [{ memory: { value: 5, peak: 9 } }, { memory: { value: 5, peak: 9 } }])
+  })
+
+  it('should keep the measuring out of a phase\'s time', async () => {
+    const { phases } = await runScenario(stand(), engine.client, { measure })
+    assert.ok(phases[1]!.durationMs < 60, `${phases[1]!.durationMs} ms`)
+    assert.equal(phases[1]!.heldMs, 20)
+  })
+
+  it('should keep the scene each arrival found', async () => {
+    const { phases } = await runScenario(stand(), engine.client, { measure })
+    assert.deepEqual(phases.map(({ scene }) => scene), ['bafyscene', undefined])
+  })
+
+  it('should still tell why a run failed, and close the client, when the reading fails with it', async () => {
+    measure.stop = async () => {
+      throw new Error('the reading failed')
+    }
+    const scenario = stand(async () => {
+      throw new Error('the door is shut')
+    })
+    assert.equal(why(await runScenario(scenario, engine.client, { measure })), 'the door is shut')
+    assert.ok(closed)
+  })
+
+  it('should end although a reading never does', async () => {
+    measure.stop = () => new Promise(() => {})
+    const { error } = await runScenario(stand(), engine.client, { measure })
+    assert.equal(error, undefined)
+    assert.ok(closed)
   })
 })
