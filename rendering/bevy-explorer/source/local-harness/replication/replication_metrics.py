@@ -36,7 +36,8 @@ either format:
 
 A window runs from 1 s after both A and B start to 1 s before either ends, cut to its segment; a window of
 less than 5 s gives no row. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
-velocity is the change over 0.1 s (backward difference on the grid). Teleports are not left out.
+velocity is the change over 0.1 s (backward difference on the grid). Teleports are not left out. A metric of a
+field that no frame of B records (extrapolation, correction, band, delay) is NaN, not 0; output has null for NaN.
 
   lag_ms         the shift of A's path with the smallest mean distance to B's drawing over the grid points
                  where A, shifted, moves (>= 0.5 m/s); at least 30 such points. The shift is searched in whole
@@ -82,6 +83,9 @@ velocity is the change over 0.1 s (backward difference on the grid). Teleports a
                  delta interval above 0.17 s, or an older recording's far tier flag
   tier_pm        B's changes of A's band per minute
   delay_p50_ms   B's delay target for A
+  undrawn_share  the share of the window in which B rendered frames without drawing A: its samples lie more than
+                 0.1 s apart, and more than 1.5 of its frame times there. Every other metric leaves that time out.
+                 A window ends with B's last drawing of A
   b_fps, b_hitch_frames   B's frames per second and the share of its frames that are hitches
   b_frames20     the share of B's frames longer than 20 ms: frames the hitch rule keeps still let B's
                  drawing pass the newest state more often, so it covaries with the jumps and Δv P99 of
@@ -96,7 +100,8 @@ largest `rel_back_cm` and `rel_over_cm` count, of the others the median over its
   holds          the holds in the window
   corr025_per_hold, tier_per_hold   the corrections of `corr025_pm` and the band changes of `tier_pm`, per hold: a hold
                  sets them off once, however long the recording runs on after it
-  freeze_s       B's longest stand (below 0.5 m/s) that begins in the hole and ends with B moving again
+  freeze_s       B's longest stand (below 0.5 m/s) that begins in the hole and ends with B moving again; NaN when
+                 one never ends
   rel_peak       B's largest speed once that stand ends (the release), m/s
   rel_fast_s     how long after the release B is drawn faster than 1.1 times A's median speed while it moves
   rel_late_s     from A's last motion to B's first point within 0.25 m, along A's direction, of the farthest A gets
@@ -104,8 +109,8 @@ largest `rel_back_cm` and `rel_over_cm` count, of the others the median over its
   rel_back_cm    B's longest run back against A's direction after the release
   rel_over_cm    how far B gets past A's farthest point after the release
 
-Percentiles: the value at index n * p / 100 of the sorted values, the last for p = 100, as the rig's
-`common::perf::percentile`.
+Percentiles: the value at index n * p / 100 of the sorted values, the last for p = 100, as
+`common::perf::percentile`; the rig's own `quantile` takes the nearest rank.
 
   uv run replication_metrics.py <input>... --cell
 
@@ -128,11 +133,14 @@ drew fewer frames a second and lists them.
      "values": {"lag_ms": 199, "lag_ms_med": 199, ...},      the cell (`cell`), null where it has no value
      "spread": {"lag_ms": [197, 202], ...},                  smallest and largest of the runs' own values
      "runs": [{"input": "<name>", "lag_ms": 199, ...}],      each run's own values
-     "dropped": [{"input": "<name>", "b_fps": 57.1}]}}}      runs left out by --min-fps
+     "dropped": [{"input": "<name>", "b_fps": 57.1}]}}}      runs left out by --min-fps, or with a `why` in place
+                                                             of `b_fps`, inputs that gave no window
 
 `--reference` tests the inputs' cells against it with `agree`, a JSON line per case and metric. It exits 1 when a
-metric disagrees, or the layer has no value where the reference has one; 3 when a case is not in the reference or
-no metric of it could be decided (too few runs); 0 otherwise. `--layer headless` takes that layer's own rules.
+metric disagrees, or a smaller share of the layer's runs than of the reference's has a value of it; 3 when a case is
+not in the reference, no metric of it could be decided (too few runs), an input gave no window, or a case of the
+reference has no input (`--subset` allows that); 0 otherwise. A metric decides only with enough runs on each side
+that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases, which
 hides any shift on one case alone.
 """
@@ -165,7 +173,7 @@ ARRIVED = 0.25         # B has arrived within this of A's farthest point, m
 EDGE = 1.0             # a window starts this long after both start and ends this long before either ends, s
 MIN_WINDOW = 5.0       # s
 JUMP = 0.4             # m/s per 0.1 s
-REACH = 0.2            # the receiver's extrapolation reach, s: a hole drawn without states this long or less moves on
+GAP = 0.1              # B's samples further apart than this, and than 1.5 of its frame times there, leave A undrawn, s
 NEAR = 0.4             # a turn: A's direction compared this far back (and, on back steps, each way), s
 TURN_COS = 0.94        # a turn: the cosine of 20 degrees between those directions
 STAND = 0.2            # a stop: A below MOVING this long, s
@@ -219,6 +227,11 @@ def band_flag(v):
     return -1
 
 
+def point(v):
+    """Whether `v` starts with three numbers, a position."""
+    return isinstance(v, list) and len(v) >= 3 and all(number(x) for x in v[:3])
+
+
 def new_tracks():
     a = {'t': [], 'x': [], 'z': []}
     b = {'t': [], 'x': [], 'z': [], 'dt': [], 'far': [], 'ex': [], 'delay': [], 'corr': []}
@@ -263,15 +276,15 @@ def frame_clock(rows):
 
 
 def trace_segments(meta, lo, hi):
+    """[(label, start, end)] of the marks: a case ends at its `:done`, at `done` or where the next case starts."""
     marks = meta.get('marks', [])
     out = []
     for i, m in enumerate(marks):
         n = m['name']
         if n.startswith('k=') and ':' not in n:
             label = n[2:]
-            end = next((x['w'] for x in marks[i + 1:] if x['name'] == f'k={label}:done'), None)
-            if end is None:
-                end = next((x['w'] for x in marks[i + 1:] if x['name'] == 'done'), marks[-1]['w'])
+            end = next((x['w'] for x in marks[i + 1:] if x['name'] in (f'k={label}:done', 'done')
+                        or x['name'].startswith('k=') and ':' not in x['name']), marks[-1]['w'])
             out.append((label, max(m['w'] / 1000.0, lo), min(end / 1000.0, hi)))
     return out or [('all', lo, hi)]
 
@@ -295,21 +308,23 @@ def from_trace(run):
     ra = [o for o in read_jsonl(trace_file(run, 'a.jsonl')) if 't' in o and 'w' in o]
     for o, t in zip(ra, frame_clock(ra) if ra else []):
         p = o.get('p')
-        if p:
+        if point(p):
             A['t'].append(t); A['x'].append(p[0]); A['z'].append(p[2])
     rb = [o for o in read_jsonl(trace_file(run, 'b.jsonl')) if 't' in o and 'w' in o]
+    others = 0  # the frames that draw anyone
     for o, t in zip(rb, frame_clock(rb) if rb else []):
         r = o.get('r') or {}
-        v = next((val for k, val in r.items() if k.lower() == wallet), None) if wallet else None
-        if v is None and r:
-            v = next(iter(r.values()))
-        if v is None:
+        others += bool(r)
+        v = next((val for k, val in r.items() if not wallet or k.lower() == wallet), None)
+        if not point(v):
             continue
         B['t'].append(t); B['x'].append(v[0]); B['z'].append(v[2]); B['dt'].append(o.get('dt', 0.0))
         B['far'].append(band_flag(v[4]) if len(v) > 4 else -1)
-        B['ex'].append(v[5] if len(v) > 5 else -1)
-        B['delay'].append(v[6] if len(v) > 6 else -1)
-        B['corr'].append(v[7] if len(v) > 7 and v[7] == v[7] else 0.0)
+        B['ex'].append(int(v[5]) if len(v) > 5 and v[5] in (0, 1) else -1)
+        B['delay'].append(v[6] if len(v) > 6 and number(v[6]) else -1)
+        B['corr'].append(v[7] if len(v) > 7 and number(v[7]) else math.nan)
+    if wallet and others and not B['t']:
+        raise SystemExit(f'{run}: no frame of b.jsonl draws the source {wallet} that meta.json names')
     if not A['t'] or not B['t']:
         return A, B, []
     return A, B, trace_segments(meta, max(A['t'][0], B['t'][0]), min(A['t'][-1], B['t'][-1]))
@@ -417,7 +432,7 @@ def recording_header(path):
 
 
 def travelled(path):
-    p = [f['player']['pos'] for f in read_live(path)['frames'] if obj(f.get('player')).get('pos')]
+    p = [f['player']['pos'] for f in read_live(path)['frames'] if point(obj(f.get('player')).get('pos'))]
     return sum(math.hypot(b[0] - a[0], b[2] - a[2]) for a, b in zip(p, p[1:]))
 
 
@@ -460,17 +475,17 @@ def from_recording(lines):
     for d in sorted(frames, key=lambda d: d['t']):  # one frame out of place costs itself, not all after it
         t = d['t']
         p = d.get('player') if isinstance(d.get('player'), dict) else {}
-        if isinstance(p.get('pos'), list) and len(p['pos']) == 3 and (not A['t'] or t > A['t'][-1]):
+        if point(p.get('pos')) and (not A['t'] or t > A['t'][-1]):
             A['t'].append(float(t)); A['x'].append(p['pos'][0]); A['z'].append(p['pos'][2])
         g = d.get('ghost') if isinstance(d.get('ghost'), dict) else {}
         play = g.get('play') if isinstance(g.get('play'), dict) else {}
-        if isinstance(g.get('pos'), list) and len(g['pos']) == 3 and (not B['t'] or t > B['t'][-1]):
+        if point(g.get('pos')) and (not B['t'] or t > B['t'][-1]):
             B['t'].append(float(t)); B['x'].append(g['pos'][0]); B['z'].append(g['pos'][2])
             B['dt'].append(d.get('dt') or 0.0)
             B['far'].append(far_band(play['interval']) if 'interval' in play else flag(play.get('farTier')))
             B['ex'].append(flag(play.get('extrapolating')))
             B['delay'].append(1000.0 * play['d'] if isinstance(play.get('d'), (int, float)) else -1)
-            B['corr'].append(play.get('correction') or 0.0)
+            B['corr'].append(play['correction'] if number(play.get('correction')) else math.nan)
     if not A['t'] or not B['t']:
         return A, B, []
     return A, B, [('all', max(A['t'][0], B['t'][0]), min(A['t'][-1], B['t'][-1]))]
@@ -481,8 +496,11 @@ def recordings(path):
 
 
 def load(path):
-    """[(name, (A, B, segments))] of an input: a live trace or pair dir, a recording or a dir of recordings."""
+    """[(name, (A, B, segments))] of an input: a live trace or pair dir, a recording or a dir of recordings; an
+    input without any is refused."""
     path = pathlib.Path(path)
+    if not path.exists():
+        raise SystemExit(f'{path}: no such input')
     if path.is_file():
         return [(str(path), from_recording(path))]
     for run in (path, path / 'rec'):
@@ -491,6 +509,8 @@ def load(path):
             return [(str(path), from_live_pair(run, pair))]
     if trace_file(path, 'b.jsonl') or trace_file(path / 'rec', 'b.jsonl'):
         return [(str(path), from_trace(path))]
+    if not recordings(path):
+        raise SystemExit(f'{path}: holds no recording')
     return [(str(p), from_recording(p)) for p in recordings(path)]
 
 
@@ -507,10 +527,16 @@ def per_min(n, secs):
     return round(n / (secs / 60), 2) if secs > 0 else math.nan
 
 
+def undrawn(B):
+    """The indices of B's samples that follow a time in which it rendered frames but did not draw A."""
+    t, dt = B['t'], B['dt']
+    return {i for i in range(1, len(t)) if t[i] - t[i - 1] > max(GAP, 1.5 * dt[i - 1], 1.5 * dt[i])}
+
+
 def fine_lag(ax, az, bx, bz, moving, k, held):
     """The shift, in grid steps, between k - 1 and k + 1 (within the search) with the smallest mean distance of
     B's drawing to A's path, linear between grid points, over the points where A moves at the shift k and
-    no hold is on (`held`): a golden-section search, kept only where it beats k itself."""
+    neither a hold nor a time undrawn is on (`held`): a golden-section search, kept only where it beats k itself."""
     n = len(ax)
     lo, hi = max(0, k - 1), min(LAG_STEPS - 1, k + 1)
     pts = [i for i in range(hi, n) if moving[i - k] and not held[i]]
@@ -568,9 +594,10 @@ def motion_parts(speed, va, n):
     return out
 
 
-def hole_runs(A, B, i0, i1, lag):
+def hole_runs(A, B, i0, i1, lag, gaps):
     """[(start, end, seconds)] of B's frames i0..i1 drawn past the newest state from while A runs, `lag` s earlier (see
-    `hole_pm` in the docstring); `seconds` stops where A slows below 1 m/s, `end` does not."""
+    `hole_pm` in the docstring); `seconds` stops where A slows below 1 m/s, `end` does not. A
+    time undrawn (`gaps`) ends a run."""
     bt = B['t']
 
     def a_speed(q):
@@ -578,29 +605,35 @@ def hole_runs(A, B, i0, i1, lag):
                           interp(A['t'], A['z'], q) - interp(A['t'], A['z'], q - 0.1)) / 0.1
 
     out, start = [], None
+
+    def close(s, e):
+        q = s - lag
+        if a_speed(q + 0.05) >= RUNNING and a_speed(q + 0.15) >= RUNNING:
+            end = s
+            while end < e and a_speed(end - lag) >= RUNNING:
+                end += STEP
+            out.append((s, e, min(end, e) - s))
+
     for i in range(i0, i1):
         on = B['ex'][i] == 1
+        if start is not None and i in gaps:
+            close(bt[start], bt[i - 1])
+            start = None
         if on and start is None:
             start = i
         if start is not None and (not on or i == i1 - 1):
-            s, e = bt[start], bt[min(i if not on else i + 1, len(bt) - 1)]
+            close(bt[start], bt[min(i if not on else i + 1, len(bt) - 1)])
             start = None
-            q = s - lag
-            if a_speed(q + 0.05) >= RUNNING and a_speed(q + 0.15) >= RUNNING:
-                end = s
-                while end < e and a_speed(end - lag) >= RUNNING:
-                    end += STEP
-                out.append((s, e, min(end, e) - s))
     return out
 
 
-def find_holds(A, B, i0, i1, t0, speed, speed_b, lag):
+def find_holds(A, B, i0, i1, t0, speed, speed_b, lag, gaps):
     """The holds of a window (see the docstring), in grid points: `start` and `end` of the hole; `caught`, where B
     next stands once it has moved again (the lag is fitted up to `start` and from `caught`); `rest`, where A and B
     have both stood for REST; the window's end for either that does not come."""
     n = len(speed)
     out = []
-    for s, e, secs in hole_runs(A, B, i0, i1, lag):
+    for s, e, secs in hole_runs(A, B, i0, i1, lag, gaps):
         start, end = max(0, int((s - t0) / STEP)), min(n, math.ceil((e - t0) / STEP))
         if secs < HOLD or (out and start < out[-1]['caught']):
             continue
@@ -628,7 +661,7 @@ def pause(hold, ax, az, bx, bz, va, speed, speed_b, vb):
     start, end, rest = hold['start'], hold['end'], hold['rest']
     out = dict.fromkeys(PAUSE, math.nan)
     # the freeze: B's longest stand that begins in the hole and ends with B moving again
-    freeze, release, i = 0, None, start
+    freeze, release, i, stuck = 0, None, start, False
     while i < rest:
         if speed_b[i] >= MOVING:
             i += 1
@@ -638,8 +671,10 @@ def pause(hold, ax, az, bx, bz, va, speed, speed_b, vb):
             j += 1
         if i <= end and j < rest and j - i > freeze:
             freeze, release = j - i, j
+        stuck = stuck or (i <= end and j >= rest)
         i = j
-    out['freeze_s'] = freeze * STEP
+    if not stuck:  # a stand that never ends has no length
+        out['freeze_s'] = freeze * STEP
     release = end if release is None else release
     run = [m for m in range(start, rest) if speed[m] >= MOVING]
     if release >= rest or not run:
@@ -692,8 +727,15 @@ def window_raw(A, B, t0, t1):
     bt = B['t']
     i0, i1 = bisect.bisect_left(bt, t0), bisect.bisect_right(bt, t1)
     delays = [B['delay'][i] for i in range(i0, i1) if B['delay'][i] > 0]
-    holds = find_holds(A, B, i0, i1, t0, speed, speed_b, percentile(delays, 50) / 1000 if delays else 0.0)
-    held = [False] * n
+    # the grid points at which B does not draw A, and those whose velocity change reaches back to one
+    gaps = undrawn(B)
+    gone, blurred = [False] * n, [False] * n
+    for i in gaps:
+        for m in range(max(0, int((bt[i - 1] - t0) / STEP)), min(n, math.ceil((bt[i] - t0) / STEP) + 2 * VEL)):
+            gone[m] = gone[m] or bt[i - 1] < g[m] < bt[i]
+            blurred[m] = blurred[m] or g[m] > bt[i - 1]
+    holds = find_holds(A, B, i0, i1, t0, speed, speed_b, percentile(delays, 50) / 1000 if delays else 0.0, gaps)
+    held = list(gone)
     for h in holds:
         for i in range(h['start'], h['caught']):
             held[i] = True
@@ -714,7 +756,8 @@ def window_raw(A, B, t0, t1):
     if not measured:
         moving = [False] * n
     settled = round(SETTLE / STEP) if t1 - t0 >= SETTLE_WINDOW else 0
-    errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(max(k, settled), n) if moving[i - k]]
+    errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(max(k, settled), n)
+            if moving[i - k] and not gone[i]]
 
     # A's steady motion at the lag, B's velocity change less A's, B's hitches
     span = int(round(0.3 / STEP))
@@ -739,7 +782,7 @@ def window_raw(A, B, t0, t1):
     dvs, jumps, inside, steady_s, hitch_s = [], 0, False, 0.0, 0.0
     dv_parts = {p: [] for p in PARTS}
     for i in range(VEL, n):
-        if not steady[i] or vb[i] is None or vb[i - VEL] is None:
+        if not steady[i] or blurred[i] or vb[i] is None or vb[i - VEL] is None:
             inside = False
             continue
         j = i - k
@@ -781,10 +824,10 @@ def window_raw(A, B, t0, t1):
             back_cur = 0.0
             continue
         s = speed[j]
-        if s >= MOVING:
+        if s >= MOVING and B['ex'][i] >= 0:
             mov_n += 1
             ex_n += B['ex'][i] == 1
-        if s < RUNNING:
+        if s < RUNNING or i in gaps:
             back_cur = 0.0
             continue
         run_s += bt[i] - bt[i - 1]
@@ -817,7 +860,7 @@ def window_raw(A, B, t0, t1):
                 # so that A's own slide back (down a slope) after the stop counts as no overshoot of B's
                 rest = max(ax[m] * ux + az[m] * uz for m in range(max(0, jj - VEL), min(n - 1, j + 48) + 1))
                 lo, hi = j + k - 18, min(n - 1, j + k + 48)
-                if lo > 0:
+                if lo > 0 and not any(gone[lo:hi + 1]):
                     overs.append(max(0.0, max(bx[m] * ux + bz[m] * uz - rest for m in range(lo, hi + 1))))
             j += 24
         else:
@@ -831,14 +874,17 @@ def window_raw(A, B, t0, t1):
             corr_n += 1
         cin = c > 0.25
     # holes: B past the newest state while A runs, at B's own delay
-    holes = [cut for _, _, cut in hole_runs(A, B, i0, i1, percentile(delays, 50) / 1000 if delays else lag)] \
-        if delays or measured else []
-    a_run_s = STEP * sum(1 for j in range(n - run_k) if speed[j] >= RUNNING)
+    holes = [cut for _, _, cut in hole_runs(A, B, i0, i1, percentile(delays, 50) / 1000 if delays else lag,
+                                           gaps)] if delays or measured else []
+    # a field that no frame records leaves its rates no seconds, so they have no value rather than a 0
+    a_run_s = STEP * sum(1 for i in range(run_k, n) if speed[i - run_k] >= RUNNING and not gone[i]) \
+        if any(B['ex'][i] >= 0 for i in range(i0, i1)) else 0.0
+    undrawn_s = STEP * sum(gone)
     tiers = [(bt[i], B['far'][i]) for i in range(i0, i1) if B['far'][i] >= 0]
-    b_s = bt[i1 - 1] - bt[i0] if i1 - i0 > 60 else 0.0
+    b_s = bt[i1 - 1] - bt[i0] - undrawn_s if i1 - i0 > 60 and any(number(B['corr'][i]) for i in range(i0, i1)) else 0.0
 
     return {
-        'runs': 1, 'secs': t1 - t0, 'lags': [fine * STEP] if measured else [], 'errs': errs,
+        'runs': 1, 'secs': t1 - t0, 'undrawn_s': undrawn_s, 'lags': [fine * STEP] if measured else [], 'errs': errs,
         'holds': [pause(h, ax, az, bx, bz, va, speed, speed_b, vb) for h in holds],
         'dvs': dvs, 'jumps': jumps,
         **{f'dvs_{p}': dv_parts[p] for p in PARTS},
@@ -888,6 +934,7 @@ def summarize(raw):
 
     return {
         'secs': round(raw['secs'], 1),
+        'undrawn_share': round(raw['undrawn_s'] / raw['secs'], 4),
         'lag_ms': rounded(1000 * median(raw['lags']), None),
         'pos_p50_cm': rounded(100 * percentile(raw['errs'], 50), 1),
         'pos_p95_cm': rounded(100 * percentile(raw['errs'], 95), 1),
@@ -910,7 +957,7 @@ def summarize(raw):
         'hole_max_ms': round(1000 * max(holes, default=0.0)) if raw['a_run_s'] else math.nan,
         'extrap_moving': round(raw['ex_n'] / raw['mov_n'], 3) if raw['mov_n'] else math.nan,
         'corr025_pm': per_min(raw['corr_n'], raw['b_s']) if raw['b_s'] else math.nan,
-        'corr_max_m': round(raw['corr_max'], 2),
+        'corr_max_m': round(raw['corr_max'], 2) if raw['b_s'] else math.nan,
         'far_share': round(raw['far_on'] / raw['far_n'], 3) if raw['far_n'] else math.nan,
         'tier_pm': per_min(raw['tier_flips'], raw['tier_s']) if raw['tier_s'] else math.nan,
         'delay_p50_ms': round(percentile(delays, 50)) if delays else math.nan,
@@ -952,7 +999,7 @@ FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
           'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm',
           'hole300_pm', 'hole_max_ms', 'extrap_moving', 'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm',
-          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE]
+          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'undrawn_share', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE]
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
 
 
@@ -960,7 +1007,8 @@ def cell(raws, extra=None):
     """One case on one layer over its runs (each a `window_raw`): `n`, the runs; each of `FIELDS` pooled over
     every run's values and seconds, and as `<field>_med`, the median of the runs' own; `stop_over_share20`, the
     share of the runs with stops whose largest overshoot passes 20 cm; `b_frames20_runs`, each run's share of
-    observer frames longer than 20 ms, the covariate of its jumps. `extra` ({key: value}) adds what the
+    observer frames longer than 20 ms, the covariate of its jumps; `runs_with`, per field, how many runs have a
+    value of it. `extra` ({key: value}) adds what the
     session measures outside the recordings, as the median of Pulse resyncs per run or a binary outcome's share."""
     raws = [r for r in raws if r]
     runs = [summarize(r) for r in raws]
@@ -972,6 +1020,7 @@ def cell(raws, extra=None):
     overs = [r['stop_over_max_cm'] for r in runs if r['stop_over_max_cm'] == r['stop_over_max_cm']]
     out['stop_over_share20'] = sum(1 for v in overs if v > OVERSHOOT) / len(overs) if overs else math.nan
     out['b_frames20_runs'] = [r['b_frames20'] for r in runs]
+    out['runs_with'] = {f: sum(1 for r in runs if r[f] == r[f]) for f in FIELDS}
     out.update(extra or {})
     return out
 
@@ -980,6 +1029,17 @@ def cell(raws, extra=None):
 
 MIN_RUNS = 5   # runs on each side before a comparison counts
 EPS = 1e-9
+
+
+def runs_with(c, metric):
+    """How many of a cell's runs have a value of `metric`; all of them for what the cell does not count."""
+    field = 'stop_over_max_cm' if metric == 'stop_over_share20' else metric.removesuffix('_med')
+    return (c.get('runs_with') or {}).get(field, c.get('n', 0))
+
+
+def lacking(layer, headed, metric):
+    """Whether a smaller share of the layer's runs than of the headed ones has a value of `metric`."""
+    return runs_with(layer, metric) * headed.get('n', 0) < runs_with(headed, metric) * layer.get('n', 0)
 
 
 class Rule:
@@ -1048,6 +1108,7 @@ AGREE = (
     Rule('rel_late_s_med', 'tol', 0.10, 0.10, only=PAUSE_CASES),
     Rule('rel_back_cm_med', 'tol', 5.0, 0.50, cases={'pause-3.0': {'frac': 0.80}}, only=PAUSE_CASES),
     Rule('rel_over_cm_med', 'tol', 4.0, 0.50, only=PAUSE_CASES),
+    Rule('undrawn_share', 'tol', 0.002),  # no headed run leaves the player undrawn
     Rule('resyncs', 'tol', 2.0, 0.30),
     Rule('disconnect_share', 'exact'),
 )
@@ -1066,8 +1127,9 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
     hold one layer to its own rule (`layer_name`, as 'headless'):
     {metric: {'ok': True | False | None, 'margin', 'tol', 'layer', 'headed', 'why'}}. `margin` is the room
     left (tolerance less the difference; negative when it fails), in the metric's unit. `ok` is None,
-    with `why`, when either side lacks the value or has fewer runs than the rule asks (the margin still says how
-    it would stand), or when the metric is only diagnostic."""
+    with `why`, when either side lacks the value or has it in fewer runs than the rule asks (the margin still says
+    how it would stand), when more of the layer's runs lack it than of the headed ones, or when the metric is only
+    diagnostic."""
     out = {}
     for rule in rules:
         if rule.only is not None and case not in rule.only:
@@ -1093,7 +1155,9 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
         ok = abs(diff) <= tol + EPS
         if kind == 'diag':
             r['why'] = 'diagnostic'
-        elif min(layer.get('n', 0), headed.get('n', 0)) < rule.runs:
+        elif min(layer.get('n', 0), headed.get('n', 0)) >= rule.runs and lacking(layer, headed, rule.metric):
+            r['why'] = f"missing in {layer['n'] - runs_with(layer, rule.metric)} of the layer's {layer['n']} runs"
+        elif min(runs_with(layer, rule.metric), runs_with(headed, rule.metric)) < rule.runs:
             r['why'] = f"n<{rule.runs}: would {'pass' if ok else 'fail'}"
         else:
             r['ok'] = ok
@@ -1105,10 +1169,13 @@ def measure(samples):
     return [(label, summarize(raw)) for label, raw in measure_raw(samples)]
 
 
-def measure_raw(samples):
-    """[(segment label, window_raw)] of one input's samples, as `measure`."""
+def measure_raw(samples, lost=None):
+    """[(segment label, window_raw)] of one input's samples, as `measure`; the labels of the segments that give no
+    window go to the list `lost`."""
     A, B, segments = samples
+    lost = [] if lost is None else lost
     if len(A['t']) < 100 or len(B['t']) < 100:
+        lost += [label for label, _, _ in segments] or ['all']
         return []
     lo, hi = max(A['t'][0], B['t'][0]) + EDGE, min(A['t'][-1], B['t'][-1]) - EDGE
     out = []
@@ -1116,12 +1183,15 @@ def measure_raw(samples):
         raw = window_raw(A, B, max(t0, lo), min(t1, hi))
         if raw:
             out.append((label, raw))
+        else:
+            lost.append(label)
     return out
 
 
 # ----------------------------------------------------------------------------------------- the reference file
 
 REFERENCE_FORMAT = 'dcl-replication-reference/1'
+NO_WINDOW = 'no window to measure'
 
 
 def finite(v):
@@ -1138,17 +1208,24 @@ def input_name(path):
     return pathlib.Path(path).name.removesuffix('.gz').removesuffix('.jsonl')
 
 
-def case_runs(windows, aliases=None, min_fps=0.0):
+def case_runs(windows, aliases=None, min_fps=0.0, lost=()):
     """({case: [(run name, raw)]}, {case: [dropped]}) of [(input, segment, raw)]: one run per input and case, its
-    repeats pooled (see the docstring)."""
+    repeats pooled (see the docstring). `lost` is [(input, segment)] of those without a window, dropped too."""
+    def case_of(name, segment):
+        label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
+        return (aliases or {}).get(label, label)
+
     by = {}
     for name, segment, raw in windows:
-        label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
-        case = (aliases or {}).get(label, label)
-        by.setdefault(case, {}).setdefault(name, []).append(raw)
+        by.setdefault(case_of(name, segment), {}).setdefault(name, []).append(raw)
     runs, dropped = {}, {}
+    for name, segment in lost:
+        case = case_of(name, segment)
+        runs.setdefault(case, [])
+        dropped.setdefault(case, []).append({'input': input_name(name), 'why': NO_WINDOW})
     for case, inputs in by.items():
-        runs[case], dropped[case] = [], []
+        runs.setdefault(case, [])
+        dropped.setdefault(case, [])
         for name, raws in inputs.items():
             raw = pool(raws)
             fps = summarize(raw)['b_fps']
@@ -1167,6 +1244,7 @@ def make_reference(runs, dropped, sha):
             continue
         own = [summarize(raw) for _, raw in named]
         values = cell([raw for _, raw in named])
+        del values['runs_with']  # `runs` tells it
         spread = {}
         for f in FIELDS:
             v = [m[f] for m in own if m[f] == m[f]]
@@ -1181,16 +1259,27 @@ def read_reference(path):
     ref = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
     if obj(ref).get('format') != REFERENCE_FORMAT:
         raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file')
-    return {case: {'n': c['n'], **c['values']} for case, c in ref['cases'].items()}
+    return {case: {'n': c['n'], **c['values'],
+                   'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS}}
+            for case, c in ref['cases'].items()}
 
 
-def compare(cells, reference, layer=None, shift_ms=0.0):
+def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False):
     """(rows, exit code) of a layer's {case: cell} against `read_reference`'s: the code is 1 when a metric
-    disagrees or only the layer lacks it, 3 when a case could not be judged, else 0."""
+    disagrees or more of the layer's runs lack it, 3 when a case could not be judged, an input gave no window or,
+    unless `subset`, a case of the reference has no input, else 0. `dropped` is `case_runs`'."""
     if shift_ms == 'fit':
         shift_ms = lag_shift([(c, {k: math.nan if v is None else v for k, v in reference[case].items()})
                               for case, c in cells.items() if case in reference])
     rows, failed, unjudged = [], False, not cells
+    for case, left_out in sorted((dropped or {}).items()):
+        for d in left_out:
+            why = d.get('why') or f"dropped: {d['b_fps']} fps"
+            rows.append({'case': case, 'metric': None, 'ok': None, 'input': d['input'], 'why': why})
+            unjudged |= why == NO_WINDOW
+    for case in sorted(set(reference) - set(cells)):
+        rows.append({'case': case, 'metric': None, 'ok': None, 'why': 'no input of this case'})
+        unjudged |= not subset
     for case, c in sorted(cells.items()):
         if case not in reference:
             rows.append({'case': case, 'metric': None, 'ok': None, 'why': 'not in the reference'})
@@ -1200,8 +1289,10 @@ def compare(cells, reference, layer=None, shift_ms=0.0):
         for rule in (r for r in AGREE if r.metric in verdicts):
             v = verdicts[rule.metric]
             has = [x is not None and x == x for x in (v['layer'], v['headed'])]
-            if has == [False, True] and rule.at(case, layer)[0] != 'diag':
-                v.update(ok=False, why='missing in the layer')
+            if has[1] and rule.at(case, layer)[0] != 'diag' and (not has[0] or lacking(c, reference[case], rule.metric)):
+                few = min(c['n'], reference[case]['n']) < rule.runs
+                v.update(ok=None if few else False, why=f'n<{rule.runs}: would fail' if few else
+                         v['why'] if has[0] else 'missing in the layer')
             rows.append({'case': case, 'metric': rule.metric, **v})
         oks = [v['ok'] for v in verdicts.values()]
         failed |= False in oks
@@ -1228,7 +1319,8 @@ def main():
     ap.add_argument('--sha', action='append', default=[], metavar='WHAT=SHA',
                     help='a build the reference was recorded on')
     ap.add_argument('--reference', metavar='JSON', help='test the inputs against this reference')
-    ap.add_argument('--layer', help="the layer's name, for its own rules (headless)")
+    ap.add_argument('--subset', action='store_true', help='the inputs leave out cases of the reference on purpose')
+    ap.add_argument('--layer', choices=('headless',), help="the layer's name, for its own rules (headless)")
     ap.add_argument('--lag-shift', default='0', metavar='MS', help="the layer's constant lag shift, ms, or `fit`")
     ap.add_argument('--alias', action='append', default=[], metavar='LABEL=CASE', help="a label's case")
     ap.add_argument('--min-fps', type=float, default=0.0, help='leave out runs whose observer drew fewer')
@@ -1242,8 +1334,13 @@ def main():
         shift = a.lag_shift if a.lag_shift == 'fit' else float(a.lag_shift)
     except ValueError:
         ap.error(f'--lag-shift takes milliseconds or `fit`, not {a.lag_shift}')
-    windows = [(name, label, raw) for i in a.inputs for name, samples in load(i)
-               for label, raw in measure_raw(samples)]
+    windows, lost = [], []
+    for name, samples in (x for i in a.inputs for x in load(i)):
+        none = []
+        windows += [(name, label, raw) for label, raw in measure_raw(samples, none)]
+        lost += [(name, label) for label in none]
+    for name, label in lost:
+        print(f'{name} ({label}): {NO_WINDOW}', file=sys.stderr)
     rows = [{'input': name, 'segment': label, **summarize(raw)} for name, label, raw in windows]
     if a.csv:
         with open(a.csv, 'w', newline='', encoding='utf-8') as f:
@@ -1254,7 +1351,7 @@ def main():
         rows.append({'cell': cell([raw for _, _, raw in windows])})
     code = 0
     if a.write_reference or a.reference:
-        runs, dropped = case_runs(windows, aliases, a.min_fps)
+        runs, dropped = case_runs(windows, aliases, a.min_fps, lost)
         if a.write_reference:
             ref = make_reference(runs, dropped, sha)
             if not ref['cases']:
@@ -1262,9 +1359,8 @@ def main():
             pathlib.Path(a.write_reference).write_text(json.dumps(ref, indent=1) + '\n', encoding='utf-8', newline='\n')
         else:
             cells = {case: cell([raw for _, raw in named]) for case, named in runs.items()}
-            rows, code = compare(cells, read_reference(a.reference), a.layer, shift)
-            rows = finite(rows)
-    for row in rows:
+            rows, code = compare(cells, read_reference(a.reference), a.layer, shift, dropped, a.subset)
+    for row in finite(rows):
         print(json.dumps(row))
     return code
 

@@ -134,12 +134,9 @@ above. On the recordings the tests hold:
 | `clean`, median of the synthetic matrix | 129 → 128 | 5.00 → 3.88 |
 | `n2-nr`, median of the synthetic matrix | 309 → 306 | 4.66 → 3.40 |
 
-The live benchmark in `services/catalyst/comms-e2e` also reads velocities over 0.05 s: on the
-`live-clean` fixture its lag is the same 260 ms, its Δv P95 0.41 against 0.33 m/s and its P99 0.54
-against 0.43.
-
-`self-replica-table.py --help` gives the exact definitions and the frames left out around
-teleports; `--cells` adds one row per recording.
+`self-replica-table.py --help` gives the exact definitions; the frames it leaves out around teleports are
+those of the playhead's numbers, the events and the perception metrics, not of the shared metrics above.
+`--cells` adds one row per recording.
 
 To compare layers, read every recording with the same definitions:
 
@@ -160,6 +157,10 @@ adds how long the ghost froze (`freeze_s`), how fast it was drawn after the rele
 (`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`). A hold sets its
 corrections and tier changes off once, so they are also counted per hold (`corr025_per_hold`,
 `tier_per_hold`), which no length of the recording changes.
+
+Time in which the observer rendered frames without drawing the player is left out of every metric and
+reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
+without them, has no value (`null`) rather than 0.
 
 Each row also splits Δv by what the player did last within 3 s: `straight`, `after_stop` (moving
 again after standing for 0.2 s or more) and `after_turn` (heading changed by more than 20° within
@@ -184,7 +185,7 @@ and each fraction lies just above the worst noise of the median over the cases.
 
 | Metric | Compared | Agrees when the difference is at most |
 |---|---|---|
-| Δv P99 steady | pooled | max(1.4 m/s, 30 %) |
+| Δv P99 steady | pooled | max(1.4 m/s, 30 %); 45 % on `wifi-spike` and `dl-burst`, where a few loss episodes make it |
 | Jumps per min | pooled | max(8, 20 %); a headless observer's on `n3` and `dl-burst`, max(8, 35 %) |
 | Position P95 | pooled | max(4 cm, 35 %); only reported on `mobile-4g-both`, `j30-up-far`, `dl-burst` and `n3`, where corrections and losses decide it |
 | Position P50 | pooled | max(0.6 cm, 20 %) |
@@ -207,12 +208,14 @@ and each fraction lies just above the worst noise of the median over the cases.
 | Arrival after the player stopped | median of runs | max(0.1 s, 10 %) |
 | Run back after the release | median of runs | max(5 cm, 50 %); 80 % on `pause-3.0` |
 | Run past the player's farthest point | median of runs | max(4 cm, 50 %) |
+| Share of time undrawn | pooled | 0.2 points |
 | Pulse resyncs per run | median of runs | max(2, 30 %) |
 | Disconnect share (binary outcomes) | share | exactly equal |
 
 Percentages are of the reference's value. A comparison counts only with at least five runs on each
-side (ten for the longest hole, whose median of five runs one lossy run moves); with fewer, or a value
-missing on either side, `agree` reports how it would stand without deciding. Resyncs and disconnects
+side that have a value of the metric (ten for the longest hole, whose median of five runs one lossy run
+moves); with fewer, `agree` reports how it would stand without deciding. A layer with enough runs, more of
+which lack a value than of the reference's, does not agree. Resyncs and disconnects
 come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
 
 The reference is a JSON file with one cell per case: its values, the spread of the runs' own, the
@@ -225,8 +228,9 @@ uv run local-harness/replication/replication_metrics.py <layer's run>... --refer
 ```
 
 A run's case is its mark's label up to `#`, or without marks the file name up to `__`. The check prints
-a line per case and metric and exits 1 when a metric disagrees or only the layer lacks it, and 3 when
-a case is not in the reference or has too few runs to decide any metric. It allows no constant lag
+a line per case and metric and exits 1 when a metric disagrees or more of the layer's runs lack it, and 3
+when a case is not in the reference or has too few runs to decide any metric, when an input gave no window
+to measure, or when a case of the reference has no input (`--subset` allows that). It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
