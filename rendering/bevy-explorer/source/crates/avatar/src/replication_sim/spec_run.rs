@@ -565,7 +565,7 @@ mod tests {
             &net,
             frames,
             seed,
-            &mut CurrentReceiver::new(SOURCE_WALLET),
+            &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
         );
         let m = measure_from(&recording, scenario.warm_up);
         let lines = dump::lines(&case.name, &scenario, &net, frames, seed, &recording, &m);
@@ -708,7 +708,7 @@ mod tests {
                 &net,
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::new(SOURCE_WALLET),
+                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             found.extend(holes(&recording).into_iter().map(|hole| (seed, hole)));
         }
@@ -946,7 +946,7 @@ mod tests {
                 &net,
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::new(SOURCE_WALLET),
+                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             let (n, s) = analyzer_jumps(&recording);
             jumps += n;
@@ -971,7 +971,7 @@ mod tests {
         let (scenario, net) = scenario(clean, None, local()).unwrap();
         let mut off: Vec<f64> = (1..=seeds("clean"))
             .flat_map(|seed| {
-                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
+                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
                 analyzer_window(&run(&scenario, &net, Frames::at(60.0), seed, &mut receiver)).off
             })
             .collect();
@@ -1028,7 +1028,7 @@ mod tests {
                     &net,
                     Frames::at(60.0),
                     seed,
-                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
                 ))
             })
             .collect();
@@ -1051,7 +1051,7 @@ mod tests {
                     net,
                     Frames::at(60.0),
                     seed,
-                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                    &mut CurrentReceiver::of(SOURCE_WALLET, scenario),
                 );
                 analyzer_window(&recording).k as f64 * GRID * 1000.0
             })
@@ -1111,6 +1111,12 @@ mod tests {
             .ok()
             .map(|s| s.parse().expect("REPLICATION_SIM_SEEDS is a count"));
         let only = env_list("REPLICATION_SIM_CASES");
+        for name in only.iter().flatten() {
+            assert!(
+                link_cases::find(name).is_some(),
+                "REPLICATION_SIM_CASES: `{name}` is no case of cases.json"
+            );
+        }
         let script = std::env::var("REPLICATION_SIM_SCRIPT")
             .ok()
             .filter(|s| !s.is_empty());
@@ -1144,7 +1150,7 @@ mod tests {
                     &net,
                     frames,
                     seed,
-                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
                 );
                 let m = measure_from(&recording, scenario.warm_up);
                 dump::write(

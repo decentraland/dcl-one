@@ -202,6 +202,9 @@ pub struct Loopback {
     unread: Vec<(pulse::ServerMessage, bool, f64)>,
     /// The observer's last frame, milliseconds.
     last_frame_ms: Option<f64>,
+    /// The latest instant a web observer read its Pulse messages at, milliseconds: a short frame
+    /// after a long one reads no earlier.
+    last_read_ms: f64,
     /// The latest send up the observer's hop, milliseconds: sends go in time order.
     requests_sent_ms: f64,
     /// The requests made on the observer's last frame, each with the arrival that made it,
@@ -254,6 +257,7 @@ impl Loopback {
             web_observer: net.pulse.webtransport,
             unread: Vec::new(),
             last_frame_ms: None,
+            last_read_ms: f64::NEG_INFINITY,
             requests_sent_ms: f64::NEG_INFINITY,
             held_requests: Vec::new(),
             #[cfg(test)]
@@ -494,7 +498,8 @@ impl Loopback {
             (now_ms, f64::INFINITY)
         } else if let Some(last_ms) = self.last_frame_ms {
             let lead_ms = WEB_RECEIPT_LEAD_MS.min(now_ms - last_ms);
-            (now_ms + lead_ms, last_ms + lead_ms)
+            self.last_read_ms = self.last_read_ms.max(now_ms + lead_ms);
+            (self.last_read_ms, last_ms + lead_ms)
         } else {
             (now_ms, f64::NEG_INFINITY)
         };
@@ -1129,8 +1134,14 @@ mod tests {
     /// Run the loopback for `secs` with the observer's frames `frame_ms` apart, the sender's
     /// inputs every 60 ms (within the server's budget) and the server's ticks every 50 ms.
     fn run_frames(net: &Net, secs: f64, frame_ms: f64) -> Loopback {
+        run_frame_times(net, secs, std::iter::repeat(frame_ms))
+    }
+
+    /// [`run_frames`], each frame as long after the one before as `frames` says.
+    fn run_frame_times(net: &Net, secs: f64, mut frames: impl Iterator<Item = f64>) -> Loopback {
         let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
-        let (mut tick, mut send, mut frame): (f64, f64, f64) = (0.0, 10.0, frame_ms);
+        let (mut tick, mut send): (f64, f64) = (0.0, 10.0);
+        let mut frame = frames.next().unwrap();
         while frame < secs * 1000.0 {
             let now = tick.min(send).min(frame);
             if now == send {
@@ -1141,7 +1152,7 @@ mod tests {
                 tick += 50.0;
             } else {
                 loopback.deliver(now);
-                frame += frame_ms;
+                frame += frames.next().unwrap();
             }
         }
         loopback
@@ -1202,6 +1213,22 @@ mod tests {
         let native = run_frames(&Net::N3, 30.0, FRAME).receipt_leads;
         assert!(native.len() > 300, "{}", native.len());
         assert!(native.iter().all(|lead| *lead <= 0.0), "{native:?}");
+    }
+
+    /// A web observer's reads never go back in time: a 3 ms frame after a 30 ms one reads at the
+    /// instant the long one read at, 9 ms past its own clock, not 3 ms past it.
+    #[test]
+    fn a_short_frame_reads_no_earlier_than_the_long_one_before_it() {
+        let frames = [30.0, 3.0].into_iter().cycle();
+        let leads = run_frame_times(&Net::N3.with_hosts(true), 30.0, frames).receipt_leads;
+        let near = |lead: f64, ms: f64| (lead - ms).abs() < 1e-6;
+        assert!(leads.iter().any(|lead| near(*lead, 9.0)), "{leads:?}");
+        assert!(
+            leads
+                .iter()
+                .all(|lead| near(*lead, 9.0) || near(*lead, WEB_RECEIPT_LEAD_MS)),
+            "{leads:?}"
+        );
     }
 
     /// With the hosts on, the observer is the live rig's web client, whose requests leave as the

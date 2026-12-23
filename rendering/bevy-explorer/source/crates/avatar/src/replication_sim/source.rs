@@ -16,9 +16,16 @@ use crate::{
 /// Seconds between the source client's frames.
 pub const SOURCE_FRAME: f64 = 1.0 / 60.0;
 
-/// The movement scene's ground acceleration, m/s²: the scenarios start, stop and turn at it; a
-/// key script's player starts at it and turns and stops at once (`Input::keyed`).
+/// The movement scene's ground acceleration, m/s²: the scenarios start, stop and turn at it, and a
+/// key script's player speeds each axis up from it ([`Axes`]).
 const GROUND_ACCEL: f32 = 20.0;
+/// The acceleration of an axis once keys have been held a while, m/s²; the seconds the weight of
+/// that hold takes from 0 to 1, and the weights between which the acceleration rises
+/// (`movement-scene/src/constants.ts`).
+const GROUND_MAX_ACCEL: f32 = 25.0;
+const HORIZONTAL_ACCEL_TIME_GROUND: f32 = 0.5;
+const ACCEL_CURVE_START: f32 = 0.1;
+const ACCEL_CURVE_END: f32 = 0.9;
 /// How fast the avatar turns to face where it moves, rad/s.
 const TURN_RATE: f32 = 10.0;
 /// A walk and a jog, m/s: either side of the velocity fallback's run threshold
@@ -392,10 +399,8 @@ struct Input {
     /// The velocity of the moving ground the player stands on; `None` off one. The ground carries
     /// the player only while it stands on it.
     carrier: Option<Vec3>,
-    /// On the ground, the player moves as the live clients' players do under their keys: it goes
-    /// the way the input asks from that frame on, at the speed it had, and stops in the frame the
-    /// input asks for no move; its speed changes otherwise at `GROUND_ACCEL`. Off, its velocity
-    /// changes at `GROUND_ACCEL`, turns and stops included.
+    /// On the ground, the player moves as the movement scene moves it under its keys, each axis on
+    /// its own ([`Axes`]). Off, its velocity changes at `GROUND_ACCEL`, turns and stops included.
     keyed: bool,
     /// The engine moves the player at this velocity across the ground, whatever the keys ask
     /// ([`Moved`]).
@@ -416,10 +421,53 @@ enum Air {
     GlideClose { since: f64 },
 }
 
+/// `current` moved toward `target` by at most `step`.
+fn move_towards(current: f32, target: f32, step: f32) -> f32 {
+    current + (target - current).clamp(-step, step)
+}
+
+/// The speeds of a key script's player along the camera's axes, east and south with the camera
+/// facing north, as the movement scene steps them (`movement-scene/src/horizontal.ts`, `step`): a
+/// held axis speeds up toward the gait's speed and keeps its speed when its key flips sign, a
+/// released one stops at once, and the two together are cut to the gait's speed. So a reversal
+/// and a zigzag's turn keep the speed, and a turn from one axis to the other starts from rest.
+#[derive(Default)]
+struct Axes {
+    speed: Vec2,
+    /// The weight of the time keys have been held, 0 to 1.
+    held: f32,
+}
+
+impl Axes {
+    /// The player's velocity after `dt` seconds of keys that ask for `want`.
+    fn step(&mut self, want: Vec2, dt: f32) -> Vec2 {
+        let gait = want.length();
+        let before = self.held;
+        let target = if gait > 0.0 { 1.0 } else { 0.0 };
+        self.held = move_towards(before, target, dt / HORIZONTAL_ACCEL_TIME_GROUND);
+        let mean = (before + self.held) / 2.0;
+        let share =
+            ((mean - ACCEL_CURVE_START) / (ACCEL_CURVE_END - ACCEL_CURVE_START)).clamp(0.0, 1.0);
+        let curve = share * share * (3.0 - 2.0 * share);
+        let accel = GROUND_ACCEL + (GROUND_MAX_ACCEL - GROUND_ACCEL) * curve;
+        let axis = |speed: f32, want: f32| {
+            if want == 0.0 {
+                0.0
+            } else {
+                move_towards(speed.abs().copysign(want), gait.copysign(want), accel * dt)
+            }
+        };
+        self.speed = Vec2::new(axis(self.speed.x, want.x), axis(self.speed.y, want.y));
+        self.speed.clamp_length_max(gait)
+    }
+}
+
 struct Body {
     pos: Vec3,
     /// The player's own velocity: the ground's carry is not in it.
     vel: Vec3,
+    /// A key script's player's speeds along the camera's axes.
+    axes: Axes,
     /// How far the moving ground has moved, while there is one.
     ground: Option<Vec3>,
     damped: Vec3,
@@ -446,19 +494,15 @@ impl Body {
         } else {
             input.want
         };
+        // the axes run in the air too, as in the scene, so a landing goes on at their speed
+        let keyed = self.axes.step(want.xz(), dt);
         if let Some(velocity) = input.moved {
+            self.axes.speed = velocity.xz();
             self.vel.x = velocity.x;
             self.vel.z = velocity.z;
         } else if input.keyed && self.air == Air::Ground {
-            let speed = if want == Vec3::ZERO {
-                0.0
-            } else {
-                let speed = horizontal.length();
-                speed + (want.length() - speed).clamp(-GROUND_ACCEL * dt, GROUND_ACCEL * dt)
-            };
-            let velocity = want.normalize_or_zero() * speed;
-            self.vel.x = velocity.x;
-            self.vel.z = velocity.z;
+            self.vel.x = keyed.x;
+            self.vel.z = keyed.y;
         } else {
             let step = (want - horizontal).clamp_length_max(GROUND_ACCEL * dt);
             self.vel.x += step.x;
@@ -682,6 +726,7 @@ impl Scenario {
         let mut body = Body {
             pos: start,
             vel: Vec3::ZERO,
+            axes: Axes::default(),
             ground: None,
             damped: Vec3::ZERO,
             yaw: 0.0,
@@ -757,9 +802,8 @@ impl Scenario {
     /// between stretches and past the last. A direction key moves the player at the movement
     /// scene's sprint while `Run` is held, else at its walk while the walk is on, else at its jog;
     /// two together move it diagonally at that speed, as the movement scene cuts the move to the
-    /// gait's. The player starts at the ground's acceleration, and turns and stops in the frame
-    /// its keys change, as the live clients' players move. It plays under the movement scene, on
-    /// a Pulse server that carries the scene's clips, as the live clients do: the scene's
+    /// gait's. The player starts, turns and stops as the scene moves it ([`Axes`]). It plays under
+    /// the movement scene, on a Pulse server that carries the scene's clips, as the live clients do: the scene's
     /// locomotion clip and its speed follow its movement blend ([`Locomotion`]), so its state
     /// keeps changing for a while after a stop. It renders on a live client's frame clock
     /// ([`Self::live_frame_clock`]). It starts where the live runner stands its player
@@ -1121,47 +1165,45 @@ mod tests {
         );
     }
 
-    /// a key script's player turns in the frame its keys change, at the speed it had: a quarter
-    /// turn and a reversal at 8 m/s, as the live clients' players turn (in one frame each, at full
-    /// speed); a scenario still turns at the ground's acceleration
+    /// a key script's player turns as the movement scene turns it: from one axis to the other it
+    /// starts from rest and is back at 8 m/s in a third of a second; a reversal and a zigzag's
+    /// turn take one frame at full speed; a second axis pressed beside the first swings the way
+    /// round at full speed. A scenario still turns at the ground's acceleration
     #[test]
-    fn a_key_scripts_player_turns_in_one_frame() {
-        let held = |from: f64, to: f64, key: Key| Held {
+    fn a_key_scripts_player_turns_as_the_movement_scene_turns_it() {
+        let held = |from: f64, to: f64, keys: &[Key]| Held {
             from,
             to,
-            keys: vec![key],
+            keys: keys.to_vec(),
             walk: false,
         };
         let s = Scenario::keys(
-            "a quarter turn and a reversal",
+            "a quarter turn, a reversal and a zigzag",
             vec![
-                held(0.0, 1.0, Key::Forward),
-                held(1.0, 1.5, Key::Right),
-                held(1.5, 2.0, Key::Left),
+                held(0.0, 1.0, &[Key::Forward]),
+                held(1.0, 2.0, &[Key::Right]),
+                held(2.0, 3.0, &[Key::Left]),
+                held(3.0, 4.0, &[Key::Left, Key::Forward]),
+                held(4.0, 5.0, &[Key::Right, Key::Forward]),
             ],
         );
-        let east = s.frames.iter().position(|f| f.vel.x > 0.0).unwrap();
-        let west = s.frames.iter().position(|f| f.vel.x < 0.0).unwrap();
-        for (turn, at, before, after) in [
-            (east, 1.0, NORTH, Vec3::X),
-            (west, 1.5, Vec3::X, Vec3::NEG_X),
-        ] {
-            assert!(
-                (s.frames[turn].t - at).abs() <= SOURCE_FRAME,
-                "{}",
-                s.frames[turn].t
-            );
-            assert!(
-                (s.frames[turn - 1].vel - before * SCENE_JOG).length() < 1e-3,
-                "{:?}",
-                s.frames[turn - 1].vel
-            );
-            assert!(
-                (s.frames[turn].vel - after * SCENE_JOG).length() < 1e-3,
-                "{:?}",
-                s.frames[turn].vel
-            );
-        }
+        let near = |t: f64, want: Vec3| {
+            let vel = s.frames[(t / SOURCE_FRAME).round() as usize].vel;
+            assert!((vel - want).length() < 1e-3, "{t} s: {vel}, not {want}");
+        };
+        // one frame at the full acceleration
+        let dv = GROUND_MAX_ACCEL * SOURCE_FRAME as f32;
+        let last = 1.0 - SOURCE_FRAME;
+        near(last, NORTH * SCENE_JOG);
+        near(1.0, Vec3::X * dv);
+        near(1.0 + 0.3, Vec3::X * dv * 19.0);
+        near(1.0 + 0.32, Vec3::X * SCENE_JOG);
+        near(1.0 + last, Vec3::X * SCENE_JOG);
+        near(2.0, Vec3::NEG_X * SCENE_JOG);
+        near(3.0, Vec3::new(-SCENE_JOG, 0.0, -dv).normalize() * SCENE_JOG);
+        let diagonal = SCENE_JOG * std::f32::consts::FRAC_1_SQRT_2;
+        near(3.0 + last, Vec3::new(-diagonal, 0.0, -diagonal));
+        near(4.0, Vec3::new(diagonal, 0.0, -diagonal));
 
         let dv = GROUND_ACCEL * SOURCE_FRAME as f32;
         let scenario = Scenario::record("a quarter turn", 2.0, |t| Input {
@@ -1240,9 +1282,13 @@ mod tests {
         assert_eq!(s.frames[stop].transition, TRANS_WALK_STOP);
     }
 
-    /// the rig's locomotion takes the movement scene's own constants
+    /// the rig's axes and locomotion take the movement scene's own constants
     #[test]
     fn the_locomotion_takes_the_movement_scenes_constants() {
+        const CONSTANTS: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/movement-scene/src/constants.ts"
+        ));
         const PARAMETERS: &str = include_str!(concat!(
             env!("DCL_ONE_ROOT"),
             "/rendering/bevy-explorer/source/movement-scene/src/animation-parameters.ts"
@@ -1256,6 +1302,28 @@ mod tests {
             "/rendering/bevy-explorer/source/movement-scene/src/settings.ts"
         ));
         for (source, line) in [
+            (CONSTANTS, format!("const WALK_SPEED = {WALK};")),
+            (CONSTANTS, format!("const JOG_SPEED = {SCENE_JOG};")),
+            (CONSTANTS, format!("const SPRINT_SPEED = {SCENE_SPRINT};")),
+            (CONSTANTS, format!("const GROUND_ACCEL = {GROUND_ACCEL};")),
+            (
+                CONSTANTS,
+                format!("const GROUND_MAX_ACCEL = {GROUND_MAX_ACCEL};"),
+            ),
+            (
+                CONSTANTS,
+                format!("const ACCEL_CURVE_START = {ACCEL_CURVE_START};"),
+            ),
+            (
+                CONSTANTS,
+                format!("const ACCEL_CURVE_END = {ACCEL_CURVE_END};"),
+            ),
+            (
+                CONSTANTS,
+                format!("const HORIZONTAL_ACCEL_TIME_GROUND = {HORIZONTAL_ACCEL_TIME_GROUND};"),
+            ),
+            // a released axis stops at once
+            (CONSTANTS, "const HORIZONTAL_DAMP_TIME_GROUND = 0;".into()),
             (
                 PARAMETERS,
                 format!("const MOVE_BLEND_RATE = {MOVE_BLEND_RATE};"),
