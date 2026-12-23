@@ -648,7 +648,7 @@ export function LobbyHome({
 
       <nav className={styles.topBar} aria-label="Lobby">
         {createOffered && (
-          <BarButton className={styles.create} onClick={openCreate}>
+          <BarButton tone="brand" onClick={openCreate}>
             <img src={createArt} alt="" width={26} height={26} draggable={false} />
             <span className={styles.pillLabel}>Create with AI</span>
           </BarButton>
@@ -761,8 +761,9 @@ export function LobbyHome({
           }
           onSettings={() => openSection('settings')}
           onReportBug={() => window.open(bugReportUrl(), '_blank', 'noopener')}
-          // in world the engine keeps its account while a realm is loaded
-          onSignOut={onClose == null ? session.logout : session.login.signedInAs != null && !isNativeHud() ? signOutOfWorld : null}
+          // the engine keeps its account while a realm is loaded: in world, and behind the startup lobby
+          // once Create has travelled from it
+          onSignOut={startup && !session.editor.travelledFromLobby ? session.logout : session.login.signedInAs != null && !isNativeHud() ? signOutOfWorld : null}
           onExit={exitApplication}
         />
       )}

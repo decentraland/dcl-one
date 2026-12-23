@@ -31,6 +31,19 @@
     background: rgba(0, 0, 0, 0.55);
   }
 
+  .brand {
+    background: var(--dcl-action-primary);
+  }
+
+  .brand:hover,
+  .brand.open {
+    background: var(--dcl-action-primary-hover);
+  }
+
+  .brand:active {
+    background: var(--dcl-action-primary-pressed);
+  }
+
   .root:focus-visible {
     outline: 2px solid var(--dcl-neutrals-snow);
     outline-offset: 2px;

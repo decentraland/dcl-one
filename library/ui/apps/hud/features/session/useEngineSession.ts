@@ -71,8 +71,9 @@ import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
 import { PARCEL_METERS, isGenesisRealm } from '@explorer-core/features/map/atlas'
-import { EDITOR_BUILD, editorFeatures, editorOffered } from '@explorer-core/features/editorHost/config'
+import { EDITOR_BUILD, editorFeatures } from '@explorer-core/features/editorHost/config'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
+import { editorOnPage } from '../../lib/pageMode'
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
 import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeople'
@@ -1416,9 +1417,11 @@ export interface EditorHostState {
   /** Runs the editor's own travel to a scene. Over the startup lobby it is the lobby's pick: a
    *  failed one returns there, and one asked before the sign-in ends is refused. */
   travel: (run: () => Promise<void>) => Promise<void>
-  /** Shows the startup lobby again when the editor's scenes were opened from it, without a travel;
-   *  false when they were not. */
+  /** Shows the startup lobby again when the editor's scenes were opened from it, without a travel:
+   *  after a scene, one still loading or one that failed. False when they were not. */
   returnToLobby: () => boolean
+  /** The editor has travelled from the startup lobby, so a realm may be loaded behind it. */
+  travelledFromLobby: boolean
 }
 
 /** Private calls and community streams: the engine's state, the live streams, and the commands. */
@@ -4148,10 +4151,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // gamepad alike. No DOM cancel handling here; see the pre-world fallback further down.
   const anyPanelOpen =
     menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen
-  // Everything that can sit over the in-world lobby: Cancel closes these before the lobby.
+  // Everything that can sit over the lobby, in-world or startup: Cancel closes these before the lobby.
   const anyPanelOpenExceptLobby =
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen ||
-    friendsOpen || profileOpen || notificationsOpen || emotesOpen
+    createOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen
   const toggleFriends = useCallback(() => exclusive(setFriendsOpen), [exclusive])
   const closeFriends = useCallback(() => setFriendsOpen(false), [])
   const friendsVisitReported = useRef(false)
@@ -4320,7 +4323,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setShopItem(null)
     } else if (source != null) trackShop('shop_section_opened', { source })
   }, [shopOpen])
-  const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
   const showCreate = useCallback(
     (open: boolean) => {
       // a scene opened from Create takes the screen: the in-world lobby must not be left over it
@@ -4329,6 +4331,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     [showOnly]
   )
+  const toggleCreate = useCallback(() => showCreate(!createOpen), [showCreate, createOpen])
   const runDebugCommand = useCallback((line: string) =>
     driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
 
@@ -4947,7 +4950,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const pickDestinationRef = useRef<(dest: Destination) => boolean>(() => false)
   pickDestinationRef.current = pickDestination
   // a new account's first page is Create; read from the entry url, which the engine's url sync rewrites
-  const createFirst = useRef(EDITOR_BUILD && editorOffered(location.hostname, location.search) && editorFeatures(location.search).experimental)
+  const createFirst = useRef(EDITOR_BUILD && editorOnPage(location.search) && editorFeatures(location.search).experimental)
   const showCreateRef = useRef(showCreate)
   showCreateRef.current = showCreate
   // Boot-mode flags (?hud=0 / ?guest=1 / ?systemScene= — see lib/bootMode.ts), captured once
@@ -5589,23 +5592,34 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setEditorModeState(mode)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  // Counts the editor's travels from the startup lobby: one that was left, replaced or signed out of
+  // can still settle, and then it moves nothing.
+  const editorTravels = useRef(0)
+  // the scene on screen was entered from the startup lobby
   const editorFromLobby = useRef(false)
+  // Never cleared: even a travel that failed or was left may have loaded its realm, which stays loaded.
+  const [travelledFromLobby, setTravelledFromLobby] = useState(false)
   const editorTravel = useCallback(async (run: () => Promise<void>): Promise<void> => {
     if (!lobbyRef.current) return run()
     if (busyRef.current) throw new Error(SIGNING_IN_PICK)
+    const attempt = ++editorTravels.current
+    setTravelledFromLobby(true)
     setDestinationPicked(true)
     setAvatarLoaded(true)
     try {
       await run()
-      setLobby(false)
-      editorFromLobby.current = true
     } catch (e) {
-      setDestinationPicked(false)
+      if (attempt === editorTravels.current) setDestinationPicked(false)
       throw e
     }
+    if (attempt !== editorTravels.current) return
+    setLobby(false)
+    editorFromLobby.current = true
   }, [])
   const editorReturnToLobby = useCallback((): boolean => {
-    if (!editorFromLobby.current) return false
+    // still the lobby's while a travel from it is under way, and after one that failed
+    if (!lobbyRef.current && !editorFromLobby.current) return false
+    editorTravels.current++
     editorFromLobby.current = false
     setLobby(true)
     setDestinationPicked(false)
@@ -5616,6 +5630,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // out); without it (Cancel on Verifying, a sign-in that failed) the next visit still finds it.
   const signOut = useCallback((forget: boolean) => {
     signOuts.current += 1
+    editorTravels.current++
+    editorFromLobby.current = false
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
     // the next sign-in starts with the whole UI shown; sent before the logout, while the engine listens
@@ -6850,7 +6866,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
-    editor: { mode: editorMode, setMode: setEditorMode, travel: editorTravel, returnToLobby: editorReturnToLobby },
+    editor: { mode: editorMode, setMode: setEditorMode, travel: editorTravel, returnToLobby: editorReturnToLobby, travelledFromLobby },
     mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },
     nearbyMutes: { muted: nearbyMuted, set: setNearbyMute },
     voiceChat: { state: voiceChatState, active: activeVoiceChats, activeLoaded: activeVoiceChatsLoaded, scene: sceneVoiceChat, guest: profile?.isGuest === true, act: voiceChatAct },
