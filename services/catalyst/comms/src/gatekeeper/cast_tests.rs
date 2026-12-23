@@ -2487,6 +2487,61 @@ async fn scene_admins_list_promote_and_demote_presenters() {
     );
 }
 
+/// A demotion ends the wallet's role in every spelling it was given in, also
+/// for an admission still running. The place id of a streamer has a case.
+#[tokio::test]
+async fn a_demotion_ends_every_spelling_of_the_wallet() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    seed_access(
+        &pool,
+        &scene.place_id,
+        Some(&scene.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let wallet = address_of(&random_key());
+    let checksummed = format!("0x{}", wallet[2..].to_uppercase());
+    let uuid = Uuid::new_v4();
+    let streamers = ["Place", "place"].map(|place| format!("stream:{place}:{uuid}"));
+    let edit = async |method: &str, identity: &str| {
+        let path = format!("/cast/presenters/{identity}");
+        let (status, body) = h.signed(KEY, method, &path, &signed, None).await;
+        assert_eq!(status, StatusCode::OK, "{method} {identity}: {body}");
+        h.livekit.metadata(&scene.room)["presenters"].clone()
+    };
+    for (given, ended) in [
+        (vec![&wallet], &checksummed),
+        (vec![&checksummed], &wallet),
+        (vec![&checksummed, &wallet], &checksummed),
+    ] {
+        for identity in &given {
+            edit("PUT", identity).await;
+        }
+        let running = metadata::admission_revision(&h.state, &scene.room, &wallet)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(edit("DELETE", ended).await, json!([]), "{given:?} {ended}");
+        metadata::finish_admission(&h.state, &scene.room, &wallet, &running)
+            .await
+            .unwrap();
+        assert!(
+            !metadata::is_presenter(&pool, &scene.room, &running.0, &wallet)
+                .await
+                .unwrap(),
+            "{given:?} {ended}"
+        );
+    }
+
+    for identity in &streamers {
+        edit("PUT", identity).await;
+    }
+    assert_eq!(edit("DELETE", &streamers[1]).await, json!([streamers[0]]));
+}
+
 /// Cast requires a public World even when the signer can enter privately.
 #[tokio::test]
 async fn only_public_worlds_admit_cast_watchers() {
