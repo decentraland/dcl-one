@@ -277,7 +277,6 @@ pub(crate) const VARIANT_FETCH: FetchPolicy = FetchPolicy {
     idle_timeout: Duration::from_secs(5),
     max_attempts: 1,
     max_body: None,
-    patient: true,
 };
 /// Consecutive transport failures (manifest or variant) after which the service is treated as
 /// down for the rest of the session, so a dead host costs a few requests, not one per file.
@@ -1395,7 +1394,7 @@ impl IpfsIo {
             Some(bytes) => (SharedBytes(Arc::new(bytes)), true),
             None => {
                 let token = self.reqno.fetch_add(1, Ordering::SeqCst);
-                let (download, task) = self.share_download(
+                let (download, task) = self.share_download_with(
                     key,
                     token,
                     path.to_owned(),

@@ -31,11 +31,6 @@ pub(crate) struct FetchPolicy {
     pub(crate) max_attempts: u32,
     /// Read the body only this far, dropping the rest of the response.
     pub(crate) max_body: Option<usize>,
-    /// Whether a host slow to answer is waited out: a request whose headers or body did not come
-    /// in time is asked again, and a host's `Retry-After` is honoured. Other failures that may
-    /// pass (a gateway's status, a broken connection) are asked again either way, after a short
-    /// growing wait.
-    pub(crate) patient: bool,
 }
 
 impl FetchPolicy {
@@ -46,7 +41,6 @@ impl FetchPolicy {
         idle_timeout: Duration::from_secs(10),
         max_attempts: MAX_ATTEMPTS,
         max_body: None,
-        patient: true,
     };
 }
 
@@ -92,20 +86,30 @@ fn send_broke(error: &anyhow::Error) -> bool {
 }
 
 impl IpfsIo {
-    /// How the file at `remote` is downloaded.
-    pub(super) fn fetch_policy(&self, remote: &str) -> FetchPolicy {
+    pub(super) fn share_download(
+        self: &Arc<Self>,
+        key: CacheKey,
+        token: u16,
+        path: PathBuf,
+        remote: String,
+        scene: Option<String>,
+    ) -> (
+        SharedReader,
+        Option<impl ConditionalSendFuture<Output = ()> + 'static>,
+    ) {
         // a far LOD the client named is a variant: one short attempt, the scene's own meshes
         // being the fallback
-        if self.is_named_far_lod(remote) {
+        let policy = if self.is_named_far_lod(&remote) {
             crate::bevy_variants::VARIANT_FETCH
         } else {
             FetchPolicy::CONTENT
-        }
+        };
+        self.share_download_with(key, token, path, remote, scene, policy)
     }
 
-    /// One download per url, under `policy`'s timeouts and attempts. Readers that join an
+    /// [`Self::share_download`] under its own timeouts and attempts. Readers that join an
     /// in-flight download share the policy it was started with.
-    pub(super) fn share_download(
+    pub(super) fn share_download_with(
         self: &Arc<Self>,
         key: CacheKey,
         token: u16,
@@ -179,7 +183,6 @@ impl IpfsIo {
         )
     }
 
-    /// Downloads `remote` under `policy`'s timeouts and attempts.
     pub(super) async fn download(
         self: Arc<Self>,
         token: u16,
@@ -187,7 +190,6 @@ impl IpfsIo {
         remote: String,
         cache_key: Option<CacheKey>,
         scene: Option<String>,
-        policy: FetchPolicy,
     ) -> Result<SharedBytes, AssetReaderError> {
         let (_reader, attempts) = DownloadReaders::first(
             &self.request_slots,
@@ -196,10 +198,14 @@ impl IpfsIo {
             self.preview_request_delay(),
         );
         self.request_metrics
-            .measure(
-                self.clone()
-                    .download_inner(token, path, remote, cache_key, attempts, policy),
-            )
+            .measure(self.clone().download_inner(
+                token,
+                path,
+                remote,
+                cache_key,
+                attempts,
+                FetchPolicy::CONTENT,
+            ))
             .await
     }
 
@@ -280,7 +286,6 @@ impl IpfsIo {
                     idle_timeout,
                     max_attempts: MAX_ATTEMPTS,
                     max_body: None,
-                    patient: true,
                 },
                 None,
                 async_std::task::sleep,
@@ -314,7 +319,6 @@ impl IpfsIo {
                     idle_timeout,
                     max_attempts: 1,
                     max_body: None,
-                    patient: true,
                 },
                 None,
                 async_std::task::sleep,
@@ -390,7 +394,7 @@ impl IpfsIo {
                 Err(platform::FetchError::Status(status, headers)) => {
                     add_saturating(&self.request_metrics.status_failures, 1);
                     server_retry_delay(*status, headers)
-                        .filter(|delay| policy.patient && *delay <= platform::http::MAX_RETRY_AFTER)
+                        .filter(|delay| *delay <= platform::http::MAX_RETRY_AFTER)
                         // A host that is briefly unavailable (a gateway error, a CDN that lost its
                         // origin, or GitHub Pages' 503 under load) answers the same request a
                         // moment later and says nothing usable about when: wait a little longer
@@ -405,13 +409,13 @@ impl IpfsIo {
                 Err(platform::FetchError::Body(_)) => Some(growing_wait(attempt)),
                 Err(platform::FetchError::Send(e)) if send_broke(e) => Some(growing_wait(attempt)),
                 Err(platform::FetchError::Headers | platform::FetchError::Stalled) => {
-                    policy.patient.then_some(Duration::ZERO)
+                    Some(Duration::ZERO)
                 }
                 Err(platform::FetchError::Send(e))
                     if e.downcast_ref::<reqwest::Error>()
                         .is_some_and(reqwest::Error::is_timeout) =>
                 {
-                    policy.patient.then_some(Duration::ZERO)
+                    Some(Duration::ZERO)
                 }
                 _ => None,
             };

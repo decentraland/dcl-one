@@ -537,8 +537,6 @@ async fn scene_with_variant_of(
         connected: true,
         secret: None,
         spawn_parcel: None,
-        asked_as: String::new(),
-        content_server_override: None,
     }));
     io.set_bevy_variants_base(Some(base), "test");
     let _ = io.bevy_variants.bc.set(true);
@@ -786,8 +784,6 @@ async fn a_wearable_entity_fetches_its_manifest_and_reads_its_variants() {
         connected: true,
         secret: None,
         spawn_parcel: None,
-        asked_as: String::new(),
-        content_server_override: None,
     }));
     io.set_bevy_variants_base(Some(&base), "test");
     let _ = io.bevy_variants.bc.set(true);

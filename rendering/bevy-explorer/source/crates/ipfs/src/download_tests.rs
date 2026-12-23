@@ -79,7 +79,6 @@ fn asset(
         server.url(path),
         None,
         owner.map(str::to_owned),
-        FetchPolicy::CONTENT,
     ))
 }
 
@@ -90,7 +89,6 @@ fn shared(io: &Arc<IpfsIo>, server: &Server, path: &str, owner: &str) -> SharedR
         path.into(),
         server.url(path),
         Some(owner.to_owned()),
-        FetchPolicy::CONTENT,
     );
     if let Some(task) = task {
         IoTaskPool::get().spawn_compat(task).detach();
@@ -136,7 +134,6 @@ async fn retry_uses_live_priorities_after_another_download_completes_in_backoff(
                         idle_timeout: LIMIT,
                         max_attempts: 4,
                         max_body: None,
-                        patient: true,
                     },
                     None,
                     |delay| {
@@ -243,7 +240,6 @@ async fn a_503_without_retry_after_is_retried_after_a_growing_wait() {
                         idle_timeout: LIMIT,
                         max_attempts: 4,
                         max_body: None,
-                        patient: true,
                     },
                     None,
                     move |delay| {
@@ -291,7 +287,6 @@ async fn a_broken_body_or_connection_is_asked_for_again_after_a_growing_wait() {
                         idle_timeout: LIMIT,
                         max_attempts: 4,
                         max_body: None,
-                        patient: true,
                     },
                     None,
                     move |delay| {
@@ -475,7 +470,7 @@ async fn a_stale_upgrade_cannot_revive_a_download_after_its_last_reader_left() {
         let mut old_result = old.result();
         drop(old);
         let (new, task) = io.share_download(CacheKey::Url("same".into()), 2, "same".into(),
-            server.url("same"), Some("next-scene".into()), FetchPolicy::CONTENT);
+            server.url("same"), Some("next-scene".into()));
         IoTaskPool::get().spawn_compat(task.expect("a generation with zero readers is terminal")).detach();
         assert!(!Arc::ptr_eq(&new.download, &stale));
         // A stale lookup can still hold the task handle when the last real reader goes.
@@ -564,7 +559,6 @@ async fn shared_downloads_keep_arrival_order_when_workers_poll_in_reverse() {
                 name.into(),
                 server.url(name),
                 Some("scene".into()),
-                FetchPolicy::CONTENT,
             )
         };
         let (_first_reader, first) = share("first");
@@ -645,7 +639,7 @@ async fn a_failed_download_says_whether_asking_again_may_pass() {
         drop(closed);
         let error = io
             .clone()
-            .download(1, "refused".into(), url, None, None, FetchPolicy::CONTENT)
+            .download(1, "refused".into(), url, None, None)
             .await
             .err()
             .expect("nothing answers");
@@ -698,14 +692,7 @@ async fn fail_shared(
     key: CacheKey,
     status: &str,
 ) -> AssetReaderError {
-    let (reader, task) = io.share_download(
-        key,
-        1,
-        path.into(),
-        server.url(path),
-        None,
-        FetchPolicy::CONTENT,
-    );
+    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None);
     IoTaskPool::get().spawn_compat(task.unwrap()).detach();
     server.reply(path, &status_only(status)).await;
     let mut result = reader.result();
@@ -832,8 +819,6 @@ async fn loopback_realm(io: &Arc<IpfsIo>, server: &Server) -> PathBuf {
         connected: true,
         secret: None,
         spawn_parcel: None,
-        asked_as: String::new(),
-        content_server_override: None,
     }));
     PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
         SCENE.to_owned(),
@@ -1062,14 +1047,7 @@ async fn download_x(
     path: &str,
     key: CacheKey,
 ) -> Result<SharedBytes, AssetReaderError> {
-    let (reader, task) = io.share_download(
-        key,
-        1,
-        path.into(),
-        server.url(path),
-        None,
-        FetchPolicy::CONTENT,
-    );
+    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None);
     IoTaskPool::get().spawn_compat(task.unwrap()).detach();
     server.reply(path, OK).await;
     let mut result = reader.result();

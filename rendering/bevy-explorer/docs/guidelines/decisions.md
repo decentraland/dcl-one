@@ -2438,49 +2438,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
   a restart.
-- **A realm change whose landing cannot fetch its scenes goes back to where the player was.**
-  unity-explorer leaves the current realm first, retries a failed realm change three times as a
-  whole (the about, the landing parcel's scene definition, the landing), and then changes to the
-  previous realm and parcel. Its player reads "Welcome to the … world!" when that way back lands,
-  and "Teleport was not fully successful to … world!" only when it fails too. Here the change
-  reads the new realm's about before it leaves the current realm, so a realm that answers with an
-  error leaves the player where they are. The about, with its retries, waits at most 30 s, and so
-  do the scene list and a world's manifest, so a realm that never answers fails the change inside
-  the loading screen's 2 minutes. Once a change lands, the player waits out of world for the
-  landing parcel's scene. The way back is the realm the player was last in the world in, with its
-  content server and password, and the parcel they stood on: a change asked for during another's
-  landing, or applied after a later one was asked for, goes back there too. It is taken when three
-  requests in a row for the new realm's scenes have failed while that parcel is unresolved, each
-  at least 11 s after the last one counted (a failure is answered from memory for 10 s, so none is
-  counted twice), at least 30 s after the landing and with no other change under way. The player
-  then reads "Teleport was not fully successful to … world!", and the way back reports its own
-  outcome. The 30 s keep a short outage from ending a landing, and outlast the HUD's 2 s poll of
-  the realm. A city's request fails after its content server's 30 s. A world's, until all its
-  scenes are placed, reads the definitions 16 at a time (fewer with fewer request slots), and
-  starts no further batch once 20 s have passed with no definition answered. Quick failures are
-  asked again as for any content, but a definition waits 20 s for its headers once, a host's
-  Retry-After is not waited out, and a transfer that keeps going is never cut. A definition that
-  is gone is left out; one that may come back is asked for again 11 s later. The scenes read are
-  placed. While one is unread, a landing whose parcel no placed scene covers waits on it: the
-  parcel stays unresolved even outside the placed scenes, and no other parcel is taken as empty.
-  With a way back, the request counts as failed. Without one (from a lobby, or a way back
-  itself), the missing scenes are read once more as any content, 11 s later, before the world's
-  scenes are taken as placed and the player lands where they are. Otherwise they are taken as
-  placed at once: a world with one scene that keeps failing is entered with the others. A world
-  whose spawn is an empty parcel is sent back while another definition keeps failing. With no
-  manifest, the player lands where they were while the first listed scene is unread, if a placed
-  scene covers that parcel, and is moved once it is read, as before. A world whose only scenes
-  are gone (404) places nothing and counts no failure, so its landing ends on the 2-minute
-  Connection Error, as before. A world's content server that hangs fails requests at about 20,
-  50 and 80 s, and sends the player back at about 80 s. A city whose content server hangs may
-  take longer: a failure while its scene list is still on its way is not counted, so a fourth
-  request may be needed, and the loading screen's Connection Error may come first. A change
-  within the realm the player is in arms no way back. Failures for other parcels, or while the
-  player is in the world, end nothing, and an arrival in the world ends the landing. In a realm
-  entered from a lobby, or by a way back, a landing that cannot fetch its scenes ends on the
-  2-minute Connection Error, unless it is a world with another scene placed, where the player
-  lands where they are. A landing scene whose definition loads but which never starts is not
-  taken back, as in unity-explorer: the loading screen's 2-minute limit ends it.
+- **A failed realm change keeps the player where they are, and a landing has no way back.**
+  unity-explorer leaves the current realm before it tries the new one, so when the change fails it
+  has to change back to the previous realm and parcel. Here the change reads the new realm's
+  about, and a world's permissions, before it leaves the current realm: a realm that fails there
+  leaves the player where they are. The about, with its retries, waits at most 30 s, so a realm
+  that never answers fails the change too. The scene list and a world's manifest are read after
+  the realm is left, wait 30 s each, and are left out if they don't come. Once a change lands, a
+  content server that is down is retried behind the loading screen until its 2-minute Connection
+  Error, and the player is not sent back: a world's content is on the server that has just
+  answered, and a city's content server that is down fails everyone sent to it. A check that the
+  scenes can be fetched belongs with the reads made before the current realm is left.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the

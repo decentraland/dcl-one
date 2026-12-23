@@ -851,11 +851,6 @@ fn realm_app(target: RealmInitialLocation) -> (App, Entity) {
         })
         .init_resource::<CurrentRealm>()
         .insert_resource(target)
-        .insert_resource(ipfs::RealmFallback::new(
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        ))
-        .init_resource::<common::structs::Arrivals>()
         .add_systems(PostUpdate, realm_lifecycle_systems());
     setup_lifecycle(app.world_mut());
     let player = app
@@ -1092,8 +1087,7 @@ fn realm_app_taking_changes() -> (App, Entity) {
         .add_event::<ChangeRealmEvent>()
         .add_event::<PrintConsoleLine>()
         .init_resource::<WorldCommsSecret>()
-        .add_event::<AppError>()
-        .add_systems(Update, ipfs::realm_change_systems());
+        .add_systems(Update, ipfs::change_realm);
     app.world()
         .resource::<IpfsResource>()
         .set_realm_about(ServerAbout::default());
@@ -1204,33 +1198,6 @@ impl ListGate {
     }
 }
 
-/// A request read from `stream`: its request line, trimmed, and its body.
-fn read_request(stream: &std::net::TcpStream) -> Option<(String, String)> {
-    use std::io::{BufRead, BufReader, Read};
-
-    let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line).ok()?;
-    let mut length = 0;
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
-            break;
-        }
-        if let Some((name, value)) = header.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    let mut body = vec![0; length];
-    let _ = reader.read_exact(&mut body);
-    Some((
-        request_line.trim().to_owned(),
-        String::from_utf8_lossy(&body).into_owned(),
-    ))
-}
-
 /// The requests a stub content server has seen: the request line and the body.
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
 
@@ -1245,7 +1212,7 @@ fn stub_content_server(
     gate: ListGate,
     entities_gate: ListGate,
 ) -> (String, Seen) {
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Read, Write};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/content", listener.local_addr().unwrap());
@@ -1262,12 +1229,30 @@ fn stub_content_server(
                 log.clone(),
             );
             std::thread::spawn(move || {
-                let Some((request_line, request_body)) = read_request(&stream) else {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
                     return;
-                };
-                log.lock()
-                    .unwrap()
-                    .push((request_line.clone(), request_body));
+                }
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut request_body = vec![0; length];
+                let _ = reader.read_exact(&mut request_body);
+                let request_line = request_line.trim().to_owned();
+                log.lock().unwrap().push((
+                    request_line.clone(),
+                    String::from_utf8_lossy(&request_body).into_owned(),
+                ));
                 let (status, body) =
                     if request_line.starts_with("GET /content/entities/active/scenes ") {
                         gate.wait();
@@ -1745,284 +1730,4 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         storage_root(None, || "https://realm/about:1:2".to_owned()),
         "https://realm/about:1:2"
     );
-}
-
-/// A realm on loopback whose `GET /about` answers with `about` of its address and whose content
-/// server answers every request with a 503. Returns its address.
-fn realm_whose_content_fails(about: fn(&str) -> serde_json::Value) -> String {
-    realm_serving(about, |_| ("503 Service Unavailable", String::new()))
-}
-
-/// A realm on loopback whose `GET /about` answers `about` of its address, and whose other
-/// requests `content` answers by their request line, with a status and a body.
-fn realm_serving(
-    about: fn(&str) -> serde_json::Value,
-    content: fn(&str) -> (&'static str, String),
-) -> String {
-    use std::io::Write;
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let about = about(&address).to_string();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let about = about.clone();
-            std::thread::spawn(move || {
-                let Some((request_line, _)) = read_request(&stream) else {
-                    return;
-                };
-                let (status, body) = if request_line.starts_with("GET /about ") {
-                    ("200 OK", about)
-                } else {
-                    content(&request_line)
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
-    });
-    address
-}
-
-fn city_about(address: &str) -> serde_json::Value {
-    serde_json::json!({
-        "configurations": { "map": { "sizes": [{ "left": 0, "right": 60, "top": 60, "bottom": 0 }] } },
-        "content": { "healthy": true, "publicUrl": format!("{address}/content") },
-    })
-}
-
-fn world_about(address: &str) -> serde_json::Value {
-    serde_json::json!({
-        "configurations": {
-            "scenesUrn": [format!("urn:decentraland:entity:bafyunread?=&baseUrl={address}/content/contents/")],
-        },
-        "content": { "healthy": true, "publicUrl": format!("{address}/content") },
-    })
-}
-
-/// The player, in the world of a realm, changes to `realm`, which is set.
-fn change_to(app: &mut App, player: Entity, realm: &str) {
-    // where the player stands, which a change to another realm keeps to come back to
-    app.world_mut()
-        .entity_mut(player)
-        .insert(Transform::from_xyz(8.0, 0.0, -8.0));
-    app.world_mut().send_event(ipfs::ChangeRealmEvent {
-        new_realm: realm.to_owned(),
-        content_server_override: None,
-        response: Default::default(),
-        report: false,
-    });
-    let about_url = format!("{realm}/about");
-    run_until(app, |app| {
-        app.world().resource::<CurrentRealm>().about_url == about_url
-    });
-}
-
-/// Runs the app until `done` or a while, and returns the console lines it printed.
-fn console_lines_until(app: &mut App, done: impl Fn(&App, &[String]) -> bool) -> Vec<String> {
-    use bevy_console::PrintConsoleLine;
-
-    let mut lines = Vec::new();
-    for _ in 0..5000 {
-        app.update();
-        lines.extend(
-            app.world_mut()
-                .resource_mut::<Events<PrintConsoleLine>>()
-                .drain()
-                .map(|line| line.line),
-        );
-        if done(app, &lines) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    lines
-}
-
-fn told_the_change_failed(lines: &[String]) -> bool {
-    lines
-        .iter()
-        .any(|line| line.starts_with("🔴 Teleport was not fully successful to "))
-}
-
-// A landing in a city whose content server cannot name the landing parcel's scene is ended once
-// its requests fail in a row: the player is told, and taken back to the realm they were in.
-#[test]
-fn a_landing_whose_city_cannot_resolve_its_parcel_goes_back() {
-    let (mut app, player) = realm_app_taking_changes();
-    change_to(&mut app, player, &realm_whose_content_fails(city_about));
-    assert!(app.world().entity(player).contains::<OutOfWorld>());
-
-    let lines = console_lines_until(&mut app, |_, lines| told_the_change_failed(lines));
-    assert!(told_the_change_failed(&lines), "{lines:?}");
-}
-
-// A world whose scene definitions cannot be read at all fails its request as a city's content
-// server does, and its landing goes back the same way.
-#[test]
-fn a_landing_whose_world_scenes_cannot_be_read_goes_back() {
-    let (mut app, player) = realm_app_taking_changes();
-    change_to(&mut app, player, &realm_whose_content_fails(world_about));
-    assert!(app.world().entity(player).contains::<OutOfWorld>());
-
-    let lines = console_lines_until(&mut app, |_, lines| told_the_change_failed(lines));
-    assert!(told_the_change_failed(&lines), "{lines:?}");
-}
-
-// A world one of whose scene definitions keeps failing places the scenes it can read, the
-// landing parcel's among them, and is entered: the landing does not go back, and once the landing
-// parcel is placed the realm's other parcels are known, so a teleport to an empty one lands.
-#[test]
-fn a_world_with_a_scene_that_keeps_failing_places_the_others() {
-    let (mut app, player) = realm_app_taking_changes();
-    let world = realm_serving(
-        |address| world_listing(address, &["bafylanding", "bafybroken", "bafyfar"]),
-        |request_line| {
-            if request_line.contains("bafylanding") {
-                ("200 OK", scene_on("0,0"))
-            } else if request_line.contains("bafyfar") {
-                ("200 OK", scene_on("4,4"))
-            } else {
-                ("500 Internal Server Error", String::new())
-            }
-        },
-    );
-    change_to(&mut app, player, &world);
-
-    let known = |app: &App| app.world().resource::<ScenePointers>().all_scenes_known();
-    let lines = console_lines_until(&mut app, |app, _| known(app));
-    assert!(known(&app), "{lines:?}");
-    let pointers = app.world().resource::<ScenePointers>();
-    assert!(matches!(
-        pointers.get(IVec2::ZERO),
-        Some(PointerResult::Exists { hash, .. }) if hash == "bafylanding"
-    ));
-    assert!(matches!(
-        pointers.get(IVec2::new(2, 2)),
-        Some(PointerResult::Nothing)
-    ));
-    // a while longer: the broken scene's failure is answered from memory, and ends nothing
-    let start = std::time::Instant::now();
-    let lines = console_lines_until(&mut app, |_, _| {
-        start.elapsed() > std::time::Duration::from_secs(2)
-    });
-    assert!(!told_the_change_failed(&lines), "{lines:?}");
-}
-
-// A landing on a world's scene that keeps failing waits on it, even where no other scene's
-// parcels reach, and goes back: here the world has no manifest, so the player is to land on its
-// first listed scene, which is the broken one.
-#[test]
-fn a_landing_on_a_world_scene_that_keeps_failing_goes_back() {
-    let (mut app, player) = realm_app_taking_changes();
-    let world = realm_serving(
-        |address| world_listing(address, &["bafybroken", "bafyfar"]),
-        |request_line| {
-            if request_line.contains("bafyfar") {
-                ("200 OK", scene_on("5,5"))
-            } else {
-                ("500 Internal Server Error", String::new())
-            }
-        },
-    );
-    change_to(&mut app, player, &world);
-
-    let lines = console_lines_until(&mut app, |_, lines| told_the_change_failed(lines));
-    assert!(told_the_change_failed(&lines), "{lines:?}");
-}
-
-// A landing with no way back, whose scene answers a passing failure while another scene reads,
-// waits on its parcel and reads the scene once more as any content: the player lands in it, not
-// on empty ground. The second read comes once the failure is no longer remembered, so this test
-// takes a little over 11 s.
-#[test]
-fn a_landing_with_no_way_back_reads_its_scene_once_more() {
-    static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let (mut app, player) = realm_app_taking_changes();
-    // out of the world, with nothing recorded: the change arms no way back
-    app.world_mut()
-        .entity_mut(player)
-        .insert(OutOfWorld::at_spawn_point(None));
-    app.insert_resource(ipfs::RealmFallback::new(
-        std::time::Duration::ZERO,
-        ipfs::DOWNLOAD_RETRY_AFTER + std::time::Duration::from_secs(1),
-    ));
-    let world = realm_serving(
-        |address| world_listing(address, &["bafylanding", "bafyfar"]),
-        |request_line| {
-            if request_line.contains("bafyfar") {
-                ("200 OK", scene_on("5,5"))
-            } else if !request_line.contains("bafylanding") {
-                ("404 Not Found", String::new())
-            } else if !REFUSED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                ("429 Too Many Requests", String::new())
-            } else {
-                ("200 OK", scene_on("0,0"))
-            }
-        },
-    );
-    change_to(&mut app, player, &world);
-    assert!(!app.world().resource::<ipfs::RealmFallback>().is_landing());
-
-    let start = std::time::Instant::now();
-    loop {
-        app.update();
-        match app.world().resource::<ScenePointers>().get(IVec2::ZERO) {
-            Some(PointerResult::Exists { hash, .. }) => {
-                assert_eq!(hash, "bafylanding");
-                break;
-            }
-            Some(PointerResult::Nothing) => panic!("the landing parcel was taken as empty"),
-            None => (),
-        }
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(30),
-            "the landing scene was not read again"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(REFUSED.load(std::sync::atomic::Ordering::SeqCst));
-}
-
-/// A world's about on `address` listing the scenes `ids` on its content server.
-fn world_listing(address: &str, ids: &[&str]) -> serde_json::Value {
-    serde_json::json!({
-        "configurations": {
-            "scenesUrn": ids
-                .iter()
-                .map(|id| format!("urn:decentraland:entity:{id}?=&baseUrl={address}/content/contents/"))
-                .collect::<Vec<_>>(),
-        },
-        "content": { "healthy": true, "publicUrl": format!("{address}/content") },
-    })
-}
-
-/// A scene definition on the one parcel `parcel`.
-fn scene_on(parcel: &str) -> String {
-    serde_json::json!({
-        "type": "scene",
-        "pointers": [parcel],
-        "content": [],
-        "metadata": { "main": "index.js", "scene": { "base": parcel, "parcels": [parcel] } },
-    })
-    .to_string()
-}
-
-// A player in the world is not landing: failed requests for the parcels around them end nothing.
-#[test]
-fn failed_requests_around_a_player_in_the_world_end_no_landing() {
-    let (mut app, player) = realm_app_taking_changes();
-    change_to(&mut app, player, &realm_whose_content_fails(city_about));
-    app.world_mut().entity_mut(player).remove::<OutOfWorld>();
-
-    // the loader gives up on the realm's scenes after ten failed requests
-    let lines = console_lines_until(&mut app, |app, _| {
-        !app.world().resource::<Events<AppError>>().is_empty()
-    });
-    assert!(!app.world().resource::<Events<AppError>>().is_empty());
-    assert!(!told_the_change_failed(&lines), "{lines:?}");
 }
