@@ -69,7 +69,6 @@ pub const ALIASES: &[&str] = &[
     "POST /shop-api/v1/captcha /credits/captcha",
     "POST /shop-api/dev/packs/{sku}/mock-purchase /credits/packs/{sku}/mock-purchase",
     "POST /shop-api/dev/topup/mock-card /credits/topup/mock-card",
-    "POST /shop-api/admin/credits/grant /credits/admin/credits/grant",
     "POST /shop-api/admin/credits/revoke /credits/admin/credits/revoke",
     "POST /shop-api/admin/users/{address}/block /credits/admin/users/{address}/block",
     "GET /shop-api/admin/packs /credits/admin/packs",
