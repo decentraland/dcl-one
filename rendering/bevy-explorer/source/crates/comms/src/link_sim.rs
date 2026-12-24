@@ -124,7 +124,8 @@ pub struct LinkSpec {
     pub bottleneck: Option<Bottleneck>,
     /// The path is blocked for a while: a send on its way that would arrive then arrives as the
     /// stall ends, and one made then sets out at its end and takes its delay from there. Either
-    /// waits again for a repeat it would arrive in.
+    /// waits again for a repeat it would arrive in. A stall lets out what it held one send behind
+    /// the other ([`STALL_DRAIN_MS`]).
     pub stall: Option<Stall>,
     /// The end host's own timing under the network: when a send leaves it for the path.
     pub host: Option<HostPath>,
@@ -163,6 +164,12 @@ pub struct Stall {
 /// The shortest time between the end of one stall and the start of the next when a spread places
 /// them.
 pub const STALL_MIN_GAP_MS: f64 = 100.0;
+
+/// How far apart the sends a stall held leave it. A path passes what it held at its rate and not
+/// in an instant, and the server, which reads whole milliseconds, takes such a burst in over more
+/// than one: the live tools' relay lets the 28 to 30 inputs of a 3 s stall out over 0.7 to 2.3 ms,
+/// 1.4 ms in the mean of 15.
+pub const STALL_DRAIN_MS: f64 = 0.05;
 
 impl Stall {
     /// The path blocked once, from `at_ms` to `end_ms`.
@@ -414,6 +421,10 @@ pub struct Link<T> {
     stalls: Vec<(f64, f64)>,
     stalls_of: Option<Stall>,
     stall_draws: SeededDraws,
+    /// The end of each stall that held a send with when it lets the next one go, and the draws of
+    /// where in a millisecond it lets the first go.
+    draining: Vec<(f64, f64)>,
+    drain_draws: SeededDraws,
     in_flight: Vec<InFlight<T>>,
     stats: LinkStats,
 }
@@ -422,6 +433,8 @@ pub struct Link<T> {
 const HOST_STREAM: u64 = 0x2545_F491_4F6C_DD1D;
 /// The mix of the stream that places a stall with a spread.
 const STALL_STREAM: u64 = 0x9FB2_1C65_1E98_DF25;
+/// The mix of the stream that places the end of a stall within its millisecond.
+const DRAIN_STREAM: u64 = 0x5851_F42D_4C95_7F2D;
 
 /// A standard normal draw of `draws` cut at [`TRUNCATION_STD`]: a draw past it is drawn again.
 fn truncated_gaussian(draws: &mut SeededDraws) -> f64 {
@@ -467,6 +480,8 @@ impl<T> Link<T> {
             stalls: Vec::new(),
             stalls_of: None,
             stall_draws: SeededDraws::mixed(0, STALL_STREAM),
+            draining: Vec::new(),
+            drain_draws: SeededDraws::mixed(seed, DRAIN_STREAM),
             in_flight: Vec::new(),
             stats: LinkStats::default(),
         }
@@ -487,6 +502,7 @@ impl<T> Link<T> {
         self.spec = spec;
         self.losing = false;
         self.probe_at = None;
+        self.draining.clear();
         self.clump_floor_ms = f64::NEG_INFINITY;
         self.busy_until_ms = f64::NEG_INFINITY;
     }
@@ -659,8 +675,8 @@ impl<T> Link<T> {
         if reordered {
             delay += self.spec.reorder_delay_ms();
         }
-        let set_out_ms = self.open_from(left_ms);
-        let arrival = self.open_from(set_out_ms + delay);
+        let set_out_ms = self.pass_stalls(left_ms);
+        let arrival = self.pass_stalls(set_out_ms + delay);
         // A reordered send is overtaken: the sends behind it wait neither for it nor, on its
         // account, for each other.
         if self.spec.jitter_shape.keeps_order() && !reordered {
@@ -672,12 +688,42 @@ impl<T> Link<T> {
         }
     }
 
-    /// The first moment from `at_ms` on when no stall blocks the path.
-    fn open_from(&mut self, mut at_ms: f64) -> f64 {
-        while let Some(end_ms) = self.stall_end(at_ms) {
-            at_ms = end_ms;
+    /// When a send that is at a stall's place in the path at `at_ms` passes it: at once while the
+    /// path is open, else as the stall lets it out, unless another blocks it by then.
+    fn pass_stalls(&mut self, mut at_ms: f64) -> f64 {
+        let Some(mut end_ms) = self.stall_end(at_ms) else {
+            return self.behind_drain(at_ms);
+        };
+        loop {
+            at_ms = self.drain(end_ms);
+            match self.stall_end(at_ms) {
+                Some(next) => end_ms = next,
+                None => return at_ms,
+            }
         }
-        at_ms
+    }
+
+    /// When the stall that ends at `end_ms` lets the next send it holds go.
+    fn drain(&mut self, end_ms: f64) -> f64 {
+        if let Some((_, next)) = self.draining.iter_mut().find(|(end, _)| *end == end_ms) {
+            let at = *next;
+            *next += STALL_DRAIN_MS;
+            return at;
+        }
+        let at = end_ms + self.drain_draws.draw();
+        self.draining.push((end_ms, at + STALL_DRAIN_MS));
+        at
+    }
+
+    /// When a send that reaches the open path at `at_ms` leaves it: behind what a stall still lets
+    /// out.
+    fn behind_drain(&mut self, at_ms: f64) -> f64 {
+        let behind = self
+            .draining
+            .iter()
+            .find(|(end, next)| (*end..*next).contains(&at_ms))
+            .map(|(end, _)| *end);
+        behind.map_or(at_ms, |end_ms| self.drain(end_ms))
     }
 
     /// The end of the stall that blocks the path at `at_ms`, if one does.
@@ -1278,21 +1324,29 @@ mod tests {
     }
 
     #[test]
-    fn a_stall_holds_its_sends_and_releases_them_together() {
+    fn a_stall_holds_its_sends_and_lets_them_out_one_behind_the_other() {
         let spec = LinkSpec {
             stall: Some(Stall::once(100.0, 600.0)),
             ..LinkSpec::delay(20.0)
         };
         let mut link = Link::new(spec, 2);
         let delivered = run(&mut link, Delivery::Unreliable, 50.0, 1000.0);
+        // the first leaves within a millisecond of the end
+        let first = delivered[2].0;
+        assert!((620.0..621.0).contains(&first), "{first}");
         for (at, n) in delivered {
             let sent = n as f64 * 50.0;
             let expected = if (100.0..600.0).contains(&sent) {
-                620.0
+                first + (n - 2) as f64 * STALL_DRAIN_MS
             } else {
                 sent + 20.0
             };
-            assert_eq!(at, expected, "send {n}");
+            // the send made at the end waits behind them
+            let late = if sent == 600.0 { 2.0 } else { 1e-6 };
+            assert!(
+                (at - expected).abs() < late,
+                "send {n}: {at}, not {expected}"
+            );
         }
     }
 
@@ -1308,10 +1362,12 @@ mod tests {
         for (sent, n) in [(70.0, 0), (85.0, 1), (590.0, 2), (600.0, 3)] {
             link.send(sent, Delivery::Unreliable, n);
         }
-        assert_eq!(
-            link.deliver(f64::INFINITY),
-            vec![(90.0, 0), (600.0, 1), (620.0, 2), (620.0, 3)]
-        );
+        let delivered = link.deliver(f64::INFINITY);
+        assert!(delivered.iter().map(|(_, n)| *n).eq(0..4), "{delivered:?}");
+        for ((at, n), expected) in delivered.iter().zip([90.0, 600.0, 620.0, 620.0]) {
+            let late = if *n == 0 { 1e-6 } else { 1.2 };
+            assert!((0.0..late).contains(&(at - expected)), "send {n}: {at}");
+        }
     }
 
     /// a path ahead of a stall delays a stream but leaves the hole the stall makes in it as it
@@ -1342,9 +1398,17 @@ mod tests {
             }
             (shortest, longest)
         };
-        assert_eq!(gaps(0.0, 20.0), (321.0, 400.0));
-        assert_eq!(gaps(64.0, 20.0), gaps(0.0, 20.0));
-        assert_eq!(gaps(0.0, 84.0), (317.0, 400.0));
+        // the stall lets its first send go within a millisecond of its end
+        let near = |got: (f64, f64), shortest: f64, longest: f64| {
+            let over = [got.0 - shortest, got.1 - longest];
+            assert!(
+                over.iter().all(|over| (-1e-6..1.0).contains(over)),
+                "{got:?}"
+            );
+        };
+        near(gaps(0.0, 20.0), 321.0, 400.0);
+        near(gaps(64.0, 20.0), 321.0, 400.0);
+        near(gaps(0.0, 84.0), 317.0, 400.0);
         // without a stall the path adds to the delay as the hop's own does
         let spec = LinkSpec {
             path_ms: 64.0,
@@ -1844,12 +1908,12 @@ mod tests {
         for (at, n) in delivered {
             let sent = n as f64 * 50.0;
             let phase = sent % 1000.0;
-            let expected = if (100.0..300.0).contains(&phase) {
-                sent - phase + 320.0
-            } else {
-                sent + 20.0
+            let (expected, late) = match phase {
+                // held, or made at the end, behind what the stall still lets out
+                100.0..=300.0 => (sent - phase + 320.0, 1.3),
+                _ => (sent + 20.0, 1e-6),
             };
-            assert_eq!(at, expected, "send {n}");
+            assert!((-1e-6..late).contains(&(at - expected)), "send {n}: {at}");
         }
     }
 

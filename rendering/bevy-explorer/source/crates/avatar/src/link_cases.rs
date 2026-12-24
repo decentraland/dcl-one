@@ -856,6 +856,31 @@ mod tests {
         assert_eq!(z, 0.0);
     }
 
+    /// a step that waits for the sender to come near the observer ends: the live runner stands the
+    /// observer to the side of the sender's way, so the sender never comes closer than that, and it
+    /// has to be within the distance for a second of its sprint for the runner to see it there
+    #[test]
+    fn a_sender_that_comes_back_gets_as_close_as_its_step_waits_for() {
+        /// `ASIDE_M` of the live runner.
+        const ASIDE_M: f64 = 12.0;
+        const SPRINT_M_S: f64 = 10.0;
+        let mut waits = 0;
+        for (name, script) in &spec().scripts {
+            let mut steps: Vec<&Step> = script.iter().collect();
+            while let Some(step) = steps.pop() {
+                steps.extend(&step.during);
+                let Some(close) = step.until_closer_m else {
+                    continue;
+                };
+                waits += 1;
+                assert!(close > ASIDE_M, "{name}: never closer than {close} m");
+                let within = 2.0 * (close * close - ASIDE_M * ASIDE_M).sqrt() / SPRINT_M_S;
+                assert!(within >= 1.0, "{name}: {within} s within {close} m");
+            }
+        }
+        assert_eq!(waits, 1, "`aoi-exit` comes back to the observer");
+    }
+
     /// the shuttle sprints one 40 m straight back and forth at the 10 m/s sprint, in legs of 4 s
     /// that each turn straight into the next with no stop between and the sprint held throughout,
     /// and a clean case plays it
@@ -1026,7 +1051,14 @@ mod tests {
                 let mut arrived = link.deliver(f64::INFINITY);
                 arrived.sort_by_key(|(_, (n, _))| *n);
                 let arrive: Vec<f64> = arrived.iter().map(|(at, _)| *at).collect();
-                if arrive != block.arrive_ms {
+                // the file has a block let its packets out at once, a stall one behind the other
+                let drained = 1.0 + link_sim::STALL_DRAIN_MS * block.sent_ms.len() as f64;
+                let as_the_file = arrive.len() == block.arrive_ms.len()
+                    && arrive
+                        .iter()
+                        .zip(&block.arrive_ms)
+                        .all(|(at, expected)| (-1e-6..drained).contains(&(at - expected)));
+                if !as_the_file {
                     off.push(format!(
                         "{}, {jitter_shape:?}: {arrive:?}, not {:?}",
                         block.name, block.arrive_ms
