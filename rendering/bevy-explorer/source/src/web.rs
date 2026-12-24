@@ -872,8 +872,8 @@ fn engine_heartbeat_system(_js: JsThread) {
     engine_heartbeat();
 }
 
-/// Ends the engine once its async-compute worker is lost. The pool still counts that worker, so
-/// every later job (collision shapes, glyphs, NFT animations) would queue and never run.
+/// Ends the engine once its async-compute worker is lost. The pool goes on counting a worker that
+/// joined it, so every later job (collision shapes, glyphs, NFT animations) would never run.
 fn stop_without_async_worker(_js: JsThread) {
     if let Some(reason) = ASYNC_WORKER_LOST.get() {
         panic!("the async worker was lost: {reason}");

@@ -217,11 +217,11 @@ impl ColliderShapes {
 
     /// The shape of `mesh` once `build` has it: the copy every caller shares.
     pub(crate) fn built(&mut self, mesh: AssetId<Mesh>, build: &ShapeBuild) -> Option<SharedShape> {
-        let shape = build.shape.get()?;
         // a caller that could not wait may have built one meanwhile
         if let Some(shared) = self.unscaled.get(&mesh) {
             return Some(shared);
         }
+        let shape = build.shape.get()?;
         self.unscaled.insert(mesh, shape);
         Some(shape.clone())
     }
@@ -264,30 +264,21 @@ fn main_world_mesh(meshes: &Assets<Mesh>, mesh: AssetId<Mesh>) -> Option<&Mesh> 
     })
 }
 
-fn complete_build(built: Weak<OnceLock<SharedShape>>, build: impl FnOnce() -> SharedShape) {
-    if let Some(built) = built.upgrade() {
-        let _ = built.set(build());
-    }
-}
-
 fn start_build((positions, indices): ColliderShapeInput<'_>) -> ShapeBuild {
-    // Queue f32 vertices. Widen only after the worker verifies someone still wants the shape.
     let positions = positions.to_vec();
     let shape = Arc::new(OnceLock::new());
-    let built = Arc::downgrade(&shape);
+    let built = shape.clone();
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-        // Web workers detach queued tasks. Skip builds abandoned before the worker starts.
-        complete_build(built, || {
-            // a build that panicked would leave its model hidden for good. Native only: on web the
-            // worker aborts, and the engine stops with it (`report_async_worker_lost`)
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                build_collider_shape((&positions, indices))
-            }))
-            .unwrap_or_else(|_| {
-                warn!("building a collision shape failed; using placeholder collider");
-                placeholder_collider()
-            })
+        // a build that panicked would leave its model hidden for good. Native only: on web the
+        // worker aborts, and the engine stops with it (`report_async_worker_lost`)
+        let shape = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            build_collider_shape((&positions, indices))
+        }))
+        .unwrap_or_else(|_| {
+            warn!("building a collision shape failed; using placeholder collider");
+            placeholder_collider()
         });
+        let _ = built.set(shape);
     });
     ShapeBuild { shape, _task: task }
 }
@@ -3407,14 +3398,6 @@ pub(crate) mod scaled_shape_tests {
     }
 
     #[test]
-    fn abandoned_build_skips_mesh_conversion() {
-        let shape = Arc::new(OnceLock::new());
-        let target = Arc::downgrade(&shape);
-        drop(shape);
-        super::complete_build(target, || panic!("abandoned build ran"));
-    }
-
-    #[test]
     fn a_large_mesh_without_positions_uses_one_shared_placeholder() {
         let mut mesh = large_mesh();
         mesh.remove_attribute(Mesh::ATTRIBUTE_POSITION);
@@ -3540,7 +3523,7 @@ pub(crate) mod scaled_shape_tests {
         let build = building(shapes.request(h_mesh.id(), &meshes));
         let inline = shapes.unscaled_shape(h_mesh.id(), &meshes).unwrap();
 
-        let built = wait_until_built(&mut shapes, h_mesh.id(), &build);
+        let built = shapes.built(h_mesh.id(), &build).unwrap();
 
         assert!(Arc::ptr_eq(&built.0, &inline.0));
     }

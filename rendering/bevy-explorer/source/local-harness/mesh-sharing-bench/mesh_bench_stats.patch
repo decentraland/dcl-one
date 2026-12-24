@@ -1,8 +1,8 @@
 diff --git a/rendering/bevy-explorer/source/crates/scene_runner/src/lib.rs b/rendering/bevy-explorer/source/crates/scene_runner/src/lib.rs
-index f8505f1f87..6ac3fe7ce1 100644
+index b024674..05f7e02 100644
 --- a/rendering/bevy-explorer/source/crates/scene_runner/src/lib.rs
 +++ b/rendering/bevy-explorer/source/crates/scene_runner/src/lib.rs
-@@ -53,6 +53,7 @@ use ui_core::ui_actions::{Click, On};
+@@ -54,6 +54,7 @@ use ui_core::ui_actions::{Click, On};
  use update_world::{lights::LightsPlugin, mesh_collider::parcel_answer_distance};
  use util::SceneUtilPlugin;
  mod debug_panel;
@@ -10,7 +10,7 @@ index f8505f1f87..6ac3fe7ce1 100644
  
  use web_time::Instant;
  
-@@ -505,6 +506,7 @@ impl Plugin for SceneRunnerPlugin {
+@@ -509,6 +510,7 @@ impl Plugin for SceneRunnerPlugin {
          if app.world().get_resource::<NoRenderApp>().is_none() {
              app.add_systems(Update, scene_traffic::track_parcel.in_set(SceneSets::Input));
              app.add_plugins(debug_panel::SceneDebugPanelPlugin);
@@ -20,7 +20,7 @@ index f8505f1f87..6ac3fe7ce1 100644
          }
 diff --git a/rendering/bevy-explorer/source/crates/scene_runner/src/mesh_bench_stats.rs b/rendering/bevy-explorer/source/crates/scene_runner/src/mesh_bench_stats.rs
 new file mode 100644
-index 0000000000..811345b0c5
+index 0000000..18019f7
 --- /dev/null
 +++ b/rendering/bevy-explorer/source/crates/scene_runner/src/mesh_bench_stats.rs
 @@ -0,0 +1,201 @@
@@ -52,7 +52,7 @@ index 0000000000..811345b0c5
 +};
 +
 +/// Collision shapes built from a mesh since the process started, counted where the shape is
-+/// built (`gltf_container::collider_shape`).
++/// built (`gltf_container::build_collider_shape`).
 +pub static COLLISION_SHAPES_BUILT: AtomicU64 = AtomicU64::new(0);
 +
 +pub struct MeshBenchStatsPlugin;
@@ -226,15 +226,15 @@ index 0000000000..811345b0c5
 +    );
 +}
 diff --git a/rendering/bevy-explorer/source/crates/scene_runner/src/update_world/gltf_container.rs b/rendering/bevy-explorer/source/crates/scene_runner/src/update_world/gltf_container.rs
-index c507a614ed..72d8ee9e5b 100644
+index 2690a61..3e3c111 100644
 --- a/rendering/bevy-explorer/source/crates/scene_runner/src/update_world/gltf_container.rs
 +++ b/rendering/bevy-explorer/source/crates/scene_runner/src/update_world/gltf_container.rs
-@@ -1839,6 +1839,8 @@ fn _node_graph(
+@@ -2211,6 +2211,8 @@ pub(crate) fn placeholder_collider() -> SharedShape {
  
- /// A mesh's collision shape, or a small placeholder for a mesh with no positions.
- pub(crate) fn collider_shape(mesh_data: &Mesh) -> SharedShape {
+ /// The collision shape of a mesh's triangles: the costly part, which needs no world access.
+ pub(crate) fn build_collider_shape((positions, indices): ColliderShapeInput<'_>) -> SharedShape {
 +    crate::mesh_bench_stats::COLLISION_SHAPES_BUILT
 +        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-     mesh_to_parry_shape(mesh_data).unwrap_or_else(|| {
-         warn!("gltf mesh has no positions; using placeholder collider");
-         SharedShape::ball(0.01)
+     let positions = positions
+         .iter()
+         .map(|p| Point::from(p.map(f64::from)))

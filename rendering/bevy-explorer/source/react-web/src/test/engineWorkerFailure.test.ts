@@ -1,7 +1,8 @@
 // DOMAIN: the engine's workers when one does not start, or the async one ends (deploy/web/engine/engine.js).
-// Bevy's worker script catches the error and posts `{ __bevy_ready, error }`, and nothing throws on the page:
-// engine.js hands it to boot.js, which tells the host at once, or the async one's to the engine, which stops. Over a stand-in for the wasm-bindgen glue, whose
-// render worker is the one engine_prepare_render returns.
+// Bevy's worker script catches the error and posts `{ __bevy_ready, error }`, and nothing throws on the
+// page: engine.js hands it to boot.js, which tells the host at once, and the async one's to the engine,
+// which stops. Over a stand-in for the wasm-bindgen glue, whose render worker is the one
+// engine_prepare_render returns.
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -28,7 +29,7 @@ vi.mock('../../../deploy/web/engine/sandbox_host.js', () => ({ createSandboxHost
 
 type OnFailed = (e: Error) => void
 type EngineModule = { prepareRender: (onFailed: OnFailed) => Promise<void>; start: (options: object, onFailed: OnFailed) => void }
-type PageWindow = Window & { __gpuCacheReady?: () => void; __bevyStarted?: boolean; __bevyPanic?: { message: string; at: number }; engine_console_command?: unknown; hideHeader?: () => void; showCanvas?: () => void }
+type PageWindow = Window & { __gpuCacheReady?: () => void; __bevyStarted?: boolean; reportEngineError?: (err: unknown, source?: string) => void; engine_console_command?: unknown; hideHeader?: () => void; showCanvas?: () => void }
 const page = window as PageWindow
 
 async function engineModule(): Promise<EngineModule> {
@@ -118,18 +119,21 @@ describe('a worker of the engine that does not start', () => {
 
 describe('when the engine has started', () => {
   let reportLost: Mock<(reason: string) => void>
+  let recordError: Mock<(err: unknown, source?: string) => void>
   let log: Mock<(...args: unknown[]) => void>
 
   beforeEach(async () => {
     reportLost = vi.fn()
+    recordError = vi.fn()
     log = vi.fn()
+    page.reportEngineError = recordError
     glue.reportLost = reportLost
     vi.spyOn(console, 'log').mockImplementation(log)
     ;(await engineModule()).start({}, vi.fn())
   })
 
   afterEach(() => {
-    delete page.__bevyPanic
+    delete page.reportEngineError
   })
 
   describe('and the async worker traps without a panic', () => {
@@ -141,14 +145,18 @@ describe('when the engine has started', () => {
       await vi.waitFor(() => expect(reportLost).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable'))
     })
 
-    it('should not log the worker as ready', () => {
+    it('should record that error for the crash watchdog', async () => {
+      await vi.waitFor(() => expect(recordError).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable', 'async 0 worker'))
+    })
+
+    it('should log that the worker failed', () => {
       expect(log).toHaveBeenCalledWith('[Main JS] async 0 worker failed')
     })
   })
 
   describe('and the async worker panics', () => {
     beforeEach(() => {
-      page.__bevyPanic = { message: 'panicked at trimesh.rs:1:1:\nseeded panic', at: performance.now() }
+      post(glue.asyncCompute, { __bevy_log: 'error', args: ['panicked at trimesh.rs:1:1:\nseeded panic'] })
       post(glue.asyncCompute, { __bevy_ready: 'async', error: 'RuntimeError: unreachable' })
     })
 
@@ -157,9 +165,9 @@ describe('when the engine has started', () => {
     })
   })
 
-  describe('and the async worker traps long after another worker panicked', () => {
+  describe('and the async worker traps just after another worker panicked', () => {
     beforeEach(() => {
-      page.__bevyPanic = { message: 'panicked at mesh.rs:559:9:\nindex out of bounds', at: performance.now() - 5000 }
+      post(glue.render, { __bevy_log: 'error', args: ['panicked at mesh.rs:559:9:\nindex out of bounds'] })
       post(glue.asyncCompute, { __bevy_ready: 'async', error: 'RuntimeError: unreachable' })
     })
 

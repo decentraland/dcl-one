@@ -44,16 +44,6 @@ function workerMessageHandler(name) {
 }
 
 /**
- * Why a worker was lost: the panic it logged just before, else its error. An older panic is not its reason.
- * @param {Error} error - what `workerReady` rejected with
- * @returns {string}
- */
-function workerLostReason(error) {
-  const panic = window.__bevyPanic;
-  return panic && performance.now() - panic.at < 2000 ? panic.message : error.message;
-}
-
-/**
  * Starts a headless scene server for a local preview beside the client: a second instance of
  * the engine in a hidden frame (headless.js). For the embedder that opened the preview, never
  * the engine. `options` is an engine_run options object naming the preview realm. Resolves once
@@ -481,8 +471,17 @@ export function start(options = {}, onFailed) {
   asyncComputeWorkers.forEach((worker, i) => {
     worker.onerror = workerCrashHandler(`async ${i}`);
     worker.addEventListener("message", workerMessageHandler(`async ${i}`));
+    // a panic ends it, so the one it logged is why it was lost; a trap without one leaves only its error
+    let panic;
+    worker.addEventListener("message", ({ data }) => {
+      if (data?.__bevy_log === "error" && String(data.args[0]).includes("panicked at")) panic = data.args[0];
+    });
     // its entry never returns, so an error means that it trapped or never started: the engine stops
-    workerReady(worker).catch((e) => report_async_worker_lost(workerLostReason(e)));
+    workerReady(worker).catch((e) => {
+      // for the watchdog, in case the engine is stuck and never gets to stop
+      window.reportEngineError?.(e.message, `async ${i} worker`);
+      report_async_worker_lost(panic ?? e.message);
+    });
   });
   engineWorker.onerror = workerCrashHandler("engine");
   engineWorker.addEventListener("message", workerMessageHandler("engine"));

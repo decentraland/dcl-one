@@ -4,7 +4,7 @@
 // boot.js is imported as the page does, over a stand-in for the engine module, with the stream the
 // host asked for (`window.__bevyPerfStream`). Its watchdog ticks on fake timers.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // boot.js reads window.__serviceUrl as it is evaluated: the host defines it there
 import '../lib/baseDomain'
 // @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
@@ -71,14 +71,6 @@ function ticksUntil(done: () => boolean, limit = 30): number {
     ticks++
   }
   return ticks
-}
-
-/** `ticks` watchdog ticks of an engine that still draws. */
-function framesFor(ticks: number): void {
-  for (let i = 0; i < ticks; i++) {
-    page.__engineHeartbeat?.()
-    tick()
-  }
 }
 
 /** A stream of the page's own sender to a server that takes everything, for what boot.js does to one. */
@@ -277,41 +269,6 @@ describe('a stall', () => {
     expect(ticksUntil(() => host.mock.calls.length > 0)).toBe(9)
     expect(host).toHaveBeenCalledWith(expect.stringContaining('The engine stopped responding'), 'watchdog')
     expect(crash).toHaveBeenCalledExactlyOnceWith('watchdog')
-  })
-})
-
-describe('when a panic is logged and the frames go on', () => {
-  let host: Mock<(message: string, source: string) => void>
-
-  beforeEach(() => {
-    host = vi.fn()
-    page.__onEngineCrash = host
-    console.error('panicked at bevy_mesh/src/mesh.rs:559:9:\nindex out of bounds')
-    framesFor(20)
-  })
-
-  it('should not report a crash: it cost one asset', () => {
-    expect(host).not.toHaveBeenCalled()
-  })
-})
-
-describe('when the engine stops over a worker that panicked', () => {
-  let host: Mock<(message: string, source: string) => void>
-  let stopped: string
-
-  beforeEach(() => {
-    host = vi.fn()
-    page.__onEngineCrash = host
-    stopped = 'panicked at src/web.rs:1:1:\nthe async worker was lost: panicked at trimesh.rs:1:1:\nseeded panic'
-    console.error('panicked at trimesh.rs:1:1:\nseeded panic')
-    framesFor(1)
-    console.error(stopped)
-    page.reportEngineError?.('RuntimeError: unreachable', 'engine worker')
-    for (let i = 0; i < 4; i++) tick()
-  })
-
-  it("should report the engine's panic, which names the worker's, once", () => {
-    expect(host).toHaveBeenCalledExactlyOnceWith(`${stopped}\n\nthen (engine worker): RuntimeError: unreachable`, 'panic')
   })
 })
 

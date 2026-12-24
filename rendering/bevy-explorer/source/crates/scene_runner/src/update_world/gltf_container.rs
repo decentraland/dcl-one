@@ -319,12 +319,13 @@ pub struct GltfProcessed {
 
 /// A loaded glTF container `update_ready_gltfs` has not finished: it comes with [`GltfLoaded`],
 /// is updated in place as the model's nodes are processed, a slice a frame, and goes once they all
-/// are. The instance stays hidden until then. A node is processed once it has a
-/// [`ContainerEntity`], which processing gives it first.
+/// are and have their collision shapes. The instance stays hidden until then. A node is processed
+/// once it has a [`ContainerEntity`], which processing gives it first.
 #[derive(Component, Default)]
 pub(crate) struct GltfProcessing {
     /// The instance's nodes before this position, in `iter_instance_entities` order, are
-    /// processed or gone. A nonzero cursor gives this model priority. usize::MAX means only pending shapes remain.
+    /// processed or gone: each frame resumes there. Above 0, processing has started, and the
+    /// model goes before those that have not; `usize::MAX` once only shapes are missing.
     next: usize,
     /// Collider indices handed out so far, per collider name.
     collider_counter: HashMap<Option<String>, u32>,

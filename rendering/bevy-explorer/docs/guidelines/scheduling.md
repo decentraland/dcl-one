@@ -272,14 +272,16 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
     (`ProcessingDeadline`) at its end; none behind the loading backdrop or on headless;
   - bevy's `scene_spawner_system` writes scene instances up to its deadline;
   - `update_ready_gltfs` processes complete glTF instances a node at a time until its deadline,
-    instances already in progress first, and reveals each when its last node is done and the
-    collision shapes built for it on the compute pool have arrived;
+    those that only wait for a collision shape first, then those already in progress, and reveals
+    each when its last node is done and the shapes built for it on the async compute pool have
+    arrived;
   - `spawn_timing`'s `start_spawner` before the spawner, `finish_spawner` between the spawner and
     processing, and `finish_processing` after processing: they measure both into diagnostics.
     The avatar crate measures `process_avatar`, which runs in `Update`, into a third, from
     `PostUpdate`.
-- **`Last`**: CEF command drain, livekit room close on app exit, the web engine heartbeat, the
-  profiler's frame fold and the benchmark summary.
+- **`Last`**: CEF command drain, livekit room close on app exit, the web engine heartbeat and
+  the panic that follows it once the async-compute worker is lost, the profiler's frame fold and
+  the benchmark summary.
 - **`OnEnter`/`OnExit`**: a few states (transmitter, receiver, microphone).
 
 Other named sets: `RealmLifecycle` for systems that react to a realm change, `TerrainSet` in

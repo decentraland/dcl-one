@@ -703,7 +703,9 @@ fn a_model_whose_shape_is_built_finishes_before_one_with_nodes_left() {
     give_context(&mut app, scene);
     app.update();
     assert!(!is_processed(&app, waiting));
-    app.world_mut()
+    // held: the waiting model takes this one, whether or not its own build has ended
+    let _shape = app
+        .world_mut()
         .resource_scope(|world, mut shapes: Mut<ColliderShapes>| {
             shapes.unscaled_shape(mesh.id(), world.resource::<Assets<Mesh>>())
         })
