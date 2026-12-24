@@ -548,13 +548,15 @@ impl Host {
     }
 
     /// Disconnects `peer` with a code clients reconnect after, to the current states. ENet frees
-    /// everything queued for it here, before it sends the notice.
+    /// everything queued for it here, before it sends the notice. The notice goes out at once: the
+    /// caller may reset the slot next.
     pub(super) fn abandon(&mut self, peer: PeerId) {
         let queued = self.queues[usize::from(peer)].bytes();
         let Some(p) = self.inner.get_peer_mut(to_enet_peer(peer)) else {
             return;
         };
         p.disconnect(DisconnectReason::Graceful.code());
+        self.inner.flush();
         self.sends.backlogged += 1;
         tracing::warn!(
             peer,
@@ -886,6 +888,34 @@ mod tests {
         );
         assert_eq!(server.queued_bytes(), 0);
         assert_eq!(server.application_budget_used(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_peer_a_relay_message_ends_is_told_before_its_slot_is_reset() {
+        let (mut server, _clock, mut clients) = connected(1).await;
+        let packet = || Packet::reliable(0, vec![7; 4000]);
+        while server.queued_bytes() + 4000 + PACKET_OVERHEAD <= MAX_PEER_QUEUED_BYTES {
+            assert!(server.send(0, packet()).await.unwrap());
+        }
+        let refused = server.send_application(0, packet()).await;
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            std::io::ErrorKind::NotConnected
+        );
+        // What the server does with every peer a relay message could not reach.
+        server
+            .disconnect_now(0, DisconnectReason::AuthFailed.code())
+            .await
+            .unwrap();
+
+        let give_up = std::time::Instant::now() + crate::shared::test_wait::HANG_GUARD;
+        let code = loop {
+            assert!(std::time::Instant::now() < give_up, "the peer was not told");
+            if let Some(enet::Event::Disconnect { data, .. }) = clients[0].service().unwrap() {
+                break data;
+            }
+        };
+        assert_eq!(code, DisconnectReason::Graceful.code());
     }
 
     #[tokio::test]
