@@ -889,70 +889,85 @@ mod tests {
         }
     }
 
-    /// The stand-in of a waiting emote ends a remote player's long fall as the player itself does.
+    /// The stand-in of a waiting emote falls and touches down as the remote player itself does: in
+    /// the engine's own clip while the long fall's has not loaded.
     #[test]
     fn a_ghost_touches_down_from_a_long_fall_while_a_triggered_emote_waits_for_the_outfit() {
         use crate::{
-            animate::{remote_stance::MovementSceneClips, URN_JUMP},
+            animate::{held_scene_clip, remote_stance::MovementSceneClips, URN_JUMP},
             foreign_dynamics::{RemoteGait, RemoteStance},
             remote_timeline::legacy_animation::Stance,
             tests::gltf_with_scene,
         };
-        use common::structs::{EmoteCommand, EmoteMask};
+        use common::structs::{Clips, EmoteCommand, EmoteMask};
 
-        let (mut app, owner) = dressed_ghost();
-        let world = app.world_mut();
-        let mut clip = AnimationClip::default();
-        clip.set_duration(1.0);
-        let clip = world.resource_mut::<Assets<AnimationClip>>().add(clip);
-        let mut gltf = gltf_with_scene(None);
-        gltf.named_animations.insert("_Avatar".into(), clip);
-        let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
-        let long_fall = comms::global_crdt::scene_anim_urn("bafyown", "bafylongfall");
-        let long_fall = collectibles::EmoteUrn::new(&long_fall).unwrap();
-        register_test_emote_gltf(world, URN_JUMP.as_str(), gltf.clone());
-        register_test_emote_gltf(world, long_fall.as_str(), gltf);
-        world.spawn(
-            MovementSceneClips::resolve("bafyown", |path| {
-                let long_fall = path.contains("Long_Fall");
-                Some(
-                    if long_fall {
-                        "bafylongfall"
-                    } else {
-                        "bafyother"
-                    }
-                    .to_owned(),
-                )
-            })
-            .unwrap(),
-        );
-        world.entity_mut(owner).insert((
-            EmoteCommand {
-                urn: "wave".to_owned(),
-                timestamp: 1,
-                r#loop: true,
-                mask: EmoteMask::FullBody,
-            },
-            RemoteGait::default(),
-            RemoteStance(Some(Stance::LongFall)),
-        ));
-        world
-            .get_mut::<AvatarDynamicState>(owner)
-            .unwrap()
-            .ground_height = 1.0;
-        for _ in 0..3 {
+        for loaded in [true, false] {
+            let (mut app, owner) = dressed_ghost();
+            let world = app.world_mut();
+            let mut clip = AnimationClip::default();
+            clip.set_duration(1.0);
+            let clip = world.resource_mut::<Assets<AnimationClip>>().add(clip);
+            let mut gltf = gltf_with_scene(None);
+            gltf.named_animations.insert("_Avatar".into(), clip);
+            let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+            let long_fall = comms::global_crdt::scene_anim_urn("bafyown", "bafylongfall");
+            let long_fall = collectibles::EmoteUrn::new(&long_fall).unwrap();
+            register_test_emote_gltf(world, URN_JUMP.as_str(), gltf.clone());
+            if loaded {
+                register_test_emote_gltf(world, long_fall.as_str(), gltf);
+            }
+            world.spawn(
+                MovementSceneClips::resolve("bafyown", |path| {
+                    let long_fall = path.contains("Long_Fall");
+                    Some(
+                        if long_fall {
+                            "bafylongfall"
+                        } else {
+                            "bafyother"
+                        }
+                        .to_owned(),
+                    )
+                })
+                .unwrap(),
+            );
+            world.entity_mut(owner).insert((
+                EmoteCommand {
+                    urn: "wave".to_owned(),
+                    timestamp: 1,
+                    r#loop: true,
+                    mask: EmoteMask::FullBody,
+                },
+                RemoteGait::default(),
+                RemoteStance(Some(Stance::LongFall)),
+            ));
+            world
+                .get_mut::<AvatarDynamicState>(owner)
+                .unwrap()
+                .ground_height = 1.0;
+            for _ in 0..3 {
+                app.update();
+            }
+            let falling = if loaded { &long_fall } else { &*URN_JUMP };
+            assert!(body_plays(app.world(), owner, falling), "{loaded}");
+            if !loaded {
+                let load = held_scene_clip(app.world(), owner).expect("the long fall's load");
+                app.update();
+                assert!(load.upgrade().is_some(), "the load started again");
+            }
+
+            let world = app.world_mut();
+            world.get_mut::<RemoteStance>(owner).unwrap().0 = None;
+            world
+                .get_mut::<AvatarDynamicState>(owner)
+                .unwrap()
+                .ground_height = 0.0;
             app.update();
+            let world = app.world();
+            assert!(body_plays(world, owner, &URN_JUMP), "{loaded}");
+            let jump = world.get::<Clips>(owner).unwrap().named[URN_JUMP.as_str()].0;
+            let player = world.get::<AnimationPlayer>(owner).unwrap();
+            assert_eq!(player.animation(jump).unwrap().speed(), 1.5, "{loaded}");
         }
-        assert!(body_plays(app.world(), owner, &long_fall));
-
-        let world = app.world_mut();
-        world.get_mut::<RemoteStance>(owner).unwrap().0 = None;
-        world
-            .get_mut::<AvatarDynamicState>(owner)
-            .unwrap()
-            .ground_height = 0.0;
-        app.update();
-        assert!(body_plays(app.world(), owner, &URN_JUMP));
     }
 
     fn bone(world: &mut World, root: Entity, name: &str) -> Entity {

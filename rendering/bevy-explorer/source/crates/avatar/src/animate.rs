@@ -973,6 +973,13 @@ pub struct ActiveEmote {
     fallback: Option<Box<ActiveEmote>>,
 }
 
+impl ActiveEmote {
+    /// What may play instead of this, in the order it is tried.
+    fn fallbacks(&self) -> impl Iterator<Item = &ActiveEmote> {
+        std::iter::successors(self.fallback.as_deref(), |emote| emote.fallback.as_deref())
+    }
+}
+
 impl Default for ActiveEmote {
     fn default() -> Self {
         Self {
@@ -1286,13 +1293,16 @@ pub fn animate(
         // Precompute the velocity-based selection up-front so we can use it both as the
         // fallback for scene-driven anims (in case the URN fails to resolve) and as the
         // final default when nothing else claims the avatar.
-        let previous_emote = match active_emote.fallback.as_deref() {
-            Some(fallback) if active_emote.source == ActiveEmoteSource::TriggeredEmote => {
-                // A ghost's queued emote is still waiting for the outfit. `play_slot`
-                // stamps the stand-in's duration once the stand-in has played.
-                fallback.duration_ms.map(|_| fallback)
-            }
-            _ => Some(&*active_emote),
+        let previous_emote = if active_emote.fallback.is_some()
+            && active_emote.source == ActiveEmoteSource::TriggeredEmote
+        {
+            // A ghost's queued emote is still waiting for the outfit. `play_slot`
+            // stamps the duration of the stand-in that has played.
+            active_emote
+                .fallbacks()
+                .find(|emote| emote.duration_ms.is_some())
+        } else {
+            Some(&*active_emote)
         };
         let was_mid_jump =
             previous_emote.is_some_and(|emote| emote.urn == *URN_JUMP && !emote.finished);
@@ -2495,6 +2505,15 @@ fn play_slot(
     })
 }
 
+/// The scene clip load `avatar`'s full-body slot holds, dead once the slot lets go of it.
+#[cfg(test)]
+pub(crate) fn held_scene_clip(
+    world: &World,
+    avatar: Entity,
+) -> Option<std::sync::Weak<bevy::asset::StrongHandle>> {
+    world.get::<scene_clips::SceneClipLoad>(avatar)?.held()
+}
+
 fn play_current_emote(
     mut commands: Commands,
     mut q: Query<(
@@ -2542,9 +2561,19 @@ fn play_current_emote(
         mut control,
     ) in q.iter_mut()
     {
-        scene_clip.retain_request(Some(&active_emote.playback));
-        debug!("emote {}", active_emote.urn);
         let definition = children.iter().find_map(|c| definitions.get(c).ok());
+        // An emote that waits for the outfit asks for no clip: its stand-in does.
+        let asking = match active_emote.fallback.as_deref() {
+            Some(stand_in)
+                if definition.is_none()
+                    && active_emote.source == ActiveEmoteSource::TriggeredEmote =>
+            {
+                stand_in
+            }
+            _ => &*active_emote,
+        };
+        scene_clip.retain_request(Some(&asking.playback));
+        debug!("emote {}", active_emote.urn);
         #[cfg(feature = "explorer")]
         let ghost_bounds;
         let (bodyshape, prop_bounds) = match definition {
@@ -2583,11 +2612,7 @@ fn play_current_emote(
         if let Some(extras) = prev_spawned_extras.remove(&entity) {
             if extras.urn == active_emote.urn {
                 spawned_extras.insert(entity, extras);
-            } else if active_emote
-                .fallback
-                .as_ref()
-                .is_some_and(|fb| fb.urn == extras.urn)
-            {
+            } else if active_emote.fallbacks().any(|fb| fb.urn == extras.urn) {
                 stand_in_extras = Some(extras);
             } else {
                 retire_extras(
@@ -2638,8 +2663,10 @@ fn play_current_emote(
                 Err(Hold::Failed) => {
                     if let Some(fb) = active_emote.fallback.take() {
                         *active_emote = *fb;
-                        // last frame's stand-in is this fallback: it keeps its extras
-                        if let Some(extras) = stand_in_extras.take() {
+                        // last frame's stand-in keeps its extras if it is this fallback
+                        if let Some(extras) =
+                            stand_in_extras.take_if(|extras| extras.urn == active_emote.urn)
+                        {
                             spawned_extras.insert(entity, extras);
                         }
                         continue;
@@ -2663,46 +2690,59 @@ fn play_current_emote(
         let stand_in = played.is_err()
             && active_emote.fallback.is_some()
             && !spawned_extras.contains_key(&entity);
-        if let Some(extras) = stand_in_extras {
-            if stand_in {
-                spawned_extras.insert(entity, extras);
-            } else {
-                retire_extras(
-                    &mut commands,
-                    &mut params.scene_spawner,
-                    &mut retiring_extras,
-                    entity,
-                    extras,
-                );
-            }
-        }
         let played = match played {
             Ok(played) => played,
             Err(_) if !stand_in => None,
-            Err(_) => active_emote.fallback.as_deref_mut().and_then(|fb| {
-                play_slot(
-                    &mut commands,
-                    &mut params,
-                    &mut emote_loader,
-                    &mut gltfs,
-                    &mut players,
-                    &mut spawned_extras,
-                    entity,
-                    ent,
-                    bodyshape,
-                    prop_bounds,
-                    &mut fb.playback,
-                    &mut scene_clip,
-                    Slot::FullBody {
-                        transition_seconds: fb.transition_seconds,
-                    },
-                    fb.speed,
-                    &mut fb.pending_seek,
-                    fb.initial_audio_mark,
-                )
-                .ok()
-            }),
+            Err(_) => {
+                let mut next = active_emote.fallback.as_deref_mut();
+                loop {
+                    let Some(fb) = next else {
+                        break None;
+                    };
+                    if let Some(extras) = stand_in_extras.take_if(|extras| extras.urn == fb.urn) {
+                        spawned_extras.insert(entity, extras);
+                    }
+                    match play_slot(
+                        &mut commands,
+                        &mut params,
+                        &mut emote_loader,
+                        &mut gltfs,
+                        &mut players,
+                        &mut spawned_extras,
+                        entity,
+                        ent,
+                        bodyshape,
+                        prop_bounds,
+                        &mut fb.playback,
+                        &mut scene_clip,
+                        Slot::FullBody {
+                            transition_seconds: fb.transition_seconds,
+                        },
+                        fb.speed,
+                        &mut fb.pending_seek,
+                        fb.initial_audio_mark,
+                    ) {
+                        Ok(played) => break Some(played),
+                        // the next one, unless this one is under way
+                        Err(Hold::Failed | Hold::Loading)
+                            if !spawned_extras.contains_key(&entity) =>
+                        {
+                            next = fb.fallback.as_deref_mut();
+                        }
+                        Err(_) => break None,
+                    }
+                }
+            }
         };
+        if let Some(extras) = stand_in_extras {
+            retire_extras(
+                &mut commands,
+                &mut params.scene_spawner,
+                &mut retiring_extras,
+                entity,
+                extras,
+            );
+        }
         if let Some(control) = control.as_mut() {
             (control.elapsed, control.duration) = played
                 .as_ref()
