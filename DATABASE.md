@@ -12613,6 +12613,11 @@ builder (`market::items::build_items_query`).
   compare orders in MANA, a USD-pegged one at the node's rate, for
   `minPrice`, `maxPrice`, the price sorts and the histogram. `price` stays
   the amount as signed, and `priceCurrency` names its unit.
+  - **`minPrice`, `minListingPrice` and `maxListingPrice` of a catalogue
+    row:** the cheapest and dearest offers by their value in MANA, each the
+    amount as signed. `minPriceCurrency`, `minListingPriceCurrency` and
+    `maxListingPriceCurrency` name their units and are absent with them.
+    Without a rate the amounts are compared as signed.
   - **Without a rate:** a request that asks by price is a 503
     `mana-price-poll`. Every other page is served.
   - **`/v1/items` by price:** `minPrice`, `maxPrice` and `sortBy=cheapest`

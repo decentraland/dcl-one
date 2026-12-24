@@ -11,4 +11,21 @@ tradeId?: string, creator: string, data: Record<string, unknown>, network: Netwo
 /**
  * The unit of `price`; absent while nothing sells the item.
  */
-priceCurrency?: PriceCurrency, createdAt: number, updatedAt: number, reviewedAt: number, firstListedAt: number | null, soldAt: number, minPrice?: string, maxListingPrice: string | null, minListingPrice: string | null, listings: number | null, owners: number | null, picks: PickStats | null, };
+priceCurrency?: PriceCurrency, createdAt: number, updatedAt: number, reviewedAt: number, firstListedAt: number | null, soldAt: number, 
+/**
+ * The cheapest offer by its value in MANA, the amount as signed. The two
+ * listing prices are the cheapest and the dearest resale the same way.
+ */
+minPrice?: string, 
+/**
+ * The unit of `minPrice`.
+ */
+minPriceCurrency?: PriceCurrency, maxListingPrice: string | null, 
+/**
+ * The unit of `maxListingPrice`.
+ */
+maxListingPriceCurrency?: PriceCurrency, minListingPrice: string | null, 
+/**
+ * The unit of `minListingPrice`.
+ */
+minListingPriceCurrency?: PriceCurrency, listings: number | null, owners: number | null, picks: PickStats | null, };

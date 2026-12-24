@@ -17046,6 +17046,156 @@ async fn item_prices_are_compared_in_mana_and_name_their_currency() {
     own.drop().await;
 }
 
+/// A catalogue row's cheapest and dearest prices are those by their value in
+/// MANA, each with its amount as signed and the unit of that amount.
+#[tokio::test]
+async fn catalogue_price_bounds_are_chosen_in_mana_and_name_their_currency() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    let ether = |amount: u64| format!("{amount}000000000000000000");
+    let mana = listings::mana_token(137).unwrap();
+    let token = |item: u64, serial: u64| {
+        ((alloy_primitives::U256::from(item) << 216u32) | alloy_primitives::U256::from(serial))
+            .to_string()
+    };
+    let nft = async |item: u64, serial: u64| {
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id,
+             minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+             VALUES ('matic', $1, $2::numeric, $3, $4, 1, 1, 1, 0, 1)",
+        )
+        .bind(&contract)
+        .bind(token(item, serial))
+        .bind(WALLET_A)
+        .bind(item as i64)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    for (item, serial) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+        nft(item, serial).await;
+    }
+    let venue =
+        super::nft_index::deployments::Deployments::mainnet(super::chain_walk::ChainNet::Matic)
+            .markets[1]
+            .0;
+    sqlx::query(
+        "INSERT INTO shop.legacy_order (network, marketplace_address, order_id, contract_address,
+         token_id, seller, price, expires_at, status, created_block, created_log, created_at,
+         updated_block, updated_log, updated_at)
+         VALUES ('matic', $1, $2, $3, $2::numeric, $4, $5::numeric, $6, 'open', 1, 0, 1, 1, 0, 1)",
+    )
+    .bind(venue)
+    .bind(token(2, 2))
+    .bind(&contract)
+    .bind(WALLET_A)
+    .bind(ether(30))
+    .bind((chrono::Utc::now().timestamp() + 3600) * 1000)
+    .execute(pool)
+    .await
+    .unwrap();
+    served_items_market(pool, &contract, &["1", "2", "3", "4"]).await;
+    let order = async |kind: &str, sent: (i32, String), asset_type: i32, amount: u64| {
+        let signer = if sent.0 == 3 { WALLET_A } else { CREATOR };
+        let sent = Asset {
+            asset_type: sent.0,
+            contract: contract.clone(),
+            value: sent.1,
+        };
+        let received = Asset {
+            asset_type,
+            contract: mana.into(),
+            value: ether(amount),
+        };
+        insert_trade(pool, kind, signer, sent, received).await;
+    };
+    // At 0.02 USD per MANA. Item 1: minted at 40 USD (2,000 MANA), resold at
+    // 3 USD (150 MANA) and at 100 MANA.
+    order("public_item_order", (4, "1".into()), 2, 40).await;
+    for (serial, asset_type, amount) in [(1, 2, 3), (2, 1, 100)] {
+        order(
+            "public_nft_order",
+            (3, token(1, serial)),
+            asset_type,
+            amount,
+        )
+        .await;
+    }
+    // Item 2: resold at 1 USD (50 MANA), and at 30 MANA by a legacy order.
+    order("public_nft_order", (3, token(2, 1)), 2, 1).await;
+    // Item 3: minted at 100 MANA and not resold. Nothing sells item 4.
+    order("public_item_order", (4, "3".into()), 1, 100).await;
+
+    let app = || market_router(state.clone());
+    let bounds = async |uri: String, item: &str| -> [Option<(String, String)>; 3] {
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let rows = body["data"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["itemId"] == item).unwrap();
+        ["minPrice", "minListingPrice", "maxListingPrice"].map(|field| {
+            let currency = row.get(format!("{field}Currency"));
+            let Some(amount) = row.get(field).and_then(Value::as_str) else {
+                assert_eq!(currency, None, "{field}: {row}");
+                return None;
+            };
+            Some((
+                amount.to_owned(),
+                currency
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ))
+        })
+    };
+    let price = |amount: u64, currency: &str| Some((ether(amount), currency.to_owned()));
+    let page = format!("/v2/catalog?contractAddress={contract}");
+    let of_item_1 = [price(100, "MANA"), price(100, "MANA"), price(3, "USD")];
+    assert_eq!(bounds(page.clone(), "1").await, of_item_1);
+    assert_eq!(
+        bounds(page.clone(), "2").await,
+        [price(30, "MANA"), price(30, "MANA"), price(1, "USD")]
+    );
+    assert_eq!(
+        bounds(page.clone(), "3").await,
+        [price(100, "MANA"), None, None]
+    );
+    assert_eq!(bounds(page.clone(), "4").await, [None, None, None]);
+    // The bounds are those of the offers in the range asked.
+    assert_eq!(
+        bounds(format!("{page}&isOnSale=true&minPrice=120"), "1").await,
+        [price(3, "USD"), price(3, "USD"), price(3, "USD")]
+    );
+    assert_eq!(
+        bounds(
+            format!("{page}&isOnSale=true&onlyListing=true&sortBy=cheapest"),
+            "2"
+        )
+        .await[0],
+        price(30, "MANA")
+    );
+    // V1 reads the legacy orders alone.
+    let legacy = [price(30, "MANA"), price(30, "MANA"), price(30, "MANA")];
+    let v1 = format!("/v1/catalog?contractAddress={contract}&onlyListing=true");
+    assert_eq!(bounds(v1, "2").await, legacy);
+
+    // Without a rate the amounts are compared as signed, and each still names
+    // its unit.
+    sqlx::query("DELETE FROM economy.price_snapshots")
+        .execute(pool)
+        .await
+        .unwrap();
+    state.readers.clear();
+    assert_eq!(
+        bounds(page.clone(), "1").await,
+        [price(3, "USD"), price(3, "USD"), price(100, "MANA")]
+    );
+    own.drop().await;
+}
+
 /// On the Sepolia/Amoy pair `/v3/catalog/items` and `/v1/items` serve only the
 /// catalogue rows of the served chain that are proven there, in the page and
 /// in the total: the rows of a short page, and the count a full page runs. A
