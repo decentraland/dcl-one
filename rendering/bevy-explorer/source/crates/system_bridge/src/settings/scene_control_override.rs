@@ -35,10 +35,10 @@ impl AppSetting for SceneControlOverrideSetting {
 
     fn description(&self) -> String {
         format!(
-            "Whether you can change what the scene you stand in controls, such as the time of day.\n\n{}",
+            "Whether you can change what the scene you stand in or its realm controls, such as the time of day.\n\n{}",
             match self {
-                Self::Off => "Off\nThe scene's time of day stays, and the Skybox menu is locked there.",
-                Self::On => "On\nA time you stop the clock at wins over the scene's until a scene's time arrives again (on return, in another scene, or when the scene changes it) or the clock runs again.",
+                Self::Off => "Off\nThe scene's or realm's time of day stays, and the Skybox menu is locked there.",
+                Self::On => "On\nA time you stop the clock at wins over the scene's or realm's until one arrives again (on return, in another scene or realm, or when the scene changes it) or the clock runs again.",
             }
         )
     }

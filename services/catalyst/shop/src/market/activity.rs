@@ -406,7 +406,7 @@ fn bid_to_event(b: &Bid, ty: &str) -> ActivityEvent {
         contract_address: Some(b.contract_address.clone()),
         token_id: b.token_id.clone(),
         item_id: b.item_id.clone(),
-        // The feed's prices are MANA: one in dollars is only in the bid itself.
+        // A bid event's price is MANA: one in dollars is only in the bid itself.
         price: b.price_in_usd.is_none().then(|| b.price.clone()),
         counterparty: if ty == "bid_placed" {
             Some(b.seller.clone())
@@ -475,7 +475,10 @@ fn trade_to_event(t: &Trade) -> ActivityEvent {
         contract_address: non_payment.map(|a| a.contract_address.clone()),
         token_id: non_payment.and_then(|a| a.token_id.clone()),
         item_id: non_payment.and_then(|a| a.item_id.clone()),
-        price: payment.and_then(|a| a.amount.clone()),
+        // MANA, as in a bid's event: a price in dollars is only in the trade itself.
+        price: payment
+            .filter(|a| a.asset_type == ASSET_TYPE_ERC20)
+            .and_then(|a| a.amount.clone()),
         counterparty: None,
         details: json!({ "trade": t }),
     }
@@ -640,12 +643,12 @@ mod tests {
     }
 
     #[test]
-    fn trade_event_treats_usd_pegged_mana_as_payment() {
+    fn trade_event_gives_no_mana_price_for_one_in_dollars() {
         let ev = trade_to_event(&trade(
             vec![asset(2, None, Some("500"))],
             vec![asset(4, None, None)],
         ));
-        assert_eq!(ev.price.as_deref(), Some("500"));
+        assert_eq!(ev.price, None);
         assert_eq!(ev.contract_address.as_deref(), Some("0xnft"));
     }
 

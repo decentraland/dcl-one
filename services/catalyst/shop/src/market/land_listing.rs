@@ -72,10 +72,11 @@ pub(super) fn hint_map_trade<'a>(
     chain: i64,
     mut contracts: impl Iterator<Item = &'a str>,
 ) {
-    if chain == 1
+    let land = land_network();
+    if chain == super::catalog::served_chains().0
         && contracts.any(|address| {
-            address.eq_ignore_ascii_case(LAND_MAINNET.land_registry)
-                || address.eq_ignore_ascii_case(LAND_MAINNET.estate_registry)
+            address.eq_ignore_ascii_case(land.land_registry)
+                || address.eq_ignore_ascii_case(land.estate_registry)
         })
     {
         crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
