@@ -6,7 +6,7 @@ pub use platform::JoinRelativeExt;
 use alloy_core::primitives::Address;
 use bevy::{
     app::Update,
-    asset::{AsAssetId, AssetServer, UntypedAssetId},
+    asset::{AsAssetId, AssetServer, Assets, RenderAssetUsages, UntypedAssetId},
     ecs::{
         component::{Component, Mutable},
         schedule::IntoScheduleConfigs,
@@ -18,7 +18,7 @@ use bevy::{
     log::error,
     math::Vec3,
     pbr::{MeshMaterial3d, StandardMaterial},
-    prelude::{Bundle, Command, Entity, GlobalTransform, Plugin, Res, With, World},
+    prelude::{Bundle, Command, Entity, GlobalTransform, Image, Mesh, Plugin, Res, With, World},
     render::{
         mesh::Mesh3d,
         view::{Layer, RenderLayers},
@@ -1062,6 +1062,26 @@ pub fn watch_send_if_modified<T: PartialEq>(
         *old_value = value;
         diff
     })
+}
+
+/// Sends a mesh loaded cpu-side to the GPU as well, with its joint weights normalized and its
+/// morph targets. glTF morph-target images take the mesh's load usage; a morph mesh whose
+/// target image is not in the render world is skipped by the renderer.
+pub fn upload_mesh(mesh: &mut Mesh, images: &mut Assets<Image>) {
+    mesh.normalize_joint_weights();
+    mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+    let Some(id) = mesh.morph_targets().map(|image| image.id()) else {
+        return;
+    };
+    // a mutable borrow uploads the image again, which panics once its data went to the GPU
+    if images
+        .get(id)
+        .is_some_and(|image| !image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD))
+    {
+        if let Some(image) = images.get_mut(id) {
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
+    }
 }
 
 #[cfg(test)]

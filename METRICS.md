@@ -63,6 +63,14 @@ Every statement a market read route runs is bounded at min(10 s, the time the re
 
 **Series.**
 
+- `catalyst_shop_catalog_v2_source_refusals_total{source}` counts V2 catalog
+  responses that carry a named source's unavailable envelope. The label
+  is the source name already in the response. The message, URL and item
+  filters stay out of the labels. To locate a burst of fast 503s across
+  replicas, use `sum by (source) (increase(catalyst_shop_catalog_v2_source_refusals_total[15m]))`.
+  Compare this with HTTP 503s and statement cancellations for the same
+  route and window. Untagged failures and responses produced outside the
+  handler can also contribute to the HTTP total.
 - `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
   - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
@@ -181,6 +189,23 @@ Shop uses `network="ethereum"` or `network="matic"`. LAND reports
 `network="ethereum-mainnet"` or `network="ethereum-sepolia"` (`other` for an
 unknown registry). The same Ethereum endpoint can appear under two labels.
 To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
+
+`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a
+projection of the index process starts, once per member of a shared walk.
+`shared` had a companion. A solo walk counts its own reason first: `alone`
+owes a walk by itself, such as a backfill or the retry after a failed shared
+walk, and `unplaced` has no recorded position yet. Otherwise it counts the
+peer on its endpoint that came nearest to joining: `not_due` stood at the same
+block, `busy` was still walking or folding, `elsewhere` stood idle at another
+block, `unavailable` lacked its lease, was backing off or owed a solo walk.
+`no_peer` has no other projection on the endpoint. This query gives the share
+of each outcome:
+
+```promql
+sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
+/ on (network) group_left
+sum by (network) (increase(catalyst_index_walks_total[1d]))
+```
 
 Portal HTTP requests and database work are
 outside these counters. Only the sender counts an attempt when projections

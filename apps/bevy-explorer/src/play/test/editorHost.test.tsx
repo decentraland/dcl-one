@@ -179,7 +179,7 @@ describe('editor host', () => {
     w.set_url_params = synced
     // the preview realm: no scene server for this scene
     vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }))
-    const engineConsole = vi.fn(async (line: string): Promise<string> => (line === '/time' ? 'time 10:30 -> 10:30, speed 7 (elapsed: 37800)' : ''))
+    const engineConsole = vi.fn(async (line: string): Promise<string> => (line === '/time' ? 'time 10:30 -> 10:30, speed 0 (elapsed: 37800)' : ''))
     w.engine_console_command = engineConsole
     history.replaceState(null, '', '/?realm=boedo.dcl.eth&position=3,4')
     // the bridge scene: the host's travels reach it, and it answers each
@@ -308,11 +308,11 @@ describe('editor host', () => {
     await vi.waitFor(() => expect(travel).toHaveBeenLastCalledWith('boedo.dcl.eth', { x: 3, y: 4 }))
     expect(session.create.show).toHaveBeenLastCalledWith(true)
     // the phone UI is switched off, the session graphics go back to the player's, the inspection pin
-    // is cleared and the clock is the one read on the way in
+    // is cleared and the clock, found stopped, is stopped at the hour read on the way in
     replyOn('')
     await switching
     expect(canvas.style).toMatchObject({ width: '100%', height: '100%', position: '', margin: '' })
-    await vi.waitFor(() => expect(engineConsole.mock.calls.map(([line]) => line)).toEqual(['/mobile_ui on', '/mobile_ui off', '/session_graphics fps', '/set_scene', '/time 10.5 7']))
+    await vi.waitFor(() => expect(engineConsole.mock.calls.map(([line]) => line)).toEqual(['/mobile_ui on', '/mobile_ui off', '/session_graphics fps', '/set_scene', '/time 10.5 0']))
     canvas.remove()
     // a scene opened again before the travel back lands still goes home to where the player was
     w.set_url_params!(JSON.stringify({ realm, position: '4,-2', editor: false }))
@@ -395,6 +395,30 @@ describe('editor host', () => {
     vi.unstubAllGlobals()
   })
 
+  it('leaves the scene when the player signs out while its server starts, and travels nowhere', async () => {
+    const editor = { mountHome: () => () => {}, unmount: vi.fn() }
+    w.__dclEditor = editor
+    const { result, rerender } = renderHook(({ s }) => useEditorHost('', s), { initialProps: { s: session } })
+    await act(async () => void result.current!.load().catch(() => {}))
+    const sent: string[] = []
+    const bridge = new BroadcastChannel(bridgeChannelName())
+    bridge.onmessage = ({ data }: MessageEvent<Envelope>) => void (data.to === 'scene' && sent.push(data.msg.kind))
+    let answer: ((response: Response) => void) | null = null
+    vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => (answer = resolve)))
+    const opening = host().openPreview('my-scene', '4,-2')
+    await vi.waitFor(() => expect(answer).not.toBeNull())
+    rerender({ s: { ...session, phase: 'login' } })
+    expect(editor.unmount).toHaveBeenCalledTimes(1)
+    expect(session.editor.setMode).toHaveBeenLastCalledWith('off')
+    answer!(new Response(null, { status: 404 }))
+    await expect(opening).rejects.toThrow('superseded')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sent).toEqual([])
+    bridge.close()
+    delete w.__dclEditor
+    vi.unstubAllGlobals()
+  })
+
   it('opens Create over the startup lobby for an `?editor` link, once the sign-in has ended', () => {
     const lobby = (busy: boolean): EngineSession => ({ ...session, phase: 'lobby', login: { ...session.login, busy } })
     vi.mocked(session.create.show).mockClear()
@@ -404,9 +428,12 @@ describe('editor host', () => {
     expect(session.create.show).toHaveBeenCalledExactlyOnceWith(true)
   })
 
-  it('keeps the Create page over the travel back to scenes', () => {
-    const travelling: EngineSession = { ...session, phase: 'entering', create: { ...session.create, open: true } }
-    render(<EditorHost session={travelling} entrySearch="" onNavigate={vi.fn()} />)
+  it.each([
+    ['the travel back to scenes', 'entering'],
+    ['the startup lobby', 'lobby']
+  ] as const)('keeps the Create page over %s', (_, phase) => {
+    const under: EngineSession = { ...session, phase, create: { ...session.create, open: true } }
+    render(<EditorHost session={under} entrySearch="" onNavigate={vi.fn()} />)
     expect(document.getElementById('dcl-editor-home')).toBeInTheDocument()
   })
 })

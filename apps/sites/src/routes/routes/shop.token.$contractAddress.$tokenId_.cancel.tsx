@@ -14,7 +14,7 @@ export const headers = shopHeaders;
 export default function ShopTokenCancelRoute() {
   return (
     <ShopPage>
-      <MarketplaceGate audience="web3" emailTrading>
+      <MarketplaceGate audience="web3" emailTrading ethereumByEmail>
         <Page />
       </MarketplaceGate>
     </ShopPage>

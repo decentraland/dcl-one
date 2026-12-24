@@ -148,6 +148,56 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
 }
 
 #[tokio::test]
+async fn console_grant_treats_the_key_as_opaque() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let user = random_address();
+    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
+    let request =
+        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")});
+    for replayed in [false, true] {
+        let (status, body) = post(&app, &cookie, "/admin/api/credits/grant", request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["replayed"], replayed);
+    }
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
+         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
+    )
+    .bind(&user)
+    .bind(&actor)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 1);
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
 async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
         return;
@@ -165,7 +215,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
             crate::shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ))
@@ -184,7 +233,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         crate::shop::credits::Sources {
             market: None,
             price: None,
-            economy: None,
         },
         None,
     ));
@@ -1574,6 +1622,60 @@ async fn the_console_pages_show_a_visitor_the_sign_in_card_and_an_operator_the_c
     );
 }
 
+/// The answer names the entry also when only the reload after it fails.
+#[tokio::test]
+async fn a_denylist_change_whose_reload_fails_names_the_stored_entry() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let content = Arc::new(ContentState::new(
+        pool.clone(),
+        ContentSettings::for_tests(),
+        storage().await,
+    ));
+    let settings =
+        crate::explore::api::Settings::for_tests(crate::explore::api::Sources::defaults());
+    let api =
+        crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap();
+    let (app, _, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            explorer_api: Some(api.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    // A column only the reload reads.
+    sqlx::query("ALTER TABLE explore_api.denylist_users RENAME COLUMN wallet_raw TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let wallet = json!({ "wallet": random_address() });
+    for (action, entry) in [
+        ("add", "added"),
+        ("remove", "undone"),
+        ("remove", "exempted"),
+    ] {
+        let path = format!("/admin/api/explorer-api/blocklist-{action}");
+        let (status, body) = post(&app, &cookie, &path, wallet.clone()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["body"]["entry"], entry, "{body}");
+        assert!(body["body"]["error"].is_string(), "{body}");
+    }
+    // Nothing stored, no entry named.
+    sqlx::query("ALTER TABLE explore_api.denylist_users_local RENAME TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = "/admin/api/explorer-api/blocklist-add";
+    let (status, body) = post(&app, &cookie, path, wallet).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body["body"].get("entry").is_none(), "{body}");
+}
+
 #[tokio::test]
 async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
@@ -1706,7 +1808,20 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
         (StatusCode::OK, Some(true)),
         "{body}"
     );
+    assert_eq!(body["body"]["entry"], "undone", "{body}");
     assert!(!api.denylist.contains(&denied));
+    let (_, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/explorer-api/blocklist-remove",
+        json!({ "wallet": denied }),
+    )
+    .await;
+    assert_eq!(
+        (&body["body"]["removed"], &body["body"]["entry"]),
+        (&json!(false), &json!("exempted")),
+        "{body}"
+    );
 
     let (status, body) = post(
         &app,
@@ -1757,6 +1872,7 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
             ("places.poi.delete", "ok"),
             ("places.pois.list", "ok"),
             ("places.poi.create", "ok"),
+            ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.add", "ok"),
             ("explorer-api.flags.clear", "ok"),

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Listing an Estate for sale, over its page: signed for the parcels on screen, with the fingerprint the Marketplace asks for.
 import "@/features/shop/test-setup";
+import { emptyBooks } from "./listing-test-setup";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
@@ -43,6 +44,7 @@ beforeEach(() => {
   vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true } as never);
   restore = fakeChain({
     contracts: {
+      ...emptyBooks,
       [latestOffChainMarketplace(1).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [manaToken(1).address]: { abi: ERC20_ABI, answer: () => 0n },
       [estate]: { abi: ERC721_ABI, answer: (fn) => (fn === "isApprovedForAll" ? approved() : 0n) },
@@ -212,7 +214,7 @@ describe("putting an Estate up again at another price", () => {
     const tomorrow = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
     const { wallet, dialog } = await review(PARCELS, "order");
     vi.mocked(readEstateAsShown).mockImplementation(async () => {
-      clock = late + 2 * 60_000;
+      clock = late + 864e5 + 2 * 60_000;
       return { fingerprint: FINGERPRINT, asShown: true } as never;
     });
     await sell(tomorrow);

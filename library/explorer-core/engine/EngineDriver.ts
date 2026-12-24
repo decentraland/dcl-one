@@ -141,6 +141,10 @@ export class EngineDriver implements LoginDriver {
     return this.rpc.loadProgress()
   }
 
+  loadReports(): number {
+    return this.rpc.loadReports()
+  }
+
   loadStep(): string | null {
     return this.rpc.loadStep()
   }
@@ -151,6 +155,14 @@ export class EngineDriver implements LoginDriver {
 
   clearEnginePanic(): void {
     this.rpc.clearEnginePanic()
+  }
+
+  bootFailure(): string | null {
+    return this.rpc.bootFailure()
+  }
+
+  engineFirstFrame(): boolean | undefined {
+    return this.rpc.engineFirstFrame()
   }
 
   rearmCrashWatchdog(): void {

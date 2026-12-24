@@ -179,6 +179,8 @@ let returning: Home | null = null
 // The console line that restores the clock the player had when the editor was opened.
 let clock: Promise<string | null> | null = null
 let published = false
+// leaves the scene the published host has open, for a player who signed out
+let leaveSignedOut = (): void => {}
 let editorAttempts = 0
 let editor: Promise<EditorPackage> | null = null
 // the phone UI as last asked for, before the engine replies, so a leave() in between still switches it off
@@ -284,10 +286,12 @@ function editorMetadata(metadata: Record<string, unknown>): boolean {
   return folded.signer === 'dcl:editor' || (typeof folded.intent === 'string' && folded.intent.startsWith('dcl:editor:'))
 }
 
-/** The console line that puts the clock back, from the engine's reply to a bare `/time`. */
+/** The console line that puts the clock back, from the engine's reply to a bare `/time`: a running
+ *  clock on the day cycle, as the Auto switch does, a stopped one at its hour. */
 function clockRestore(reply: string): string | null {
   const clock = /speed (\S+) \(elapsed: ([\d.]+)\)/.exec(reply)
-  return clock == null ? null : `/time ${Number(clock[2]) / 3600} ${clock[1]}`
+  if (clock == null) return null
+  return Number(clock[1]) === 0 ? `/time ${Number(clock[2]) / 3600} 0` : '/time --day-cycle'
 }
 
 function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps, flag: string | boolean): void {
@@ -348,7 +352,7 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     return serverSwitch
   }
 
-  const leave = (): void => {
+  const leave = (signedOut = false): void => {
     w.__bevySetViewportActive?.(true)
     if (phone) {
       phone = false
@@ -390,7 +394,8 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     deps.setMode('off')
     const back = home
     home = null
-    if (back == null || deps.returnToLobby()) return
+    // signed out: nobody is left to travel
+    if (back == null || signedOut || deps.returnToLobby()) return
     returning = back
     const parcel = PARCEL.exec(back.position ?? '')
     deps
@@ -548,6 +553,15 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     }
   }
   w.__dclEditorHost = host
+  leaveSignedOut = () => {
+    if (previewing != null) leave(true)
+  }
+}
+
+/** The player signed out with the page still loaded: the scene the editor has open is left, one still waiting for its
+ *  server included, so it neither stays over the login nor takes the next account there. */
+export function editorSignedOut(): void {
+  leaveSignedOut()
 }
 
 /** Publish the host (once) and load the editor package (once). Rejects when the package failed

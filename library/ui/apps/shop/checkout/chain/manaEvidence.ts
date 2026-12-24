@@ -1,5 +1,5 @@
-// What the chain says about a MANA sale this page sent through the relay (./manaPurchase): whether it executed, and
-// where. The sale is a meta-transaction at the venue (a Polygon marketplace, or the CollectionStore), signed with the
+// What the chain says about a MANA sale this page sent through the relay (the in-world Shop's shell/shop/manaPurchase,
+// the web cart's purchase/unanswered): whether it executed, and where. The sale is a meta-transaction at the venue (a Polygon marketplace, or the CollectionStore), signed with the
 // buyer's meta-transaction nonce N.
 //
 // The venues it settles on are pinned (VERIFIED_VENUES), each one's runtime code checked against verified source. In
@@ -29,11 +29,22 @@
 
 import { decodeAbiParameters, decodeEventLog, keccak256, parseAbiItem, type Hex } from 'viem'
 import type { ChainId } from '@shop/model/chain'
-import { readMetaTxNonce } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
-import { rpcUrl } from '@dcl/one-ui/apps/shop/checkout/chain/config'
-import type { ChainReader, TxReceipt } from '@dcl/one-ui/apps/shop/checkout/chain/rpc'
-import type { MetaTxStyle } from '@dcl/one-ui/apps/shop/checkout/chain/contracts'
-import type { ManaAttemptRecord } from './manaPurchase'
+import { rpcUrl } from './config'
+import type { MetaTxStyle } from './contracts'
+import { readMetaTxNonce } from './metatx'
+import type { ChainReader, TxReceipt } from './rpc'
+
+/** What a sale's record says of its sends: the nonce and call they sign, where the chain is read from, and what each carried. */
+export interface ManaAttempt {
+  /** The meta-transaction nonce every send signs, in decimal. */
+  nonce?: string
+  /** The venue's call every send signs, exactly. */
+  data?: Hex
+  /** A block at or before the first relay request: the chain is read from here. */
+  fromBlock?: string
+  /** `dispatched`: it went to the relay, carrying `payload` (the signed execution, hashed); `signing`: it may still. */
+  sends: readonly { stage: string; payload?: string; hash?: string }[]
+}
 
 /** One execution at a venue, as its log reads. */
 export interface ManaExecution {
@@ -226,7 +237,7 @@ const inChainOrder = (a: ManaExecution, b: ManaExecution): number => (a.blockNum
  * counts any other number decides nothing.
  */
 export async function resolveMana(
-  attempt: ManaAttemptRecord,
+  attempt: ManaAttempt,
   ctx: { chainId: number; buyer: string; venue: { address: string; metaTx: MetaTxStyle }; evidence: ManaEvidence }
 ): Promise<ManaResolution> {
   const idle = !attempt.sends.some((s) => s.stage === 'signing')
@@ -311,7 +322,7 @@ export async function resolveMana(
  * after the sale in a checkout may go, since its nonce is spent by the sale itself. Anything it can't read is a no.
  */
 export async function manaIncluded(
-  attempt: ManaAttemptRecord,
+  attempt: ManaAttempt,
   ctx: { chainId: number; buyer: string; venue: { address: string; metaTx: MetaTxStyle }; evidence: ManaEvidence }
 ): Promise<boolean> {
   const payloads = new Set(attempt.sends.flatMap((s) => (s.stage === 'dispatched' && s.payload ? [s.payload] : [])))

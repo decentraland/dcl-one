@@ -403,6 +403,21 @@ State, in every build:
   `preview`. Rendered URNs are normalised (lowercase, default wearables included); selected ones
   are as written. The HUD uses `/avatar_state --panel` for a single local-player report.
   It shows the completed model while a replacement loads and explains missing readings.
+- `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start
+  at full rate and return to full rate on leaving preview. With sampling enabled, the
+  remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default
+  the nearest 100 eligible avatars qualify and selected avatars stay through rank 110.
+  The same camera ranking sets the next frame's pose rates. The next 100 rigs
+  run at up to 30 Hz, the following 100 at up to 15 Hz and the rest at up to 8 Hz.
+  Each group keeps its faster rate until it passes its cutoff by 10% (by default
+  through ranks 110, 220 and 330). Use `/ik crowd limit 10` to protect the nearest
+  ten in a close crowd and shift the other cutoffs to 110 and 210. A limit of
+  zero keeps all poses at full rate.
+  Photo mode, cinematic views and active scene texture cameras restore full rate for
+  all avatars without changing the switch. The reply gives the requested switch in
+  `enabled`. For the last completed frame, `active` says whether the camera permits
+  sampling and `held` counts avatars whose pose was held. Movement, transitions and
+  root events continue between samples. Held bones skip events.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;
@@ -445,15 +460,16 @@ State, in every build:
   emote markers and direct messages are left out; `/dm_history` has those.
 - `/time [hours] [speed] [--force] [--resume] [--day-cycle]`: the time of day. Bare, it reports
   `time H:M -> H:M, speed S (elapsed: <seconds since midnight>)`: the time the sky shows. While
-  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
+  the scene the player stands in, or the realm's fixed time, holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
   and a `/time` without `--force` moves the clock, not the sky. With the "Allow overriding
   scene controls" setting on nothing is locked and a time the clock is stopped at here wins
-  until a scene's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
+  until a scene's or a realm's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
   `/time` that sets a time or a speed; `--resume` runs the clock again and hands the sky back.
   `--day-cycle` does the same and also puts the clock at the time the day cycle has reached: the
-  cycle starts at 10:00 with the engine and runs on at its own speed while the clock is stopped
-  or set elsewhere. The minimap's Auto switch sends it when turned on.
-  `/sky_state` adds `timeSource` (`skybox`, `scene` or `clock`), `dayCycleHour` (the cycle's
+  cycle follows UTC, a day every two hours from midnight, while the clock is stopped or set
+  elsewhere. Under `--autopilot` it starts at 10:00 with the engine instead, and under
+  `--test_scenes` it stands at 10:00. The minimap's Auto switch sends it when turned on.
+  `/sky_state` adds `timeSource` (`skybox`, `scene`, `realm` or `clock`), `dayCycleHour` (the cycle's
   time, where `--day-cycle` returns), `sceneLocked` and `overrideAllowed`, the Skybox debug
   section's readings.
 - `/permissions_in_force`: the permissions whose effect acts on the player now, as JSON:
@@ -461,7 +477,8 @@ State, in every build:
   neighbour's included) and `type` (`ForceCamera` while the scene holds the camera,
   `HideAvatarsNametags` while it hides the player's avatar, passport or nametag,
   `SetLocomotion` while it changes or blocks the player's movement). The HUD's permissions
-  popover lists the ones of the scene the player stands in under "In force now".
+  popover lists the ones of the scene the player stands in, and of each running portable, under
+  "In force now".
 - `/voice_state`: the mic (`available`, `enabled`, and `sceneBlocked` while the scene the player
   stands in turns nearby voice off or its room refuses the player) and, in LiveKit builds, each voice room's state
   and the addresses speaking.
@@ -789,6 +806,19 @@ Movement:
   settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
   replaces fails with `move cancelled` either way. The player removed while it waits fails with
   `the player was removed`.
+- `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]`: walks the player to a
+  Decentraland world point through the movement scene (the controller portable by default), as a
+  scene's `walkPlayerTo` does, stopping within 0.5 m. It replies `arrived at (x, y, z)`, or fails
+  with `walk failed or timed out`. The movement scene applies the active `InputModifier`, which the
+  engine sends it in `AvatarMovementInfo.active_input_modifier`, so a modifier that disables
+  movement fails the walk. `--ignore-input-modifiers` (preview and editor mode only) sends every
+  scene no active input modifier in the broadcasts that carry that walk's target, so the movement
+  scene walks as it would with none; the scene's modifier is untouched and is sent again from the
+  first broadcast without the target, the frame the walk ends. Outside preview and editor mode the
+  flag fails with `--ignore-input-modifiers works only in preview or editor mode` and no walk
+  starts, as a published scene's freeze is not for a player to walk out of; the walk without the
+  flag works in every build. Only the engine's walk takes it: a scene's `walkPlayerTo` request has
+  no such field and always walks with the modifier.
 - `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
   out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
   and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`
