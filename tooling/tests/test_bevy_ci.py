@@ -814,7 +814,7 @@ class WorkflowTest(unittest.TestCase):
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
         build = (ci.ROOT / 'apps/bevy-explorer/build-web.py').read_text(encoding='utf-8')
         self.assertIn("'--lib', '-p', 'decentra-bevy', '-p', 'dcl_scene_wasm', '--no-default-features'", build)
-        self.assertIn("return ['livekit', 'social', ", build)
+        self.assertIn("return ['livekit', 'social', *(['performance-profiler'] if performance_profiler else [])]", build)
         self.assertIn('cargo "+$WASM_TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --lib -p decentra-bevy'
                       ' -p dcl_scene_wasm --no-default-features --features=decentra-bevy/livekit,decentra-bevy/social'
                       ' --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/wasm.jsonl',
@@ -823,6 +823,7 @@ class WorkflowTest(unittest.TestCase):
         pin = tomllib.loads((ci.ROOT / 'tooling/versions.toml').read_text(encoding='utf-8'))['tools']['rust-nightly-wasm']
         self.assertIn('["tools"]["rust-nightly-wasm"]["version"]', jobs['clippy'])
         self.assertIn(f"          toolchain: {pin['version']}\n", jobs['build-deploy-web'])
+        self.assertIn(f"'RUSTUP_TOOLCHAIN': '{pin['version']}'", build)
 
 
 class SelectionTest(unittest.TestCase):
