@@ -188,6 +188,11 @@ export function createDocuments(options: Options) {
     const blueprint = session.getState().blueprints.get(id);
     if (!blueprint) throw new Error('This blueprint is not in the scene');
     if (!canStage(scene.engine)) throw new Error('The scene is too big to open a blueprint in it');
+    if ((await scene.renderer.canShowStage?.()) === false) {
+      throw new Error(
+        'This 3D engine cannot open a blueprint. Its copies still work. Update Creator Hub to open it.',
+      );
+    }
     const draft = await drafts.read(blueprint).catch(error => {
       console.error('Failed to read the edits of a blueprint that were not saved:', error);
       onEvent({ kind: 'unreadable', name: blueprint.name });

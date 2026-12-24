@@ -118,26 +118,20 @@ describe('going into a blueprint and back', () => {
       async isReduced => {
         reduceMotion(isReduced);
         const { move, swap } = setUp(viewport.canvas);
+        let draw = () => {};
+        swap.mockImplementationOnce(() => new Promise<void>(resolve => (draw = resolve)));
         const done = move({});
         await vi.waitFor(() => expect(swap).toHaveBeenCalled());
-        await waitMs(100);
+        await waitMs(200);
         expect(pictures()).toHaveLength(1);
         expect(viewport.animate).not.toHaveBeenCalled();
 
-        viewport.show(200);
+        draw();
         await done;
         expect(viewport.animate).toHaveBeenCalledTimes(isReduced ? 0 : 1);
         expect(pictures()).toHaveLength(isReduced ? 0 : 1);
       },
     );
-
-    it('should not keep it for long when the two look the same', async () => {
-      const { move } = setUp(viewport.canvas);
-      const start = performance.now();
-      await move({ way: 'across' });
-      expect(performance.now() - start).toBeLessThan(700);
-      expect(viewport.animate).toHaveBeenCalledTimes(1);
-    });
 
     it('should take it away when showing the blueprint fails', async () => {
       const { move, swap } = setUp(viewport.canvas);

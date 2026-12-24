@@ -45,7 +45,7 @@ export interface CameraBridge {
   reset(position: { x: number; y: number; z: number }): void;
   /** Move the editor camera to a scene-local pose in that many seconds (0 = at once). */
   fly(position: BusVec3, target: BusVec3, seconds: number): void;
-  /** Show an open blueprint alone, far below the scene, or the scene. */
+  /** Put the floor under an open blueprint, or take it away for the scene. */
   setStageShown(shown: boolean): void;
   /** Dolly the editor fly-camera in/out (delta > 0 = in, < 0 = out; magnitude = steps). */
   zoom(delta: number): void;

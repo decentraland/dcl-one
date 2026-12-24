@@ -36,7 +36,7 @@ const RAD_TO_DEG = 180 / Math.PI;
 const MIN_FRAME_DIST = 0.5;
 const MAX_FRAME_DIST = 12; // keep a framed entity comfortably in view
 const TWEEN_DURATION = 0.3; // seconds
-// The fly camera never goes below the ground plane, or the floor of an open blueprint. Players can't fall under Y=0
+// The fly camera never goes below the ground plane. Players can't fall under Y=0
 // and the universal ground plane sits there, so a view from underneath only
 // disorients. The small margin keeps the near plane from clipping the plane itself.
 const MIN_CAMERA_Y = 0.1;
@@ -67,19 +67,9 @@ let flyInput: FlyInput = {
 // frame the entity where it actually is (mirrors the gizmo's setSceneOffset).
 let sceneOffset: Vector3 = Vector3.Zero();
 
-/**
- * Set the scene-local → engine-world offset (see scene-origin.ts). The fly camera goes along
- * when only the height changes, for an open blueprint: it shows the same scene-local spot.
- */
+/** Set the scene-local → engine-world offset (see scene-origin.ts). */
 export function setCameraSceneOffset(offset: { x: number; y: number; z: number }): void {
-  const lift = Vector3.create(0, offset.y - sceneOffset.y, 0);
   sceneOffset = Vector3.create(offset.x, offset.y, offset.z);
-  if (camEntity === null || lift.y === 0) return;
-  const t = Transform.getMutable(camEntity);
-  t.position = Vector3.add(t.position, lift);
-  if (tween === null) return;
-  tween.fromPos = Vector3.add(tween.fromPos, lift);
-  tween.toPos = Vector3.add(tween.toPos, lift);
 }
 
 /** Set the fly-camera movement keys the host reports as held. */
@@ -89,8 +79,9 @@ export function setFlyInput(input: FlyInput): void {
 
 /** Keep a camera position on or above the ground plane (see MIN_CAMERA_Y). */
 function clampAboveGround(position: Vector3): Vector3 {
-  const lowest = sceneOffset.y + MIN_CAMERA_Y;
-  return position.y < lowest ? Vector3.create(position.x, lowest, position.z) : position;
+  return position.y < MIN_CAMERA_Y
+    ? Vector3.create(position.x, MIN_CAMERA_Y, position.z)
+    : position;
 }
 
 // An eased move to a framing pose (focus-on-entity); cancelled by any manual input.

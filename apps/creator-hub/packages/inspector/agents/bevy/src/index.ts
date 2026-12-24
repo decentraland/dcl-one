@@ -1,6 +1,6 @@
 import { engine } from '@dcl/sdk/ecs';
 import { getPlayer } from '@dcl/sdk/players';
-import { isFrozenSceneStatus, STAGE_DEPTH } from '@dcl/inspector-bevy-protocol';
+import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
 
 import { setActivityReporting, setActivitySceneFrozen, setupActivityReporting } from './activity';
 import { bus } from './bus';
@@ -30,7 +30,7 @@ import {
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
 import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
-import { setRoom, setupRoom } from './room';
+import { setFloorShown, setupFloor } from './floor';
 import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
@@ -70,21 +70,16 @@ let inspectedParcels: ParcelCoords[] = [];
  * Null until it arrives. */
 let inspectedBase: ParcelCoords | null = null;
 
-/** Whether an open blueprint is shown in place of the scene (`set-stage`). */
-let isStageShown = false;
-
 /**
  * Point the scene-local → engine-world offset at the inspected scene's origin
  * parcel (see scene-origin.ts) and redraw the markers placed with the previous
  * one. The base and the parcels arrive separately and in either order.
  */
 function applySceneOrigin(): void {
-  const depth = isStageShown ? STAGE_DEPTH : 0;
-  const next = nextSceneOffset(inspectedParcels, inspectedBase, getSceneOffset(), depth);
+  const next = nextSceneOffset(inspectedParcels, inspectedBase, getSceneOffset());
   if (!next) return;
   setSceneOffset(next.offset);
   setCameraSceneOffset(next.offset);
-  setRoom(isStageShown ? next.offset : null);
   if (!next.changed) return;
   redrawSpawnAreas();
   redrawBrokenAssets();
@@ -184,9 +179,7 @@ export function main(): void {
       return;
     }
     if (msg.kind === 'set-stage') {
-      if (isStageShown !== msg.shown) void setFog(!msg.shown);
-      isStageShown = msg.shown;
-      applySceneOrigin();
+      setFloorShown(msg.shown);
       return;
     }
     // Draw the scene's spawn areas (translucent boxes; #1374).
@@ -255,7 +248,7 @@ export function main(): void {
   setupToolSurface();
   // setupCamera installs the (initially inactive) editor fly-camera.
   setupCamera();
-  setupRoom();
+  setupFloor();
   // setupActivityReporting installs the player-move sampler (idle until reporting).
   setupActivityReporting(getSceneOffset);
   // Watch the inspected scene's logs for a runtime error (#1448). The SDK wraps
@@ -357,15 +350,6 @@ async function boot(): Promise<void> {
   // block avatar walking (bevy-editor walks while frozen).
   if (!ENGINE_AUTO_FREEZES_EDITOR_SCENE) await setSceneFrozen(true);
   else await sceneUi.reassert();
-}
-
-/** Fog would tint the room around an open blueprint. `/fog` lasts for this run and isn't saved. */
-async function setFog(on: boolean): Promise<void> {
-  try {
-    await getBevyApi()?.consoleCommand('fog', [String(on)]);
-  } catch (e) {
-    console.error('[bevy-agent] fog failed:', e);
-  }
 }
 
 /**

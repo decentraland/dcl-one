@@ -284,13 +284,13 @@ describe('a model whose file is written while another waits for the list of file
 describe('opening a blueprint with models', () => {
   const FILES = JSON.stringify(['a.glb', 'other.glb', 'bar 2 3m.glb']);
 
-  /** An editor with a blueprint of `count` models, and what `/model_ready` answers. */
-  function openBlueprint(count: number, modelReady: Reply, src = 'a.glb') {
+  /** An editor with a blueprint of `count` models, and what `/editor_isolate` answers. */
+  function openBlueprint(count: number, isolate: Reply, src = 'a.glb') {
     let silent: string | undefined;
     const editor = openEditor((cmd, args) => {
       if (cmd === silent) return new Promise(() => {});
       if (cmd === 'scene_content') return FILES;
-      return cmd === 'model_ready' ? modelReady(cmd, args) : '';
+      return cmd === 'editor_isolate' ? isolate(cmd, args) : '';
     });
     const { engine, Name, Transform, GltfContainer, bridge, sent, update } = editor;
     const { generateEntity } = createStageContainer(() => {});
@@ -312,7 +312,7 @@ describe('opening a blueprint with models', () => {
       return shown;
     };
     const getAsked = () =>
-      sent.filter(({ cmd }) => cmd === 'model_ready').map(({ args }) => Number(args[0]));
+      sent.filter(({ cmd }) => cmd === 'editor_isolate').map(({ args }) => Number(args[0]));
     return {
       ...editor,
       add,
@@ -354,70 +354,26 @@ describe('opening a blueprint with models', () => {
     }
   });
 
-  it('should take until the engine shows them all', async () => {
-    const answers: (() => void)[] = [];
-    const { parts, isShown, show, getAsked } = openBlueprint(
-      2,
-      () => new Promise(resolve => answers.push(() => resolve('shown a.glb'))),
+  it('should have told the engine of every model before it asks for the view', async () => {
+    let answer = () => {};
+    const { parts, sent, isShown, show, getAsked } = openBlueprint(
+      40,
+      () => new Promise(resolve => (answer = () => resolve('{}'))),
     );
     void show();
-    await settle(20);
-    expect(getAsked().sort()).toEqual([...parts].sort());
-    answers.pop()?.();
-    await settle();
+    await vi.waitFor(() => expect(getAsked()).toHaveLength(1));
+    const at = sent.findIndex(({ cmd }) => cmd === 'editor_isolate');
+    const models = sent
+      .slice(0, at)
+      .filter(({ cmd, args }) => cmd === 'set_component' && args[1] === 'GltfContainer');
+    expect(new Set(models.map(({ args }) => Number(args[0])))).toEqual(new Set(parts));
     expect(isShown).not.toHaveBeenCalled();
-    answers.pop()?.();
+    answer();
     await settle();
     expect(isShown).toHaveBeenCalled();
   });
 
-  it('should not ask about more at once than the engine takes', async () => {
-    let waiting = 0;
-    let most = 0;
-    const { isShown, show, getAsked } = openBlueprint(100, async () => {
-      most = Math.max(most, ++waiting);
-      await settle(1);
-      waiting--;
-      return 'shown a.glb';
-    });
-    await show();
-    expect(isShown).toHaveBeenCalled();
-    expect(getAsked()).toHaveLength(100);
-    expect(most).toBeLessThanOrEqual(48);
-  });
-
-  it('should not wait for one that can’t be loaded', async () => {
-    const { isShown, show } = openBlueprint(3, () => Promise.reject(new Error('could not load')));
-    await show();
-    expect(isShown).toHaveBeenCalled();
-  });
-
-  it('should not wait for one whose file is missing', async () => {
-    const { bridge, isShown, show, getAsked } = openBlueprint(3, () => '', 'gone.glb');
-    await show();
-    expect(isShown).toHaveBeenCalled();
-    expect(getAsked()).toEqual([]);
-    bridge.disconnect();
-  });
-
-  it('should not wait for the models of another one, or of the scene', async () => {
-    const { add, parts, engine, Name, GltfContainer, show, getAsked } = openBlueprint(1, () => '');
-    add(add(), 'other.glb');
-    const house = engine.addEntity();
-    Name.create(house, { value: 'House' });
-    GltfContainer.create(house, { src: 'other.glb' });
-    await show();
-    expect(getAsked()).toEqual(parts);
-  });
-
-  it('should ask for a file whose name has spaces as one word', async () => {
-    const { sent, show } = openBlueprint(1, () => '', 'Bar 2 3M.glb');
-    await show();
-    const [asked] = sent.filter(({ cmd }) => cmd === 'model_ready');
-    expect(asked.args[1]).toBe('"Bar 2 3M.glb"');
-  });
-
-  it.each(['model_ready', 'set_component'])(
+  it.each(['editor_isolate', 'set_component'])(
     'should not take longer than its limit when the engine never answers %s',
     async silent => {
       const { isShown, show, silence } = openBlueprint(1, () => '');

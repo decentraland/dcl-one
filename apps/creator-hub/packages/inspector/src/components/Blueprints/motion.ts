@@ -24,19 +24,6 @@ const MAX_GROWING = 24;
 const FRAMES_TO_DRAW = 6;
 const BOUNDS_TIMEOUT = 300;
 
-/**
- * What was asked of the engine takes some frames to be drawn, more with many parts. The picture
- * over the viewport stays until what is under it is another one, and that holds still.
- */
-const LOOK_SIZE = 64;
-/** The share of the pixels that differ in another picture, and in one that moves. */
-const OTHER = 0.05;
-const MOVING = 0.02;
-const STILL_FRAMES = 4;
-/** How long it may stay the same, as from a blueprint to one like it, and move. */
-const OTHER_TIMEOUT = 250;
-const STILL_TIMEOUT = 700;
-
 const PICTURE_SIZE = 256;
 /** Where a picture is taken from: in front, a bit to the side and above. */
 const PICTURE_SIDE = Vector3.normalize({ x: 0.65, y: 0.55, z: 1 });
@@ -57,27 +44,6 @@ const isMotionReduced = () =>
 
 /** Slows down past the end and comes back to it. */
 const easeOutBack = (t: number) => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2;
-
-/** Returns a function that reads a canvas as a few pixels. */
-function createLook() {
-  const small = document.createElement('canvas');
-  small.width = small.height = LOOK_SIZE;
-  const context = small.getContext('2d', { willReadFrequently: true });
-  return (canvas: HTMLCanvasElement): Uint8ClampedArray => {
-    context?.drawImage(canvas, 0, 0, LOOK_SIZE, LOOK_SIZE);
-    return context?.getImageData(0, 0, LOOK_SIZE, LOOK_SIZE).data ?? new Uint8ClampedArray();
-  };
-}
-
-/** The share of the pixels that are not the same to the eye, from 0 to 1. */
-export function getDifference(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
-  let count = 0;
-  for (let i = 0; i < a.length; i += 4) {
-    const isOther = [0, 1, 2].some(channel => Math.abs(a[i + channel] - b[i + channel]) > 24);
-    if (isOther) count++;
-  }
-  return a.length ? count / (a.length / 4) : 0;
-}
 
 /** Keeps what the viewport shows now over it, until it is lifted. */
 function dropVeil(renderer: IRenderer) {
@@ -101,25 +67,7 @@ function dropVeil(renderer: IRenderer) {
     pointerEvents: 'none',
   });
   viewport.after(veil);
-  const look = createLook();
-  const before = look(veil);
   return {
-    /** Resolves once what the viewport shows has taken the place of this. */
-    replaced: async () => {
-      const start = performance.now();
-      let last = before;
-      let still = 0;
-      let isOther = false;
-      while (still < STILL_FRAMES) {
-        await waitFrames(1);
-        const elapsed = performance.now() - start;
-        if (elapsed > STILL_TIMEOUT) return;
-        const now = look(canvas);
-        isOther ||= elapsed > OTHER_TIMEOUT || getDifference(before, now) > OTHER;
-        still = isOther && getDifference(last, now) < MOVING ? still + 1 : 0;
-        last = now;
-      }
-    },
     remove: () => veil.remove(),
     fade: () => {
       const fade = veil.animate([{ opacity: 1 }, { opacity: 0 }], {
@@ -248,7 +196,7 @@ export function createMotion(scene: SdkContextValue): Motion {
         await swap();
         pose = await findPose(move);
         if (pose && (way === 'across' || isReduced)) fly(pose, 0);
-        await veil?.replaced();
+        await waitFrames(FRAMES_TO_DRAW);
       } catch (error) {
         veil?.remove();
         throw error;

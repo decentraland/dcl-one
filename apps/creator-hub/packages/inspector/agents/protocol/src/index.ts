@@ -75,13 +75,6 @@ export type GizmoMode = 'translate' | 'rotate' | 'scale' | 'free';
  */
 export type CameraMode = 'avatar' | 'free';
 
-/**
- * How far below the scene an open blueprint is drawn, in metres. The engine can't hide its
- * landscape, so the blueprint goes where that is out of sight. Down, because the engine marks
- * what is above the height limit of a scene as out of bounds, and has no such limit below.
- */
-export const STAGE_DEPTH = 1000;
-
 /** Which fly-camera movement keys are held (WASD = planar, E/Space = up, Q = down). */
 export interface FlyInput {
   forward: boolean;
@@ -347,9 +340,8 @@ export type PageToScene =
   // Move the editor camera to a scene-local position, looking at `target`, in that
   // many seconds (0 = at once). Opening a blueprint and going back to the scene fly.
   | { kind: 'fly-camera'; position: BusVec3; target: BusVec3; seconds: number }
-  // Show an open blueprint alone (`true`) or the scene (`false`). The host draws the
-  // blueprint STAGE_DEPTH below the scene; every scene-local position on the bus stays
-  // relative to where it is drawn, and the agent puts a room with a grid around it.
+  // Show an open blueprint alone (`true`) or the scene (`false`). The host tells the
+  // engine; the agent puts a floor with a grid under it.
   // Re-sent on `editor-ready`.
   | { kind: 'set-stage'; shown: boolean }
   // Dolly the editor fly-camera along its look direction (the toolbar zoom in/out

@@ -1,4 +1,3 @@
-import { STAGE_DEPTH } from '@dcl/inspector-bevy-protocol';
 import type { Entity } from '@dcl/ecs';
 
 import { createStageContainer, PARKED } from '../../sdk/stage';
@@ -9,22 +8,21 @@ import { createForwardEditBridge } from './forward-edits';
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
 /** What the engine would have: the parent of each entity, and the ones it was told to delete. */
-function openViewport(snapshot: Record<string, unknown> = {}) {
+function openViewport(engine: { isOld?: boolean } = {}) {
   const context = new BevySceneContext();
   const parents = new Map<number, number>();
-  const heights = new Map<number, number>();
   const sent: string[] = [];
   const bridge = createForwardEditBridge({
     context,
     engineWindow: {} as EngineWindow,
     shouldForward: () => true,
     send: async (command, args) => {
-      sent.push([command, ...args.slice(0, 2)].join(' '));
-      if (command === 'crdt_snapshot') return JSON.stringify(snapshot);
+      sent.push([command, ...args.slice(0, command === 'editor_isolate' ? 1 : 2)].join(' '));
+      if (command === 'crdt_snapshot') return '{}';
+      if (command === 'editor_isolate' && engine.isOld) throw new Error('unknown command');
       if (command === 'set_component' && args[1] === 'Transform') {
-        const { parent, position } = JSON.parse(args[2]);
+        const { parent } = JSON.parse(args[2]);
         parents.set(Number(args[0]), parent ?? 0);
-        heights.set(Number(args[0]), position?.y ?? 0);
       }
       return '';
     },
@@ -46,7 +44,6 @@ function openViewport(snapshot: Record<string, unknown> = {}) {
     context,
     bridge,
     parents,
-    heights,
     sent,
     add,
     update,
@@ -56,7 +53,7 @@ function openViewport(snapshot: Record<string, unknown> = {}) {
 
 describe('the viewport while a blueprint is open', () => {
   it('should only have what is shown in view', async () => {
-    const { bridge, parents, add, stage, update } = openViewport();
+    const { bridge, parents, sent, add, stage, update } = openViewport();
     const house = add(600 as Entity);
     const door = add(601 as Entity, house);
     const gate = stage();
@@ -64,54 +61,32 @@ describe('the viewport while a blueprint is open', () => {
     await update();
     expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([0, PARKED, PARKED]);
 
-    bridge.showStage(gate);
-    await settle();
-    expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([PARKED, 0, PARKED]);
+    const views = () => sent.filter(command => command.startsWith('editor_isolate'));
+    sent.length = 0;
+    await bridge.showStage(gate);
+    expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([0, 0, PARKED]);
     expect(parents.get(door)).toBe(house);
+    expect(views()).toEqual([`editor_isolate ${gate}`]);
+    // The scene is not touched, and the blueprint is in place before it is shown.
+    expect(sent).toEqual([`set_component ${gate} Transform`, `editor_isolate ${gate}`]);
 
-    bridge.showStage(tower);
-    await settle();
-    expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([PARKED, PARKED, 0]);
+    sent.length = 0;
+    await bridge.showStage(tower);
+    expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([0, PARKED, 0]);
+    expect(views()).toEqual([`editor_isolate ${tower}`]);
 
-    bridge.showStage(null);
-    await settle();
+    sent.length = 0;
+    await bridge.showStage(null);
     expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([0, PARKED, PARKED]);
+    // Out of the way of the scene before that is in view.
+    expect(sent).toEqual([`set_component ${tower} Transform`, 'editor_isolate off']);
   });
 
-  it('should be far below the scene, whose place and that of the parts stay the same', async () => {
-    const { context, bridge, heights, add, stage, update } = openViewport();
-    const house = add(600 as Entity);
-    const gate = stage();
-    const { generateEntity } = createStageContainer(() => {});
-    const door = add(generateEntity(), gate);
-    await update();
-    bridge.showStage(gate);
-    await settle();
-    context.Transform.getMutable(gate).position.y = 2;
-    context.Transform.getMutable(door).position.y = 3;
-    await update();
-    expect(heights.get(gate)).toBe(2 - STAGE_DEPTH);
-    expect(heights.get(door)).toBe(3);
-
-    bridge.showStage(null);
-    await settle();
-    expect(heights.get(house)).toBe(0);
-  });
-
-  it('should also take away what the scene’s code made', async () => {
-    const { bridge, parents, stage, update } = openViewport({
-      700: { Transform: { position: { x: 1, y: 0, z: 0 }, parent: 0 } },
-    });
-    const gate = stage();
-    await update();
-    bridge.refreshEngineScene();
-    await settle();
-    bridge.showStage(gate);
-    await settle();
-    expect(parents.get(700)).toBe(PARKED);
-    bridge.showStage(null);
-    await settle();
-    expect(parents.get(700)).toBe(0);
+  it.each([true, false])('should ask the engine once whether it can: old %s', async isOld => {
+    const { bridge, sent } = openViewport({ isOld });
+    expect(await bridge.canShowStage()).toBe(!isOld);
+    expect(await bridge.canShowStage()).toBe(!isOld);
+    expect(sent.filter(command => command !== 'scene_stats')).toEqual(['editor_isolate off']);
   });
 
   it('should bring a deleted part back without loading the scene again', async () => {
@@ -148,8 +123,9 @@ describe('the viewport while a blueprint is open', () => {
     sent.length = 0;
     bridge.reconcileAfterReload();
     await settle();
-    expect(parents.get(house)).toBe(PARKED);
+    expect(parents.has(house)).toBe(false);
     expect(parents.get(gate)).toBe(0);
+    expect(sent.at(-1)).toBe(`editor_isolate ${gate}`);
     expect(sent.some(command => command.startsWith(`new_entity`))).toBe(true);
   });
 });

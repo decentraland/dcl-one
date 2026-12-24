@@ -1,7 +1,5 @@
 import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
-import type { Entity, TransformType } from '@dcl/ecs';
-
-export type EngineTransform = { parent?: unknown; position?: TransformType['position'] };
+import type { Entity } from '@dcl/ecs';
 
 /**
  * What the forward bridge reads from the engine's own copy of the inspected scene
@@ -14,8 +12,6 @@ export type EngineTransform = { parent?: unknown; position?: TransformType['posi
 export interface EngineSceneState {
   /** Transform parent of every entity that has a Transform. */
   parents: Map<Entity, Entity>;
-  /** The Transform of every entity that is under no other. */
-  tops: Map<Entity, EngineTransform>;
   /** Entities whose AvatarAttach follows the local player (no `avatarId`). */
   localAvatarAttached: Set<Entity>;
   /** Each entity's own VisibilityComponent value, when it has one. */
@@ -46,7 +42,6 @@ const ROOT = 0 as Entity;
 export function emptyEngineSceneState(): EngineSceneState {
   return {
     parents: new Map(),
-    tops: new Map(),
     localAvatarAttached: new Set(),
     visibility: new Map(),
     rootLighting: new Map(),
@@ -77,7 +72,6 @@ export function parseEngineSceneState(reply: string): EngineSceneState | null {
     if (transform && typeof transform.parent === 'number' && transform.parent !== entity) {
       state.parents.set(entity as Entity, transform.parent as Entity);
     }
-    if (transform && !transform.parent) state.tops.set(entity as Entity, transform);
 
     const attach = components.AvatarAttach as { avatarId?: unknown } | undefined;
     if (attach && typeof attach === 'object' && attach.avatarId == null) {

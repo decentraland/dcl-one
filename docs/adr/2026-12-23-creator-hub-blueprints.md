@@ -69,14 +69,16 @@ entity inside it, and an **override** is a value changed on one copy.
     instead of 0.1. When the files can't be written, nothing changes.
 11. **The original opens in a tab over the scene, drawn by the engine that runs the scene.** Its
     entities are numbered from 0x8000, and only the viewport's engine gets them: the scene, its
-    files and its undo history know nothing of them. The scene is put out of view by giving its
-    top entities a parent without size far below, so nothing is loaded again to come back. Each
-    tab has an engine, a selection and an undo history of its own, and the panels take whichever
-    is on screen. Under Bevy it is drawn 1,000 m below the scene, in a plain room with a grid that
-    the editor's own scene draws, so the landscape and the sky are out of sight. Only what is sent
-    to the engine is moved: positions in the editor and in the files don't know of it.
-    The last picture stays until the engine says that it draws the blueprint's models, or for
-    5 seconds.
+    files and its undo history know nothing of them. Each tab has an engine, a selection and an
+    undo history of its own, and the panels take whichever is on screen. An open blueprint stands
+    where the copy it was opened from stands. Under Bevy the engine shows it alone with
+    `/editor_isolate` ([editor tools](2026-12-07-creator-hub-editor-tools.md)), on a plain colour,
+    with a grid that the editor's own scene draws. The scene stays as it is, so nothing is loaded
+    again to come back. Blueprints that are open and not on screen hang from a parent without
+    size, which also takes their lights and colliders away. The last picture stays until the
+    engine answers that it draws the blueprint with its models, or for 5 seconds.
+    An engine without the command can't open a tab: the editor asks it once and says so. Placing,
+    changing and updating copies work with any engine.
 12. **An open blueprint is saved only when the creator says so,** since saving changes every copy.
     Play and Publish use what is saved, so both ask first when the one on screen isn't.
     Edits that are not saved are kept as a draft in `.editor/blueprints/<id>.json`, and the picture
@@ -97,8 +99,8 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 | Store only the link and expand it in the client | The same, and entity numbers would change between runs |
 | `composite::root` | Placements collide in the build and are lost on save |
 | Load an open blueprint as a scene of its own | The engine takes over a second to load one, with a black viewport, each way |
-| Hide the landscape with the engine's `/landscape` command | It only answers in preview mode, where every edit loads the scene again, and it leaves the sea |
-| Draw an open blueprint above the scene | The engine marks what is over a scene's height limit as out of bounds. It has no lower limit |
+| Hide everything else piece by piece, or draw the blueprint far below the scene | Each kind of thing in view (landscape, sea, sky, fog, avatars, lamps) needs its own switch, and the engine marks what is outside the scene's parcels |
+| Another way to open a tab when the engine lacks the command | Two ways to draw the same thing to keep working, for engines that Creator Hub does not ship |
 | Keep drafts among the scene's assets | They would be uploaded with the scene, and each would make the engine load it again |
 
 ## Consequences
@@ -110,8 +112,6 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 - Writing the scene file is work for the editor page instead of the server. With 1,000 entities
   that is about 50 ms more for each edit. An edit reaches the viewport no later than before, and the
   build is ready after the same time.
-- A part of an open blueprint that is outside the scene's parcels glows as out of bounds under
-  Bevy, as it does in the scene.
 - Turning the switch on or off while a scene is open restarts its scene server.
 - An editor without blueprints shows and saves copies as ordinary entities. A value changed there
   is recorded as an override the next time the scene opens in an editor with blueprints, unless the

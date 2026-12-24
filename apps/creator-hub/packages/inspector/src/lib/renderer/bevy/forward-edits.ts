@@ -3,13 +3,12 @@ import { CrdtMessageType } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 
 import type { EngineWindow } from './console';
-import { consoleCommand, quoteWord } from './console';
+import { consoleCommand } from './console';
 import type { BevySceneContext } from './BevySceneContext';
 import { isStaged, PARKED } from '../../sdk/stage';
 import { createBatch } from '../../utils/batch';
 import { createLimit } from '../../utils/limit';
-import type { EngineSceneState, EngineTransform } from './engine-scene-state';
-import { lowerStage } from './lower-stage';
+import type { EngineSceneState } from './engine-scene-state';
 import type { SceneFiles } from './scene-files';
 import { createSceneFiles } from './scene-files';
 import {
@@ -221,8 +220,6 @@ const SCENE_SETTLED_LIMIT_MS = 60_000;
 
 /** How long a blueprint may take to be drawn whole before it is on screen without the rest. */
 const STAGE_LIMIT_MS = 5000;
-/** The engine refuses more than 64 questions about models at once, and editor tools ask too. */
-const MODELS_AT_ONCE = 48;
 /**
  * New entities the engine is told about at once. Its scene has room for 1000 answers of any kind
  * and drops the others, and what waits for one that was dropped would never go on.
@@ -262,6 +259,8 @@ export interface ForwardEditBridge {
   refreshCameraAttachments(): void;
   /** Shows what is under this entity of the stage and nothing else, or the scene for null. */
   showStage(root: Entity | null): Promise<void>;
+  /** Whether the engine can show one entity alone. Asked once. */
+  canShowStage(): Promise<boolean>;
   /** Re-read the engine's copy of the scene (entities its code created, its root
    * lighting) while it is stopped. Call when the engine's entity set changes, e.g.
    * once the scene's `main()` has run after load. */
@@ -683,19 +682,16 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   };
 
   // The stage (see lib/sdk/stage.ts): an open blueprint is drawn by the engine that runs the
-  // scene. What is not to be seen goes under one entity that is far below and has no size, which
-  // also takes its lights and colliders along, and comes back without loading anything.
+  // scene, where its copy is, and `/editor_isolate` shows it alone. The other open blueprints go
+  // under one entity that is far below and has no size, which also takes their lights and
+  // colliders along, and come back without loading anything.
+  type Placed = { parent?: unknown };
   let stageRoot: Entity | null = null;
   let parkingSpot: Promise<void> | null = null;
-  const RESERVED = 512;
-  const isOutOfView = (entity: Entity, transform: EngineTransform): boolean => {
-    if (transform.parent || (entity as number) < RESERVED || entity === PARKED) return false;
-    return isStaged(entity) ? entity !== stageRoot : stageRoot !== null;
-  };
-  const placeInView = (entity: Entity, transform: EngineTransform): EngineTransform =>
-    isOutOfView(entity, transform)
-      ? { ...transform, parent: PARKED }
-      : lowerStage(entity, transform);
+  const isOutOfView = (entity: Entity, transform: Placed): boolean =>
+    !transform.parent && isStaged(entity) && entity !== stageRoot;
+  const placeInView = (entity: Entity, transform: Placed): Placed =>
+    isOutOfView(entity, transform) ? { ...transform, parent: PARKED } : transform;
   const makeParkingSpot = async () => {
     const transform = {
       position: { x: 0, y: -500, z: 0 },
@@ -716,81 +712,61 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     }
   };
   const ensureParkingSpot = () => (parkingSpot ??= makeParkingSpot());
-  /** The entities at the top level, with those that only the scene's code knows. */
-  const getTops = (): Map<Entity, EngineTransform> => {
-    const tops = new Map<Entity, EngineTransform>();
-    for (const [entity, transform] of engineScene.tops) {
-      if (!isEditorEntity(entity)) tops.set(entity, transform);
-    }
-    for (const [entity, transform] of context.engine.getEntitiesWith(context.Transform)) {
-      if (!transform.parent) tops.set(entity, transform);
-    }
-    return tops;
-  };
-  const forwardTops = async (tops: Iterable<[Entity, EngineTransform]>) => {
-    const done: Promise<unknown>[] = [];
-    for (const [entity, transform] of tops) {
-      forwardComponent(entity, 'Transform', transform);
-      done.push(queues.get(entity) ?? Promise.resolve());
-    }
-    await Promise.all(done);
+  const forwardTop = async (entity: Entity) => {
+    const transform = context.Transform.getOrNull(entity);
+    if (!transform) return;
+    forwardComponent(entity, 'Transform', transform);
+    await queues.get(entity);
   };
   const getRoot = (entity: Entity): Entity => {
     const parent = context.Transform.getOrNull(entity)?.parent;
     return parent ? getRoot(parent) : entity;
   };
-  const askAboutModel = createLimit(MODELS_AT_ONCE);
-  /** Resolves once the engine shows the models under `root`, until `deadline`. */
-  const waitForModels = async (root: Entity, deadline: number) => {
-    const isOver = () => disposed || stageRoot !== root || Date.now() >= deadline;
-    const gltf = context.getForwardableComponent(GLTF_CONTAINER);
-    const entities = gltf
-      ? [...context.engine.getEntitiesWith(gltf)].map(([entity]) => entity)
-      : [];
-    const models = entities.filter(entity => getRoot(entity) === root);
-    if (!models.length) return;
-    // One whose file is missing does not come.
-    const files = await getSceneFiles().catch(() => null);
-    const waitFor = async (entity: Entity) => {
-      const { src } = (read(entity, GLTF_CONTAINER) ?? {}) as { src?: string };
-      if (isOver() || !src || !files?.has(src.toLowerCase())) return;
-      await queues.get(entity);
-      const setArgs = sentGltf.get(entity);
-      if (!setArgs || isOver()) return;
-      const model = quoteWord(sentSrc(setArgs) ?? src);
-      const left = String(Math.max(deadline - Date.now(), 0));
-      // It also answers with an error when the model can't be loaded.
-      await send('model_ready', [String(entity), model, left]).catch(() => {});
-    };
-    await Promise.all(models.map(entity => askAboutModel(() => waitFor(entity))));
+  let canIsolate: Promise<boolean> | null = null;
+  const canShowStage = () =>
+    (canIsolate ??= send('editor_isolate', ['off']).then(
+      () => true,
+      () => false,
+    ));
+
+  /** Shows a blueprint alone. Resolves once the engine shows its models, or takes too long. */
+  const drawStage = async (root: Entity) => {
+    const deadline = Date.now() + STAGE_LIMIT_MS;
+    await forwardTop(root);
+    // The engine waits for the models it knows of.
+    const parts = [...queues].filter(([entity]) => isStaged(entity) && getRoot(entity) === root);
+    await Promise.all(parts.map(([, done]) => done));
+    if (disposed || stageRoot !== root) return;
+    try {
+      const left = Math.max(deadline - Date.now(), 0);
+      await send('editor_isolate', [String(root), String(left)]);
+    } catch (error) {
+      if (stageRoot === root) onError(`editor_isolate ${root}`, error);
+    }
   };
 
+  const swapStage = async (before: Entity | null, root: Entity | null) => {
+    if (root !== null) await drawStage(root);
+    // Out of the scene's way before the scene is in view, and after another one is.
+    if (before !== null) await forwardTop(before);
+    if (root !== null || stageRoot !== null) return;
+    try {
+      // Answered once the scene is on screen again.
+      await send('editor_isolate', ['off']);
+    } catch (error) {
+      if (stageRoot === null) onError('editor_isolate off', error);
+    }
+  };
   /** Resolves once the engine has it and shows the models of a blueprint, or takes too long. */
   const showStage = async (root: Entity | null) => {
     if (root === stageRoot) return;
-    const tops = [...getTops()];
-    const before = new Set(tops.filter(top => isOutOfView(...top)).map(([entity]) => entity));
+    const before = stageRoot;
     stageRoot = root;
-    const changed = tops.filter(top => isOutOfView(...top) !== before.has(top[0]));
-    const deadline = Date.now() + STAGE_LIMIT_MS;
-    const draw = async () => {
-      // What comes into view first, so nothing is empty in between.
-      await Promise.all([
-        forwardTops(changed.filter(([entity]) => before.has(entity))),
-        forwardTops(changed.filter(([entity]) => !before.has(entity))),
-      ]);
-      if (root !== null) await waitForModels(root, deadline);
-    };
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // For an engine that does not answer at all.
     const limit = new Promise<void>(resolve => (timer = setTimeout(resolve, STAGE_LIMIT_MS)));
-    await Promise.race([draw(), limit]);
+    await Promise.race([swapStage(before, root), limit]);
     clearTimeout(timer);
-  };
-  /** After a reload, the engine has what the scene has, where the scene has it. */
-  const restoreStage = () => {
-    parkingSpot = null;
-    if (stageRoot !== null)
-      void forwardTops([...getTops()].filter(([entity]) => !isStaged(entity)));
   };
 
   const forgetEntity = (entity: Entity) => {
@@ -925,10 +901,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     }
     if (disposed || serial !== scanSerial || !isStopped()) return;
     if (scanned) engineScene = scanned;
-    // What the scene's code made since is in view, whatever is on the stage.
-    if (stageRoot !== null) {
-      forwardTops([...getTops()].filter(([entity]) => !isEditorEntity(entity)));
-    }
     refreshCameraAttachments();
     applySceneLighting(true);
   };
@@ -1264,7 +1236,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       // field"), so every live wearable edit was dropped until a reload.
       payload = { id: '', wearables: [], emotes: [], forceRender: [], ...(current ?? {}) };
     } else if (engineName === 'Transform') {
-      payload = placeInView(entity, current as EngineTransform);
+      payload = placeInView(entity, current as Placed);
       if (payload !== current) await ensureParkingSpot();
     }
     // Removed in the meantime, as by an undo of the edit that set it: too late now.
@@ -1523,8 +1495,10 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
       if (!restore.has(entity) && !awaitingReload.has(entity)) instantiated.add(entity);
     }
-    restoreStage();
+    parkingSpot = null;
     for (const entity of restore) reinstantiateRestored(entity);
+    // The engine's view stays empty until it is told of the entities that came back.
+    if (stageRoot !== null) void drawStage(stageRoot);
     reconcileEditorOverridesOnArm();
     for (const entity of gltfOverrides.keys()) forwardGltf(entity);
     const coveredUpTo = Math.max(-1, ...reloadDeleteSerials.values());
@@ -1550,6 +1524,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   return {
     showStage,
+    canShowStage,
     disconnect: () => {
       disposed = true;
       attachmentChanges.dispose();

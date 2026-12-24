@@ -822,6 +822,7 @@ export function registerBevyRenderer(): void {
           .filter(isWithin);
         return getBounds([...(await entityHulls.read(new Set(within))).values()].flat(2));
       };
+      bevy.canShowStage = async () => (await forwardBridge?.canShowStage()) ?? true;
       let cameraOfScene = bevy.editorCamera.getMode();
       bevy.showStage = async stage => {
         reverseChannel.showStage(stage);
