@@ -65,6 +65,11 @@ pub struct Grant<'a> {
     pub annotation: Option<&'a str>,
 }
 
+pub(super) fn daily_limit(value: &str) -> Option<i64> {
+    let cents = value.parse::<i64>().ok()?;
+    ((1..=9_007_199_254_740_991).contains(&cents) && cents.to_string() == value).then_some(cents)
+}
+
 impl State {
     pub async fn console_grant(&self, grant: Grant<'_>) -> Result<Receipt, Refusal> {
         let binding = json!([grant.credits, grant.reason, grant.annotation]).to_string();
@@ -109,6 +114,18 @@ impl State {
         if !self.settings.writes_enabled || !self.settings.goal_flags_source.enabled {
             return Err(Refusal::Unavailable);
         }
+        if !self
+            .settings
+            .write_admin_addresses
+            .iter()
+            .any(|a| a == operator)
+        {
+            return Err(Refusal::Forbidden);
+        }
+        let limit = self
+            .settings
+            .daily_granter_limit_cents
+            .ok_or(Refusal::Unavailable)?;
         let mut tx = self.credits.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
@@ -123,8 +140,9 @@ impl State {
         .execute(&mut *tx)
         .await?;
         let current: chrono::NaiveDate = sqlx::query_scalar(
-            "SELECT current_day FROM credits.grant_policy WHERE singleton AND enabled FOR UPDATE",
+            "SELECT current_day FROM credits.grant_policy WHERE singleton AND enabled AND limit_cents=$1 FOR UPDATE",
         )
+        .bind(limit)
         .fetch_one(&mut *tx)
         .await?;
         let now: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
@@ -315,6 +333,25 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn only_a_positive_canonical_ceiling_enables_grants() {
+        for value in [
+            "",
+            " ",
+            "0",
+            "-1",
+            "+50",
+            "01",
+            "5.0",
+            "1e2",
+            "9007199254740992",
+            "99999999999999999999",
+        ] {
+            assert_eq!(super::daily_limit(value), None);
+        }
+        assert_eq!(super::daily_limit("500000"), Some(500000));
+    }
+
     async fn counts(pool: &PgPool) -> (i64, i64, i64, i64) {
         sqlx::query_as(
             "SELECT (SELECT sum(spent_cents)::bigint FROM credits.grant_days),
@@ -338,6 +375,8 @@ mod tests {
         let mut state = test_state(pool.clone(), StateCfg::default());
         let settings = &mut std::sync::Arc::get_mut(&mut state).unwrap().settings;
         settings.goal_flags_source.enabled = true;
+        settings.write_admin_addresses = vec![actor.clone(), other.clone()];
+        settings.daily_granter_limit_cents = Some(70);
         settings.goal_flags_source.refresh = std::time::Duration::from_secs(60);
         let id = Uuid::new_v4();
         let request = || Grant {
@@ -447,6 +486,15 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        // A replica with a stale ceiling must refuse even an exact retry.
+        assert_eq!(
+            state.console_grant(request()).await.unwrap_err(),
+            Refusal::Unavailable
+        );
+        std::sync::Arc::get_mut(&mut state)
+            .unwrap()
+            .settings
+            .daily_granter_limit_cents = Some(120);
         let (first, second) = tokio::join!(
             state.console_grant(fresh()),
             state.console_grant(Grant {
@@ -491,13 +539,11 @@ mod tests {
         };
         policy(&pool).await;
         let mut state = test_state(pool.clone(), StateCfg::default());
-        let source = &mut std::sync::Arc::get_mut(&mut state)
-            .unwrap()
-            .settings
-            .goal_flags_source;
-        source.enabled = true;
-        source.refresh = std::time::Duration::from_secs(60);
         let actor = scratch_wallet().address;
+        let settings = &mut std::sync::Arc::get_mut(&mut state).unwrap().settings;
+        settings.write_admin_addresses = vec![actor.clone()];
+        settings.goal_flags_source.enabled = true;
+        settings.goal_flags_source.refresh = std::time::Duration::from_secs(60);
         let user = scratch_wallet().address;
         let request = || Grant {
             operator: &actor,
@@ -507,6 +553,14 @@ mod tests {
             reason: "test",
             annotation: None,
         };
+        assert_eq!(
+            state.console_grant(request()).await.unwrap_err(),
+            Refusal::Unavailable
+        );
+        std::sync::Arc::get_mut(&mut state)
+            .unwrap()
+            .settings
+            .daily_granter_limit_cents = Some(70);
         for (sql, expected) in [
             (
                 "UPDATE explore_api.feature_flags SET failed=true",

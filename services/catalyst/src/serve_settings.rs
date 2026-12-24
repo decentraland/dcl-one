@@ -58,6 +58,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         wallet_flags_api_only: config.shop.credits_wallet_flags_api_only,
         read_admin_addresses: config.shop.credits_read_admin_addresses.clone(),
         write_admin_addresses: config.shop.credits_write_admin_addresses.clone(),
+        daily_granter_limit_cents: config.shop.daily_granter_limit_cents.clone(),
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,
         captcha_secret: non_empty(&config.shop.credits_captcha_secret),
         captcha_verify_url: config.shop.credits_captcha_verify_url.clone(),
