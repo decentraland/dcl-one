@@ -222,8 +222,8 @@ describe("a rent on Ethereum", () => {
     });
 
     it.each([
-      ["a contract only on Polygon", (address: string, chainId: number) => (address.toLowerCase() === SOMEBODY && chainId !== TEST_CHAIN ? "0x6001" : "0x"), true],
-      ["Polygon unread", (address: string, chainId: number) => {
+      ["a contract only on Polygon", (address: string, chainId: number): string => (address.toLowerCase() === SOMEBODY && chainId !== TEST_CHAIN ? "0x6001" : "0x"), true],
+      ["Polygon unread", (address: string, chainId: number): string => {
         if (address.toLowerCase() === SOMEBODY && chainId !== TEST_CHAIN) throw new Error("polygon down");
         return "0x";
       }, null],

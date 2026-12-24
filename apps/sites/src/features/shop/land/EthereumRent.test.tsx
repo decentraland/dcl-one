@@ -222,7 +222,7 @@ describe("an email account's rent on Ethereum", () => {
       ["in small letters", WALLET],
       ["with its checksum", CHECKSUMMED],
     ])("should rent for another wallet typed %s, sent in small letters, and show it whole in the review", async (_, text) => {
-      show({ review: { ...REVIEW, rent: { operator: WALLET, days: 30, contract: false, onPolygon: false } } });
+      show({ review: { ...REVIEW, rent: { operator: WALLET, days: 30, contract: false, onPolygon: false } } as EthereumPurchaseView["review"] });
       open();
       await rent((dialog) => {
         fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
@@ -241,7 +241,7 @@ describe("an email account's rent on Ethereum", () => {
       [{ contract: false, onPolygon: true }, "shop-rent-operator-other-chain", "This address is a contract on Polygon, but not on Ethereum. It may not be able to deploy scenes to this LAND."],
       [{ contract: false, onPolygon: null }, "shop-rent-operator-other-chain-unread", "We couldn't check whether this address is a contract on Polygon. If it is, it may not be able to deploy scenes to this LAND."],
     ])("should warn in the review of what was read at the operator's address (%o), and still let it rent", async (read, testId, text) => {
-      show({ review: { ...REVIEW, rent: { operator: WALLET, days: 30, ...read } } });
+      show({ review: { ...REVIEW, rent: { operator: WALLET, days: 30, ...read } } as EthereumPurchaseView["review"] });
       open();
       await rent((dialog) => {
         fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
