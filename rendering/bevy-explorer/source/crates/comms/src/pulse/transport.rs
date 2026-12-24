@@ -289,6 +289,10 @@ pub struct UplinkSnapshot {
 /// A copy of the servers' per-peer rate limits, kept to measure when the client sends faster than
 /// they allow. It never delays or drops a frame; each driver feeds it the frames it queues, on its
 /// own clock in seconds.
+///
+/// It is an estimate. The servers charge a frame when it arrives, so frames that bunch up on the way
+/// can overrun a budget that is kept here. A scene listener's updates, which the servers charge to
+/// the discrete budget too, travel as [`FrameKind::Control`] and are not counted.
 pub(crate) struct ServerBudgetMirror {
     input: TokenBucket,
     discrete: TokenBucket,

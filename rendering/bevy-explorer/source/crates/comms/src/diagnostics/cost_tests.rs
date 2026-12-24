@@ -8,7 +8,7 @@ use bevy::platform::time::Instant;
 use dcl_component::proto_components::pulse;
 
 use crate::{
-    diagnostics::{DiagnosticsSink, Tier},
+    diagnostics::{event::Tier, DiagnosticsSink},
     pulse::{PulseDecoder, PulseEvent, PulseParcelGrid},
 };
 

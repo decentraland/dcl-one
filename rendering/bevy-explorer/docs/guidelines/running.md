@@ -318,6 +318,8 @@ shows the cause once. Expand the reading count to see which fields it affects.
 Numeric groups show a separate cell for each value. Development-only mutations
 require preview mode. To add a section, follow the [plugin recipe](recipes.md#a-plugin-section-in-the-runtime-debug-panel).
 
+![Entity Requests in the Windows development build, with separate minimum, mean and maximum values for scene and avatar batches](runtime-debug-panel.png)
+
 ### Multiplayer diagnostics
 
 The **Multiplayer diagnostics** section and the console commands below show what the multiplayer
@@ -331,7 +333,8 @@ layer is doing, in every build.
   atomic check, with no lock and no allocation.
 - `/multiplayer_diagnostics status` replies with JSON:
   `{enabled, latestSeq, blackBoxEvents, mainEvents, dropped}`. `dropped` counts events lost on
-  the web because the lock was busy.
+  the web because the lock was busy; each leaves a gap in `seq`, and a read across it is
+  `truncated`.
 - `/multiplayer_diagnostics mark <note>` records a note (cut to 200 characters), to line up
   what you saw with the stream.
 - `/multiplayer_events [--since N] [--wallet 0x...] [--layer pulse|diagnostics] [--limit N]`
@@ -340,26 +343,32 @@ layer is doing, in every build.
   that kind's fields. The default limit is 500 and the most is 5 000. A read returns the oldest
   matching events after `--since`, so `more: true` means more match after the last one
   returned: pass the `seq` of the last event received as the next `--since`, and stop once
-  `more` is false. `truncated: true` means events after `--since` have already been dropped,
-  so the history is partial.
+  `more` is false. `truncated: true` means events after `--since` are missing, so the history is
+  partial.
 - `/pulse_peers` replies with `{clockEpoch, connection, peers}`. `connection` holds the counters
   of the current connection (see [Counters](#counters)). `peers` lists every peer held, then
   every peer that left within the last 10 minutes (at most 1 024 of them are kept), each group
   ordered by wallet.
-- `/pulse_peer <wallet>` replies with one entry of that list, or fails with `peer not known`. An
-  entry has `wallet` (lowercase `0x` hex), `present`, `counters`, and, for a peer still held:
+  An entry has `wallet` (lowercase `0x` hex), `present`, `counters`, and, for a peer still held:
   `subjectId`, `realm`, `parcel` (`[x, z]`), `profileVersion`, `sequence`, `tickAgeMs`,
   `heardAgoMs`, `pendingResync` (`{waitedMs, attempts}`), `probeOutMs` and `emote`. A departed
   peer has those fields null. `counters` holds the peer's counters (see [Counters](#counters)).
   A peer that rejoins within the keeping time resumes its counters.
+- `/pulse_lookup <wallet>` selects one peer, as the *Pulse* section's selector does, and
+  `/pulse_state` then replies with its entry in `peer`: null while none is selected or the
+  selected one is not known, with the reason in `unavailable`.
 - `/pulse_state` also replies with `peers` (the number held), `connection` (the counters above)
-  and, in `uplink`, `inputBudgetOverruns` and `discreteBudgetOverruns`.
+  and, in `uplink`, `inputBudgetOverruns` and `discreteBudgetOverruns`: how often the client sent
+  faster than the server's per-peer limits allow. They are the client's estimate, made as it
+  queues each message; the server charges a message when it arrives, so messages that bunch up on
+  the way can go over a limit that is kept here. A scene listener's updates, which the server
+  charges to the discrete budget too, are not counted.
 
 #### Counters
 
-Counters named as in comms-e2e's `PulseView` count the same thing there. `deltasApplied`,
-`fullStatesApplied` and `unknownSubjectStates` count what the decoder made of messages, not the
-messages themselves, so they have names of their own.
+Except for `messagesReceived` and `undecodable`, these count what the decoder made of the
+messages, not the messages. comms-e2e's `PulseView` counts messages, so do not compare the two,
+even where a name is the same.
 
 The connection's counters, in `connection`, start again with every connection:
 
@@ -384,7 +393,7 @@ A peer's counters, in `counters`, follow its wallet across subject ids and conne
 | `resyncReplies` | deltas that answered a resync or a probe |
 | `replays` | held deltas that landed once their baseline came |
 | `sequenceGaps` | deltas whose baseline was ahead of the sequence held |
-| `resyncsRequested` | resync requests, retries included |
+| `resyncsRequested` | resync requests the decoder asked for, retries included; `resyncs` in `/pulse_state` counts only those handed to the driver |
 | `probesSent` | probes sent to ask a silent peer for a newer state |
 | `profileAnnouncements` | profile versions announced |
 
@@ -392,7 +401,8 @@ A peer's counters, in `counters`, follow its wallet across subject ids and conne
 
 Every event has `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional `wallet` and `kind`.
 Lifecycle events are always recorded; detail events only while `/multiplayer_diagnostics on`.
-Events carry no connection strings, tokens or handshake bytes.
+Events carry no connection strings, tokens or handshake bytes. Text a peer, the server or a
+library worded (`realm`, `urn`, `error`, `reason`, `host`) is cut to 256 bytes, ending in `…`.
 
 Lifecycle events (layer `pulse` unless noted):
 
@@ -411,9 +421,8 @@ Lifecycle events (layer `pulse` unless noted):
 | `pulseSessionTakenOver` | none |
 | `pulseGrantRefused` | none |
 | `pulseConnectionToggled` | `enabled` |
-| `pulseRealmAnnounced` | `realm`, `by` (`handshake` or `teleport`) |
-| `pulseTeleportOwed` | `realm` |
-| `pulseServerBudgetOverrun` | `budget` (`input` or `discrete`), `overruns` |
+| `pulseRealmAnnounced` | `realm`, `by` (`handshake` or `teleport`): recorded when the message goes to the driver |
+| `pulseServerBudgetOverrun` | `budget` (`input` or `discrete`), `overruns` (this connection's so far): at most once a second for each budget |
 | `pulsePeersHeldForRenewal` | `count` |
 | `diagnosticsToggled` (layer `diagnostics`) | `enabled` |
 | `mark` (layer `diagnostics`) | `note` |
@@ -434,6 +443,7 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `emoteStopped` | `subjectId`, `completed` |
 | `profileVersionAnnounced` | `subjectId`, `version` |
 | `undecodableMessage` | `error` |
+| `pulseTeleportOwed` | `realm`: the player stands outside the parcel grid, so the teleport waits for their return |
 | `uplinkStalled` | `unacknowledged`, `roundTripMs` |
 | `uplinkResumed` | `stalledMs` |
 | `uplinkHeld` | `teleport`, `emote`, `input` |
@@ -459,19 +469,8 @@ the Pulse system does each frame: turn observation on or off, decode, retry resy
 what was observed. Once a simulated second it lists the peers, as a panel refresh would. Only
 that work is timed.
 
-Measured on an AMD Ryzen 9 9955HX with nothing else compiling, three runs each (median per
-frame, three runs):
-
-| | per frame |
-| --- | --- |
-| detail off | 0.011 ms |
-| detail on | 0.011 ms |
-| difference | below the run-to-run noise (about 0.004 ms; budget 0.1 ms) |
-
-The main ring held 4 899 events at the end of the 60 s, of its 20 000. The 0.3 ms web budget
-needs a browser build and is not covered by this test.
-
-![Entity Requests in the Windows development build, with separate minimum, mean and maximum values for scene and avatar batches](runtime-debug-panel.png)
+The test prints the median time a frame takes with detail off and on, and fails when detail adds
+0.1 ms or more. It runs natively, so it says nothing of the web build.
 
 ## Test commands
 

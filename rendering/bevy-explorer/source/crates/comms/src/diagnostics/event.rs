@@ -4,11 +4,13 @@ use alloy_core::primitives::Address;
 use clap::ValueEnum;
 use serde::{Serialize, Serializer};
 
+use crate::global_crdt::MAX_EMOTE_URN_BYTES;
+
 /// How an event is kept: lifecycle events are always recorded, detail events
 /// only while detailed diagnostics are on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Tier {
+pub(crate) enum Tier {
     Lifecycle,
     Detail,
 }
@@ -16,9 +18,43 @@ pub enum Tier {
 /// The part of the multiplayer layer an event comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ValueEnum)]
 #[serde(rename_all = "camelCase")]
-pub enum Layer {
+pub(crate) enum Layer {
     Pulse,
     Diagnostics,
+}
+
+/// The longest text an event keeps: the longest emote id the engine takes from a peer.
+const MAX_TEXT_BYTES: usize = MAX_EMOTE_URN_BYTES;
+
+/// Text of an event that a peer, a server or a library worded. It comes at any length, and the
+/// rings bound how many events they keep, not their bytes, so text over [`MAX_TEXT_BYTES`] is cut
+/// to fit, ending in an ellipsis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct EventText(String);
+
+impl From<&str> for EventText {
+    fn from(text: &str) -> Self {
+        const ELLIPSIS: &str = "\u{2026}";
+        if text.len() <= MAX_TEXT_BYTES {
+            return Self(text.to_owned());
+        }
+        let mut end = MAX_TEXT_BYTES - ELLIPSIS.len();
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Self([&text[..end], ELLIPSIS].concat())
+    }
+}
+
+impl From<String> for EventText {
+    fn from(text: String) -> Self {
+        if text.len() <= MAX_TEXT_BYTES {
+            Self(text)
+        } else {
+            text.as_str().into()
+        }
+    }
 }
 
 /// What happened. Carries only the fields listed here: nothing that could hold a secret. The
@@ -33,7 +69,7 @@ pub enum Layer {
 pub enum EventKind {
     /// A Pulse session was created; `transport` is `"enet"` or `"webtransport"`.
     PulseSessionCreated {
-        host: String,
+        host: EventText,
         port: u16,
         transport: &'static str,
     },
@@ -43,11 +79,11 @@ pub enum EventKind {
     },
     PulseDisconnected {
         code: u32,
-        reason: String,
+        reason: EventText,
         accepted: bool,
     },
     PulseDriverFailed {
-        error: String,
+        error: EventText,
     },
     /// The handshake was sent; `role` is `"player"` or `"listener"`.
     PulseHandshakeSent {
@@ -56,12 +92,12 @@ pub enum EventKind {
     },
     PulseHandshakeAnswered {
         success: bool,
-        error: Option<String>,
+        error: Option<EventText>,
         features: u32,
     },
     PulseHandshakeTimedOut,
     PulseHandshakeNotBuilt {
-        error: String,
+        error: EventText,
     },
     PulseReconnectScheduled {
         wait_secs: f64,
@@ -73,13 +109,11 @@ pub enum EventKind {
     PulseConnectionToggled {
         enabled: bool,
     },
-    /// The realm was announced; `by` is `"handshake"` or `"teleport"`.
+    /// The server was told the player's realm: `by` a `"handshake"` or a `"teleport"`, once the
+    /// message went to the driver.
     PulseRealmAnnounced {
-        realm: String,
+        realm: EventText,
         by: &'static str,
-    },
-    PulseTeleportOwed {
-        realm: String,
     },
     /// A server budget was overrun; `budget` is `"input"` or `"discrete"`.
     PulseServerBudgetOverrun {
@@ -92,12 +126,13 @@ pub enum EventKind {
     DiagnosticsToggled {
         enabled: bool,
     },
+    /// A note of the user's, which the console command cuts.
     Mark {
         note: String,
     },
     PeerJoined {
         subject_id: u32,
-        realm: String,
+        realm: EventText,
         parcel: [i32; 2],
         profile_version: i32,
     },
@@ -106,7 +141,7 @@ pub enum EventKind {
     },
     PeerTeleported {
         subject_id: u32,
-        realm: String,
+        realm: EventText,
     },
     SequenceGap {
         subject_id: u32,
@@ -136,7 +171,7 @@ pub enum EventKind {
     },
     EmoteStarted {
         subject_id: u32,
-        urn: String,
+        urn: EventText,
     },
     EmoteStopped {
         subject_id: u32,
@@ -147,7 +182,11 @@ pub enum EventKind {
         version: i32,
     },
     UndecodableMessage {
-        error: String,
+        error: EventText,
+    },
+    /// The player stands outside the parcel grid, so the teleport waits for their return.
+    PulseTeleportOwed {
+        realm: EventText,
     },
     UplinkStalled {
         unacknowledged: usize,
@@ -169,7 +208,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// Whether the event is always recorded or only with detail on.
-    pub fn tier(&self) -> Tier {
+    pub(crate) fn tier(&self) -> Tier {
         use EventKind::*;
         match self {
             PulseSessionCreated { .. }
@@ -186,7 +225,6 @@ impl EventKind {
             | PulseGrantRefused
             | PulseConnectionToggled { .. }
             | PulseRealmAnnounced { .. }
-            | PulseTeleportOwed { .. }
             | PulseServerBudgetOverrun { .. }
             | PulsePeersHeldForRenewal { .. }
             | DiagnosticsToggled { .. }
@@ -203,6 +241,7 @@ impl EventKind {
             | EmoteStopped { .. }
             | ProfileVersionAnnounced { .. }
             | UndecodableMessage { .. }
+            | PulseTeleportOwed { .. }
             | UplinkStalled { .. }
             | UplinkResumed { .. }
             | UplinkHeld { .. }
@@ -211,7 +250,7 @@ impl EventKind {
     }
 
     /// The layer the event belongs to.
-    pub fn layer(&self) -> Layer {
+    pub(crate) fn layer(&self) -> Layer {
         match self {
             EventKind::DiagnosticsToggled { .. } | EventKind::Mark { .. } => Layer::Diagnostics,
             _ => Layer::Pulse,
@@ -219,17 +258,21 @@ impl EventKind {
     }
 }
 
-fn serialize_wallet<S: Serializer>(wallet: &Option<Address>, s: S) -> Result<S::Ok, S::Error> {
-    match wallet {
-        Some(wallet) => s.serialize_str(&format!("{wallet:#x}")),
-        None => s.serialize_none(),
+/// Writes a wallet, or an optional one, as lowercase `0x` hex, as every console reply does.
+pub(crate) fn serialize_wallet<W: Copy + Into<Option<Address>>, S: Serializer>(
+    wallet: &W,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match (*wallet).into() {
+        Some(wallet) => serializer.collect_str(&format_args!("{wallet:#x}")),
+        None => serializer.serialize_none(),
     }
 }
 
 /// One recorded event.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiagnosticEvent {
+pub(crate) struct DiagnosticEvent {
     /// Position in the stream; starts at 1 and only grows.
     pub seq: u64,
     /// Milliseconds since the app started.
@@ -249,7 +292,7 @@ pub struct DiagnosticEvent {
 
 /// Which events a read returns.
 #[derive(Clone, Debug, Default)]
-pub struct EventQuery {
+pub(crate) struct EventQuery {
     /// Only events with a seq above this.
     pub since: u64,
     pub wallet: Option<Address>,
@@ -261,7 +304,7 @@ pub struct EventQuery {
 /// The answer to an [`EventQuery`].
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EventPage {
+pub(crate) struct EventPage {
     /// The seq of the newest event recorded so far (0 when none).
     pub latest_seq: u64,
     /// Events after `since` were already dropped, so the history is partial.
@@ -282,7 +325,7 @@ mod tests {
         vec![
             (
                 PulseSessionCreated {
-                    host: text(),
+                    host: text().into(),
                     port: 1,
                     transport: "enet",
                 },
@@ -298,12 +341,17 @@ mod tests {
             (
                 PulseDisconnected {
                     code: 1,
-                    reason: text(),
+                    reason: text().into(),
                     accepted: true,
                 },
                 "pulseDisconnected",
             ),
-            (PulseDriverFailed { error: text() }, "pulseDriverFailed"),
+            (
+                PulseDriverFailed {
+                    error: text().into(),
+                },
+                "pulseDriverFailed",
+            ),
             (
                 PulseHandshakeSent {
                     bytes: 1,
@@ -314,14 +362,16 @@ mod tests {
             (
                 PulseHandshakeAnswered {
                     success: true,
-                    error: Some(text()),
+                    error: Some(text().into()),
                     features: 1,
                 },
                 "pulseHandshakeAnswered",
             ),
             (PulseHandshakeTimedOut, "pulseHandshakeTimedOut"),
             (
-                PulseHandshakeNotBuilt { error: text() },
+                PulseHandshakeNotBuilt {
+                    error: text().into(),
+                },
                 "pulseHandshakeNotBuilt",
             ),
             (
@@ -337,12 +387,17 @@ mod tests {
             ),
             (
                 PulseRealmAnnounced {
-                    realm: text(),
+                    realm: text().into(),
                     by: "teleport",
                 },
                 "pulseRealmAnnounced",
             ),
-            (PulseTeleportOwed { realm: text() }, "pulseTeleportOwed"),
+            (
+                PulseTeleportOwed {
+                    realm: text().into(),
+                },
+                "pulseTeleportOwed",
+            ),
             (
                 PulseServerBudgetOverrun {
                     budget: "input",
@@ -359,7 +414,7 @@ mod tests {
             (
                 PeerJoined {
                     subject_id: 1,
-                    realm: text(),
+                    realm: text().into(),
                     parcel: [1, 2],
                     profile_version: 1,
                 },
@@ -369,7 +424,7 @@ mod tests {
             (
                 PeerTeleported {
                     subject_id: 1,
-                    realm: text(),
+                    realm: text().into(),
                 },
                 "peerTeleported",
             ),
@@ -417,7 +472,7 @@ mod tests {
             (
                 EmoteStarted {
                     subject_id: 1,
-                    urn: text(),
+                    urn: text().into(),
                 },
                 "emoteStarted",
             ),
@@ -435,7 +490,12 @@ mod tests {
                 },
                 "profileVersionAnnounced",
             ),
-            (UndecodableMessage { error: text() }, "undecodableMessage"),
+            (
+                UndecodableMessage {
+                    error: text().into(),
+                },
+                "undecodableMessage",
+            ),
             (
                 UplinkStalled {
                     unacknowledged: 1,
@@ -503,6 +563,32 @@ mod tests {
             UplinkHeld { .. } => "uplinkHeld",
             UplinkInputHeld { .. } => "uplinkInputHeld",
         }
+    }
+
+    /// A peer's emote id and a server's error come at any length, and the rings bound events, not
+    /// bytes: such text is cut, at a character's boundary, and shows that it was.
+    #[test]
+    fn long_text_is_cut_and_marked() {
+        let urn = |text: String| {
+            let kind = EventKind::EmoteStarted {
+                subject_id: 1,
+                urn: text.into(),
+            };
+            serde_json::to_value(kind).unwrap()["urn"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let longest = "x".repeat(MAX_TEXT_BYTES);
+        assert_eq!(urn(longest.clone()), longest);
+
+        let cut = urn("x".repeat(5000));
+        assert_eq!(cut.len(), MAX_TEXT_BYTES);
+        assert!(cut.ends_with("x\u{2026}"), "{cut}");
+
+        let cut = urn("\u{44f}".repeat(5000));
+        assert!(cut.len() <= MAX_TEXT_BYTES, "{}", cut.len());
+        assert!(cut.ends_with("\u{44f}\u{2026}"), "{cut}");
     }
 
     /// The arms of [`tag_of`].

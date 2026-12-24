@@ -6,15 +6,16 @@ use bevy::prelude::*;
 mod console;
 #[cfg(test)]
 mod cost_tests;
-pub mod event;
-pub(crate) mod ring;
+mod event;
+mod ring;
 mod sink;
 
-pub use event::{DiagnosticEvent, EventKind, EventPage, EventQuery, Layer, Tier};
-pub use sink::{DiagnosticsSink, SinkStatus};
+pub use event::EventKind;
+pub(crate) use event::{serialize_wallet, EventQuery, Layer};
+pub use sink::DiagnosticsSink;
 
 /// Registers the diagnostics sink and its console commands and debug section.
-pub struct DiagnosticsPlugin;
+pub(crate) struct DiagnosticsPlugin;
 
 impl Plugin for DiagnosticsPlugin {
     fn build(&self, app: &mut App) {

@@ -215,6 +215,9 @@ pub(crate) struct PulseSession {
     /// handshake's initial state, then each teleport offered. A teleport into another realm is
     /// never owed: a realm the server never hears of would leave the avatar frozen in the old one.
     placed_realm: Option<String>,
+    /// The realm last announced on this connection, by a handshake or a teleport its driver took:
+    /// `placed_realm` runs ahead of it while a teleport waits.
+    announced_realm: Option<String>,
     state: Connection,
     /// The scene and grant the current listener handshake carried.
     grant_carried: Option<(String, pulse::SceneListenerGrant)>,
@@ -231,6 +234,19 @@ pub(crate) struct PulseSession {
     last_uplink: Option<UplinkSeen>,
 }
 
+/// The least time between two records of one budget's overruns. The server drops the inputs over its
+/// budget and keeps the peer for a while, so overruns can go on frame after frame.
+const OVERRUN_RECORD_SPACING_SECS: f64 = 1.0;
+
+/// How far one budget's overruns on this connection are recorded.
+#[derive(Clone, Copy, Default)]
+struct OverrunsRecorded {
+    /// The count last recorded.
+    count: u64,
+    /// When a rise may be recorded again.
+    next_at: f64,
+}
+
 /// An uplink report as [`observe_uplink`] saw it, and the plugin-clock times of the stall and the
 /// input hold it shows going on.
 #[derive(Clone, Copy, Default)]
@@ -242,6 +258,8 @@ struct UplinkSeen {
     input_held_since: f64,
     /// The driver's count of input holds before that one began.
     input_holds_before: u64,
+    /// The input budget's overruns, then the discrete budget's.
+    overruns: [OverrunsRecorded; 2],
 }
 
 /// Where the LSD realm key for the realm we're on is at — see `resolve_lsd_realm`.
@@ -571,6 +589,7 @@ impl PulseSession {
         // A new peer to the servers, with a full budget of its own; nothing waiting was meant
         // for it.
         self.pacer = DiscreteEventPacer::default();
+        self.announced_realm = None;
         // Its driver counts from zero, whatever ended the last connection: a pause or a grant
         // renewal drops a link without `lost_connection`.
         self.last_uplink = None;
@@ -715,8 +734,6 @@ pub struct PulsePlugin;
 impl Plugin for PulsePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(debug::PulseDebugPlugin);
-        // `DiagnosticsPlugin` makes the real one first; this only covers an app without it.
-        app.init_resource::<DiagnosticsSink>();
         app.add_event::<PlayerTeleported>();
         app.add_event::<SilenceProbe>();
         app.init_resource::<SilenceProbeBudget>();
@@ -905,6 +922,7 @@ fn connect_pulse(
         initial_realm: None,
         teleport_owed: false,
         placed_realm: None,
+        announced_realm: None,
         state: Connection::Down { respawn_at: 0.0 },
         grant_carried: None,
         grant_refused: false,
@@ -916,7 +934,7 @@ fn connect_pulse(
     diagnostics.record(
         None,
         EventKind::PulseSessionCreated {
-            host: config.transport.host.clone(),
+            host: config.transport.host.as_str().into(),
             port: config.transport.port,
             transport: if cfg!(target_arch = "wasm32") {
                 "webtransport"
@@ -1190,7 +1208,21 @@ fn release_paced(session: &mut PulseSession, now: f64) {
         return;
     };
     for frame in session.pacer.release(now) {
-        link.send(frame);
+        let teleport = frame.kind == FrameKind::Teleport;
+        // The pacer lets out the latest teleport alone: the one that set `placed_realm`. One within
+        // the realm announced is no news, and a scene may reposition the player every frame.
+        if link.send(frame) && teleport && session.announced_realm != session.placed_realm {
+            session.announced_realm.clone_from(&session.placed_realm);
+            if let Some(realm) = &session.announced_realm {
+                session.diagnostics.record(
+                    None,
+                    EventKind::PulseRealmAnnounced {
+                        realm: realm.as_str().into(),
+                        by: "teleport",
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -1217,6 +1249,9 @@ fn pump_pulse(
         .observe(session.diagnostics.detail_enabled());
     let now = time.elapsed_secs_f64();
     let in_world = in_world(&player);
+    // Ahead of the status, which may drop the link: what the driver last reported can be why the
+    // server ended the connection.
+    observe_uplink(session, now);
 
     // Version to announce in the handshake — our connect-time profile announce on Pulse. 0 until the
     // profile loads; the periodic announce (`profile::mod`) corrects it once available. Like that
@@ -1239,7 +1274,6 @@ fn pump_pulse(
             recovery.failure = Some(FailureKind::IdentityConflict);
         }
     }
-    observe_uplink(session, now);
     // Only a discarded grant changes which scene is listened; the rest is bookkeeping that must
     // not wake `update_listener_aoi` every frame.
     let tracked = grants.bypass_change_detection();
@@ -1598,7 +1632,7 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
                     None,
                     EventKind::PulseDisconnected {
                         code: reason.code(),
-                        reason: format!("{reason:?}"),
+                        reason: format!("{reason:?}").into(),
                         accepted: session.accepted,
                     },
                 );
@@ -1619,7 +1653,7 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
                 session.diagnostics.record(
                     None,
                     EventKind::PulseDriverFailed {
-                        error: error.clone(),
+                        error: error.as_str().into(),
                     },
                 );
                 lost_connection(session, sinks, Failure::Unreached, now);
@@ -1771,11 +1805,12 @@ fn drive_connection(
                         );
                         // The realm the handshake's initial state carries is announced now that
                         // it went out, not when signing started: a failed signing sends none.
-                        if let Some(realm) = &session.initial_realm {
+                        session.announced_realm.clone_from(&session.initial_realm);
+                        if let Some(realm) = &session.announced_realm {
                             session.diagnostics.record(
                                 None,
                                 EventKind::PulseRealmAnnounced {
-                                    realm: realm.clone(),
+                                    realm: realm.as_str().into(),
                                     by: "handshake",
                                 },
                             );
@@ -1786,9 +1821,10 @@ fn drive_connection(
                     }
                     Err(err) => {
                         warn!("pulse: failed to build handshake: {err}");
-                        session
-                            .diagnostics
-                            .record(None, EventKind::PulseHandshakeNotBuilt { error: err });
+                        session.diagnostics.record(
+                            None,
+                            EventKind::PulseHandshakeNotBuilt { error: err.into() },
+                        );
                         lost_connection(session, sinks, Failure::HandshakeFailed, now);
                     }
                 }
@@ -1845,7 +1881,7 @@ fn drain_inbound(
                     session.diagnostics.record(
                         None,
                         EventKind::UndecodableMessage {
-                            error: err.to_string(),
+                            error: err.to_string().into(),
                         },
                     );
                 }
@@ -2000,7 +2036,8 @@ fn bridge_profile_version(
 }
 
 /// Records what changed in the driver's uplink report since the last pass: a rise in the servers'
-/// budget overruns always, and with detail on the stalls, holds and input holds.
+/// budget overruns always, at most once a second for each budget, and with detail on the stalls,
+/// holds and input holds.
 fn observe_uplink(session: &mut PulseSession, now: f64) {
     let Some(latest) = session.link.as_ref().and_then(|link| link.uplink()) else {
         return;
@@ -2010,25 +2047,23 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
     let mut stalled_since = seen.stalled_since;
     let mut input_held_since = seen.input_held_since;
     let mut input_holds_before = seen.input_holds_before;
+    let mut overruns = seen.overruns;
     let sink = &session.diagnostics;
-    for (budget, before, after) in [
-        (
-            "input",
-            previous.input_budget_overruns,
-            latest.input_budget_overruns,
-        ),
-        (
-            "discrete",
-            previous.discrete_budget_overruns,
-            latest.discrete_budget_overruns,
-        ),
-    ] {
-        if after > before {
+    let counts = [
+        ("input", latest.input_budget_overruns),
+        ("discrete", latest.discrete_budget_overruns),
+    ];
+    for (recorded, (budget, count)) in overruns.iter_mut().zip(counts) {
+        if count > recorded.count && now >= recorded.next_at {
+            *recorded = OverrunsRecorded {
+                count,
+                next_at: now + OVERRUN_RECORD_SPACING_SECS,
+            };
             sink.record(
                 None,
                 EventKind::PulseServerBudgetOverrun {
                     budget,
-                    overruns: after,
+                    overruns: count,
                 },
             );
         }
@@ -2097,6 +2132,7 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
         stalled_since,
         input_held_since,
         input_holds_before,
+        overruns,
     });
 }
 
@@ -2234,7 +2270,7 @@ fn on_handshake_response(
         None,
         EventKind::PulseHandshakeAnswered {
             success,
-            error: error.clone(),
+            error: error.as_deref().map(Into::into),
             features: session.server_features,
         },
     );
@@ -2834,7 +2870,7 @@ fn send_teleport_at(session: &mut PulseSession, realm: &CurrentRealm, world: Vec
                 session.diagnostics.record(
                     None,
                     EventKind::PulseTeleportOwed {
-                        realm: realm_name.clone(),
+                        realm: realm_name.as_str().into(),
                     },
                 );
             }
@@ -2849,9 +2885,6 @@ fn send_teleport_at(session: &mut PulseSession, realm: &CurrentRealm, world: Vec
         }
     };
     let (parcel_index, local) = encoded;
-    // A teleport within the realm placed announces nothing: a scene may reposition the player
-    // every frame.
-    let another_realm = session.placed_realm.as_deref() != Some(realm_name.as_str());
     session.placed_realm = Some(realm_name.clone());
 
     let teleport = pulse::TeleportRequest {
@@ -2869,15 +2902,6 @@ fn send_teleport_at(session: &mut PulseSession, realm: &CurrentRealm, world: Vec
         reliability: PulseReliability::Reliable,
         kind: FrameKind::Teleport,
     });
-    if another_realm {
-        session.diagnostics.record(
-            None,
-            EventKind::PulseRealmAnnounced {
-                realm: realm_name.clone(),
-                by: "teleport",
-            },
-        );
-    }
     debug!("pulse: teleport queued (realm {realm_name}, parcel {parcel_index})");
 }
 

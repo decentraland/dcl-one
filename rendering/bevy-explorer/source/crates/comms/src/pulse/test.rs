@@ -3,7 +3,10 @@ use std::collections::HashSet;
 use alloy_core::primitives::Address;
 use dcl_component::proto_components::pulse;
 
-use super::*;
+use super::{
+    peers::{ConnectionCounters, PeerCounters, PendingResync},
+    *,
+};
 use crate::diagnostics::EventKind;
 
 const SUBJECT: u32 = 42;
@@ -3438,7 +3441,7 @@ fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
                 wallet(),
                 EventKind::PeerJoined {
                     subject_id: SUBJECT,
-                    realm: String::new(),
+                    realm: "".into(),
                     parcel: [10, 20],
                     profile_version: 7,
                 }
@@ -3621,14 +3624,14 @@ fn a_leave_and_a_teleport_are_observed() {
                 wallet(),
                 EventKind::PeerTeleported {
                     subject_id: SUBJECT,
-                    realm: "home".to_owned(),
+                    realm: "home".into(),
                 }
             ),
             (
                 wallet(),
                 EventKind::PeerTeleported {
                     subject_id: SUBJECT,
-                    realm: "away".to_owned(),
+                    realm: "away".into(),
                 }
             ),
             (
@@ -3658,7 +3661,7 @@ fn emotes_and_a_profile_announcement_are_observed() {
                 wallet(),
                 EventKind::EmoteStarted {
                     subject_id: SUBJECT,
-                    urn: "wave".to_owned(),
+                    urn: "wave".into(),
                 }
             ),
             (
@@ -3700,7 +3703,7 @@ fn a_replacement_and_a_replay_are_observed_as_what_they_count_as() {
             wallet(),
             EventKind::PeerJoined {
                 subject_id: 2,
-                realm: "away".to_owned(),
+                realm: "away".into(),
                 parcel: [10, 20],
                 profile_version: 3,
             }
@@ -3786,6 +3789,66 @@ fn a_reused_subject_id_is_observed_as_a_leave_and_a_join() {
                 (address, EventKind::PeerJoined { subject_id: SUBJECT, .. }) if *address == other()
             ),
             "with_leave {with_leave}: {observations:?}"
+        );
+    }
+}
+
+/// When the state that ended a peer's movement was lost, the server answers the probe with a full
+/// state newer than the one held: that is the probe's answer, applied as any full state is.
+#[test]
+fn a_newer_full_state_answers_the_probe() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    decoder.observe(true);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 5, probed).is_some());
+    decoder.take_observations();
+    let events = decoder.handle_at(
+        player_state_full(6, 1100, 4.0),
+        probed + Duration::from_millis(120),
+    );
+    assert_eq!(only_receipt(&events).kind, PulseSampleKind::Full);
+    assert_eq!(
+        decoder.take_observations(),
+        [(
+            wallet(),
+            EventKind::ProbeAnswered {
+                subject_id: SUBJECT,
+                sequence: 6,
+                waited_ms: 120,
+            }
+        )]
+    );
+    let peer = decoder.peer(wallet(), probed).unwrap();
+    assert_eq!(peer.probe_out_ms, None);
+    assert_eq!(peer.counters.full_states_applied, 1);
+}
+
+/// An emote's state ends the silence a probe asked about without being its answer, whether it is
+/// newer than the state held or older.
+#[test]
+fn an_emotes_state_is_not_observed_as_a_probes_answer() {
+    for sequence in [4, 6] {
+        let now = Instant::now();
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+        decoder.observe(true);
+
+        let probed = now + LINK_SILENCE_HOLD;
+        assert!(send_probe(&mut decoder, 5, probed).is_some());
+        decoder.take_observations();
+        decoder.handle_at(
+            emote_started(sequence, 1100, "wave", 4.0),
+            probed + Duration::from_millis(120),
+        );
+        let observations = decoder.take_observations();
+        assert!(
+            !observations
+                .iter()
+                .any(|(_, kind)| matches!(kind, EventKind::ProbeAnswered { .. })),
+            "sequence {sequence}: {observations:?}"
         );
     }
 }

@@ -4,7 +4,7 @@ use common::util::AsH160;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use serde_json::json;
 
-use crate::pulse::transport::UplinkSnapshot;
+use crate::pulse::{peers::PeerSnapshot, transport::UplinkSnapshot};
 
 pub(super) struct PulseDebugPlugin;
 
@@ -37,7 +37,6 @@ impl Plugin for PulseDebugPlugin {
             .add_console_command::<PulseState, _>(pulse_state)
             .add_console_command::<PulseLookup, _>(pulse_lookup)
             .add_console_command::<PulsePeers, _>(pulse_peers)
-            .add_console_command::<PulsePeer, _>(pulse_peer)
             .add_debug_section(DebugSection {
                 title: "Pulse",
                 query: "/pulse_state",
@@ -79,7 +78,7 @@ impl Plugin for PulseDebugPlugin {
 #[derive(Resource, Default)]
 struct PeerLookup(Option<Address>);
 
-/// Select the remote wallet whose Pulse emote stream to inspect.
+/// Select the wallet whose peer and emote `/pulse_state` describes.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/pulse_lookup")]
 struct PulseLookup {
@@ -130,18 +129,20 @@ fn pulse_state(
                     .sum::<u64>()
             })
             .unwrap_or_default();
-        let emote = lookup.0.map(|wallet| {
-            match session.as_ref().and_then(|s| s.decoder.emote_of(wallet)) {
-                None => "peer not present",
-                Some(None) => "not emoting",
-                Some(Some(urn)) => urn,
-            }
+        let peer = lookup.0.and_then(|wallet| {
+            session
+                .as_ref()
+                .and_then(|s| s.decoder.peer(wallet, Instant::now()))
         });
+        let emote = lookup.0.map(|_| emote_text(peer.as_ref()));
         let connection = session
             .as_deref()
             .ok_or("Pulse is not configured")
             .and_then(|s| s.connection_enabled(no_render.is_some()));
-        let mut unavailable = json!({"emote": "Select a peer wallet to inspect its emote"});
+        let mut unavailable = json!({
+            "emote": "Select a peer wallet to inspect its emote",
+            "peer": lookup.0.map_or("Select a peer wallet to inspect it", |_| "Peer not known"),
+        });
         if let Err(reason) = connection {
             unavailable["connectionEnabled"] = json!(reason);
         }
@@ -161,10 +162,19 @@ fn pulse_state(
             "pendingResyncs": session.as_ref().map_or(0, |s| s.decoder.pending_resync.len()),
             "peers": session.as_ref().map_or(0, |s| s.decoder.wallets.len()),
             "connection": session.as_ref().map(|s| s.decoder.connection_counters()),
-            "wallet": lookup.0.map(|wallet| format!("{wallet:#x}")), "emote": emote, "uplink": uplink,
+            "wallet": lookup.0.map(|wallet| format!("{wallet:#x}")), "peer": peer, "emote": emote,
+            "uplink": uplink,
             "sceneAnimation": scene_animation.0,
             "unavailable": unavailable,
         }).to_string());
+    }
+}
+
+/// The selected peer's emote in words.
+fn emote_text(peer: Option<&PeerSnapshot>) -> &str {
+    match peer {
+        Some(peer) if peer.present => peer.emote.as_deref().unwrap_or("not emoting"),
+        _ => "peer not present",
     }
 }
 
@@ -233,43 +243,6 @@ fn pulse_peers_json(decoder: &PulseDecoder, now: Instant) -> serde_json::Value {
         "connection": decoder.connection_counters(),
         "peers": decoder.peers(now),
     })
-}
-
-/// Describe one Pulse peer, held or lately departed, by wallet.
-#[derive(clap::Parser, ConsoleCommand)]
-#[command(name = "/pulse_peer")]
-struct PulsePeer {
-    wallet: String,
-}
-
-fn pulse_peer(mut input: ConsoleCommand<PulsePeer>, session: Option<Res<PulseSession>>) {
-    let Some(Ok(command)) = input.take() else {
-        return;
-    };
-    let Some(wallet) = command.wallet.as_h160() else {
-        input.reply_failed("Expected a wallet address");
-        return;
-    };
-    let reply = session
-        .as_deref()
-        .ok_or("Pulse is not configured")
-        .and_then(|session| pulse_peer_json(&session.decoder, wallet, Instant::now()));
-    match reply {
-        Ok(peer) => input.reply_ok(peer.to_string()),
-        Err(reason) => input.reply_failed(reason),
-    }
-}
-
-/// The `/pulse_peer` reply for `wallet`.
-fn pulse_peer_json(
-    decoder: &PulseDecoder,
-    wallet: Address,
-    now: Instant,
-) -> Result<serde_json::Value, &'static str> {
-    decoder
-        .peer(wallet, now)
-        .map(|peer| json!(peer))
-        .ok_or("peer not known")
 }
 
 #[derive(clap::ValueEnum, Clone)]
@@ -455,16 +428,61 @@ mod tests {
     }
 
     #[test]
-    fn pulse_peer_describes_one_wallet_or_says_it_is_not_known() {
+    fn the_selected_peers_emote_is_put_in_words() {
         let now = Instant::now();
         let decoder = decoder_with_one_join(now);
+        let mut peer = decoder.peer(WALLET.parse().unwrap(), now).unwrap();
 
-        let peer = pulse_peer_json(&decoder, WALLET.parse().unwrap(), now).unwrap();
-        assert_eq!(peer["wallet"], "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd");
-        assert_eq!(peer["counters"]["joins"], 1);
+        assert_eq!(emote_text(None), "peer not present");
+        assert_eq!(emote_text(Some(&peer)), "not emoting");
+        peer.emote = Some("wave".to_owned());
+        assert_eq!(emote_text(Some(&peer)), "wave");
+        // Departed: still described, with what was counted for it.
+        peer.present = false;
+        peer.emote = None;
+        assert_eq!(emote_text(Some(&peer)), "peer not present");
+    }
+
+    /// The panel's selector and `/pulse_state`, as a tester drives them.
+    #[test]
+    fn pulse_state_describes_the_peer_looked_up() {
+        use std::sync::{mpsc, Arc};
+
+        use bevy_console::ConsoleCommandEntered;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            console::ConsolePlugin {
+                add_bevy_console: false,
+            },
+            PulseDebugPlugin,
+        ))
+        .init_resource::<crate::global_crdt::PulseCarriesSceneAnimation>();
+        app.update();
+        let mut run = |name: &str, args: &[&str]| {
+            let (tx, rx) = mpsc::channel();
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: name.into(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+            });
+            app.update();
+            rx.try_recv().expect("the command replies").unwrap()
+        };
+
+        let state: serde_json::Value = serde_json::from_str(&run("/pulse_state", &[])).unwrap();
+        assert_eq!(state["peer"], serde_json::Value::Null);
         assert_eq!(
-            pulse_peer_json(&decoder, Address::repeat_byte(0x09), now),
-            Err("peer not known")
+            state["unavailable"]["peer"],
+            "Select a peer wallet to inspect it"
         );
+
+        run("/pulse_lookup", &[WALLET]);
+        let state: serde_json::Value = serde_json::from_str(&run("/pulse_state", &[])).unwrap();
+        assert_eq!(state["wallet"], WALLET.to_lowercase());
+        assert_eq!(state["peer"], serde_json::Value::Null);
+        assert_eq!(state["unavailable"]["peer"], "Peer not known");
+        assert_eq!(state["emote"], "peer not present");
     }
 }

@@ -52,6 +52,7 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         initial_realm: None,
         teleport_owed: false,
         placed_realm: None,
+        announced_realm: None,
         grant_carried: None,
         grant_refused: false,
         held_peers: BTreeMap::new(),
@@ -2958,7 +2959,9 @@ fn only_a_teleport_into_another_realm_announces_it() {
     let mut harness = Harness::player(Connection::Established);
 
     harness.teleport_to(standing_in(1));
+    harness.drain_at(1.0);
     harness.teleport_to(standing_in(2));
+    harness.drain_at(2.0);
     let announced = events_of(&harness, "pulseRealmAnnounced");
     let [first] = announced.as_slice() else {
         panic!("{announced:#?}")
@@ -2968,12 +2971,68 @@ fn only_a_teleport_into_another_realm_announces_it() {
 
     harness.world.insert_resource(realm("away"));
     harness.teleport_to(standing_in(3));
+    harness.drain_at(3.0);
     let announced = events_of(&harness, "pulseRealmAnnounced");
     let [_, second] = announced.as_slice() else {
         panic!("{announced:#?}")
     };
     assert_eq!(second["realm"], "away");
     assert_eq!(second["by"], "teleport");
+}
+
+/// A teleport made while the handshake is in flight waits for the acceptance. If none comes, the
+/// server never heard of the realm, and the history does not say it did.
+#[test]
+fn a_teleport_that_never_goes_out_announces_no_realm() {
+    let mut harness = Harness::player(Connection::AwaitingResponse { timeout_at: 5.0 });
+    harness.teleport_to(standing_in(1));
+    harness.drain_at(2.0);
+    harness.pump_at(6.0);
+
+    assert_eq!(events_of(&harness, "pulseHandshakeTimedOut").len(), 1);
+    assert!(events_of(&harness, "pulseRealmAnnounced").is_empty());
+}
+
+/// A teleport into another realm that a newer one replaces before it goes out announces nothing:
+/// back in the realm the server holds the player in, there is nothing new to announce either.
+#[test]
+fn a_realm_left_before_its_teleport_went_out_is_not_announced() {
+    let mut harness = Harness::player(Connection::Established);
+    harness.teleport_to(standing_in(1));
+    harness.drain_at(1.0);
+
+    harness.world.insert_resource(realm("away"));
+    harness.teleport_to(standing_in(2));
+    harness.world.insert_resource(realm(HOME));
+    harness.teleport_to(standing_in(3));
+    harness.drain_at(2.0);
+
+    let announced = events_of(&harness, "pulseRealmAnnounced");
+    let [only] = announced.as_slice() else {
+        panic!("{announced:#?}")
+    };
+    assert_eq!(only["realm"], HOME);
+}
+
+/// A scene can move the player across the grid's edge again and again, so a teleport owed is a
+/// detail event: the black box keeps its history.
+#[test]
+fn a_teleport_owed_is_recorded_only_while_detail_is_on() {
+    let outside = Vec3::new(1_000_000.0, 1.0, 0.0);
+    let mut harness = Harness::player(Connection::Established);
+    harness.teleport_to(outside);
+    assert!(harness.session().teleport_owed);
+    assert!(events_of(&harness, "pulseTeleportOwed").is_empty());
+
+    harness.teleport_to(standing_in(1));
+    harness.session().diagnostics.set_detail(true);
+    harness.teleport_to(outside);
+    let owed = events_of(&harness, "pulseTeleportOwed");
+    let [event] = owed.as_slice() else {
+        panic!("{owed:#?}")
+    };
+    assert_eq!(event["realm"], HOME);
+    assert_eq!(event["tier"], "detail");
 }
 
 #[test]
@@ -3076,6 +3135,61 @@ fn an_overrun_is_recorded_even_with_detail_off() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[1]["budget"], "discrete");
     assert_eq!(events[1]["overruns"], 1);
+}
+
+/// The server ends a connection for the overrun the driver reported just before: the history has
+/// both, the cause first.
+#[test]
+fn an_overrun_reported_as_the_server_disconnects_is_recorded() {
+    let mut harness = Harness::established(1.0);
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            input_budget_overruns: 3,
+            ..default()
+        },
+    );
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::InputRateExceeded,
+    ));
+    harness.pump_at(2.0);
+
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseServerBudgetOverrun", "budget": "input", "overruns": 3}),
+            serde_json::json!({"kind": "pulseDisconnected", "code": 9}),
+        ],
+    );
+}
+
+/// The server drops the inputs over its budget and keeps the peer for a while, so overruns can go
+/// on frame after frame: a budget's are recorded at most once a second, with the count reached.
+#[test]
+fn overruns_that_go_on_are_recorded_once_a_second() {
+    let mut harness = Harness::established(1.0);
+    for frame in 1..=60_u32 {
+        report_uplink(
+            &mut harness,
+            UplinkSnapshot {
+                input_budget_overruns: frame.into(),
+                ..default()
+            },
+        );
+        harness.pump_at(2.0 + f64::from(frame) / 40.0);
+    }
+    let overruns: Vec<_> = events_of(&harness, "pulseServerBudgetOverrun")
+        .iter()
+        .map(|event| event["overruns"].as_u64().unwrap())
+        .collect();
+    assert_eq!(overruns, [1, 41]);
+
+    // The rest is recorded once the second is over, though the count rises no further.
+    harness.pump_at(5.0);
+    let last = events_of(&harness, "pulseServerBudgetOverrun")
+        .pop()
+        .unwrap();
+    assert_eq!(last["overruns"], 60);
 }
 
 /// A new connection's driver counts from zero: its first report is not compared with the last

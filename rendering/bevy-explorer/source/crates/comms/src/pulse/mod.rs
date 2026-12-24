@@ -35,7 +35,6 @@ pub(crate) mod movement_pacing;
 pub use movement_pacing::{REGULAR_SPACING_SECONDS, REST_SPEED};
 pub mod pacing;
 mod peers;
-pub use peers::{ConnectionCounters, PeerCounters, PeerSnapshot, PendingResync};
 pub mod plugin;
 pub mod reconnect;
 pub mod transport;
@@ -1194,13 +1193,6 @@ impl PulseDecoder {
         }]
     }
 
-    /// The emote playing on `wallet`'s avatar, by urn, as its subject's emote track holds it:
-    /// `None` when the wallet is not held, `Some(None)` when it plays none. For the debug panel.
-    fn emote_of(&self, wallet: Address) -> Option<Option<&str>> {
-        let subject = self.subjects.get(self.wallets.get(&wallet)?)?;
-        Some(subject.emote.active.as_ref().map(|(urn, _)| urn.as_str()))
-    }
-
     /// Replace a known subject's baseline from a server-supplied full state, if it is newer than the
     /// one held: a higher sequence, or for an emote event an equal one too ([`FullKind`]). Older
     /// states preserve the baseline, realm and outstanding resync without emitting events.
@@ -1223,8 +1215,12 @@ impl PulseDecoder {
             return Vec::new();
         };
 
-        // A silent subject's server answers a probe with its current state, at the sequence held.
-        let probed_at = subject.probed_at.take();
+        // Any state ends the silence a probe asked about. The server's answer to one is a plain
+        // full state: newer than the one held if that was not its latest, else at the same sequence.
+        let probed_at = subject
+            .probed_at
+            .take()
+            .filter(|_| matches!(kind, FullKind::Refresh));
         let previous_seq = subject.last_seq;
         let newer = match kind {
             FullKind::Refresh | FullKind::Teleport(_) => sequence > subject.last_seq,
@@ -1261,6 +1257,8 @@ impl PulseDecoder {
         if seq > previous_seq {
             if let Some(retry) = self.pending_resync.remove(&subject_id) {
                 self.resync_answered(subject_id, seq, retry.requested_at, true);
+            } else if let Some(sent_at) = probed_at {
+                self.probe_answered(subject_id, seq, sent_at);
             }
         }
         let movement = self.movement_for(subject_id);
@@ -1619,7 +1617,7 @@ impl PulseDecoder {
         for wallet in &wallets {
             self.ledger.depart(*wallet, now);
         }
-        self.ledger.connection = ConnectionCounters::default();
+        self.ledger.connection = peers::ConnectionCounters::default();
         wallets
     }
 

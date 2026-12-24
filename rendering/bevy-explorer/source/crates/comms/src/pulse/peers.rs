@@ -5,7 +5,8 @@
 //! Counters follow the wallet, not the subject id: the server hands a freed id to another wallet,
 //! and a newer session of a wallet comes under another id. A departed wallet keeps its counters for
 //! [`DEPARTED_KEEP`], so one that rejoins resumes them, and at most [`MAX_DEPARTED`] departed
-//! wallets are kept. Counter names follow comms-e2e's `PulseView` where they mean the same thing.
+//! wallets are kept. They count what the decoder made of messages, not the messages, so they are
+//! not comms-e2e's `PulseView` counters, even where a name is the same.
 //!
 //! While diagnostics detail is on, the decoder also observes what each peer went through (joins,
 //! leaves, teleports, gaps, resyncs and probes and how long their answers took, emotes, profile
@@ -20,10 +21,10 @@ use alloy_core::primitives::Address;
 use bevy::math::Vec3;
 use bevy::platform::time::Instant;
 use dcl_component::proto_components::pulse;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 use super::{PulseDecoder, PulseEvent, PulseSampleKind, Subject};
-use crate::diagnostics::EventKind;
+use crate::diagnostics::{serialize_wallet, EventKind};
 
 /// How long a departed wallet keeps its counters.
 const DEPARTED_KEEP: Duration = Duration::from_secs(600);
@@ -35,7 +36,7 @@ const MAX_DEPARTED: usize = 1024;
 /// replay, not as a delta.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PeerCounters {
+pub(crate) struct PeerCounters {
     /// Joins the server announced, a newer session's included. A teleport into another realm,
     /// announced downstream like a join, counts as a teleport.
     pub joins: u32,
@@ -67,7 +68,7 @@ pub struct PeerCounters {
 /// ([`PulseDecoder::reset`]).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConnectionCounters {
+pub(crate) struct ConnectionCounters {
     /// Every server message the decoder was handed.
     pub messages_received: u64,
     /// States, full or delta, for a subject not held; other messages for one are not counted.
@@ -80,7 +81,7 @@ pub struct ConnectionCounters {
 /// A resync waiting on its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PendingResync {
+pub(crate) struct PendingResync {
     /// Since the first request.
     pub waited_ms: u64,
     /// Requests sent, the first included.
@@ -91,9 +92,9 @@ pub struct PendingResync {
 /// `counters` is `None` for a departed peer.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PeerSnapshot {
+pub(crate) struct PeerSnapshot {
     /// Lowercase `0x` hex, as `/pulse_state` writes wallets.
-    #[serde(serialize_with = "lowercase_hex")]
+    #[serde(serialize_with = "serialize_wallet")]
     pub wallet: Address,
     pub present: bool,
     pub subject_id: Option<u32>,
@@ -111,10 +112,6 @@ pub struct PeerSnapshot {
     pub probe_out_ms: Option<u64>,
     pub emote: Option<String>,
     pub counters: PeerCounters,
-}
-
-fn lowercase_hex<S: Serializer>(wallet: &Address, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(&format_args!("{wallet:#x}"))
 }
 
 /// The counters of every wallet held or lately departed, and the connection's.
@@ -261,7 +258,7 @@ fn millis(duration: Duration) -> u64 {
 impl PulseDecoder {
     /// Every peer held, ordered by wallet, then every peer departed within the last
     /// [`DEPARTED_KEEP`], ordered by wallet.
-    pub fn peers(&self, now: Instant) -> Vec<PeerSnapshot> {
+    pub(crate) fn peers(&self, now: Instant) -> Vec<PeerSnapshot> {
         let mut held: Vec<Address> = self.wallets.keys().copied().collect();
         held.sort_unstable();
         let mut departed: Vec<Address> = self.ledger.departed.iter().copied().collect();
@@ -273,7 +270,7 @@ impl PulseDecoder {
     }
 
     /// `wallet` as held, or as it departed within the last [`DEPARTED_KEEP`].
-    pub fn peer(&self, wallet: Address, now: Instant) -> Option<PeerSnapshot> {
+    pub(crate) fn peer(&self, wallet: Address, now: Instant) -> Option<PeerSnapshot> {
         let held = self
             .wallets
             .get(&wallet)
@@ -332,7 +329,7 @@ impl PulseDecoder {
         }
     }
 
-    pub fn connection_counters(&self) -> ConnectionCounters {
+    pub(crate) fn connection_counters(&self) -> ConnectionCounters {
         self.ledger.connection
     }
 
@@ -343,7 +340,7 @@ impl PulseDecoder {
 
     /// Start or stop observing what each peer goes through, for the diagnostics stream. Stopping
     /// drops whatever was buffered and frees the buffer; starting again keeps what is buffered.
-    pub fn observe(&mut self, on: bool) {
+    pub(crate) fn observe(&mut self, on: bool) {
         if on != self.ledger.observations.is_some() {
             self.ledger.observations = on.then(Vec::new);
         }
@@ -351,7 +348,7 @@ impl PulseDecoder {
 
     /// What was observed since the last call, oldest first, each with the wallet it is about.
     /// Empty while not observing.
-    pub fn take_observations(&mut self) -> Vec<(Address, EventKind)> {
+    pub(crate) fn take_observations(&mut self) -> Vec<(Address, EventKind)> {
         self.ledger
             .observations
             .as_mut()
@@ -382,9 +379,9 @@ impl PulseDecoder {
             });
     }
 
-    /// A state that came in answered the probe sent at `sent_at`, with `subject_id` at `seq`: a
-    /// delta while no resync waited, or a full state with nothing newer. The wait runs to when the
-    /// transport read the state.
+    /// A state that came in while no resync waited answered the probe sent at `sent_at`, with
+    /// `subject_id` at `seq`: a delta, or a full state, newer than the one held or not. The wait
+    /// runs to when the transport read the state.
     pub(super) fn probe_answered(&mut self, subject_id: u32, seq: u32, sent_at: Instant) {
         let Some(subject) = self.subjects.get(&subject_id) else {
             return;
@@ -473,14 +470,14 @@ impl PulseDecoder {
                     ));
                     EventKind::PeerJoined {
                         subject_id,
-                        realm: realm.to_string(),
+                        realm: (**realm).into(),
                         parcel: [parcel.x, parcel.y],
                         profile_version: self.subjects.get(&subject_id)?.profile_version,
                     }
                 }
                 PulseSampleKind::Teleport => EventKind::PeerTeleported {
                     subject_id: subject_of(address)?,
-                    realm: realm.to_string(),
+                    realm: (**realm).into(),
                 },
                 _ => return None,
             },
@@ -494,7 +491,7 @@ impl PulseDecoder {
             },
             PulseEvent::EmoteStart { address, urn, .. } => EventKind::EmoteStarted {
                 subject_id: subject_of(address)?,
-                urn: urn.clone(),
+                urn: urn.as_str().into(),
             },
             PulseEvent::EmoteStop {
                 address, completed, ..
