@@ -540,10 +540,11 @@ impl Host {
         self.queued_total.load(Ordering::Relaxed)
     }
 
-    /// The peer with the most of those bytes, and how many.
+    /// The peer with the most of those bytes, and how many. `None` when there are none.
     pub(super) fn longest_queue(&self) -> Option<(PeerId, usize)> {
         let (slot, queue) = (self.queues.iter().enumerate()).max_by_key(|(_, q)| q.bytes())?;
-        Some((PeerId::try_from(slot).ok()?, queue.bytes()))
+        let bytes = queue.bytes();
+        (bytes > 0).then_some((PeerId::try_from(slot).ok()?, bytes))
     }
 
     /// Disconnects `peer` with a code clients reconnect after, to the current states. ENet frees

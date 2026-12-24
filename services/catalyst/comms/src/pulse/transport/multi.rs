@@ -14,6 +14,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 /// Bytes the reliable messages of all peers, on both transports, may take while they wait: a
 /// quarter of the memory a Pulse process is given.
 const MAX_QUEUED_BYTES: usize = 128 * 1024 * 1024;
+/// How long the queue of an ended WebTransport session, which its own thread frees, may keep the
+/// total passed before the next peer is ended. It takes milliseconds.
+const RELEASE_TIME: Duration = Duration::from_secs(1);
 
 pub struct Transports {
     enet: Host,
@@ -22,6 +25,8 @@ pub struct Transports {
     enet_capacity: u32,
     silence: RelaySilence,
     max_queued_bytes: usize,
+    /// Since when only queues that are being freed keep the total passed.
+    releasing_since: Option<Instant>,
 }
 
 impl Transports {
@@ -33,6 +38,7 @@ impl Transports {
             enet_capacity,
             silence: RelaySilence::default(),
             max_queued_bytes: MAX_QUEUED_BYTES,
+            releasing_since: None,
         }
     }
 
@@ -49,6 +55,7 @@ impl Transports {
             enet_capacity,
             silence: RelaySilence::default(),
             max_queued_bytes: MAX_QUEUED_BYTES,
+            releasing_since: None,
         }
     }
 
@@ -139,17 +146,31 @@ impl Transports {
     /// frees the most, and a peer that keeps up has a short one.
     fn end_longest_queue_past_the_total(&mut self) {
         let sessions = self.wt.as_ref().map(WtHost::queues);
-        let queued = self.enet.queued_bytes() + sessions.map_or(0, SessionQueues::bytes);
-        if queued <= self.max_queued_bytes {
+        let enet = self.enet.queued_bytes();
+        if enet + sessions.map_or(0, SessionQueues::bytes) <= self.max_queued_bytes {
+            self.releasing_since = None;
             return;
         }
+        let live = sessions.map_or_else(Vec::new, SessionQueues::live);
+        let live_bytes: usize = live.iter().map(|(_, bytes)| bytes).sum();
+        if enet + live_bytes <= self.max_queued_bytes {
+            let since = *self.releasing_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < RELEASE_TIME {
+                return;
+            }
+        }
+        self.releasing_since = None;
+        let longest = live.into_iter().max_by_key(|&(_, bytes)| bytes);
         let peer = self.enet.longest_queue();
-        let session = sessions.and_then(|queues| Some((queues, queues.longest()?)));
-        match (peer, session) {
-            (Some((_, bytes)), Some((queues, (id, more)))) if more > bytes => queues.abandon(id),
-            (Some((peer, _)), _) => self.enet.abandon(peer),
-            (None, Some((queues, (id, _)))) => queues.abandon(id),
-            (None, None) => {}
+        match (sessions, longest) {
+            (Some(queues), Some((id, bytes))) if bytes > peer.map_or(0, |(_, most)| most) => {
+                queues.abandon(id);
+            }
+            _ => {
+                if let Some((peer, _)) = peer {
+                    self.enet.abandon(peer);
+                }
+            }
         }
     }
 
@@ -459,19 +480,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async move {
             let (mut transports, connected) = testing::connect(listening, 2).await;
-            let mut native = rusty_enet::Host::new(
-                std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
-                rusty_enet::HostSettings::default(),
-            )
-            .unwrap();
-            let address = transports.enet.local_addr().unwrap();
-            native.connect(address, 3, 0).unwrap();
-            let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
-            while transports.peer_rtt(0).is_none() {
-                assert!(Instant::now() < deadline, "ENet connect timed out");
-                native.service().unwrap();
-                transports.service().await.unwrap();
-            }
+            let _native = connect_native(&mut transports).await;
             let (long, short) = (connected[0].0, connected[1].0);
             let web = FRAME + STREAM_HEADER_SIZE + QUEUED_FRAME_OVERHEAD;
             let enet = FRAME + PACKET_OVERHEAD;
@@ -494,6 +503,123 @@ mod tests {
             assert!(connected[1].1.close_reason().is_none());
             assert!(!left(&mut transports, short).await);
         });
+    }
+
+    /// Connects a client on ENet, which gets slot 0 and acknowledges nothing after that.
+    async fn connect_native(transports: &mut Transports) -> rusty_enet::Host<std::net::UdpSocket> {
+        let mut native = rusty_enet::Host::new(
+            std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+            rusty_enet::HostSettings::default(),
+        )
+        .unwrap();
+        let address = transports.enet.local_addr().unwrap();
+        native.connect(address, 3, 0).unwrap();
+        let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+        while transports.peer_rtt(0).is_none() {
+            assert!(Instant::now() < deadline, "ENet connect timed out");
+            native.service().unwrap();
+            transports.service().await.unwrap();
+        }
+        native
+    }
+
+    #[test]
+    fn past_the_total_the_only_queue_is_ended_once() {
+        ends_one_session(1, false);
+    }
+
+    #[test]
+    fn past_the_total_one_of_four_equal_queues_is_ended() {
+        ends_one_session(4, false);
+    }
+
+    #[test]
+    fn past_the_total_one_of_the_equal_queues_of_both_transports_is_ended() {
+        ends_one_session(3, true);
+    }
+
+    /// Fills equal queues, for `sessions` and with `native` for a peer on ENet, that pass the total
+    /// by half of one. A session gives its queue back a moment after it is ended, and until then
+    /// nobody else is ended for the same bytes.
+    fn ends_one_session(sessions: usize, native: bool) {
+        const FRAME: usize = 32;
+        const WEB: usize = FRAME + STREAM_HEADER_SIZE + QUEUED_FRAME_OVERHEAD;
+        const QUEUE: usize = 20_000 * WEB;
+        let listening = testing::listen(sessions);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, sessions).await;
+            let mut queues: Vec<_> = connected.iter().map(|(id, _)| (*id, WEB)).collect();
+            let mut _client = None;
+            if native {
+                _client = Some(connect_native(&mut transports).await);
+                queues.push((0, FRAME + PACKET_OVERHEAD));
+            }
+            let mut total = 0;
+            for (peer, cost) in queues {
+                for _ in 0..QUEUE / cost {
+                    let packet = Packet::reliable(0, vec![7; FRAME]);
+                    assert!(transports.send(peer, packet).await.unwrap());
+                    total += cost;
+                }
+            }
+            let queued = |transports: &Transports| {
+                transports.enet.queued_bytes() + transports.wt.as_ref().unwrap().queues().bytes()
+            };
+            let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+            while queued(&transports) < total {
+                assert!(Instant::now() < deadline, "not all queued");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+
+            transports.max_queued_bytes = total - QUEUE / 2;
+            while queued(&transports) > total - QUEUE {
+                assert!(Instant::now() < deadline, "the queue was never freed");
+                transports.end_longest_queue_past_the_total();
+            }
+            assert_eq!(ended(&mut transports), (0, 1));
+        });
+    }
+
+    #[test]
+    fn a_session_that_never_gives_its_queue_back_does_not_lift_the_total() {
+        const HELD: usize = 1_000_000;
+        let listening = testing::listen(2);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, 2).await;
+            let web = 1000 + STREAM_HEADER_SIZE + QUEUED_FRAME_OVERHEAD;
+            queue(&mut transports, connected[0].0, 1, web).await;
+            let sessions = transports.wt.as_ref().unwrap().queues();
+            let _held = sessions.hold(longest(sessions), HELD);
+            transports.max_queued_bytes = usize::MAX;
+            for _ in 0..10 {
+                let packet = Packet::reliable(0, vec![7; 1000]);
+                assert!(transports.send(connected[1].0, packet).await.unwrap());
+            }
+
+            transports.max_queued_bytes = HELD;
+            let started = Instant::now();
+            let mut web_ended = 0;
+            while web_ended < 2 {
+                assert!(
+                    started.elapsed() < crate::shared::test_wait::HANG_GUARD,
+                    "{web_ended} ended, and the total is still passed"
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                transports.end_longest_queue_past_the_total();
+                web_ended = ended(&mut transports).1;
+            }
+            assert!(
+                started.elapsed() >= RELEASE_TIME,
+                "it had no time to free it"
+            );
+        });
+    }
+
+    fn longest(sessions: &SessionQueues) -> u64 {
+        let live = sessions.live();
+        live.into_iter().max_by_key(|&(_, bytes)| bytes).unwrap().0
     }
 
     /// Sends `frames` to `peer` and waits until `total` bytes are queued for all peers: the

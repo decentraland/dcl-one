@@ -181,17 +181,25 @@ impl SessionQueues {
         }
     }
 
-    /// Bytes queued for all sessions.
+    /// Bytes counted for a session until the returned value is dropped, whatever becomes of it.
+    #[cfg(test)]
+    pub(crate) fn hold(&self, peer_id: u64, bytes: usize) -> Queued<Bytes> {
+        let queue = self.peers.get(&peer_id).unwrap().queue.clone();
+        Queued::new(Bytes::from(vec![0; bytes]), queue)
+    }
+
+    /// Bytes queued for all sessions, also for one that has ended and not freed its queue yet.
     pub(crate) fn bytes(&self) -> usize {
         self.total.load(Ordering::Relaxed)
     }
 
-    /// The session with the most bytes queued, and how many.
-    pub(crate) fn longest(&self) -> Option<(u64, usize)> {
+    /// The bytes queued for each session that has not been ended.
+    pub(crate) fn live(&self) -> Vec<(u64, usize)> {
         self.peers
             .iter()
+            .filter(|peer| !peer.abandoned.is_cancelled())
             .map(|peer| (*peer.key(), peer.queue.bytes()))
-            .max_by_key(|&(_, bytes)| bytes)
+            .collect()
     }
 
     /// Closes a session and frees its queue. Does nothing for one already abandoned, whose queue
