@@ -126,8 +126,10 @@ that shows it: a step's where its foot lands, a jump's, a landing's and a ring's
 The pool is made as the scene starts and used again and again; a waiting lump has a scale of 0.
 `POOL_SIZE` holds every lump of every effect at the shortest interval its events allow, for the
 longest lived lumps, on ticks up to `POOL_TICK` (`burstsAtOnce`). On longer ticks an effect takes the
-lumps the others leave, and throws fewer when none wait. A lump may be thrown again once the engine
-reports its last phase done, so a long frame just after a burst does not cut it short.
+lumps the others leave, and throws fewer when none wait. The last tween of a
+lump's sequence does not play, and the lump may be thrown again once the engine reports that tween
+paused: neither a long frame just after a burst nor a late report of an earlier phase cuts a flight
+short.
 
 The ring and its sound play on the press of an air jump, also for one the ground cancels while the
 avatar holds its height, before the launch: the press has happened, so the event stands. The next

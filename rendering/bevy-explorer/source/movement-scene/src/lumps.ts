@@ -46,7 +46,8 @@ export function phaseTimes(phases: readonly Phase[], life: number, frame: number
   });
 }
 
-// A lump's flight from `at`, facing `facing`, on frames of `frame` s: its first tween and the ones after it.
+// A lump's flight from `at`, facing `facing`, on frames of `frame` s: its first tween and the ones after it. The last
+// one does not play: it holds the lump at its end, at a scale of 0, and only the engine's report of it says `paused`.
 function flight(
   burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion, frame: number, random: () => number,
 ): PBTween[] {
@@ -58,7 +59,7 @@ function flight(
   const position = (reach: number) => Vector3.add(at, Vector3.scale(direction, start + LUMP_SPEED * life * reach));
   const times = phaseTimes(burst.phases, life, frame);
   let from: Phase = { until: 0, size: 0, reach: 0 };
-  return burst.phases.map((phase, i) => {
+  const phases = burst.phases.map((phase, i) => {
     const tween: PBTween = {
       duration: times[i] * 1000,
       easingFunction: 0, // EF_LINEAR
@@ -75,13 +76,28 @@ function flight(
     from = phase;
     return tween;
   });
+  const end = position(from.reach);
+  const landed: PBTween = {
+    duration: 1,
+    easingFunction: 0,
+    playing: false,
+    mode: {
+      $case: 'moveRotateScale',
+      moveRotateScale: {
+        positionStart: end, positionEnd: end, rotationStart: Quaternion.Identity(), rotationEnd: Quaternion.Identity(),
+        scaleStart: Vector3.Zero(), scaleEnd: Vector3.Zero(),
+      },
+    },
+  };
+  return [...phases, landed];
 }
 
 // The most bursts of `phases` phases in the air at once, for bursts at least `interval` s apart but for `slack` s, on
 // ticks up to `tick` s. A phase starts on the frame its tween is written and ends on the first frame at or past its
-// time, and the next tick reads that: a flight takes less than two ticks a phase longer than its life.
+// time, and the next tick reads that and starts the next one: a flight takes less than two ticks a phase longer than its
+// life, and the tick after it reads the report of the tween that ends it.
 export function burstsAtOnce(phases: number, interval: number, tick: number, slack = 0): number {
-  return Math.ceil((LUMP_LIFE.max + 2 * phases * tick + slack) / interval - 1e-9);
+  return Math.ceil((LUMP_LIFE.max + (2 * phases + 1) * tick + slack) / interval - 1e-9);
 }
 
 // A fixed set of lumps, made as the scene starts and thrown again and again. A lump waits at a scale of 0, where it
@@ -103,7 +119,7 @@ export class LumpPool {
   }
 
   // The start of a tick: the lumps whose flight is over may be thrown again. A lump's life is the engine's, counted from
-  // the frame after its throw: the lump is taken back when the engine reports its last phase done, not once a time has
+  // the frame after its throw: the lump is taken back when the engine reports the end of its flight, not once a time has
   // passed on the scene's clock, which a long frame after the throw would run past while the lump is still in the air.
   tick() {
     for (const lump of this.flying) if (landed(lump)) this.flying.delete(lump);
@@ -123,9 +139,10 @@ export class LumpPool {
   }
 }
 
-// The SDK takes each phase off the sequence as it starts it: the last one is done when none is left and the engine
-// reports the tween completed.
+// The SDK takes each tween off the sequence as it starts it, and the last one, which does not play, once the engine has
+// reported the last phase done. `completed` would not tell that: on the tick after a phase starts, the engine may not
+// have played a frame of it yet, and its report is still the phase before's.
 function landed(lump: Entity): boolean {
   return TweenSequence.get(lump).sequence.length === 0
-    && TweenState.getOrNull(lump)?.state === TweenStateStatus.TS_COMPLETED;
+    && TweenState.getOrNull(lump)?.state === TweenStateStatus.TS_PAUSED;
 }

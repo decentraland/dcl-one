@@ -12,26 +12,38 @@ export class LumpEngine {
 
   constructor(private readonly lumps: readonly Entity[]) {}
 
+  // A tick of the scene that does `act` before the engine has played a frame of the tweens the last tick wrote: the next
+  // tick reads the reports this one read.
+  async lateTick(dt: number, act: () => void = () => {}) {
+    act()
+    await engine.update(dt)
+  }
+
   // A frame of `dt` s, on which the scene runs a tick that does `act`: the tick reads what the frames before reported,
   // and the engine applies its writes and then plays the frame. A tween written on the tick stands at its start.
   async frame(dt: number, act: () => void = () => {}) {
-    act()
-    await engine.update(dt)
+    await this.lateTick(dt, act)
     for (const entity of this.lumps) {
       const tween = Tween.getOrNull(entity)
       if (tween === null) continue
       const written = JSON.stringify(tween)
       const last = this.playing.get(entity)
-      const done = last?.written !== written ? 0 : Math.min(last.done + (dt * 1000) / tween.duration, 1)
+      const paused = tween.playing === false
+      const done = last?.written !== written || paused ? 0 : Math.min(last.done + (dt * 1000) / tween.duration, 1)
       this.playing.set(entity, { tween, written, done })
-      const state = done === 1 ? TweenStateStatus.TS_COMPLETED : TweenStateStatus.TS_ACTIVE
+      const state = paused ? TweenStateStatus.TS_PAUSED : done === 1 ? TweenStateStatus.TS_COMPLETED : TweenStateStatus.TS_ACTIVE
       TweenState.createOrReplace(entity, { state, currentTime: done })
     }
   }
 
-  // Whether a lump has flown its last phase to its end.
+  // Whether a lump has flown its last phase to its end: the engine has played the tween the scene has now to its end,
+  // and no phase is left to play.
   landed(lump: Entity): boolean {
-    return TweenSequence.get(lump).sequence.length === 0 && this.playing.get(lump)?.done === 1
+    const tween = Tween.get(lump)
+    if (tween.playing === false) return true
+    const played = this.playing.get(lump)
+    return TweenSequence.get(lump).sequence.every((next) => next.playing === false)
+      && played?.written === JSON.stringify(tween) && played.done === 1
   }
 
   // Where the last frame drew a lump.

@@ -25,8 +25,9 @@ function pool(size: number, random = seeded(1)): LumpPool {
   return lumps
 }
 
-// A lump's whole flight as it is thrown: the phase the engine plays first and the ones the sequence holds.
-const phasesOf = (lump: Entity) => [Tween.get(lump), ...TweenSequence.get(lump).sequence].map((tween) => {
+// A lump's whole flight as it is thrown, but the tween that ends it: the phase the engine plays first and the ones the
+// sequence holds.
+const phasesOf = (lump: Entity) => [Tween.get(lump), ...TweenSequence.get(lump).sequence].filter((t) => t.playing !== false).map((tween) => {
   assert.equal(tween.mode?.$case, 'moveRotateScale', 'a phase moves and scales the lump at once')
   return { duration: tween.duration, easing: tween.easingFunction, ...(tween.mode as { moveRotateScale: any }).moveRotateScale }
 })
@@ -111,7 +112,7 @@ test("the scene writes a lump's tween and its sequence once, as it is thrown, an
     }
     assert.equal(writes, 0, 'nothing on the ticks after it')
     for (const [lump, phases] of played) {
-      assert.equal(phases.size, 3, 'all three phases played')
+      assert.equal(phases.size, 4, 'all three phases played, then the tween that ends the flight')
       assert.ok(engineSide.landed(lump))
       assert.equal(engineSide.drawn(lump).scale, 0)
     }
@@ -197,6 +198,29 @@ test('a lump shows for as long as the life it draws, at 60 and at 30 fps', async
   }
 })
 
+// A tick may run before the engine has played a frame of the phase the last tick started, and read the report of the
+// phase before, done: that is not the end of the flight, on whichever tick it happens.
+test('a tick ahead of the frame that plays a phase takes back no lump in the air', async () => {
+  for (let late = 1; late <= 24; late++) {
+    const lumps = pool(PUFF.lumps, seeded(5))
+    const engineSide = new LumpEngine(lumps.lumps)
+    let again = 0
+    const act = (i: string) => () => {
+      const inAir = lumps.lumps.filter((lump) => Tween.has(lump) && !engineSide.landed(lump))
+      const flights = inAir.map((lump) => JSON.stringify(Tween.get(lump)))
+      lumps.tick()
+      again += lumps.throw(PUFF, AT, NORTH, DT)
+      inAir.forEach((lump, k) => assert.equal(JSON.stringify(Tween.get(lump)), flights[k],
+        `${i} of a run with a tick ahead after frame ${late}: a lump thrown again while it was in the air`))
+    }
+    for (let i = 0; i < 60; i++) {
+      await engineSide.frame(DT, act(`frame ${i}`))
+      if (i === late) await engineSide.lateTick(DT, act('the tick ahead'))
+    }
+    assert.ok(again > 2 * PUFF.lumps, 'the lumps are thrown again once they land')
+  }
+})
+
 // Every effect as often as its events allow at once, with the longest lived lumps: jumps, landings, steps and rings.
 async function shortOf(size: number, tick: () => number): Promise<number> {
   const lumps = pool(size, LARGEST)
@@ -229,9 +253,9 @@ test('the pool holds every lump of every effect at its shortest interval on tick
   assert.ok(await shortOf(Math.floor(POOL_SIZE / 2), () => POOL_TICK) > 0, 'half of it runs short')
 })
 
-test('burstsAtOnce covers a flight on its ticks: two ticks a phase past its life', () => {
+test('burstsAtOnce covers a flight on its ticks: two ticks a phase past its life, and one to read its end', () => {
   assert.equal(burstsAtOnce(3, 0.25, 0), Math.ceil(LUMP_LIFE.max / 0.25))
-  assert.equal(burstsAtOnce(3, 0.25, 1 / 30), 2)
+  assert.equal(burstsAtOnce(3, 0.25, 1 / 30), 3)
   assert.equal(burstsAtOnce(3, 0.25, 0.1), 4)
-  assert.equal(burstsAtOnce(3, 0.25, 1 / 30, 0.1), 3)
+  assert.equal(burstsAtOnce(3, 0.25, 1 / 30, 0.3), 4)
 })
