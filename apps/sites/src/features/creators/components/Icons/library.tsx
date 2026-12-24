@@ -23,7 +23,6 @@ import {
   GeneralHelp,
   GeneralInfoButton,
   GeneralLeftArrow,
-  GeneralLink,
   GeneralPlayers,
   GeneralPlayersFilled,
   GeneralRemove,
@@ -74,7 +73,6 @@ export const CheckCircleOutlineIcon = sized(GeneralCheckCircle)
 export const EditIcon = sized(GeneralEditFilled)
 export const OpenInNewIcon = sized(GeneralExternalLink)
 export const ContentCopyIcon = sized(GeneralCopy)
-export const LinkIcon = sized(GeneralLink)
 export const SyncIcon = sized(GeneralSync)
 export const RefreshIcon = sized(GeneralReset)
 export const StopIcon = sized(GeneralStop)

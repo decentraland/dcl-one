@@ -219,9 +219,9 @@
     pointer-events: none;
   }
 
-  /* Over the creators pages' own overlays (= their --creators-z-tooltip). */
+  /* Over the creators pages' own overlays, as their tooltips. */
   .frame[data-page] {
-    z-index: 10010;
+    z-index: var(--creators-z-tooltip, 10010);
   }
 
   .frame > .list {

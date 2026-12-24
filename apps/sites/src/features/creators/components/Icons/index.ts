@@ -58,7 +58,6 @@ export {
   HelpOutlineIcon,
   ImageIcon,
   InfoOutlinedIcon,
-  LinkIcon,
   MaleIcon,
   OpenInNewIcon,
   PersonIcon,

@@ -22804,7 +22804,7 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.module.css",
-      "sha256": "96267e8f2c9d981d8973c4dd59fa84c9c37af13125df9b529b75d10b48dcef24"
+      "sha256": "9be400f0e8eb27aba5ec4ced26ee2d76df7ed5a351cd819315530c2f5edbfabf"
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
