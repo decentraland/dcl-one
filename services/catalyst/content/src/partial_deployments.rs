@@ -801,7 +801,7 @@ async fn stage(
     let lock_started = Instant::now();
     let lock = EntityLock::acquire(pool, entity_id).await;
     crate::series::partial_stage("lock_wait", lock_started);
-    let Some(lock) = lock? else {
+    let Some(mut lock) = lock? else {
         // A concurrent batch may have held it while publishing the entity.
         // This batch's chain was checked against the id above.
         if let Some(ts) = deployer.deployed_timestamp(entity_id).await? {
@@ -809,7 +809,7 @@ async fn stage(
         }
         return Err(Refusal::LockBusy(entity_id.to_string()));
     };
-    let outcome = commit(deployer, limits, &batch, prepared, admission).await;
+    let outcome = commit(deployer, &mut lock, limits, &batch, prepared, admission).await;
     lock.release().await;
     outcome
 }
@@ -1104,6 +1104,7 @@ struct Receipt {
 /// missing, publication; or the release of an overtaken upload.
 async fn commit(
     deployer: &WriteDeployer,
+    lock: &mut EntityLock,
     limits: &Limits,
     batch: &Batch,
     prepared: Prepared,
@@ -1143,19 +1144,18 @@ async fn commit(
     // One inventory of the content already in the store per upload; later
     // batches rely on the receipts.
     if !current.as_ref().is_some_and(|p| p.initialized) {
-        let mut sizes: Vec<(String, i64)> = Vec::new();
         crate::series::partial_metadata_checks(content_hashes.len());
         let inventory_started = Instant::now();
-        for hash in &content_hashes {
-            let info = storage.file_info(hash).await.map_err(|e| {
-                crate::series::partial_stage("inventory", inventory_started);
-                store_unreadable(entity_id, &e)
-            })?;
-            if let Some(info) = info {
-                sizes.push((hash.clone(), saturating_i64(info.size)));
-            }
-        }
+        let hashes: Vec<&str> = content_hashes.iter().map(String::as_str).collect();
+        let stored = storage
+            .stored_sizes_using(lock.conn.as_deref_mut(), &hashes)
+            .await;
         crate::series::partial_stage("inventory", inventory_started);
+        let sizes: Vec<(String, i64)> = content_hashes
+            .iter()
+            .zip(stored.map_err(|e| store_unreadable(entity_id, &e))?)
+            .filter_map(|(hash, size)| Some((hash.clone(), saturating_i64(size?))))
+            .collect();
         // Only published content is free; content just pending uploads hold
         // is charged as if received.
         let keys: Vec<String> = sizes.iter().map(|(h, _)| h.clone()).collect();

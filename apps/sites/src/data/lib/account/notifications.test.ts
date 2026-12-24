@@ -154,6 +154,19 @@ describe("emailConfirmationFailure", () => {
     });
   });
 
+  describe("when another account confirmed the address first", () => {
+    beforeEach(() => {
+      error = new CatalystError("Email already registered to another account. Please use a different email to proceed", "u", 400, true);
+    });
+
+    it("should ask for a different address", () => {
+      expect(emailConfirmationFailure(error, { challengeShown: true })).toMatchObject({
+        retry: false,
+        message: expect.stringContaining("another account"),
+      });
+    });
+  });
+
   describe("when the node failed without a message", () => {
     beforeEach(() => {
       error = new CatalystError("Catalyst returned 502 Bad Gateway", "u", 502);

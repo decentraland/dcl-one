@@ -206,8 +206,10 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
     } catch (e) {
       sent.current ||= mayHaveLanded(e, signed);
       // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
-      const stillOn = isRevertedTxError(e) && (await getAuthorizationStatus(grant, account, undefined, services.reader).catch(() => null)) === true;
-      setError({ text: revokeFailure(e, sent.current && !stillOn, stillOn || (signedIn() && !ended)) });
+      const now = isRevertedTxError(e) ? await getAuthorizationStatus(grant, account, undefined, services.reader).catch(() => null) : null;
+      // Off already, as when another one got there first: its row goes, with nothing to say.
+      if (now === false) qc.setQueryData(statusKey(grant, account), false);
+      else setError({ text: revokeFailure(e, sent.current && now !== true, now === true || (signedIn() && !ended)) });
     } finally {
       // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes.
       if (signed) await qc.invalidateQueries({ queryKey: ["shop-authorization", grant.id] });

@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use alloy::signers::{Signer as _, local::PrivateKeySigner};
 use alloy_primitives::Address;
@@ -65,6 +65,8 @@ pub(crate) struct FakeMarket {
     pub mana_usd: Option<String>,
     /// The creator coupon every trade is priced with, when set.
     pub coupon: Option<crate::types::TradeCoupon>,
+    /// While set, the catalogue cannot be read.
+    pub items_down: Arc<AtomicBool>,
     pub item_reads: AtomicUsize,
     pub order_reads: AtomicUsize,
     pub oracle_reads: AtomicUsize,
@@ -136,6 +138,9 @@ impl Market for FakeMarket {
         pairs: &[(String, String)],
     ) -> Result<Vec<Result<ItemInfo, ApiError>>, ApiError> {
         self.item_reads.fetch_add(1, Ordering::SeqCst);
+        if self.items_down.load(Ordering::SeqCst) {
+            return Err(ApiError::Internal("items mirror read failed".into()));
+        }
         Ok(pairs
             .iter()
             .map(|(c, i)| {
@@ -1239,7 +1244,7 @@ async fn spend_rejects_non_positive_amounts_and_never_mints() {
     for bad in ["-5", "0"] {
         assert_eq!(
             credits
-                .admin_revoke_credits(&addr, bad, None, Some("t"), &json!({}))
+                .admin_revoke_credits(&addr, bad, None, Some("t"), None, &json!({}))
                 .await
                 .expect_err("admin revoke must reject")
                 .status()
@@ -1355,7 +1360,7 @@ async fn sub_f64_amounts_keep_ledger_and_balance_in_lockstep() {
     assert_reconciles(&pool, &addr, "after sub-f64 refund").await;
 
     credits
-        .admin_revoke_credits(&addr, &dust, None, Some("t"), &json!({}))
+        .admin_revoke_credits(&addr, &dust, None, Some("t"), None, &json!({}))
         .await
         .unwrap();
     assert_reconciles(&pool, &addr, "after sub-f64 revoke").await;
@@ -1686,61 +1691,264 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
     cleanup(&pool, &addr).await;
 }
 
+/// Preserve the ledger and audit shape of historical operator grants.
+pub(super) async fn historical_grant(pool: &PgPool, address: &str, amount: &str, reason: &str) {
+    let actor = format!("token:{}", super::admin::ADMIN_TOKEN_ENV);
+    Credits::new(pool.clone())
+        .admin_grant_credits(super::admin_store::GrantRequest {
+            address,
+            amount,
+            kind: "grant",
+            reason: Some(reason),
+            actor: Some(&actor),
+            idempotency_key: None,
+            detail: &json!({ "address": address, "amount": amount, "reason": reason }),
+            studio_name: None,
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn operator_keys_are_opaque_across_both_grant_routes() {
+async fn bearer_cannot_issue_credits_at_either_mount() {
     let Some(pool) = pool().await else { return };
     let wallet = scratch_wallet();
-    let state = test_state(
-        pool.clone(),
-        StateCfg {
-            admin_token: Some("operator-test"),
-            ..StateCfg::default()
-        },
-    );
+    let state = grant_state(pool.clone(), Some(500));
     let app = app(state.clone()).nest("/shop-api", super::shop_router(state));
-    let key = format!(
-        "mana-topup:0x{}",
-        uuid::Uuid::new_v4().simple().to_string().repeat(2)
-    );
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::AUTHORIZATION,
-        "Bearer operator-test".parse().unwrap(),
-    );
-    let bearer = "/credits/admin/credits/grant";
-    let shop = "/shop-api/admin/credits/grant";
-    let grant = |path, id: String, amount: &str| {
-        let body = json!({"address": wallet.address, "amount": amount, "idempotencyKey": id});
-        send(&app, "POST", path, headers.clone(), Some(body))
-    };
-    let (a, b) = tokio::join!(
-        grant(bearer, key.clone(), "5"),
-        grant(shop, format!(" {key} "), "5")
-    );
-    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
-    assert_ne!(
-        a.2["replayed"].as_bool().unwrap(),
-        b.2["replayed"].as_bool().unwrap()
-    );
-    assert_eq!(
-        grant(bearer, key.clone(), "6").await.0,
-        StatusCode::CONFLICT
-    );
-    let (status, _, body) = grant(shop, key.to_ascii_uppercase(), "5").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["replayed"], false);
-    let linked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
-         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
+    for mount in ["/credits", "/shop-api"] {
+        let path = format!("{mount}/admin/credits/grant");
+        for studio in [None, Some("Acme")] {
+            let body = json!({"address":wallet.address,"amount":"5","reason":"support",
+                "idempotencyKey":unique("grant"),"studioName":studio});
+            let (status, _, _) = send(&app, "POST", &path, admin_bearer(), Some(body)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
+        let path = format!("{mount}/admin/users/{}/block", wallet.address);
+        let (status, _, _) = send(
+            &app,
+            "POST",
+            &path,
+            admin_bearer(),
+            Some(json!({"blocked":true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    assert_eq!(available(&pool, &wallet.address).await, "0");
+    let issued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM credits.ledger WHERE address=$1 AND kind='grant')
+         OR EXISTS(SELECT FROM ops.admin_audit WHERE domain='credits' AND action='grant' AND target=$1)
+         OR EXISTS(SELECT FROM credits.idempotency WHERE address=$1 AND scope='grant')",
     )
     .bind(&wallet.address)
-    .bind(format!("token:{}", super::admin::ADMIN_TOKEN_ENV))
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(linked, 2);
-    assert_eq!(available(&pool, &wallet.address).await, "10");
+    assert!(!issued);
     cleanup(&pool, &wallet.address).await;
+}
+
+/// `POST /credits/admin/credits/revoke` as the operator.
+async fn operator_revoke(app: &Router, body: Value) -> (StatusCode, Value) {
+    let mut bearer = HeaderMap::new();
+    bearer.insert(header::AUTHORIZATION, "Bearer s3cret".parse().unwrap());
+    let (status, _, v) = send(
+        app,
+        "POST",
+        "/credits/admin/credits/revoke",
+        bearer,
+        Some(body),
+    )
+    .await;
+    (status, v)
+}
+
+fn operator_app(pool: &PgPool) -> Router {
+    app(test_state(
+        pool.clone(),
+        StateCfg {
+            admin_token: Some("s3cret"),
+            ..StateCfg::default()
+        },
+    ))
+}
+
+async fn revoke_records(pool: &PgPool, addr: &str) -> Vec<Value> {
+    sqlx::query_scalar("SELECT detail FROM ops.admin_audit WHERE domain = 'credits' AND action = 'revoke' AND target = $1 ORDER BY id")
+        .bind(addr)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_operator_revoke_with_a_used_key_answers_the_first_result() {
+    let Some(pool) = pool().await else { return };
+    let app = operator_app(&pool);
+    let addr = scratch_wallet().address;
+    let key = unique("revoke");
+    let body = json!({ "address": addr, "amount": "40", "reason": "qc", "idempotencyKey": key });
+
+    // Nothing is kept of a revoke that finds no wallet: the key still works later.
+    let (status, v) = operator_revoke(&app, body.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    seed_wallet(&pool, &addr, "0", "100").await;
+
+    let first = operator_revoke(&app, body.clone()).await;
+    assert_eq!(
+        first,
+        (
+            StatusCode::OK,
+            json!({ "address": addr, "applied": "40", "available": "60", "uncovered": "0", "replayed": false })
+        )
+    );
+    Credits::new(pool.clone())
+        .admin_grant_credits(GrantRequest {
+            address: &addr,
+            amount: "5",
+            kind: "grant",
+            reason: None,
+            actor: Some("test"),
+            idempotency_key: None,
+            detail: &json!({}),
+            studio_name: None,
+        })
+        .await
+        .unwrap();
+    let again = operator_revoke(&app, body.clone()).await;
+    assert_eq!(
+        again,
+        (
+            StatusCode::OK,
+            json!({ "address": addr, "applied": "40", "available": "60", "uncovered": "0", "replayed": true })
+        ),
+        "a repeat answers the first result"
+    );
+    assert_eq!(available(&pool, &addr).await, "65", "removed once");
+
+    let other = scratch_wallet().address;
+    seed_wallet(&pool, &other, "0", "100").await;
+    for changed in [
+        json!({ "address": addr, "amount": "41", "idempotencyKey": key }),
+        json!({ "address": other, "amount": "40", "idempotencyKey": key }),
+    ] {
+        let (status, v) = operator_revoke(&app, changed).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    }
+    assert_eq!(available(&pool, &addr).await, "65");
+    assert_eq!(available(&pool, &other).await, "100");
+
+    let records = revoke_records(&pool, &addr).await;
+    assert_eq!(records.len(), 1, "one row for one removal: {records:?}");
+    assert_eq!(records[0]["idempotencyKey"], json!(key));
+
+    // Without a key each request is its own revoke.
+    for left in ["45", "25"] {
+        let (status, v) = operator_revoke(&app, json!({ "address": addr, "amount": "20" })).await;
+        assert_eq!((status, &v["available"]), (StatusCode::OK, &json!(left)));
+    }
+    let (status, v) = operator_revoke(
+        &app,
+        json!({ "address": addr, "amount": "1", "idempotencyKey": "k".repeat(201) }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_reconciles(&pool, &addr, "after repeated revokes").await;
+
+    cleanup(&pool, &addr).await;
+    cleanup(&pool, &other).await;
+}
+
+#[tokio::test]
+async fn concurrent_operator_revokes_with_one_key_remove_the_credits_once() {
+    let Some(pool) = pool().await else { return };
+    let app = operator_app(&pool);
+    let addr = scratch_wallet().address;
+    seed_wallet(&pool, &addr, "0", "100").await;
+    let body = json!({ "address": addr, "amount": "40", "idempotencyKey": unique("revoke") });
+
+    let answers =
+        futures::future::join_all((0..6).map(|_| operator_revoke(&app, body.clone()))).await;
+    for (status, v) in &answers {
+        assert_eq!(
+            (*status, &v["applied"], &v["available"]),
+            (StatusCode::OK, &json!("40"), &json!("60")),
+            "{v}"
+        );
+    }
+    let fresh = answers.iter().filter(|(_, v)| v["replayed"] == false);
+    assert_eq!(fresh.count(), 1);
+    assert_eq!(available(&pool, &addr).await, "60");
+    assert_reconciles(&pool, &addr, "after concurrent revokes").await;
+
+    cleanup(&pool, &addr).await;
+}
+
+#[tokio::test]
+async fn an_operator_revoke_reports_the_signed_credits_it_leaves_uncovered() {
+    let Some(pool) = pool().await else { return };
+    let app = operator_app(&pool);
+    let credits = Credits::new(pool.clone());
+    let addr = scratch_wallet().address;
+    seed_wallet(&pool, &addr, "0", "100").await;
+    // 60 credits signed for a purchase that is still open.
+    credits
+        .reserve_authorization(
+            &na(&format!("{addr}-open"), &addr, 600, future()),
+            &unique("open"),
+        )
+        .await
+        .unwrap();
+
+    let (status, v) = operator_revoke(&app, json!({ "address": addr, "amount": "30" })).await;
+    assert_eq!(
+        (status, &v["available"], &v["uncovered"]),
+        (StatusCode::OK, &json!("70"), &json!("0")),
+        "the rest still covers what is signed: {v}"
+    );
+    let body = json!({ "address": addr, "amount": "50", "idempotencyKey": unique("revoke") });
+    let (status, v) = operator_revoke(&app, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        (&v["applied"], &v["available"], &v["uncovered"]),
+        (&json!("50"), &json!("20"), &json!("40")),
+        "{v}"
+    );
+    assert!(
+        !wallet_blocked(&pool, &addr).await,
+        "the operator decides whether to block"
+    );
+    let records = revoke_records(&pool, &addr).await;
+    assert_eq!(
+        records.iter().map(|d| &d["uncovered"]).collect::<Vec<_>>(),
+        [&json!("0"), &json!("40")]
+    );
+
+    // A repeat keeps the first figure though the purchase has closed since.
+    sqlx::query("UPDATE credits.authorizations SET status = 'released' WHERE address = $1")
+        .bind(&addr)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, v) = operator_revoke(&app, body).await;
+    assert_eq!(
+        (&v["uncovered"], &v["replayed"]),
+        (&json!("40"), &json!(true)),
+        "{v}"
+    );
+    // More than the balance: what it asked for beyond the balance is not signed credit,
+    // and a repeat answers what was removed.
+    let floor = json!({ "address": addr, "amount": "50", "idempotencyKey": unique("floor") });
+    for replayed in [false, true] {
+        let (_, v) = operator_revoke(&app, floor.clone()).await;
+        assert_eq!(
+            v,
+            json!({ "address": addr, "applied": "20", "available": "0", "uncovered": "0", "replayed": replayed })
+        );
+    }
+    assert_reconciles(&pool, &addr, "after revokes beside an open purchase").await;
+
+    cleanup(&pool, &addr).await;
 }
 
 #[tokio::test]
@@ -5308,6 +5516,59 @@ async fn quotes_price_store_mints_only_and_memoise_the_misses() {
     );
 }
 
+/// A batch that could not be read says so and is not kept: the next quote reads
+/// it again. An item that has no price is still kept, and still served from
+/// the cache while a later batch fails.
+#[tokio::test]
+async fn a_batch_that_could_not_be_read_is_a_503_and_is_not_kept() {
+    let Some(pool) = pool().await else { return };
+    let items_down = Arc::new(AtomicBool::new(true));
+    let market = || FakeMarket {
+        items_down: items_down.clone(),
+        ..FakeMarket::default()
+            .with_item(COLLECTION, "4", "2500000000000000000", true)
+            .with_mana_usd("0.5")
+    };
+    let shop = app(state_with(pool.clone(), StateCfg::default(), market()));
+    let item = |id: &str| json!({ "itemId": id, "collection": COLLECTION });
+    let ask = async |app: &Router, items: Value| {
+        let (status, _, v) = send(
+            app,
+            "POST",
+            "/credits/prices/quote",
+            HeaderMap::new(),
+            Some(json!({ "items": items, "amounts": [] })),
+        )
+        .await;
+        (status, v)
+    };
+
+    let (status, v) = ask(&shop, json!([item("4"), item("9")])).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+
+    items_down.store(false, Ordering::SeqCst);
+    let (status, priced) = ask(&shop, json!([item("4"), item("9")])).await;
+    assert_eq!(status, StatusCode::OK, "{priced}");
+    assert_eq!(priced["items"][0]["credits"], "13", "{priced}");
+    assert_eq!(priced["items"][1]["credits"], Value::Null, "{priced}");
+
+    items_down.store(true, Ordering::SeqCst);
+    let (status, kept) = ask(&shop, json!([item("4"), item("9")])).await;
+    assert_eq!((status, kept), (StatusCode::OK, priced));
+    let (status, v) = ask(&shop, json!([item("4"), item("5")])).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+
+    // The conversion to Credits fails the same way.
+    items_down.store(false, Ordering::SeqCst);
+    let Some(closed) = super::tests::pool().await else {
+        return;
+    };
+    closed.close().await;
+    let unpriced = app(state_with(closed, StateCfg::default(), market()));
+    let (status, v) = ask(&unpriced, json!([item("4")])).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+}
+
 /// A trade-book row as the trades read serializes it: an ERC-721 order (3)
 /// over `ITEM_TOKEN_ID`, or the creator's item order (4) over item `value`.
 fn trade_book_row(id: &str, sent_type: u64, value: &str) -> Value {
@@ -5701,12 +5962,7 @@ async fn admin_routes_fail_closed_without_the_bearer_and_audit_with_it() {
     let mut bearer = HeaderMap::new();
     bearer.insert(header::AUTHORIZATION, "Bearer s3cret".parse().unwrap());
     let addr = scratch_wallet().address;
-    let (status, _, v) = send(&app, "POST", "/credits/admin/credits/grant", bearer.clone(), Some(json!({ "address": addr.to_uppercase().replace("0X", "0x"), "amount": "12.5", "reason": "qc", "idempotencyKey": unique("g") }))).await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(
-        v,
-        json!({ "address": addr, "applied": "12.5", "available": "12.5", "replayed": false })
-    );
+    historical_grant(&pool, &addr, "12.5", "qc").await;
     let (status, _, v) = send(
         &app,
         "POST",
@@ -5837,7 +6093,7 @@ async fn the_write_gate_refuses_every_credits_write_and_serves_reads_and_quotes(
     let (status, _, v) = send(
         &app,
         "POST",
-        "/credits/admin/credits/grant",
+        "/credits/admin/credits/revoke",
         HeaderMap::new(),
         Some(json!({})),
     )
@@ -8820,6 +9076,25 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
     .await;
     assert_eq!(status, StatusCode::OK, "{opened}");
     assert_eq!(authorized_count(&pool, &wallet.address).await, 2);
+    // It widens who may ask, not what they can spend: a wallet on no list with no balance is
+    // still refused, and pledges nothing.
+    let unfunded = scratch_wallet();
+    let (status, refused) = call(
+        &everyone,
+        &unfunded,
+        "post",
+        path,
+        &[],
+        Some(opid_item(
+            200,
+            "200",
+            Some("4c9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60"),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{refused}");
+    assert!(refused.get("credit").is_none(), "{refused}");
+    assert_eq!(rows_of(&pool, &unfunded.address).await, 0);
 }
 
 /// CREDITS_TRIAL_MODE starts only closed and able to write: OPS_WRITES_ENABLED, no card rail, no

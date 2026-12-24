@@ -756,17 +756,17 @@ async fn stage_batch_on(
     let mut receipts: Vec<Receipt> = Vec::new();
     if !pending.as_ref().is_some_and(|p| p.initialized) {
         worlds_metrics::partial_metadata_checks(content.len());
-        let mut in_storage = Vec::new();
-        for hash in &content {
-            if let Some(info) = state
-                .storage
-                .file_info_on(&mut *conn, hash)
-                .await
-                .map_err(db_error)?
-            {
-                in_storage.push((hash.clone(), saturating_i64(info.size)));
-            }
-        }
+        let hashes: Vec<&str> = content.iter().map(String::as_str).collect();
+        let sizes = state
+            .storage
+            .stored_sizes_using(Some(&mut *conn), &hashes)
+            .await
+            .map_err(|e| deploy::store_unreadable(&e).into_response())?;
+        let in_storage: Vec<(String, i64)> = content
+            .iter()
+            .zip(sizes)
+            .filter_map(|(hash, size)| Some((hash.clone(), saturating_i64(size?))))
+            .collect();
         let keys: Vec<String> = in_storage.iter().map(|(h, _)| h.clone()).collect();
         // Stored content is free only when published content keeps it.
         let published = catalyst_storage::gc::published_among_on(&mut *conn, pins(state), &keys)
