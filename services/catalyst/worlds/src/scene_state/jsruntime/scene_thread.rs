@@ -975,8 +975,10 @@ fn op_update_crdt_state(
 ) {
     let max = crdt_max_bytes(scope);
     if let Ok(Some(bytes)) = read_uint8array(scope, args.get(0), max) {
-        let (_engine, snapshot, _cfg) = HostState::shared_handles(scope);
-        *snapshot.lock() = bytes;
+        let (_engine, snapshot, cfg) = HostState::shared_handles(scope);
+        // Joiners read this snapshot: keep the renderer-local block out of it.
+        let guard = AuthorityGuard::server(cfg.lock().network_floor());
+        *snapshot.lock() = encode_batch(&guard.filter(decode_batch(&bytes)));
     }
 }
 

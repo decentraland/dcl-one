@@ -761,6 +761,31 @@ mod tests {
     }
 
     #[test]
+    fn update_crdt_state_keeps_renderer_local_entities_out_of_the_snapshot() {
+        let batch = encode_batch(&[put(1, 1, 1, &[1]), put(600, 1, 1, &[6])]);
+        let js = format!(
+            r#"
+            module.exports.onStart = async function () {{
+              updateCRDTState(new Uint8Array({batch:?}));
+            }};
+            "#
+        );
+        let handle = spawn(
+            "update-state-floor".into(),
+            js,
+            "dcl-test".into(),
+            RuntimeLimits::default(),
+            Vec::new(),
+            None,
+        );
+        assert!(wait_for(|| !handle.shared.snapshot.lock().is_empty()));
+        assert_eq!(
+            decode_batch(&handle.shared.snapshot.lock()),
+            vec![put(600, 1, 1, &[6])]
+        );
+    }
+
+    #[test]
     fn client_close_reclaims_range() {
         let js = r#"
             registerScene(
