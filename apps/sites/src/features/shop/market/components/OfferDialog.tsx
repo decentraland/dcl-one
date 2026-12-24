@@ -31,7 +31,7 @@ import { parseTypedMana, readManaBalance, typedManaProblem } from "../lib/mana";
 import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
-import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
 import { useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -162,7 +162,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const write = useWrite(isOwner || !signs || !!block, { flow: "make_offer", chainId });
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !(expiresAtMs > now());
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const short = amount !== null && balance.isSuccess && balance.data < amount;
   // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
   const covered = amount !== null && balance.isSuccess && balance.data >= amount;

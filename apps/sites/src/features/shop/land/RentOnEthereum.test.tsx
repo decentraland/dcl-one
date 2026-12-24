@@ -32,6 +32,7 @@ import { estateResult, NET, parcelResult, rentalListing, sampleTiles, TENANT } f
 import ManageAsset from "./ManageAsset";
 import { stubClient, type Answer } from "./testkit";
 import { ShopHarness, testIdentity } from "./testkit-react";
+import { dateInputValue } from "../market/pages/tokenActionUi";
 
 const key = privateKeyToAccount(TEST_KEY);
 const OWNER = key.address.toLowerCase();
@@ -131,6 +132,24 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: then === "claims" ? "Claim Parcel" : "Remove listing" }));
     expect(screen.queryByText("Parcel 12,-4 is listed for rent.")).toBeNull();
+  });
+
+  it("should keep it listed through the whole day chosen, which can't be today", async () => {
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const date = await screen.findByLabelText("Expiration date");
+    const chosen = (date as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    fireEvent.change(date, { target: { value: dateInputValue(Date.now()) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(date, { target: { value: chosen } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await press();
+    await screen.findByTestId("shop-rent-out-done");
+    expect(posted).toEqual([expect.objectContaining({ expiration: new Date(`${chosen}T23:59:59`).getTime() })]);
   });
 
   it("should ask for the missing permission first, for the Rentals contract, with its fee", async () => {

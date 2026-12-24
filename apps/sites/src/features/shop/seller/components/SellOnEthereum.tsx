@@ -34,7 +34,7 @@ import { SendRefusedError } from "../../market/ethereum/sender";
 import { liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
-import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
@@ -134,7 +134,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateOpen();
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const overCeiling = amount !== null && amount > OFFERS_CEILING;
   // The permission is read again on the press, so a read that fails under the review doesn't hold it back.
   const ready = amount !== null && !overCeiling && !invalidDate && estate.ready && approval.data !== undefined;

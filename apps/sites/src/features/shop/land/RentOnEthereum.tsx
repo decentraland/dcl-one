@@ -38,7 +38,7 @@ import { SendRefusedError } from "../market/ethereum/sender";
 import { rentedAssetAt } from "../market/ethereum/venue";
 import { readContract } from "../market/lib/rpc";
 import { hasApproval } from "../market/lib/trades";
-import { dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import { listingRefused } from "../seller/lib/import";
 import { dateAhead, emailTradingNow } from "../seller/lib/resaleAuthority";
 import styles from "../seller/pages/TokenSell.module.css";
@@ -139,7 +139,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   }, [price, periods]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateOpen();
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const ready = terms.listed !== null && !invalidDate && (held || approval.data !== undefined);
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   const block: Block | null = moved
