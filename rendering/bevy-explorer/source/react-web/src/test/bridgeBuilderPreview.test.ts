@@ -39,14 +39,18 @@ type Api = {
 const api = vi.hoisted(() => ({ BevyApi: {} as Api }))
 vi.mock('../../bridge-scene/src/bevy-api', () => api)
 const streams = vi.hoisted(() => ({ open: null as null | (() => Promise<AsyncIterable<unknown>>), onItem: null as null | ((item: unknown) => Promise<void>) }))
-const clock = vi.hoisted(() => ({ waits: [] as Array<() => void>, deadlines: [] as Array<() => void> }))
+const clock = vi.hoisted(() => ({ waits: [] as Array<() => void>, deadlines: [] as Array<() => void>, deadlineMs: [] as number[] }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({
   relay: (_name: string, open: () => Promise<AsyncIterable<unknown>>, onItem: (item: unknown) => Promise<void>) => {
     streams.open = open
     streams.onItem = onItem
   },
   // a wait ends only when a test ends it; a listing's deadline is far longer than the picture wait
-  waitMs: async (ms: number) => await new Promise<void>((resolve) => (ms >= 10_000 ? clock.deadlines : clock.waits).push(resolve))
+  waitMs: async (ms: number) =>
+    await new Promise<void>((resolve) => {
+      if (ms >= 10_000) clock.deadlineMs.push(ms)
+      ;(ms >= 10_000 ? clock.deadlines : clock.waits).push(resolve)
+    })
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 const look = vi.hoisted(() => ({ unequipped: [] as string[][], order: [] as string[], onUnequip: null as (() => void) | null }))
@@ -207,6 +211,7 @@ beforeEach(() => {
   answers.byCollection.clear()
   clock.waits.length = 0
   clock.deadlines.length = 0
+  clock.deadlineMs.length = 0
   host.builder = BUILDER
   account.player = '0xme'
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -665,6 +670,7 @@ describe('refreshing a collection', () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(err(403))
     await s.poll()
+    await s.poll()
     await vi.waitFor(() => expect(look.unequipped).toEqual([[URN_A]]))
     expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], failed: 'no-access' })
     expect(s.page.sent.filter((m) => m.kind === 'selfPreview').at(-1)).toEqual({
@@ -680,6 +686,7 @@ describe('refreshing a collection', () => {
   it('fails the collection on the device clock when the builder refuses the signature as expired', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(new http.HttpError(401, '{"ok":false,"error":"Expired signature"}'))
+    await s.poll()
     await s.poll()
     await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], failed: 'clock' }))
   })
@@ -956,6 +963,71 @@ describe('refreshing a collection', () => {
     s.answer(listing(wearable(ITEM_A, 'Cap')))
     await s.poll()
     await vi.waitFor(() => expect(registered.at(-1)?.items.map((i) => JSON.parse(i.metadata).name)).toEqual(['Cap']))
+  })
+
+  it('lists a collection once more after a refusal, and ends it only on a second in a row', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(401), listing(wearable(ITEM_A, 'Hat')))
+    await s.poll()
+    await s.poll()
+    expect(registered.some((r) => r.failed != null)).toBe(false)
+    s.answer(err(401))
+    await s.poll()
+    expect(registered.some((r) => r.failed != null)).toBe(false)
+    await s.poll()
+    await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], failed: 'no-access' }))
+  })
+
+  it('keeps the not-updating notice up when an unreachable collection then fails', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(503))
+    for (let n = 0; n < 3; n++) await s.poll()
+    s.answer(err(401))
+    await s.poll()
+    await s.poll()
+    await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ failed: 'no-access' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(s.updates()).toEqual([{ kind: 'selfPreviewUpdate', updated: [], removed: [], error: 'unreachable' }])
+  })
+
+  it('gives a builder that answers late a longer deadline each time, up to a bound', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(new Promise(() => {}))
+    for (let i = 0; i < 4; i++) {
+      await s.poll()
+      await vi.waitFor(() => expect(clock.deadlines.length).toBeGreaterThan(0))
+      for (const end of clock.deadlines.splice(0)) end()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    expect(clock.deadlineMs).toEqual([10_000, 20_000, 40_000, 60_000])
+  })
+
+  it('holds a nudge that came during a backoff and runs it when the backoff ends', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(429), listing(wearable(ITEM_A, 'Hat')))
+    await s.poll()
+    const calls = http.signedBody.mock.calls.length
+    s.builder.nudgeBuilderCollection(C1)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(http.signedBody.mock.calls.length).toBe(calls)
+    await s.poll()
+    await s.poll()
+    await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ reread: [ITEM_A] }))
+  })
+
+  it('reads a worn draft\'s new picture at once and sends the lists again with it', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    let changes = 0
+    s.builder.onDraftsChanged(() => changes++)
+    const reads: string[] = []
+    api.BevyApi.getPreviewThumbnail = async (itemId) => {
+      reads.push(itemId)
+      return PICTURE
+    }
+    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'thumbnail.png': 'bafynewthumb' })))
+    s.builder.nudgeBuilderCollection(C1)
+    await vi.waitFor(() => expect(changes).toBe(2))
+    expect(reads).toEqual([ITEM_A])
   })
 
   it('never refreshes before the first load ends', async () => {

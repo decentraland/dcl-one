@@ -37,7 +37,9 @@ export const refreshTiming = {
   rereads: 2,
   /** The longest a refresh waits for a listing: the scene's fetch has no deadline of its own, and
    *  one that never answers would hold every collection's refresh. */
-  listingTimeoutMs: 10_000
+  listingTimeoutMs: 10_000,
+  /** The longest a slow builder's listing deadline grows to, doubling after each timeout. */
+  maxListingTimeoutMs: 60_000
 }
 
 /** A builder item as `/v1/collections/:id/items` lists it; unchecked JSON. */
@@ -85,6 +87,13 @@ type Watch = {
   failures: number
   unreachable: boolean
   backoffMs: number
+  /** A nudge that came during a 429 backoff: the refresh after it runs as that nudge. */
+  nudged: boolean
+  /** Refusals in a row: a 401 can also come from a clock step or a node outage, so the first one
+   *  is listed again before the preview ends. */
+  refusals: number
+  /** This collection's listing deadline. */
+  deadlineMs: number
   /** Items whose listing names a file the engine was not handed yet, by the listing seen: a poll
    *  can list an item between its save and its files' upload, so it waits for a second sighting. */
   held: Map<string, string>
@@ -202,6 +211,8 @@ const primed = new Set<string>()
 
 // whether the session named builder collections, known before the first player signs in
 let asked = false
+// a collection failed while the page was told the preview is not updating: it still isn't
+let failedUnreachable = false
 
 function reset(): void {
   generation += 1
@@ -212,8 +223,9 @@ function reset(): void {
   failures = []
   loading = null
   settled = false
-  const wasUnreachable = [...watches.values()].some((w) => w.unreachable)
+  const wasUnreachable = failedUnreachable || [...watches.values()].some((w) => w.unreachable)
   watches.clear()
+  failedUnreachable = false
   if (wasUnreachable) updated?.({ updated: [], removed: [] })
   thumbnails.clear()
   fetchingThumbnails.clear()
@@ -240,7 +252,7 @@ function fail(id: string, reason: SelfPreviewFailure['reason'], dropped: string[
   loaded = loaded.filter((c) => c.id !== id)
   const watch = watches.get(id)
   watches.delete(id)
-  if (watch?.unreachable === true) cleared()
+  if (watch?.unreachable === true) failedUnreachable = true
   failures = [...failures.filter((f) => f.collectionId !== id), { collectionId: id, reason }]
 }
 
@@ -345,6 +357,9 @@ function newWatch(now: number, c: Loaded): Watch {
     failures: 0,
     unreachable: false,
     backoffMs: 0,
+    nudged: false,
+    refusals: 0,
+    deadlineMs: refreshTiming.listingTimeoutMs,
     held: new Map(),
     unconfirmed: new Map(),
     unnudged: new Set(c.sent.map((m) => m.item.id))
@@ -368,14 +383,16 @@ export function pollBuilderCollections(): void {
     const watch = watches.get(c.id)
     return watch != null && !watch.running && now >= watch.next
   })
-  if (due != null) void refresh(due.id, 'poll')
+  if (due != null) void refresh(due.id, watches.get(due.id)?.nudged === true ? 'nudge' : 'poll')
 }
 
 /** /create saved a change to `id`: lists it again now. An id this session did not load is ignored. */
 export function nudgeBuilderCollection(id: string): void {
   const watch = watches.get(id)
+  if (!settled || getPlayer()?.userId == null || watch == null) return
   // a builder that asked to slow down is asked again only when the backoff runs out
-  if (settled && getPlayer()?.userId != null && watch != null && (watch.backoffMs === 0 || Date.now() >= watch.next)) void refresh(id, 'nudge')
+  if (watch.backoffMs === 0 || Date.now() >= watch.next) void refresh(id, 'nudge')
+  else watch.nudged = true
 }
 
 // one refresh at a time across collections, so one that drops an item can first hear whether
@@ -391,6 +408,7 @@ async function refresh(id: string, why: 'poll' | 'nudge'): Promise<void> {
     return
   }
   watch.running = true
+  if (why === 'nudge') watch.nudged = false
   const started = generation
   const run = queue.then(async () => await refreshOnce(id, why, watch, started, true))
   queue = run.catch(() => {})
@@ -403,8 +421,9 @@ async function refresh(id: string, why: 'poll' | 'nudge'): Promise<void> {
     watch.next = Date.now() + intervalOf(watch, loaded.find((c) => c.id === id))
     const again = watch.again
     watch.again = null
-    // after a 429 the next poll is the next try
-    if (again != null && watch.backoffMs === 0 && started === generation && watches.get(id) === watch) void refresh(id, again)
+    // after a 429 the next poll is the next try, and runs as a nudge held meanwhile
+    if (again === 'nudge' && watch.backoffMs > 0) watch.nudged = true
+    else if (again != null && started === generation && watches.get(id) === watch) void refresh(id, again)
   }
 }
 
@@ -420,17 +439,25 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   if (builder == null) return missed(watch)
   let listed: BuilderItem[] | null
   try {
-    const answer = await Promise.race([listItems(builder, id), waitMs(refreshTiming.listingTimeoutMs).then((): typeof TIMED_OUT => TIMED_OUT)])
+    const answer = await Promise.race([listItems(builder, id), waitMs(watch.deadlineMs).then((): typeof TIMED_OUT => TIMED_OUT)])
     if (answer === TIMED_OUT) {
       if (started !== generation) return
+      // a builder that always answers late is given longer, so its answers apply again
+      watch.deadlineMs = Math.min(refreshTiming.maxListingTimeoutMs, watch.deadlineMs * 2)
       return missed(watch)
     }
     listed = answer
+    watch.refusals = 0
   } catch (e) {
     if (started !== generation) return
     const status = statusOf(e)
     const reason = listingFailure(status, e instanceof HttpError ? e.body : '')
-    if (reason !== 'unavailable') return await lose(id, reason)
+    if (reason !== 'unavailable') {
+      watch.refusals += 1
+      if (watch.refusals >= 2) return await lose(id, reason)
+      return
+    }
+    watch.refusals = 0
     // the builder answered: slower, but not unreachable
     if (status === 429) {
       const base = intervalOf(watch, loaded.find((c) => c.id === id))
@@ -529,6 +556,15 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   for (const k of kept) withThumbnail(k)
   prime(next)
   draftsChanged()
+  // a new or once-failed picture is read now, and the lists, the equipped set among them, go again
+  const unread = kept.filter((k) => (appliedIds.has(k.item.id) || rereadIds.has(k.item.id)) && k.thumbnailHash != null && thumbnails.get(thumbnailKey(k)) == null)
+  if (unread.length > 0) {
+    void fetchThumbnails(unread).then(() => {
+      if (started !== generation || !unread.some((k) => thumbnails.get(thumbnailKey(k)) != null)) return
+      for (const k of unread) withThumbnail(k)
+      draftsChanged()
+    })
+  }
   const update: Update = {
     updated: applied.filter((m) => urns[m.item.id] != null).map((m) => m.draft.name),
     removed: gone.map((k) => k.draft.name)
@@ -541,6 +577,7 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
  *  collection is unreachable. */
 function reached(watch: Watch): void {
   watch.failures = 0
+  watch.refusals = 0
   watch.backoffMs = 0
   if (!watch.unreachable) return
   watch.unreachable = false
@@ -548,7 +585,7 @@ function reached(watch: Watch): void {
 }
 
 function cleared(): void {
-  if (![...watches.values()].some((w) => w.unreachable)) updated?.({ updated: [], removed: [] })
+  if (!failedUnreachable && ![...watches.values()].some((w) => w.unreachable)) updated?.({ updated: [], removed: [] })
 }
 
 function missed(watch: Watch): void {

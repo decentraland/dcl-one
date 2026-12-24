@@ -12,8 +12,9 @@ export type PreviewCollection = {
  */
 collectionId: string, items: Array<PreviewItem>, 
 /**
- * Items whose files are read again, though unchanged: an earlier read may have come before
- * their upload ended.
+ * Items to read again, though unchanged, because an earlier read may have come before their
+ * upload ended. The engine registers such an item again only when a read of its files or its
+ * smart wearable scene failed; a healthy draft is kept as it is.
  */
 reread?: Array<string>, 
 /**

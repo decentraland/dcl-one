@@ -14,6 +14,7 @@ import { itemUrn } from './urns'
 import { lookDeploy, sameLook, type AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { bodyShapesOf, isCompatible } from '@explorer-core/engine/bodyShape'
 import { identity } from '../identity'
+import { waitMs } from '../system-helpers'
 
 let draft: AvatarLook | null = null
 // The look last known to be on the server: the draft's seed, then each successful deploy. A failed
@@ -35,6 +36,7 @@ function clearAccountLook(): void {
   deployed = null
   standIn = null
   submitted.clear()
+  takenOff.length = 0
   draftAccount = undefined
 }
 identity.onChange(clearAccountLook)
@@ -93,6 +95,10 @@ export async function forceRenderStillWorn(forceRender: string[], wearables: str
 
 // each unequip reads the look the one before it set, so two of them don't undo each other
 let unequipping: Promise<void> = Promise.resolve()
+// the urns of each unequip, so a close deploying a look read before one can take them off again
+const takenOff: string[][] = []
+// the catalyst has no deadline of its own, and a lookup that never answers would hold every unequip
+const LOOKUP_TIMEOUT_MS = 10_000
 
 /** Takes `urns` off the look: off the open Backpack's draft, else off the player. */
 export function unequip(urns: string[]): Promise<void> {
@@ -101,23 +107,33 @@ export function unequip(urns: string[]): Promise<void> {
 }
 
 async function takeOff(urns: string[]): Promise<void> {
+  takenOff.push(urns)
   const gone = new Set(urns.map(itemUrn))
   const kept = (urn: string): boolean => !gone.has(itemUrn(urn))
+  const wears = (look: AvatarLook | null): look is AvatarLook => look != null && !(look.wearables.every(kept) && look.emotes.every(kept))
   const before = currentLook()
-  if (before == null || (before.wearables.every(kept) && before.emotes.every(kept))) return
+  // with a Backpack draft open the player may wear the urns too, and Revert would bring them back
+  const from = wears(before) ? before : playerLook()
+  if (!wears(from)) return
   const account = getPlayer()?.userId
-  const worn = await forceRenderStillWorn(before.forceRender, before.wearables.filter(kept)).catch(() => before.forceRender)
-  // the look as it is now: an equip or an account change may have come during the lookup
-  const look = currentLook()
-  if (look == null || getPlayer()?.userId !== account) return
-  const wearables = look.wearables.filter(kept)
-  const emotes = look.emotes.map((urn) => (kept(urn) ? urn : ''))
-  const unforced = before.forceRender.filter((c) => !worn.includes(c))
-  const forceRender = look.forceRender.filter((c) => !unforced.includes(c))
+  const timedOut = waitMs(LOOKUP_TIMEOUT_MS).then(() => from.forceRender)
+  const worn = await Promise.race([forceRenderStillWorn(from.forceRender, from.wearables.filter(kept)), timedOut]).catch(() => from.forceRender)
+  if (getPlayer()?.userId !== account) return
+  const unforced = from.forceRender.filter((c) => !worn.includes(c))
+  // applied to the looks as they are now: an equip may have come during the lookup
+  const strip = (look: AvatarLook): Pick<AvatarLook, 'wearables' | 'emotes' | 'forceRender'> => ({
+    wearables: look.wearables.filter(kept),
+    emotes: look.emotes.map((urn) => (kept(urn) ? urn : '')),
+    forceRender: look.forceRender.filter((c) => !unforced.includes(c))
+  })
   if (hasDraft()) {
-    editLook({ wearables, emotes, forceRender })
-    return
+    const look = currentLook()
+    if (wears(look)) editLook(strip(look))
+    if (deployed != null) deployed = { ...deployed, ...strip(deployed) }
   }
+  const player = playerLook()
+  if (!wears(player)) return
+  const { wearables, emotes, forceRender } = strip(player)
   await BevyApi.setAvatar({ equip: { wearableUrns: wearables, emoteUrns: emotes, forceRender } })
 }
 
@@ -170,6 +186,7 @@ export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>)
     if (edited == null || deployed == null || getPlayer() == null) return
     const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
     const close = ++latestClose
+    const unequips = takenOff.length
     try {
       const from = Array.from(submitted.values()).pop() ?? deployed
       const changedWearables = edited.bodyShape !== from.bodyShape ||
@@ -189,6 +206,9 @@ export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>)
         committedClose = close
         deployed = look
         for (const id of submitted.keys()) if (id <= close) submitted.delete(id)
+        // an item taken off while this close deployed is back on the player
+        const late = takenOff.slice(unequips).flat()
+        if (late.length > 0) await unequip(late)
         if (msg.source != null) ctx.send({ kind: 'avatarSaved', source: msg.source })
       }
       if (draft && sameLook(draft, edited)) draft = null

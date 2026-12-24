@@ -49,7 +49,11 @@ vi.mock('../../bridge-scene/src/domains/emotes', () => ({}))
 vi.mock('../../bridge-scene/src/domains/emoteSlots', () => ({}))
 const waitFrame = vi.fn<() => Promise<void>>()
 vi.mock('../../bridge-scene/src/domains/avatarPreview', () => ({ syncShape: () => {}, waitFrames: () => waitFrame() }))
-vi.mock('../../bridge-scene/src/system-helpers', () => ({ relay: () => {} }))
+const timers = vi.hoisted(() => ({ ends: [] as Array<() => void> }))
+vi.mock('../../bridge-scene/src/system-helpers', () => ({
+  relay: () => {},
+  waitMs: async () => await new Promise<void>((resolve) => timers.ends.push(resolve))
+}))
 
 async function bridge(sendEquipped: () => Promise<void> = async () => {}) {
   vi.resetModules()
@@ -86,6 +90,7 @@ beforeEach(() => {
   equipped = true
   waitFrame.mockReset().mockResolvedValue(undefined)
   resolveDefs.mockReset().mockResolvedValue(new Map())
+  timers.ends.length = 0
   setAvatar.mockReset()
   getUserProfile.mockReset()
   getUserProfile.mockResolvedValue({ name: 'After', description: 'New', version: 7 })
@@ -477,5 +482,47 @@ describe('taking drafts off the look', () => {
     const { draft } = await bridge()
     await draft.unequip(['urn:hat'])
     expect(setAvatar).toHaveBeenCalledWith({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: ['upper_body'] } })
+  })
+
+  it('keeps the force-render overrides when the catalyst lookup never answers', async () => {
+    player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat'], forceRender: ['upper_body', 'hat'] as never[] }
+    resolveDefs.mockReturnValue(new Promise(() => {}))
+    setAvatar.mockResolvedValue(1)
+    const { draft } = await bridge()
+    const taking = draft.unequip(['urn:hat'])
+    await vi.waitFor(() => expect(timers.ends.length).toBeGreaterThan(0))
+    for (const end of timers.ends.splice(0)) end()
+    await taking
+    expect(setAvatar).toHaveBeenCalledWith({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: ['upper_body', 'hat'] } })
+  })
+
+  it('takes a removed draft off the player too while the Backpack has a draft, so Revert does not bring it back', async () => {
+    player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat'] }
+    setAvatar.mockResolvedValue(1)
+    const { draft, request } = await bridge()
+    draft.editLook({ hair: { r: 1, g: 0, b: 0 } })
+    await draft.unequip(['urn:hat'])
+    expect(draft.currentLook()?.wearables).toEqual(['urn:shirt'])
+    expect(setAvatar).toHaveBeenCalledWith({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: [] } })
+    await request({ kind: 'revertAvatar' })
+    expect(draft.hasDraft()).toBe(false)
+  })
+
+  it('takes a draft off again when a close in progress deployed it', async () => {
+    player = account('0xabc')
+    const deploy = deferred()
+    setAvatar.mockReturnValueOnce(deploy.promise).mockResolvedValue(2)
+    const { draft, request } = await bridge()
+    draft.editLook({ wearables: ['urn:shirt', 'urn:hat'] })
+    resolveDefs.mockResolvedValue(new Map())
+    const close = request({ kind: 'commitAvatar' })
+    await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(1))
+    await draft.unequip(['urn:hat'])
+    expect(setAvatar).toHaveBeenCalledTimes(1)
+    player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat'] }
+    deploy.resolve(1)
+    await close
+    await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(2))
+    expect(setAvatar.mock.calls[1][0]).toEqual({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: [] } })
   })
 })

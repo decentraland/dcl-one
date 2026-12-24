@@ -228,8 +228,9 @@ pub struct PreviewCollection {
     /// One of the session's launch collection ids.
     pub collection_id: String,
     pub items: Vec<PreviewItem>,
-    /// Items whose files are read again, though unchanged: an earlier read may have come before
-    /// their upload ended.
+    /// Items to read again, though unchanged, because an earlier read may have come before their
+    /// upload ended. The engine registers such an item again only when a read of its files or its
+    /// smart wearable scene failed; a healthy draft is kept as it is.
     #[serde(default)]
     #[ts(optional)]
     pub reread: Option<Vec<String>>,
