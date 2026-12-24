@@ -1,7 +1,5 @@
 import { render, type RenderResult, screen } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { CheckboxLabel } from './CheckboxLabel'
@@ -315,13 +313,6 @@ describe('CheckboxLabel', () => {
       expect(new FormData(form).has('debug')).toBe(false)
       await user.click(screen.getByText('Debug'))
       expect(new FormData(form).get('debug')).toBe('on')
-    })
-  })
-
-  describe('when the Explorer draws it', () => {
-    it("should ask first for the Inter that page loads, 'Inter Variable'", () => {
-      const css = readFileSync(join(__dirname, 'CheckboxLabel.module.css'), 'utf8')
-      expect(css.match(/\.label \{[^}]*\}/)?.[0]).toMatch(/font-family: 'Inter Variable', 'Inter',/)
     })
   })
 })

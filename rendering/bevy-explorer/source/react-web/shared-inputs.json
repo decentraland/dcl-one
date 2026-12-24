@@ -22619,7 +22619,7 @@
     },
     {
       "path": "library/ui/components/CheckboxLabel/CheckboxLabel.module.css",
-      "sha256": "6c727bf34cd934f3d9fdfef70d918f906cb6ba4b9df74f880cda0e4311020b72"
+      "sha256": "b7b11d16b36ca4448d9c717d026b972ce6dda6d4137af9287a44e202e1017b68"
     },
     {
       "path": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
