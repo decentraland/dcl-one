@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { ShopContractLink } from './ShopContractLink'
 import { ShopSendOffer, type ShopSendOfferItem, type ShopSendOfferStep } from './ShopSendOffer'
 
 const ITEM: ShopSendOfferItem = { name: 'Dance Bug', image: '/dance-bug.png', rarity: 'epic', creator: { name: 'Aurora' } }
@@ -135,13 +136,55 @@ describe('when the offer dialog shows its form', () => {
     expect(screen.getByLabelText('Price')).toHaveAccessibleDescription(expect.stringContaining("You don't have enough MANA."))
   })
 
-  it('should hold the fields and the close button while the offer is being sent', () => {
-    render(<ShopSendOffer item={ITEM} step={form({ price: '12', canSend: true, busy: true, status: <p>Sign your bid in your wallet…</p> })} onClose={() => {}} />)
+})
+
+describe('when the offer is being sent', () => {
+  it('should put its steps in the place of the fields, take the focus and offer no way to close', () => {
+    const contract = { name: 'TheMarketplace', href: 'https://example.com/address/0x1' }
+    const step = form({ canSend: true, sending: {
+      lead: 'Sign the offer in your wallet.',
+      steps: [
+        { id: 'approving', label: 'MANA authorized', detail: <ShopContractLink {...contract} />, state: 'done' },
+        { id: 'signing', label: 'Sign the offer', state: 'current' },
+        { id: 'publishing', label: 'Publish the offer', state: 'waiting' }
+      ]
+    } })
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form({ canSend: true })} onClose={() => {}} />)
+    rerender(<ShopSendOffer item={ITEM} step={step} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Sending your offer' })).toHaveTextContent('Keep this open until your offer is sent.')
+    expect(screen.getByRole('status')).toHaveTextContent('Sign the offer in your wallet.')
+    expect(screen.getByRole('group', { name: 'Sending your offer' })).toHaveFocus()
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Sending…'])
     expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
-    expect(screen.getByLabelText('Price')).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
-    expect(screen.getByText('Sign your bid in your wallet…')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByLabelText('Price')).not.toBeVisible()
+    fireEvent.submit(screen.getByLabelText('Price').closest('form')!)
+    expect(step.onSend).not.toHaveBeenCalled()
+    const steps = screen.getAllByRole('listitem')
+    expect(steps.map((row) => row.getAttribute('data-state'))).toEqual(['done', 'current', 'waiting'])
+    expect(steps.map((row) => row.getAttribute('aria-current'))).toEqual([null, 'step', null])
+    expect(screen.getByRole('img', { name: 'Done' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'TheMarketplace (opens in a new tab)' })).toHaveAttribute('href', contract.href)
+  })
+
+  it.each<[string, ShopSendOfferStep, () => HTMLElement]>([
+    ['the form when it was not sent', form({ canSend: true, status: <p role="alert">Try again.</p> }), () => screen.getByRole('form', { name: 'Offer on Dance Bug' })],
+    ['the outcome when it was sent', { kind: 'sent', myOffers: { href: '/offers' }, onContinue: () => {} }, () => screen.getByRole('status')]
+  ])('should hand the focus to %s', (_, after, target) => {
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form({ sending: { lead: 'Checking your offer…' } })} onClose={() => {}} />)
+    rerender(<ShopSendOffer item={ITEM} step={after} onClose={() => {}} />)
+    expect(target()).toHaveFocus()
+  })
+
+  it('should leave the focus alone when the dialog opens on its form', () => {
+    render(<ShopSendOffer item={ITEM} step={form()} onClose={() => {}} />)
+    expect(screen.getByRole('form', { name: 'Offer on Dance Bug' })).not.toHaveFocus()
+  })
+
+  it('should say only what happens now when there are no steps to list', () => {
+    render(<ShopSendOffer item={ITEM} step={form({ sending: { lead: 'Checking your offer…' } })} onClose={() => {}} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Checking your offer…')
+    expect(screen.queryByRole('list')).toBeNull()
   })
 })
 

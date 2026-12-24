@@ -116,23 +116,30 @@ export class OfferMismatchError extends Error {
   }
 }
 
+/** What the bidder reads when their offer can't be confirmed as the one they signed. */
+export const OFFER_UNCONFIRMED_TEXT = "We couldn't confirm that this is the offer you signed. Refresh to check it again.";
+
 /**
  * The signed offer isn't the one its row shows any more (another amount, date, token or signature under the same id), or
- * can't be shown exactly: found while its cancellation is prepared, before anything is confirmed or asked of the wallet.
+ * can't be shown exactly or checked: found while its cancellation is prepared, before anything is confirmed or asked of the
+ * wallet. It doesn't say that nothing was sent: an earlier cancellation may have gone out before the page was reloaded.
  */
 export class OfferChangedError extends Error {
   override name = "OfferChangedError";
   constructor() {
-    super("This offer changed since this page loaded. Refresh to see it as it is now.");
+    super(OFFER_UNCONFIRMED_TEXT);
   }
 }
 
-/** The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. */
+/**
+ * The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. The message is
+ * for who cancels it: it doesn't say that nothing was sent, since an earlier cancellation may have closed it.
+ */
 export class OfferClosedError extends Error {
   override name = "OfferClosedError";
   /** `permissionAnswered`: the wallet signed or sent the Marketplace's permission in this attempt, before the offer ran out. */
   constructor(readonly permissionAnswered = false) {
-    super("This offer isn't open any more, so nothing was sent.");
+    super("This offer isn't open any more, so there's nothing left to cancel.");
   }
 }
 
