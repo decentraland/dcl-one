@@ -32,6 +32,10 @@ pub struct BrokerClaim {
     #[sqlx(flatten)]
     pub claim: Claim,
     pub same_purchase: bool,
+    /// Nothing was ever sent under the key. Only [`prior_broker_purchase`]
+    /// reads it.
+    #[sqlx(default)]
+    pub nothing_sent: bool,
 }
 
 /// A NAME transfer claim with the database-clock stamp
@@ -146,18 +150,22 @@ pub async fn claim_broker_purchase(
     .await
 }
 
-/// The row under the claim's key when its transaction is already recorded,
-/// as [`claim_broker_purchase`] would answer it, without claiming anything.
-pub async fn recorded_broker_purchase(
+/// The row under the claim's key, if any, as [`claim_broker_purchase`] would
+/// answer it, without claiming anything. An `error` row proves that nothing
+/// was sent when it is `write_ahead` (a send follows its record) and holds no
+/// transaction, recorded or released.
+pub async fn prior_broker_purchase(
     pool: &PgPool,
     claim: &BrokerPurchaseClaim<'_>,
 ) -> Result<Option<BrokerClaim>, sqlx::Error> {
     sqlx::query_as(
         "SELECT false AS claimed, false AS rearmed, status, tx_hash, \
                 (mode, collection, item_id, token_id, buyer_address, escrow_address) \
-                IS NOT DISTINCT FROM ($2, $3, $4, $5, $6, $7) AS same_purchase \
+                IS NOT DISTINCT FROM ($2, $3, $4, $5, $6, $7) AS same_purchase, \
+                status = 'error' AND write_ahead AND tx_hash IS NULL \
+                  AND released_tx_hashes IS NULL AS nothing_sent \
          FROM shop.broker_purchases \
-         WHERE idempotency_key = $1 AND tx_hash IS NOT NULL",
+         WHERE idempotency_key = $1",
     )
     .bind(claim.key)
     .bind(claim.mode)

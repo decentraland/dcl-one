@@ -5,14 +5,16 @@ use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::broker::{mined_released_tx, rebroadcast_recorded_buy, send_recorded_buy};
+use super::broker::{
+    mined_released_tx, rebroadcast_recorded_buy, send_recorded_buy, unreverted_txs,
+};
 use crate::checkout::calls::{
     PurchaseMode, build_mana_approve, build_name_mint, build_name_secondary, build_name_transfer,
     minted_token_id_from_logs, parse_address, parse_token_id, parse_wei, parse_wei_allow_zero,
 };
 use crate::checkout::claims::{
     BrokerClaim, BrokerPurchaseClaim, Claim, NameTransferClaim, claim_broker_purchase,
-    claim_name_transfer, recorded_broker_purchase,
+    claim_name_transfer, prior_broker_purchase,
 };
 use crate::checkout::recorded::{
     self, DEAD_CONFIRM_SECS, DEAD_RELEASE_MAX_AGE_DAYS, Ledger, Recheck,
@@ -23,6 +25,8 @@ use crate::evm::errors::ApiError;
 use crate::evm::handlers::admin::require_admin;
 use crate::evm::handlers::{idempotency_key, require_broadcast_enabled};
 use crate::evm::signer::{DirectSigner, ReceiptOutcome};
+use crate::guards::Refused;
+use crate::policy::Refusal;
 use crate::types::chain_id_column;
 
 fn name_mint_price() -> U256 {
@@ -193,10 +197,11 @@ pub async fn buy(
     // makes the NAME taken, as is one released as dead that mined after all:
     // only a buy that would send asks the registrar.
     let recorded = match mode {
-        PurchaseMode::NameMint => recorded_broker_purchase(&state.pool, &purchase)
+        PurchaseMode::NameMint => prior_broker_purchase(&state.pool, &purchase)
             .await?
             .map(|prior| own_claim(&key, prior))
-            .transpose()?,
+            .transpose()?
+            .filter(|claim| claim.tx_hash.is_some()),
         _ => None,
     };
     let mined = match (mode, &recorded) {
@@ -210,7 +215,7 @@ pub async fn buy(
     } else {
         crate::guards::broker::name_registration(signer, registrar, chain_id, name_token_id).await
     };
-    crate::guards::broker::guard_name_buy(crate::guards::broker::NameBuyFacts {
+    let guarded = crate::guards::broker::guard_name_buy(crate::guards::broker::NameBuyFacts {
         chain_id,
         buyer,
         mode,
@@ -225,7 +230,21 @@ pub async fn buy(
         price_wei,
         registered,
         charge_cents: body.charge_cents,
-    })?;
+    });
+    // The NAME may be taken by this key's own buy, its receipt not found yet:
+    // `nameTaken` is final, so it is answered only once that is ruled out.
+    if let Err(ApiError::PaymentRule(Refused(Refusal::NameTaken { .. }))) = &guarded {
+        let own = unreverted_txs(&state, signer, &key).await?;
+        if !own.is_empty() {
+            return Err(ApiError::RelayerTimeout(format!(
+                "the NAME is registered, maybe by this key's own transaction ({}), whose receipt \
+                 was not found; nothing was sent by this request. Retry to settle it, and check \
+                 that transaction before treating the buy as failed",
+                own.join(", ")
+            )));
+        }
+    }
+    guarded?;
 
     let claimed_at = crate::evm::now();
     let claim = match recorded {
@@ -262,7 +281,8 @@ pub async fn buy(
 }
 
 /// The claim under `key` when it is this request's purchase, else a 409. The
-/// other buy may have been sent or still be, so no new key is advised.
+/// other buy may have been sent or still be, so a new key is advised only
+/// when its row proves that nothing was.
 fn own_claim(key: &str, prior: BrokerClaim) -> Result<Claim, ApiError> {
     if prior.same_purchase {
         return Ok(prior.claim);
@@ -272,10 +292,14 @@ fn own_claim(key: &str, prior: BrokerClaim) -> Result<Claim, ApiError> {
         .tx_hash
         .map(|tx| format!(", recorded as transaction {tx}"))
         .unwrap_or_default();
+    let advice = if prior.nothing_sent {
+        "nothing was sent under this key. Buy under a new key"
+    } else {
+        "nothing was sent by this request. Settle that buy before buying under another key"
+    };
     Err(ApiError::Conflict(format!(
         "Idempotency-Key {key:?} belongs to another name buy (its mode, registrar, name, buyer or \
-         beneficiary differs){recorded}; nothing was sent by this request. Settle that buy before \
-         buying under another key"
+         beneficiary differs){recorded}; {advice}"
     )))
 }
 

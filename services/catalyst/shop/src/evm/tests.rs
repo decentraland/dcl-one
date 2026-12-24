@@ -6106,6 +6106,170 @@ async fn a_released_buy_found_mined_only_by_the_second_lookup_is_not_bought_agai
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
+/// Mined, a released buy is what registered the NAME. While its receipt is not
+/// found, a repeat is a 504 that names the transaction and leaves the claim as
+/// it is, not the final `nameTaken`; another purchase under the key is a 409.
+#[tokio::test]
+async fn a_taken_name_is_not_refused_while_a_released_buys_receipt_is_not_found() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = released_name_buy_that_mined(&pool, &chain, "unread").await;
+    *chain.token_owner.lock().unwrap() = Some(BUYER.parse().unwrap());
+    let attempts = chain.send_attempts.load(SeqCst);
+    chain.drop_receipts.store(u32::MAX, SeqCst);
+    let path = "/v1/broker/names/buy";
+    for _ in 0..2 {
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(status, 504, "{reply}");
+        assert!(reply.to_string().contains(&released), "{reply}");
+        assert_eq!(recorded_purchase(&pool, &key).await.status, "error");
+        assert_eq!(
+            dead_seen(&pool, &key).await,
+            (false, Some(vec![released.clone()]))
+        );
+    }
+    let mut other = body.clone();
+    other["buyerAddress"] = json!(CLAIM_COLLECTION);
+    let (status, reply) = keyed_post(&app, path, &key, &other).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(!reply.to_string().contains(NEW_KEY_ADVICE), "{reply}");
+
+    chain.drop_receipts.store(0, SeqCst);
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(
+        (status, reply["txHash"].as_str()),
+        (200, Some(released.as_str())),
+        "{reply}"
+    );
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts, "nothing sent");
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// A taken NAME is refused for good once every transaction of the key is read
+/// as reverted; one without a receipt, released or recorded, keeps it open.
+#[tokio::test]
+async fn a_taken_name_is_refused_once_every_transaction_of_the_key_reverted() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = released_name_buy_that_mined(&pool, &chain, "outbid").await;
+    chain.reverted.lock().unwrap().push(released.clone());
+    *chain.token_owner.lock().unwrap() = Some(CLAIM_COLLECTION.parse().unwrap());
+    let path = "/v1/broker/names/buy";
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "the released buy reverted");
+
+    let unread = format!("0x{}", "ab".repeat(32));
+    sqlx::query(
+        "UPDATE shop.broker_purchases SET released_tx_hashes = array_append(released_tx_hashes, $2) \
+         WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .bind(&unread)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains(&unread), "{message}");
+    assert!(!message.contains(&released), "{message}");
+
+    // A concurrent request recorded its buy after this one looked the key up.
+    let (state, _) = scripted_state(&pool, chain.clone()).await;
+    let signer = state.eth_signer.as_ref().unwrap();
+    let recorded = format!("0x{}", "cd".repeat(32));
+    sqlx::query(
+        "UPDATE shop.broker_purchases SET status = 'sent', tx_hash = $2, \
+         released_tx_hashes = NULL WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .bind(&recorded)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::checkout::broker::unreverted_txs(&state, signer, &key)
+            .await
+            .unwrap(),
+        vec![recorded]
+    );
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+const NEW_KEY_ADVICE: &str = "Buy under a new key";
+
+/// A key whose buy failed before its record sent nothing, so another purchase
+/// under it (here the same one after the relayer changed) is told to use a new
+/// key, which buys. Any other row may have sent something: no such advice.
+#[tokio::test]
+async fn a_new_key_is_advised_only_when_nothing_was_sent_under_the_old_one() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (first, _) = scripted_state(&pool, chain.clone()).await;
+    let (second, _) = scripted_state(&pool, chain.clone()).await;
+    let (first, second) = (router(first), router(second));
+    let path = "/v1/broker/names/buy";
+    let (key, new) = (
+        format!("names-{}", Uuid::new_v4()),
+        format!("names-{}", Uuid::new_v4()),
+    );
+    let body = json!({ "mode": "mint", "name": "unsent", "buyerAddress": BUYER });
+    chain
+        .fail_nonce_reads
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, reply) = keyed_post(&first, path, &key, &body).await;
+    assert_eq!(status, 500, "failed before it recorded anything: {reply}");
+
+    let (status, reply) = keyed_post(&second, path, &key, &body).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(reply.to_string().contains(NEW_KEY_ADVICE), "{reply}");
+
+    for (case, change) in [
+        ("may still be signing", "status = 'pending'"),
+        (
+            "kept from before write-ahead claims",
+            "status = 'error', write_ahead = false",
+        ),
+        (
+            "released",
+            "write_ahead = true, released_tx_hashes = ARRAY['0xreleased']",
+        ),
+        ("a released buy recorded again", "released_tx_hashes = '{}'"),
+        (
+            "recorded",
+            "status = 'sent', tx_hash = '0xrecorded', released_tx_hashes = NULL",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.broker_purchases SET {change} WHERE idempotency_key = $1"
+        )))
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, reply) = keyed_post(&second, path, &key, &body).await;
+        assert_eq!(status, 409, "{case}: {reply}");
+        assert!(
+            !reply.to_string().contains(NEW_KEY_ADVICE),
+            "{case}: {reply}"
+        );
+    }
+
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
+    let (status, reply) = keyed_post(&second, path, &new, &body).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(chain.accepted_hashes().len(), 1);
+    delete_key(&pool, "broker_purchases", &key).await;
+    delete_key(&pool, "broker_purchases", &new).await;
+}
+
 /// Without `beneficiaryAddress` a buy goes to the relayer, so after the
 /// relayer changes a repeat is another purchase. While the first one is
 /// recorded, pending or mined, it is a 409 that names its transaction and
@@ -6138,7 +6302,7 @@ async fn a_name_buy_repeated_after_the_relayer_changed_names_the_recorded_transa
         assert_eq!(status, 409, "mined {mined}: {reply}");
         let message = reply["message"].as_str().unwrap();
         assert!(message.contains(&hash), "{message}");
-        assert!(!message.contains("use a new one"), "{message}");
+        assert!(!message.contains(NEW_KEY_ADVICE), "{message}");
     }
 
     let mut own = body.clone();
@@ -6155,7 +6319,7 @@ async fn a_name_buy_repeated_after_the_relayer_changed_names_the_recorded_transa
 
 /// A key belongs to the purchase it was first sent with: another NAME or
 /// another buyer under it is a 409 that sends nothing, whatever became of the
-/// first one, and advises no new key.
+/// first one. A new key is advised only where the first one sent nothing.
 #[tokio::test]
 async fn a_name_buy_key_answers_only_the_purchase_it_was_sent_with() {
     let Some(pool) = scratch_pool().await else {
@@ -6184,7 +6348,11 @@ async fn a_name_buy_key_answers_only_the_purchase_it_was_sent_with() {
         for body in [mint("second", BUYER), mint("first", CLAIM_COLLECTION)] {
             let (status, reply) = keyed_post(&app, path, key, &body).await;
             assert_eq!(status, 409, "{body}: {reply}");
-            assert!(!reply.to_string().contains("use a new one"), "{reply}");
+            assert_eq!(
+                reply.to_string().contains(NEW_KEY_ADVICE),
+                key == &failed,
+                "{reply}"
+            );
         }
     }
     assert_eq!(chain.accepted_hashes(), sent, "nothing more was sent");

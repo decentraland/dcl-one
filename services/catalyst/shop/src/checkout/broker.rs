@@ -88,6 +88,31 @@ pub(crate) async fn mined_released_tx(
     .await
 }
 
+/// The transactions of the key, released or recorded, that no receipt shows
+/// reverted. A send follows its record, so when this is read after the
+/// registrar answered that the NAME is taken, one of them registered it if
+/// this key did. An RPC error is returned.
+pub(crate) async fn unreverted_txs(
+    state: &SharedState,
+    signer: &DirectSigner,
+    key: &str,
+) -> Result<Vec<String>, ApiError> {
+    let hashes: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT array_remove(array_append(released_tx_hashes, tx_hash), NULL) \
+         FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(key)
+    .fetch_optional(&state.pool)
+    .await?;
+    let mut unreverted = Vec::new();
+    for hash in hashes.unwrap_or_default() {
+        if signer.fetch_receipt_once(&hash).await?.0 != ReceiptOutcome::Reverted {
+            unreverted.push(hash);
+        }
+    }
+    Ok(unreverted)
+}
+
 /// Records a released buy that mined after all back on its re-armed claim,
 /// fenced like [`record_buy`]. It has a receipt and no bytes, so no dead
 /// look reads it; `recorded_at` is cleared, as the release left it.
