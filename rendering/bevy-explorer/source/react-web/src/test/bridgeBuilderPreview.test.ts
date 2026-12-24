@@ -383,12 +383,14 @@ describe('after registration', () => {
     const drafts = await builder.builderDrafts([C1], 'wearable')
     expect(drafts.map((d) => d.def.thumbnailUrl)).toEqual([PICTURE, undefined])
     await builder.builderDrafts([C1], 'wearable')
-    expect(asked.sort()).toEqual([ITEM_A, ITEM_B, ITEM_B])
+    expect(asked.sort()).toEqual([ITEM_A, ITEM_B])
   })
 
-  it('asks again for a picture whose read failed, a few times', async () => {
+  it('reads a picture whose read failed again a while later, a few times, and sends the lists again', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    let changes = 0
+    builder.onDraftsChanged(() => changes++)
     const answers: Array<() => Promise<string | null>> = [
       async () => await Promise.reject(new Error('engine busy')),
       async () => null,
@@ -397,19 +399,33 @@ describe('after registration', () => {
     let reads = 0
     api.BevyApi.getPreviewThumbnail = async () => await answers[reads++]()
     expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBeUndefined()
-    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBeUndefined()
-    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBe(PICTURE)
+    // a query during the wait reads nothing
     await builder.builderDrafts([C1], 'wearable')
+    expect(reads).toBe(1)
+    for (let tries = 2; tries <= 3; tries++) {
+      await vi.waitFor(() => expect(clock.waits.length).toBeGreaterThan(0))
+      for (const end of clock.waits.splice(0)) end()
+      await vi.waitFor(() => expect(reads).toBe(tries))
+    }
+    await vi.waitFor(() => expect(changes).toBe(1))
+    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBe(PICTURE)
     expect(reads).toBe(3)
+  })
 
-    const { builder: again } = await load(NONE)
+  it('gives up on a picture after three failed reads', async () => {
+    const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_B, 'Shirt')) })
-    reads = 0
+    let reads = 0
     api.BevyApi.getPreviewThumbnail = async () => {
       reads++
       return null
     }
-    for (let i = 0; i < 5; i++) await again.builderDrafts([C1], 'wearable')
+    await builder.builderDrafts([C1], 'wearable')
+    for (let i = 0; i < 4; i++) {
+      for (const end of clock.waits.splice(0)) end()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await builder.builderDrafts([C1], 'wearable')
+    }
     expect(reads).toBe(3)
   })
 
