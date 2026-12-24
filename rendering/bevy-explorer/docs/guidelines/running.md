@@ -44,6 +44,8 @@ A hosted World link on web or interactive desktop starts on main with scene load
 realm comms held. After sign-in the engine uses the same access checks as a realm change.
 If entry is refused, the player stays on main when it connected. System chat receives the
 reason once it is ready. An embed with chat hidden will not show it.
+Do not combine a hosted World link with `--bounds` on desktop or `bounds` on web.
+Bounds prevent the realm change, so the player stays on the default realm.
 If main also failed, there is no connected realm to return to and the loading timeout can
 show Connection Error.
 

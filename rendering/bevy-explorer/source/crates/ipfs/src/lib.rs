@@ -1046,11 +1046,15 @@ pub fn change_realm(
             None
         };
         if let Some(refused) = refused {
-            print.write(PrintConsoleLine {
-                line: refused.to_owned(),
-            });
+            // The link's own reply waits for chat. Printing it here too would
+            // duplicate the refusal when the chat stream is already open.
+            let mut report = held_link.is_none();
             for request in change_realm_requests.read() {
+                report |= request.report;
                 request.response.send(Err(refused.to_owned()));
+            }
+            if report {
+                print.write(PrintConsoleLine::new(refused.to_owned()));
             }
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;
@@ -1065,7 +1069,6 @@ pub fn change_realm(
             }
 
             let ipfs = ipfs.clone();
-            let waiting_for_main = held_link.is_some() && current_realm.about_url.is_empty();
             let new_realm = map_realm_name(&request.new_realm);
             let content_server_override = request.content_server_override.clone().or_else(|| {
                 held_content_server
@@ -1148,14 +1151,6 @@ pub fn change_realm(
                             };
                             return Err(RealmChangeError::Refused(reason.to_owned()));
                         }
-                        // Welcome can release a link before the boot request answers.
-                        // Let main publish first so it cannot overwrite the destination.
-                        if waiting_for_main {
-                            superseded
-                                .while_current(ipfs.connected())
-                                .await?
-                                .map_err(|e| RealmChangeError::Load(e.to_string()))?;
-                        }
                         let secret = match &world {
                             Some((world, wallet)) => {
                                 world_access::check_world_access(
@@ -1171,14 +1166,14 @@ pub fn change_realm(
                             }
                             None => None,
                         };
-                        tokio::select! {
-                            biased;
-                            // a later request, or a platform ban, drops a change that is waiting
-                            refusal = superseded.wait() => Err(RealmChangeError::Refused(refusal)),
-                            result = ipfs.set_realm(new_realm, content_server_override, secret) => {
-                                result.map_err(|e| RealmChangeError::Load(e.to_string()))
-                            }
-                        }
+                        superseded
+                            .while_current(ipfs.set_realm(
+                                new_realm,
+                                content_server_override,
+                                secret,
+                            ))
+                            .await?
+                            .map_err(|e| RealmChangeError::Load(e.to_string()))
                     }
                     .await;
                     response.send(result.clone().map_err(RealmChangeError::into_message));
@@ -3448,14 +3443,10 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn welcome_travel_waits_for_the_boot_realm_before_entering_the_link() {
+    fn welcome_travel_can_finish_while_the_starting_realm_is_still_loading() {
         use super::*;
 
-        let (realm, server) = scene_list_server(2, |i, _| match i {
-            0 => ok_with_tag(r#"{"configurations":{"map":{"sizes":[]}}}"#),
-            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                .to_owned(),
-        });
+        let (realm, server) = plain_realm();
         let (mut app, _) = realm_change_test_app();
         app.insert_resource(WorldHold);
         app.add_plugins(BootWorldPlugin {
@@ -3464,36 +3455,45 @@ mod tests {
         });
         app.finish();
         app.update();
-        let ipfs = app.world().resource::<IpfsResource>().clone();
-        let readers = ipfs.realm_config_sender.receiver_count();
-        let (response, mut reply) = RpcResultSender::channel();
-        app.world_mut().send_event(ChangeRealmEvent {
-            new_realm: realm.clone(),
-            content_server_override: None,
-            response,
-            report: false,
-        });
-        let start = std::time::Instant::now();
-        // Wait for the worker to subscribe without assuming how soon it gets scheduled.
-        while ipfs.realm_config_sender.receiver_count() == readers {
-            app.update();
-            assert_eq!(reply.poll_once(), Ok(None), "travel overtook main");
-            assert!(start.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(app.world().contains_resource::<WorldHold>());
-        ipfs.set_realm_about(ServerAbout::default());
-        while app.world().contains_resource::<WorldHold>() {
-            app.update();
-            assert!(start.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(reply.poll_once(), Ok(Some(Ok(()))));
+        change_realm_and_wait(&mut app, &realm).expect("welcome travel");
+        assert!(!app.world().contains_resource::<WorldHold>());
         assert_eq!(
             app.world().resource::<CurrentRealm>().about_url,
             format!("{realm}/about")
         );
         server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounded_world_link_leaves_the_reason_for_chat_without_printing_twice() {
+        use super::*;
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([1; 32]);
+        app.insert_resource(wallet);
+        app.world_mut().resource_mut::<CurrentRealm>().about_url =
+            "https://example.org/main/about".to_owned();
+        app.add_plugins(BootWorldPlugin {
+            realm: "club.dcl.eth".to_owned(),
+            parcel: None,
+        });
+        app.finish();
+        for _ in 0..3 {
+            app.update();
+            assert!(app
+                .world()
+                .resource::<Events<PrintConsoleLine>>()
+                .is_empty());
+        }
+        assert!(!app.world().contains_resource::<WorldHold>());
+        assert!(app
+            .world()
+            .resource::<BootWorldRefusal>()
+            .0
+            .contains(PlayerBounds::HELD));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

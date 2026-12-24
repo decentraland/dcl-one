@@ -2604,9 +2604,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   differences: the named hosts count over https only, where unity-explorer trusts them on any
   scheme, because on cleartext whoever sits on the network answers as the host; the question is the
   gate other launch parameters stop on (Exit first, Continue behind Advanced), with its copy; the
-  engine starts held on the home realm and travels on Continue. If home is a World, the engine
-  waits on the default realm instead. The realm provider, worlds server and catalyst the session resolved are trusted without the
-  lookup, which is what lets a dcl-one node serve its own realms; a server list that cannot be read
+  engine starts held on the home realm and travels on Continue, where Unity asks before it sets any
+  realm. If home is a World, the engine waits on the default realm instead. The realm provider,
+  worlds server and catalyst the session resolved are trusted without the lookup, which is what
+  lets a dcl-one node serve its own realms. A server list that cannot be read
   asks the player, where Unity's start-up fails; a listed catalyst matches without regard to
   trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`): runs
   with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). `--content-server` exempts

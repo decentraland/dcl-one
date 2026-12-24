@@ -1088,11 +1088,17 @@ fn react(mut input: ConsoleCommand<ReactCommand>, mut events: EventWriter<System
     }
 }
 
-#[cfg(all(test, not(feature = "livekit")))]
 #[test]
 fn a_boot_refusal_waits_for_chat_and_prints_once() {
     for native in [true, false] {
         let mut app = App::new();
+        #[cfg(feature = "livekit")]
+        app.add_event::<comms::private_chat::PrivateChatReceived>()
+            .add_event::<comms::private_chat::CommunityChatReceived>()
+            .init_resource::<comms::private_chat::CommunityChannels>()
+            .init_resource::<Wallet>()
+            .init_resource::<ban_block::PlatformBanStatus>()
+            .init_resource::<ban_block::SceneAdmission>();
         app.add_event::<SystemApi>()
             .add_event::<ChatEvent>()
             .add_event::<PrintConsoleLine>()
