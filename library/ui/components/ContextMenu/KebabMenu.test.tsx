@@ -378,6 +378,23 @@ describe('KebabMenu', () => {
       expect(screen.getByTestId('delete')).toHaveFocus()
     })
 
+    it.each(['ArrowDown', 'Tab'])('moves the focus to a disabled row with %s when none is enabled', (key) => {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      render(
+        <KebabMenu
+          label="Options"
+          appearance="creators"
+          portalTarget={() => host}
+          items={() => [{ label: 'Download', testId: 'download', disabled: true }]}
+        />
+      )
+      const button = screen.getByRole('button', { name: 'Options' })
+      if (key === 'Tab') fireEvent.click(button, { detail: 1 })
+      fireEvent.keyDown(button, { key })
+      expect(screen.getByTestId('download')).toHaveFocus()
+    })
+
     it.each([
       { placed: 'below the button when it fits', button: 100, menu: 300, top: '146px' },
       { placed: 'above the button without room below', button: 500, menu: 300, top: '192px' },
