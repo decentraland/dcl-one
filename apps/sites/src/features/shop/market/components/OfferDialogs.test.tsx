@@ -670,7 +670,7 @@ describe("CancelOfferDialog", () => {
   ])("should cancel nothing when what the server has %s", async (_what, over) => {
     const { wallet } = await review({ over });
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("nothing was sent");
+    expect(await screen.findByRole("alert")).toHaveTextContent(over ? "nothing was sent" : "This offer isn't open any more, so there's nothing left to cancel.");
     expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
   });
 
