@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use bevy::math::Vec3;
 
 use super::{
+    perception::{perceive, Perception},
     rig::{Recording, Sample},
     Clip, Crossfade,
 };
@@ -42,7 +43,7 @@ use crate::remote_timeline::delay::Pace;
 const MAX_LATENCY: f64 = 1.5;
 const LATENCY_STEP: f64 = 0.005;
 /// The source moves for the latency search at this speed or more, m/s.
-const MOVING: f32 = 0.5;
+pub(super) const MOVING: f32 = 0.5;
 /// Observer frames this soon after the avatar is placed are left out, seconds.
 const SETTLE: f64 = 0.25;
 /// A clip change of the source leaves the frames this close to it out of the clip match, seconds.
@@ -144,6 +145,8 @@ pub struct Metrics {
     pub missed_changes: usize,
     /// Clip changes of the observer that match none of the reference's: a clip that flickers.
     pub extra_changes: usize,
+    /// What an observer notices of the path, M1 to M13 ([`perception`](super::perception)).
+    pub perception: Perception,
 }
 
 /// How the playhead moved over a run, counted over every observer frame, the ones before the
@@ -301,7 +304,7 @@ fn playhead(source: &[Sample], observer: &[Sample]) -> Playhead {
 /// The `p`th percentile of `values` as the frame-time summaries read one
 /// ([`common::perf::percentile`]), 100 for the largest. Not a number for none: nothing measured
 /// is a miss, not a perfect score.
-fn quantile(values: &mut [f32], p: usize) -> f32 {
+pub(super) fn quantile(values: &mut [f32], p: usize) -> f32 {
     if values.is_empty() {
         return f32::NAN;
     }
@@ -310,7 +313,7 @@ fn quantile(values: &mut [f32], p: usize) -> f32 {
 }
 
 /// The source's position at `t`, between its frames.
-fn source_pos(source: &[Sample], t: f64) -> Vec3 {
+pub(super) fn source_pos(source: &[Sample], t: f64) -> Vec3 {
     let i = source.partition_point(|s| s.t <= t);
     match (i.checked_sub(1).map(|i| &source[i]), source.get(i)) {
         (Some(a), Some(b)) => a.pos.lerp(b.pos, ((t - a.t) / (b.t - a.t)) as f32),
@@ -336,7 +339,7 @@ fn source_yaw(source: &[Sample], t: f64) -> f32 {
 
 /// The position at `t` of a path known at the frames `times`, `at(i)` being its position at frame
 /// `i`: between frames in a straight line, as a renderer draws it.
-fn along(times: &[f64], at: impl Fn(usize) -> Vec3, t: f64) -> Vec3 {
+pub(super) fn along(times: &[f64], at: impl Fn(usize) -> Vec3, t: f64) -> Vec3 {
     let i = times.partition_point(|s| *s <= t);
     match (i.checked_sub(1), (i < times.len()).then_some(i)) {
         (Some(a), Some(b)) => at(a).lerp(at(b), ((t - times[a]) / (times[b] - times[a])) as f32),
@@ -403,7 +406,7 @@ fn lag_windows(observer: &[Sample], counts: impl Fn(&Sample) -> bool) -> Vec<f64
 }
 
 /// How far the source's moving ground has moved at `t`, between its frames; `None` off one.
-fn source_ground(source: &[Sample], t: f64) -> Option<Vec3> {
+pub(super) fn source_ground(source: &[Sample], t: f64) -> Option<Vec3> {
     let i = source.partition_point(|s| s.t <= t);
     match (i.checked_sub(1).map(|i| &source[i]), source.get(i)) {
         (Some(a), Some(b)) => Some(a.ground?.lerp(b.ground?, ((t - a.t) / (b.t - a.t)) as f32)),
@@ -446,6 +449,26 @@ fn jerks(source: &[Sample], observer: &[Sample], shift: impl Fn(&Sample) -> f64)
 fn source_at(source: &[Sample], t: f64) -> &Sample {
     let i = source.partition_point(|s| s.t <= t);
     &source[i.saturating_sub(1)]
+}
+
+/// How fast a path climbs from its frame `a` to its frame `b`, m/s.
+pub(super) fn climb(a: &Sample, b: &Sample) -> f32 {
+    (b.pos.y - a.pos.y) / (b.t - a.t) as f32
+}
+
+/// The source's take-offs, a jump or an air jump, as indices of its frames: its climb from one
+/// frame to the next grows upward by more than [`TAKE_OFF`] into a rise. The apex error and the
+/// perception measures' take-offs both read these.
+pub(super) fn take_offs(source: &[Sample]) -> Vec<usize> {
+    source
+        .windows(3)
+        .enumerate()
+        .filter(|(_, w)| {
+            let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
+            after > 0.0 && after - before > TAKE_OFF
+        })
+        .map(|(i, _)| i + 1)
+        .collect()
 }
 
 fn source_speed(source: &[Sample], t: f64) -> f32 {
@@ -625,22 +648,24 @@ pub fn measure_from(recording: &Recording, from: f64) -> Metrics {
     // a jump of the playhead moves the observer's path alone and counts, as does a receiver's
     // change of pace
     let reach = (VELOCITY_WINDOW + VELOCITY_SPAN) / 2.0;
-    let mut velocity_jumps: Vec<f32> = match (times.first(), times.last()) {
+    let frame_jumps: Vec<Option<f32>> = match (times.first(), times.last()) {
         (Some(first), Some(last)) => observer
             .iter()
-            .filter(|o| o.t - reach >= *first && o.t + reach <= *last)
             .map(|o| {
-                let shift = o.t - at(o);
-                let observed = velocity_change(|t| along(&times, |j| observer[j].pos, t), o.t);
-                let own = velocity_change(
-                    |t| along(&times, |j| source_pos(source, times[j] - shift), t),
-                    o.t,
-                );
-                (observed - own).length()
+                (o.t - reach >= *first && o.t + reach <= *last).then(|| {
+                    let shift = o.t - at(o);
+                    let observed = velocity_change(|t| along(&times, |j| observer[j].pos, t), o.t);
+                    let own = velocity_change(
+                        |t| along(&times, |j| source_pos(source, times[j] - shift), t),
+                        o.t,
+                    );
+                    (observed - own).length()
+                })
             })
             .collect(),
         _ => Vec::new(),
     };
+    let mut velocity_jumps: Vec<f32> = frame_jumps.iter().flatten().copied().collect();
 
     // the playback's own account of itself, from a receiver that gives one
     let hard_resets = recording
@@ -663,15 +688,7 @@ pub fn measure_from(recording: &Recording, from: f64) -> Metrics {
     // each rise of the source, from its take-off to the next one's, and the observer's frames over
     // the same stretch at their playheads: the highest points of the two compared, worst first.
     // The frames before the first take-off hold no rise; they count only in a run without one.
-    let climb = |a: &Sample, b: &Sample| (b.pos.y - a.pos.y) / (b.t - a.t) as f32;
-    let rises: Vec<f64> = source
-        .windows(3)
-        .filter(|w| {
-            let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
-            after > 0.0 && after - before > TAKE_OFF
-        })
-        .map(|w| w[1].t)
-        .collect();
+    let rises: Vec<f64> = take_offs(source).into_iter().map(|i| source[i].t).collect();
     let first_rise = usize::from(!rises.is_empty());
     let mut peaks: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
     for o in observer {
@@ -731,6 +748,7 @@ pub fn measure_from(recording: &Recording, from: f64) -> Metrics {
         anim_offset_at_latency_ms,
         missed_changes,
         extra_changes,
+        perception: perceive(source, &recording.observer, settled, at, &frame_jumps),
     }
 }
 
@@ -750,6 +768,7 @@ mod tests {
             t_play: None,
             playback: None,
             ground: None,
+            pair: None,
         }
     }
 

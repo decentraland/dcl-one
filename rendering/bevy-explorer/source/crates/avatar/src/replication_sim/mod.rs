@@ -3,7 +3,8 @@
 //! network between the two clients ([`Loopback`]: the network paths of [`crate::link_sim`], a
 //! model of the Pulse server's ticks and the Pulse decoder, which the self replica runs too), then
 //! a [`Receiver`] that turns what arrives into the remote avatar's pose and clip, frame by frame
-//! ([`rig`]). [`metrics`] compares the observer's recording with the source's.
+//! ([`rig`]). [`metrics`] compares the observer's recording with the source's, and
+//! [`perception`] measures what an observer notices of the path.
 //!
 //! [`Loopback`]: crate::self_replica::loopback::Loopback
 //!
@@ -29,6 +30,7 @@ mod bad_network;
 mod cells;
 mod current;
 mod metrics;
+mod perception;
 mod rig;
 mod sender;
 mod silence;
@@ -40,7 +42,10 @@ use bevy::math::Vec3;
 use collectibles::EmoteUrn;
 
 use crate::animate::{URN_DOUBLE_JUMP, URN_GLIDE, URN_IDLE, URN_JUMP, URN_RUN, URN_WALK};
-use crate::{foreign_dynamics::PlaybackProbe, link_sim::Net, self_replica::loopback::Arrival};
+use crate::{
+    foreign_dynamics::PlaybackProbe, link_sim::Net, remote_timeline::curve::Fitted,
+    self_replica::loopback::Arrival,
+};
 
 /// The clip an avatar shows, as both sides name it. Jog and run are one clip: the velocity
 /// fallback has one clip for both.
@@ -126,6 +131,30 @@ pub struct RemotePose {
     /// The playback's account of the frame: its playhead (server seconds), its delay and whether
     /// it jumped or ran past what arrived. `None` from a receiver without a playhead.
     pub playback: Option<PlaybackProbe>,
+    /// The two received states the pose is drawn between. `None` past the newest state, across a
+    /// snap, and from a receiver without a path of states.
+    pub pair: Option<DrawnPair>,
+}
+
+/// The pair of received states a frame's pose is drawn between, and how the receive path classes
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawnPair {
+    /// The two states' times, seconds: the server's from a receiver, the source's on the rig's
+    /// clock in a [`rig::Sample`].
+    pub from: f64,
+    pub to: f64,
+    /// How the two-piece edges draw the pair ([`Fitted`]), whichever edges the receiver plays: one
+    /// cubic where its two sent velocities explain its travel, else a step or a line.
+    pub fitted: Fitted,
+    /// The change between the two sent velocities, m/s; not a number when one has none.
+    pub step: f32,
+    /// What a stepped pair's two pieces leave of its travel, spread over it, m/s; zero for the
+    /// others.
+    pub left: f32,
+    /// The shared-tangent edges draw the pair other than as one cubic through its sent slopes:
+    /// straight across a hole, or with an end slope across the ground clamped.
+    pub shared_break: bool,
 }
 
 /// A receive path for one remote player: what arrives in, one rendered frame out. Times are

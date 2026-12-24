@@ -9,7 +9,7 @@ use comms::pulse::PulseParcelGrid;
 use super::{
     sender::Sender,
     source::{Scenario, SOURCE_FRAME},
-    Clip, Net, Receiver,
+    Clip, DrawnPair, Net, Receiver,
 };
 use crate::{
     foreign_dynamics::PlaybackProbe,
@@ -64,6 +64,9 @@ pub struct Sample {
     /// The source's: how far the moving ground under it has moved since the run began; `None` off
     /// one, and for the observer.
     pub ground: Option<Vec3>,
+    /// The observer's: the two received states its pose is drawn between, at their source times
+    /// on the rig's clock ([`source_time`]); `None` for the source.
+    pub pair: Option<DrawnPair>,
 }
 
 /// The source's time a server time stands for, seconds on the rig's clock. The server stamps each
@@ -71,7 +74,7 @@ pub struct Sample {
 /// sent the input plus its time up the sender's hop, taken here at the hop's set delay. The hop's
 /// jitter stays in: it misplaces the states in time, and a receiver's path shows it.
 fn source_time(server_secs: f64, net: &Net) -> f64 {
-    server_secs - (CLOCK_START_MS + net.pulse.one_way_ms) / 1000.0
+    server_secs - (CLOCK_START_MS + net.sender_hop().one_way_ms) / 1000.0
 }
 
 pub struct Recording {
@@ -170,6 +173,7 @@ fn play(
                 t_play: None,
                 playback: None,
                 ground: frame.ground,
+                pair: None,
             });
             source_i += 1;
         } else if now == tick_t {
@@ -192,6 +196,11 @@ fn play(
                         .map(|server_secs| source_time(server_secs, net)),
                     playback: pose.playback,
                     ground: None,
+                    pair: pose.pair.map(|pair| DrawnPair {
+                        from: source_time(pair.from, net),
+                        to: source_time(pair.to, net),
+                        ..pair
+                    }),
                 });
             }
             for probe in receiver.probes() {
