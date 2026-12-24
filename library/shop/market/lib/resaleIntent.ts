@@ -45,8 +45,9 @@ function cancelClass(intent: TradeCancelIntent): IntentClass {
   if (sent.length !== 1 || received.length !== 1) mismatch("intent");
   const [give] = sent as [OnChainTradeAsset];
   const [take] = received as [OnChainTradeAsset];
-  // A bid: the chain's MANA for one token or one item.
-  if (isManaLeg(give, intent.chainId, [ASSET_TYPE.ERC20]) && (assetType(take) === ASSET_TYPE.ERC721 || assetType(take) === ASSET_TYPE.COLLECTION_ITEM)) return EXISTING;
+  // A bid: the chain's MANA, or a stored bid's price in USD, for one token or one item. The marketplace charges a price in
+  // USD in MANA whatever address it was signed with.
+  if ((assetType(give) === ASSET_TYPE.USD_PEGGED_MANA || isManaLeg(give, intent.chainId, [ASSET_TYPE.ERC20])) && (assetType(take) === ASSET_TYPE.ERC721 || assetType(take) === ASSET_TYPE.COLLECTION_ITEM)) return EXISTING;
   // A primary listing: one collection item for MANA, or MANA priced in USD.
   if (assetType(give) === ASSET_TYPE.COLLECTION_ITEM && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20, ASSET_TYPE.USD_PEGGED_MANA])) return EXISTING;
   // A resale listing: one token for the chain's MANA, or MANA priced in USD.

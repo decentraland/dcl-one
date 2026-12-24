@@ -182,7 +182,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   // What an email account confirms is the price as signed, which says whether it is in MANA or in dollars.
   const signed = prepares && prepared.kind === "ready" ? tradePrice(prepared.listing.trade) : null;
   const unmatched = prepares && (prepared.kind === "changed" || prepared.kind === "unread" || otherPrice);
-  const priced = unmatched ? "Price unavailable" : !signed ? listingLabel(token) : signed.kind === "mana" ? <ManaAmount wei={signed.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(signed.usdWei);
+  const signedPrice = !signed || unmatched || changed ? null : signed.kind === "mana" ? <ManaAmount wei={signed.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(signed.usdWei);
+  // The token's own price doesn't say its currency: an email account sees it only for an on-chain listing, always in MANA.
+  const priced = !relaysOnly || initial?.kind === "order" ? listingLabel(token) : (signedPrice ?? (unmatched || changed || book.isError ? "Price unavailable" : null));
   const preparedBlock: Block | null = prepares && (prepared.kind === "changed" || otherPrice) ? {
     text: <>The listing of {<TokenNameText token={token} />} isn&apos;t the one you were looking at. Open it again to see how it is now.</>,
   } : null;
@@ -346,7 +348,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     unknown: relaysOnly ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
-  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery && !held?.removed && phase.kind !== "inactive" ? priced : null} />;
+  const asset = <TokenAsset token={token} price={!token.isOnSale || recovery || held?.removed || phase.kind === "inactive" ? null : multiple ? signedPrice : priced} />;
   // A listing that went while the dialog was open: what it says then is how this removal ended, not that nothing is for sale.
   const choices = multiple && !fallback ? (
     <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} />
