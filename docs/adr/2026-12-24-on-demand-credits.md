@@ -77,13 +77,42 @@ confirmation of the grant and operation ID. It retains the session,
 origin, write authorization and service configuration checks. The signed
 endpoint requires separate release authorization and starts disabled.
 
-Every entry point checks Credits write administrator membership. A
-console operator also needs write access through the current session.
-All operators share one receipt store and daily budget. Require the
-environment ceiling to match the locked policy before any grant.
-Restrict discretionary handlers without
-disabling the store used by legitimate purchases. Payment evidence determines
-the beneficiary and value of a purchase.
+Every discretionary grant requires membership in
+`CREDITS_WRITE_ADMIN_ADDRESSES`. The console also requires an active
+session with write access for a wallet in `ADMIN_ADDRESSES`. Both
+checks apply to retries. The operator confirms the displayed recipient,
+whole Credits, reason and operation ID before submitting the form.
+
+All operators share one receipt store and a single UTC daily budget.
+Configure `DAILY_GRANTER_LIMIT_CENTS` per environment. There is no default.
+Require a positive configured ceiling equal to the locked policy
+before any grant. An unset, invalid or mismatched ceiling refuses
+issuance. An audited opening records the
+reconciled spend once. A restart or retry cannot reset it.
+
+Purchases retain their own payment verification and store. Payment
+evidence determines the beneficiary and value of a purchase.
+
+At opening, record evidence that clients in this environment display
+and spend USD Credits. Test the pause procedure before enabling grants.
+Pause discretionary grants before suspending USD Credits or transferring
+issuance authority. The release owner approves the pause. An authorized
+database operator sets `credits.grant_policy.enabled` to false on the
+primary and records the approval, actor, reason and policy change in
+`ops.admin_audit` in the same transaction. Resume only after the release
+owner confirms the USD policy, operator membership and reconciled allowance.
+
+Grants and retries require a lock on the enabled policy row. A grant
+already holding the lock can finish first. Once the pause commits,
+every replica using that primary refuses grants and retries until an
+audited resume. The pause requires no deployment or cache refresh.
+
+The console issues only USD Credits. A remote USD Credits flag change
+does not pause console grants. The signed endpoint additionally requires
+a fresh, healthy Core publication with `core-shop-usd-credits` enabled.
+Only a deployment configured for signed issuance requests Core for this
+check. A missing, stale or failed publication blocks signed grants.
+Use a signing audience in only one environment.
 
 Before enabling signing, retire the former production writer and verify
 that no environment accepts the same operators' signed requests under a

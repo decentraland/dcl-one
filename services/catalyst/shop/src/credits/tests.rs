@@ -8362,7 +8362,7 @@ async fn a_delayed_payment_credited_by_its_payment_intent_records_the_checkout_p
 }
 
 /// Until a backend of `pool` waits on a lock `holder` (a backend pid) holds.
-async fn wait_until_blocked_by(pool: &PgPool, holder: i32) {
+pub(super) async fn wait_until_blocked_by(pool: &PgPool, holder: i32) {
     for _ in 0..500 {
         let blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",

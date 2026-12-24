@@ -227,9 +227,7 @@ pub(super) async fn grant(
         reason: &body.reason,
         annotation: body.annotation.as_deref(),
     };
-    let receipt = state
-        .issue_grant(grant, AUDIENCE, &digest, Some(validity))
-        .await?;
+    let receipt = state.issue_grant(grant, &digest, Some(validity)).await?;
     Ok((StatusCode::CREATED, Json(receipt)))
 }
 
@@ -534,6 +532,38 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        // A valid signed operation still needs fresh affirmative policy on the primary.
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        assert_eq!(post(headers.clone(), body.clone()).await.0, unavailable);
+        let enabled = json!({"flags":{"core-shop-usd-credits":true},"variants":{}});
+        for (document, failed, age, status) in [
+            (enabled.clone(), true, 0, unavailable),
+            (enabled.clone(), false, 3600, unavailable),
+            (json!({}), false, 0, unavailable),
+            (json!({"flags":{},"variants":{}}), false, 0, unavailable),
+            (
+                json!({"flags":{"core-shop-usd-credits":false},"variants":{}}),
+                false,
+                0,
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            sqlx::query("INSERT INTO explore_api.feature_flags(app,document,failed,fetched_at,published_at)
+                SELECT 'core',$1,$2,t,t FROM (SELECT timezone('UTC', now()) - $3::int * interval '1 second' AS t) p
+                ON CONFLICT(app) DO UPDATE SET document=excluded.document,failed=excluded.failed,
+                    fetched_at=excluded.fetched_at,published_at=excluded.published_at")
+                .bind(document).bind(failed).bind(age).execute(&pool).await.unwrap();
+            assert_eq!(post(headers.clone(), body.clone()).await.0, status);
+        }
+        assert_eq!(
+            crate::credits::issuance::tests::counts(&pool).await,
+            (20, 0, 0, 0)
+        );
+        sqlx::query("UPDATE explore_api.feature_flags SET document=$1 WHERE app='core'")
+            .bind(enabled)
+            .execute(&pool)
+            .await
+            .unwrap();
         let own = format!("/users/{}/credits", actor.address.to_uppercase());
         assert_eq!(
             send(
@@ -573,7 +603,7 @@ mod tests {
             let digest = Sha256::digest(body.to_string().as_bytes());
             assert_eq!(
                 state
-                    .issue_grant(grant, AUDIENCE, &digest, Some(validity))
+                    .issue_grant(grant, &digest, Some(validity))
                     .await
                     .unwrap_err(),
                 Refusal::Unauthorized
@@ -585,6 +615,17 @@ mod tests {
             receipt,
             json!({"creditId":credit,"denomination":"USD","credits":5,"usdCents":50})
         );
+        // A stored receipt does not bypass the signed policy on a retry.
+        for failed in [true, false] {
+            sqlx::query("UPDATE explore_api.feature_flags SET failed=$1 WHERE app='core'")
+                .bind(failed)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if failed {
+                assert_eq!(post(headers.clone(), body.clone()).await.0, unavailable);
+            }
+        }
         for h in [
             headers,
             signed(&actor, &path, &meta).await,
