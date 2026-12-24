@@ -259,6 +259,12 @@ impl ReadView {
     }
 }
 
+/// [`ReadView::collections`] without a view, for a read that only shows
+/// what the copy holds and decides nothing.
+pub(crate) fn collections_as_copied() -> &'static str {
+    FROM_COLLECTIONS
+}
+
 /// [`ReadView::chain_join`] and [`ReadView::published`] without a view, for
 /// a grant that only "published" opens: the copy never deletes a collection,
 /// so a row of any age shows it on chain, and a stale copy, or one without a

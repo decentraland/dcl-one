@@ -52,9 +52,32 @@ describe('the purchase dialog', () => {
     expect(screen.getByText(/takes about 15 minutes/)).toBeVisible()
     expect(screen.queryByText(/0x1111/)).toBeNull()
     expect(screen.getByRole('link', { name: 'View on Etherscan' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(handlers.onCheckAgain).toHaveBeenCalledOnce()
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Check now', 'Close'])
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Close', 'Check again'])
+  })
+
+  it.each([
+    [false, 'End checkout', 'You can check again, or end this checkout. Ending it doesn’t cancel a request your wallet already sent.'],
+    [true, 'Buy on web', 'You can check again, or buy this NAME on the web instead.']
+  ] as const)('a mainnet NAME whose request is unknown (ended: %s): CLOSE, %s and CHECK AGAIN in its button row, and what each does', (ended, exit, words) => {
+    const handlers = { onClose: vi.fn(), onCheckAgain: vi.fn(), onEndCheckout: vi.fn() }
+    render(<ShopPurchaseDialog view={{ step: 'namePending', message: 'We couldn’t confirm this request went out.', nameTransaction: { step: 'register', hash: null, name: 'Mojito', buyer: '0x' + '11'.repeat(20), total: 2 }, ...(ended ? { ended: true as const } : {}) }} {...handlers} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('We couldn’t confirm this request went out.')
+    expect(screen.getByText(words)).toBeVisible()
+    const row = screen.getByRole('button', { name: 'Check again' }).closest('[data-dialog-actions]') as HTMLElement
+    expect(within(row).getAllByRole('button').map(b => b.textContent)).toEqual(['Close', exit, 'Check again'])
+    expect(screen.getAllByRole('button')).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: exit }))
+    expect(handlers.onEndCheckout).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(handlers.onCheckAgain).toHaveBeenCalledOnce()
+  })
+
+  it('a mainnet NAME’s End checkout says what stays blocked, and only here, without calling the NAME on hold', () => {
+    render(<ShopPurchaseDialog view={{ step: 'nameExit', name: 'Mojito', buyer: '0x' + '11'.repeat(20), stage: 'register', hash: null, message: 'We couldn’t confirm this request went out.' }} onClose={vi.fn()} onEndCheckout={vi.fn()} />)
+    expect(screen.getByText(/^Until we know how this request ends, you can’t start another checkout of this NAME here\./)).toBeVisible()
+    expect(screen.queryByText(/on hold/)).toBeNull()
   })
 
   it('a mainnet NAME approved: CANCEL ends this checkout, CONTINUE registers it', () => {

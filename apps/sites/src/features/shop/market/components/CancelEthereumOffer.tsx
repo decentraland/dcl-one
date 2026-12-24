@@ -8,31 +8,31 @@ import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, 
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
-import type { ManaWei } from "@shop/model/money";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
-import { fetchTrade } from "../lib/trades";
 import { markOfferCancelled } from "../store/cancelledOffers";
-import { bidPrice, bidUsd } from "../purchase/bids";
-import { UsdOfferPrice } from "./AssetTile";
+import { bidPrice, bidUsd, OfferChangedError, OfferClosedError, prepareOfferCancel } from "../purchase/bids";
+import { USD_OFFER_TEXT, UsdOfferPrice } from "./AssetTile";
 import { formatDate } from "./kit";
 
 export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; item: ShopEthereumItem; onClose(): void; env?: EthereumPurchaseEnv }) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
-  const trade = useQuery({ queryKey: ["offer-trade", bid.tradeId], queryFn: () => fetchTrade(bid.tradeId!), enabled: !!bid.tradeId, staleTime: Infinity, retry: false });
+  // Matched to the row, and frozen: this very trade is what is reviewed and sent, never one read again.
+  const trade = useQuery({ queryKey: ["offer-trade", bid.tradeId, account], queryFn: () => prepareOfferCancel(bid, account!), enabled: !!bid.tradeId && !!account, staleTime: Infinity, retry: false });
   const purchase = useRef<EthereumPurchase | null>(null);
   if (trade.data && purchase.current === null) purchase.current = { kind: "cancel", trade: trade.data, item };
   const view = useEthereumPurchase(purchase.current, env);
   useLeaveHold(view.mustStayOpen);
   const usd = bidUsd(bid);
+  const mana = bidPrice(bid);
   const cancelled = view.done?.kind === "cancelled";
   useEffect(() => {
     if (cancelled && bid.tradeId) markOfferCancelled(bid.tradeId);
   }, [cancelled, bid.tradeId]);
-  /** Closed once it is cancelled: the pages read their offers again. Not before, or this would go with the row that opened it. */
+  /** Closed once it is cancelled, or isn't the row's any more: the pages read their offers again. Not before, or this would go with the row that opened it. */
   const end = () => {
     for (const key of ["bids-by-asset", "bids-by-address", "open-offers"]) void qc.invalidateQueries({ queryKey: [key] });
     invalidateShopQueries('["activity-offers"');
@@ -44,6 +44,9 @@ export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; ite
     if (!view.mustStayOpen) onClose();
   };
   if (cancelled) return <ShopOfferCancelled onClose={end} />;
+  // Read, and it isn't the row's any more: another read of the same row would end the same.
+  if (trade.error instanceof OfferChangedError || trade.error instanceof OfferClosedError)
+    return <ShopEthereumNotice reason={trade.error instanceof OfferClosedError ? "offer-closed" : "offer-changed"} onRetry={end} onClose={onClose} />;
   if (trade.isError) return <ShopEthereumNotice reason="offer-unread" onRetry={() => void trade.refetch()} onClose={onClose} />;
   // A cancel waits for nobody, but this browser has to keep what it sends.
   if (view.historyBlocked && (view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"))))
@@ -68,7 +71,8 @@ export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; ite
   return (
     <ShopCancelOffer
       item={item}
-      offered={usd !== null ? <UsdOfferPrice usdWei={usd} /> : <ShopManaAmount wei={bidPrice(bid) ?? (0n as ManaWei)} chainId={bid.chainId} />}
+      offered={usd !== null ? <UsdOfferPrice usdWei={usd} /> : mana !== null ? <ShopManaAmount wei={mana} chainId={bid.chainId} /> : "Price unavailable"}
+      offeredNote={usd !== null ? USD_OFFER_TEXT : undefined}
       expires={formatDate(bid.expiresAt)}
       funds={view.funds}
       address={account ?? undefined}

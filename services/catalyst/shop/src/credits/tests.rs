@@ -8815,6 +8815,25 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
     .await;
     assert_eq!(status, StatusCode::OK, "{opened}");
     assert_eq!(authorized_count(&pool, &wallet.address).await, 2);
+    // It widens who may ask, not what they can spend: a wallet on no list with no balance is
+    // still refused, and pledges nothing.
+    let unfunded = scratch_wallet();
+    let (status, refused) = call(
+        &everyone,
+        &unfunded,
+        "post",
+        path,
+        &[],
+        Some(opid_item(
+            200,
+            "200",
+            Some("4c9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60"),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{refused}");
+    assert!(refused.get("credit").is_none(), "{refused}");
+    assert_eq!(rows_of(&pool, &unfunded.address).await, 0);
 }
 
 /// CREDITS_TRIAL_MODE starts only closed and able to write: OPS_WRITES_ENABLED, no card rail, no

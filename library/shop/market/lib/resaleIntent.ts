@@ -6,7 +6,7 @@
 //    the cancellation of a signed trade that sends one ERC721 for the chain's MANA, or MANA priced in USD (a resale
 //    listing), and the acceptance of a signed offer on a token (`offerAccept`);
 //  - an existing path: a primary listing of a collection item, a bid, a transfer, a purchase, a NAME, and the
-//    cancellation of a bid (MANA sent for one token or item) or of a primary listing (one collection item sent for MANA,
+//    cancellation of a bid (MANA, or a price in USD, sent for one token or item) or of a primary listing (one collection item sent for MANA,
 //    or MANA priced in USD);
 //  - anything else is refused: a cancellation whose trade has no leg, more than one, or legs of another kind.
 //
