@@ -57,6 +57,9 @@ fn publish_numbered(
 pub(crate) struct LegacyProducer {
     published: std::collections::HashMap<String, PublishedCandidate>,
     cursor: usize,
+    /// The address the outbox accepted last. The next tick starts after it, so a full queue does
+    /// not leave out the same wallets each time.
+    last_queued: String,
 }
 struct PublishedCandidate {
     link: crate::archipelago::registry::PeerLink,
@@ -149,11 +152,12 @@ impl LegacyProducer {
         }
         drop(missing);
         // Allocation may have awaited while a newer heartbeat replaced the retained sample.
-        let candidates = if allocated {
-            state.registry.legacy_candidates()
-        } else {
-            candidates
-        };
+        if allocated {
+            candidates = state.registry.legacy_candidates();
+            candidates.sort_by(|a, b| a.address.cmp(&b.address));
+        }
+        let start = candidates.partition_point(|c| c.address <= self.last_queued);
+        candidates.rotate_left(start);
         for candidate in candidates {
             let Some(current) = self.published.get_mut(&candidate.address) else {
                 continue;
@@ -175,7 +179,7 @@ impl LegacyProducer {
             current.sequence = sequence;
             let record = crate::protocol::bus::control_position::LegacyRoomIntent {
                 audience: audience.clone(),
-                wallet: candidate.address,
+                wallet: candidate.address.clone(),
                 session: candidate.link.session,
                 candidate_epoch: current.epoch,
                 sequence,
@@ -190,6 +194,7 @@ impl LegacyProducer {
                 && state.outbox.publish_control_position(announcement)
             {
                 current.updated = Some(candidate.updated);
+                self.last_queued = candidate.address;
             }
         }
     }
@@ -198,30 +203,88 @@ impl LegacyProducer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archipelago::AppState;
     use crate::archipelago::config::Settings;
+    use crate::archipelago::feed::OUTBOUND_CAPACITY;
     use crate::archipelago::test_support::gatekeeper;
     use crate::gatekeeper::bus::InProcessBus;
     use crate::protocol::bus::control_position::SUBJECT;
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// A fenced heartbeat reaches Pulse over the gatekeeper's link, as one record whose bytes are
-    /// the ones the connector's own client published.
-    #[tokio::test]
-    async fn control_positions_publish_on_the_gatekeeper_link() {
-        let bus = Arc::new(InProcessBus::new());
+    async fn state_over(bus: Arc<InProcessBus>) -> AppState {
         let mut shared = gatekeeper();
         let comms = Arc::get_mut(&mut shared).expect("unshared test gatekeeper");
         comms.cluster.control_v4_audience = Some("realm-a".into());
-        comms.bus = bus.clone();
-        let state = crate::archipelago::build_state(
+        comms.bus = bus;
+        crate::archipelago::build_state(
             Settings::for_tests(),
             shared,
             std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
             &crate::jobs::Jobs::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    /// Every wallet has a new heartbeat on every tick, and the queue has no room for all of them.
+    #[tokio::test]
+    async fn wallets_the_queue_had_no_room_for_go_first_on_the_next_tick() {
+        const WALLETS: usize = OUTBOUND_CAPACITY + 100;
+        const SESSION: &str = "0x000000000000000000000000000000000000000b";
+        let state = state_over(Arc::new(InProcessBus::new())).await;
+        let peers: Vec<_> = (0..WALLETS)
+            .map(|number| {
+                let address = format!("0x{number:040x}");
+                let (link, events, _) = state.registry.on_peer_connected(&address, SESSION);
+                (address, link, events)
+            })
+            .collect();
+        let heartbeats = || {
+            for (address, link, _) in &peers {
+                assert!(
+                    state
+                        .registry
+                        .offer_legacy_position(address, link, "main", [1.0; 3])
+                );
+            }
+        };
+        heartbeats();
+        let mut producer = LegacyProducer::default();
+        for candidate in state.registry.legacy_candidates() {
+            assert!(state.registry.bind_legacy_candidate(&candidate, 1));
+            producer.published.insert(
+                candidate.address,
+                PublishedCandidate {
+                    link: candidate.link,
+                    epoch: 1,
+                    sequence: 0,
+                    updated: None,
+                },
+            );
+        }
+
+        for waiting in [100, 0] {
+            heartbeats();
+            producer.publish_current(&state).await;
+            let never_queued = producer.published.values().filter(|c| c.updated.is_none());
+            assert_eq!(never_queued.count(), waiting);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while state.outbox.queued() > 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the queue never drained");
+        }
+    }
+
+    /// A fenced heartbeat reaches Pulse over the gatekeeper's link, as one record whose bytes are
+    /// the ones the connector's own client published.
+    #[tokio::test]
+    async fn control_positions_publish_on_the_gatekeeper_link() {
+        let bus = Arc::new(InProcessBus::new());
+        let state = state_over(bus.clone()).await;
         let owner = V4Owner {
             address: "0x000000000000000000000000000000000000000a".into(),
             session: "0x000000000000000000000000000000000000000b".into(),
