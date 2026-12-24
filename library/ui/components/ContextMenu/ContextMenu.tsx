@@ -97,17 +97,19 @@ function classes(...names: (string | false | undefined)[]): string {
   return names.filter(Boolean).join(' ')
 }
 
-/** Whether an item is a row the keyboard moves to: not a separator, a title, a caption, a header or a disabled row. */
+/** Whether an item can be the menu's Tab stop: not a separator, a title, a caption, a header or a disabled row. */
 function isRow(item: ContextMenuItem): boolean {
   if (item.kind === 'separator' || item.kind === 'title' || item.kind === 'caption' || item.kind === 'header') return false
   if ((item.kind == null || item.kind === 'item' || item.kind === 'submenu') && item.disabledReason != null) return false
   return item.disabled !== true
 }
 
-/** A menu's own enabled rows, in order, without those of a list open beside one of them. */
+/** A menu's own rows the arrow keys reach, in order, without those of a list open beside one of them. */
 function rowsOf(menu: HTMLElement): HTMLElement[] {
   return Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')).filter(
-    (row) => row.closest('[role="menu"]') === menu && !row.matches(':disabled, [aria-disabled="true"]')
+    (row) =>
+      row.closest('[role="menu"]') === menu &&
+      !row.matches(':disabled, [aria-disabled="true"]:not([data-focusable])')
   )
 }
 
@@ -151,7 +153,7 @@ function groupOptions(items: ContextMenuItem[], rows: ReactNode[], prefix: strin
 
 /**
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
- * a list. It is one Tab stop: Up and Down move between its enabled rows and wrap, Home and End go to the first and the
+ * a list. It is one Tab stop: Up and Down move between its enabled rows (a creators menu's disabled ones too) and wrap, Home and End go to the first and the
  * last, Right opens a row's list and Left closes it. Those keys go no further, their keyups included, even where one
  * does nothing, so a host that forwards the page's keys elsewhere never receives them.
  */
@@ -297,9 +299,10 @@ export function ContextMenu({
               key={index}
               tabIndex={tabIndex(index)}
               data-menu-row={index}
-              // A creators row stays focusable while disabled, so its `title` says why.
+              // The arrow keys reach a disabled creators row, so a keyboard reader learns of it and of its `title`.
               disabled={creators ? undefined : item.disabled}
               aria-disabled={creators && item.disabled ? true : undefined}
+              data-focusable={creators && item.disabled ? '' : undefined}
               title={item.title}
               data-testid={item.testId}
               data-tone={creators && item.danger ? 'danger' : undefined}

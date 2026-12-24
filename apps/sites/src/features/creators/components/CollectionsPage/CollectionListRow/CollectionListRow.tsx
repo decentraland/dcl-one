@@ -37,7 +37,7 @@ export function CollectionListRow({ collection }: Props) {
             {collection.name}
           </h3>
         </Link>
-        {address && <CollectionRolePill collection={collection} address={address} />}
+        {address && <CollectionRolePill className={styles.role} collection={collection} address={address} />}
       </div>
       <div className={cx(textClasses.bodySmStrong, styles.cell)} data-testid="collection-row-items">
         {t('collections_page.item_count', { count: collection.itemCount })}
