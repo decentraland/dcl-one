@@ -1002,14 +1002,12 @@ spends and their refunds run on the connection the claim checked out, before its
 transaction opens and after it ends, so a claim waits for no second connection;
 a claim whose statement failed releases the connection and refunds in a task.
 
-Every wallet that names an email address spends from that address's two
-confirmation budgets, so a wallet, the address's owner included, can get 429
-because of mails other wallets asked for, until the buckets refill (a mail
-every 20 minutes, and every 2.4 hours for the daily one). This is an accepted
-cost: a limit on what one address receives has to be shared by all who can
-write to it. A mail counts as unsent when the provider refused it, answered an
-error or was never reached, or when its code could not be stored. One without
-an answer may have been delivered and stays counted.
+The two confirmation budgets of an email address count every wallet that names
+it, so a request can get 429 although its own wallet spent nothing. This is an
+accepted cost of limiting what one address receives. A mail counts as unsent
+when the provider refused it, answered an error or was never reached, or when
+its code could not be stored. One without an answer may have been delivered and
+stays counted.
 
 A deployment holds its pointers with `fleet_limit::hold`, after the process's own
 windows admitted them. One statement reads which of the entity's rows are still

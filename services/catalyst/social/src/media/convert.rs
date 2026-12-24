@@ -1071,6 +1071,15 @@ mod tests {
         file.into()
     }
 
+    /// `parts` parts of 64 KiB.
+    fn long_video(parts: usize) -> Body {
+        let mut part = video("mp4").to_vec();
+        part.resize(TYPE_BYTES, 7);
+        let part = Bytes::from(part);
+        let parts = stream::repeat_with(move || Ok::<_, std::io::Error>(part.clone())).take(parts);
+        Body::from_stream(parts)
+    }
+
     fn stalled() -> Body {
         let start = stream::iter([Ok::<_, std::io::Error>(video("mp4"))]);
         Body::from_stream(start.chain(stream::pending()))
@@ -1078,8 +1087,8 @@ mod tests {
 
     /// A loopback source: `/img.png` and `/content/contents/{cid}` a 400x200
     /// PNG (the latter after 50 ms, as a peer across the network), `/large/{n}`
-    /// a video over 2 MiB, `/unsized/{n}` the same without a length, `/endless`
-    /// one that goes on, `/stalled` and `/stalled-unsized` ones that stop after
+    /// a video over 2 MiB, `/unsized/{n}` the same without a length, `/full` and
+    /// `/full-unsized` one of 64 MiB, `/endless` one that goes on, `/stalled` and `/stalled-unsized` ones that stop after
     /// their first bytes, `/missing` 404, `/unsized-missing` the same without a
     /// length; counts hits.
     async fn source() -> (String, Arc<AtomicUsize>) {
@@ -1181,13 +1190,19 @@ mod tests {
             )
             .route("/large/{n}", axum::routing::get(|| async { large_video() }))
             .route(
-                "/endless",
+                "/full",
                 axum::routing::get(|| async {
-                    let start = stream::iter([Ok::<_, std::io::Error>(video("mp4"))]);
-                    let part = Bytes::from(vec![7; TYPE_BYTES]);
-                    let rest = stream::repeat_with(move || Ok(part.clone()));
-                    Body::from_stream(start.chain(rest))
+                    let size = HeaderValue::from(MAX_BODY_BYTES);
+                    ([(header::CONTENT_LENGTH, size)], long_video(1024))
                 }),
+            )
+            .route(
+                "/full-unsized",
+                axum::routing::get(|| async { long_video(1024) }),
+            )
+            .route(
+                "/endless",
+                axum::routing::get(|| async { long_video(usize::MAX) }),
             )
             .route(
                 "/stalled",
@@ -1837,7 +1852,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_large_original_arrives_whole_or_visibly_cut() {
+    async fn a_large_original_arrives_whole() {
         let (base, _) = source().await;
         let app = app_limited(OriginalLimits::default());
         let size = large_video().len().to_string();
@@ -1853,10 +1868,36 @@ mod tests {
                 assert!(method == "HEAD" || body == large_video(), "{path}");
             }
         }
-        let endless = ask(&app, "", &format!("{base}/endless")).await.unwrap();
-        assert_eq!(endless.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(endless.into_body(), usize::MAX).await;
-        assert!(body.is_err(), "past 64 MiB it is cut");
+    }
+
+    #[tokio::test]
+    async fn an_original_of_up_to_64_mib_arrives_whole_over_a_connection() {
+        let (base, _) = source().await;
+        let app = app_limited(OriginalLimits::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        for (path, stated, whole) in [
+            ("full", Some(MAX_BODY_BYTES as u64), true),
+            ("full-unsized", None, true),
+            ("endless", None, false),
+        ] {
+            let url = format!("{node}/convert?url={}", q(&format!("{base}/{path}")));
+            let answer = reqwest::get(url).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK, "{path}");
+            assert_eq!(answer.content_length(), stated, "{path}");
+            let (mut read, mut ended_well) = (0, true);
+            let mut body = answer.bytes_stream();
+            while let Some(part) = body.next().await {
+                match part {
+                    Ok(part) => read += part.len(),
+                    Err(_) => ended_well = false,
+                }
+            }
+            assert_eq!(ended_well, whole, "{path}");
+            let least = MAX_BODY_BYTES - if whole { 0 } else { 1024 * 1024 };
+            assert!((least..=MAX_BODY_BYTES).contains(&read), "{path}: {read}");
+        }
     }
 
     /// Two large ones nobody reads hold both slots.
