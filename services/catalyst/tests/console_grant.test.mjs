@@ -9,8 +9,10 @@ const html = readFileSync('services/catalyst/src/ops/admin/console.html', 'utf8'
 const script = html.slice(html.indexOf('(function(){', html.indexOf('// Operator controls')), html.lastIndexOf('</script>'))
 
 // Each load discards the DOM and script globals, retaining only this tab's storage.
-function load(storage, post, actor = 'operator') {
+function load(storage, post, actor = 'operator', confirm = () => true) {
   const button = { addEventListener(_, fn) { this.click = fn } }
+  const discard = { ...button }
+  const revoke = {}
   const output = { classList: { add() {}, remove() {} } }
   const elements = Object.entries({
     address: '', amount: '', reason: '', annotation: '', operationId: ''
@@ -19,7 +21,12 @@ function load(storage, post, actor = 'operator') {
   const form = {
     elements, matches: () => true, closest: () => form,
     getAttribute: name => name === 'data-admin-action' ? '/admin/api/credits/grant' : null,
-    querySelector: name => name === '[data-new-grant-id]' ? button : output,
+    querySelector(name) {
+      if (name === '[data-new-grant-id]') return button
+      if (name === '[data-discard-grant]') return discard
+      if (name === '[data-admin-action="/admin/api/credits/revoke"]') return revoke
+      return output
+    },
     addEventListener(_, fn) { this.submit = () => fn({ preventDefault() {} }) }
   }
   button.form = form
@@ -37,10 +44,10 @@ function load(storage, post, actor = 'operator') {
       removeItem: key => storage.delete(key)
     },
     crypto: webcrypto, TextEncoder, btoa,
-    window: { confirm: () => true, addEventListener() {} },
+    window: { confirm, addEventListener() {} },
     fetch: async (url, opts) => opts.method === 'POST' ? post(JSON.parse(opts.body)) : { ok: false }
   })
-  return { button, form, output, id: elements.namedItem('operationId') }
+  return { button, discard, revoke, form, output, id: elements.namedItem('operationId') }
 }
 
 test('reload during dispatch and after an uncertain reply preserves one confirmed operation', async () => {
@@ -105,4 +112,43 @@ test('cannot post without saving the operation first', async () => {
   await page.form.submit()
   assert.equal(sent, false)
   assert.match(page.output.textContent, /storage/)
+})
+
+test('a refused retry preserves the pending inputs until the operator confirms reconciliation', async () => {
+  const operation = { address: 'recipient', amount: '7', reason: 'reason', operationId: 'original' }
+  const storage = new Map([['credits.pendingGrant.v1:operator', JSON.stringify(operation)]])
+  let allowClear = false
+  let posts = 0
+  const page = load(storage, () => {
+    posts++
+    if (posts === 1) return { ok: false, status: 403, json: async () => { throw Error('plain text') } }
+    return { ok: false, status: 409, json: async () => ({ ok: false, status: 409, body: { error: 'Grant refused' } }) }
+  }, 'operator', message => {
+    if (message.startsWith('Grant ')) return true
+    assert.match(message, /may have gone through/)
+    assert.match(message, /original/)
+    return allowClear
+  })
+  assert.equal(page.revoke.disabled, true)
+  await page.form.submit()
+  assert.match(page.output.textContent, /403.*sign in/)
+  await page.form.submit()
+  assert.match(page.output.textContent, /409.*Grant refused.*may issue/)
+  assert.equal(page.discard.hidden, false)
+  page.discard.click()
+  assert.equal(page.id.value, operation.operationId)
+  assert.equal(page.button.disabled, true)
+  assert.equal(page.revoke.disabled, true)
+  assert.equal(storage.size, 1)
+  allowClear = true
+  page.discard.click()
+  assert.equal(storage.size, 0)
+  assert.equal(posts, 2)
+  assert.equal(page.discard.hidden, true)
+  assert.equal(page.button.disabled, false)
+  assert.equal(page.revoke.disabled, false)
+  for (const input of page.form.elements) {
+    assert.equal(input.value, '')
+    assert.equal(input.readOnly, false)
+  }
 })

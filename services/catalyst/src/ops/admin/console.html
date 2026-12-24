@@ -279,6 +279,10 @@
   }
   function setPending(button,saved){
     button.disabled=!!saved;
+    button.form.querySelector('[data-admin-action="/admin/api/credits/revoke"]').disabled=!!saved;
+    var discard=button.form.querySelector('[data-discard-grant]');
+    discard.hidden=!saved;
+    discard.disabled=grantBusy;
     grantFields.forEach(function(name){
       var input=button.form.elements.namedItem(name);
       if(saved) input.value=saved[name]||'';
@@ -287,10 +291,16 @@
   }
   var grantBusy=false;
   var storageError='Cannot retain the operation ID. Check tab storage before submitting.';
-  var retryHint="Pending grant. Press Grant again to check its result; it won't be paid twice.";
+  var retryHint='Pending grant. Grant retries the same ID and may issue Credits. Verify the original outcome before clearing.';
+  function pendingReason(r,j){
+    var error=j && j.body && j.body.error;
+    var message='HTTP '+r.status+(typeof error==='string'?' '+error:'')+'. ';
+    if(r.status===401 || r.status===403) message+='Check your access and sign in again if needed. ';
+    return message+retryHint;
+  }
   async function run(el){
     var action=el.getAttribute('data-admin-action');
-    if(!action) return;
+    if(!action || el.disabled) return;
     var confirmMsg=el.getAttribute('data-confirm');
     var out=resultEl(el);
     var body=gather(el);
@@ -332,19 +342,26 @@
       if(grant){
         ok=!!(r.ok && j && j.ok===true && j.body && j.body.creditId &&
           j.body.address===body.address.trim().toLowerCase() && j.body.applied===body.amount.trim().replace(/^0+(?=\d)/,''));
-        // A later refusal cannot settle an earlier lost response.
-        if(ok || (!retry && j && j.ok===false && [400,403,409,429].includes(r.status))){
+        // A refused retry cannot settle an earlier lost response.
+        var refused=j && j.ok===false && j.status===r.status && j.body &&
+          typeof j.body.error==='string' && [400,403,409,429].includes(r.status);
+        if(ok || (!retry && refused)){
           sessionStorage.removeItem(grantKey());
           setPending(grant,null);
         }else{
-          flash(out,false,retryHint);
+          flash(out,false,pendingReason(r,j));
           return;
         }
       }
       var rendered = j ? (j.body!==undefined?pretty(j.body):pretty(j)) : ('HTTP '+r.status);
       if(out) flash(out,ok,(ok?'&#x2713; ':'&#x2717; ')+(j&&j.status?('['+j.status+'] '):'')+rendered);
     }catch(e){ if(out) flash(out,false,grant?retryHint:'&#x2717; request failed: '+(e&&e.message||e)); }
-    finally{ if(grant) grantBusy=false; }
+    finally{
+      if(grant){
+        grantBusy=false;
+        grant.form.querySelector('[data-discard-grant]').disabled=false;
+      }
+    }
   }
   document.querySelectorAll('[data-new-grant-id]').forEach(function(btn){
     var field=btn.form.elements.namedItem('operationId');
@@ -359,6 +376,18 @@
     }
     restore();
     window.addEventListener('pageshow',restore);
+    btn.form.querySelector('[data-discard-grant]').addEventListener('click',function(){
+      if(grantBusy) return;
+      var out=resultEl(btn.form);
+      try{
+        var saved=pendingGrant();
+        if(!saved || !window.confirm('The grant may have gone through. Clear this tab only after verifying the outcome. This cannot reverse a grant.\nOperation: '+saved.operationId)) return;
+        sessionStorage.removeItem(grantKey());
+        grantFields.forEach(function(name){ btn.form.elements.namedItem(name).value=''; });
+        setPending(btn,null);
+        flash(out,true,'Cleared from this tab. The grant status is unchanged.');
+      }catch(e){ flash(out,false,storageError); }
+    });
     btn.addEventListener('click',function(){
       if(grantBusy || restore()) return;
       if(field.value && !window.confirm('Start a separate grant? Keep the current ID for retries.')) return;

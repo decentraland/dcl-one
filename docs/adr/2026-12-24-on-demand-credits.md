@@ -48,7 +48,12 @@ Keep free text and identities out of application telemetry.
 
 The console keeps the confirmed inputs and ID in tab session storage
 for the signed-in operator until the outcome is known. Reloading restores
-them without submitting. A pending operation cannot be replaced. Closing a tab or clearing its storage requires reconciliation if
+them without submitting. While pending, the fields are read-only and
+revocation and ID replacement are disabled. A refused retry leaves the
+original outcome uncertain. Clear a pending operation only after
+reconciling it and confirming that it may have succeeded. Clearing
+the tab record cannot cancel or reverse a grant. Closing a tab or
+clearing its storage requires reconciliation if
 the result is uncertain. The signed client retains the operation ID and a
 fingerprint before sending each row. A retry preserves the ID and exact
 inputs across timeouts and reloads.

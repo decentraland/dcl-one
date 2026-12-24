@@ -287,6 +287,7 @@ fn render_form(f: &Form, idx: usize) -> String {
     ));
     if f.action == "/admin/api/credits/grant" {
         b.push_str(r#"<button class="btn ghost" type="button" data-new-grant-id>New operation ID</button>"#);
+        b.push_str(r#"<button class="btn ghost" type="button" data-discard-grant hidden>Clear pending grant</button>"#);
     }
     for Extra(label, action, fields, confirm) in f.extras {
         b.push_str(&format!(

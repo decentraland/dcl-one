@@ -7353,14 +7353,18 @@ console write access and Credits write administrator membership.
 Bearer routes have no discretionary issuance authority.
 
 Install the schema before switching writers. On an existing database the
-object pass creates the empty tables. Create the receipt table last,
-after view replacements. Take SHARE ROW EXCLUSIVE on
-`credits.ledger` with NOWAIT immediately before installing the foreign key.
-An active writer aborts the migration with SQLSTATE 55P03. Retry the
-whole migration after it drains. An existing receipt table needs no
-such lock. The foreign key has no historical receipts to validate.
-Numbered steps run before new tables and commit with the object pass.
-Splitting validation across those steps cannot release the parent lock.
+object pass creates the empty receipt table last, after view replacements.
+Acquire SHARE ROW EXCLUSIVE on `credits.ledger` once with a local 2.5 s
+lock timeout, then restore the session's previous timeout. This allows
+PostgreSQL's default one-second deadlock check to signal a conflicting
+ordinary autovacuum. A writer, a wraparound vacuum or a longer deadlock
+timeout can exhaust the wait. SQLSTATE 55P03 rolls back the migration.
+Retry the whole migration after the conflict clears. A later writer may
+queue during that wait and the remaining DDL and commit. An existing
+receipt table needs no such lock. The foreign key has no historical
+receipts to validate. Numbered steps run before new tables and commit
+with the object pass, so splitting validation across steps would keep
+the parent lock until the same commit.
 
 A successful grant has one transactional audit. A rejected console
 attempt after service admission uses a separate best-effort audit with
