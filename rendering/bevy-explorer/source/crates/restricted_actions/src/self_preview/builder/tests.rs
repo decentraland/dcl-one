@@ -61,6 +61,7 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         state,
         generation: 0,
         busy: false,
+        recover_retry: None,
     }
 }
 
@@ -609,6 +610,62 @@ fn a_failed_early_renewal_keeps_the_grant_until_it_expires() {
         CollectionState::Failed(PreviewFailureReason::Unavailable)
     );
     assert_ne!(failed.base_url, granted());
+}
+
+#[test]
+fn a_recovery_that_fails_on_a_transient_error_is_tried_again_before_the_collection_fails() {
+    let mut transient = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(-1)),
+    ));
+    for tries in 1..RECOVER_TRIES {
+        answered(
+            &mut transient,
+            Purpose::Recover,
+            Err(PreviewFailureReason::Unavailable),
+        );
+        settle(&mut transient);
+        let kept = &state(&mut transient).collections[0];
+        assert_eq!(kept.state, CollectionState::Registered);
+        assert_eq!(kept.base_url, granted());
+        assert_eq!(kept.recover_retry.map(|(_, t)| t), Some(tries));
+        assert!(state(&mut transient).tasks.is_empty(), "the next try waits");
+        state(&mut transient).collections[0].recover_retry = Some((0.0, tries));
+        transient.update();
+        assert!(
+            matches!(state(&mut transient).tasks.as_slice(), [t] if matches!(t.purpose, Purpose::Recover)),
+            "a due retry recovers again"
+        );
+        state(&mut transient).tasks.clear();
+        state(&mut transient).collections[0].busy = false;
+    }
+    answered(
+        &mut transient,
+        Purpose::Recover,
+        Err(PreviewFailureReason::Unavailable),
+    );
+    settle(&mut transient);
+    assert_eq!(
+        state(&mut transient).collections[0].state,
+        CollectionState::Failed(PreviewFailureReason::Unavailable)
+    );
+
+    let mut refused = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(-1)),
+    ));
+    answered(
+        &mut refused,
+        Purpose::Recover,
+        Err(PreviewFailureReason::NoAccess),
+    );
+    settle(&mut refused);
+    assert_eq!(
+        state(&mut refused).collections[0].state,
+        CollectionState::Failed(PreviewFailureReason::NoAccess)
+    );
 }
 
 /// Answers every request with a 401, on a thread of its own.

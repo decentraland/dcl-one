@@ -53,6 +53,8 @@ const ISSUED_BACK: i64 = 10;
 const RENEW_BEFORE: i64 = 180;
 /// The wait after a failed early renewal, while the current grant still reads.
 const RENEW_RETRY: f64 = 30.0;
+/// Recoveries tried after a refused read before the collection fails as unavailable.
+const RECOVER_TRIES: u8 = 3;
 const PROBE_BODY: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
@@ -114,6 +116,9 @@ pub(super) struct Registered {
     /// Bumped by a new registration or an account change; a task of an older one is dropped.
     generation: u64,
     busy: bool,
+    /// A recovery that failed on a transient error: when to try again, on the builder's clock,
+    /// and the tries made.
+    recover_retry: Option<(f64, u8)>,
 }
 
 struct Registration {
@@ -688,6 +693,7 @@ impl PreviewCollections {
         for entry in &mut self.collections {
             entry.generation += 1;
             entry.busy = false;
+            entry.recover_retry = None;
             entry.grant = None;
             entry.state = CollectionState::Stale;
             // a smart wearable's running scene keeps its own entry, so its base moves first
@@ -725,6 +731,7 @@ impl PreviewCollections {
         let entry = &mut self.collections[at];
         entry.state = CollectionState::Failed(reason);
         entry.grant = None;
+        entry.recover_retry = None;
         let dead = dead_base(&builder_api(), &entry.id);
         move_to(entry, ipfs, dead);
         warn!("self preview: collection {} failed: {reason:?}", entry.id);
@@ -774,6 +781,7 @@ pub(super) fn set_preview_collection(
                     state: CollectionState::Stale,
                     generation: 0,
                     busy: false,
+                    recover_retry: None,
                 });
                 state.collections.len() - 1
             }
@@ -879,6 +887,7 @@ pub(super) fn drive_grants(
                     state.clock_offset = granted.clock_offset;
                 }
                 let entry = &mut state.collections[at];
+                entry.recover_retry = None;
                 move_to(entry, &drafts.ipfs, granted.base_url);
                 entry.state = if granted.grant.is_some() {
                     CollectionState::Registered
@@ -909,6 +918,17 @@ pub(super) fn drive_grants(
                 }
                 Purpose::Renew if state.keeps_grant(at) => {
                     warn!("self preview: renewing collection {id} failed: {reason:?}");
+                }
+                Purpose::Recover if reason == PreviewFailureReason::Unavailable => {
+                    let now = state.calibrated_now();
+                    let entry = &mut state.collections[at];
+                    let tries = entry.recover_retry.map_or(0, |(_, tries)| tries) + 1;
+                    if tries < RECOVER_TRIES {
+                        warn!("self preview: recovering collection {id} failed, trying again");
+                        entry.recover_retry = Some((now + RENEW_RETRY, tries));
+                    } else {
+                        state.fail(at, reason, &drafts.ipfs, &mut senders);
+                    }
                 }
                 Purpose::Renew | Purpose::Recover => {
                     state.fail(at, reason, &drafts.ipfs, &mut senders)
@@ -948,11 +968,18 @@ pub(super) fn drive_grants(
     let now = state.calibrated_now();
     for at in 0..state.collections.len() {
         let entry = &state.collections[at];
-        if !entry.busy
-            && entry.state == CollectionState::Registered
-            && entry.grant.is_some_and(|g| renewal_due(g, now))
-        {
-            state.spawn(at, Purpose::Renew, &wallet, &drafts.ipfs);
+        if entry.busy || entry.state != CollectionState::Registered {
+            continue;
+        }
+        match entry.recover_retry {
+            Some((at_time, _)) if now >= at_time => {
+                state.spawn(at, Purpose::Recover, &wallet, &drafts.ipfs)
+            }
+            Some(_) => (),
+            None if entry.grant.is_some_and(|g| renewal_due(g, now)) => {
+                state.spawn(at, Purpose::Renew, &wallet, &drafts.ipfs)
+            }
+            None => (),
         }
     }
 
@@ -995,7 +1022,10 @@ pub(super) fn renew_now(
     let due: Vec<usize> = (0..state.collections.len())
         .filter(|&at| {
             let c = &state.collections[at];
-            !c.busy && c.state == CollectionState::Registered && c.grant.is_some()
+            !c.busy
+                && c.state == CollectionState::Registered
+                && c.grant.is_some()
+                && c.recover_retry.is_none()
         })
         .collect();
     for &at in &due {

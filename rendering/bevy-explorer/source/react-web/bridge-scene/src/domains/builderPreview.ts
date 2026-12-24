@@ -147,6 +147,9 @@ let changed: (() => void) | null = null
 // data URLs by item id and thumbnail hash, so an edited thumbnail is read again
 const thumbnails = new Map<string, string | null>()
 const fetchingThumbnails = new Map<string, Promise<void>>()
+// failed reads by key: a picture is asked for again on later lists until it has failed this often
+const thumbnailFailures = new Map<string, number>()
+const THUMBNAIL_TRIES = 3
 const primed = new Set<string>()
 
 // whether the session named builder collections, known before the first player signs in
@@ -162,6 +165,7 @@ function reset(): void {
   loading = null
   thumbnails.clear()
   fetchingThumbnails.clear()
+  thumbnailFailures.clear()
 }
 
 identity.onChange(() => {
@@ -275,12 +279,20 @@ async function fetchThumbnails(mapped: Kept[]): Promise<void> {
     while (next < missing.length) {
       const m = missing[next++]
       const key = thumbnailKey(m)
+      const failed = (): void => {
+        const failures = (thumbnailFailures.get(key) ?? 0) + 1
+        thumbnailFailures.set(key, failures)
+        if (failures >= THUMBNAIL_TRIES) thumbnails.set(key, null)
+      }
+      // the engine answers null when it could not read the picture, so it counts as a failure
       const fetching = read(m.item.id)
         .then((url) => {
-          if (started === generation) thumbnails.set(key, typeof url === 'string' && url.startsWith('data:image/') ? url : null)
+          if (started !== generation) return
+          if (typeof url === 'string' && url.startsWith('data:image/')) thumbnails.set(key, url)
+          else failed()
         })
         .catch(() => {
-          if (started === generation) thumbnails.set(key, null)
+          if (started === generation) failed()
         })
         .finally(() => fetchingThumbnails.delete(key))
       fetchingThumbnails.set(key, fetching)

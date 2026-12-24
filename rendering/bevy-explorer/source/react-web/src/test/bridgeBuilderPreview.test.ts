@@ -383,7 +383,34 @@ describe('after registration', () => {
     const drafts = await builder.builderDrafts([C1], 'wearable')
     expect(drafts.map((d) => d.def.thumbnailUrl)).toEqual([PICTURE, undefined])
     await builder.builderDrafts([C1], 'wearable')
-    expect(asked.sort()).toEqual([ITEM_A, ITEM_B])
+    expect(asked.sort()).toEqual([ITEM_A, ITEM_B, ITEM_B])
+  })
+
+  it('asks again for a picture whose read failed, a few times', async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    const answers: Array<() => Promise<string | null>> = [
+      async () => await Promise.reject(new Error('engine busy')),
+      async () => null,
+      async () => PICTURE
+    ]
+    let reads = 0
+    api.BevyApi.getPreviewThumbnail = async () => await answers[reads++]()
+    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBeUndefined()
+    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBeUndefined()
+    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBe(PICTURE)
+    await builder.builderDrafts([C1], 'wearable')
+    expect(reads).toBe(3)
+
+    const { builder: again } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_B, 'Shirt')) })
+    reads = 0
+    api.BevyApi.getPreviewThumbnail = async () => {
+      reads++
+      return null
+    }
+    for (let i = 0; i < 5; i++) await again.builderDrafts([C1], 'wearable')
+    expect(reads).toBe(3)
   })
 
   it('sends the lists again when a picture arrives after the wait', async () => {

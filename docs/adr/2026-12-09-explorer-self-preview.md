@@ -59,7 +59,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   10 seconds back, signs a 600-second grant with the session's ephemeral key and reads the files
   under `/v1/storage/preview/<grant>/contents/`. No grant leaves the engine: the bridge, the
   page and scenes never see one, and draft thumbnails reach the HUD as data URLs of at most
-  256 pixels, a small PNG or JPEG as it is and any other as PNG (`getPreviewThumbnail`). A wallet
+  256 pixels, a small PNG or JPEG as it is and any other as PNG (`getPreviewThumbnail`). The bridge
+  asks again for a picture the engine could not read when the drafts are next listed, up to three
+  reads. A wallet
   whose delegation is not one ephemeral key fails the collection as `wallet-unsupported`.
 - **Draft files stay out of every cache.** Files under the builder's `/v1/storage/` are a private
   prefix: never written to the disk or web cache, never compressed or repaired into it, never
@@ -73,7 +75,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   tried again every 30 seconds until that grant expires. When a file read answers 401, it reads the
   node's reason once: an expired grant is signed again (once: the new grant refused as expired
   while it should still hold fails as a clock problem); an invalid one fails the collection as
-  `clock`, since a device clock far off is what makes a well-formed grant invalid. After a recovery,
+  `clock`, since a device clock far off is what makes a well-formed grant invalid. A recovery that
+  fails as unavailable (no answer, a timeout or a server error) is tried again 30 seconds later, up
+  to three tries, before the collection fails; a refusal fails it at once. After a recovery,
   or a renewal during which a read was refused, the drafts are registered again under new hashes
   and the avatars wearing them are rebuilt, so a file refused meanwhile is read again. A failure is reported on
   `getSelfPreviewEventStream` and the collection's files move to a base of its own that reads
