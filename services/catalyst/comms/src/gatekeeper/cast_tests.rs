@@ -4822,6 +4822,77 @@ async fn a_role_two_admins_gave_stays_while_either_manages_the_scene() {
     assert_eq!(stays, [true, true, false]);
 }
 
+/// An admin's edit that waits for the room while their grant ends is refused as
+/// one that comes after: it neither gives nor takes a role.
+#[tokio::test]
+async fn an_edit_that_waits_while_its_signers_grant_ends_is_refused() {
+    use crate::gatekeeper::{room_metadata as metadata, webhook::durable};
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let place = room.deployment.as_ref().unwrap().place_key();
+    let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
+    let room = &scene.room;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let [itself, by_hand, other, guest] = std::array::from_fn(|_| random_key());
+    let path = |who: &str| format!("/cast/presenters/{}", address_of(who));
+    let (status, body) = h.signed(KEY, "PUT", &path(&guest), &signed, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut answers = Vec::new();
+    for (admin, method, who) in [
+        (&itself, "PUT", &itself),
+        (&by_hand, "PUT", &other),
+        (&by_hand, "DELETE", &guest),
+    ] {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+        // The room is held from here until the grant and its role have ended.
+        let mut tx = pool.begin().await.unwrap();
+        durable::lock_room(&mut tx, room).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let path = path(who);
+        let edit = h.signed(admin, method, &path, &signed, None);
+        tokio::pin!(edit);
+        tokio::select! {
+            early = &mut edit => panic!("{method} did not wait for the room: {early:?}"),
+            () = async {
+                let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))";
+                while !sqlx::query_scalar::<_, bool>(waits).bind(pid).fetch_one(&pool).await.unwrap() {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        let wallet = Address::parse(&address_of(admin)).unwrap();
+        sqlx::query("UPDATE social.scene_admins SET active=false,removed_at=timezone('UTC',now()) WHERE place_id=$1 AND admin_address=$2")
+            .bind(&place)
+            .bind(&wallet)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let role = metadata::AdminRole {
+            room,
+            kept_by: None,
+        };
+        metadata::end_admin_role_on(&mut tx, &role, &wallet)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (status, _) = edit.await;
+        answers.push((method, status, presents(&h, room, who).await));
+    }
+    let refused = StatusCode::FORBIDDEN;
+    assert_eq!(
+        answers,
+        [
+            ("PUT", refused, false),
+            ("PUT", refused, false),
+            ("DELETE", refused, true)
+        ]
+    );
+}
+
 /// LiveKit answers a delete only when the ingress worker stopped the push,
 /// which can take five seconds. The request that revokes does not wait for
 /// it: the cleanup runs in a task of its own. The publishers leave and the

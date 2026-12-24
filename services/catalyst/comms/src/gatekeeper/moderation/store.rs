@@ -93,6 +93,19 @@ fn scene_source(place_id: &str, version: NaiveDateTime) -> String {
         .expect("scene source identity contains a string and integer")
 }
 
+/// Whether `admin`'s grant on `place_id` is active, also for a transaction.
+pub(in crate::gatekeeper) async fn holds_grant(
+    db: impl sqlx::PgExecutor<'_>,
+    place_id: &str,
+    admin: &Address,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
+        .bind(place_id)
+        .bind(admin)
+        .fetch_one(db)
+        .await
+}
+
 #[derive(Clone)]
 pub struct Moderation {
     pub(super) pool: PgPool,
@@ -241,13 +254,7 @@ impl Moderation {
 
     /// A database fault is an undetermined authority, not "not an admin".
     pub async fn admin_decision(&self, place_id: &str, admin: &Address) -> PermissionDecision {
-        let found: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
-                .bind(place_id)
-                .bind(admin)
-                .fetch_one(&self.pool)
-                .await;
-        match found {
+        match holds_grant(&self.pool, place_id, admin).await {
             Ok(true) => PermissionDecision::Allowed,
             Ok(false) => {
                 PermissionDecision::refused("signer is not an owner or admin of this scene")

@@ -1,6 +1,9 @@
 //! SQL presenter authority and complete, repeatable LiveKit metadata projection.
+use super::errors::{ApiError, forbidden};
+use super::moderation::store::holds_grant;
+use super::streaming::cast::NOT_PRESENTER_ADMIN_MSG;
 use super::webhook::durable::WebhookSession;
-use super::{CommsState, SharedState, errors::ApiError, webhook::durable};
+use super::{CommsState, SharedState, webhook::durable};
 use crate::Address;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -347,15 +350,21 @@ pub(super) async fn prepare_join(
     Ok(true)
 }
 
+/// Who signed a manual edit.
+pub(super) struct Editor {
+    pub wallet: Address,
+    /// The place of their scene admin grant: the edit is refused once it ended.
+    pub grant: Option<String>,
+}
+
 /// Manual edits retain a tombstone for the current session. Recovering its old
 /// join effect or receiving another signature for that SID cannot undo them.
-/// `granted_by` is another wallet that gives the role.
 pub(super) async fn edit(
     state: &CommsState,
     room: &str,
     identity: &str,
     enabled: bool,
-    granted_by: Option<&Address>,
+    by: Option<&Editor>,
 ) -> Result<(), ApiError> {
     let sid = if enabled {
         create_or_get(state, room).await?
@@ -372,6 +381,15 @@ pub(super) async fn edit(
     };
     let mut tx = durable::begin(&state.pool).await?;
     durable::lock_room(&mut tx, room).await?;
+    // No row lock: a removal holds the grant's row while it waits for the room.
+    if let Some(Editor {
+        wallet,
+        grant: Some(place),
+    }) = by
+        && !holds_grant(&mut *tx, place, wallet).await?
+    {
+        return Err(forbidden(NOT_PRESENTER_ADMIN_MSG));
+    }
     if enabled
         && !super::streaming::cast::presenter_grants_on(&mut tx, room, &[identity.to_owned()])
             .await?
@@ -387,6 +405,9 @@ pub(super) async fn edit(
     let (participant, event) = session
         .map(|(sid, event)| (Some(sid), Some(event)))
         .unwrap_or_default();
+    let granted_by = by
+        .map(|by| &by.wallet)
+        .filter(|by| enabled && !by.as_str().eq_ignore_ascii_case(identity));
     let changed = sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled,manual_revision,manual_event_id,suppressed_sid,observed_suppressed_sid,granted_by) SELECT $1,$2,$3,$4,1,$5,$6,$7,$8 FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid=$2 ON CONFLICT(room_name,room_sid,identity) DO UPDATE SET position=CASE WHEN $4 AND NOT room_presenters.enabled THEN excluded.position ELSE room_presenters.position END,enabled=$4,manual_revision=room_presenters.manual_revision+1,manual_event_id=$5,suppressed_sid=$6,observed_suppressed_sid=$7,granted_by=CASE WHEN $4 AND room_presenters.enabled THEN COALESCE($8,room_presenters.granted_by) ELSE $8 END")
         .bind(room).bind(&sid).bind(identity).bind(enabled).bind(event).bind(if enabled { None } else { participant }).bind(physical).bind(granted_by)
         .execute(&mut *tx).await?;

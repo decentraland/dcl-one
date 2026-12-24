@@ -164,6 +164,11 @@ records that wallet, for each spelling it was given in; one without a recorded
 granter ends with the grant. An authority that cannot be read, a lease document
 included, refuses the removal.
 
+A manual edit signed under a scene admin's grant reads that grant again under the
+room lock and is refused when it ended meanwhile. An edit that waited for the
+room therefore cannot undo the removal. LAND, lease and World authority are not
+read again there: no provider or index call runs under the lock.
+
 A legacy webhook without room SID does not acquire incarnation authority from
 whichever room happens to exist now. It may reuse an already established exact
 participant/incarnation binding. A legacy leave can remove only a fact bound to

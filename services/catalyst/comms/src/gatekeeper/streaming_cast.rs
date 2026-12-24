@@ -69,7 +69,8 @@
 //! (it only skips `/get-scene-adapter`'s deployment check); upstream's Cast
 //! skips the place permission check for them when that setting is on.
 
-use crate::gatekeeper::{room_metadata, webhook::durable::WebhookSession};
+use crate::gatekeeper::room_metadata::{self, Editor};
+use crate::gatekeeper::{moderation::store::holds_grant, webhook::durable::WebhookSession};
 use parking_lot::Mutex;
 use std::time::Duration;
 
@@ -1000,12 +1001,19 @@ async fn add_presenter(
     state: &CommsState,
     room: &str,
     identity: &str,
-    signer: &Address,
+    by: &Editor,
 ) -> Result<(), ApiError> {
-    let granted_by = Some(signer).filter(|by| !by.as_str().eq_ignore_ascii_case(identity));
-    room_metadata::edit(state, room, identity, true, granted_by)
+    room_metadata::edit(state, room, identity, true, Some(by))
         .await
-        .map_err(|error| room_service_failure(room, error))
+        .map_err(|error| edit_failure(room, error))
+}
+
+/// A signer whose grant ended meanwhile gets the route's refusal.
+fn edit_failure(room: &str, error: ApiError) -> ApiError {
+    if error.message == NOT_PRESENTER_ADMIN_MSG {
+        return error;
+    }
+    room_service_failure(room, error)
 }
 
 /// How many streamer ids of one place `presenters` keeps. Each streamer
@@ -2205,13 +2213,16 @@ pub fn is_valid_presenter_identity(identity: &str) -> bool {
     place_ok && uuid_ok
 }
 
-/// The signed scene's room, once the signer owns or administers the place
+/// The signed scene's room and its signer, once they own or administer the place
 /// the room's active stream credential is stored for (upstream's
 /// `validatePresenterAdmin`): no stream 404, a vanished place 404, anyone
 /// else 403. A platform-banned or denied signer is refused first, as on the
 /// stream link: a banned wallet holds no Cast authority (upstream has no ban
 /// gate here).
-async fn presenter_room(state: &CommsState, sf: &SignedFetch) -> Result<String, ApiError> {
+async fn presenter_room(
+    state: &CommsState,
+    sf: &SignedFetch,
+) -> Result<(String, Editor), ApiError> {
     require_scene_metadata(sf, "sceneId is required in authMetadata")?;
     require_livekit(state)?;
     let device_id = device_identifier(&sf.metadata);
@@ -2256,9 +2267,18 @@ async fn presenter_room(state: &CommsState, sf: &SignedFetch) -> Result<String, 
         }
     }
     // The signed scene is the room's: its explicit admins are granted on
-    // its place key (`/scene-admin`), not on the credential's place.
+    // its place key (`/scene-admin`), not on the credential's place. The grant
+    // is read first, so the edit still notices one that ends in between.
+    let place = bound.place.admin_key();
+    let grant = holds_grant(&state.pool, place, &sf.signer)
+        .await
+        .map_err(|error| AuthorityNotEstablished::store_unavailable("social.scene_admins", &error))?
+        .then(|| place.to_owned());
     match scene::scene_manager_decision(state, &bound.place, &sf.signer).await {
-        PermissionDecision::Allowed => Ok(room),
+        PermissionDecision::Allowed => {
+            let wallet = sf.signer.clone();
+            Ok((room, Editor { wallet, grant }))
+        }
         PermissionDecision::Refused(AuthorityNotEstablished::RefusedLacksAuthority { .. }) => {
             Err(forbidden(NOT_PRESENTER_ADMIN_MSG))
         }
@@ -2284,7 +2304,7 @@ pub async fn list_presenters(
         state.eip1654(),
     )
     .await?;
-    let room = presenter_room(&state, &sf).await?;
+    let (room, _) = presenter_room(&state, &sf).await?;
     // Preserve the route's empty response for an absent or unreadable room;
     // a successful observation reads authority from its matching SQL incarnation.
     let presenters = match room_metadata::observe(&state, &room, None, true).await {
@@ -2329,8 +2349,8 @@ pub async fn promote_presenter(
     )
     .await?;
     checked_identity(&identity)?;
-    let room = presenter_room(&state, &sf).await?;
-    add_presenter(&state, &room, &identity, &sf.signer).await?;
+    let (room, by) = presenter_room(&state, &sf).await?;
+    add_presenter(&state, &room, &identity, &by).await?;
     tracing::info!(room, "cast presenter promoted");
     Ok(Json(
         json!({ "message": "Participant promoted to presenter" }),
@@ -2352,10 +2372,10 @@ pub async fn demote_presenter(
     )
     .await?;
     checked_identity(&identity)?;
-    let room = presenter_room(&state, &sf).await?;
-    room_metadata::edit(&state, &room, &identity, false, None)
+    let (room, by) = presenter_room(&state, &sf).await?;
+    room_metadata::edit(&state, &room, &identity, false, Some(&by))
         .await
-        .map_err(|error| room_service_failure(&room, error))?;
+        .map_err(|error| edit_failure(&room, error))?;
     tracing::info!(room, "cast presenter demoted");
     Ok(Json(
         json!({ "message": "Participant demoted from presenter" }),

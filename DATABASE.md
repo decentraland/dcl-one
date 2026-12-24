@@ -18103,6 +18103,12 @@ wallet that presents one authority decision for itself and one for each distinct
 a role given by hand before it, or by an older binary during a rollout, has no
 granter and ends with the grant. A manager can give it again.
 
+A manual edit reads its signer's grant (`social.scene_admins`, one primary-key
+read) before the authority decision and again under the room lock, and is refused
+when the grant ended in between, so a waiting edit cannot follow the removal. The
+second read takes no row lock: the removal holds that row while it waits for the
+room. LAND, lease and World authority are not read again.
+
 The per-room projection row holds the current observed SID, desired and applied
 revisions, retry time, verification time and a UUID claim with expiry. The due
 index orders work by retry time and room name. A successor authenticated by its
