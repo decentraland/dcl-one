@@ -284,7 +284,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // press: what the account confirms is that one signed listing.
   const replacesSigned = managed && replaces && current.kind === "trade" && current.price !== null && book.isSuccess && !multiple;
   const row = replacesSigned ? active[0] : undefined;
-  const { prepared, again } = usePreparedListing(row ?? null, token, account, { usdPegged: true });
+  const { prepared, again } = usePreparedListing(row ?? null, token, account);
   const notShown = replacesSigned && (!row || parseManaWei(row.price) !== current.price || prepared.kind === "changed");
   // The rows carry an amount with no currency: the current price is the one the listing was signed at, in MANA or dollars.
   const only = !relaysOnly && replaces && book.isSuccess && active.length === 1 ? active[0]! : null;
@@ -455,7 +455,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         // An email account goes on only over the listing it reviewed: another one, or another signature under its id, is a
         // listing that changed. This read only confirms it; what is cancelled is the reviewed one.
         if (resale && old) {
-          const read = old.kind === "trade" ? await matchListing(old.trade, old.order, token, account, { usdPegged: true }) : null;
+          const read = old.kind === "trade" ? await matchListing(old.trade, old.order, token, account) : null;
           if (!read || !reviewed || !sameSignedListing(read, reviewed)) throw new ListingChangedError();
         }
         if (old) {
