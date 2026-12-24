@@ -1586,7 +1586,7 @@ Workload (expected, not measured):
   `?realm=` is a URL of a realm in the table, on any replica with
   `IMPOSTERS_DIR`, queued under that URL up to `realm_base` (lowercase scheme
   and host, no default port, no trailing slash or `/about`). A
-  miss inside the tile of a `baking` row of the realm queues nothing: that
+  miss of a tile below that of a `baking` row of the realm queues nothing: that
   bake makes it, and the renderer's own downloads of the tiles below miss. A replica asks for one archive at most
   once in 30 seconds and runs at most 2 enqueue transactions at once. It asks
   for nothing for 5 seconds after an enqueue that found the queue full or

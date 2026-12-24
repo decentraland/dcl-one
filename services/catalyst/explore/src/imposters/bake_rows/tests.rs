@@ -249,7 +249,7 @@ async fn degraded_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
 /// of a tile it has baking waits; a failed or rested archive holds back no
 /// other key; realms with other scenes at the tile have rows of their own, and
 /// realms with the same scenes share one. No miss under a baking tile of the
-/// realm is queued.
+/// realm is queued, but another key of that tile is.
 async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let lease = Duration::from_secs(600);
     let newer = ImposterKey::new(1, 0, 1, 7, KEY ^ 1).unwrap();
@@ -272,11 +272,6 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     );
     let claim = a.claim(lease).await.unwrap().unwrap();
     assert_eq!(claim.archive, newer, "the latest key asked for");
-    assert_eq!(
-        b.enqueue(REALM, archive(1), false, 9).await.unwrap(),
-        Enqueued::Present,
-        "the realm's bake of the tile runs"
-    );
 
     // Realms: another key of the same tile is another row, the same key not.
     assert!(
@@ -345,8 +340,24 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     );
     let beside = ImposterKey::new(1, 0, 4, 4, KEY).unwrap();
     assert!(b.enqueue(REALM, beside, false, 2).await.unwrap().queued());
+    let redeployed = ImposterKey::new(1, 2, 0, 4, KEY ^ 3).unwrap();
+    assert_eq!(
+        b.enqueue(REALM, redeployed, false, 2).await.unwrap(),
+        Enqueued::Full,
+        "the running bake counts"
+    );
+    assert!(
+        b.enqueue(REALM, redeployed, false, 3)
+            .await
+            .unwrap()
+            .queued(),
+        "the running bake makes the tile's older key"
+    );
     let snapshot = a.snapshot(2).await.unwrap();
-    assert_eq!(snapshot.queued, vec![below.tile, beside.tile]);
+    assert_eq!(
+        snapshot.queued,
+        vec![below.tile, beside.tile, redeployed.tile]
+    );
     assert_eq!(snapshot.baking, vec![above.tile]);
 }
 

@@ -13,7 +13,7 @@
 //!
 //! Any replica queues a missed archive ([`RowBakes::enqueue`]): detached
 //! from the request, which never waits on the enqueue. Nothing is queued
-//! while a `baking` row of the realm covers the tile: that bake makes it,
+//! while a `baking` row of the realm has a tile above it: that bake makes it,
 //! and the renderer's own downloads of the tiles below it miss. A row is of
 //! one of two classes, decided by the asking replica from the publications
 //! and stored in `rebake`: a tile with no published archive in its version,
@@ -109,8 +109,8 @@ pub enum Enqueued {
     Queued,
     /// The realm's depth is taken.
     Full,
-    /// The archive is already queued or baking, or a bake of the realm that
-    /// covers its tile runs.
+    /// The archive is already queued or baking, or a bake of the realm of a
+    /// tile above it runs.
     Present,
     /// The archive rests for this long yet.
     Resting(Duration),
@@ -221,7 +221,7 @@ impl Policy {
 pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// Queues `archive` for a bake that loads `realm`, unless its row is
     /// queued, baking or resting before its time, a `baking` row of `realm`
-    /// covers the tile, or its class is full: for a `rebake`, `depth` rows of
+    /// has a tile above it, or its class is full: for a `rebake`, `depth` rows of
     /// `realm` already queued or baking; for a tile never baked, `depth` such
     /// rows that are no rebakes. The archive's own row is looked at first. A
     /// row `realm` has queued for another key of the tile is replaced, and
@@ -407,7 +407,7 @@ impl PgBakeRows {
         // A bake of a tile above makes this one too.
         let covered: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM ops.imposter_bakes \
-              WHERE status = 'baking' AND realm = $1 AND level >= $2 \
+              WHERE status = 'baking' AND realm = $1 AND level > $2 \
                 AND $3::bigint >= x AND $3::bigint < x::bigint + (1::bigint << level) \
                 AND $4::bigint >= y AND $4::bigint < y::bigint + (1::bigint << level) \
                 AND version = $5)",
@@ -1423,6 +1423,7 @@ mod memory {
                 row.realm == realm
                     && held.version == archive.version
                     && row.status == Status::Baking
+                    && held.tile != archive.tile
                     && held.tile.covers(&archive.tile)
             }) {
                 return Ok(Enqueued::Present);

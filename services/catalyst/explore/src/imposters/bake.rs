@@ -42,7 +42,7 @@
 //! leaves a marker `bake/wanted/v<version>,<level>,<x>,<y>,<key>,<realm>` (at
 //! most `queue_depth` of them, an archive once and a realm's tile once, under
 //! the latest key asked for), none while a held marker of the realm has a tile
-//! that covers the missed one (the renderer's own downloads of the tiles below
+//! above the missed one (the renderer's own downloads of the tiles below
 //! it miss), and the worker, while its process holds the
 //! `imposters-bake` lease, takes them oldest first, one at a time, holding
 //! the tile under `bake/inflight/` meanwhile; a marker another holder has
@@ -781,7 +781,7 @@ impl BakeQueue {
 
     /// Queues `archive` for a bake that loads `realm`, unless it was baked
     /// within the cooldown, is queued or held already, a held marker of
-    /// `realm` has a tile that covers it (that bake makes it, and the
+    /// `realm` has a tile above it (that bake makes it, and the
     /// renderer's own downloads of the tiles below miss), or the queue is
     /// full. The marker `realm` has for another key of the tile is replaced:
     /// the latest key it asked for is the one baked.
@@ -791,7 +791,10 @@ impl BakeQueue {
         }
         let of_realm = |marker: &Path| realm_of(marker).as_deref() == Some(realm);
         if markers(&self.inflight).iter().any(|(held, marker)| {
-            *held == archive || (held.tile.covers(&archive.tile) && of_realm(marker))
+            *held == archive
+                || (held.tile != archive.tile
+                    && held.tile.covers(&archive.tile)
+                    && of_realm(marker))
         }) {
             return false;
         }
@@ -3392,10 +3395,15 @@ exit 1"#,
         } else {
             ("https://other.example.test", TEST_REALM)
         };
-        assert!(!queue.enqueue(newer, baking), "its bake of the tile runs");
         assert!(queue.enqueue(newer, waiting), "in place of its older key");
-        let queued: Vec<_> = markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
-        assert_eq!(queued, [newer]);
+        let redeployed = ImposterKey::new(1, 0, 0, 0, k(4)).unwrap();
+        assert!(
+            queue.enqueue(redeployed, baking),
+            "its running bake makes only the older key"
+        );
+        let queued: std::collections::HashSet<_> =
+            markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(queued, [newer, redeployed].into());
     }
 
     /// A marker of another version is another build's: it takes no place of
@@ -3417,7 +3425,7 @@ exit 1"#,
         assert!(left.exists());
     }
 
-    /// While a tile is baking no miss of a tile it covers is queued: that
+    /// While a tile is baking no miss of a tile below it is queued: that
     /// bake makes it, and the renderer's own downloads of the tiles below
     /// miss.
     #[tokio::test]
