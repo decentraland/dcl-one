@@ -123,6 +123,7 @@ pub(super) fn platform_periods() -> Vec<f64> {
 /// which belongs to no scene, under another.
 pub(super) struct Placed {
     pub scene: Entity,
+    pub floor: Entity,
     platforms: Vec<(Entity, ColliderId)>,
 }
 
@@ -194,14 +195,26 @@ pub(super) fn place(world: &mut World, t: f64) -> Placed {
     colliders.forget_appeared();
     world.entity_mut(scene).insert(colliders);
 
-    // the floor of the parcels: the player stands on it, and the scenes' casts do not meet it
+    // the floor of the parcels, the client's terrain at height 0 under a scene: the player stands
+    // on it, and a scene's casts that ask the world meet it as they meet the scenes' colliders
+    // (`SceneColliderData::set_ground_heightfield`)
     let floor = world.spawn_empty().id();
     let mut colliders = SceneColliderData::default();
     let at = Transform::from_xyz(400.0, -0.5, -704.0).with_scale(Vec3::new(400.0, 1.0, 400.0));
-    add_box(&mut colliders, &id(0), floor, at, GROUND_COLLISION_MASK);
+    add_box(
+        &mut colliders,
+        &id(0),
+        floor,
+        at,
+        physics | GROUND_COLLISION_MASK,
+    );
     colliders.forget_appeared();
     world.entity_mut(floor).insert(colliders);
-    Placed { scene, platforms }
+    Placed {
+        scene,
+        floor,
+        platforms,
+    }
 }
 
 impl Placed {

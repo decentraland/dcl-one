@@ -857,15 +857,12 @@ struct Body {
     walker: Option<Walker>,
 }
 
-/// Below this vertical speed a player off the ground plays the movement scene's fall, m/s
-/// (`movement-scene/src/animation-parameters.ts`).
-const FALLING_SPEED: f32 = -3.0;
-
 impl Body {
     fn step(&mut self, t: f64, dt: f32, input: Input) -> SourceFrame {
         // on the scenery, what the player finds on the frame: the ground, and the share of its
         // gait's speed the slope leaves it
         let way = (self.camera * input.want).normalize_or_zero();
+        let stood = self.grounded;
         let slope = self.walker.as_mut().map(|walker| {
             let (grounded, share) = walker.sense(self.yaw, way, dt);
             self.grounded = grounded;
@@ -906,8 +903,11 @@ impl Body {
         };
         // the axes are the camera's
         let across = (self.camera.inverse() * self.vel).xz();
-        // the axes run whoever moves the player, so it goes on at their speed
-        let mut moved = self.axes.step(want.xz(), across, grounded, dt);
+        // the axes run whoever moves the player, so it goes on at their speed. The scene advances them
+        // over the frame before with what held then, so on the scenery a landing's first frame is
+        // still in the air (`movement-scene/src/horizontal.ts`)
+        let on_ground = grounded && (stood || self.walker.is_none());
+        let mut moved = self.axes.step(want.xz(), across, on_ground, dt);
         if flown.air_launch {
             moved = self.axes.launch(want.xz(), moved);
         }
@@ -939,13 +939,12 @@ impl Body {
             }
             self.pos = stepped.pos;
             self.yaw = stepped.yaw;
-            let falls = !grounded && stepped.falling < FALLING_SPEED;
             let (locomotion, scene_speed, transition) =
                 self.locomotion.step(input.gait, stepped.asked, dt);
-            let (clip, transition, scene_speed) = if falls {
-                (Clip::Air, 0.1, 1.0)
+            let (clip, motion, transition, scene_speed) = if stepped.falls {
+                (Clip::Air, ClipMotion::Jump, 0.1, 1.0)
             } else {
-                (locomotion, transition, scene_speed)
+                (locomotion, ClipMotion::None, transition, scene_speed)
             };
             return SourceFrame {
                 t,
@@ -956,7 +955,7 @@ impl Body {
                 terrain: self.pos.y - START.y - stepped.ground_height,
                 ground: self.ground.filter(|_| stepped.on_platform),
                 grounded,
-                motion: ClipMotion::None,
+                motion,
                 move_kind: match clip {
                     Clip::Idle => MoveKind::Idle,
                     Clip::Walk => MoveKind::Walk,
@@ -2010,7 +2009,6 @@ mod tests {
                 ANIMATOR,
                 "[LOCOMOTION.jog]: looped(s(40)), [LOCOMOTION.run]: looped(s(32)),".into(),
             ),
-            (PARAMETERS, format!("FALLING_SPEED = {FALLING_SPEED};")),
             (BLEND, format!("START_BLEND_SECONDS = {START_BLEND}")),
             (SETTINGS, format!("transLocomotion: {TRANS_LOCOMOTION},")),
             (SETTINGS, format!("transWalkStop: {TRANS_WALK_STOP},")),

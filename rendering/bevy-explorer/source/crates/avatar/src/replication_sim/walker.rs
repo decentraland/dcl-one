@@ -73,6 +73,7 @@ const LANDING_CAST_SLACK: f32 = 0.4;
 const LANDING_CAST_HEIGHT: f32 = MAX_STEP_HEIGHT + 0.1;
 const WALL_CONTACT_DISTANCE: f32 = 0.02;
 const SNAP_MIN: f32 = 1e-3;
+const JUMP_COYOTE_TIME: f32 = 0.14;
 
 /// The tangent of a face's angle, by the height of its unit normal.
 fn slope_of(normal: Vec3) -> f32 {
@@ -180,8 +181,9 @@ pub(super) struct Stepped {
     /// The speed across the ground the movement scene asked for, cut by what is ahead: its clips
     /// follow it.
     pub asked: f32,
-    /// The vertical speed it asked for.
-    pub falling: f32,
+    /// The scene plays the fall: it starts its jump clip once a player that left the ground can no
+    /// longer jump off it, and plays the fall until the landing.
+    pub falls: bool,
 }
 
 pub(super) struct Walker {
@@ -200,8 +202,10 @@ pub(super) struct Walker {
     slope_factor: f32,
     climb: Option<Climb>,
     snap: f32,
-    /// The scene's own speed of the fall.
+    /// The scene's own speed of the fall, and how long before this frame the player left the
+    /// ground, seconds.
     fall: f32,
+    aloft: Option<f32>,
     /// The velocity the scene asked for on the frame before.
     asked: Vec3,
     /// How far ahead the cast onto the tread is placed for the next frame.
@@ -255,6 +259,7 @@ impl Walker {
             climb: None,
             snap: 0.0,
             fall: 0.0,
+            aloft: None,
             asked: Vec3::ZERO,
             tread_at: 0.0,
         }
@@ -305,28 +310,32 @@ impl Walker {
         ));
     }
 
-    /// The casts of the movement scene, which meet the scenes' physics colliders and not the
-    /// floor's.
+    /// The casts of the movement scene, which ask the world: each gives the nearest of what it
+    /// meets of the scene's physics colliders and of the floor.
     fn cast(&mut self, facing: Vec3) -> Casts {
         let (pos, tread_from) = (self.pos, self.tread_at);
-        let mut colliders = self
-            .world
-            .get_mut::<SceneColliderData>(self.placed.scene)
-            .expect("the scene's colliders");
+        let mut sets = self.world.query::<&mut SceneColliderData>();
+        let [mut scene, mut floor] = sets
+            .get_many_mut(&mut self.world, [self.placed.scene, self.placed.floor])
+            .expect("the colliders of the scene and of the floor");
         let mask = ColliderLayer::ClPhysics as u32;
         let centre = pos + Vec3::Y * R;
         let mut capsule = |from: Vec3, way: Vec3, reach: f32| {
-            colliders
-                .cast_avatar_nearest(
-                    from.as_dvec3(),
-                    way.as_dvec3(),
-                    f64::from(reach),
-                    mask,
-                    false,
-                    false,
-                    Default::default(),
-                    -PLAYER_COLLIDER_OVERLAP,
-                )
+            [&mut scene, &mut floor]
+                .into_iter()
+                .filter_map(|colliders| {
+                    colliders.cast_avatar_nearest(
+                        from.as_dvec3(),
+                        way.as_dvec3(),
+                        f64::from(reach),
+                        mask,
+                        false,
+                        false,
+                        Default::default(),
+                        -PLAYER_COLLIDER_OVERLAP,
+                    )
+                })
+                .min_by(|a, b| a.toi.total_cmp(&b.toi))
                 .map(|hit| Hit {
                     length: hit.toi,
                     normal: hit.normal,
@@ -335,8 +344,12 @@ impl Walker {
         let down = capsule(centre, Vec3::NEG_Y, R + GROUND_CAST_RANGE);
         let ahead = capsule(pos, facing, FWD_CAST_LENGTH);
         let mut ray = |from: Vec3, reach: f32| {
-            colliders
-                .cast_ray_nearest(from, Vec3::NEG_Y, reach, mask, true, false, None)
+            [&mut scene, &mut floor]
+                .into_iter()
+                .filter_map(|colliders| {
+                    colliders.cast_ray_nearest(from, Vec3::NEG_Y, reach, mask, true, false, None)
+                })
+                .min_by(|a, b| a.toi.total_cmp(&b.toi))
                 .map(|hit| (hit.toi, hit.normal))
         };
         let below = ray(centre, R + GROUND_CAST_RANGE);
@@ -402,6 +415,7 @@ impl Walker {
         if !self.grounded {
             self.climb = None;
         }
+        self.aloft = (!self.grounded).then(|| self.aloft.map_or(0.0, |secs| secs + dt));
 
         // the slope along the move, by the ground the capsule stands on, else under the centre
         let ground = if walkable(casts.normal.as_dvec3()) {
@@ -528,13 +542,10 @@ impl Walker {
         let casts = self.casts.take().expect("a frame senses before it moves");
         let mut ask = self.cut(&casts, velocity, dt);
         let across = ask.xz().length();
-        // the scene's clips follow the fall before the cut that ends it
-        let mut uncut = None;
         if !self.grounded {
             let was = self.fall;
             self.fall = (was - GRAVITY * dt).max(-MAX_SCENE_SPEED);
             ask.y = (was + self.fall) / 2.0;
-            uncut = Some(ask.y);
             // the fall ends on the ground it reaches within the frame, wherever the move takes it
             if let Some(hit) = casts.capsule.filter(|hit| walkable(hit.normal.as_dvec3())) {
                 let follow = -(hit.normal.x * ask.x + hit.normal.z * ask.z) / hit.normal.y;
@@ -572,14 +583,13 @@ impl Walker {
             .map_or(f32::INFINITY, |(_, normal)| slope_of(normal));
         self.asked = ask;
         self.before = self.pos;
-        let (falling, asked) = (uncut.unwrap_or(ask.y), across);
-        self.run(ask, yaw, t, dt, asked, falling)
+        self.run(ask, yaw, t, dt, across)
     }
 
     /// The engine's frame: the platforms move to where they are at `t`, then the player. A player
     /// who sets out between the frames moves for `dt` of it, less than the whole frame that the
     /// platforms move for and their scene's tick takes.
-    fn run(&mut self, ask: Vec3, yaw: f32, t: f64, dt: f32, asked: f32, falling: f32) -> Stepped {
+    fn run(&mut self, ask: Vec3, yaw: f32, t: f64, dt: f32, asked: f32) -> Stepped {
         let world = &mut self.world;
         world
             .resource_mut::<Time>()
@@ -626,7 +636,9 @@ impl Walker {
                 .as_ref()
                 .is_some_and(|(entity, ..)| self.placed.is_platform(*entity)),
             asked,
-            falling,
+            falls: self
+                .aloft
+                .is_some_and(|secs| secs >= JUMP_COYOTE_TIME - 1e-4),
         }
     }
 }
@@ -634,6 +646,30 @@ impl Walker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replication_sim::source::{SOURCE_FRAME, START};
+
+    /// A fall ends within the grounded reach of the floor: the player holds that height for a frame
+    /// and goes the rest of the way down on the next, as in the live sessions on the scenery.
+    #[test]
+    fn a_fall_holds_a_frame_over_the_floor() {
+        let dt = SOURCE_FRAME as f32;
+        for step in 0..40 {
+            let from = START + Vec3::Y * (0.25 + 0.005 * step as f32);
+            let mut walker = Walker::new(from, 0.0);
+            (walker.grounded, walker.was_grounded) = (false, false);
+            let heights: Vec<f32> = (0..60)
+                .map(|i| {
+                    walker.sense(0.0, Vec3::ZERO, dt);
+                    let t = f64::from(i) * SOURCE_FRAME;
+                    walker.advance(Vec3::ZERO, 0.0, t, dt).pos.y
+                })
+                .collect();
+            let landed = heights.iter().position(|y| *y < 1e-3).expect("it lands");
+            let (before, last) = (heights[landed - 2], heights[landed - 1]);
+            assert!(last < GROUNDED_HEIGHT, "{heights:?}");
+            assert!((before - last).abs() < 1e-3, "{heights:?}");
+        }
+    }
 
     /// the walker's constants are the movement scene's
     #[test]
@@ -670,6 +706,7 @@ mod tests {
             ("GROUND_SNAP_STEP_DROP", GROUND_SNAP_STEP_DROP),
             ("GROUND_CAST_RANGE", GROUND_CAST_RANGE),
             ("PLAYER_COLLIDER_RADIUS", R),
+            ("JUMP_COYOTE_TIME", JUMP_COYOTE_TIME),
         ] {
             assert_eq!(of(CONSTANTS, name), value, "{name}");
         }
@@ -682,6 +719,9 @@ mod tests {
             assert_eq!(of(VERTICAL, name), value, "{name}");
         }
         assert!(VERTICAL.contains("const SNAP_MIN = 1e-3;"));
+        assert!(
+            VERTICAL.contains("if (!onGround && !coyote) s.jumpCount = Math.max(s.jumpCount, 1);")
+        );
         assert_eq!(SNAP_MIN, 1e-3);
         assert!(VERTICAL.contains("LANDING_CAST_HEIGHT = MAX_STEP_HEIGHT + 0.1;"));
     }

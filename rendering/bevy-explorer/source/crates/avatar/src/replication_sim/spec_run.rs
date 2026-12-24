@@ -1349,6 +1349,38 @@ mod tests {
         }
     }
 
+    /// A player that steps off a platform plays the scene's jump clip once it can no longer jump, and
+    /// on the frame it touches down it still moves as in the air: a live sender sends that change of
+    /// clip with the speed, and the stop a frame after it.
+    #[test]
+    fn a_step_off_plays_the_jump_and_lands_moving() {
+        use crate::replication_sim::{source::SourceFrame, Clip};
+        use bevy::math::Vec3Swizzles;
+        use common::movement_clip::ClipMotion;
+
+        let case = link_cases::find("platform-walk").unwrap();
+        let frames = scenario(case, None, local()).unwrap().0.frames;
+        let down = frames.iter().rposition(|f| !f.grounded).expect("a fall") + 1;
+        let off = frames[..down].iter().rposition(|f| f.grounded).unwrap() + 1;
+        let jump = off
+            + frames[off..down]
+                .iter()
+                .position(|f| f.motion == ClipMotion::Jump)
+                .expect("the jump clip");
+        let aloft = frames[jump].t - frames[off].t;
+        assert!((0.139..0.175).contains(&aloft), "{aloft}");
+        assert!(frames[jump..down]
+            .iter()
+            .all(|f| f.clip == Clip::Air && f.motion == ClipMotion::Jump));
+        let speed = |f: &SourceFrame| f.vel.xz().length();
+        let (touch, after) = (&frames[down], &frames[down + 1]);
+        assert_eq!(touch.motion, ClipMotion::None);
+        assert!(
+            speed(touch) > 4.0 && speed(after) < 0.1,
+            "{touch:?} {after:?}"
+        );
+    }
+
     /// Where some of the ticks of the platform's scene are answered a frame late, the velocity sent
     /// for the platform is off with them, and the avatar jumps as in the live session of such a
     /// sender: 251 times a minute on the ride and 167 on the walk.
