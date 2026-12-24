@@ -17,7 +17,7 @@ import { Alert, Button, CheckboxLabel, InputWebCreatorTools, ShopManaMark } from
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { addressHref, ensureOperatorApproval, erc721Abi, readContract, txHref, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { addressHref, ensureOperatorApproval, erc721Abi, readContract, TxRevertedError, txHref, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { Mana } from "./format";
 import {
   daysByPeriod,
@@ -31,11 +31,13 @@ import {
   type RentalListing,
 } from "@shop/land/rentalTerms";
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
+import { useGoneSignal } from "./useGoneSignal";
 import { txOutcome } from "./txText";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import styles from "../seller/pages/TokenSell.module.css";
 import rentStyles from "./RentOnEthereum.module.css";
 import "./land.css";
@@ -56,6 +58,10 @@ export type RentalListingModalProps = {
   onDone(rental: RentalListing): void;
   /** Remove the open listing instead (the separate remove flow). */
   onRemove?(): void;
+  /** The removal's transaction, as it is sent, even when the modal is gone by then: from there on the page watches it. */
+  onSent?(txHash: string): void;
+  /** The network reverted it while the modal was open, and it may be sent again. */
+  onReverted?(txHash: string): void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Poll and receipt tuning, for tests. */
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
@@ -64,15 +70,6 @@ export type RentalListingModalProps = {
 type Step = "checking" | "authorize" | "again" | "form" | "confirm" | "editConfirm";
 
 const DAY_MS = 86_400_000;
-
-function dateInput(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function dateInputMs(value: string): number {
-  return new Date(`${value}T00:00:00`).getTime();
-}
 
 function weiToMana(wei: string): string {
   const w = BigInt(wei);
@@ -96,6 +93,8 @@ function RentalListingDialog({
   onClose,
   onDone,
   onRemove,
+  onSent,
+  onReverted,
   returnFocusRef,
   timing,
 }: RentalListingModalProps) {
@@ -107,15 +106,15 @@ function RentalListingDialog({
   useLeaveHold(busy);
   const [problem, setProblem] = useState<{ text: string; tone: "error" | "warning" } | null>(null);
   const [stepOneDone, setStepOneDone] = useState(false);
-  /** The removal, once it was sent: it is never offered again, whatever its wait ends in. */
+  /** The removal, once it was sent: it is offered again only if the network reverted it. */
   const [removalHash, setRemovalHash] = useState<string | null>(null);
 
   const oldPrice = rental ? weiToMana(maxPriceOfPeriods(rental)) : "";
   const oldPeriods = useMemo(() => (rental ? rental.periods.map((p) => periodsByDays[p.maxDays]).filter((p): p is PeriodOption => !!p) : []), [rental]);
-  const oldExpiry = rental && editing ? dateInput(rental.expiration) : null;
+  const oldExpiry = rental && editing ? dateInputValue(rental.expiration) : null;
   const [price, setPrice] = useState(oldPrice);
   const [periods, setPeriods] = useState<PeriodOption[]>(oldPeriods);
-  const [expiry, setExpiry] = useState(oldExpiry ?? dateInput(Date.now() + 30 * DAY_MS));
+  const [expiry, setExpiry] = useState(oldExpiry ?? dateInputValue(Date.now() + 30 * DAY_MS));
 
   useEffect(() => {
     let live = true;
@@ -137,7 +136,7 @@ function RentalListingDialog({
     priceError = (e as Error).message;
   }
   const expiryMs = dateInputMs(expiry);
-  const expiryInvalid = !Number.isFinite(expiryMs) || expiryMs < Date.now();
+  const expiryInvalid = !dateAfterToday(expiry, Date.now());
   const invalid = !periodsForListing || !!priceError || periods.length === 0 || expiryInvalid;
   const changed =
     !editing ||
@@ -149,6 +148,7 @@ function RentalListingDialog({
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
   const accountKind = useShopAccountKind();
+  const gone = useGoneSignal();
   /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
   const run = async (fn: (review: ReviewToken) => Promise<void>, flow: "list_land_rental" | "remove_land_rental" = "list_land_rental") => {
     setBusy(true);
@@ -204,22 +204,37 @@ function RentalListingDialog({
 
   const removeOld = () =>
     run(async (review) => {
+      const { signal } = gone.current;
+      let submitted = false;
       await removeRental({
         provider,
         review,
         account,
         asset: { chainId: asset.chainId, contractAddress: asset.contractAddress, tokenId: asset.tokenId, openRentalId: asset.openRentalId },
         client,
-        onSubmitted: setRemovalHash,
+        onSubmitted: (hash) => {
+          submitted = true;
+          setRemovalHash(hash);
+          onSent?.(hash);
+        },
         poll: timing?.poll,
-        wait: timing?.wait,
+        wait: { ...timing?.wait, signal },
+      }).catch((e: unknown) => {
+        // Gone meanwhile: the page watches what was sent, and tells how it ended.
+        if (signal.aborted && submitted) return;
+        if (e instanceof TxRevertedError) {
+          setRemovalHash(null);
+          onReverted?.(e.txHash);
+        }
+        throw e;
       });
       setStepOneDone(true);
     }, "remove_land_rental");
 
   const title =
     step === "confirm" ? "Confirm listing" : step === "editConfirm" ? "Edit listing" : listForRentAgain ? "List for rent again" : editing ? "Edit listing" : "List for rent";
-  const closable = !busy && !(step === "editConfirm" && stepOneDone);
+  // Between the removal and the signature the LAND isn't listed: it can be left so only once the signature didn't go through.
+  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem);
   const working =
     step === "authorize"
       ? "Confirm in your wallet…"
@@ -255,7 +270,13 @@ function RentalListingDialog({
       returnFocusRef={returnFocusRef}
     >
       {busy ? (
-        <ProcessingBody text={working} />
+        <ProcessingBody text={working}>
+          {removalHash && !stepOneDone ? (
+            <DialogLinkButton variant="secondary" href={txHref(asset.chainId, removalHash)} target="_blank" rel="noreferrer">
+              View transaction
+            </DialogLinkButton>
+          ) : null}
+        </ProcessingBody>
       ) : step === "checking" ? (
         <LoadingBody />
       ) : step === "authorize" ? (
@@ -282,6 +303,7 @@ function RentalListingDialog({
           {item}
           <DialogNote>List this {assetWord} for rent again, for free.</DialogNote>
           <DialogHint>The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.</DialogHint>
+          {alert}
           <DialogCtas>
             {cancel}
             <DialogButton variant="primary" onClick={() => setStep("form")}>
@@ -301,7 +323,7 @@ function RentalListingDialog({
           >
             <div className={styles.fields}>
               <InputWebCreatorTools
-                label="Price per day"
+                label={<>Price per day<span className="u-sr-only"> in MANA</span></>}
                 inputMode="decimal"
                 placeholder={String(RENTAL_MIN_PRICE_MANA)}
                 value={price}
@@ -314,7 +336,7 @@ function RentalListingDialog({
                 type="date"
                 value={expiry}
                 error={expiryInvalid ? "Choose a date after today." : undefined}
-                onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))}
+                onChange={(e) => setExpiry(e.target.value || dateInputValue(Date.now() + 30 * DAY_MS))}
               />
             </div>
             <fieldset className="shop-land-periods">
@@ -333,6 +355,7 @@ function RentalListingDialog({
             <DialogHint>
               2.5% of the price goes to the DAO. {editing ? "Editing the listing removes the previous one first, with a network fee." : "Listing is free. Editing or removing the listing later has a network fee."}
             </DialogHint>
+            {alert}
             <DialogCtas stack={editing}>
               {editing && onRemove ? (
                 <DialogButton variant="secondary" onClick={onRemove}>
@@ -393,11 +416,15 @@ function RentalListingDialog({
           />
           {alert}
           <DialogCtas stack>
-            {stepOneDone ? null : (
+            {!stepOneDone ? (
               <DialogButton variant="secondary" onClick={() => back()}>
                 Back
               </DialogButton>
-            )}
+            ) : closable ? (
+              <DialogButton variant="secondary" onClick={onClose}>
+                Close
+              </DialogButton>
+            ) : null}
             {stepOneDone ? (
               <DialogButton variant="primary" onClick={() => void sign()}>
                 Sign message

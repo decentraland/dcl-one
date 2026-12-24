@@ -1,8 +1,9 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { ShopActiveListings, ShopCatalogueManaAmount } from "@dcl/one-ui";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
-import { formatMana, parseManaWei } from "@shop/model/money";
+import { parseManaWei } from "@shop/model/money";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { formatDate, manaNetworkOf } from "../../market/components/kit";
 import { tradePrice } from "../../market/lib/trades";
@@ -31,6 +32,8 @@ export function useSellerListings(token: TokenRecord, recovery?: RecoveryOrder) 
   return useQuery({ ...sellerListingsOptions(token, recovery), enabled: owner });
 }
 
+const NO_ORDER: SellerOrder = { owner: "", id: "", price: "0", chainId: 0, contractAddress: "", tokenId: "", marketplaceAddress: "", tradeId: null, expiresAt: null };
+
 function listingAmountOptions(order: SellerOrder) {
   return queryOptions({
     queryKey: listingKeys.amount(order),
@@ -47,6 +50,15 @@ function listingAmountOptions(order: SellerOrder) {
   });
 }
 
+/** The price a signed listing was signed at, which says its currency: null when it isn't `order`'s, or can't be told. */
+export function useSignedPrice(order: SellerOrder | null) {
+  return useQuery({
+    ...listingAmountOptions(order ?? NO_ORDER),
+    enabled: !!order?.tradeId,
+    select: (price) => (price && order && parseManaWei(order.price) === (price.kind === "mana" ? price.wei : price.usdWei) ? price : null),
+  });
+}
+
 /** Order rows carry the raw amount. The signed trade names its denomination. */
 function ListingAmount({ order }: { order: SellerOrder }) {
   const price = useQuery(listingAmountOptions(order));
@@ -55,7 +67,7 @@ function ListingAmount({ order }: { order: SellerOrder }) {
   if (order.tradeId) {
     if (price.isPending) return "Checking price…";
     if (!price.data) return "Price unavailable";
-    if (price.data.kind === "usdPegged") return price.data.usdWei === wei ? `$${formatMana(wei)} in MANA` : "Price unavailable";
+    if (price.data.kind === "usdPegged") return price.data.usdWei === wei ? <span title={USD_PRICE_TEXT}>{usdPrice(wei)}</span> : "Price unavailable";
     if (price.data.wei !== wei) return "Price unavailable";
   }
   return <ShopCatalogueManaAmount wei={wei} network={manaNetworkOf(order.chainId)} wrap />;

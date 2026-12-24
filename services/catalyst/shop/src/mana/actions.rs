@@ -73,10 +73,14 @@ fn token_of(asset: Option<AssetId>) -> Result<(AssetId, U256), Response> {
 
 /// The token a stored bid asks its seller for. A bid is accepted only as one
 /// asset for one: the ownership check and the approval then cover all the
-/// seller gives.
+/// seller gives. One priced in USD-pegged MANA is refused, as a new one is
+/// (`listings::validate_structure`); its signer can still cancel it.
 fn bid_token(trade: &TradeIn) -> Result<&TradeAssetIn, &'static str> {
-    let (_, wanted) = calls::bid_legs(trade)
+    let (paid, wanted) = calls::bid_legs(trade)
         .ok_or("the bid does not carry exactly one sent and one received asset")?;
+    if paid.asset_type == i64::from(crate::types::ASSET_TYPE_USD_PEGGED_MANA) {
+        return Err("the bid is priced in US dollars, not in MANA");
+    }
     if wanted.asset_type != 3 {
         return Err("the bid asks for no token");
     }
@@ -570,6 +574,31 @@ mod marketplace_tests {
             bid_token(&for_an_item).err(),
             Some("the bid asks for no token")
         );
+    }
+
+    #[test]
+    fn accept_bid_refuses_a_stored_bid_in_dollars_and_takes_the_same_one_in_mana() {
+        let chain = crate::mana::venues::Book::production(|_| None)
+            .chain(crate::types::ChainId::POLYGON)
+            .unwrap()
+            .clone();
+        let bid = bid();
+        assert!(bid_token(&bid).is_ok());
+        assert!(verify::executable(&[verify::paid_in_mana_check(
+            &bid, &chain
+        )]));
+        for contract in [
+            bid.sent[0].contract_address.clone(),
+            crate::market::listings::test_support::NOT_MANA.into(),
+        ] {
+            let mut dollars = bid.clone();
+            dollars.sent[0].asset_type = 2;
+            dollars.sent[0].contract_address = contract;
+            assert_eq!(
+                bid_token(&dollars).err(),
+                Some("the bid is priced in US dollars, not in MANA")
+            );
+        }
     }
 
     #[test]

@@ -601,9 +601,9 @@ export function PendingBody({ text, wait, testId, checking = false, children }: 
 
 /**
  * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
- * under it, indeterminate since a purchase's duration is unknown, and named by that text.
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text. `children`: what can be done meanwhile.
  */
-export function ProcessingBody({ text }: { text: string }) {
+export function ProcessingBody({ text, children }: { text: string; children?: ReactNode }) {
   const textId = useId();
   return (
     <DialogBody processing>
@@ -614,6 +614,7 @@ export function ProcessingBody({ text }: { text: string }) {
         </div>
         <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
       </div>
+      {children}
     </DialogBody>
   );
 }

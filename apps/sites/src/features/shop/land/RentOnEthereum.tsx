@@ -38,7 +38,7 @@ import { SendRefusedError } from "../market/ethereum/sender";
 import { rentedAssetAt } from "../market/ethereum/venue";
 import { readContract } from "../market/lib/rpc";
 import { hasApproval } from "../market/lib/trades";
-import { dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import { listingRefused } from "../seller/lib/import";
 import { dateAhead, emailTradingNow } from "../seller/lib/resaleAuthority";
 import styles from "../seller/pages/TokenSell.module.css";
@@ -139,7 +139,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   }, [price, periods]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateOpen();
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const ready = terms.listed !== null && !invalidDate && (held || approval.data !== undefined);
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   const block: Block | null = moved
@@ -191,6 +191,11 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   async function stillNeeded(): Promise<boolean> {
     try {
       const { mayMove } = await look(lessor!);
+      // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!dateAfterToday(expiresAt, now())) {
+        setStage({ kind: "form" });
+        return false;
+      }
       if (mayMove) setStage({ kind: "review" });
       return !mayMove;
     } catch (error) {
@@ -201,6 +206,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
 
   async function list() {
     const listed = terms.listed;
+    if (stage.kind === "review" && !dateAfterToday(expiresAt, now())) return setStage({ kind: "form" });
     if (!provider || !lessor || !ready || !listed || busy || block) return;
     // Held to its date and to the switch from here to when it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());
@@ -296,7 +302,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
           >
             <div className={styles.fields}>
               <InputWebCreatorTools
-                label="Price per day"
+                label={<>Price per day<span className="u-sr-only"> in MANA</span></>}
                 inputMode="decimal"
                 placeholder={String(RENTAL_MIN_PRICE_MANA)}
                 value={price}
@@ -370,7 +376,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready}>
+            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready && !invalidDate}>
               List for rent
             </DialogButton>
           </DialogCtas>
