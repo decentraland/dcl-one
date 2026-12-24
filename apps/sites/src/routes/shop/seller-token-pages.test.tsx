@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cancellationTarget, useRemovalBlock } from "@/features/shop/seller/components/listingCancellation";
+import { withCancellation } from "@/features/shop/market/store/cancellationAttempts";
+import { signedMarket, emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
+import { act, renderHook, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -13,7 +15,8 @@ import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
-import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
+import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
+import { fakeChain, fakeWallet, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { markListingCancelled } from "@/features/shop/market/lib/dead-listings";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
@@ -56,12 +59,21 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, market: (
   restoreChain = fakeChain({
     contracts: {
       ...emptyBooks,
-      [MARKET]: { abi: MARKETPLACE_ABI, answer: market },
+      [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : market() },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
     ...over,
   });
+}
+
+function pendingRemoval() {
+  const hash = `0x${"e".repeat(64)}`;
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => void clock.mockRestore());
+  setChain({ pending: { has: () => { clock.mockReturnValue(now + 200_000); return true; } } as unknown as Set<string> });
+  return hash;
 }
 
 afterEach(() => {
@@ -220,6 +232,30 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
+  it("stays on sale through the whole day chosen, the one its review names, and can't end today", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish(posted)] });
+    await price("2");
+    const pick = (days: number) => {
+      const day = new Date();
+      day.setDate(day.getDate() + days);
+      day.setHours(23, 59, 59, 0);
+      fireEvent.change(dialog().getByLabelText("Expiration date"), { target: { value: dateInputValue(day.getTime()) } });
+      return day;
+    };
+    pick(0);
+    expect(dialog().getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
+    const last = pick(1);
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const confirm = within(await screen.findByTestId("shop-sell-confirm"));
+    expect(confirm.getByTestId("shop-sell-until")).toHaveTextContent(last.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }));
+    fireEvent.click(confirm.getByRole("button", { name: "Sell for 2 MANA" }));
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+    expect(posted[0]).toMatchObject({ checks: { expiration: last.getTime() } });
+  });
+
   const jacket = (wallet: ReturnType<typeof fakeWallet>, tradeId: string | null = "old-1") => {
     const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, onSale: { price: MANA(1), tradeId: tradeId ?? "x" } });
     if (tradeId === null) row.order!.tradeId = null;
@@ -260,7 +296,43 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(posted).toHaveLength(0);
   });
 
-  it.each(["open", "unavailable", "malformed"])("keeps the signed listing when the older Polygon book is %s", async (state) => {
+  it.each(["other book", "same slot", "different order", "before permission", "unavailable", "malformed"])("checks for another order before a price change (%s)", async (which) => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    const row = jacket(wallet, null);
+    const id = `0x${"ab".repeat(32)}`;
+    const market = LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address;
+    row.order!.id = id;
+    row.nft.activeOrderId = id;
+    const current = { ...row.order!, marketplaceAddress: market };
+    const slot = [id, wallet.address, BOOK.collection, BigInt(MANA(1)), 1_600_000_000_000n];
+    setChain({ contracts: {
+      [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => fn === "isApprovedForAll" ? which !== "before permission" : 0n },
+      [market]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => which === "different order" ? [`0x${"ef".repeat(32)}`, ...slot.slice(1)] : slot },
+      [earlierPolygon]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => {
+        if (which === "unavailable") throw new Error("offline");
+        if (which === "malformed") return [...emptyOrder.slice(0, 4), 1n];
+        return which === "other book" || which === "before permission" ? slot : emptyOrder;
+      } },
+    } });
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: [
+      nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [current], total: 1 } }) }, publish(posted),
+    ] });
+    await sell("3");
+    if (which === "same slot") {
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(1);
+    } else if (which === "unavailable" || which === "malformed") {
+      expect(await dialog().findByRole("alert")).toHaveTextContent("couldn't check for other listings");
+      expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
+    } else {
+      expect(await dialog().findByRole("button", { name: "Manage listings" })).toBeEnabled();
+      expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
+    }
+  });
+
+  it.each(["open", "unavailable", "malformed", "stalled alongside a conflict"])("keeps the signed listing when the older Polygon book is %s", async (state) => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
     const routes = await repriced(wallet, [publish(posted)]);
@@ -269,6 +341,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       ...emptyBooks,
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => fn === "isApprovedForAll" ? false : 0n },
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      ...(state.startsWith("stalled") ? { [LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => STALL } } : {}),
       [earlierPolygon]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => {
         if (state === "unavailable") throw new Error("offline");
         if (state === "malformed") return [...emptyOrder.slice(0, 4), 1n];
@@ -277,8 +350,9 @@ describe("List a token for sale: a resale, MANA only", () => {
     } });
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await sell("3");
-    expect(await (state === "open" ? screen.findByTestId("shop-sell-blocked") : dialog().findByRole("alert"))).toHaveTextContent(state === "open" ? "another active listing" : "couldn't check for other listings");
-    if (state === "open") expect(dialog().getByRole("button", { name: "Manage listings" })).toBeEnabled();
+    const conflict = state === "open" || state.startsWith("stalled");
+    expect(await (conflict ? screen.findByTestId("shop-sell-blocked") : dialog().findByRole("alert"))).toHaveTextContent(conflict ? "another active listing" : "couldn't check for other listings");
+    if (conflict) expect(dialog().getByRole("button", { name: "Manage listings" })).toBeEnabled();
     expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
   });
 
@@ -374,6 +448,66 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("We couldn't tell whether the current listing of Neon Jacket was taken down");
     expect(dialog().queryByRole("button", { name: /try again|sell|fee/i })).toBeNull();
     expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
+  });
+
+  it.each(["removed", "moved", "reverted"])("keeps watching the submitted order after a price change refresh (%s)", async (result) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    const row = jacket(wallet, null);
+    const order = { ...row.order!, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address };
+    let orders: NonNullable<typeof row.order>[] = [order];
+    const read = vi.fn(() => ({ body: { data: orders, total: orders.length } }));
+    pendingRemoval();
+    const { client } = mountShop({ path: page("105312"), who: "web3", wallet, routes: [
+      nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: read }, publish(posted),
+    ] });
+    await sell("3");
+    await screen.findByTestId("shop-sell-pending");
+    orders = result === "moved" ? [{ ...order, marketplaceAddress: earlierPolygon }] : [];
+    read.mockClear();
+    await act(() => client.invalidateQueries({ queryKey: ["private", wallet.address.toLowerCase(), "shop", "seller-listings"] }));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(read).toHaveBeenCalled();
+    expect(screen.getByTestId("shop-sell").textContent).toContain("Still confirming");
+    const hash = `0x${"1".padStart(64, "0")}`;
+    setChain({ reverted: new Set(result === "reverted" ? [hash] : []) });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByTestId("shop-sell")).toHaveTextContent(result === "reverted" ? "The network rejected it." : "The old listing was removed.");
+    expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([1, 0, 0, 0]);
+  });
+
+  it("explains a late cancellation revert during a price change without publishing", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    const routes = await repriced(wallet, [publish(posted)]);
+    const hash = pendingRemoval();
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await sell("3");
+    await screen.findByTestId("shop-sell-pending");
+    setChain({ reverted: new Set([hash]) });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByTestId("shop-sell").textContent).toContain("The network rejected it.");
+    expect([relayed.length, posted.length]).toEqual([1, 0]);
+  });
+
+  it("updates an open price change after the cancellation settles without listing again", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    relayOk = false;
+    refusal = () => Promise.reject(new TypeError("no response"));
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+    await sell("3");
+    await screen.findByTestId("shop-sell-unknown");
+    setChain({ contracts: { [MARKET]: { abi: parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]), answer: () => true } } });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("The old listing was removed.");
+    expect([relayed.length, signatures(wallet), posted.length]).toEqual([1, ["MetaTransaction"], 0]);
   });
 
   it("asks before paying the fee of the cancellation when the relay sent nothing, then goes on to the new listing", async () => {
@@ -974,7 +1108,7 @@ describe("Remove from sale", () => {
     expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
 
-  it.each(["pay", "decline", "rejected"])("shows the outcome of an explicit removal retry (%s)", async (result) => {
+  it.each(["pay", "decline", "rejected", "offline before paying"])("shows the outcome of an explicit removal retry (%s)", async (result) => {
     const wallet = fakeWallet();
     const routes = await listing(wallet);
     relayOk = false;
@@ -997,10 +1131,12 @@ describe("Remove from sale", () => {
     }
     const fee = await screen.findByTestId("shop-gasless-failed");
     expect(fee).toHaveTextContent("This request couldn't be sent without a network fee.");
+    if (result === "offline before paying") setChain({ contracts: {} });
     if (result === "decline") wallet.failNext("eth_sendTransaction", Object.assign(new Error("user rejected"), { code: 4001 }));
     fireEvent.click(within(fee).getByRole("button", { name: "Pay the fee and remove" }));
-    if (result === "decline") {
+    if (result === "decline" || result === "offline before paying") {
       const error = await dialog().findByRole("alert");
+      if (result === "offline before paying") expect(error).not.toHaveTextContent("You cancelled");
       expect(error).toHaveTextContent("Check My items to see if it's still for sale.");
       expect(error).not.toHaveTextContent("Neon Jacket is still for sale.");
       expect(wallet.sent).toHaveLength(0);
@@ -1044,41 +1180,175 @@ describe("Remove from sale", () => {
     cleanup();
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => void vi.useRealTimers());
-    let cancelled = false;
-    setChain({ contracts: { [MARKET]: { abi: parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]), answer: () => cancelled } } });
+    setChain({ contracts: {} });
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     const blocked = await screen.findByTestId("shop-remove-blocked");
     expect(await within(blocked).findByRole("button", { name: "Try again" })).toBeEnabled();
-    cancelled = true;
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(blocked).toHaveTextContent("earlier request");
+    setChain({ contracts: { [MARKET]: { abi: signedMarket, answer: () => true } } });
     await act(() => vi.advanceTimersByTimeAsync(5000));
     await waitFor(() => expect(blocked).toHaveTextContent("This listing was removed."));
     expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
 
-  it.each(["confirmed", "reverted"])("recovers a pending removal when its receipt is %s without another send", async (result) => {
+  it.each(["stale book", "unavailable book", "different trade"])("checks the signed listing before retrying (%s)", async (which) => {
+    const wallet = fakeWallet();
+    const routes: FakeRoute[] = await listing(wallet);
+    relayOk = false;
+    refusal = () => Promise.reject(new TypeError("no response"));
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    await screen.findByTestId("shop-remove-unknown");
+    cleanup();
+    const signed = wallet.signed.length;
+    if (which === "unavailable book") routes[1] = { ...routes[1]!, reply: () => ({ status: 503, body: { ok: false } }) };
+    routes[2] = {
+      ...routes[2]!,
+      reply: () => which === "different trade" ? { body: { ok: true, data: { id: "another" } } } : { status: 404, body: { ok: false } },
+    };
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    const blocked = await screen.findByTestId("shop-remove-blocked");
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(blocked).toHaveTextContent("earlier request");
+    fireEvent.click(await within(blocked).findByRole("button", { name: "Try again" }));
+    await remove();
+    if (which === "different trade") {
+      expect(await dialog().findByRole("alert")).toHaveTextContent("Check My items to see if it's still for sale.");
+      expect(dialog().getByRole("button", { name: "Try again" })).toBeVisible();
+    } else {
+      expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("This listing is no longer active. Check My items to see if you still have the item.");
+      expect(dialog().queryByText(/Oops|couldn't confirm/)).toBeNull();
+      expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+    }
+    expect([wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([signed, 1, 0]);
+  });
+
+  it.each(["all failed", "one failed", "one confirmed"])("checks every signature before retrying (%s)", async (result) => {
     const wallet = fakeWallet();
     const routes = await listing(wallet);
-    const hash = `0x${"e".repeat(64)}`;
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    onTestFinished(() => void clock.mockRestore());
-    setChain({ pending: { has: () => { clock.mockReturnValue(now + 200_000); return true; } } as unknown as Set<string> });
+    relayOk = false;
+    refusal = () => Promise.reject(new TypeError("no response"));
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    await screen.findByTestId("shop-remove-unknown");
+    cleanup();
+    const signed = wallet.signed.length;
+    let reads = 0;
+    setChain({ contracts: { [MARKET]: { abi: signedMarket, answer: (fn) => {
+      if (fn !== "cancelledSignatures") return 0n;
+      if (++reads === 1 || result === "all failed") throw new Error("offline");
+      return result === "one confirmed";
+    } } } });
+    relayOk = true;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+    await remove();
+
+    if (result === "one confirmed") expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("This listing was removed.");
+    else {
+      const alert = await dialog().findByRole("alert");
+      expect(alert).toHaveTextContent("We couldn't confirm the removal. Check My items to see if it's still for sale.");
+      expect(alert).not.toHaveTextContent("You cancelled");
+    }
+    expect(reads).toBeGreaterThan(1);
+    expect([wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([signed, 1, 0]);
+  });
+
+  it.each(["first", "replacement", "before retry", "poll wins", "poll wins on replacement", "another tab"])("handles a late removal outcome (%s)", async (which) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const wallet = fakeWallet();
+    const routes: FakeRoute[] = await listing(wallet);
+    const open = () => mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    const replacement = which === "replacement" || which === "poll wins on replacement" || which === "another tab";
+    if (replacement) {
+      relayOk = false;
+      refusal = () => Promise.reject(new TypeError("no response"));
+      open();
+      await remove();
+      await screen.findByTestId("shop-remove-unknown");
+      cleanup();
+      relayOk = true;
+    }
+    const hash = pendingRemoval();
+    open();
+    if (replacement) fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+    await remove();
+    await screen.findByTestId("shop-remove-pending");
+    if (which === "another tab") {
+      const key = Object.keys(localStorage).find((key) => key.startsWith("dcl-shop-cancellation:"))!;
+      const other = JSON.stringify({ status: "unknown", attempt: "other", repeated: true });
+      act(() => {
+        localStorage.setItem(key, other);
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue: other }));
+      });
+      const block = await screen.findByTestId("shop-remove-blocked");
+      expect(await within(block).findByRole("button", { name: "Try again" })).toBeEnabled();
+      expect(block).toHaveTextContent("earlier request");
+      expect(block).not.toHaveTextContent("network rejected");
+      expect(relayed).toHaveLength(2);
+      return;
+    }
+    setChain({ reverted: new Set([hash]) });
+    if (which === "before retry" || which.startsWith("poll wins")) {
+      cleanup();
+      const book = routes[1]!;
+      let finish!: () => void;
+      const ready = new Promise<void>((resolve) => { finish = resolve; });
+      let delay = false;
+      routes[1] = { ...book, reply: async (req) => {
+        if (delay) await ready;
+        return book.reply(req);
+      } };
+      open();
+      fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+      delay = which.startsWith("poll wins");
+      await remove();
+      if (delay) await act(() => vi.advanceTimersByTimeAsync(5000));
+      await act(async () => { finish(); });
+    } else await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByTestId("shop-remove").textContent).toContain("The network rejected it.");
+    expect(dialog().queryByRole("link", { name: "View transaction" })).toBeNull();
+    expect(dialog().getByRole("button", { name: "Try again" })).toBeEnabled();
+    if (replacement) {
+      expect(screen.getByTestId("shop-remove")).toHaveTextContent("Your last try didn't remove the listing.");
+      expect(screen.getByTestId("shop-remove")).toHaveTextContent("earlier request");
+    }
+    expect([relayed.length, wallet.sent.length]).toEqual([replacement ? 2 : 1, 0]);
+  });
+
+  it.each(["confirmed", "reverted", "before retry", "while open"])("recovers a pending removal without another send (%s)", async (result) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    const hash = pendingRemoval();
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await remove();
     await screen.findByTestId("shop-remove-pending");
-    cleanup();
-    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
-    onTestFinished(() => void vi.useRealTimers());
     setChain({ reverted: new Set(result === "reverted" ? [hash] : []) });
+    if (result === "while open") {
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("This listing was removed.");
+      expect(relayed).toHaveLength(1);
+      return;
+    }
+    cleanup();
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     const held = await screen.findByTestId("shop-remove-blocked");
     expect(await within(held).findByRole("button", { name: "Try again" })).toBeEnabled();
     expect(held).toHaveTextContent("The network hasn't confirmed the earlier request to remove this listing.");
     expect(within(held).getByRole("button", { name: "Close" })).toBeEnabled();
     expect(within(held).getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(hash));
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    if (result === "confirmed") await waitFor(() => expect(held).toHaveTextContent("This listing was removed."));
-    else expect(await screen.findByTestId("shop-remove-confirm")).toBeInTheDocument();
+    if (result === "before retry") {
+      fireEvent.click(within(held).getByRole("button", { name: "Try again" }));
+      await remove();
+    } else await act(() => vi.advanceTimersByTimeAsync(5000));
+    if (result === "reverted") expect(await screen.findByTestId("shop-remove-confirm")).toBeInTheDocument();
+    else expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("This listing was removed.");
     expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
 
@@ -1387,6 +1657,91 @@ describe("Remove from sale", () => {
     expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at.");
     expect(dialog().queryByRole("button", { name: /fee|remove/i })).toBeNull();
     expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
+  });
+
+  it("offers a refused retry as soon as the token lock is released", async () => {
+    const row = order(fakeWallet());
+    const target = cancellationTarget(row, { kind: "order", id: row.id }, row.marketplaceAddress);
+    await expect(withCancellation(target.key, async () => { throw new Error("lost"); }, target.lock)).rejects.toThrow("lost");
+    const { result } = renderHook(() => useRemovalBlock(row, target));
+    await waitFor(() => expect(result.current?.retry).toBeDefined());
+    const prior = result.current!.retry!;
+    let finish!: () => void;
+    const refusal = new Promise<void>((resolve) => { finish = resolve; });
+    const sending = withCancellation(target.key, async ({ release }) => {
+      release();
+      await refusal;
+      throw new Error("refused");
+    }, target.lock, prior);
+    await waitFor(() => expect(result.current?.retry).toBeUndefined());
+    await act(async () => {
+      finish();
+      await expect(sending).rejects.toThrow("refused");
+    });
+    await waitFor(() => expect(result.current?.retry).toEqual(prior), { timeout: 500 });
+  });
+
+  it("reports a removal confirmed in another tab during the last listing read", async () => {
+    const wallet = fakeWallet();
+    const token = legacy(wallet);
+    const id = `0x${"bc".repeat(32)}`;
+    token.order!.id = id;
+    token.nft.activeOrderId = id;
+    const row = { ...order(wallet), id };
+    setChain({ contracts: {
+      [row.marketplaceAddress]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => [id, wallet.address, BOOK.collection, 7n, 1_600_000_000_000n] },
+    } });
+    let settle = false;
+    const routes: FakeRoute[] = [nfts(token), { method: "GET", path: /^\/v1\/orders$/, reply: () => {
+      const key = Object.keys(localStorage).find((name) => name.startsWith("dcl-shop-cancellation:"));
+      if (key && settle) localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), status: "confirmed" }));
+      return { body: { data: [row], total: 1 } };
+    } }];
+    mountShop({ path: page("105313"), who: "web3", wallet, routes });
+    wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    await remove();
+    await screen.findByTestId("shop-remove-unknown");
+    cleanup();
+    mountShop({ path: page("105313"), who: "web3", wallet, routes });
+    fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+    settle = true;
+    await remove();
+    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("This listing was removed.");
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it.each(["cancel", "sell", "retry", "offline"])("distinguishes an empty slot from a confirmed removal (%s)", async (action) => {
+    const wallet = fakeWallet();
+    const routes: FakeRoute[] = [nfts(legacy(wallet)), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order(wallet)], total: 1 } }) }];
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    mountShop({ path: page("105313"), who: "web3", wallet, routes });
+    wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    await remove();
+    await screen.findByTestId("shop-remove-unknown");
+    if (action === "offline") {
+      setChain({ contracts: {} });
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(screen.getByTestId("shop-remove-unknown")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(0);
+      return;
+    }
+    if (action !== "cancel") {
+      cleanup();
+      mountShop({ path: page("105313").replace("/cancel", action === "sell" ? "/sell" : "/cancel"), who: "web3", wallet, routes });
+      await screen.findByTestId(action === "sell" ? "shop-sell-blocked" : "shop-remove-blocked");
+    }
+    if (action === "retry") {
+      fireEvent.click(await dialog().findByRole("button", { name: "Try again" }));
+      await remove();
+    } else {
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+    }
+    if (action === "retry") await screen.findByTestId("shop-remove-blocked");
+    expect(wallet.sent).toHaveLength(0);
+    expect(screen.getByTestId(action === "sell" ? "shop-sell" : "shop-remove")).toHaveTextContent(
+      (action === "sell" ? "The old listing" : "This listing") + " is no longer active. Check My items to see if you still have the item.",
+    );
   });
 
   it("a legacy sale says what it costs, and one that is already gone sends nothing and offers no retry", async () => {

@@ -805,6 +805,19 @@ Movement:
   settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
   replaces fails with `move cancelled` either way. The player removed while it waits fails with
   `the player was removed`.
+- `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]`: walks the player to a
+  Decentraland world point through the movement scene (the controller portable by default), as a
+  scene's `walkPlayerTo` does, stopping within 0.5 m. It replies `arrived at (x, y, z)`, or fails
+  with `walk failed or timed out`. The movement scene applies the active `InputModifier`, which the
+  engine sends it in `AvatarMovementInfo.active_input_modifier`, so a modifier that disables
+  movement fails the walk. `--ignore-input-modifiers` (preview and editor mode only) sends every
+  scene no active input modifier in the broadcasts that carry that walk's target, so the movement
+  scene walks as it would with none; the scene's modifier is untouched and is sent again from the
+  first broadcast without the target, the frame the walk ends. Outside preview and editor mode the
+  flag fails with `--ignore-input-modifiers works only in preview or editor mode` and no walk
+  starts, as a published scene's freeze is not for a player to walk out of; the walk without the
+  flag works in every build. Only the engine's walk takes it: a scene's `walkPlayerTo` request has
+  no such field and always walks with the modifier.
 - `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
   out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
   and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`

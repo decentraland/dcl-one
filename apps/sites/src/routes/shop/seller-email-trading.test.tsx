@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { emptyBooks } from "./listing-test-setup";
+import { emptyBooks, signedMarket } from "./listing-test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +15,7 @@ import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, deployedO
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
-import { createManaListing, resetPendingPermissionsForTests, tradeTypedData, type Trade } from "@/features/shop/market/lib/trades";
+import { createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, tradeTypedData, type Trade } from "@/features/shop/market/lib/trades";
 import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
 import { mountShop, type Mounted } from "./market-test-harness";
@@ -106,7 +106,7 @@ beforeEach(() => {
     reverted: { has: () => network === "reverts" } as unknown as Set<string>,
     contracts: {
       ...emptyBooks,
-      [MARKET]: { abi: MARKETPLACE_ABI, answer: (fn) => (fn === "getNonce" && onNonce(), 0n) },
+      [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : (fn === "getNonce" && onNonce(), 0n) },
       [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
@@ -811,6 +811,60 @@ describe("when an email account takes its listing down on the web Shop", () => {
     await waitFor(() => expect(token.reads).toBeGreaterThan(before));
   });
 
+  describe("and it is priced in dollars", () => {
+    const HINT = "This price is set in dollars. The buyer pays that value in MANA.";
+    const inDollars = (wallet: FakeWallet) => {
+      const row = jacket(wallet);
+      row.order!.price = (125n * 10n ** 17n).toString();
+      return row;
+    };
+    const signedInDollars = async (wallet: FakeWallet, over: object = {}): Promise<Trade> => {
+      const made = await createUsdPeggedListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
+      wallet.signed.length = 0;
+      return { ...made, id: "old-1", contract: MARKET, ...over } as Trade;
+    };
+
+    it("should show the price as signed, say how it is paid, and cancel exactly that listing", async () => {
+      const { wallet, host } = emailAccount();
+      const trade = await signedInDollars(wallet);
+      m = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(inDollars(wallet)), book(inDollars(wallet)), tradeReads(trade)] });
+      const confirm = within(await screen.findByTestId("shop-remove-confirm"));
+      expect(confirm.getByText("$12.50")).toBeInTheDocument();
+      expect(confirm.queryByText("12.5")).toBeNull();
+      expect(confirm.getByText(HINT)).toBeInTheDocument();
+      await remove();
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+      expect([relayedCalls(), signatures(wallet), wallet.sent.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);
+      expect(JSON.stringify(wallet.signed[0])).toContain(trade.signature.slice(2, 130));
+    });
+
+    it("should cancel nothing when it was signed for another amount, and show no price", async () => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), tradeReads(await signedInDollars(wallet))] });
+      const blocked = await screen.findByTestId("shop-remove-blocked");
+      expect(blocked).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at.");
+      expect(within(blocked).getByText("Price unavailable")).toBeInTheDocument();
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should cancel nothing when one for the same amount in MANA takes its place after the press", async () => {
+      const { wallet, host } = emailAccount();
+      const inMana = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 125n * 10n ** 17n, expiresAtMs: LISTED_UNTIL });
+      const first = await signedInDollars(wallet);
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(inDollars(wallet)), book(inDollars(wallet)), tradeReads(first, { ...inMana, id: "old-1", contract: MARKET } as Trade)] });
+      await remove();
+      expect(await dialog().findByRole("alert")).toHaveTextContent("This listing isn't the one shown here.");
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should still not let its price be changed", async () => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: `/shop/token/${BOOK.collection}/105312/sell`, who: "web2", wallet, host, routes: [nfts(inDollars(wallet)), book(inDollars(wallet)), tradeReads(await signedInDollars(wallet)), publish()] });
+      expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+    });
+  });
+
   it("should cancel nothing when the price on screen isn't the one its list and its signature have", async () => {
     const { wallet, host } = emailAccount();
     const row = jacket(wallet);
@@ -826,6 +880,15 @@ describe("when an email account takes its listing down on the web Shop", () => {
     const listed = { ...row, order: { ...row.order!, price: MANA(2) } };
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(listed as typeof row), await oldTrade(wallet)] });
     expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at. Open it again to see how it is now.");
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should cancel nothing it signed with a fingerprint, which only an Estate has", async () => {
+    const { wallet, host } = emailAccount();
+    const made = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 10n ** 18n, expiresAtMs: LISTED_UNTIL, fingerprint: `0x${"ab".repeat(32)}` });
+    wallet.signed.length = 0;
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), tradeReads({ ...made, id: "old-1", contract: MARKET } as Trade)] });
+    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at.");
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
   });
 

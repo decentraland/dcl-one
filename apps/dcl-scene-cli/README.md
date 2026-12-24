@@ -354,7 +354,9 @@ redirects to the hosted web explorer (`DCL_SCENE_CLI_WEB_EXPLORER`) with this pr
 
 Each `start` mints a capability token. Writes (`/scene-json`, `/scene-thumbnail`, the storage and
 env routes, `/data-layer?token=`) need `Authorization: Bearer <token>`, else 401, whoever sends
-them. A program gets it from the `ready` event of `start --json`. `dcl-scene-cli storage` and
+them. The storage and env routes want it for reads as well (`GET /values`, `/players`, `/env`,
+`/usage/*`, `/storage/export` and the values the `/storage` page draws): they hold what a scene's server keeps to
+itself, and they answer only a direct request from this machine. A program gets it from the `ready` event of `start --json`. `dcl-scene-cli storage` and
 `dcl-scene-cli host` read it from `.dcl-one/preview-<port>.token` in the project folder, a file only
 its owner reads, there while the preview runs. `host` reads the file again when a write is refused,
 so it keeps writing through a preview that starts after it or restarts.
@@ -363,7 +365,7 @@ A page gets it by `<meta>` only in a browser that opened the `Edit:` link `start
 (`http://127.0.0.1:<port>/?edit=<key>`, `launchUrl` in the `ready` event). The link answers a
 direct request from this machine with a cookie no script reads and the same address without the
 key; a top-level loopback navigation with that cookie then carries the token. The same address
-without the link opens read-only, and so does every address after a restart until the new link is
+without the link opens read-only (`/storage` without its values), and so does every address after a restart until the new link is
 opened: the key is made for each run. A request through a proxy, the tunnel or from another machine
 never gets the token, whatever its headers say.
 With `--data-layer`, the editor's host listens on a loopback port of its own and admits only the
@@ -526,7 +528,7 @@ HTTP_SERVER_HOST=0.0.0.0 HTTP_SERVER_PORT=9000 TUNNEL_TOKENS=SECRET dcl-preview-
 dcl-scene-cli start --tunnel wss://tunnel.example:9000 --tunnel-token SECRET            # your machine
 ```
 
-The relay is configured by environment (`dcl-preview-tunnel --help`). It refuses to start without `TUNNEL_TOKENS` unless `TUNNEL_ALLOW_ANONYMOUS=true` (a local relay only). A trunk closed with 4401 had a wrong or missing token; 4409 means no free tunnel id or the relay is at `TUNNEL_MAX_AGENTS`.
+The relay is configured by environment (`dcl-preview-tunnel --help`). It refuses to start without `TUNNEL_TOKENS` unless `TUNNEL_ALLOW_ANONYMOUS=true` (a local relay only). A trunk closed with 4401 had a wrong or missing token; 4409 means no free tunnel id or the relay is at `TUNNEL_MAX_AGENTS`. A visitor's request body over `TUNNEL_BODY_MAX_BYTES` (8 MiB) gets `413`, and `503` while the relay is at its limit of bodies in memory.
 
 Prefer `--tunnel-token-file` or `DCL_SCENE_CLI_TUNNEL_TOKEN`.
 

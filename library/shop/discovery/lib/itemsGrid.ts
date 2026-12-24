@@ -1,5 +1,6 @@
 import { parseEvmAddress } from "../../model/address";
 import { fetchCatalogItems, fetchShopItems, type EmoteAttributeFilters, type ShopSort } from "../api";
+import type { CatalogNetwork } from "./catalogItem";
 import { CATEGORIES, SUBCAT_MAP } from "./categories";
 import type { FilterParams, FilterStatus } from "./urlFilters";
 
@@ -43,7 +44,12 @@ export type ItemsGridScope = {
   marketplace?: boolean;
 };
 
-export const defaultStatusFor = (searching: boolean): FilterStatus => (searching ? "all" : "on_sale");
+/** The network filter's URL values, with the name the catalogue routes take. */
+const NETWORKS: Record<string, CatalogNetwork> = { ethereum: "ETHEREUM", polygon: "MATIC" };
+export const networkRequestedIn = (searchParams: FilterParams): string => searchParams.get("network") ?? "all";
+
+/** Items on Ethereum are sold as MANA resales, which the on-sale feed leaves out: they start on every status, as a search does. */
+export const defaultStatusFor = (searching: boolean, network = "all"): FilterStatus => (searching || network === "ethereum" ? "all" : "on_sale");
 export const defaultSortFor = (searching: boolean, deals: boolean): string => (searching ? "relevance" : deals ? "discount" : "newest");
 
 export function itemsQuery(searchParams: FilterParams): { rawQuery: string; q: string } {
@@ -51,14 +57,15 @@ export function itemsQuery(searchParams: FilterParams): { rawQuery: string; q: s
   return { rawQuery, q: rawQuery.toLowerCase() };
 }
 
-export function itemsFilterDefaults(q: string, dealsRequested: boolean) {
+export function itemsFilterDefaults(q: string, dealsRequested: boolean, network = "all") {
   return {
     category: "all",
-    status: defaultStatusFor(!!q) as string,
+    status: defaultStatusFor(!!q, network) as string,
     subCategory: null as string | null,
     rarities: [] as string[],
     bodyShape: "all",
     listingType: "all",
+    network: "all",
     priceMin: "",
     priceMax: "",
     smart: false,
@@ -87,7 +94,9 @@ export const dealsRequestedIn = (searchParams: FilterParams, creatorSales: boole
 
 export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales: boolean, { contracts, itemIds, hideNames = false, lockStatus, marketplace = false }: ItemsGridScope = {}) {
   const { subCategory, rarities, priceMin, priceMax, smart, sort } = filterState;
-  const defaultStatus = defaultStatusFor(!!q);
+  // A page already scoped to its contracts (an event) offers no network.
+  const network = !contracts && Object.hasOwn(NETWORKS, filterState.network) ? filterState.network : "all";
+  const defaultStatus = defaultStatusFor(!!q, network);
   const bodyShape = ["male", "female", "unisex"].includes(filterState.bodyShape) ? filterState.bodyShape : "all";
   // Without the Marketplace there is no listing-type choice: a `?listingType=` in the URL selects nothing, and the
   // reads ask for primary sales only.
@@ -131,6 +140,7 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     // The feed unions them with the contracts' items.
     itemIds: itemIds?.length ? itemIds : undefined,
     creators: creators.length ? creators : undefined,
+    network: NETWORKS[network],
     ...emote,
   };
   const catalogFilters = {
@@ -147,6 +157,7 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     maxPriceCredits: status === "not_for_sale" ? undefined : max,
     contractAddresses: selectedContracts?.length ? selectedContracts : undefined,
     creators: creators.length ? creators : undefined,
+    network: NETWORKS[network],
     ...emote,
   };
   // The rollout is part of each page's identity: a page read with creator sales off has its sales stripped (and a
@@ -154,5 +165,5 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   const key = category === "names" || selectsNothing || dealsNotForSale ? null : isUnified ? ["shop-items", { ...unifiedFilters, creatorSales }] : ["catalog-items", { ...catalogFilters, creatorSales }];
   const fetchPage = (skip: number, opts: Parameters<typeof fetchShopItems>[1]) =>
     isUnified ? fetchShopItems({ ...unifiedFilters, first: ITEMS_PAGE_SIZE, skip }, opts) : fetchCatalogItems({ ...catalogFilters, first: ITEMS_PAGE_SIZE, skip }, opts);
-  return { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };
+  return { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, network, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };
 }

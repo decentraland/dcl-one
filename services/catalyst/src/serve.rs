@@ -662,7 +662,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     } else if configured_public_base.is_none() {
         tracing::warn!(
-            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix"
+            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix, and scene requests are not checked against the signed realm host"
         );
     }
     // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.
@@ -1660,6 +1660,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
+    comms_stage
+        .gatekeeper
+        .deny_list
+        .attach_operator_entries(Arc::new(adapters::ExplorerDenyListEntries(
+            explorer_api.denylist.clone(),
+        )));
     // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
@@ -2242,7 +2248,6 @@ mod shop_cors_mount_tests {
             shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ));

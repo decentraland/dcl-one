@@ -797,7 +797,7 @@ fn worlds_cards(n: &mut usize) -> String {
                         "Remove",
                         "/admin/api/explorer-api/blocklist-remove",
                         "wallet",
-                        "Remove this wallet from the denylist?",
+                        "Remove this wallet from the denylist? This undoes an entry only you made. A wallet on the fetched list, or without an entry of yours, is exempted from it instead. The answer's entry field tells which, also when it reports an error. After undone the fetched list still applies, so a wallet on it stays refused.",
                     ),
                     Extra("Reload", "/admin/api/explorer-api/blocklist-reload", "", ""),
                 ],

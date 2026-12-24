@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { actionGasCeiling, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { landNetwork } from "@shop/land/contracts";
+import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { EthereumPurchaseStore } from "./purchase";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender } from "./sender";
 import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
-import { listingRemoval } from "./actions";
+import { actionState, listingRemoval } from "./actions";
 import { purchaseKey, venueOf, waitsForNobody, type EthereumPurchase } from "./venue";
 import type { Trade } from "../lib/trades";
 
@@ -31,6 +32,9 @@ const STATE = parseAbi([
   "function signerSignatureIndex(address) view returns (uint256)",
 ]);
 const ITEM = { name: "Parcel", kind: "LAND" };
+const never = async () => Promise.reject(new Error("not read"));
+/** The reads a rental's action never makes. */
+const NEVER = { signed: never, allowed: never, offer: never };
 
 describe("an account's listing taken down on Ethereum", () => {
   let chain: FakeChain;
@@ -520,10 +524,38 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(s.snapshot().review).not.toHaveProperty("replaces");
       lost(other(), 2n * GWEI);
       expect(await s.confirm()).toBe(false);
-      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      const moved = s.snapshot().send as { kind: string; replaces?: true; fee: { max: bigint } };
+      expect(moved).toMatchObject({ kind: "fee-moved", replaces: true });
       expect(signer.signed).toEqual([]);
       expect(await s.confirmFee()).toBe(true);
-      expect(signer.signed.at(-1)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+      const sent = signer.signed.at(-1)!;
+      expect(sent).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+      // What was confirmed there is the fee that replaces the other: nothing more was asked for.
+      expect(sent.gas * sent.maxFeePerGas).toBe(moved.fee.max);
+      expect(sent.maxFeePerGas).toBeGreaterThanOrEqual(23_625_000_000n);
+    });
+
+    it("should not say that a moved fee replaces another it isn't enough for: it asks for a new one", async () => {
+      const s = store(acceptance());
+      await s.refresh();
+      chain.baseFee *= 3n;
+      // Lost once the new fee was read, as what is left to pay it with is.
+      chain.ethBalanceAt = () => (lost(other(), 5n * GWEI, 500n * GWEI), chain.ethBalance);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(s.snapshot().send).not.toHaveProperty("replaces");
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", replaces: true });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should not say that a moved fee replaces another when it only follows the network", async () => {
+      const s = store(acceptance());
+      await s.refresh();
+      chain.baseFee *= 3n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(s.snapshot().send).not.toHaveProperty("replaces");
     });
 
     it("should offer up to what a transfer may, and stop past it", async () => {
@@ -553,6 +585,38 @@ describe("an account's token sold to an offer on Ethereum", () => {
       chain.minedNonce = 5n;
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["accept"] } });
+    });
+
+    it("should neither outbid nor mention a send that ended while its page was closed", async () => {
+      lost(other(), 5_500_000_000n);
+      chain.receipts.set(`0x${"ab".repeat(32)}`, { status: 0, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      chain.pendingNonce = 5;
+      const s = store(acceptance());
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["accept"] } });
+      expect(s.snapshot().review).not.toHaveProperty("replaces");
+    });
+
+    it("should neither outbid nor mention one whose end is only seen once its failed read is made again", async () => {
+      // Outbid, it would take more than an acceptance may offer.
+      lost(other(), 5_500_000_000n);
+      const hash = `0x${"ab".repeat(32)}` as Hex;
+      chain.receipts.set(hash, { status: 0, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      chain.pendingNonce = 5;
+      const get = chain.receipts.get.bind(chain.receipts);
+      let asked = 0;
+      chain.receipts.get = (of) => {
+        if (of === hash && asked++ === 0) throw new Error("no answer");
+        return get(of);
+      };
+      const s = store(acceptance());
+      await s.refresh();
+      expect(asked).toBeGreaterThan(1);
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["accept"] } });
+      expect(s.snapshot().review).not.toHaveProperty("replaces");
+      expect(records.read(account)[0]).toMatchObject({ outcome: "reverted" });
     });
   });
 
@@ -585,4 +649,167 @@ describe("an account's token sold to an offer on Ethereum", () => {
     expect(purchaseKey(acceptance({}, LAND, `0x${"22".repeat(64)}1b`), TEST_CHAIN)).not.toBe(purchaseKey(acceptance(), TEST_CHAIN));
     for (const p of [permission(), acceptance()]) expect(waitsForNobody(purchaseKey(p, TEST_CHAIN))).toBe(true);
   });
+});
+
+describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the Rentals contract: %s", (name) => {
+  const RENTALS = net.rentals.toLowerCase();
+  const SECOND = BigInt(NOW / 1000);
+  const UNTIL = SECOND - 86_400n;
+  const step = name === "takeBack" ? "take-back" : "unlist";
+  const kind = name === "takeBack" ? "taken-back" : "unlisted";
+  let chain: FakeChain;
+  let restore: () => void;
+  let signer: ReturnType<typeof testSigner>;
+  let account: Hex;
+  let records: ReturnType<typeof memoryRecords>;
+  let now: { lessor: Hex; until: bigint; index: bigint };
+  let mined: string[];
+  let status: 0 | 1;
+  let clock: number;
+  const purchase = (over: object = {}): EthereumPurchase => ({
+    kind: "action",
+    chainId: TEST_CHAIN,
+    action: { name, args: { lessor: account, contract: net.land, tokenId: 7n, until: UNTIL, ...(name === "withdrawRental" ? { index: 2n, expiresAt: SECOND + 3_600n } : {}), ...over } } as never,
+    item: ITEM,
+  });
+  const store = (p = purchase()) => {
+    const provider = { request: async () => Promise.reject(new Error("plain request")) };
+    const lock = queueLock();
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, held: () => true });
+    registerBoundSender(provider, (tx, intent, at, live) => send(account, tx, intent, at, live), () => TEST_CHAIN);
+    return new EthereumPurchaseStore(p, { chainId: TEST_CHAIN, account, provider: () => provider, records, lock, turn: pageTurn(), signedIn: () => true, now: () => clock, sleep: async (ms) => void (clock += ms) });
+  };
+  const rentedAgain = () => (now = { lessor: account, until: SECOND + 86_400n, index: 3n });
+
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+    signer = testSigner();
+    account = signer.address as Hex;
+    records = memoryRecords();
+    now = { lessor: account, until: UNTIL, index: 2n };
+    mined = [];
+    status = 1;
+    clock = NOW;
+    const answer = (to: string, abi: typeof TOKEN | typeof RENTALS_ABI, functionName: string, result: () => unknown) =>
+      chain.calls.set(`${to}:${toFunctionSelector((abi as readonly { name: string }[]).find((f) => f.name === functionName) as never)}`, () => encodeFunctionResult({ abi, functionName, result: result() } as never));
+    answer(MANA, TOKEN, "balanceOf", () => 0n);
+    answer(MANA, TOKEN, "allowance", () => 0n);
+    answer(RENTALS, RENTALS_ABI, "getRental", () => [now.lessor, SELLER, now.until]);
+    answer(RENTALS, RENTALS_ABI, "getAssetIndex", () => now.index);
+    chain.estimate = () => 70_000n;
+    chain.broadcast = (raw) => {
+      const tx = parseTransaction(raw);
+      const hash = keccak256(raw);
+      const call = decodeFunctionData({ abi: RENTALS_ABI, data: tx.data! });
+      mined.push(`${call.functionName} ${tx.to!.toLowerCase()} ${tx.value ?? 0n}`);
+      if (status === 1) now = name === "takeBack" ? { ...now, lessor: `0x${"00".repeat(20)}` } : { ...now, index: now.index + 1n };
+      chain.receipts.set(hash, { status, gasUsed: 40_000n, price: 1n, block: chain.block });
+      chain.minedNonce += 1n;
+      chain.pendingNonce += 1;
+      return hash;
+    };
+  });
+  afterEach(() => restore());
+
+  it("should send its one call to the Rentals contract, with no MANA and no ETH, and end", async () => {
+    const s = store();
+    await s.refresh();
+    expect(s.snapshot()).toMatchObject({ funds: { mana: { needed: 0n } }, review: { price: 0n, approve: null, steps: [step] } });
+    expect(await s.confirm()).toBe(true);
+    expect(mined).toEqual([`${name === "takeBack" ? "claim" : "bumpAssetIndex"} ${RENTALS} 0`]);
+    expect(s.snapshot()).toMatchObject({ send: null, done: { kind, steps: [{ step, state: "confirmed", fee: 40_000n }] } });
+    // Asked again, nothing is left to send.
+    const again = store();
+    expect(await again.refresh()).toBe(true);
+    expect(chain.sent).toHaveLength(1);
+  });
+
+  it("should say that somebody rented it, before the review or after it, and send nothing", async () => {
+    const s = store();
+    await s.refresh();
+    rentedAgain();
+    expect(await s.confirm()).toBe(false);
+    const late = store();
+    await late.refresh();
+    for (const view of [s, late]) expect(view.snapshot()).toMatchObject({ review: null, done: null, send: { kind: "failed", reason: "rejected", cause: "rented" } });
+    expect(chain.sent).toEqual([]);
+  });
+
+  it("should tell that the network turned it down, with what it cost", async () => {
+    status = 0;
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(false);
+    expect(s.snapshot()).toMatchObject({ done: null, send: { kind: "failed", reason: "reverted", steps: [{ step, state: "failed", fee: 40_000n }] } });
+  });
+
+  it("should have nothing to review for somebody else's", async () => {
+    const other = purchase({ lessor: SELLER });
+    expect(venueOf(other, account, TEST_CHAIN)).toBeNull();
+    const s = store(other);
+    await s.refresh();
+    expect(await s.confirm()).toBe(false);
+    expect(chain.sent).toEqual([]);
+  });
+
+  it("should be another one after the next rental, and wait for no purchase", () => {
+    expect(purchaseKey(purchase(name === "takeBack" ? { until: UNTIL + 1n } : { index: 3n }), TEST_CHAIN)).not.toBe(purchaseKey(purchase(), TEST_CHAIN));
+    expect(waitsForNobody(purchaseKey(purchase(), TEST_CHAIN))).toBe(true);
+  });
+
+  it("should review nothing the chain doesn't show as the page read it", async () => {
+    // Its rental isn't over by the chain's clock, or the index went back.
+    now = name === "takeBack" ? { ...now, until: SECOND + 60n } : { ...now, index: 1n };
+    const s = store(purchase(name === "takeBack" ? { until: SECOND + 60n } : {}));
+    await s.refresh();
+    expect(s.snapshot().review).toBeNull();
+    expect(await s.confirm()).toBe(false);
+    expect(chain.sent).toEqual([]);
+  });
+
+  it("should offer the new fee when it takes more at the send, and stop its gas at the ceiling", async () => {
+    const ceiling = actionGasCeiling({ name } as never);
+    const s = store();
+    await s.refresh();
+    chain.estimate = () => ceiling;
+    expect(await s.confirm()).toBe(false);
+    expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step, state: "waiting" }] });
+    expect(chain.sent).toEqual([]);
+    expect(await s.confirmFee()).toBe(true);
+    expect(signer.signed.at(-1)!.gas).toBe(ceiling);
+  });
+
+  it("should stop when it takes more than its ceiling at the send", async () => {
+    const s = store();
+    await s.refresh();
+    chain.estimate = () => actionGasCeiling({ name } as never) + 1n;
+    expect(await s.confirm()).toBe(false);
+    expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected" });
+    expect(chain.sent).toEqual([]);
+  });
+});
+
+it("should withdraw the listings of a LAND whose earlier rental is over, or that never had one", async () => {
+  // Covered by `state`: only a rental that ends after the one the page read is somebody renting it.
+  const reads = (until: bigint) => ({ rented: async () => ({ lessor: SELLER, until, index: 3n, time: 100n }), ...NEVER });
+  const action = { name: "withdrawRental" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 50n, index: 2n, expiresAt: 200n } };
+  expect(await actionState(action, reads(50n))).toEqual({ kind: "over" });
+  expect(await actionState(action, reads(51n))).toEqual({ kind: "ended", cause: "rented" });
+});
+
+it("should pay to end no rental listing that ended by itself", async () => {
+  const at = (time: bigint) => ({ rented: async () => ({ lessor: null, until: 0n, index: 2n, time }), ...NEVER });
+  const action = { name: "withdrawRental" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 0n, index: 2n, expiresAt: 200n } };
+  // Its last second can still be taken.
+  expect(await actionState(action, at(200n))).toEqual({ kind: "live" });
+  expect(await actionState(action, at(201n))).toEqual({ kind: "ended", cause: "listing-ended" });
+});
+
+it("should take a LAND back only once the block is past the end of its rental", async () => {
+  const at = (time: bigint) => ({ rented: async () => ({ lessor: SELLER, until: 50n, index: 3n, time }), ...NEVER });
+  const action = { name: "takeBack" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 50n } };
+  // The contract still counts its last second as rented.
+  expect(await actionState(action, at(50n))).toEqual({ kind: "unknown" });
+  expect(await actionState(action, at(51n))).toEqual({ kind: "live" });
 });

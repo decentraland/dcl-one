@@ -29,12 +29,13 @@ import { SendRefusedError } from "../ethereum/sender";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
-import { dateInputMs, dateInputValue } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../pages/tokenActionUi";
 import { DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
 import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
 import { readOpenOffers } from "../purchase/offerAllowance";
 import { useCancelledOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
+import { useFeeUpdated } from "./feeUpdated";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { formatDate, LoadFailure, shortAddr, useShopProvider } from "./kit";
 import { manaInUsd, roughly, tomorrow, WALLETS_HREF, type BidSubject } from "./OfferDialog";
@@ -106,7 +107,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const rested = useRested(amount, restMs);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !(expiresAtMs > now());
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const existing = mine.data?.results[0] ?? null;
   // Cancelled on the chain, while the node still lists it: it takes no other offer on this until it knows.
   const gone = !!existing?.tradeId && cancelled.has(existing.tradeId);
@@ -144,6 +145,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     free: view.send ? view.send.kind === "fee-moved" : stage.kind === "form",
     refresh: () => void latest.current.refresh(),
   });
+  const updated = useFeeUpdated({ ready: ready && !covered, busy: view.busy, buying: funding.dialog !== null });
 
   /** What the offer rests on, read again: no other offer of the account on it, the same open ones, its date and its Estate. */
   const check = async (): Promise<`0x${string}` | undefined> => {
@@ -172,6 +174,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const send = (approve: ((wallet: EthereumWallet | null) => Promise<boolean>) | null) => {
     if (!account || !provider || amount === null || busy) return;
     const review = attempts.begin();
+    updated.press();
     // The wallet the account confirms with, read on the press: the approval and the offer are held to it, whatever is read
     // before either is sent.
     const wallet = ethereumWalletNow(account);
@@ -329,6 +332,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                   <>
                     {busy ? <p role="status">{stage.text}</p> : null}
                     {stage.kind === "form" && stage.error ? <Alert tone="error">{stage.error}</Alert> : null}
+                    {stage.kind === "form" && !stage.error ? updated.line : null}
                     {view.waitsForAnother ? (
                       <Alert tone="info" control={again(() => void view.refresh(), "Check again")}>
                         Another purchase or offer of yours is still on its way. You can send this one once it ends.
@@ -364,7 +368,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                       }
                     : undefined,
                 canSend: ready && !busy,
-                onSend: () => send(covered ? null : (wallet) => latest.current.confirmWith(wallet)),
+                onSend: () => send(covered ? null : (wallet) => latest.current.confirmWith(wallet, view.review, updated.onUpdated)),
               };
 
   return (

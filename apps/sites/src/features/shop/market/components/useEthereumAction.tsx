@@ -25,9 +25,12 @@ type Options<T> = {
   feeTestId: string;
   onClose: () => void;
   env?: EthereumPurchaseEnv;
+  /** What confirming a moved fee does instead of sending at once, with `checking` while it is at it. */
+  onConfirmFee?: () => void;
+  checking?: boolean;
 };
 
-export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ reviewed, account, purpose, done: ends, feeTestId, onClose, env }: Options<T>) {
+export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ reviewed, account, purpose, done: ends, feeTestId, onClose, env, onConfirmFee, checking = false }: Options<T>) {
   // While something of it is being sent, or it ended, the dialog stays on that action, whatever its page reads meanwhile.
   // Back at a review nothing is under way, so it is the page's own again: what is confirmed is what is chosen there.
   const [started, setStarted] = useState<T | null>(null);
@@ -70,8 +73,8 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
         state={view.send}
         txUrl={view.txUrl}
         usd={view.usd}
-        busy={view.busy}
-        onConfirmFee={() => void view.confirmFee()}
+        busy={view.busy || checking}
+        onConfirmFee={onConfirmFee ?? (() => void view.confirmFee())}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
@@ -89,5 +92,5 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
     ) : (
       <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
     );
-  return { action, view, done, under, close, screen, fee, ready: !!review && fundsReady && !view.busy };
+  return { action, view, done, under, close, screen, buying: funding.dialog !== null, fee, ready: !!review && fundsReady && !view.busy };
 }

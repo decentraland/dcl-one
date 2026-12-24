@@ -20,6 +20,7 @@ import { walletHeld } from "@/features/shop/market/ethereum/capability";
 import { createOfferSigner } from "@/features/shop/market/ethereum/offerSigner";
 import { fakeChain, fakeWallet, TEST_KEY, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
+import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
 
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[] }));
 vi.mock("@/features/shop/market/ethereum/useEthereumPurchase", async (original) => ({
@@ -29,7 +30,7 @@ vi.mock("@/features/shop/market/ethereum/useEthereumPurchase", async (original) 
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
 vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>the overview</p> }));
 
-const { land: LAND, nameRegistrar: NAMES } = landNetwork(CHAIN.ETHEREUM);
+const { land: LAND, estate: ESTATE, nameRegistrar: NAMES } = landNetwork(CHAIN.ETHEREUM);
 const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
 const ID = "105312";
 const ON = { "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": true };
@@ -45,11 +46,12 @@ let onSale: boolean;
 let older: boolean;
 let unread: boolean;
 let booked: unknown[];
+let gate: Promise<void>;
 let posted: { signer: string; checks: { uses: number; expiration: number }; sent: { tokenId: string }[]; received: { amount: string; beneficiary: string }[] }[];
 let answer: () => { status?: number; body: unknown };
 
 const show = (over: Record<string, unknown> = {}) => {
-  s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmFee: vi.fn(), ...over };
+  s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmWith: confirm, confirmFee: vi.fn(), confirmFeeWith: vi.fn(), ...over };
 };
 
 /** `web3`: a browser wallet's page instead. */
@@ -59,12 +61,13 @@ function mount(contract = LAND, web3?: ReturnType<typeof fakeWallet>) {
   const refuse = async () => Promise.reject(new Error("never the everyday signer"));
   const wallet = managedShopProvider(SELLER, refuse, refuse, undefined, createOfferSigner({ buildChainId: () => 1, held: (confirmed, account) => tradingAllowed(confirmed) && walletHeld(confirmed, account), sign: async (typed, _account, guard) => (guard(), sign(typed)) }));
   const row = () => {
-    const it = nftRow({ tokenId: ID, name: "Parcel 12,-4", category: contract === NAMES ? "ens" : "parcel", contract, chainId: 1, owner, ...(onSale ? { onSale: { price: MANA(5), tradeId: "old-1" } } : {}) });
+    const it = nftRow({ tokenId: ID, name: "Parcel 12,-4", category: contract === NAMES ? "ens" : contract === ESTATE ? "estate" : "parcel", contract, chainId: 1, owner, ...(onSale ? { onSale: { price: MANA(5), tradeId: "old-1" } } : {}) });
+    if (contract === ESTATE) (it.nft as { data: object }).data = { estate: { size: 2, parcels: [{ x: 1, y: 2 }, { x: 1, y: 3 }], description: null } };
     return older && it.order ? { ...it, order: { ...it.order, tradeId: undefined } } : it;
   };
   const routes: FakeRoute[] = [
     { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row()], total: 1 } }) },
-    { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: booked, total: booked.length } }) },
+    { method: "GET", path: /^\/v1\/orders$/, reply: async () => (await gate, { body: { data: booked, total: booked.length } }) },
     { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }: { body?: unknown }) => (posted.push(body as never), answer()) } as never,
   ];
   return mountShop({ path: `/shop/token/${contract}/${ID}/sell`, who: web3 ? "web3" : "web2", wallet: plain, host: web3 ? {} : { identity: testIdentity(SELLER, 365 * 86_400_000), provider: () => wallet }, routes });
@@ -85,10 +88,12 @@ beforeEach(() => {
   sign.mockImplementation(async (typed) => key.signTypedData(typed as never));
   show();
   [allowed, owner, onSale, older, unread, booked, posted] = [true, SELLER, false, false, false, [], []];
+  gate = Promise.resolve();
   answer = () => ({ body: { ok: true, data: { ...posted.at(-1), id: "new-1", contract: MARKET } } });
   restoreChain = fakeChain({
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      [ESTATE]: { abi: ERC721_ABI, answer: () => allowed },
       [LAND]: { abi: ERC721_ABI, answer: () => { if (unread) throw new Error("no answer"); return allowed; } },
       [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n },
     },
@@ -115,6 +120,38 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({ signer: SELLER, checks: { uses: 1 }, sent: [{ tokenId: ID }], received: [{ amount: MANA(8), beneficiary: SELLER }] });
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should keep it on sale through the whole day chosen, which can't be today", async () => {
+    mount();
+    const date = await screen.findByLabelText("Expiration date");
+    const chosen = (date as HTMLInputElement).value;
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "8" } });
+    fireEvent.change(date, { target: { value: dateInputValue(Date.now()) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(date, { target: { value: chosen } });
+    await fill();
+    await press();
+    await screen.findByTestId("shop-sell-done");
+    expect(posted[0]!.checks.expiration).toBe(new Date(`${chosen}T23:59:59`).getTime());
+  });
+
+  it.each([
+    ["the permission is asked for", false, "Allow", false],
+    ["it is reviewed", true, /8/, false],
+    ["it is reviewed, drawn again since", true, /8/, true],
+  ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
+    allowed = given;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    const step = within(await screen.findByTestId(given ? "shop-sell-confirm" : "shop-allow-confirm"));
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    if (drawnAgain) act(() => primeRemoteFlags({ ...ON }));
+    fireEvent.click(step.getByRole("button", { name: button }));
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
   });
 
   it("should ask for the missing permission first, with its fee, and review the listing only once it is given", async () => {
@@ -154,6 +191,20 @@ describe("when an email account sells its token on Ethereum", () => {
   ])("should pay for no permission when %s", async (_, change, text) => {
     await pressAllow(change);
     expect(await screen.findByText(new RegExp(text.replace(/[.']/g, ".")))).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should keep a permission given meanwhile when it goes back for a later date", async () => {
+    allowed = false;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    allowed = true;
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    fireEvent.click(allow);
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect(screen.queryByText(/You first allow the Marketplace to sell it/)).toBeNull();
     expect(confirm).not.toHaveBeenCalled();
   });
 
@@ -265,6 +316,62 @@ describe("when an email account sells its token on Ethereum", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" }));
     expect(within(await screen.findByTestId("shop-sell-blocked")).getByRole("button", { name: "Remove listing" })).toBeInTheDocument();
     expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+  });
+
+  it("should let it be sold again once the listing it found was removed in another tab", async () => {
+    mount();
+    await fill();
+    await screen.findByTestId("shop-sell-confirm");
+    booked = [{ id: "row-1", tradeId: "old-1", owner: SELLER, price: MANA(5), status: "open", chainId: 1, contractAddress: LAND, tokenId: ID, marketplaceAddress: MARKET, expiresAt: Date.now() + 86_400_000 }];
+    await press();
+    await screen.findByText(/This item is already on sale\. Nothing was listed\./);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("shop-sell-blocked");
+    booked = [];
+    act(() => void window.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
+  });
+
+  it("should not keep a listing it found once closed for the next time it is opened", async () => {
+    allowed = false;
+    const { router, client } = mount();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    booked = [{ id: "row-1", tradeId: "old-1", owner: SELLER, price: MANA(5), status: "open", chainId: 1, contractAddress: LAND, tokenId: ID, marketplaceAddress: MARKET, expiresAt: Date.now() + 86_400_000 }];
+    let open: () => void = () => {};
+    gate = new Promise((resolve) => (open = resolve));
+    fireEvent.click(allow);
+    await act(async () => void (await router.navigate(`/shop/token/${LAND}/${ID}`)));
+    await waitFor(() => expect(screen.queryByTestId("shop-allow-confirm")).toBeNull());
+    await act(async () => (open(), void (await new Promise((resolve) => setTimeout(resolve, 100)))));
+    expect(client.getQueryCache().findAll({ queryKey: ["listing-found"] }).filter((query) => query.state.data)).toEqual([]);
+    booked = [];
+    await act(async () => void (await router.navigate(`/shop/token/${LAND}/${ID}/sell`)));
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should say how many parcels an Estate has, where its price is set and where it is confirmed", async () => {
+    mount(ESTATE);
+    const dialog = () => within(screen.getByTestId("shop-sell"));
+    await screen.findByLabelText("Price");
+    await waitFor(() => expect(dialog().getByText("Estate · 2 parcels")).toBeInTheDocument());
+    await fill();
+    expect(within(await screen.findByTestId("shop-sell-confirm")).getByText("Estate · 2 parcels")).toBeInTheDocument();
+  });
+
+  it("should ask for a permission taken back since it was given here, instead of taking the earlier one for it", async () => {
+    allowed = false;
+    const refresh = vi.fn(async () => (show(), false));
+    show({ review: null, done: { kind: "allowed", steps: [] }, refresh });
+    mount();
+    await fill();
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    // The mocked store tells nobody: the page draws again.
+    act(() => primeRemoteFlags({ ...ON }));
+    expect(await screen.findByTestId("shop-allow-confirm")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-sell-confirm")).toBeNull();
   });
 
   it("should take no price over what it can sign, before anything is paid", async () => {

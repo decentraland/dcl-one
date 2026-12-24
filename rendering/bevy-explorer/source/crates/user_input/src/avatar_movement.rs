@@ -1340,12 +1340,23 @@ fn broadcast_movement_info(
     movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
+    mut movement_control: ResMut<EngineMovementControl>,
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
 
     info.0.active_avatar_locomotion_settings = maybe_locomotion.map(|l| l.component.0.clone());
-    info.0.active_input_modifier = maybe_modifier.and_then(|l| l.component.0.clone());
+    // a console walk that ignores input modifiers runs: the movement scene, which applies the
+    // modifier, is told there is none in the broadcasts that carry the walk's target. A walk that
+    // ended this frame sends no target, so the modifier goes out with it again
+    let ignore_modifier = std::mem::take(
+        &mut movement_control
+            .bypass_change_detection()
+            .ignore_input_modifier,
+    ) && info.0.walk_target.is_some();
+    info.0.active_input_modifier = maybe_modifier
+        .and_then(|l| l.component.0.clone())
+        .filter(|_| !ignore_modifier);
     info.0.active_animation_state = feedback.state.as_ref().map(|s| AvatarAnimationState {
         src: s.src.clone(),
         r#loop: s.r#loop,
@@ -1696,6 +1707,84 @@ mod tests {
                 run: 20.0
             }
         );
+    }
+
+    /// `broadcast_movement_info` alone, with one scene and a player under an input modifier.
+    fn broadcast_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .init_resource::<AvatarMovementInfo>()
+            .init_resource::<SceneDrivenAnimationFeedback>()
+            .init_resource::<EngineMovementControl>()
+            .add_systems(Update, broadcast_movement_info);
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            dcl_types::SceneId(scene),
+            "scene".to_owned(),
+            String::new(),
+            true,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut()
+            .entity_mut(scene)
+            .insert((context, MovementPeriod::default()));
+        let mut modifier = ActivePlayerComponent::<InputModifier>::from_config(&default());
+        modifier.component = InputModifier(Some(default()));
+        app.world_mut().spawn((PrimaryUser::default(), modifier));
+        (app, scene)
+    }
+
+    /// Whether the scene is sent the input modifier by a broadcast with or without a walk target,
+    /// when a walk has or has not asked to ignore it.
+    fn modifier_is_sent(app: &mut App, scene: Entity, target: bool, ignore: bool) -> bool {
+        app.world_mut()
+            .resource_mut::<AvatarMovementInfo>()
+            .0
+            .walk_target = target.then(Vector3::default);
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .ignore_input_modifier = ignore;
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<EngineMovementControl>()
+                .ignore_input_modifier,
+            "the broadcast clears what the walk asked for"
+        );
+        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
+        let entry = &context.crdt_store.lww[&SceneComponentId::AVATAR_MOVEMENT_INFO].last_write
+            [&SceneEntityId::PLAYER];
+        let info = DclReader::new(&entry.data)
+            .read::<PbAvatarMovementInfo>()
+            .unwrap();
+        assert_eq!(info.walk_target.is_some(), target);
+        info.active_input_modifier.is_some()
+    }
+
+    #[test]
+    fn a_walk_hides_the_input_modifier_only_in_the_broadcasts_that_carry_its_target() {
+        let (mut app, scene) = broadcast_app();
+        assert!(modifier_is_sent(&mut app, scene, false, false));
+        // a scene's walk, or a console walk without the flag
+        assert!(modifier_is_sent(&mut app, scene, true, false));
+        // a console walk that ignores input modifiers, each frame it runs
+        assert!(!modifier_is_sent(&mut app, scene, true, true));
+        assert!(!modifier_is_sent(&mut app, scene, true, true));
+        // the frame it ends: it asked before it ended and cleared its target
+        assert!(modifier_is_sent(&mut app, scene, false, true));
+        assert!(modifier_is_sent(&mut app, scene, false, false));
     }
 
     fn velocity_of(app: &App, player: Entity) -> Vec3 {

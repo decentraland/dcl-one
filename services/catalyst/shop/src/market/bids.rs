@@ -202,7 +202,10 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<BidFilters, InvalidPa
 }
 
 /// Mirror bids with their status at `$1` (now); the received asset is the
-/// nft or item bid on, the sent erc20 the price.
+/// nft or item bid on, the sent erc20 the price. A bid is read only as the
+/// shape its creation requires (`listings::validate_structure`): those two
+/// assets and no other, priced in MANA (`MANA_PRICE`, which also reads a
+/// stored bid in USD-pegged MANA, a price a new bid can't have).
 const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_contract_address, t.signer AS bidder, \
         (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM t.expires_at) * 1000)::bigint AS expires_at, \
         upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, recv_erc721.token_id, \
@@ -228,7 +231,9 @@ const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_cont
       AND n.token_id = TOKEN_NUM \
  LEFT JOIN land_authz.token_right tr ON recv_erc721.token_id IS NOT NULL AND LAND_CONTRACT AND tr.token_address = recv.contract_address AND tr.token_id = TOKEN_NUM \
  WHERE t.type = 'bid' AND t.expires_at > $1 AND COUNTED AND SERVED_CHAIN AND CHAIN_CURRENT \
-   AND (recv_erc721.asset_id IS NULL OR TOKEN_NUM IS NOT NULL) AND (recv_item.asset_id IS NULL OR ITEM_NUM IS NOT NULL)";
+   AND (recv_erc721.asset_id IS NULL OR TOKEN_NUM IS NOT NULL) AND (recv_item.asset_id IS NULL OR ITEM_NUM IS NOT NULL) \
+   AND MANA_PRICE \
+   AND NOT EXISTS (SELECT 1 FROM shop.trade_assets other WHERE other.trade_id = t.id AND other.id NOT IN (sent.id, recv.id))";
 
 /// The bids leg's `(id, status)` over every mirrored bid, for the index tests.
 #[cfg(test)]
@@ -253,6 +258,10 @@ fn trades_bids_scope(extra: &str) -> String {
                 crate::land_authz::LAND_SEPOLIA.land_registry,
                 crate::land_authz::LAND_SEPOLIA.estate_registry,
             ),
+        )
+        .replace(
+            "MANA_PRICE",
+            &super::listings::mana_price_sql("sent", "t.chain_id"),
         )
         .replace("COUNTED", &super::trades::counted_sql("t.", "$2"))
         .replace("SERVED_CHAIN", &super::catalog::served_chain_sql("t"))
