@@ -750,7 +750,10 @@ Delivery remains transient and at most once, as Redis pub/sub in
 A disconnect may lose hints; the existing broker reconnects and restores its
 subscriptions. There is no per-event retry, forced client closure, sequence ledger,
 or promise to replay missed bus updates. Private rings are derived from current pending state. A new friend-connectivity subscription starts
-with online friends only; community connectivity starts with live events.
+with online friends only; community connectivity starts with live events. A replica
+announces an OFFLINE for every wallet its topology held, its ONLINE announced or not,
+because a first list may have shown it. Each status is read for and sent to the wallets
+subscribed on that replica only.
 
 Community START facts are Social-owned rows in
 `social.community_voice_notifications`: the exact case-sensitive raw key, canonical

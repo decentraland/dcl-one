@@ -1057,23 +1057,28 @@ impl Db {
 
     /// Keyset pages bound recipient allocation before fan-out; the address pair indexes
     /// select one wallet's active relationships. No schema/index change is needed.
+    /// `among` keeps only those wallets.
     pub async fn connectivity_friends_page(
         &self,
         address: &str,
         after: &str,
         unblocked: bool,
+        among: Option<&[String]>,
     ) -> Result<Vec<String>, DbError> {
+        let among_condition = among.map_or("", |_| "AND friend = ANY($4)");
         let query = format!(
             "SELECT friend FROM (SELECT CASE WHEN f.address_requester = $1 THEN f.address_requested ELSE f.address_requester END AS friend \
              FROM social.friendships f WHERE f.is_active AND $1 IN (f.address_requester, f.address_requested) \
-             AND (NOT $3 OR ({BLOCKING_CONDITION}))) candidates WHERE friend > $2 ORDER BY friend LIMIT 256"
+             AND (NOT $3 OR ({BLOCKING_CONDITION}))) candidates WHERE friend > $2 {among_condition} ORDER BY friend LIMIT 256"
         );
-        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
             .bind(address.to_lowercase())
             .bind(after)
-            .bind(unblocked)
-            .fetch_all(&self.pool)
-            .await?)
+            .bind(unblocked);
+        if let Some(among) = among {
+            query = query.bind(among);
+        }
+        Ok(query.fetch_all(&self.pool).await?)
     }
 
     /// The same active/no-block rule as initial and live pages, checked for one queued recipient.
@@ -1112,20 +1117,23 @@ impl Db {
         .await?)
     }
 
-    /// The membership PK (community_id, member_address) is the stable two-column cursor.
+    /// The co-members of `address` that are in `among`. The membership PK
+    /// (community_id, member_address) is the stable two-column cursor.
     pub async fn connectivity_members_page(
         &self,
         address: &str,
         after: Option<(Uuid, String)>,
+        among: &[String],
     ) -> Result<Vec<(Uuid, String)>, DbError> {
         let (community, member) = after.unwrap_or((Uuid::nil(), String::new()));
         Ok(sqlx::query_as(
             "SELECT m.community_id, m.member_address FROM social.community_members m \
              JOIN social.communities c ON c.id = m.community_id AND c.active \
              JOIN social.community_members own ON own.community_id = m.community_id AND own.member_address = $1 \
-             WHERE m.member_address <> $1 AND (m.community_id, m.member_address) > ($2, $3) \
+             WHERE m.member_address <> $1 AND m.member_address = ANY($4) \
+               AND (m.community_id, m.member_address) > ($2, $3) \
              ORDER BY m.community_id, m.member_address LIMIT 256"
-        ).bind(address.to_lowercase()).bind(community).bind(member).fetch_all(&self.pool).await?)
+        ).bind(address.to_lowercase()).bind(community).bind(member).bind(among).fetch_all(&self.pool).await?)
     }
 
     /// One read behind every community-voice gate: the ACTIVE community's

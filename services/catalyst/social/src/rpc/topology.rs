@@ -1,7 +1,7 @@
 //! One coalescing notification worker per replica. Only four wallet operations may
 //! be in flight, each paged and deadline bounded. No task/recipient queue per frame.
 use super::State;
-use super::context::ConnectivityCursor;
+use super::context::{ConnectivityCursor, FanOut};
 use crate::comms::topology::STATUS_DELIVERY_DEADLINE;
 use crate::comms::topology::Topology;
 use crate::jobs::Jobs;
@@ -42,7 +42,7 @@ async fn run(state: &State) {
                     Ok(result) => result,
                     Err(error) => {
                         tracing::warn!(%error, "connectivity page failed; retaining cursor");
-                        (cursor, false)
+                        (cursor, FanOut::Retry)
                     }
                 }
             }
@@ -54,30 +54,35 @@ async fn run(state: &State) {
 async fn run_notifications<F, Fut>(topology: &Topology, fan: F)
 where
     F: Fn(String, bool, u64, ConnectivityCursor) -> Fut,
-    Fut: std::future::Future<Output = (ConnectivityCursor, bool)>,
+    Fut: std::future::Future<Output = (ConnectivityCursor, FanOut)>,
 {
     let mut changes = topology.changes();
     let mut retry = std::time::Duration::from_millis(250);
-    // May have reached a subset of recipients before supersession/error. Remember it
-    // conservatively until an offline fan-out completes; never lose an owed offline.
-    let mut announced = BTreeSet::<String>::new();
+    // Every wallet a snapshot held, announced yet or not: a subscriber's first list may
+    // have shown it as online. Kept until an offline fan-out completes; never lose an
+    // owed offline.
+    let mut shown = BTreeSet::<String>::new();
+    // Whose current status may have reached only some recipients, or none.
     let mut incomplete = BTreeSet::<String>::new();
     let mut progress = BTreeMap::<String, ConnectivityCursor>::new();
     loop {
         let snapshot = topology.snapshot();
-        let offline: Vec<_> = announced
+        let new: Vec<_> = snapshot.wallets.difference(&shown).cloned().collect();
+        incomplete.extend(new.iter().cloned());
+        shown.extend(new);
+        let offline: Vec<_> = shown
             .difference(&snapshot.wallets)
             .take(FANOUT_CONCURRENCY)
             .cloned()
             .collect();
-        // Finish old offline work before starting new online work. This bounds retained
-        // wallet state by one bounded frame plus at most four superseded operations.
+        // Finish old offline work before starting new online work, so that `shown` falls
+        // back to the snapshot's own wallets.
         let online = offline.is_empty();
         let batch = if online {
             snapshot
                 .wallets
                 .iter()
-                .filter(|wallet| !announced.contains(*wallet) || incomplete.contains(*wallet))
+                .filter(|wallet| incomplete.contains(*wallet))
                 .take(FANOUT_CONCURRENCY)
                 .cloned()
                 .collect::<Vec<_>>()
@@ -97,9 +102,6 @@ where
             }
             continue;
         }
-        if online {
-            announced.extend(batch.iter().cloned());
-        }
         // Both statuses may have reached only some recipients before supersession.
         incomplete.extend(batch.iter().cloned());
         let mut results = stream::iter(batch.into_iter().map(|wallet| {
@@ -113,27 +115,29 @@ where
             let operation = fan(wallet.clone(), online, generation, cursor.clone());
             async move {
                 let outcome = tokio::time::timeout(STATUS_DELIVERY_DEADLINE, operation).await;
-                let (cursor, completed) = outcome.unwrap_or((cursor, false));
-                (wallet, cursor, completed)
+                let (cursor, outcome) = outcome.unwrap_or((cursor, FanOut::Retry));
+                (wallet, cursor, outcome)
             }
         }))
         .buffer_unordered(FANOUT_CONCURRENCY);
-        let mut failed = false;
+        let mut advanced = false;
         let mut next_progress = Vec::new();
-        while let Some((wallet, cursor, completed)) = results.next().await {
-            if completed {
+        while let Some((wallet, cursor, outcome)) = results.next().await {
+            advanced |= outcome != FanOut::Retry;
+            if outcome == FanOut::Done {
                 incomplete.remove(&wallet);
                 if !online {
-                    announced.remove(&wallet);
+                    shown.remove(&wallet);
                 }
             } else {
                 next_progress.push((wallet, cursor));
-                failed = true;
             }
         }
         drop(results);
         progress.extend(next_progress);
-        if failed {
+        if advanced {
+            retry = std::time::Duration::from_millis(250);
+        } else {
             // No tight loop while SQL/profile operations are failing. Latest receipt is
             // one watch slot, and effective predicates still expire independently.
             tokio::select! {
@@ -143,8 +147,6 @@ where
             retry = retry
                 .saturating_mul(2)
                 .min(std::time::Duration::from_secs(5));
-        } else {
-            retry = std::time::Duration::from_millis(250);
         }
     }
 }
@@ -191,12 +193,12 @@ mod tests {
                         if online {
                             *recipients.lock().unwrap() = [true, true];
                             rounds.fetch_add(1, Ordering::SeqCst);
-                            (cursor, true)
+                            (cursor, FanOut::Done)
                         } else {
                             recipients.lock().unwrap()[0] = false;
                             partial.notify_one();
                             resume.notified().await;
-                            (cursor, false)
+                            (cursor, FanOut::Retry)
                         }
                     }
                 })
@@ -236,7 +238,12 @@ mod tests {
                         let page = cursor.friend_after.parse::<usize>().unwrap_or(0);
                         pages.lock().unwrap().push(page);
                         cursor.friend_after = (page + 1).to_string();
-                        (cursor, page == 2)
+                        let outcome = if page == 2 {
+                            FanOut::Done
+                        } else {
+                            FanOut::Retry
+                        };
+                        (cursor, outcome)
                     }
                 })
                 .await;
@@ -249,6 +256,36 @@ mod tests {
             settle().await;
         }
         assert_eq!(*pages.lock().unwrap(), vec![0, 1, 2]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_pages_of_a_wallet_follow_each_other_at_once() {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+        let pages = Arc::new(Mutex::new(Vec::new()));
+        let task = {
+            let (topology, pages) = (topology.clone(), pages.clone());
+            tokio::spawn(async move {
+                run_notifications(&topology, |_, _, _, mut cursor| {
+                    let pages = pages.clone();
+                    async move {
+                        let page = cursor.friend_after.parse::<usize>().unwrap_or(0);
+                        pages.lock().unwrap().push(page);
+                        cursor.friend_after = (page + 1).to_string();
+                        let outcome = if page == 2 {
+                            FanOut::Done
+                        } else {
+                            FanOut::More
+                        };
+                        (cursor, outcome)
+                    }
+                })
+                .await;
+            })
+        };
+        present(&topology, &[format!("0x{:040x}", 7)]);
+        settle().await;
+        assert_eq!(*pages.lock().unwrap(), [0, 1, 2], "no time has passed");
         task.abort();
     }
 
@@ -266,7 +303,7 @@ mod tests {
                     let events = events.clone();
                     async move {
                         events.lock().unwrap().push((wallet, online, generation));
-                        (cursor, true)
+                        (cursor, FanOut::Done)
                     }
                 })
                 .await;
@@ -342,7 +379,12 @@ mod tests {
                             topology.deliver_if_current(generation, &wallet, online, || {
                                 delivered.lock().unwrap().push((wallet.clone(), online))
                             });
-                        (cursor, complete)
+                        let outcome = if complete {
+                            FanOut::Done
+                        } else {
+                            FanOut::Retry
+                        };
+                        (cursor, outcome)
                     }
                 })
                 .await;
@@ -364,6 +406,8 @@ mod tests {
         assert_eq!(active.load(Ordering::SeqCst), 0);
         assert_eq!(peak.load(Ordering::SeqCst), 4);
         assert!(delivered.lock().unwrap().iter().all(|(_, online)| !online));
+        let told: BTreeSet<_> = delivered.lock().unwrap().iter().cloned().collect();
+        assert_eq!(told.len(), 12, "each wallet that left, announced or not");
         assert!(topology.snapshot().wallets.is_empty());
         task.abort();
     }
@@ -381,7 +425,7 @@ mod tests {
                     let events = events.clone();
                     async move {
                         events.lock().unwrap().push(online);
-                        (cursor, true)
+                        (cursor, FanOut::Done)
                     }
                 })
                 .await;
@@ -422,7 +466,7 @@ mod tests {
                     let events = events.clone();
                     async move {
                         events.lock().unwrap().push((wallet, online));
-                        (cursor, true)
+                        (cursor, FanOut::Done)
                     }
                 })
                 .await;

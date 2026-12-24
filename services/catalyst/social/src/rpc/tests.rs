@@ -545,7 +545,7 @@ async fn connectivity_friend_pages_and_delivery_predicate_revoke_blocks_in_both_
                 .unwrap()
         );
         assert_eq!(
-            db.connectivity_friends_page(&recipient, "", true)
+            db.connectivity_friends_page(&recipient, "", true, None)
                 .await
                 .unwrap(),
             vec![actor.clone()]
@@ -573,7 +573,7 @@ async fn connectivity_friend_pages_and_delivery_predicate_revoke_blocks_in_both_
                 .unwrap()
         );
         assert!(
-            db.connectivity_friends_page(&recipient, "", true)
+            db.connectivity_friends_page(&recipient, "", true, None)
                 .await
                 .unwrap()
                 .is_empty()
@@ -640,7 +640,9 @@ async fn private_messages_settings_keeps_input_order_and_schema_defaults() {
             .is_empty()
     );
     assert_eq!(
-        db.connectivity_friends_page(&me, "", true).await.unwrap(),
+        db.connectivity_friends_page(&me, "", true, None)
+            .await
+            .unwrap(),
         vec![friend.clone()],
         "a block in either direction hides the friend"
     );
@@ -1278,12 +1280,13 @@ async fn connectivity_replay_members_pages_exclude_self_and_cover_multiple_commu
             .bind(community).bind(&member).execute(&pool).await.unwrap();
         expected.insert((community, member));
     }
+    let among: Vec<String> = expected.iter().map(|(_, m)| m.clone()).collect();
     let mut cursor = None;
     let mut actual = std::collections::BTreeSet::new();
     let mut sizes = Vec::new();
     loop {
         let page = db
-            .connectivity_members_page(&me, cursor.take())
+            .connectivity_members_page(&me, cursor.take(), &among)
             .await
             .unwrap();
         if page.is_empty() {

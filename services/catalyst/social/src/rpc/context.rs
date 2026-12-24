@@ -84,6 +84,17 @@ pub(crate) struct ConnectivityCursor {
     pub friends_done: bool,
 }
 
+/// What one page of a status fan-out left to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FanOut {
+    /// Every subscribed recipient was told.
+    Done,
+    /// The next page is at the cursor.
+    More,
+    /// A newer topology replaced the status, or the page failed.
+    Retry,
+}
+
 #[derive(Clone)]
 pub struct Context(pub(super) Arc<ContextInner>);
 
@@ -618,30 +629,13 @@ impl Context {
     pub async fn fan_connectivity(&self, address: &str, status: ConnectivityStatus) {
         let generation = self.topology().snapshot().generation;
         let _ = tokio::time::timeout(crate::comms::topology::STATUS_DELIVERY_DEADLINE, async {
+            let online = status == ConnectivityStatus::Online;
             let mut cursor = ConnectivityCursor::default();
-            loop {
-                if !self.topology().deliver_if_current(
-                    generation,
-                    address,
-                    status == ConnectivityStatus::Online,
-                    || {},
-                ) {
-                    break;
-                }
-                match self
-                    .fan_topology_page(
-                        address,
-                        status == ConnectivityStatus::Online,
-                        generation,
-                        cursor,
-                    )
-                    .await
-                {
-                    Ok((_, true)) | Err(_) => break,
-                    Ok((next, false)) => {
-                        cursor = next;
-                    }
-                }
+            while let Ok((next, FanOut::More)) = self
+                .fan_topology_page(address, online, generation, cursor)
+                .await
+            {
+                cursor = next;
             }
         })
         .await;
@@ -653,7 +647,7 @@ impl Context {
         online: bool,
         generation: u64,
         mut cursor: ConnectivityCursor,
-    ) -> Result<(ConnectivityCursor, bool), crate::rpc::db::DbError> {
+    ) -> Result<(ConnectivityCursor, FanOut), crate::rpc::db::DbError> {
         let _permit = self
             .0
             .connectivity_operations
@@ -676,13 +670,19 @@ impl Context {
             .topology()
             .deliver_if_current(generation, &address, online, || {})
         {
-            return Ok((cursor, false));
+            return Ok((cursor, FanOut::Retry));
+        }
+        // A later subscriber reads this status from the topology, so the wallets
+        // subscribed now are all the recipients.
+        let subscribed = self.0.pubsub.subscribed_addresses();
+        if subscribed.is_empty() {
+            return Ok((cursor, FanOut::Done));
         }
         if !cursor.friends_done {
             let friends = self
                 .0
                 .db
-                .connectivity_friends_page(&address, &cursor.friend_after, true)
+                .connectivity_friends_page(&address, &cursor.friend_after, true, Some(&subscribed))
                 .await?;
             if let Some(last) = friends.last() {
                 // Upstream's live loop skips a connectivity update whose
@@ -690,7 +690,7 @@ impl Context {
                 let Some(mut profile) = self.0.profiles.existing_friend_profile(&address).await
                 else {
                     cursor.friends_done = true;
-                    return Ok((cursor, false));
+                    return Ok((cursor, FanOut::More));
                 };
                 // Raw topology identity authorizes and routes the actor. RPC
                 // enrichment may expose a historical profile userId alias later.
@@ -712,18 +712,18 @@ impl Context {
                             );
                         })
                     {
-                        return Ok((cursor, false));
+                        return Ok((cursor, FanOut::Retry));
                     }
                 }
                 cursor.friend_after = last.clone();
             }
             cursor.friends_done = friends.len() < 256;
-            return Ok((cursor, false));
+            return Ok((cursor, FanOut::More));
         }
         let members = self
             .0
             .db
-            .connectivity_members_page(&address, cursor.member_after.clone())
+            .connectivity_members_page(&address, cursor.member_after.clone(), &subscribed)
             .await?;
         for (community_id, member) in &members {
             if !self
@@ -745,14 +745,18 @@ impl Context {
                     );
                 })
             {
-                return Ok((cursor, false));
+                return Ok((cursor, FanOut::Retry));
             }
         }
         if let Some(last) = members.last() {
             cursor.member_after = Some(last.clone());
         }
-        let completed = members.len() < 256;
-        Ok((cursor, completed))
+        let outcome = if members.len() < 256 {
+            FanOut::Done
+        } else {
+            FanOut::More
+        };
+        Ok((cursor, outcome))
     }
 
     /// A Social disconnect ends only its pending call. Accepted media rooms
