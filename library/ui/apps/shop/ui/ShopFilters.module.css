@@ -24,6 +24,41 @@
   text-transform: uppercase;
 }
 
+/* Advanced filters: the section's caps title as a toggle, a dot once a network is picked, the chevron turning open. */
+.disclosure {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink-subtle);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.disclosure[data-selected]::after {
+  content: '';
+  order: 1;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--brand);
+}
+.chevron {
+  order: 2;
+  margin-left: auto;
+  transition: transform 120ms ease;
+}
+.disclosure[aria-expanded='true'] .chevron {
+  transform: rotate(180deg);
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .price {
   display: flex;
   flex-direction: column;

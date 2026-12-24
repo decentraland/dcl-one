@@ -310,7 +310,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
                     OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
                     OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding'
                     OR a.canonical->'shared' IS DISTINCT FROM excluded.canonical->'shared')
-             THEN (a.data - ARRAY['address','profile','method','payment','funding','source'])
+             THEN (a.data - ARRAY['address','profile','deliveryProfile','method','payment','funding','source'])
                  || jsonb_strip_nulls(jsonb_build_object('address',excluded.data->'address',
                     'method',excluded.data->'method','payment',excluded.data->'payment','funding',excluded.data->'funding'))
              ELSE a.data END

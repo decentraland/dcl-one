@@ -37,11 +37,21 @@ vi.mock("@/features/shop/detail/components/EthereumPay", () => ({
     !open ? null : !listing ? <div data-testid="ethereum-pay">kept {kept?.key}</div> : <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div>,
 }));
 
-const { PRICE } = vi.hoisted(() => ({ PRICE: "4000000000000000000000" }));
+/** `SOLD.contract`: the registry of the token the listing gives, when it isn't the LAND registry. */
+const { PRICE, SOLD } = vi.hoisted(() => ({ PRICE: "4000000000000000000000", SOLD: { contract: null as string | null } }));
 vi.mock("@/features/shop/market/lib/trades", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../market/lib/trades")>();
-  // The listing the dialog reads: the order's own trade, priced in MANA on Ethereum.
-  const trade = (id: string) => ({ id, contract: `0x${"4".repeat(40)}`, chainId: 1, sent: [], received: [{ assetType: actual.TRADE_ASSET.ERC20, amount: PRICE }] }) as unknown as Trade;
+  const { manaToken } = await import("@shop/market/lib/contracts");
+  // The listing the dialog reads: the order's own trade, that token for MANA on Ethereum.
+  const trade = (id: string) =>
+    ({
+      id,
+      type: "public_nft_order",
+      contract: `0x${"4".repeat(40)}`,
+      chainId: 1,
+      sent: [{ assetType: actual.TRADE_ASSET.ERC721, contractAddress: SOLD.contract ?? BOOK.land, tokenId: "77", extra: "" }],
+      received: [{ assetType: actual.TRADE_ASSET.ERC20, contractAddress: manaToken(1).address, amount: PRICE, extra: "", beneficiary: RESELLER }],
+    }) as unknown as Trade;
   return { ...actual, fetchTrade: vi.fn(async (id: string) => trade(id)) };
 });
 
@@ -74,6 +84,7 @@ beforeEach(() => {
   invalidateShopQueries();
   reads = {};
   replaced = false;
+  SOLD.contract = null;
 });
 
 afterEach(() => {
@@ -143,6 +154,7 @@ describe("an Estate bought from its page with a wallet", () => {
     ["trade", "isn't sold when the registry holds others", false],
   ])("through a %s, %s", async (kind, _what, asShown) => {
     listing = kind;
+    SOLD.contract = estate;
     const executor = vi.mocked(kind === "trade" ? buyTradeWithMana : executeLegacyOrder);
     executor.mockClear();
     const fingerprint = `0x${"ab".repeat(32)}` as const;

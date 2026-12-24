@@ -10,7 +10,9 @@ describe('ShopEthereumNotice', () => {
     ['estate-changed', "isn't the one this page shows"],
     ['not-in-mana', "isn't priced in MANA"],
     ['unsupported', "can't be bought with an email account"],
-    ['off', "isn't available right now"]
+    ['off', "isn't available right now"],
+    ['offer-changed', 'This offer changed since this page loaded.'],
+    ['offer-closed', "This offer isn't open any more"]
   ] satisfies [ShopEthereumNoticeReason, string][])('should say why when the reason is %s', (reason, text) => {
     const onClose = vi.fn()
     render(<ShopEthereumNotice reason={reason} onClose={onClose} />)
@@ -57,6 +59,15 @@ describe('ShopEthereumNotice', () => {
       expect(screen.getByRole('dialog', { name: "Can't send this here" })).toBeInTheDocument()
       expect(screen.getByRole('status')).toHaveTextContent("This browser can't keep track of what you send")
     })
+  })
+
+  it.each(['offer-changed', 'offer-closed'] as const)('should offer to refresh the page for an %s notice, not to try again', (reason) => {
+    const onRetry = vi.fn()
+    render(<ShopEthereumNotice reason={reason} onRetry={onRetry} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog', { name: 'Cancel your offer' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(onRetry).toHaveBeenCalledOnce()
   })
 
   it('should offer to try again when it can be read again', () => {

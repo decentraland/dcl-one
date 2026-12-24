@@ -127,7 +127,8 @@ lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
 Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
-a web link and jumping to coordinates, opened from a link in a chat message; the teleport card's loading,
+a web link and jumping to coordinates, opened from a link in a chat message, and the web link's also from a
+link on a player's profile; the teleport card's loading,
 loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
 `chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
 
@@ -1045,7 +1046,7 @@ state but a waiting one on the local user's message and in a conversation that t
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
 
-## Chat link prompts
+## Chat and profile link prompts
 
 A link in a chat message asks before it acts (`features/chat/chatLinkPrompts.tsx`): a World name before
 the realm changes, coordinates before the teleport (the card names the parcel's place, or `x,y` when there
@@ -1054,8 +1055,11 @@ link prompt shows the parsed host whole, never cut, and the parsed URL. Its "Alw
 domain" box trusts the link's scheme and host for the rest of the session: a later link with the same
 scheme and host opens without the prompt, after the same scheme checks (https only on the native HUD,
 http and https on the web). The trust lives in memory only, is never stored, and the session's sign-out
-forgets it, so the next account is asked again. Tests:
-`library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+forgets it, so the next account is asked again. A link a player put on their profile, on the passport's
+Overview and in the profile panel, asks with the same prompt and shares its trusted hosts; no host is
+trusted beforehand. Such an anchor takes its props from `lib/promptedLink.ts`, which leaves the browser no
+other way to open it. Tests, in `library/ui/apps/hud/test/hosted`: `chatLinkPrompts.test.tsx`,
+`chatLinkTrust.session.test.tsx` and `profileLinks.test.tsx`.
 
 ## User menu
 
@@ -1222,17 +1226,25 @@ Expectations:
   with `failed`. The points-of-interest list, the connected players and the parcel grid's age
   (`/v2/tiles/info` on `mapApi`) are plain fetches; `?mock=1` answers all three from fixed data
   (`fixMapPublicReads`) and reads none of them.
-- **Satellite images** use a separate public manifest. The 8×8 base chunks under the tiles come from it too: when it names a set (`"base"`, read through the node's `/satellite-maps/base/...`; on a mirror node that is the node's pinned commit) the chunks load from the node, else from the community's repository. A map draws no base chunk until the manifest has answered or the fallback deadline has passed, so none loads from the wrong place. The full map and minimap share a one-minute
-  refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts read
-  the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
+- **Satellite images** use a separate public manifest. The 8×8 base chunks under the tiles come from
+  it too: when it names a set (`"base"`, read through the node's `/satellite-maps/base/...`; on a
+  mirror node that is the node's pinned commit) the chunks load from the node, else from the
+  community's repository. A map draws no base chunk until the manifest has answered or the fallback
+  deadline has passed, so none loads from the wrong place. The full map and minimap share a
+  one-minute refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts
+  read the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
   preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
-  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
-  tile reads separately when checking the imagery offline. Both maps ask for the detail level of
-  the device px a parcel covers on screen (CSS px × `--ui-scale` × `devicePixelRatio`), and report
-  a new view only when it leaves the last one or needs another level (`nextDetailView`); each draws
-  a tile at its own rect's size. Nothing is asked before a map has measured its view, and the
-  minimap starts from none again whenever its satellite style shows again. The minimap reports once
-  a zoom ease settles (a press during an ease replaces it), and asks for its square's diagonal only while it turns with the camera.
+  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and tile
+  reads separately when checking the imagery offline. Both maps ask for the detail level of the
+  device px a parcel covers on screen (CSS px × `--ui-scale` × `devicePixelRatio`), and report a new
+  view only when it leaves the last one or needs another level (`nextDetailView`); each draws a tile
+  at its own rect's size. The minimap asks for nothing before it is laid out, and starts from no
+  view again whenever its satellite style shows again; the full map reports at once, from its
+  default size until it is measured. The minimap reports once a zoom ease settles (a press during an
+  ease replaces it), and asks for its square's diagonal only while it turns with the camera. A new
+  view re-renders only the layer that draws the tiles. It also drops the loads it does not need, so
+  its own tiles do not wait for one of the four places; an engine read cannot be cancelled and keeps
+  its place until it answers.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope

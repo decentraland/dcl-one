@@ -192,12 +192,52 @@ describe("an email account's Ethereum purchase", () => {
       await s.refresh();
       const now = s.snapshot().review;
       expect(now!.fee.max).toBeGreaterThan(seen!.fee.max);
-      expect(await s.confirmWith(ethereumWalletNow(signer.address), seen)).toBe(false);
+      const onUpdated = vi.fn();
+      expect(await s.confirmWith(ethereumWalletNow(signer.address), seen, onUpdated)).toBe(false);
+      expect(onUpdated).toHaveBeenCalledOnce();
       expect(s.snapshot()).toMatchObject({ send: null, review: now, busy: false });
       expect([signer.signed.length, chain.sent.length]).toEqual([0, 0]);
       await s.confirmWith(ethereumWalletNow(signer.address), now);
       await settle(s);
       expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should tell it too while the review is still being read again", async () => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      const seen = s.snapshot().review;
+      const reading = s.refresh();
+      const onUpdated = vi.fn();
+      expect(await s.confirmWith(ethereumWalletNow(signer.address), seen, onUpdated)).toBe(false);
+      expect(onUpdated).toHaveBeenCalledOnce();
+      await reading;
+      expect(chain.sent).toEqual([]);
+    });
+
+    it("should tell nothing of a fee when nothing was sent for another reason, or something was", async () => {
+      const onUpdated = vi.fn();
+      const refused = store(NAME, undefined, walletHeld);
+      await refused.refresh();
+      const seen = refused.snapshot().review;
+      await refused.confirmWith(null, seen, onUpdated);
+      await settle(refused);
+      expect(refused.snapshot().send).toMatchObject({ kind: "failed" });
+      // Pressed once more on the same review: it has been used.
+      await refused.confirmWith(ethereumWalletNow(signer.address), seen, onUpdated);
+      // And while it is read again, how that try ended still on screen.
+      const again = refused.refresh();
+      expect(refused.snapshot().send).toMatchObject({ kind: "failed" });
+      await refused.confirmWith(ethereumWalletNow(signer.address), seen, onUpdated);
+      await again;
+      const sent = store(NAME, undefined, walletHeld);
+      await sent.refresh();
+      const review = sent.snapshot().review;
+      const sending = sent.confirmWith(ethereumWalletNow(signer.address), review, onUpdated);
+      await sent.confirmWith(ethereumWalletNow(signer.address), review, onUpdated);
+      await sending;
+      await settle(sent);
+      expect(sent.snapshot().send).toMatchObject({ kind: "complete" });
+      expect(onUpdated).not.toHaveBeenCalled();
     });
 
     it("should send nothing it confirmed with no wallet", async () => {

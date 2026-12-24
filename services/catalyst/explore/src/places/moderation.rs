@@ -52,6 +52,7 @@ use uuid::Uuid;
 
 use super::rows::PlaceRow;
 use crate::moderation_hooks::{Channel, enqueue};
+use crate::shared::casts::len_i32;
 use crate::shared::errors::ApiError;
 
 /// The stored content-rating codes (gatsby `SceneContentRating`): `RP` is pending.
@@ -176,10 +177,11 @@ pub(super) struct Resolved {
 const RESOLVE_COLUMNS: &str = "id, world, disabled, raw->>'disabled_reason' AS disabled_reason, \
      title, base_position, world_name, content_rating, true AS active";
 
-/// A world-scene place as a world-backed row, disabled by its own overlay.
+/// A world-scene place as a world-backed row, disabled by its own overlay; its
+/// title cut to $2 characters ([`super::derive::MAX_TITLE_CHARS`]).
 const WORLD_SCENE_RESOLVE: &str = "SELECT p.identity::text AS id, true AS world, \
      COALESCE(m.disabled, false) AS disabled, m.reason AS disabled_reason, \
-     COALESCE(NULLIF(btrim(s.entity #>> '{metadata,display,title}'), ''), w.title) AS title, \
+     left(COALESCE(NULLIF(btrim(s.entity #>> '{metadata,display,title}'), ''), w.title), $2) AS title, \
      COALESCE(s.entity #>> '{metadata,scene,base}', p.parcels[1]) AS base_position, \
      p.world_name, COALESCE(m.content_rating, wm.content_rating, w.content_rating) AS content_rating, \
      p.active FROM explore.world_scene_place p \
@@ -203,6 +205,7 @@ pub(super) async fn resolve(
             if let Ok(identity) = Uuid::parse_str(id) {
                 let scene = sqlx::query_as(WORLD_SCENE_RESOLVE)
                     .bind(identity)
+                    .bind(len_i32(super::derive::MAX_TITLE_CHARS))
                     .fetch_optional(pool)
                     .await?;
                 if scene.is_some() {
@@ -500,6 +503,36 @@ pub async fn overlay(pool: &PgPool, id: &str) -> Result<Option<Value>, ApiError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notice of a World scene keeps to the title limit of the rows.
+    #[tokio::test]
+    async fn a_world_scenes_title_is_cut_as_its_row_is() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let id = Uuid::new_v4();
+        let world = format!("title-{}.dcl.eth", id.simple());
+        sqlx::query(
+            "WITH w AS (INSERT INTO worlds.worlds (name) VALUES ($1)), \
+             s AS (INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+                   VALUES ($1, 'scene', '[]', $2, '0xaa', ARRAY['1,1'], 1)) \
+             INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id) \
+             VALUES ($1, $3, ARRAY['1,1'], 'scene')",
+        )
+        .bind(&world)
+        .bind(json!({"metadata": {"scene": {"base": "1,1"}, "display": {"title": "é".repeat(600)}}}))
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let row = (resolve(&pool, &Target::Place(&id.to_string())).await)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.title.unwrap(),
+            "é".repeat(super::super::derive::MAX_TITLE_CHARS)
+        );
+    }
 
     #[test]
     fn the_rating_rule_is_the_old_routes_with_both_pending_spellings() {

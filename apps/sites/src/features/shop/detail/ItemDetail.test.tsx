@@ -1613,8 +1613,8 @@ describe("latest sales and owners", () => {
       const seen = { sales: [] as URL[], owners: [] as URL[] };
       const view = itemPage({ session, overrides: answers(seen) });
       const activity = await screen.findByTestId("item-activity");
-      expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Owners"]);
-      expect(within(activity).getByRole("tab", { name: "Owners" })).toHaveAttribute("aria-selected", "true");
+      expect(within(activity).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
+      expect(within(activity).queryByRole("tab")).toBeNull();
       expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
       expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
       view.unmount();
@@ -1636,7 +1636,7 @@ describe("latest sales and owners", () => {
       capability.on = sends;
       onTestFinished(() => void (capability.on = false));
       itemPage({ session: "web2", overrides: { ...answers({ sales: [], owners: [] }), ...item(chainId) } });
-      return () => within(screen.getByTestId("item-activity")).getAllByRole("tab").map((tab) => tab.textContent);
+      return () => within(screen.getByTestId("item-activity")).queryAllByRole("tab").map((tab) => tab.textContent);
     };
 
     it("shows the copies on sale of an item on Ethereum where it can pay for one there", async () => {
@@ -1683,7 +1683,8 @@ describe("latest sales and owners", () => {
       const shown = await tabs(chainId, sends);
       await screen.findByTestId("item-activity");
       await act(async () => {});
-      expect(shown()).toEqual(["Owners"]);
+      expect(shown()).toEqual([]);
+      expect(within(screen.getByTestId("item-activity")).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
     });
   });
 

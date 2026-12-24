@@ -9,6 +9,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, Processi
 import { OLDER_LISTINGS_TEXT } from "../emailTrading";
 import { ethereumWalletNow } from "../ethereum/capability";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
+import { useFeeUpdated } from "./feeUpdated";
 import { DialogHint, TokenAsset, tokenName } from "./tokenDialog";
 import { useEthereumAction } from "./useEthereumAction";
 
@@ -47,6 +48,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   const rents = reviewed.purchase.action.name === "allowRentals";
   const [checking, setChecking] = useState(false);
   const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: rents ? "allow-rentals" : "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking });
+  const updated = useFeeUpdated({ ready: ready && !blocked, busy: view.busy && !blocked, buying });
   // Given on an earlier opening, it may have been taken back since: it is read again, and only what that finds counts.
   const earlier = useRef(done);
   useEffect(() => {
@@ -67,11 +69,12 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
     // The wallet and the review of the press, not of when the reading ends.
     const wallet = account ? ethereumWalletNow(account) : null;
     const reviewed = view.review;
+    updated.press();
     setChecking(true);
     const needed = beforeAllow ? await beforeAllow() : true;
     if (!here.current) return;
     setChecking(false);
-    if (needed && !stopped.current) void (send === "confirmWith" ? view.confirmWith(wallet, reviewed) : view.confirmFeeWith(wallet));
+    if (needed && !stopped.current) void (send === "confirmWith" ? view.confirmWith(wallet, reviewed, updated.onUpdated) : view.confirmFeeWith(wallet));
   }
   // Waiting for its new fee it sent nothing, so what stops it takes its place there too; not of ETH being bought.
   if (screen && !(blocked && !buying && view.send?.kind === "fee-moved")) return screen;
@@ -95,6 +98,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
         </DialogHint>
         <DialogHint testId="shop-allow-older">{(rents ? OLDER_RENTALS : OLDER)[token.category] ?? OLDER_LISTINGS_TEXT}</DialogHint>
         {fee}
+        {updated.line}
         <DialogCtas stack>
           <DialogButton variant="secondary" onClick={close} disabled={view.busy}>
             Cancel

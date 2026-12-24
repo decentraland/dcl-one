@@ -373,42 +373,9 @@
   display: block;
   color: var(--dcl-transparencies-white-60);
 }
-.shop-land-steps {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 13px;
-}
-.shop-land-steps li[aria-current="step"] {
-  font-weight: 600;
-}
-.shop-land-steps li[data-done="true"] {
-  color: var(--dcl-transparencies-white-60);
-}
 .shop-land-form {
   display: grid;
   gap: var(--dcl-space-12);
-}
-.shop-land-dialog {
-  --shop-land-dialog-width: 440px;
-  width: min(var(--shop-land-dialog-width), calc(100vw - var(--dcl-space-32)));
-}
-.shop-land-dialog--listing {
-  --shop-land-dialog-width: 480px;
-}
-.shop-land-modal {
-  text-align: start;
-  display: grid;
-  gap: var(--dcl-space-16);
-  color: var(--dcl-neutrals-snow);
-}
-.shop-land-modal p {
-  margin: 0;
-  color: rgba(255,255,255,.85);
-  font-size: var(--dcl-font-size-body-sm);
-  line-height: 1.45;
 }
 .shop-land-cta-list {
   display: grid;
@@ -436,4 +403,9 @@
   .shop-land-detail {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* A plain link in a notice, in its text's color: the browser's blue can't be read on its dark fill. */
+.shop-land-note a:not([class]) {
+  color: inherit;
 }

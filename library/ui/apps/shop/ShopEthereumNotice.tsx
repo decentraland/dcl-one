@@ -28,6 +28,10 @@ export type ShopEthereumNoticeReason =
   | 'earlier-transfer'
   /** The offer to cancel couldn't be read. */
   | 'offer-unread'
+  /** The offer to cancel isn't the one the page shows. */
+  | 'offer-changed'
+  /** The offer to cancel was withdrawn, taken or expired. */
+  | 'offer-closed'
 
 export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
@@ -35,7 +39,7 @@ export type ShopEthereumNoticeProps = {
   forOffers?: boolean
   /** What couldn't start is a transfer of the token with this name: `history`, `waits` and `earlier-transfer` say so. */
   forTransfer?: string
-  /** Read it again. Without it the notice only closes. */
+  /** Read it again: the page itself for an offer that changed or closed. Without it the notice only closes. */
   onRetry?: () => void
   /** `waits` and `earlier-transfer` only: the other purchase's transaction, on the block explorer. */
   txUrl?: string | null
@@ -54,6 +58,8 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   unsupported: "This listing can't be bought with an email account.",
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
   'offer-unread': "This offer couldn't be read. Nothing was sent.",
+  'offer-changed': 'This offer changed since this page loaded. Refresh to see it as it is now.',
+  'offer-closed': "This offer isn't open any more, so nothing was sent.",
   waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.',
   'earlier-transfer':
     "You can't send it to someone else until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it. Nothing was sent for this one."
@@ -78,12 +84,14 @@ const forTransfer = (name: string): Partial<Record<ShopEthereumNoticeReason, { t
   'earlier-transfer': { title: `An earlier transfer of ${name} may still go through`, text: TEXT['earlier-transfer'] }
 })
 
+const outdated = (reason: ShopEthereumNoticeReason) => reason === 'offer-changed' || reason === 'offer-closed'
+
 const titleOf = (reason: ShopEthereumNoticeReason) =>
   reason === 'waits'
     ? 'Another purchase is on its way'
     : reason === 'earlier-transfer'
       ? 'An earlier transfer may still go through'
-      : reason === 'offer-unread'
+      : reason === 'offer-unread' || outdated(reason)
         ? 'Cancel your offer'
         : "Can't buy this here"
 
@@ -104,7 +112,7 @@ export function ShopEthereumNotice({ reason, forOffers = false, forTransfer: nam
           <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
-              {waits ? 'Check again' : 'Try again'}
+              {waits ? 'Check again' : outdated(reason) ? 'Refresh' : 'Try again'}
             </Button>
           ) : null}
           {/* "Done", not "Close": the title bar's close already has that name. */}

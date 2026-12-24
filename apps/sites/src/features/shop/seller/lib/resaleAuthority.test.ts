@@ -49,7 +49,7 @@ function fakeLocalStorage() {
 }
 
 /** The listing on sale, signed by `signer` on `venue`. */
-async function listing(venue: ContractData = MARKET, signer = owner, tokenId = "42", salt = "5a"): Promise<Trade> {
+async function listing(venue: ContractData = MARKET, signer = owner, tokenId = "42", salt = "5a", assetType: 1 | 2 = 1): Promise<Trade> {
   const trade = {
     signer: ACCOUNT,
     network: "MATIC",
@@ -57,7 +57,7 @@ async function listing(venue: ContractData = MARKET, signer = owner, tokenId = "
     type: "public_nft_order",
     checks: { uses: 1, expiration: LATER, effective: NOW - DAY, salt: `0x${salt.repeat(32)}`, contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
     sent: [{ assetType: 3, contractAddress: COLLECTION, tokenId, extra: "" }],
-    received: [{ assetType: 1, contractAddress: MANA, amount: PRICE.toString(), extra: "", beneficiary: ACCOUNT }],
+    received: [{ assetType, contractAddress: MANA, amount: PRICE.toString(), extra: "", beneficiary: ACCOUNT }],
   } as const;
   const signature = await signer.signTypedData(tradeTypedData({ ...trade, checks: { ...trade.checks, externalChecks: [] }, sent: [...trade.sent], received: [...trade.received] }, venue) as Parameters<typeof owner.signTypedData>[0]);
   return { ...trade, checks: { ...trade.checks, externalChecks: [] }, sent: [...trade.sent], received: [...trade.received], signature, id: "trade-1", contract: venue.address };
@@ -126,6 +126,7 @@ const listOf = (o: { venue?: ContractData; price?: bigint; uses?: number; tokenI
 const reviewedOf = (old: Trade) => ({
   venue: old.contract,
   priceWei: PRICE,
+  usdPegged: false,
   expiration: onChainTrade(old, ACCOUNT).checks.expiration,
   cancellation: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChainTrade(old, ACCOUNT)]] }),
 });
@@ -313,7 +314,20 @@ describe.each(WALLETS)("when an email account signed in with %s re-prices its li
     const old = await listing();
     const cheaper = reviewResale(editReview(old, { current: { ...reviewedOf(old), priceWei: PRICE - 1n } }), () => true)!;
     await expect(ask(webShop(), bound(cancelOf(old).intent, cheaper), cancelOf(old).typed)).rejects.toMatchObject({ code: 4100 });
+    const inDollars = reviewResale(editReview(old, { current: { ...reviewedOf(old), usdPegged: true } }), () => true)!;
+    await expect(ask(webShop(), bound(cancelOf(old).intent, inDollars), cancelOf(old).typed)).rejects.toMatchObject({ code: 4100 });
     expect(signer.signed()).toBe(0);
+  });
+
+  it("should cancel a listing priced in dollars only when it was reviewed in dollars", async () => {
+    const signer = signIn(wallet);
+    const old = await listing(MARKET, owner, "42", "5a", 2);
+    const inMana = reviewResale(editReview(old), () => true)!;
+    await expect(ask(webShop(), bound(cancelOf(old).intent, inMana), cancelOf(old).typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+    const inDollars = reviewResale(editReview(old, { current: { ...reviewedOf(old), usdPegged: true } }), () => true)!;
+    await expect(ask(webShop(), bound(cancelOf(old).intent, inDollars), cancelOf(old).typed)).resolves.toBe("0x1234");
+    expect(signer.signed()).toBe(1);
   });
 
   it("should cancel no other listing on the same terms: another salt, or the same trade under another signature", async () => {
