@@ -198,7 +198,8 @@ enum Probe {
     Invalid,
     /// The grant reads now, or the answer says nothing about it.
     Other,
-    /// The node did not answer: why the read was refused is still unknown.
+    /// The node did not answer, or answered 429 or 5xx: why the read was refused is still
+    /// unknown.
     NoAnswer,
 }
 
@@ -246,9 +247,7 @@ fn grant_client(ipfs: &IpfsResource) -> reqwest::Client {
         static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
         CLIENT
             .get_or_init(|| {
-                platform::http_client_builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
+                crate::signed_service::build(platform::http_client_builder())
                     .expect("a client with no redirects builds")
             })
             .clone()
@@ -574,7 +573,8 @@ async fn obtain(
     precheck: bool,
     mut offset: Option<i64>,
 ) -> Result<Granted, PreviewFailureReason> {
-    preview_grant::supported(&wallet)
+    let now = local_seconds().floor() as i64 + offset.unwrap_or(0);
+    preview_grant::supported(&wallet, now)
         .await
         .map_err(|e| reason_of(&e))?;
     let collection =
@@ -669,9 +669,15 @@ async fn probe(client: reqwest::Client, base_url: String) -> Probe {
     let Ok(response) = platform::TracedJsonResponse::send(request).await else {
         return Probe::NoAnswer;
     };
-    if response.status().as_u16() != 401 {
+    let status = response.status().as_u16();
+    if status != 401 {
         response.discard();
-        return Probe::Other;
+        // a node too busy or broken to answer says nothing about the grant either
+        return if status == 429 || status >= 500 {
+            Probe::NoAnswer
+        } else {
+            Probe::Other
+        };
     }
     match response.body_prefix(PROBE_BODY).await {
         Ok(body) => probe_reason(&body),

@@ -5523,7 +5523,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (emote != null && emote.slot !== slot) {
       track('equipped_emote', {
         item_id: urn,
-        is_base: !urn.startsWith('urn:') || urn.startsWith('urn:decentraland:off-chain:'),
+        is_base: emote.draft !== true && (!urn.startsWith('urn:') || urn.startsWith('urn:decentraland:off-chain:')),
         name: emote.name,
         emote_index: slot,
         source: 'backpack'

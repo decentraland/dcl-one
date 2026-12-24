@@ -14130,7 +14130,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "bd69d9be6ca589cb73098a8b4510d550ddfc5640cd340720268e9cef67279225"
+      "sha256": "737526e47307aafc653e41d9f82b72db676c36f4252bf806f37134d4248e068e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -14162,7 +14162,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "250dd9c2254771acf53f6f18b1b851866af7e0e1d923e6ddf20daeec967f2fea"
+      "sha256": "13605ba89854c4313f51368c382cc2fd57c79b1228e65f06e4cfe3f58309aaf1"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14298,7 +14298,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "3c1c164d04341318d943f4342e14e25473a3a0fee7b686e26dbd9e55bb0971af"
+      "sha256": "9c528c511b04ad355838a3d8288a5475671ab73e1c49981f73b3e4694589e29b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14486,7 +14486,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "575c2a4076697b296ea1a6e11a10c117b39430379fc7c22266c7a057306de6b2"
+      "sha256": "961b20a99f363ffe2990063ea883f607a2e6cd5c5055b126ea69c20cd455c8db"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -18893,7 +18893,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "aa8aff8f96b264753c3c3c894a7f8b3cd246d48304cd221df0d52d1745ac904b"
+      "sha256": "5ebf8381745cfa442f3f1503f369acb783c3ec255ff6aab28d28e21573447221"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",

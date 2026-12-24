@@ -162,10 +162,15 @@ fn login_expiration(payload: &str) -> Option<i64> {
         .map(|at| at.timestamp())
 }
 
-/// Whether `wallet`'s identity has the shape a grant carries, before anything is asked or signed.
-pub async fn supported(wallet: &Wallet) -> Result<(), GrantError> {
+/// Whether `wallet`'s identity has the shape a grant carries and its login still holds at `now`
+/// (Unix seconds), before anything is asked or signed.
+pub async fn supported(wallet: &Wallet, now: i64) -> Result<(), GrantError> {
     let read = wallet.0.read().await;
-    delegation(read.root_address, &read.delegates).map(|_| ())
+    let (_, delegate) = delegation(read.root_address, &read.delegates)?;
+    if login_expiration(&delegate.payload).is_some_and(|at| at <= now) {
+        return Err(GrantError::LoginExpired);
+    }
+    Ok(())
 }
 
 /// Signs a grant of `collection` from `issued` (Unix seconds) for `ttl` seconds with `wallet`'s
@@ -362,6 +367,11 @@ mod tests {
         );
         assert!(matches!(
             built(&wallet, collection, issued, ttl),
+            Err(GrantError::LoginExpired)
+        ));
+        // checked before the access request too, which an expired login would get refused
+        assert!(matches!(
+            async_std::task::block_on(supported(&wallet, i64::from(issued))),
             Err(GrantError::LoginExpired)
         ));
     }

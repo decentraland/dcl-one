@@ -145,6 +145,8 @@ let failures: SelfPreviewFailure[] = []
 let loading: Promise<void> | null = null
 // the collections of the load under way, which a failure meanwhile leaves out
 let landing: { next: Loaded[]; failed: SelfPreviewFailure[] } | null = null
+// what the last finished load left, so a run that changes it tells the page; null before the first
+let lastOutcome: string | null = null
 let generation = 0
 let changed: (() => void) | null = null
 // data URLs by item id and thumbnail hash, so an edited thumbnail is read again
@@ -172,6 +174,7 @@ function reset(): void {
   failures = []
   loading = null
   landing = null
+  lastOutcome = null
   thumbnails.clear()
   fetchingThumbnails.clear()
   thumbnailFailures.clear()
@@ -218,6 +221,8 @@ function fail(id: string, reason: SelfPreviewFailure['reason']): boolean {
   drop(gone)
   loaded = loaded.filter((c) => c !== gone)
   failures = [...failures.filter((f) => f.collectionId !== id), failure]
+  // the builder may answer again: the next query loads it
+  if (reason === 'unavailable') loading = null
   return true
 }
 
@@ -260,7 +265,7 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
 
 /** Loads the session's builder collections once per account, one after another in launch order;
  *  nothing while no player is signed in. A load with an unavailable collection runs again on the
- *  next call. */
+ *  next call, for the collections not loaded yet, and tells the page when that changes them. */
 export async function loadBuilderCollections(session: BuilderSession): Promise<void> {
   const ids = session.builderCollections
   if (ids.length === 0) return
@@ -277,6 +282,11 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
     const load = { next: [] as Loaded[], failed: [] as SelfPreviewFailure[] }
     landing = load
     for (const id of ids) {
+      const kept = loaded.find((c) => c.id === id)
+      if (kept != null) {
+        load.next.push(kept)
+        continue
+      }
       const result = builder == null ? { collectionId: id, reason: 'unavailable' as const } : await loadOne(builder, id, started)
       if (result == null || started !== generation) return
       if ('reason' in result) load.failed.push(result)
@@ -290,6 +300,14 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
     loaded = load.next
     failures = ids.flatMap((id) => load.failed.find((f) => f.collectionId === id) ?? [])
     if (failures.some((f) => f.reason === 'unavailable')) loading = null
+    const outcome = JSON.stringify([loaded.map((c) => c.id), failures])
+    const news = lastOutcome != null && outcome !== lastOutcome
+    lastOutcome = outcome
+    // only on a difference: each listener queries again, which would otherwise loop
+    if (news) {
+      changed?.()
+      draftsChanged()
+    }
   })()
   await loading
 }

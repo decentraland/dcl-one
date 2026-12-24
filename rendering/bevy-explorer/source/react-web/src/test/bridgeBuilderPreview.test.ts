@@ -409,6 +409,23 @@ describe('after registration', () => {
     expect(builder.builderFailures()).toEqual([])
   })
 
+  it('loads again only the collections not loaded, and tells the page when that changes them', async () => {
+    const { builder } = await load(NONE)
+    let changes = 0
+    builder.registerBuilderPreview(() => changes++)
+    // C1 answers once: listing it again would fail it
+    builderAnswers({
+      [`/v1/collections/${C1}/items`]: [listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C2}/items`]: [err(503), listing(wearable(ITEM_B, 'Shirt'))]
+    })
+    await builder.loadBuilderCollections(on(C1, C2))
+    expect(builder.builderFailures()).toEqual([{ collectionId: C2, reason: 'unavailable' }])
+    expect(changes).toBe(0)
+    expect((await builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.name)).toEqual(['Hat', 'Shirt'])
+    expect(builder.builderFailures()).toEqual([])
+    expect(changes).toBe(1)
+  })
+
   it('keeps a draft emote with no rarity out of the base emotes', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing({ ...emote(ITEM_E), rarity: null }) })
