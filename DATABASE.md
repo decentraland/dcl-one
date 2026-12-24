@@ -6517,6 +6517,11 @@ recreated that physical room after a successful delete. The existing
 physical name. Expect growth with conversation count and monitor relation
 size. Deleting revision keys while delayed effects refer to them risks
 mistaking old work for the current revision.
+A kick deletes one member's row. Each wallet's join webhook in a community room
+reads its own row for that exact generation (one primary-key probe) and removes
+a participant without one.
+Credentials are answered only after the row commits, so a member who was not
+kicked, or who joined the chat again, has it.
 A generated intent stores its UUID in `room_id` and original community or call
 ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
 outside a transaction and successful completion removes only its own revision.

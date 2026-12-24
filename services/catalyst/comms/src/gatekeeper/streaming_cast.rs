@@ -1943,7 +1943,8 @@ pub async fn refuse_on_join(
 }
 
 /// Removes a wallet that `/get-scene-adapter` would refuse now in a Genesis
-/// scene room. `revocation::sweep` covers the rooms of a World.
+/// scene room, or one without a seat in its community voice room.
+/// `revocation::sweep` covers the rooms of a World.
 async fn refuse_player(state: &CommsState, room: &str, identity: &str) -> Result<bool, ApiError> {
     let Some(wallet) = crate::shared::livekit::address_from_identity(identity)
         .and_then(|wallet| Address::parse(&wallet).ok())
@@ -1965,7 +1966,16 @@ async fn refuse_player(state: &CommsState, room: &str, identity: &str) -> Result
                     .await?
                     .is_some()
         }
-        _ => false,
+        _ => match crate::rooms::community_room_parts(room) {
+            // Credentials are answered only once the seat is stored.
+            Some((community, generation)) => {
+                !state
+                    .voice_db
+                    .has_community_seat(community, generation, &wallet)
+                    .await?
+            }
+            None => false,
+        },
     };
     if refused {
         state

@@ -923,6 +923,24 @@ impl VoiceDb {
         Ok(())
     }
 
+    /// Whether `address` is a member of the exact physical room.
+    pub(in crate::gatekeeper) async fn has_community_seat(
+        &self,
+        community_id: CommunityId,
+        generation: Option<Uuid>,
+        address: &Address,
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM social.community_voice_chat_users
+             WHERE community_id=$1 AND address=$2 AND room_generation IS NOT DISTINCT FROM $3)",
+        )
+        .bind(community_id)
+        .bind(address)
+        .bind(generation)
+        .fetch_one(&self.pool)
+        .await
+    }
+
     /// Select the exact media target as part of removal. Even a participant
     /// missing from SQL can still need removal from the current provider room.
     pub(super) async fn remove_community_user(

@@ -5256,6 +5256,80 @@ async fn a_players_join_is_not_refused_without_a_ban_to_read() {
     assert_eq!(pending, 1);
 }
 
+/// The join guard removes whoever has no seat in that exact room, as after a
+/// kick; a seated member stays, and so does a kicked one who joined the chat
+/// again.
+#[tokio::test]
+async fn a_community_voice_member_without_a_seat_is_refused_on_join() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let (moderator, member) = (random_key(), random_key());
+    let [moderator, member] =
+        [&moderator, &member].map(|key| Address::parse(&address_of(key)).unwrap());
+    for generations in [false, true] {
+        if generations {
+            sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let community = crate::CommunityId::from_uuid(Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO social.communities(id,name,owner_address) VALUES($1,'voice seats',$2)",
+        )
+        .bind(community)
+        .bind(&moderator)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let voice = &h.state.voice_db;
+        for (wallet, is_moderator) in [(&moderator, true), (&member, false)] {
+            voice
+                .join_user_to_community_room(community, wallet, is_moderator)
+                .await
+                .unwrap();
+        }
+        let room = voice.community_room(community).await.unwrap();
+        assert_eq!(room.contains(':'), generations);
+        for (wallet, sid) in [(&moderator, "PA_a"), (&member, "PA_a"), (&member, "PA_b")] {
+            assert_eq!(
+                participant_joins(&h, &room, wallet.as_str(), json!({}), sid).await,
+                (StatusCode::OK, true),
+                "{room} {sid}"
+            );
+        }
+
+        let target = axum::extract::Path((community.to_string(), member.as_str().to_owned()));
+        let _ = crate::gatekeeper::voice::community_kick_player(
+            axum::extract::State(h.state.clone()),
+            target,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            participant_joins(&h, &room, member.as_str(), json!({}), "PA_c").await,
+            (StatusCode::OK, false),
+            "{room}"
+        );
+        assert_eq!(
+            h.livekit.connected(&room),
+            vec![moderator.as_str().to_owned()]
+        );
+
+        voice
+            .join_user_to_community_room(community, &member, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            participant_joins(&h, &room, member.as_str(), json!({}), "PA_d").await,
+            (StatusCode::OK, true),
+            "{room}"
+        );
+    }
+}
+
 /// A platform-banned wallet holds no Cast authority: the presenter routes
 /// refuse a banned scene admin as the stream link does, before the admin
 /// decision, and change nothing.
