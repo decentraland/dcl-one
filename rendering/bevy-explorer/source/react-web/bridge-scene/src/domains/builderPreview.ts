@@ -10,7 +10,7 @@ import { HttpError, serviceBase, signedBody } from '../http'
 import { identity } from '../identity'
 import { relay, waitMs } from '../system-helpers'
 import { dropDefs, primeDefs, type ItemDef } from './collections'
-import type { PreviewItem, PreviewItemKind } from '@explorer-core/engine/generated'
+import type { PreviewItem, PreviewItemKind, SelfPreviewOptions } from '@explorer-core/engine/generated'
 import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
 
 const AUDIO = /\.(mp3|ogg)$/i
@@ -30,20 +30,23 @@ export type BuilderItem = {
   contents?: unknown
 }
 
-/** A draft as the Backpack lists it. */
+/** The session's builder collections and whether the engine sends their builder a grant. */
+export type BuilderSession = Pick<SelfPreviewOptions, 'builderCollections' | 'builderTrusted'>
+
+/** A draft as the Backpack lists it; a draft with no rarity has none. */
 export type Draft = {
   urn: string
   kind: PreviewItemKind
   name: string
   description?: string
-  rarity: string
+  rarity?: string
   category: string
   isSmart: boolean
   def: ItemDef
 }
 
-/** A draft before the engine names its urn. */
-type Unnamed = Omit<Draft, 'urn' | 'def'> & { def: Omit<ItemDef, 'id'> }
+/** A draft before the engine names its urn and tells whether it is smart. */
+type Unnamed = Omit<Draft, 'urn' | 'def' | 'isSmart'> & { def: Omit<ItemDef, 'id'> }
 
 type Mapped = { item: PreviewItem; draft: Unnamed; thumbnailHash?: string }
 
@@ -83,10 +86,10 @@ export function mapItem(raw: BuilderItem): Mapped | null {
 
   const name = text(raw.name) ?? ''
   const description = text(raw.description)
-  const rarity = text(raw.rarity) ?? 'base'
+  const rarity = text(raw.rarity)
   const thumbnailFile = text(raw.thumbnail)
   const category = text(data.category) ?? 'unknown'
-  const common = { name, description: description ?? '', thumbnail: thumbnailFile ?? '', rarity, i18n: [{ code: 'en', text: name }] }
+  const common = { name, description: description ?? '', thumbnail: thumbnailFile ?? '', ...(rarity != null ? { rarity } : {}), i18n: [{ code: 'en', text: name }] }
 
   let metadata: object
   let defData: ItemDef['data']
@@ -118,7 +121,6 @@ export function mapItem(raw: BuilderItem): Mapped | null {
     defData = { representations }
   }
   const json = JSON.stringify(metadata)
-  const isSmart = files.some(([file]) => file.toLowerCase() === 'scene.json' || file.toLowerCase().endsWith('/scene.json'))
   return {
     item: { kind, id: id.toLowerCase(), metadata: json, contents: files },
     thumbnailHash: thumbnailFile != null ? contents[thumbnailFile] : undefined,
@@ -128,7 +130,6 @@ export function mapItem(raw: BuilderItem): Mapped | null {
       description,
       rarity,
       category,
-      isSmart,
       def: { name, rarity, thumbnail: thumbnailFile, data: { ...defData, category } }
     }
   }
@@ -142,6 +143,8 @@ async function listItems(builder: string, id: string): Promise<BuilderItem[]> {
 let loaded: Loaded[] = []
 let failures: SelfPreviewFailure[] = []
 let loading: Promise<void> | null = null
+// the collections of the load under way, which a failure meanwhile leaves out
+let landing: { next: Loaded[]; failed: SelfPreviewFailure[] } | null = null
 let generation = 0
 let changed: (() => void) | null = null
 // data URLs by item id and thumbnail hash, so an edited thumbnail is read again
@@ -149,9 +152,12 @@ const thumbnails = new Map<string, string | null>()
 const fetchingThumbnails = new Map<string, Promise<void>>()
 // failed reads by key: a picture is read again a while later until it has failed this often
 const thumbnailFailures = new Map<string, number>()
-const retryingThumbnails = new Set<string>()
-const THUMBNAIL_TRIES = 3
-const THUMBNAIL_RETRY_MS = 10_000
+// pictures to read again, together, when the retry wait ends
+const retryingThumbnails = new Map<string, Kept>()
+let retryWaiting = false
+// the engine signs a refused grant again up to three times, 30 s apart; a picture outlasts that
+const THUMBNAIL_TRIES = 4
+const THUMBNAIL_RETRY_MS = 30_000
 const primed = new Set<string>()
 
 // whether the session named builder collections, known before the first player signs in
@@ -165,10 +171,12 @@ function reset(): void {
   loaded = []
   failures = []
   loading = null
+  landing = null
   thumbnails.clear()
   fetchingThumbnails.clear()
   thumbnailFailures.clear()
   retryingThumbnails.clear()
+  retryWaiting = false
 }
 
 identity.onChange(() => {
@@ -185,9 +193,32 @@ identity.onPlayer(() => {
   for (const listener of draftsChangedListeners) listener()
 })
 
-function fail(id: string, reason: SelfPreviewFailure['reason']): void {
-  loaded = loaded.filter((c) => c.id !== id)
-  failures = [...failures.filter((f) => f.collectionId !== id), { collectionId: id, reason }]
+/** Forgets a collection's drafts, so an equipped one no longer resolves. */
+function drop(collection: Loaded): void {
+  const urns = collection.mapped.map((m) => m.draft.urn)
+  for (const urn of urns) primed.delete(urn)
+  dropDefs('wearables', urns)
+  dropDefs('emotes', urns)
+}
+
+/** Whether the failure is news: the collection was loaded, or is being loaded. */
+function fail(id: string, reason: SelfPreviewFailure['reason']): boolean {
+  const failure = { collectionId: id, reason }
+  if (landing != null) {
+    const inLoad = landing.next.find((c) => c.id === id)
+    if (inLoad != null) {
+      drop(inLoad)
+      landing.next = landing.next.filter((c) => c !== inLoad)
+      landing.failed.push(failure)
+      return false
+    }
+  }
+  const gone = loaded.find((c) => c.id === id)
+  if (gone == null) return false
+  drop(gone)
+  loaded = loaded.filter((c) => c !== gone)
+  failures = [...failures.filter((f) => f.collectionId !== id), failure]
+  return true
 }
 
 function prime(collection: Loaded): void {
@@ -207,10 +238,12 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
   if (started !== generation) return null
   let urns: Partial<Record<string, string>>
+  let smart: Set<string>
   try {
     const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
     if (result?.status === 'failed') return { collectionId: id, reason: result.reason }
     urns = result?.urns ?? {}
+    smart = new Set(result?.smart ?? [])
   } catch (e) {
     console.error('[builderPreview] the engine refused a collection', String(e))
     return { collectionId: id, reason: 'unavailable' }
@@ -218,7 +251,7 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   // the engine names each item it kept; one it left out has no urn
   const kept = mapped.flatMap((m): Kept[] => {
     const urn = urns[m.item.id]
-    return urn == null ? [] : [{ ...m, draft: { ...m.draft, urn, def: { ...m.draft.def, id: urn } } }]
+    return urn == null ? [] : [{ ...m, draft: { ...m.draft, urn, isSmart: smart.has(m.item.id), def: { ...m.draft.def, id: urn } } }]
   })
   const left = listed.length - kept.length
   if (left > 0) console.log(`[builderPreview] ${left} item(s) of a collection can't be previewed`)
@@ -226,33 +259,37 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
 }
 
 /** Loads the session's builder collections once per account, one after another in launch order;
- *  nothing while no player is signed in. */
-export async function loadBuilderCollections(ids: string[]): Promise<void> {
+ *  nothing while no player is signed in. A load with an unavailable collection runs again on the
+ *  next call. */
+export async function loadBuilderCollections(session: BuilderSession): Promise<void> {
+  const ids = session.builderCollections
   if (ids.length === 0) return
   asked = true
   if (getPlayer()?.userId == null) return
   loading ??= (async () => {
     const started = generation
     // a builder the engine sends no grant to gets no signed listing either: it could replay it
-    const trusted = (await BevyApi.getSelfPreview?.().catch(() => null))?.builderTrusted === true
-    if (BevyApi.setPreviewCollection == null || !trusted) {
+    if (BevyApi.setPreviewCollection == null || !session.builderTrusted) {
       failures = ids.map((collectionId) => ({ collectionId, reason: 'unavailable' }))
       return
     }
     const builder = await serviceBase('builderApi').catch(() => null)
-    const next: Loaded[] = []
-    const failed: SelfPreviewFailure[] = []
+    const load = { next: [] as Loaded[], failed: [] as SelfPreviewFailure[] }
+    landing = load
     for (const id of ids) {
       const result = builder == null ? { collectionId: id, reason: 'unavailable' as const } : await loadOne(builder, id, started)
       if (result == null || started !== generation) return
-      if ('reason' in result) failed.push(result)
+      if ('reason' in result) load.failed.push(result)
       else {
         prime(result)
-        next.push(result)
+        load.next.push(result)
       }
     }
-    loaded = next
-    failures = failed
+    landing = null
+    for (const old of loaded) if (!load.next.some((c) => c.id === old.id)) drop(old)
+    loaded = load.next
+    failures = ids.flatMap((id) => load.failed.find((f) => f.collectionId === id) ?? [])
+    if (failures.some((f) => f.reason === 'unavailable')) loading = null
   })()
   await loading
 }
@@ -270,65 +307,86 @@ function withThumbnail(m: Kept): Draft {
   return m.draft
 }
 
-/** Asks the engine for the pictures `mapped` lacks, a few at a time; a late one sends the lists
- *  again. */
+function draftsChanged(): void {
+  for (const listener of draftsChangedListeners) listener()
+}
+
+/** Reads the failed pictures again after a wait, all at once; the lists are sent again once if any
+ *  arrived. */
+function retryThumbnail(key: string, m: Kept, started: number): void {
+  retryingThumbnails.set(key, m)
+  if (retryWaiting) return
+  retryWaiting = true
+  void waitMs(THUMBNAIL_RETRY_MS).then(async () => {
+    if (started !== generation) return
+    retryWaiting = false
+    const due = [...retryingThumbnails.values()]
+    retryingThumbnails.clear()
+    await fetchThumbnails(due)
+    if (started === generation && due.some((d) => thumbnails.get(thumbnailKey(d)) != null)) draftsChanged()
+  })
+}
+
+/** Asks the engine for the pictures `mapped` lacks, a few at a time, and waits for those another
+ *  query is already reading. */
 async function fetchThumbnails(mapped: Kept[]): Promise<void> {
   const read = BevyApi.getPreviewThumbnail
   if (read == null) return
   const started = generation
-  const missing = mapped.filter((m) => {
+  const reading: Array<Promise<void>> = []
+  // every key is marked before the first read, so a query meanwhile waits for it instead
+  const missing: Array<{ m: Kept; key: string; settle: () => void; marker: Promise<void> }> = []
+  for (const m of mapped) {
     const key = thumbnailKey(m)
-    return m.thumbnailHash != null && !thumbnails.has(key) && !fetchingThumbnails.has(key) && !retryingThumbnails.has(key)
-  })
+    const inFlight = fetchingThumbnails.get(key)
+    if (inFlight != null) reading.push(inFlight)
+    if (m.thumbnailHash == null || thumbnails.has(key) || inFlight != null || retryingThumbnails.has(key)) continue
+    let settle = (): void => {}
+    const marker = new Promise<void>((resolve) => (settle = resolve))
+    fetchingThumbnails.set(key, marker)
+    missing.push({ m, key, settle, marker })
+  }
+  const failed = (key: string, m: Kept): void => {
+    // another read may have got it meanwhile
+    if (thumbnails.get(key) != null) return
+    const failures = (thumbnailFailures.get(key) ?? 0) + 1
+    thumbnailFailures.set(key, failures)
+    if (failures >= THUMBNAIL_TRIES) thumbnails.set(key, null)
+    else retryThumbnail(key, m, started)
+  }
   let next = 0
   const worker = async (): Promise<void> => {
-    while (next < missing.length && started === generation) {
-      const m = missing[next++]
-      const key = thumbnailKey(m)
-      const failed = (): void => {
-        // another read may have got it meanwhile
-        if (thumbnails.get(key) != null) return
-        const failures = (thumbnailFailures.get(key) ?? 0) + 1
-        thumbnailFailures.set(key, failures)
-        if (failures >= THUMBNAIL_TRIES) {
-          thumbnails.set(key, null)
-          return
+    while (next < missing.length) {
+      const { m, key, settle, marker } = missing[next++]
+      if (started === generation) {
+        try {
+          // the engine answers null when it could not read the picture, so it counts as a failure
+          const url = await read(m.item.id)
+          if (started === generation) {
+            if (typeof url === 'string' && url.startsWith('data:image/')) thumbnails.set(key, url)
+            else failed(key, m)
+          }
+        } catch {
+          if (started === generation) failed(key, m)
         }
-        retryingThumbnails.add(key)
-        void waitMs(THUMBNAIL_RETRY_MS).then(async () => {
-          if (started !== generation) return
-          retryingThumbnails.delete(key)
-          await fetchThumbnails([m])
-          if (started === generation && thumbnails.get(key) != null) for (const listener of draftsChangedListeners) listener()
-        })
       }
-      // the engine answers null when it could not read the picture, so it counts as a failure
-      const fetching = read(m.item.id)
-        .then((url) => {
-          if (started !== generation) return
-          if (typeof url === 'string' && url.startsWith('data:image/')) thumbnails.set(key, url)
-          else failed()
-        })
-        .catch(() => {
-          if (started === generation) failed()
-        })
-        .finally(() => fetchingThumbnails.delete(key))
-      fetchingThumbnails.set(key, fetching)
-      await fetching
+      // a reset meanwhile may have marked this key for the next account
+      if (fetchingThumbnails.get(key) === marker) fetchingThumbnails.delete(key)
+      settle()
     }
   }
-  await Promise.all(Array.from({ length: Math.min(THUMBNAILS_AT_ONCE, missing.length) }, worker))
+  await Promise.all([...reading, ...Array.from({ length: Math.min(THUMBNAILS_AT_ONCE, missing.length) }, worker)])
 }
 
 /** The drafts of `kind`, collections in launch order and items in the builder's order. Pictures not
  *  read within a short wait come later, through onDraftsChanged. */
-export async function builderDrafts(ids: string[], kind: PreviewItemKind): Promise<Draft[]> {
-  await loadBuilderCollections(ids)
+export async function builderDrafts(session: BuilderSession, kind: PreviewItemKind): Promise<Draft[]> {
+  await loadBuilderCollections(session)
   const mapped = loaded.flatMap((c) => c.mapped.filter((m) => m.draft.kind === kind))
   const started = generation
   let waited = false
   const all = fetchThumbnails(mapped).then(() => {
-    if (waited && started === generation) for (const listener of draftsChangedListeners) listener()
+    if (waited && started === generation) draftsChanged()
   })
   await Promise.race([all, waitMs(THUMBNAIL_WAIT_MS)])
   waited = true
@@ -352,10 +410,9 @@ export function registerBuilderPreview(onChange: () => void): void {
       'selfPreviewEvents',
       async () => await open(),
       (event) => {
-        if (event.kind !== 'failed' || !loaded.some((c) => c.id === event.collectionId)) return
-        fail(event.collectionId, event.reason ?? 'unavailable')
+        if (event.kind !== 'failed' || !fail(event.collectionId, event.reason ?? 'unavailable')) return
         changed?.()
-        for (const listener of draftsChangedListeners) listener()
+        draftsChanged()
       }
     )
   }

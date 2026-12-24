@@ -564,7 +564,7 @@
 }
 /* The failure adds a line: with the alert's own padding it leaves the card and covers the grid's chip. */
 .previewNoticeFailed {
-  padding-block: 4px;
+  padding-block: var(--dcl-space-4);
 }
 .outfitRow {
   display: flex;

@@ -17,7 +17,7 @@ import { bodyShapesOf, splitBodyShape } from '@explorer-core/engine/bodyShape'
 import { itemHides, type HideData } from '@explorer-core/engine/avatarHides'
 import { identity } from '../identity'
 import { previewBuilderCollections, previewWearableUrns } from './selfPreview'
-import { builderDrafts, onDraftsChanged } from './builderPreview'
+import { builderDrafts, onDraftsChanged, type BuilderSession } from './builderPreview'
 import { readAllPages, type Page } from '@explorer-core/engine/paging'
 
 // An item's shown name: its `i18n` English text when there is one, else `name`. Base wearables need it: their `name` is the item id
@@ -145,7 +145,7 @@ export async function fetchWearablesPage(
     const previewUrns = await previewWearableUrns()
     const builderCollections = await previewBuilderCollections()
     if (previewUrns != null || builderCollections != null) {
-      return await fetchSessionWearablesPage(address, previewUrns, builderCollections ?? [], p)
+      return await fetchSessionWearablesPage(address, previewUrns, builderCollections, p)
     }
   }
   const requestedFor = account
@@ -194,7 +194,7 @@ function ownedList(baseUrl: string, address: string, p: CatalogPageParams): Prom
 async function fetchSessionWearablesPage(
   address: string,
   previewUrns: string[] | null,
-  collections: string[],
+  collections: BuilderSession | null,
   p: CatalogPageParams
 ): Promise<{ items: Wearable[]; total: number; failed: boolean }> {
   const requestedFor = account
@@ -203,7 +203,7 @@ async function fetchSessionWearablesPage(
   const worn = wornUrns()
   const categories = new Set([...(p.category != null && p.category !== 'all' ? [p.category] : []), ...(p.categories ?? [])])
   const search = p.search?.trim().toLowerCase() ?? ''
-  const drafts = (collections.length > 0 ? await builderDrafts(collections, 'wearable') : []).filter(
+  const drafts = (collections != null ? await builderDrafts(collections, 'wearable') : []).filter(
     (d) =>
       (categories.size === 0 || categories.has(d.category)) &&
       (search === '' || d.name.toLowerCase().includes(search)) &&
@@ -214,7 +214,7 @@ async function fetchSessionWearablesPage(
       urn: d.urn,
       name: d.name,
       description: d.description,
-      rarity: d.rarity,
+      rarity: d.rarity ?? 'base',
       category: d.category,
       thumbnail: d.def.thumbnailUrl,
       equipped: worn.includes(d.urn),

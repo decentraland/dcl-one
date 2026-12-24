@@ -137,5 +137,6 @@ describe('failureNotice', () => {
     expect(failureNotice([failure('not-found'), failure('clock')])).toBe("Check your device's date and time, then reopen the preview.")
     expect(failureNotice([failure('wallet-unsupported')])).toBe("Preview isn't available for this wallet type.")
     expect(failureNotice([failure('wallet-unsupported'), failure('clock')])).toBe("Check your device's date and time, then reopen the preview.")
+    expect(failureNotice([failure('not-found'), failure('login-expired')])).toBe('Your sign-in has expired. Sign in again, then reopen the preview.')
   })
 })

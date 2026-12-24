@@ -43,7 +43,7 @@ import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { BackpackModal } from './BackpackModal'
 import { OutfitSlotCard } from './OutfitSlotCard'
-import { orderEmotes } from './emoteOrder'
+import { isBase, orderEmotes } from './emoteOrder'
 import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
@@ -533,7 +533,7 @@ export function BackpackPage({
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
   const emoteItems = useMemo(
-    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
+    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || !isBase(e))), sortBy, sortDir),
     [emotes.list, query, collectiblesOnly, sortBy, sortDir]
   )
   const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))

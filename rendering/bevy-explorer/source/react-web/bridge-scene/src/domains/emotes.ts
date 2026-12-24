@@ -18,7 +18,7 @@ import { currentLook, editLook } from './avatarDraft'
 import { identity } from '../identity'
 import { BASE_EMOTE_PREFIX, BASE_EMOTES, lookSlots } from './emoteSlots'
 import { previewBuilderCollections, previewEmoteUrns } from './selfPreview'
-import { builderDrafts, onDraftsChanged } from './builderPreview'
+import { builderDrafts, onDraftsChanged, type BuilderSession } from './builderPreview'
 
 // getPlayer().emotes stores base emotes by SHORT name ("handsair"), not the full off-chain urn:
 // the engine strips base emotes to their short form when it writes the profile (see the explorer's
@@ -185,7 +185,7 @@ export function registerEmotes(ctx: Ctx): void {
     // An unanswered read or lookup still lists what there is, never the owned emotes a preview
     // replaces, then rejects: the page forgets the request and asks again the next time it opens.
     let previewUrns: string[] | null
-    let builderCollections: string[] | null
+    let builderCollections: BuilderSession | null
     try {
       previewUrns = await previewEmoteUrns()
       builderCollections = await previewBuilderCollections()
@@ -196,7 +196,7 @@ export function registerEmotes(ctx: Ctx): void {
     if (previewUrns != null || builderCollections != null) {
       const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
       const drafts = (builderCollections != null ? await builderDrafts(builderCollections, 'emote') : []).map(
-        (d): Emote => ({ urn: d.urn, name: d.name, description: d.description, rarity: d.rarity, thumbnail: d.def.thumbnailUrl, slot: slotByItem.get(d.urn) })
+        (d): Emote => ({ urn: d.urn, name: d.name, description: d.description, rarity: d.rarity, draft: true, thumbnail: d.def.thumbnailUrl, slot: slotByItem.get(d.urn) })
       )
       for (const draft of drafts) seen.add(draft.urn)
       // The slots keep the player's own emotes, which the wheel and the Backpack find in this list.

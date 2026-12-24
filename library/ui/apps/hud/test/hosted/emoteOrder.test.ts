@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Emote } from '@explorer-core/engine/protocol'
-import { orderEmotes } from '../../features/backpack/emoteOrder'
+import { isBase, orderEmotes } from '../../features/backpack/emoteOrder'
 
 const owned = (id: string, rarity: string, first?: number, last = first): Emote => ({ urn: `urn:${id}`, name: id, rarity, firstAcquiredAt: first, lastAcquiredAt: last })
 const base = (id: string): Emote => ({ urn: `urn:base:${id}`, name: id, rarity: 'base' })
@@ -21,6 +21,12 @@ describe('the emotes grid order', () => {
     const undated = [owned('none', 'epic'), owned('dated', 'epic', 100)]
     expect(names(orderEmotes(undated, 'date', 'desc'))).toEqual(['dated', 'none'])
     expect(names(orderEmotes(undated, 'date', 'asc'))).toEqual(['none', 'dated'])
+  })
+
+  it('a draft with no rarity sorts with the owned emotes, not the base ones', () => {
+    const draft: Emote = { urn: 'urn:draft', name: 'draft', draft: true }
+    expect(isBase(draft)).toBe(false)
+    expect(names(orderEmotes([base('wave'), draft], 'name', 'asc'))).toEqual(['draft', 'wave'])
   })
 
   it('emotes acquired at the same time are told apart by urn', () => {

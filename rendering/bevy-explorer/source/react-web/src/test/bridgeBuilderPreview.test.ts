@@ -74,6 +74,7 @@ const ITEM_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const ITEM_E = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const BUILDER = 'https://builder.example'
 const PICTURE = 'data:image/png;base64,iVBORw0KGgo='
+const on = (...builderCollections: string[]) => ({ builderCollections, builderTrusted: true })
 
 const wearable = (id: string, name: string, category = 'hat', extra: Record<string, string> = {}) => ({
   id,
@@ -128,7 +129,7 @@ async function load(options: SelfPreviewOptions) {
     registered.push(collection)
     // as the engine answers: every item kept, by the urn it registered
     const urns = Object.fromEntries(collection.items.map((i) => [i.id, `urn:decentraland:off-chain:builder-preview:${i.id}`]))
-    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered', urns }
+    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered', urns, smart: [] }
   }
   api.BevyApi.getPreviewThumbnail = async () => PICTURE
   return {
@@ -185,7 +186,6 @@ describe('mapping builder items', () => {
     expect(metadata.data).toMatchObject({ category: 'hat', tags: [], hides: [], replaces: [] })
     expect(metadata.data.representations[0]).toMatchObject({ overrideHides: [], overrideReplaces: [], contents: ['model.glb'] })
     expect(mapped?.draft.def.thumbnailUrl).toBeUndefined()
-    expect(mapped?.draft.isSmart).toBe(false)
   })
 
   it('wraps emote data as emoteDataADR74 and adds the first audio file to each representation', async () => {
@@ -206,15 +206,35 @@ describe('mapping builder items', () => {
     expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), type: 'other' })).toBeNull()
   })
 
-  it('tells a smart wearable by its scene.json', async () => {
+  it('takes which drafts are smart from the engine', async () => {
     const { builder } = await load(NONE)
-    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { 'male/scene.json': 'bafyscene' }))?.draft.isSmart).toBe(true)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Smart', 'hat', { 'male/scene.json': 'bafyscene' }), wearable(ITEM_B, 'Hat')) })
+    const urns = Object.fromEntries([ITEM_A, ITEM_B].map((id) => [id, `urn:decentraland:off-chain:builder-preview:${id}`]))
+    answers.byCollection.set(C1, { status: 'registered', urns, smart: [ITEM_A] })
+    const drafts = await builder.builderDrafts(on(C1), 'wearable')
+    expect(drafts.map((d) => [d.name, d.isSmart])).toEqual([
+      ['Smart', true],
+      ['Hat', false]
+    ])
   })
 
   it('maps statuses to failures', async () => {
     const { builder } = await load(NONE)
     expect([401, 403, 404, 500, 0].map((status) => builder.listingFailure(status))).toEqual(['no-access', 'no-access', 'not-found', 'unavailable', 'unavailable'])
-    expect(builder.listingFailure(401, '{"ok":false,"error":"Expired signature"}')).toBe('clock')
+  })
+
+  it("reports the node's refused signature stamp as the clock, and another 401 as no access", async () => {
+    const { builder } = await load(NONE)
+    const refused = (message: string) => new http.HttpError(401, JSON.stringify({ ok: false, data: { message }, error: 'Unauthenticated' }))
+    builderAnswers({
+      [`/v1/collections/${C1}/items`]: refused('Expired signature'),
+      [`/v1/collections/${C2}/items`]: refused('Invalid signature')
+    })
+    await builder.loadBuilderCollections(on(C1, C2))
+    expect(builder.builderFailures()).toEqual([
+      { collectionId: C1, reason: 'clock' },
+      { collectionId: C2, reason: 'no-access' }
+    ])
   })
 
   it('hands the engine every item and lists only those it named', async () => {
@@ -224,8 +244,8 @@ describe('mapping builder items', () => {
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(...items) })
     const kept = Array.from({ length: 400 }, (_, n) => id(n)).filter((itemId) => itemId !== id(7))
     const urns = Object.fromEntries(kept.map((itemId) => [itemId, `urn:decentraland:off-chain:builder-preview:${itemId}`]))
-    answers.byCollection.set(C1, { status: 'registered', urns })
-    const drafts = await builder.builderDrafts([C1], 'wearable')
+    answers.byCollection.set(C1, { status: 'registered', urns, smart: [] })
+    const drafts = await builder.builderDrafts(on(C1), 'wearable')
     expect(registered[0].items).toHaveLength(400)
     expect(drafts).toHaveLength(399)
     expect(drafts.some((d) => d.urn.endsWith(id(7)))).toBe(false)
@@ -251,7 +271,7 @@ describe('loading builder collections', () => {
   it('sends no signed listing to a builder the engine does not trust', async () => {
     const { builder } = await load({ ...NONE, builderCollections: [C1], builderTrusted: false })
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
-    await builder.loadBuilderCollections([C1])
+    await builder.loadBuilderCollections({ builderCollections: [C1], builderTrusted: false })
     expect(http.signedBody).not.toHaveBeenCalled()
     expect(registered).toHaveLength(0)
     expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
@@ -264,12 +284,12 @@ describe('loading builder collections', () => {
       [`/v1/collections/${C2}/items`]: listing(wearable(ITEM_A, 'Hat'))
     })
     answers.byCollection.set(C2, { status: 'failed', reason: 'wallet-unsupported' })
-    await builder.loadBuilderCollections([C1, C2])
+    await builder.loadBuilderCollections(on(C1, C2))
     expect(builder.builderFailures()).toEqual([
       { collectionId: C1, reason: 'not-found' },
       { collectionId: C2, reason: 'wallet-unsupported' }
     ])
-    expect(await builder.builderDrafts([C1, C2], 'wearable')).toEqual([])
+    expect(await builder.builderDrafts(on(C1, C2), 'wearable')).toEqual([])
   })
 
   it('reports a collection the engine refuses as unavailable', async () => {
@@ -278,7 +298,7 @@ describe('loading builder collections', () => {
     api.BevyApi.setPreviewCollection = async () => {
       throw new Error('the session did not launch with this collection')
     }
-    await builder.loadBuilderCollections([C1])
+    await builder.loadBuilderCollections(on(C1))
     expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
   })
 
@@ -297,12 +317,12 @@ describe('loading builder collections', () => {
       if (path === `/v1/collections/${C2}/items`) return listing(wearable(ITEM_B, 'New'))
       throw new http.HttpError(500, '')
     })
-    const stale = builder.loadBuilderCollections([C1])
+    const stale = builder.loadBuilderCollections(on(C1))
     for (const listener of account.listeners) listener()
-    await builder.loadBuilderCollections([C2])
+    await builder.loadBuilderCollections(on(C2))
     release()
     await stale
-    expect((await builder.builderDrafts([C2], 'wearable')).map((d) => d.name)).toEqual(['New'])
+    expect((await builder.builderDrafts(on(C2), 'wearable')).map((d) => d.name)).toEqual(['New'])
     expect(registered.map((c) => c.collectionId)).toEqual([C2])
   })
 
@@ -358,6 +378,45 @@ describe('loading builder collections', () => {
 })
 
 describe('after registration', () => {
+  it('leaves out a collection that fails while a later one still loads, and forgets its drafts', async () => {
+    const { builder, wearables } = await load(NONE)
+    api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
+    builder.registerBuilderPreview(() => {})
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    http.signedBody.mockImplementation(async (url: string) => {
+      if (url.endsWith(`/${C1}/items`)) return listing(wearable(ITEM_A, 'Hat'))
+      await held
+      return listing(wearable(ITEM_B, 'Shirt'))
+    })
+    const loading = builder.loadBuilderCollections(on(C1, C2))
+    await vi.waitFor(() => expect(registered.map((c) => c.collectionId)).toEqual([C1]))
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'unavailable' } satisfies SelfPreviewEvent)
+    release()
+    await loading
+    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
+    http.getJson.mockResolvedValue({ wearables: [] })
+    await wearables.resolveWearables([`urn:decentraland:off-chain:builder-preview:${ITEM_A}`])
+    expect(http.getJson).toHaveBeenCalled()
+  })
+
+  it('loads an unavailable collection again on the next call', async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: [err(503), listing(wearable(ITEM_A, 'Hat'))] })
+    await builder.loadBuilderCollections(on(C1))
+    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
+    expect((await builder.builderDrafts(on(C1), 'wearable')).map((d) => d.name)).toEqual(['Hat'])
+    expect(builder.builderFailures()).toEqual([])
+  })
+
+  it('keeps a draft emote with no rarity out of the base emotes', async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing({ ...emote(ITEM_E), rarity: null }) })
+    const [draft] = await builder.builderDrafts(on(C1), 'emote')
+    expect(draft.rarity).toBeUndefined()
+    expect(JSON.parse(registered[0].items[0].metadata).rarity).toBeUndefined()
+  })
+
   it('drops a collection the engine reports as failed and tells the page', async () => {
     const { selfPreview, builder } = await load({ ...NONE, builderCollections: [C1] })
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
@@ -368,7 +427,7 @@ describe('after registration', () => {
     await vi.waitFor(() => {
       expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [{ collectionId: C1, reason: 'clock' }] })
     })
-    expect(await builder.builderDrafts([C1], 'wearable')).toEqual([])
+    expect(await builder.builderDrafts(on(C1), 'wearable')).toEqual([])
     expect(http.signedBody).toHaveBeenCalledTimes(1)
   })
 
@@ -380,9 +439,9 @@ describe('after registration', () => {
       asked.push(itemId)
       return itemId === ITEM_A ? PICTURE : null
     }
-    const drafts = await builder.builderDrafts([C1], 'wearable')
+    const drafts = await builder.builderDrafts(on(C1), 'wearable')
     expect(drafts.map((d) => d.def.thumbnailUrl)).toEqual([PICTURE, undefined])
-    await builder.builderDrafts([C1], 'wearable')
+    await builder.builderDrafts(on(C1), 'wearable')
     expect(asked.sort()).toEqual([ITEM_A, ITEM_B])
   })
 
@@ -398,9 +457,9 @@ describe('after registration', () => {
     ]
     let reads = 0
     api.BevyApi.getPreviewThumbnail = async () => await answers[reads++]()
-    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBeUndefined()
+    expect((await builder.builderDrafts(on(C1), 'wearable'))[0].def.thumbnailUrl).toBeUndefined()
     // a query during the wait reads nothing
-    await builder.builderDrafts([C1], 'wearable')
+    await builder.builderDrafts(on(C1), 'wearable')
     expect(reads).toBe(1)
     for (let tries = 2; tries <= 3; tries++) {
       await vi.waitFor(() => expect(clock.waits.length).toBeGreaterThan(0))
@@ -408,11 +467,11 @@ describe('after registration', () => {
       await vi.waitFor(() => expect(reads).toBe(tries))
     }
     await vi.waitFor(() => expect(changes).toBe(1))
-    expect((await builder.builderDrafts([C1], 'wearable'))[0].def.thumbnailUrl).toBe(PICTURE)
+    expect((await builder.builderDrafts(on(C1), 'wearable'))[0].def.thumbnailUrl).toBe(PICTURE)
     expect(reads).toBe(3)
   })
 
-  it('gives up on a picture after three failed reads', async () => {
+  it('gives up on a picture after four failed reads', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_B, 'Shirt')) })
     let reads = 0
@@ -420,13 +479,75 @@ describe('after registration', () => {
       reads++
       return null
     }
-    await builder.builderDrafts([C1], 'wearable')
-    for (let i = 0; i < 4; i++) {
+    await builder.builderDrafts(on(C1), 'wearable')
+    for (let i = 0; i < 5; i++) {
       for (const end of clock.waits.splice(0)) end()
       await new Promise((resolve) => setTimeout(resolve, 0))
-      await builder.builderDrafts([C1], 'wearable')
+      await builder.builderDrafts(on(C1), 'wearable')
     }
-    expect(reads).toBe(3)
+    expect(reads).toBe(4)
+  })
+
+  it('reads each picture once for overlapping queries, and the later query waits for it', async () => {
+    const { builder } = await load(NONE)
+    const ids = Array.from({ length: 6 }, (_, n) => `${n.toString(16).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(...ids.map((id) => wearable(id, 'Hat'))) })
+    const asked: string[] = []
+    const pending: Array<() => void> = []
+    api.BevyApi.getPreviewThumbnail = async (itemId) => {
+      asked.push(itemId)
+      return await new Promise<string>((resolve) => pending.push(() => resolve(PICTURE)))
+    }
+    await builder.loadBuilderCollections(on(C1))
+    const first = builder.builderDrafts(on(C1), 'wearable')
+    await vi.waitFor(() => expect(asked).toHaveLength(4))
+    const second = builder.builderDrafts(on(C1), 'wearable')
+    while (asked.length < ids.length || pending.length > 0) {
+      for (const resolve of pending.splice(0)) resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    for (const end of clock.waits.splice(0)) end()
+    await first
+    expect((await second).map((d) => d.def.thumbnailUrl)).toEqual(ids.map(() => PICTURE))
+    expect(asked.sort()).toEqual([...ids].sort())
+  })
+
+  it("keeps the next account's picture read when the previous one ends", async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: [listing(wearable(ITEM_A, 'Old')), listing(wearable(ITEM_A, 'New'))] })
+    const pending: Array<() => void> = []
+    let reads = 0
+    api.BevyApi.getPreviewThumbnail = async () => {
+      reads++
+      return await new Promise<string>((resolve) => pending.push(() => resolve(PICTURE)))
+    }
+    void builder.builderDrafts(on(C1), 'wearable')
+    await vi.waitFor(() => expect(reads).toBe(1))
+    for (const listener of account.listeners) listener()
+    void builder.builderDrafts(on(C1), 'wearable')
+    await vi.waitFor(() => expect(reads).toBe(2))
+    // the old read ends first; a third query still waits for the new account's read
+    pending.shift()?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    void builder.builderDrafts(on(C1), 'wearable')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reads).toBe(2)
+  })
+
+  it('reads failed pictures again together and sends the lists again once', async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt')) })
+    let changes = 0
+    builder.onDraftsChanged(() => changes++)
+    let failing = true
+    api.BevyApi.getPreviewThumbnail = async () => (failing ? null : PICTURE)
+    await builder.builderDrafts(on(C1), 'wearable')
+    failing = false
+    for (const end of clock.waits.splice(0)) end()
+    await vi.waitFor(() => expect(changes).toBe(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(changes).toBe(1)
+    expect((await builder.builderDrafts(on(C1), 'wearable')).map((d) => d.def.thumbnailUrl)).toEqual([PICTURE, PICTURE])
   })
 
   it('sends the lists again when a picture arrives after the wait', async () => {
@@ -541,7 +662,7 @@ describe('the Backpack in a builder session', () => {
   it('resolves an equipped draft from memory until the account changes', async () => {
     const { wearables, builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'))})
-    await builder.loadBuilderCollections([C1])
+    await builder.loadBuilderCollections(on(C1))
     const [resolved] = await wearables.resolveWearables([`urn:decentraland:off-chain:builder-preview:${ITEM_A}`])
     expect(resolved).toMatchObject({ name: 'Hat', category: 'hat' })
     expect(http.getJson).not.toHaveBeenCalled()
