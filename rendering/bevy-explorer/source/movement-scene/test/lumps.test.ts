@@ -106,7 +106,7 @@ test("the scene writes a lump's tween and its sequence once, as it is thrown, an
     assert.equal(writes, 2 * PUFF.lumps, 'a tween and a sequence for each lump')
     writes = 0
     for (let i = 0; i < 60; i++) {
-      for (const lump of lumps.lumps) played.get(lump)!.add(JSON.stringify(Tween.get(lump)))
+      for (const lump of lumps.lumps) if (Tween.has(lump)) played.get(lump)!.add(JSON.stringify(Tween.get(lump)))
       await engineSide.frame(DT, scene(() => lumps.tick()))
     }
     assert.equal(writes, 0, 'nothing on the ticks after it')
@@ -118,6 +118,19 @@ test("the scene writes a lump's tween and its sequence once, as it is thrown, an
   } finally {
     counted.forEach((restore) => restore())
   }
+})
+
+test("a landed lump keeps no tween, so the SDK's tween system no longer visits it", async () => {
+  const lumps = pool(PUFF.lumps, seeded(4))
+  const engineSide = new LumpEngine(lumps.lumps)
+  await engineSide.frame(DT, () => lumps.throw(PUFF, AT, NORTH, DT))
+  for (let i = 0; i < 60; i++) await engineSide.frame(DT, () => lumps.tick())
+  for (const lump of lumps.lumps) {
+    assert.equal(engineSide.drawn(lump).scale, 0)
+    assert.deepEqual([Tween.has(lump), TweenSequence.has(lump)], [false, false])
+    assert.deepEqual(Transform.get(lump).scale, Vector3.Zero(), 'still drawing nothing')
+  }
+  assert.equal([...engine.getEntitiesWith(Tween)].length, 0)
 })
 
 test('a burst takes waiting lumps only: a pool throws no more than it has, and throws them again once they land', async () => {

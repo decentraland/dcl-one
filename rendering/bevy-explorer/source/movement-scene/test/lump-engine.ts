@@ -24,7 +24,11 @@ export class LumpEngine {
     await this.lateTick(dt, act)
     for (const entity of this.lumps) {
       const tween = Tween.getOrNull(entity)
-      if (tween === null) continue
+      if (tween === null) {
+        // the engine drops a removed tween's state and leaves the lump as it stands
+        TweenState.deleteFrom(entity)
+        continue
+      }
       const written = JSON.stringify(tween)
       const last = this.playing.get(entity)
       const paused = tween.playing === false
@@ -35,9 +39,10 @@ export class LumpEngine {
     }
   }
 
-  // Whether the lump has played its last phase to its end.
+  // Whether the lump has played its last phase to its end, or the scene has taken its tween back after that.
   landed(lump: Entity): boolean {
-    const tween = Tween.get(lump)
+    const tween = Tween.getOrNull(lump)
+    if (tween === null) return this.playing.has(lump)
     if (tween.playing === false) return true
     const played = this.playing.get(lump)
     return TweenSequence.get(lump).sequence.every((next) => next.playing === false)

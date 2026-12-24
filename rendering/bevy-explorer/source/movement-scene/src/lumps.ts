@@ -1,6 +1,6 @@
 // The lumps of dust that the locomotion effects throw. A lump's Tween and TweenSequence are written once, as it is
-// thrown. The engine plays each tween, and the SDK's tween system starts the next one when the engine reports the last
-// one done.
+// thrown, and deleted once it lands. The engine plays each tween, and the SDK's tween system starts the next one when
+// the engine reports the last one done.
 import {
   engine, Entity, GltfContainer, GltfNodeModifiers, PBTween, Transform, Tween, TweenSequence, TweenState,
   TweenStateStatus,
@@ -113,9 +113,16 @@ export class LumpPool {
   }
 
   // Takes back the lumps whose flight is over. The pool waits for the engine's report, not for a time on the scene's
-  // clock, because a long frame after the throw runs that clock past a lump that is still in the air.
+  // clock, because a long frame after the throw runs that clock past a lump that is still in the air. A landed lump's
+  // tweens go, because the SDK's tween system visits every entity with a Tween on each tick; the engine leaves the
+  // lump where its last tween put it, at a scale of 0.
   tick() {
-    for (const lump of this.flying) if (landed(lump)) this.flying.delete(lump);
+    for (const lump of this.flying) {
+      if (!landed(lump)) continue;
+      Tween.deleteFrom(lump);
+      TweenSequence.deleteFrom(lump);
+      this.flying.delete(lump);
+    }
   }
 
   // Throws as many of the burst's lumps as wait, for frames of about `frame` s. Returns the number thrown.
