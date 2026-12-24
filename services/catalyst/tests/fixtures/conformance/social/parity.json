@@ -212,7 +212,7 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "test": "flag_publisher_shares_five_parallel_requests_and_isolates_failure",
           "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
         },
         {
@@ -1416,7 +1416,7 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "test": "flag_publisher_shares_five_parallel_requests_and_isolates_failure",
           "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
         },
         {
@@ -2158,7 +2158,7 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "test": "flag_publisher_shares_five_parallel_requests_and_isolates_failure",
           "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
         },
         {
