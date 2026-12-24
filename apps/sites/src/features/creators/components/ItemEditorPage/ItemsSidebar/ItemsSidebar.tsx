@@ -327,6 +327,7 @@ export function ItemsSidebar({
                 </Tooltip>
               ) : (
                 <Button
+                  className={styles.addItems}
                   variant="outline"
                   size="md"
                   viewport="responsive"

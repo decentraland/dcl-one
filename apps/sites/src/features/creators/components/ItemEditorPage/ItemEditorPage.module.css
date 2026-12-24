@@ -326,7 +326,7 @@
   background: var(--editor-bg);
   border-top: 1px solid var(--editor-line);
 
-  & > button[data-size="sm"] {
+  & > button {
     min-width: 100px;
   }
 }

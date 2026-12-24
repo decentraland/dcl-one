@@ -320,6 +320,13 @@ describe('when a creator discounts a collection from the builder', () => {
     window.matchMedia = matchMedia
   })
 
+  it('should leave a press on its own fields alone while the calendar is open', () => {
+    open()
+    fireEvent.click(screen.getByTestId('creator-sale-when'))
+    // fireEvent returns false when the press is cancelled, which would keep the field from taking the focus.
+    expect(fireEvent.pointerDown(screen.getByTestId('creator-sale-modal'))).toBe(true)
+  })
+
   // What the creator reviews must be what the coupon yields: 30% off 1 MANA at $0.11 sells for 1 credit, not 2.
   it('should quote a discounted MANA item at what its MANA sale amount converts to', () => {
     const mana: SaleableCollection = {

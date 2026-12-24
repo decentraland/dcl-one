@@ -487,7 +487,7 @@
     & > button {
       flex-basis: 100%;
     }
-    & > button[data-variant="outline"] {
+    & > button:not(:last-child) {
       order: 1;
     }
   }

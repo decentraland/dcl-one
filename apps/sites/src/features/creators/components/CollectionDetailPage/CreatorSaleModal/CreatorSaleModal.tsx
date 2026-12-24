@@ -713,7 +713,7 @@ export function CreatorSaleModal({
       panelRef={card}
       // A press on the scrim with the calendar open only ever folds it, never the whole dialog.
       onScrimPointerDown={event => {
-        if (whenOpen) event.preventDefault()
+        if (whenOpen && event.target === event.currentTarget) event.preventDefault()
       }}
     >
       <div className={styles.card} ref={card} tabIndex={-1} data-testid="creator-sale-modal">
