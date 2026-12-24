@@ -123,7 +123,7 @@ playhead, each defined exactly in `--help`:
 - **Turns**: the player's facing turning faster than 90°/s. Yaw overshoot past the final facing,
   yaw lag (when the ghost's facing crosses the turn's middle, less when the player's does, on the
   playhead) and the largest position error during the turn. A turn is `not made` when the ghost's
-  facing never crosses that middle.
+  facing never crosses that middle the way the player turns.
 - **Jumps**: each take-off of the player, a jump or an air jump: its climb grows upward by more
   than 2 m/s from one frame to the next, as the rig's take-off, and the climb leaves the ground
   (`grounded` false, the feet more than 0.2 m up), so a step up a stair is none. A jump runs up to
@@ -206,6 +206,9 @@ playhead's offset from A's clock is fitted within 0..400 ms and printed (`Live o
 warns when the fit sits at a bound of that range or, with too few moving frames, falls back to
 200 ms. The merged file reads as one recording later: compare two runs with
 `--before live-before.jsonl`, or read B as A draws it with `--live b.jsonl a.jsonl`.
+
+The fitted offset also takes up a ghost drawn a constant time late, so a live pair's E P95 does not
+compare with a self replica's; compare live pairs with live pairs.
 
 Run both clients on one machine, so both recordings read one wall clock. Between machines, any skew
 of their clocks adds to L, and to E P95 once the offset's fit reaches a bound.

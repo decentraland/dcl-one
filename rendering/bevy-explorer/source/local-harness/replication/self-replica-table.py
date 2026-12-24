@@ -94,11 +94,13 @@ window. Times are the player's clock, s.
                              from the turn's end to 0.5 s after (or the next turn), less how far the
                              player's own facing goes on past it at the same playheads
              yaw lag, ms     the playhead at which the ghost's facing crosses the turn's middle facing, less
-                             the time the player's does (both interpolated linearly): > 0 the ghost turns
+                             the time the player's does (both interpolated linearly; the ghost's crossing
+                             in the turn's sense nearest the player's): > 0 the ghost turns
                              later than the state it plays. The ghost frames read start 0.3 s before the
                              turn's start, or at the end of the turn before if later, so its facing before
                              the turn is seen. `not made` when the ghost's facing, seen before the player's
-                             crossing and after the turn's end, never crosses the middle
+                             crossing and after the turn's end, never crosses the middle in the turn's sense: it does
+                             not turn, turns more than 0.5 s late, or turns 180° the other way round
              E max, cm       the largest E (as E P95) over the playheads from the turn's start to 0.3 s past
                              its end
   Jump     a take-off of the player, a jump or an air jump: its climb from one frame to the next grows
@@ -139,7 +141,8 @@ start or stop of the player through 0.5 m/s, a turn of its path, faster than 90�
 and an impulse, its horizontal velocity changing by >= 1 m/s over 0.1 s) and smooth motion (no
 event, the player moving, |a| < 1 m/s² within 0.2 s each way of the playhead, no gap or hard reset
 by the first frame 0.075 s or more after, as far as Δv reads). v_o is the ghost's
-velocity from the frame before; v_S the player's at the playhead.
+velocity from the frame before; v_S the player's at the playhead; v_p the player's over the same time
+as v_o, up to the playhead.
 
   M1   Δv (as Δv P99, every frame) over smooth motion, event windows and the start: P95, P99, max and
        the share above 0.13 m/s. Bar: P99 <= 0.4 m/s.
@@ -148,7 +151,7 @@ velocity from the frame before; v_S the player's at the playhead.
   M3   over 1 s windows of smooth motion: (P95 - P5) of the ghost's speed over the player's mean, as
        drawn (the speed over the frame each 1/120 s falls in), median and largest; and the share of its
        power at 10 Hz and its harmonics. Bar: <= 12 %, strictly <= 5 %.
-  M4   both horizontal velocities as drawn, every 1/120 s of steady frames, through two first-order
+  M4   both horizontal velocities as drawn (v_o and v_p), every 1/120 s of steady frames, through two first-order
        low-passes of 40 ms each; RMS and largest distance. Bar: largest <= 0.4 m/s.
   M5   the receiver's pairs: not in the recording (n/a).
   M6   the stops above, the largest of each: overshoot (overrun, cm) <= 5 cm, return <= 5 cm (target
@@ -159,7 +162,7 @@ velocity from the frame before; v_S the player's at the playhead.
   M8   over steady frames: backward, runs of >= 2 frames with v_o along the player's direction below
        -0.2 m/s while it moves; freeze, runs of >= 0.1 s with |v_o| < 0.1 m/s while |v_S| >= 1 m/s;
        ghost_move and rest drift of the stops. Bar: 0 at N0-N2 (rest drift <= 0.5 cm, 1 px at 5 m).
-  M9   heading: the share of steady frames with |v_o| and |v_S| above 1 m/s whose directions are more
+  M9   heading: the share of steady frames with |v_o| and |v_p| above 1 m/s whose directions are more
        than 45° apart, bar 0 at N0-N1; the facing's turns not made, bar 0; turn_over (yaw
        overshoot) <= 5° and turn lag (yaw lag) <= 30 ms of the facing's turns; E⊥, the ghost's
        distance across the player's direction at the playhead, over the path's turns to 0.3 s
@@ -226,6 +229,7 @@ GHOST_MOVE = 0.1         # a standing ghost moves faster than this, m/s (M8 ghos
 # perception (--perception, M1-M13)
 START, GAP = 1.0, 0.3    # the start: the ghost's first second, and the second after a gap of > GAP s or a hard reset
 SMOOTH_ACC, SMOOTH_AROUND = 1.0, 0.2       # smooth motion: |a_S| < 1 m/s^2 within 0.2 s each way
+SMOOTH_SPAN = 0.025      # a_S from the velocities this far each way (one 240 fps frame would read the rounding), s
 EVENT_AROUND = 0.15      # an event's window each way, s
 IMPULSE = 1.0            # an impulse: the player's horizontal velocity changes by this over 0.1 s, m/s
 DV_STRICT, DV_SEEN = 0.13, 0.4             # Δv: strict (d' 0.25) and seen (d' about 1), m/s
@@ -719,15 +723,15 @@ def find_turns(rec, ctx, ts, smask):
         sg = ts[(ts >= ta) & (ts <= tb)]
         cs = sgn * (yaw_src(sg) - mid)
         co = sgn * (po - mid)
-        ic, oc = np.flatnonzero(cs >= 0), np.flatnonzero(co >= 0)
+        # the ghost's crossings in the turn's sense: a drift before the turn may be past its middle already
+        ic, js = np.flatnonzero(cs >= 0), np.flatnonzero((co[:-1] < 0) & (co[1:] >= 0)) + 1
         lag, unmade = NAN, False
         if ic.size and ic[0] > 0:
             i = ic[0]
             tau_c = crossing(sg[i - 1], sg[i], cs[i - 1], cs[i])
-            if oc.size and oc[0] > 0:
-                j = oc[0]
-                tau_o = crossing(tau[idx[j - 1]], tau[idx[j]], co[j - 1], co[j])
-                lag = float(tau_o - tau_c) * 1000
+            if js.size:
+                tos = [crossing(tau[idx[j - 1]], tau[idx[j]], co[j - 1], co[j]) for j in js]
+                lag = float(min(tos, key=lambda x: abs(x - tau_c)) - tau_c) * 1000
             else:  # seen on both sides of the player's crossing, the ghost never crosses
                 unmade = bool(tau[idx].min() <= tau_c and after.any())
         e = use & (tau >= ta) & (tau <= tb + TURN_E_AFTER)
@@ -856,6 +860,10 @@ def level(name):
     return int(m.group(1)) if m else None
 
 
+def recording_level(rec):
+    return level(_obj(rec.header.get("net")).get("profile"))
+
+
 def window_max(x, half):
     """The largest of x within `half` samples each way."""
     if x.size == 0:
@@ -864,9 +872,14 @@ def window_max(x, half):
     return np.lib.stride_tricks.sliding_window_view(pad, 2 * half + 1).max(axis=1)
 
 
+def frame_of(times, t):
+    """The frame each of `t` falls in: the index of the frame it starts at."""
+    return np.clip(np.searchsorted(times, t, side="right") - 1, 0, times.size - 2)
+
+
 def frame_vel(times, pos, t):
     """The velocity of the path drawn straight between frames, over the frame each of `t` falls in."""
-    j = np.clip(np.searchsorted(times, t, side="right") - 1, 0, times.size - 2)
+    j = frame_of(times, t)
     return (pos[j + 1] - pos[j]) / (times[j + 1] - times[j])[:, None]
 
 
@@ -979,7 +992,7 @@ def perception_frames(rec, ctx):
     read_to = np.searchsorted(gt, gt + (VJ_WINDOW + VJ_SPAN) / 2).clip(max=gt.size - 1)
     before = count[read_to] > count
     # smooth: |a_S| < 1 m/s^2 within 0.2 s each way of the playhead, while the player moves
-    h = src.hv
+    h = SMOOTH_SPAN
     acc = np.linalg.norm(src.vel(ts + h) - src.vel(ts - h), axis=1) / (2 * h)
     calm = window_max(acc, int(round(SMOOTH_AROUND / GRID))) < SMOOTH_ACC
     v_s = src.vel(tau)
@@ -997,11 +1010,15 @@ def perception_frames(rec, ctx):
     # the ghost's velocity over each frame from the one before (v_o)
     vo = np.zeros((gt.size, 3))
     vo[1:] = np.diff(go, axis=0) / np.diff(gt)[:, None]
+    # the player's over the same time up to this frame's playhead (v_p): both sides change speed in one frame,
+    # and a playhead faster or slower than the clock still shows
+    vp = np.zeros((gt.size, 3))
+    vp[1:] = (src.at(tau) - src.at(tau - np.diff(gt, prepend=gt[0])))[1:] / np.diff(gt)[:, None]
     have_vo = np.zeros(gt.size, bool)
     have_vo[1:] = ~masked[1:] & ~masked[:-1]
     return dict(start=start, steady=steady, smooth=steady & ~before & calm_at & (sp_s >= MOVING) & ~in_event,
                 in_event=steady & in_event, kinds={k: steady & mk for k, mk in kinds.items()}, events=events,
-                dv=dv, valid=valid, vo=vo, have_vo=have_vo, v_s=v_s, sp_s=sp_s,
+                dv=dv, valid=valid, vo=vo, vp=vp, have_vo=have_vo, v_s=v_s, sp_s=sp_s,
                 tangent=v_s / np.maximum(sp_s, 1e-9)[:, None], err=go - src.at(tau), dur=np.append(np.diff(gt), 0.0))
 
 
@@ -1039,7 +1056,7 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     # grid falls in (as drawn), M12 the smoother one over the frames around it (as L reads it)
     grid = np.arange(gt[0], gt[-1], GRID)
     g_tau = np.interp(grid, gt, tau)
-    g_vo, g_vs = frame_vel(gt, go, grid), frame_vel(rec.p_t, rec.p_pos, g_tau)
+    g_vo, g_vs = frame_vel(gt, go, grid), F["vp"][frame_of(gt, grid) + 1]
     s_vo, s_vs = obs.vel(grid), src.vel(g_tau)
     mods, shares, ld_s, ld_o, sp_s, sp_o = [], [], [], [], [], []
     per = int(round(1 / GRID))
@@ -1094,8 +1111,9 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     m["m8_ghost_move"] = sum(r["ghost_move"] for r in st if math.isfinite(r["ghost_move"]))
     m["m8_rest_drift_cm"] = _most(st, "rest_drift_cm")
     # M9
-    both = have & (hnorm(vo) > HEADING_SPEED) & (F["sp_s"] > HEADING_SPEED)
-    off = (course_deg(vo[both]) - course_deg(F["v_s"][both]) + 180) % 360 - 180
+    vp = F["vp"]
+    both = have & (hnorm(vo) > HEADING_SPEED) & (hnorm(vp) > HEADING_SPEED)
+    off = (course_deg(vo[both]) - course_deg(vp[both]) + 180) % 360 - 180
     m["m9_heading_pct"] = 100.0 * float((np.abs(off) > HEADING_OFF).mean()) if both.any() else NAN
     m["m9_turns"], m["m9_unmade"] = len(tu), sum(1 for r in tu if r["unmade"])
     m["m9_turn_over"], m["m9_turn_lag_ms"] = _most(tu, "yaw_over"), _most(tu, "lag_ms", size=True)
@@ -1186,7 +1204,7 @@ def _ge(bar):
 
 
 # The perception table's rows: key, label, decimals, how a matrix joins its scenarios' values (`med`ian, `max`,
-# `sum`), the bar as printed, the test a value passes (None: no bar; "frame": within one ghost frame) and the
+# `min`, `sum`), the bar as printed, the test a value passes (None: no bar; "frame": within one ghost frame) and the
 # highest network level the bar holds at (None: every level). A row without a key is a metric the recordings
 # cannot give; its last field says what it needs.
 PERCEPTION = (
@@ -1275,17 +1293,17 @@ def perception_rows(cells):
     return out
 
 
-def perception_table(columns, lvl):
-    """The perception metrics, a row each with its bar, a column per (label, values); a value past its bar, at a
-    network level the bar holds at, is marked ✗. `lvl` is the network level (None: unknown, every bar holds)."""
-    out = ["| Metric | Bar | " + " | ".join(label for label, _ in columns) + " |",
+def perception_table(columns):
+    """The perception metrics, a row each with its bar, a column per (label, values, network
+    level); a value past its bar, at a level the bar holds at, is marked ✗ (level None: unknown, every bar holds)."""
+    out = ["| Metric | Bar | " + " | ".join(label for label, _, _ in columns) + " |",
            "|" + "---|" * (2 + len(columns))]
     for key, label, dec, _, bar, test, scope in PERCEPTION:
         if key is None:
             out.append(f"| {label} | {bar} | " + " | ".join(scope for _ in columns) + " |")
             continue
         cells = []
-        for _, vals in columns:
+        for _, vals, lvl in columns:
             v = vals.get(key, NAN)
             passes = test
             if test == "frame":
@@ -1298,15 +1316,16 @@ def perception_table(columns, lvl):
     return "\n".join(out)
 
 
-def perception_columns(after, before=None):
-    """The perception table's columns: each mode of `after`, `before`'s beside it when given."""
+def perception_columns(after, lvl, before=None, before_lvl=None):
+    """The perception table's columns: each mode of `after`, `before`'s beside it when given, each run at its own
+    network level."""
     cols = []
     for mode in sorted(set(after) | set(before or {})):
         name = mode if mode != "-" else "edges not recorded"
         if before is not None and mode in before:
-            cols.append((f"{name} (before)", before[mode]))
+            cols.append((f"{name} (before)", before[mode], before_lvl))
         if mode in after:
-            cols.append((f"{name} (after)" if before is not None else name, after[mode]))
+            cols.append((f"{name} (after)" if before is not None else name, after[mode], lvl))
     return cols
 
 
@@ -1770,8 +1789,9 @@ def main():
             print(event_lists({rec.name: ev}))
         if a.perception:
             print()
-            print(perception_table(perception_columns(rec.perception, before[0].perception if before else None),
-                                   level(_obj(rec.header.get("net")).get("profile"))))
+            print(perception_table(perception_columns(rec.perception, recording_level(rec),
+                                                      *((before[0].perception, recording_level(before[0]))
+                                                        if before else ()))))
         if a.json:
             payload = {"recording": rec.name, "numbers": m}
             if rec.live:
@@ -1818,8 +1838,9 @@ def main():
             print()
             print(f"Perception, {profile}")
             print()
-            print(perception_table(perception_columns(pr_after[profile], (pr_before or {}).get(profile, {})
-                                                      if pr_before is not None else None), level(profile)))
+            print(perception_table(perception_columns(pr_after[profile], level(profile),
+                                                      None if pr_before is None else pr_before.get(profile, {}),
+                                                      level(profile))))
     if a.json:
         payload = {
             "rows": rows(after),
