@@ -9,6 +9,7 @@ import {
   setTypeEmail,
   SUBSCRIPTION_GROUP_COLUMNS,
   type SubscriptionDetails,
+  type SubscriptionGroupKey,
 } from "@/data/lib/account/notifications";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
@@ -26,7 +27,8 @@ type EmailCardProps = {
   details: SubscriptionDetails | undefined;
   loading: boolean;
   setEmail: ReturnType<typeof useSetEmail>;
-  savedBeforeReadError: boolean;
+  /** What the save did, when it was accepted but the read after it failed. */
+  savedBeforeReadError: "saved" | "confirmationSent" | null;
   onToggleAll: (enabled: boolean) => void;
 };
 
@@ -49,14 +51,18 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
   const requestedAddress = setEmail.variables?.identity.signer === identity.signer ? setEmail.variables.email : undefined;
   const savedAddress = setEmail.isSuccess ? requestedAddress : undefined;
   if (savedBeforeReadError) {
-    return <p className={styles.cardDescription} role="status">{COPY.email.saved}</p>;
+    return (
+      <p className={styles.cardDescription} role="status">
+        {savedBeforeReadError === "confirmationSent" ? COPY.email.confirmationSent : COPY.email.saved}
+      </p>
+    );
   }
   const value = draft ?? upstream;
   const trimmed = value.trim();
 
   const confirmed = !!email && !unconfirmedEmail;
   const confirmationSent = savedAddress === unconfirmedEmail && trimmed === unconfirmedEmail;
-  const description = setEmail.isPending && requestedAddress === unconfirmedEmail
+  const description = setEmail.isPending && requestedAddress !== undefined && requestedAddress !== email
     ? COPY.email.resending
     : emailDescription(email, unconfirmedEmail, confirmationSent);
   const label = !upstream
@@ -90,18 +96,22 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
             </span>
           ) : null}
         </h3>
-        {confirmed && details ? (
+        {details ? (
           <Switch
+            className={styles.masterSwitch}
             label={COPY.email.master}
             labelHidden
-            checked={isAllEmailEnabled(details)}
+            size="sm"
+            checked={confirmed && isAllEmailEnabled(details)}
+            disabled={!confirmed}
             onCheckedChange={onToggleAll}
           />
         ) : null}
       </div>
       <p className={styles.cardDescription}>{description}</p>
       <form className={styles.emailForm} onSubmit={submit} noValidate>
-        <InputWebCreatorTools
+        <div className={styles.emailField}>
+          <InputWebCreatorTools
           label={COPY.email.label}
           labelHidden
           type="email"
@@ -116,12 +126,11 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
             setInvalid(false);
             if (setEmail.isError) setEmail.reset();
           }}
-          action={
-            <Button type="submit" size="md" disabled={saveDisabled} loading={setEmail.isPending}>
-              {label}
-            </Button>
-          }
-        />
+          />
+        </div>
+        <Button className={styles.emailSave} type="submit" size="md" disabled={saveDisabled} loading={setEmail.isPending}>
+          {label}
+        </Button>
       </form>
     </section>
   );
@@ -133,8 +142,14 @@ export function NotificationsSettings({ identity }: { identity: AuthIdentity }) 
   const subscription = useSubscription(identity);
   const update = useUpdateSubscription();
   const setEmail = useSetEmail();
+  const [openGroup, setOpenGroup] = useState<SubscriptionGroupKey | null>(null);
+  // Saving any address but the confirmed one sends a confirmation email, so the accepted save says so.
   const savedBeforeReadError =
-    subscription.isRefetchError && setEmail.awaitingRead && setEmail.variables?.identity.signer === identity.signer;
+    subscription.isRefetchError && setEmail.awaitingRead && setEmail.variables?.identity.signer === identity.signer
+      ? setEmail.variables.email === subscription.data?.email
+        ? "saved"
+        : "confirmationSent"
+      : null;
   const data = savedBeforeReadError ? undefined : subscription.data;
   const details = data?.details;
   const email = data?.email || "";
@@ -200,6 +215,8 @@ export function NotificationsSettings({ identity }: { identity: AuthIdentity }) 
                     group={group}
                     details={details}
                     disabled={typesLocked}
+                    expanded={openGroup === group}
+                    onToggle={() => setOpenGroup((open) => (open === group ? null : group))}
                     onToggleType={(type, enabled) => save(setTypeEmail(details, type, enabled))}
                   />
                 ))}

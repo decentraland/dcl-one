@@ -15,9 +15,11 @@
 //   thumb, so the engine's `/time 18 0` stops the clock at 18:00 instead (the same 0.75 of the day).
 //   The assertions are Unity's: the label is an HH:mm time within 17:50 to 18:10, and the Auto
 //   switch reaches the state asked of it at each change. Added: the slider reads about 18 and is
-//   enabled. Unity restores the switch only; here the clock is put back as found too.
-//   Where the scene sets the time of day the switch and the slider are disabled and `/time` does
-//   not move the sky, so every scenario first checks that the place it runs in does not hold it
+//   enabled, and turning Auto on again puts the clock on the day cycle's time (`dayCycleHour` in
+//   `/sky_state`), not on from 18:00. Unity restores the switch only; here the clock is put back
+//   too: on the day cycle if it was running, else stopped at the hour it was found at.
+//   Where the scene or the realm sets the time of day the switch and the slider are disabled and
+//   `/time` does not move the sky, so every scenario first checks that neither holds it there
 //   (`sceneLocked` in `/sky_state`) and fails with that reason otherwise.
 import assert from 'node:assert/strict'
 import { spec, until, type Explorer, type Selector } from '../driver/index.ts'
@@ -84,11 +86,11 @@ async function waitClock(explorer: Explorer, running: boolean): Promise<void> {
   })
 }
 
-/** These scenarios move the sky with the footer and `/time`, which a scene that holds the time of
- *  day does not allow. */
+/** These scenarios move the sky with the footer and `/time`, which a scene or a realm that holds the
+ *  time of day does not allow. */
 async function requirePlayersSky(explorer: Explorer): Promise<void> {
   const { sceneLocked } = await explorer.json<{ sceneLocked: boolean }>('/sky_state')
-  assert.equal(sceneLocked, false, 'the scene here holds the time of day: run the Skybox scenarios where no scene does')
+  assert.equal(sceneLocked, false, 'the scene or the realm here holds the time of day: run the Skybox scenarios where neither does')
 }
 
 scenario('the minimap footer shows a time, and its button the switch and the slider', async ({ explorer }) => {
@@ -140,10 +142,16 @@ scenario('with the day cycle off, the minimap footer shows the time the clock wa
       await press(explorer, AUTO)
       await waitAuto(explorer, true)
       await waitClock(explorer, true)
+      // Auto runs the day cycle from where it is, not from the hour the clock was stopped at
+      const { dayCycleHour } = await explorer.json<{ dayCycleHour: number }>('/sky_state')
+      const { hours } = await readClock(explorer)
+      const apart = Math.abs(hours - dayCycleHour)
+      assert.ok(Math.min(apart, 24 - apart) <= TOLERANCE_MINUTES / 60, `the clock should be on the day cycle's time (${dayCycleHour}): ${hours}`)
     }
     await closeSkybox(explorer)
   } finally {
-    await explorer.time(original.hours, original.speed)
+    if (autoWasOn) await explorer.run('/time --day-cycle')
+    else await explorer.time(original.hours, original.speed)
     await showMinimap(explorer, wasShown)
   }
 })

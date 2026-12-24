@@ -21,6 +21,9 @@ option (common.ecs_component_id) = 1200;
 // From the scene, you can modify various components to alter the gltf node:
 // - modifying the `Transform` position/rotation/scale will move the node. The position is interpreted relative to the gltf root (or parent node), 
 //   regardless of any intermediate gltf node hierarchy.
+//   A scale of zero on an intermediate node is the exception: it hides the nodes below it in the gltf, so the children of a node
+//   moved by the scene stay hidden, including the meshes of a node that holds them as children. To show them, first link the
+//   intermediate node and give it another scale.
 //   If an animation is playing, the animation takes priority and the scene entity's position will be updated to match the animation.
 // - `Visibility` can be added to hide or show the node and it's children in the gltf hierarchy.
 // - `MeshRenderer` can be added/modified/removed to create/modify/remove a mesh on the node.

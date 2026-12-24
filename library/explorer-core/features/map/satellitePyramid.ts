@@ -11,12 +11,23 @@ export const SPAN = GRID * PARCELS_PER_TILE // 320 parcels across
 export const ORIGIN_X = -153 // parcel x at the atlas left edge
 export const ORIGIN_Y = 152 // parcel y at the atlas top edge
 
+// The base chunks: one pre-baked jpg (512 px) per chunk of the 8×8 grid, the same source and geometry
+// unity-explorer's SatelliteChunkController uses. A map draws them under the detail pyramid at every zoom. The commit is
+// the one mirror nodes pin (`SATELLITE_BASE_CHUNKS_COMMIT`, services/catalyst/config/src/posture.rs), not the moving
+// branch, so a host that reads them from here and a node's pinned set show the same imagery.
+export const TILE_BASE_URL = 'https://media.githubusercontent.com/media/genesis-city/parcels/62a56381989c6db753198e7e3e544e82a47050ab/maps/lod-0/3/'
+
+/** File {col}%2C{row}.jpg is the chunk at column `col` (left→right), row `row` (top→bottom). */
+export function tileUrl(col: number, row: number): string {
+  return `${TILE_BASE_URL}${col}%2C${row}.jpg`
+}
+
 // ---- satellite detail pyramid ----------------------------------------------
 
 // Over the base chunks the same 8×8 grid has a pyramid of satellite tiles: level L splits it into
 // 2^L × 2^L tiles, `i` counting east and `j` south from the atlas's top-left corner. Level 3 covers
 // one base chunk with a newer capture than the chunk's own image; level 8 is 1.25 parcels per tile. The tiles are
-// Basis KTX2 files the engine decodes, listed per section (one section per base chunk) in a
+// listed per section (one section per base chunk) in a
 // manifest. Rects here are in parcel space — the atlas's own axes, x east and y north — and a
 // parcel-space unit is exactly one map unit divided by atlas.ts's `PARCEL_UNITS`.
 
@@ -146,10 +157,18 @@ export function rectContains(outer: ParcelRect, inner: ParcelRect): boolean {
   return inner.xMin >= outer.xMin && inner.yMin >= outer.yMin && inner.xMax <= outer.xMax && inner.yMax <= outer.yMax
 }
 
-/** The detail tile versions, by section (`"sx,sy"`). A section it lacks has no tiles. */
+/**
+ * The detail tile versions, by section (`"sx,sy"`). A section it lacks has no tiles. The version of the base chunk set the
+ * tile source publishes, when the manifest names one, is under `BASE_SET_KEY`, which no section key looks like.
+ */
 export type SatelliteManifest = ReadonlyMap<string, string>
 
-/** The manifest's `sections` as a map, or null when the document is not one. */
+const BASE_SET_KEY = 'base'
+const VERSION = /^[A-Za-z0-9._-]{1,64}$/
+/** A version a tile source may name: one plain path segment. */
+const isVersion = (value: unknown): value is string => typeof value === 'string' && VERSION.test(value) && !/^\.+$/.test(value)
+
+/** The manifest's `sections` as a map, and its `base` set when it names one, or null when the document is not a manifest. */
 export function parseSatelliteManifest(json: unknown): SatelliteManifest | null {
   if (typeof json !== 'object' || json === null) return null
   const sections = (json as { sections?: unknown }).sections
@@ -157,15 +176,31 @@ export function parseSatelliteManifest(json: unknown): SatelliteManifest | null 
   if (typeof sections !== 'object' || sections === null || Array.isArray(sections)) return null
   const out = new Map<string, string>()
   for (const [key, version] of Object.entries(sections)) {
-    if (/^\d+,\d+$/.test(key) && typeof version === 'string' && version !== '') out.set(key, version)
+    if (/^[0-7],[0-7]$/.test(key) && isVersion(version)) out.set(key, version)
   }
+  const base = (json as { base?: unknown }).base
+  if (isVersion(base)) out.set(BASE_SET_KEY, base)
   return out
 }
 
+/**
+ * Where a deployment's base chunks are read from: `<tiles>/base/<version>` on its tile source (`tiles`) when its manifest
+ * names a set, or null for the chunks at `TILE_BASE_URL`. A tile source that names no set, or none at all, keeps them.
+ */
+export function baseChunkPrefix(manifest: SatelliteManifest | null, tiles: string | null): string | null {
+  const version = manifest?.get(BASE_SET_KEY)
+  return version === undefined || tiles === null ? null : `${tiles.replace(/\/+$/, '')}/base/${encodeURIComponent(version)}`
+}
+
+/** The base chunk at column `col` and row `row`, from `prefix` (`baseChunkPrefix`) or, with none, from `TILE_BASE_URL`. */
+export function baseChunkUrl(col: number, row: number, prefix: string | null): string {
+  return prefix === null ? tileUrl(col, row) : `${prefix}/${col}%2C${row}.jpg`
+}
+
 /** The tile's path under the tile source, or null when its section has no tiles. */
-export function satelliteTilePath(manifest: SatelliteManifest, tile: TileId): string | null {
+export function satelliteTilePath(manifest: SatelliteManifest, tile: TileId, extension: 'jpg' | 'ktx2' = 'jpg'): string | null {
   const { sx, sy } = tileSection(tile)
   const version = manifest.get(`${sx},${sy}`)
   if (version === undefined) return null
-  return `sections/${sx}%2C${sy}/${encodeURIComponent(version)}/${tile.level}/${tile.i}%2C${tile.j}.ktx2`
+  return `sections/${sx}%2C${sy}/${encodeURIComponent(version)}/${tile.level}/${tile.i}%2C${tile.j}.${extension}`
 }

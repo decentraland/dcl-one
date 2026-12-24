@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useDrag } from 'react-dnd';
+import { EditorNodeTypeGuiroot } from '@dcl/one-ui';
 import { useDndRef } from '../../../hooks/useDndRef';
 import { cx } from '../../../lib/utils/cx';
+import { Alert } from '../../ui';
 
 import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { getMobileHudSelected, selectMobileHud, selectNode } from '../../../redux/ui-designer';
 import { UI_DESIGNER_DND_TYPE, type UIDesignerDragItem } from '../shared/dnd';
-import { GuiGridIcon, MobileHudIcon } from '../shared/widget-icons';
+import { MobileHudIcon } from '../shared/widget-icons';
 import { EyeIcon, EyeOffIcon, TrashIcon } from '../icons';
 import {
   type CodeRoot,
@@ -101,7 +103,10 @@ const RootRow: React.FC<{
       }}
       title={`Drag onto the canvas to nest ${root.name} as a component`}
     >
-      <GuiGridIcon />
+      <EditorNodeTypeGuiroot
+        size={14}
+        aria-hidden
+      />
       {editing ? (
         <input
           className="ui-designer-code-root-name-input"
@@ -223,11 +228,8 @@ export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) =>
   return (
     <div className="ui-designer-roots-list">
       {error ? (
-        <div
-          className="ui-designer-roots-error"
-          role="alert"
-        >
-          {error}
+        <div className="ui-designer-roots-error">
+          <Alert severity="error">{error}</Alert>
         </div>
       ) : null}
       <div className="ui-designer-roots-tree">

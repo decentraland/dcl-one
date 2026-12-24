@@ -33,8 +33,8 @@ pub enum SceneLoopSets {
 pub struct RealmLifecycle;
 
 // PostUpdate ordering for systems that need to slot in around the avatar /
-// camera / collider transform pipeline. Variants are chained in the order
-// declared here by `TransformAndParentPlugin`.
+// camera / collider transform pipeline. TransformAndParentPlugin chains the
+// variants through PostProcessing. The last sets follow final propagation.
 #[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
 pub enum PostUpdateSets {
     EarlyTransformPropagate,
@@ -44,6 +44,9 @@ pub enum PostUpdateSets {
     EarlyBillboard,
     ColliderUpdate,
     PlayerUpdate,
+    /// A run held to its parcels (`--bounds`) puts a player that something took off the set back
+    /// on it: after the frame's movement, before anything reads the player's position.
+    PlayerHold,
     CameraUpdate,
     /// IK chain: foot-IK (pelvis drop / leg rotations) and head-IK (head
     /// bone gaze) plus a transform-propagate for the avatar subtree. Producers
@@ -58,11 +61,18 @@ pub enum PostUpdateSets {
     Nametag,
     AttachSync,
     Billboard,
-    /// Geometry fitted to a camera's final projection: after bevy's `CameraUpdateSystem`, which
-    /// resets a projection's aspect ratio when its target is resized.
+    /// Geometry fitted to a camera's final pose or projection. Runs after Bevy's
+    /// `CameraUpdateSystem`, which resets the aspect ratio when its target is resized.
     CameraFit,
     /// Cameras' `Tonemapping`, `ColorGrading`, `Bloom` and `DepthOfField`, written from their
     /// `CameraLook` with scenes' settings over it: after every writer of a look, and after
     /// `CameraUpdate`, which starts the camera's moves.
     PostProcessing,
+    /// The local player's frame as it goes out to other players, after bevy's
+    /// `TransformPropagate`: `broadcast_position` and the player's teleports read this frame's
+    /// final pose. Not chained after the variants above, which run before the propagation.
+    Broadcast,
+    /// Select renderer detail after camera projection and world transforms
+    /// are current, before visibility propagates to children.
+    LodSelect,
 }

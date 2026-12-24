@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { DEFAULT_REALM } from '@hud-host'
 import { Minimap } from '../../features/minimap/Minimap'
@@ -290,6 +290,46 @@ describe('minimap menu, closing', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('a pointer choice leaves no focus and the flyout closes on pointer exit', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Minimap settings' }), { detail: 1 })
+    const trigger = screen.getByRole('menuitem', { name: 'Minimap settings' })
+    fireEvent.mouseEnter(trigger)
+    const option = screen.getByRole('menuitemradio', { name: 'Fixed north' })
+    expect(fireEvent.mouseDown(option, { detail: 1 })).toBe(false)
+    fireEvent.click(option, { detail: 1 })
+    expect(option).not.toHaveFocus()
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    // Even a host that moves focus to the clicked option must still dismiss on exit.
+    act(() => option.focus())
+    fireEvent.mouseLeave(trigger.parentElement!)
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('keeps a keyboard-opened submenu open while its row has focus, and groups each radio set', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    const button = screen.getByRole('button', { name: 'Minimap settings' })
+    fireEvent.click(button, { detail: 0 })
+    const submenu = screen.getByRole('menuitem', { name: 'Minimap settings' })
+    fireEvent.keyDown(submenu, { key: 'ArrowRight' })
+    const rotationGroup = screen.getByRole('group', { name: 'Rotation mode' })
+    const styleGroup = screen.getByRole('group', { name: 'Visualization style' })
+    expect(within(rotationGroup).getAllByRole('menuitemradio')).toHaveLength(2)
+    expect(within(styleGroup).getAllByRole('menuitemradio')).toHaveLength(3)
+    const choice = within(rotationGroup).getByRole('menuitemradio', { name: 'Rotate with camera' })
+    expect(document.activeElement).toBe(choice)
+    fireEvent.mouseLeave(choice.closest('[role="menu"]')!)
+    expect(screen.getByRole('menuitemradio', { name: 'Rotate with camera' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(choice)
+    fireEvent.keyDown(choice, { key: 'ArrowDown' })
+    const north = within(rotationGroup).getByRole('menuitemradio', { name: 'Fixed north' })
+    expect(north).toHaveFocus()
+    fireEvent.keyDown(north, { key: 'ArrowDown' })
+    expect(within(styleGroup).getByRole('menuitemradio', { name: 'Parcel atlas' })).toHaveFocus()
+  })
+
   it('closes as the focus leaves its button and menu, and stays open as it moves between them', async () => {
     const session = fakeSession()
     await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
@@ -313,14 +353,14 @@ describe('minimap menu, closing', () => {
     expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
     expect(document.activeElement).not.toBe(button)
     const reload = screen.getByRole('menuitem', { name: 'Reload Scene' })
-    reload.focus()
+    act(() => reload.focus())
     fireEvent.click(reload, { detail: 1 })
     expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
     expect(document.activeElement).not.toBe(button)
 
     button.focus()
     fireEvent.click(button, { detail: 1 })
-    screen.getByRole('menuitem', { name: 'Copy Link' }).focus()
+    act(() => screen.getByRole('menuitem', { name: 'Copy Link' }).focus())
     act(() => {
       expect(dispatchCancelLayer()).toBe(true)
     })
@@ -368,6 +408,8 @@ describe('minimap menu, closing', () => {
     const shiftTab = fireEvent.keyDown(button, { key: 'Tab', shiftKey: true })
     expect(shiftTab).toBe(true)
     expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
+    fireEvent.focusOut(button, { relatedTarget: screen.getByRole('button', { name: 'Zoom in' }) })
+    expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
   })
 
   it('Reload Scene gives the focus of a keyboard-opened menu back to its button', async () => {
@@ -376,7 +418,7 @@ describe('minimap menu, closing', () => {
     const button = screen.getByRole('button', { name: 'Minimap settings' })
     fireEvent.click(button, { detail: 0 })
     const reload = screen.getByRole('menuitem', { name: 'Reload Scene' })
-    reload.focus()
+    act(() => reload.focus())
     fireEvent.click(reload)
     expect(document.activeElement).toBe(button)
   })
@@ -457,7 +499,8 @@ describe('minimap layers', () => {
     const container = await renderAt()
     act(() => navigation.start({ id: 'p', title: 'Near', positions: ['1,0'], base_position: '1,0' } as never))
     const edge = container.querySelector<HTMLElement>('[data-marker="destination-edge"]')
-    await new Promise((r) => setTimeout(r, 50))
+    // the map's frames run in this wait
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
     expect(edge?.hidden).toBe(true)
   })
 })

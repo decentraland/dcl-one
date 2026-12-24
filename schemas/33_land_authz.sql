@@ -123,7 +123,8 @@ CREATE TABLE land_authz.token_right (
     -- the row's `updated_block` and the time is positive, and read the log
     -- otherwise (the explorer map's `LANDS_SQL`). The fold writes both with
     -- the position; the land-authz pass fills, in batches, a row whose pair
-    -- is not its position's (`indexer::fill_token_times`).
+    -- is not its position's or whose time is not positive
+    -- (`indexer::fill_token_times`).
     updated_time bigint,
     updated_time_block bigint,
     PRIMARY KEY (token_address, token_id)
@@ -680,3 +681,50 @@ CREATE FUNCTION land_authz.scene_collaborators_current(
       ORDER BY block_number DESC, log_index DESC LIMIT 1
     ) et ON true), false)
 $$;
+
+CREATE FUNCTION signatures.request_rental_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO signatures.rental_recheck(listing_id,chain_id)
+    VALUES (NEW.id, NEW.chain_id)
+    ON CONFLICT (listing_id) DO UPDATE SET revision=excluded.revision,chain_id=excluded.chain_id;
+    RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER check_open_rental AFTER INSERT OR UPDATE OF status,chain_id ON signatures.rentals
+FOR EACH ROW WHEN (NEW.status='open') EXECUTE FUNCTION signatures.request_rental_check();
+
+CREATE FUNCTION signatures.check_rental_asset() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    registry text;
+    token numeric;
+BEGIN
+    IF TG_TABLE_NAME = 'estate_land' THEN
+        -- A removal or reassignment can empty the old estate.
+        token := OLD.estate_token_id;
+    ELSIF TG_TABLE_NAME = 'rental_event' THEN
+        registry := COALESCE(NEW.contract_address, OLD.contract_address);
+        token := COALESCE(NEW.token_id, OLD.token_id);
+    ELSE
+        registry := NEW.token_address;
+        token := NEW.token_id;
+    END IF;
+    INSERT INTO signatures.rental_recheck(listing_id,chain_id)
+    SELECT r.id, r.chain_id FROM signatures.rentals r
+    WHERE r.status='open' AND r.token_id=token AND (registry IS NULL OR r.contract_address=registry)
+      AND r.expiration >= timezone('UTC',statement_timestamp())
+    ORDER BY r.id
+    ON CONFLICT (listing_id) DO UPDATE SET revision=excluded.revision,chain_id=excluded.chain_id;
+    RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER check_rental_owner AFTER INSERT OR UPDATE OF owner,updated_block,updated_log ON land_authz.token_right
+FOR EACH ROW EXECUTE FUNCTION signatures.check_rental_asset();
+CREATE TRIGGER check_rental_time AFTER UPDATE OF block_time ON land_authz.authz_event
+FOR EACH ROW WHEN (NEW.kind='transfer' AND NEW.block_time IS DISTINCT FROM OLD.block_time)
+EXECUTE FUNCTION signatures.check_rental_asset();
+CREATE TRIGGER check_rental_membership AFTER DELETE OR UPDATE OF estate_token_id ON land_authz.estate_land
+FOR EACH ROW EXECUTE FUNCTION signatures.check_rental_asset();
+CREATE TRIGGER check_rental_custody AFTER INSERT OR DELETE ON shop.rental_event
+FOR EACH ROW EXECUTE FUNCTION signatures.check_rental_asset();

@@ -1455,6 +1455,87 @@ async fn a_superseded_refresh_stands_down() {
     fx.drop().await;
 }
 
+/// An idle refresh whose version recorded a pass less than
+/// `HEARTBEAT_EVERY` ago writes nothing: `refreshed_at` and the state row's
+/// version stay. One whose record is older records itself, and a newer
+/// version whose record is older than the interval but within
+/// `NEWER_STALE_AFTER` still stands this one down.
+#[tokio::test]
+async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
+    let Some(fx) = Fixture::new("landlistingheartbeat", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.settle().await;
+    let state = || async {
+        sqlx::query_as::<_, (NaiveDateTime, String, String)>(
+            "SELECT refreshed_at, xmin::text, ctid::text FROM shop.land_listing_state",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+    };
+    let heartbeat = trade_listing::HEARTBEAT_EVERY.as_secs_f64();
+
+    fx.sql(
+        "UPDATE shop.land_listing_state SET refreshed_at = refreshed_at - interval '10 seconds'",
+    )
+    .await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    let before = state().await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert_eq!(state().await, before, "a fresh heartbeat is not rewritten");
+
+    fx.sql(&format!(
+        "UPDATE shop.land_listing_state SET refreshed_at = refreshed_at - make_interval(secs => {})",
+        heartbeat + 5.0
+    ))
+    .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    let quiet: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM timezone('UTC', clock_timestamp()) - refreshed_at)::float8 \
+         FROM shop.land_listing_state",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert!(quiet < 5.0, "the idle pass recorded itself: {quiet} s ago");
+
+    fx.sql(&format!(
+        "UPDATE shop.land_listing_state SET version = {}, \
+             refreshed_at = timezone('UTC', clock_timestamp()) - make_interval(secs => {})",
+        land_listing::VERSION + 1,
+        heartbeat * 1.5
+    ))
+    .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.refresh().await, Refreshed::StoodDown, "a newer refresh");
+    fx.sql(&format!(
+        "UPDATE shop.land_listing_state SET version = {}; \
+         UPDATE shop.trade_listing_state SET predicate_version = {}, \
+             drained_at = timezone('UTC', clock_timestamp()) - make_interval(secs => {}) \
+         WHERE network = 'ethereum'",
+        land_listing::VERSION,
+        trade_listing::PREDICATE_VERSION + 1,
+        heartbeat * 1.5
+    ))
+    .await;
+    assert_eq!(
+        fx.refresh().await,
+        Refreshed::StoodDown,
+        "a newer legs drain"
+    );
+    fx.drop().await;
+}
+
 /// The legs drain never waits on the LAND refresh: while a refresh is held
 /// after staging, with its lock, a drain pass consumes both networks'
 /// entries without a lock wait, and copies Ethereum's into the offers'
@@ -2617,6 +2698,109 @@ async fn an_eligibility_flip_moves_the_map_marks_with_no_poll_between() {
     fx.drop().await;
 }
 
+/// A rate change reprices both types of land without rewriting a signed
+/// amount. An unavailable rate leaves ordinary MANA sales alone.
+#[tokio::test]
+async fn map_converts_pegged_land_and_estate_on_both_paths() {
+    let Some(fx) = Fixture::new("landmapusd", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(
+        1,
+        A,
+        LAND,
+        "1",
+        &[1_000_000_000_000_000_000],
+        1000,
+        day,
+        -day,
+    )
+    .await;
+    fx.trade(
+        2,
+        A,
+        ESTATE,
+        "1",
+        &[2_000_000_000_000_000_000],
+        1000,
+        2 * MINUTE,
+        -day,
+    )
+    .await;
+    fx.trade(3, A, LAND, "3", &[99], 1000, day, -day).await;
+    fx.sql("UPDATE shop.trade_assets SET asset_type = 2 WHERE id IN (md5('r1-0')::uuid, md5('r2-0')::uuid)").await;
+    fx.settle().await;
+    let state = MarketplaceState::new(
+        fx.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        crate::market::Settings::for_tests(),
+    );
+    let marks = async |at| {
+        let mut tx = fx.snapshot().await;
+        land_map::land_market_marks(&state, &mut tx, 1, LAND, ESTATE, utc(at), None)
+            .await
+            .unwrap()
+            .marks
+    };
+    assert!(marks(fx.now).await.ends_with("|usd="));
+    let before = fx.map_seen(fx.now, None).await;
+    assert_eq!(before.path, None);
+    assert_eq!(before.rows, before.live);
+    assert_eq!(before.rows.len(), 1);
+    assert_eq!(before.rows[0].4, "99");
+    fx.sql(&format!(
+        "INSERT INTO economy.price_snapshots(taken_at, mana_usd) VALUES ('{}', 0.25)",
+        clock(fx.now)
+    ))
+    .await;
+    let prices = |seen: &MapSeen| {
+        assert_eq!(seen.rows, seen.live);
+        let mut prices: Vec<_> = seen
+            .rows
+            .iter()
+            .map(|r| (r.1.clone(), r.2.clone(), r.4.clone()))
+            .collect();
+        prices.sort();
+        prices
+    };
+    let priced_marks = marks(fx.now).await;
+    let pegged = fx.map_seen(fx.now, None).await;
+    assert_eq!(pegged.path, None);
+    assert_eq!(
+        prices(&pegged),
+        vec![
+            (ESTATE.into(), "1".into(), "8000000000000000000".into()),
+            (LAND.into(), "1".into(), "4000000000000000000".into()),
+            (LAND.into(), "3".into(), "99".into()),
+        ]
+    );
+    fx.sql("UPDATE economy.price_snapshots SET mana_usd = 0.50")
+        .await;
+    assert_ne!(priced_marks, marks(fx.now).await);
+    let repriced = fx.map_seen(fx.now, None).await;
+    assert_eq!(prices(&repriced)[1].2, "2000000000000000000");
+    assert_eq!(prices(&repriced)[0].2, "4000000000000000000");
+    fx.sql(&format!(
+        "UPDATE shop.trade_chain_state SET status = 'cancelled' WHERE trade_id = {}",
+        trade_id(1)
+    ))
+    .await;
+    fx.settle().await;
+    let cancelled = fx.map_seen(fx.now, None).await;
+    assert_eq!(prices(&cancelled).len(), 2);
+    assert_eq!(
+        prices(&fx.map_seen(fx.now + 2 * MINUTE, None).await),
+        prices(&before)
+    );
+    let expired = marks(fx.now + 2 * MINUTE).await;
+    assert!(!expired.contains("|usd="));
+    fx.sql("UPDATE economy.price_snapshots SET mana_usd = 0.75")
+        .await;
+    assert_eq!(expired, marks(fx.now + 2 * MINUTE).await);
+    fx.drop().await;
+}
+
 /// An older version publishing during a rollout (rows without `map_mana`,
 /// its version on the state) sends the map live; this version's refresh
 /// rebuilds and the map returns to the offers at a new generation; the
@@ -2691,6 +2875,25 @@ async fn the_map_marks_move_at_the_instant_the_clock_or_floor_changes_the_rows()
     let expiry = fx.now + 5 * MINUTE;
     let effective = fx.now + 3 * MINUTE;
     let floor = |ms: i64| Some(clock(ms));
+    {
+        let mut tx = fx.snapshot().await;
+        for (at, since, quiet) in [
+            (fx.now, None, true),
+            (effective - MINUTE, None, false),
+            (effective, None, true),
+            (expiry - MINUTE, None, false),
+            (expiry, None, true),
+            (fx.now, floor(mirrored - MINUTE), false),
+            (fx.now, floor(mirrored), false),
+            (fx.now, floor(mirrored + 1), true),
+        ] {
+            assert_eq!(
+                land_map::for_tests::quiet_minute(&mut tx, utc(at), since).await,
+                quiet,
+                "at {at}, floor {since:?}"
+            );
+        }
+    }
     for (what, points) in [
         (
             "expiry",
@@ -2987,5 +3190,128 @@ async fn the_mint_time_step_upgrades_the_offers() {
     ));
     assert_eq!(mint_times(&fx.pool).await, vec![minted]);
     fx.compare_shapes("recreated", newest, fx.now, None).await;
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn land_idle_probe_rechecks_journal_and_fold_even_without_a_new_order() {
+    let Some(fx) = Fixture::new("landlistingprobe", 4).await else {
+        return;
+    };
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.settle().await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    for change in [
+        "INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')",
+        "UPDATE land_authz.index_cursor SET rewrites=rewrites+1",
+        "UPDATE shop.land_listing_state SET land_stamp=land_stamp+1",
+        "UPDATE shop.land_listing_state SET land_stamp=0",
+        "UPDATE shop.land_listing_state SET served_chain_id=42",
+    ] {
+        fx.sql(change).await;
+        assert!(!land_listing::can_skip(&fx.pool).await.unwrap(), "{change}");
+        fx.refresh().await;
+        assert!(land_listing::can_skip(&fx.pool).await.unwrap(), "{change}");
+    }
+    fx.sql("UPDATE shop.trade_listing_state SET predicate_version=predicate_version+1 WHERE network='ethereum'").await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn map_hints_follow_mainnet_land_trades_and_committed_listing_changes() {
+    use crate::shared::notifications::wake::MAP_INPUTS;
+    let Some(fx) = Fixture::new("landlistinghints", 4).await else {
+        return;
+    };
+    let mut listener = sqlx::postgres::PgListener::connect_with(&fx.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let next = async |listener: &mut sqlx::postgres::PgListener| {
+        let hint = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("expected a map wake")
+            .unwrap();
+        assert_eq!(hint.payload(), MAP_INPUTS);
+    };
+    land_listing::hint_map_trade(&fx.pool, 137, [LAND].into_iter());
+    land_listing::hint_map_trade(&fx.pool, 1, [ELSEWHERE].into_iter());
+    crate::jobs::assert_no_hint(&fx.pool, &mut listener, MAP_INPUTS).await;
+    for registry in [LAND, ESTATE] {
+        land_listing::hint_map_trade(&fx.pool, 1, [ELSEWHERE, registry].into_iter());
+        next(&mut listener).await;
+    }
+    fx.settle().await;
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=NULL")
+        .await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Cleared
+    );
+    next(&mut listener).await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    crate::jobs::assert_no_hint(&fx.pool, &mut listener, MAP_INPUTS).await;
+    drop(listener);
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn land_probe_waits_for_publication_and_clears_withdrawn_state() {
+    let Some(fx) = Fixture::new("landlistingmissing", 4).await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(&format!(
+        "INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account)
+         VALUES (1001,0,1600001001,'{LAND}','transfer',3,'{A}')"
+    )).await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET last_block=1001,folded_block=1001")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=NULL")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Cleared
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=1001")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("DELETE FROM land_authz.index_cursor").await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn irrelevant_land_backlog_drains_without_a_rebuild() {
+    let Some(fx) = Fixture::new("landlistingbacklog", 4).await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(
+        "INSERT INTO shop.land_listing_dirty (kind,trade_id)
+            SELECT 'trade',gen_random_uuid() FROM generate_series(1,10001)",
+    )
+    .await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
     fx.drop().await;
 }

@@ -5,14 +5,12 @@ import { useId, useState, type ComponentType, type FocusEvent, type KeyboardEven
 
 import { t } from '../../../shop/discovery/intl'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
-import { CATEGORIES, subCategoryLabel } from '../../../shop/discovery/lib/categories'
 import {
   PRICE_SLIDER_MAX,
   PRICE_SLIDER_STEPS,
   priceToSliderPos,
   sliderPosToPrice
 } from '../../../shop/discovery/lib/price-slider'
-import { RARITIES, rarityLabel } from '../../../shop/discovery/lib/rarity'
 
 import {
   BackpackBody,
@@ -89,11 +87,6 @@ export function ShopStatusFilter({
   )
 }
 
-/** A section's summary: the picked option, nothing while it shows everything. */
-function optionLabel(options: readonly Option[], value: string | undefined): string {
-  return value && value !== 'all' ? (options.find(([v]) => v === value)?.[1] ?? '') : ''
-}
-
 export type ShopCatalogueFiltersProps = {
   category: string
   subCategory: string | null
@@ -109,6 +102,9 @@ export type ShopCatalogueFiltersProps = {
   onBodyShape?: (v: string) => void
   listingType?: string
   onListingType?: (v: string) => void
+  /** `all`, `ethereum` or `polygon`: the design's Advanced filters, shown with `onNetwork`. */
+  network?: string
+  onNetwork?: (v: string) => void
   status: FilterStatus
   onStatus: (s: FilterStatus) => void
   smart: boolean
@@ -136,7 +132,6 @@ export type ShopCatalogueFiltersProps = {
 
 export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const { category, subCategory, priceMin, priceMax, rarities, status, smart, deals } = props
-  const [openCategory, setOpenCategory] = useState(true)
   const [openPrice, setOpenPrice] = useState(true)
   const [openRarity, setOpenRarity] = useState(false)
   const [openStatus, setOpenStatus] = useState(true)
@@ -149,6 +144,8 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const [openPlayMode, setOpenPlayMode] = useState(
     () => !!props.emotePlayMode && props.emotePlayMode !== 'all'
   )
+  const network = props.network ?? 'all'
+  const [openAdvanced, setOpenAdvanced] = useState(() => network !== 'all')
   const bodyShapeOptions: Option[] = [
     ['all', t('filter.statusAll'), BackpackBody],
     ['male', t('itemDetail.genderMale'), BackpackGenderMale],
@@ -159,6 +156,11 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     ['all', t('filter.statusAll')],
     ['primary', t('filter.primary')],
     ['secondary', t('filter.secondary')]
+  ]
+  const networkOptions: Option[] = [
+    ['all', t('filter.networkAll')],
+    ['ethereum', t('filter.ethereum')],
+    ['polygon', t('filter.polygon')]
   ]
   const playModeOptions: Option[] = [
     ['all', t('filter.statusAll')],
@@ -222,23 +224,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     if (event.key === 'Enter') setSettled(true)
   }
 
-  const categorySummary = props.collections
-    ? t('categories.collections')
-    : subCategory
-      ? subCategoryLabel(subCategory)
-      : category !== 'all'
-        ? t(CATEGORIES.find((c) => c.key === category)?.labelKey ?? '')
-        : ''
-  const priceSummary = min != null || max != null ? `${priceMin || '0'}-${priceMax || '∞'}` : ''
-  const raritySummary = RARITIES.filter((r) => rarities.includes(r))
-    .map(rarityLabel)
-    .join(', ')
-  const statusSummary =
-    status === 'on_sale'
-      ? t('filter.onSale')
-      : status === 'not_for_sale'
-        ? t('filter.notForSale')
-        : ''
   // The design's shop-filters: each section a filter-section closed by its divider; the on/off filters close the
   // panel as menu items with a switch (On Sale and SMART in the design; Deals and the emote attributes here too).
   return (
@@ -247,9 +232,11 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           variant="filterSection"
           divider
           title={t('categories.shopAll')}
-          open={openCategory}
-          onToggle={() => setOpenCategory((o) => !o)}
-          summary={categorySummary}
+          // The design's Shop All has no chevron: always open, and pressed it goes back to every category, as the Shop's
+          // Shop All row does on decentraland.org.
+          onPick={() => props.onCategory('all')}
+          picked={category === 'all' && !props.collections}
+          testId="shop-all"
         >
           <ShopCategoryFilter
             category={category}
@@ -274,9 +261,8 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('filter.price')}
               open={openPrice}
               onToggle={() => setOpenPrice((o) => !o)}
-              summary={priceSummary}
             >
-              <div onBlur={settleOnLeave}>
+              <div className={styles.filter_price} onBlur={settleOnLeave}>
                 <PriceRange
                   min={{
                     label: t('assets.min'),
@@ -346,7 +332,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           title={t('assets.rarity')}
           open={openRarity}
           onToggle={() => setOpenRarity((o) => !o)}
-          summary={raritySummary}
           testId="sidebar-section-toggle"
         >
           <ShopRarityFilter rarities={rarities} onToggle={props.onToggleRarity} />
@@ -361,7 +346,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('filter.status')}
               open={openStatus}
               onToggle={() => setOpenStatus((o) => !o)}
-              summary={statusSummary}
             >
               <ShopStatusFilter status={status} onChange={props.onStatus} />
             </ShopFilterSection>
@@ -375,7 +359,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('itemDetail.bodyShape')}
               open={openBodyShape}
               onToggle={() => setOpenBodyShape((o) => !o)}
-              summary={optionLabel(bodyShapeOptions, props.bodyShape)}
             >
               <RadioGroup
                 label={t('itemDetail.bodyShape')}
@@ -394,7 +377,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('filter.saleType')}
               open={openSaleType}
               onToggle={() => setOpenSaleType((o) => !o)}
-              summary={optionLabel(saleTypeOptions, props.listingType)}
             >
               <RadioGroup
                 label={t('filter.saleType')}
@@ -413,13 +395,31 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('filter.emotePlayMode')}
               open={openPlayMode}
               onToggle={() => setOpenPlayMode((o) => !o)}
-              summary={optionLabel(playModeOptions, props.emotePlayMode)}
             >
               <RadioGroup
                 label={t('filter.emotePlayMode')}
                 value={props.emotePlayMode ?? 'all'}
                 options={playModeOptions}
                 onChange={props.onEmotePlayMode}
+              />
+            </ShopFilterSection>
+          )
+        : null}
+      {props.onNetwork
+        ? (
+            <ShopFilterSection
+              variant="filterSection"
+              divider
+              title={t('filter.advanced')}
+              open={openAdvanced}
+              onToggle={() => setOpenAdvanced((o) => !o)}
+              selected={network !== 'all'}
+            >
+              <RadioGroup
+                label={t('filter.network')}
+                value={network}
+                options={networkOptions}
+                onChange={props.onNetwork}
               />
             </ShopFilterSection>
           )

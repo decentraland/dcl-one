@@ -52,6 +52,12 @@ function renderRail(count = 4) {
   return { group, rail: within(group).getByRole("list") };
 }
 
+function expectArrowState(name: string, disabled: boolean) {
+  const button = screen.getByRole("button", { name });
+  expect(button.getAttribute("aria-disabled")).toBe(String(disabled));
+  expect(button.parentElement?.hasAttribute("data-disabled")).toBe(disabled);
+}
+
 describe("when Live Now has cards", () => {
   describe("and the row fits", () => {
     beforeEach(() => {
@@ -106,11 +112,11 @@ describe("when Live Now has cards", () => {
 
     describe("and the rail is at the start", () => {
       it("should disable the previous arrow", () => {
-        expect(screen.getByRole("button", { name: "Previous live places" })).toHaveProperty("disabled", true);
+        expectArrowState(LABELS.previous, true);
       });
 
       it("should enable the next arrow", () => {
-        expect(screen.getByRole("button", { name: "More live places" })).toHaveProperty("disabled", false);
+        expectArrowState(LABELS.next, false);
       });
     });
 
@@ -120,12 +126,17 @@ describe("when Live Now has cards", () => {
       });
 
       it("should enable the previous arrow", () => {
-        expect(screen.getByRole("button", { name: "Previous live places" })).toHaveProperty("disabled", false);
+        expectArrowState(LABELS.previous, false);
       });
 
       it("should disable the next arrow", () => {
-        expect(screen.getByRole("button", { name: "More live places" })).toHaveProperty("disabled", true);
+        expectArrowState(LABELS.next, true);
       });
+    });
+
+    it("ignores activation of an unavailable arrow", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Previous live places" }));
+      expect(scrollBy).not.toHaveBeenCalled();
     });
 
     describe("and the focus is inside the carousel", () => {

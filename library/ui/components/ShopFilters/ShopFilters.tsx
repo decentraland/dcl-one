@@ -1,9 +1,12 @@
-import { useId, type ReactNode } from 'react'
+import { createContext, useContext, useId, type ReactNode } from 'react'
 import { GeneralDownArrow } from '../../foundations/icons/general'
 import { Button } from '../Button/Button'
 import { Modal, type ModalProps } from '../Modal/Modal'
 import { Switch } from '../Switch/Switch'
 import styles from './ShopFilters.module.css'
+
+/** Set inside the filters sheet, whose dialog title is already a level-2 heading. */
+const InSheet = createContext(false)
 
 export type ShopFiltersProps = {
   /** The sections, top to bottom: FilterSections, then FilterSwitchRows. */
@@ -26,52 +29,92 @@ export function ShopFilters({ children, className, 'data-testid': testId }: Shop
 
 export type FilterSectionProps = {
   title: string
-  open: boolean
-  onToggle: () => void
-  /** Shown under the closed header: what the section has picked. Nothing while it picks nothing. */
-  summary?: string
   /** Ends the section with the filter-section's divider (Transparencies/White 20). */
   divider?: boolean
-  /** The header button's test id. */
+  /** `label` writes the title in body/xs-caps and text/secondary: the name of the panel over its sections (My Items). */
+  titleStyle?: 'section' | 'label'
+  /** The header's test id. */
   testId?: string
   children: ReactNode
-}
+} & (
+  | {
+      open: boolean
+      onToggle: () => void
+      /** Fills the header while a choice inside filters the list, so a closed section still says so. */
+      selected?: boolean
+      onPick?: never
+      picked?: never
+    }
+  | {
+      /** No toggle: the section stays open and its header has no chevron, as the design's Shop All and My Items. */
+      open?: never
+      onToggle?: never
+      selected?: never
+      /** Makes that header a button that picks what it names (Shop All: every category), pressed while `picked`. */
+      onPick?: () => void
+      picked?: boolean
+    }
+)
 
 /**
- * Figma's `filter-section`: a body/sm-strong header button (space/8 insets, radius/sm, bg/hover under the pointer)
- * with a 16px chevron, down while closed and up while open, and its content space/8 under it. Every section starts its
- * title, and its closed summary, at the content's edge, as Figma's filter-price does over the price range's fields and
- * the Shop's filters do on decentraland.org; the chevron keeps its space/12 from the right. The header names the
- * content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
+ * Figma's `filter-section`: a body/sm-strong header button (space/8 and space/12 insets, radius/sm, bg/hover under the
+ * pointer) with a 16px chevron, down while closed and up while open, and its content space/8 under it. The title and
+ * every section's content start space/12 in, on the line of the category rows' icons, so the whole
+ * column reads from one left edge. The header names the content it controls (`aria-expanded`, `aria-controls`);
+ * closed content is inert, so Tab skips it. With no `onToggle` the section is always open and its header has no
+ * chevron: a title that is a heading over its rows (level 2, or 3 under the filters sheet's own title), or with `onPick` a
+ * button that picks what the title names. The section itself stays unnamed, so it adds no region landmark per filter.
  */
 export function FilterSection({
   title,
   open,
   onToggle,
-  summary,
+  selected = false,
+  onPick,
+  picked = false,
   divider = false,
+  titleStyle = 'section',
   testId,
   children
 }: FilterSectionProps) {
   const id = useId()
+  const Heading = useContext(InSheet) ? 'h3' : 'h2'
+  const name = <span className={titleStyle === 'label' ? styles.label : styles.title}>{title}</span>
   return (
     <>
       <section className={styles.section}>
-        <button
-          type="button"
-          className={styles.head}
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={onToggle}
-          data-testid={testId}
-        >
-          <span className={styles.title}>{title}</span>
-          <GeneralDownArrow size={16} aria-hidden="true" className={styles.chevron} />
-        </button>
-        {!open && summary ? <p className={styles.summary}>{summary}</p> : null}
-        <div id={id} inert={!open || undefined} className={styles.collapse} data-open={open || undefined}>
-          <div className={styles.inner}>{children}</div>
-        </div>
+        {onToggle ? (
+          <>
+            <button
+              type="button"
+              className={styles.head}
+              aria-expanded={open}
+              aria-controls={id}
+              data-selected={selected || undefined}
+              onClick={onToggle}
+              data-testid={testId}
+            >
+              {name}
+              <GeneralDownArrow size={16} aria-hidden="true" className={styles.chevron} />
+            </button>
+            <div id={id} inert={!open || undefined} className={styles.collapse} data-open={open || undefined}>
+              <div className={styles.inner}>{children}</div>
+            </div>
+          </>
+        ) : (
+          <>
+            {onPick ? (
+              <button type="button" className={styles.head} aria-pressed={picked} onClick={onPick} data-testid={testId}>
+                {name}
+              </button>
+            ) : (
+              <Heading className={styles.head} data-fixed data-testid={testId}>
+                {name}
+              </Heading>
+            )}
+            <div className={styles.inner}>{children}</div>
+          </>
+        )}
       </section>
       {divider ? <hr className={styles.divider} /> : null}
     </>
@@ -133,7 +176,7 @@ export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, childr
   return (
     <Modal
       {...modal}
-      className={[styles.sheet, className].filter(Boolean).join(' ')}
+      className={className}
       layout="sheet"
       title={title}
       onClose={onClose}
@@ -143,7 +186,7 @@ export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, childr
         </Button>
       }
     >
-      {children}
+      <InSheet value={true}>{children}</InSheet>
     </Modal>
   )
 }

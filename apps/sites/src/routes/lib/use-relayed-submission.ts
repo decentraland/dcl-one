@@ -67,7 +67,8 @@ const ENDING_PHASE: Record<Ending, SubmissionPhase> = { sent: "done", unknown: "
  * answered with them, are kept in it.
  */
 export function unconfirmedOutcome(err: MetaTransactionError | null): SubmissionOutcome {
-  const diagnostic = err && err.cause === undefined ? ` The relayer answered ${err.code}: ${err.message}` : "";
+  if (!err) return { error: { code: failureCode(null), message: "The transaction may still go through. Check the account's activity before trying again." } };
+  const diagnostic = err.cause === undefined ? ` The relayer answered ${err.code}: ${err.message}` : "";
   return { error: { code: failureCode(err), message: `${SUBMISSION_UNCONFIRMED}${diagnostic}` } };
 }
 
@@ -322,7 +323,7 @@ export function useRelayedSubmission({
   // page's claim. `show` shows this page's own answer.
   const answerRequest = useCallback(
     async (sender: string, answer: Settlement, show: () => void) => {
-      if (route?.kind !== "relayed" || !request) {
+      if (!route || !request) {
         await authApi.reportOutcome(id, { sender, ...answer.outcome });
         show();
         return;

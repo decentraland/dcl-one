@@ -36,6 +36,10 @@ type Props<T> = {
   isOpen: (value: T) => boolean;
   isSelected: (value: T) => boolean;
   isHidden: (value: T) => boolean;
+  /** Shown faded, still usable (Local Assets: files a publish leaves out). */
+  isDimmed?: (value: T) => boolean;
+  /** Draws a line beside the contents of each open item, so what sits at the top level reads apart. */
+  showGuides?: boolean;
   canRename?: (value: T) => boolean;
   canAddChild?: (value: T) => boolean;
   canRemove?: (value: T) => boolean;
@@ -121,6 +125,7 @@ export function Tree<T>() {
       const open = isOpen(value);
       const selected = isSelected(value);
       const hidden = isHidden(value);
+      const dimmed = props.isDimmed?.(value) ?? false;
       const enableRename = canRename ? canRename(value) : true;
       const enableAddChild = canAddChild ? canAddChild(value) : true;
       const enableRemove = canRemove ? canRemove(value) : true;
@@ -356,7 +361,7 @@ export function Tree<T>() {
         >
           <div
             style={getLevelStyles(level)}
-            className={cx({ selected, item: true, hidden })}
+            className={cx({ selected, item: true, hidden, dimmed })}
           >
             <ContextMenu {...controlsProps} />
             <div
@@ -419,10 +424,15 @@ interface DisclosureWidgetProps {
 // fun naming? https://en.wikipedia.org/wiki/Disclosure_widget
 function DisclosureWidget({ enabled, isOpen, onOpen }: DisclosureWidgetProps) {
   if (!enabled) {
-    return <span style={{ marginLeft: '12px' }}></span>;
+    return <span className="Tree-disclosure-spacer"></span>;
   }
   const Arrow = isOpen ? IoIosArrowDown : IoIosArrowForward;
-  return <Arrow onClick={onOpen} />;
+  return (
+    <Arrow
+      className="Tree-disclosure"
+      onClick={onOpen}
+    />
+  );
 }
 
 function TreeChildren<T>(props: Props<T>) {
@@ -437,8 +447,16 @@ function TreeChildren<T>(props: Props<T>) {
 
   if (!children.length || !open) return null;
 
+  // The guide runs under the parent's disclosure arrow; a hidden root has none.
+  const guided = props.showGuides && !hidden;
   return (
-    <div style={getExpandStyles(open)}>
+    <div
+      className={guided ? 'tree-children guided' : undefined}
+      style={{
+        ...getExpandStyles(open),
+        ...(guided && ({ '--guide-left': `${level * 10 + 6}px` } as React.CSSProperties)),
+      }}
+    >
       {children.map($ => (
         <CompTree
           {...props}

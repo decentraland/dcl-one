@@ -43,7 +43,7 @@ use crate::{
 };
 use geometry::{blade_mesh, cattail_mesh, flower_mesh, Shape};
 use mask::BLADE_MASK;
-use scatter::{scatter, Placement};
+use scatter::{scatter, scatter_sparse, Placement};
 
 pub(crate) mod geometry;
 pub(crate) mod mask;
@@ -111,19 +111,15 @@ pub(crate) type GrassMaterial = ExtendedMaterial<GrassExtension>;
 pub(crate) struct GrassExtension {
     #[texture(100, sample_type = "float", filterable = false, visibility(vertex))]
     terrain_steps: Handle<Image>,
-    #[uniform(101)]
+    #[uniform(101, visibility(vertex))]
     terrain: TerrainParams,
-    #[texture(102)]
-    #[sampler(103)]
-    ground_splat: Handle<Image>,
-    #[texture(104)]
-    #[sampler(105)]
-    ground_colour: Handle<Image>,
-    #[texture(106)]
-    #[sampler(107)]
-    sand_colour: Handle<Image>,
+    /// The vertex stage samples the ground because the blade mask takes the last
+    /// sampled texture the browser allows in the fragment stage.
+    #[texture(102, dimension = "2d_array", visibility(vertex))]
+    #[sampler(103, visibility(vertex))]
+    ground_textures: Handle<Image>,
     /// x: 1 while the landscape sways, 0 while it is held still.
-    #[uniform(108)]
+    #[uniform(108, visibility(vertex))]
     wind: Vec4,
     #[texture(109)]
     #[sampler(110)]
@@ -135,9 +131,7 @@ impl GrassExtension {
         Self {
             terrain_steps: TERRAIN_TEXTURE,
             terrain,
-            ground_splat: textures.splat.clone(),
-            ground_colour: textures.ground.clone(),
-            sand_colour: textures.sand.clone(),
+            ground_textures: textures.ground.clone(),
             wind: wind_settings(wind),
             blade_mask: BLADE_MASK,
         }
@@ -176,7 +170,7 @@ impl MaterialExtension for GrassExtension {
         grass_shader()
     }
 
-    // the one file holds both stages, and the fragment stage imports the ground's colour
+    // the one file holds both stages, and the vertex stage imports the ground's colour
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -221,10 +215,8 @@ impl GrassAssets {
     }
 }
 
-/// The base of the grass material: the ground's surface, so that with the normal of the slope it
-/// stands on (the shader's) a tuft takes the light as the ground of that slope seen from above
-/// does. Both faces drawn, and cut out (the shader discards by the blade mask; the mode has the
-/// prepasses run it).
+/// Use the ground's surface settings so the roots can match its lighting. Draw both
+/// faces and run the blade mask in the prepasses as well as the colour pass.
 pub(crate) fn grass_base() -> StandardMaterial {
     StandardMaterial {
         alpha_mode: AlphaMode::Mask(0.5),
@@ -476,7 +468,11 @@ fn build_parcels(
         let Ok((entity, mut grass, blades, flowers, children)) = pending.get_mut(entity) else {
             continue;
         };
-        let set = scatter(grass.parcel, config.per_parcel, ground.0.as_deref());
+        let set = if blades {
+            scatter(grass.parcel, config.per_parcel, ground.0.as_deref())
+        } else {
+            scatter_sparse(grass.parcel, config.per_parcel, ground.0.as_deref())
+        };
         let mut rebuild = Vec::new();
         if blades {
             grass.tufts = set.blades.len() as u32;
@@ -520,7 +516,7 @@ fn build_parcels(
 /// One mesh of every placed shape, relative to the parcel's centre, and its bounds; none if
 /// nothing is placed. Each vertex carries its instance's root (uv 0), its height share and part
 /// (uv 1), which the shader stands, bends and colours it by, and where it reads the blade mask
-/// (colour, x and y).
+/// (colour x and y). Colour z carries the patch weight for tip shading.
 fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
     let vertices: usize = parts
         .iter()
@@ -532,7 +528,7 @@ fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
     let mut positions = Vec::with_capacity(vertices);
     let mut roots = Vec::with_capacity(vertices);
     let mut shares = Vec::with_capacity(vertices);
-    let mut mask_uvs = Vec::with_capacity(vertices);
+    let mut colours = Vec::with_capacity(vertices);
     let mut indices = Vec::new();
     let mut top: f32 = 0.0;
     for (shape, placements) in parts {
@@ -549,7 +545,12 @@ fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
                 roots.push(root.to_array());
                 shares.push(*share);
             }
-            mask_uvs.extend(shape.mask_uvs.iter().map(|[u, v]| [*u, *v, 0.0, 1.0]));
+            colours.extend(
+                shape
+                    .mask_uvs
+                    .iter()
+                    .map(|[u, v]| [*u, *v, placement.growth, 1.0]),
+            );
             indices.extend(shape.indices.iter().map(|index| base + index));
         }
     }
@@ -560,7 +561,7 @@ fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, roots)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, shares)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, mask_uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
     .with_inserted_indices(Indices::U16(indices));
     // the shader raises every vertex onto the terrain, which lies within the ground's bounds
     let side = 8.0 + SWAY_PADDING;

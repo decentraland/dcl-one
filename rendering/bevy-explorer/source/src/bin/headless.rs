@@ -33,7 +33,7 @@ use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
 use restricted_actions::process_startup_scenes;
 use scene_runner::{
-    initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoading},
+    initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoadRetry, SceneLoading},
     renderer_context::RendererSceneContext,
 };
 use system_api_types::{
@@ -53,6 +53,9 @@ use wallet::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
+/// Allocations of this size and over are mapped on their own and unmapped when freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
 /// Malloc arenas in the engine.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_ARENAS: u8 = 2;
@@ -111,7 +114,7 @@ struct Args {
     #[arg(
         long,
         value_name = "hz",
-        default_value_t = 30,
+        default_value_t = 60,
         value_parser = clap::value_parser!(u32).range(1..), help_heading = HEADLESS
     )]
     tick_hz: u32,
@@ -414,6 +417,12 @@ fn tune_for_server() {
         if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
             eprintln!("[headless] could not limit malloc arenas");
         }
+        // a fixed threshold: glibc otherwise raises it as large blocks are freed, and a scene's
+        // load-time buffers then stay in the heap until the next trim instead of being unmapped
+        // SAFETY: as above
+        if unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_ALLOC_BYTES) } != 1 {
+            eprintln!("[headless] could not fix the malloc mmap threshold");
+        }
         // glibc keeps freed memory inside its arenas: a scene that finished loading or was
         // removed leaves its peak behind until it is trimmed back to the OS. Started after the
         // arena limit, as the first thread beside this one
@@ -470,6 +479,7 @@ fn main() -> AppExit {
     TIMEOUT.set(args.timeout).ok();
     if args.orchestrated {
         tune_for_server();
+        dcl_deno_ipc::RETURN_FREED_MEMORY.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
@@ -619,6 +629,9 @@ fn main() -> AppExit {
     if args.orchestrated {
         app.insert_resource(ControlChannel(std::sync::Mutex::new(spawn_stdin_reader())))
             .init_resource::<OrchestratedScenes>()
+            // the orchestrator removes and re-adds a scene that failed to load, within its
+            // restart budget (`emit_failed_scene_status`): the lifecycle does not load it again
+            .insert_resource(SceneLoadRetry::off())
             // only an orchestrated server holds Credits delegations, so only it can pay Credits
             .init_resource::<CreditsDelegations>()
             // structural gate: the engine must never sign gatekeeper handshakes in
@@ -1073,17 +1086,18 @@ fn drain_control_commands(
     config: Res<AppConfig>,
     mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>,
 ) {
-    let report_credits =
-        |scene_id: &str, result: Result<(), CreditsRefusal>, stored: bool| match result {
-            Ok(()) if stored => {
-                ctl_emit(&serde_json::json!({"type": "credits-delegation-set", "scene": scene_id}))
-            }
-            Ok(()) => {}
-            Err(refusal) => ctl_emit(&serde_json::json!({
-                "type": "error", "scene": scene_id,
-                "error": format!("credits delegation not stored: {refusal}")
-            })),
-        };
+    // `Ok(false)`: nothing stored and nothing wrong (no delegation came yet, or a renewal was
+    // overtaken by a later one), so nothing to report
+    let report_credits = |scene_id: &str, result: Result<bool, CreditsRefusal>| match result {
+        Ok(true) => {
+            ctl_emit(&serde_json::json!({"type": "credits-delegation-set", "scene": scene_id}))
+        }
+        Ok(false) => {}
+        Err(refusal) => ctl_emit(&serde_json::json!({
+            "type": "error", "scene": scene_id,
+            "error": format!("credits delegation not stored: {refusal}")
+        })),
+    };
     let store_delegation = |scene_id: &str, encoded: &str, delegations: &mut StorageDelegations| {
         match StorageDelegation::parse(encoded, &map_realm_name(&config.home_realm())) {
             Ok(delegation) => {
@@ -1173,10 +1187,18 @@ fn drain_control_commands(
                 };
                 // only an accepted add-scene opens a Credits assignment; without one the scene
                 // cannot ask for Credits payments
-                if let Some(assignment) = credits_assignment {
-                    let result =
-                        credits.assign(&scene_id, assignment, credits_delegation.as_deref());
-                    report_credits(&scene_id, result, credits_delegation.is_some());
+                match credits_assignment {
+                    Some(assignment) => report_credits(
+                        &scene_id,
+                        credits.assign(&scene_id, assignment, credits_delegation.as_deref()),
+                    ),
+                    // the orchestrator always sends the two together: this is its bug, and
+                    // the scene answers GCE_NOT_AVAILABLE until it is fixed
+                    None if credits_delegation.is_some() => ctl_emit(&serde_json::json!({
+                        "type": "error", "scene": scene_id,
+                        "error": "credits delegation not stored: no credits assignment"
+                    })),
+                    None => {}
                 }
                 orch.wanted
                     .insert(scene_id, WantedScene { urn, credential });
@@ -1228,7 +1250,7 @@ fn drain_control_commands(
                 if let (Some(scene_id), Some(assignment), Some(encoded)) =
                     (&scene_id, &assignment, &delegation)
                 {
-                    report_credits(scene_id, credits.renew(scene_id, assignment, encoded), true);
+                    report_credits(scene_id, credits.renew(scene_id, assignment, encoded));
                 }
             }
         }

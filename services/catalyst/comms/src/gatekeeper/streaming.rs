@@ -34,7 +34,7 @@ use super::admission::scene::{self, PlaceLookup, meta_str, realm_name_from_metad
 use super::auth::{SCENE_SIGNER, device_identifier, verify_signed_fetch};
 use super::errors::{ApiError, forbidden, service_unavailable};
 use super::livekit::IngressClient;
-use super::moderation::context::Context;
+use super::moderation::context::{Context, check_realm_host};
 use super::moderation::store::PLATFORM_BANNED_MSG;
 use super::{CommsState, SharedState};
 use crate::rooms::{ResolvedRoom, RoomRequest};
@@ -50,10 +50,10 @@ mod jobs;
 
 #[path = "streaming_cast.rs"]
 pub(super) mod cast;
-pub use cast::listen as listen_authority_changes;
 /// For the Cast presenter, which replaces a room's presentation only for a
 /// bot of the room's active credential.
 pub(crate) use cast::publisher_credential_current;
+pub use cast::{AUTHORITY_CHANNELS, observe_authority_changes};
 pub(crate) use jobs::AuthorityHints;
 pub(super) use jobs::spawn_jobs;
 
@@ -499,6 +499,9 @@ async fn revocation_target<'a>(
     metadata: &serde_json::Value,
 ) -> Result<KeyTarget<'a>, ApiError> {
     let realm = Context::signed_realm(metadata, &state.settings.realm_name)?;
+    // Refused here, as for the other verbs: the fallbacks below read every
+    // refusal of `Context::resolve` as "not the current deployment".
+    check_realm_host(metadata, state.settings.realm_hosts.as_ref())?;
     let parcel = meta_str(metadata, "parcel");
     let not_found = || ApiError::not_found("place not found for this scene");
     let Some(world) = realm.world() else {

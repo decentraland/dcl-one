@@ -1,6 +1,6 @@
 // The engine draws the stage and the avatar behind this transparent page.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import closeIcon from '../../assets/map/panel/close-thin.png'
 import creditsIcon from '../../assets/sidebar-shop/credits.svg?no-inline'
 import cursorRotate from '../../assets/lobby/cursor-rotate.png'
@@ -40,6 +40,7 @@ import { createAvatarTurner, type AvatarTurner } from '../engine/avatarTurner'
 import { openCommunityModal } from '../communities/CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import { useBuyCredits, useCredits, wholeCredits } from '../credits/useCredits'
+import { EditorOffered } from '../editorHost/EditorOffered'
 import { openEventDetail } from '../events/EventDetail'
 import { eventCalendarUrl, eventCopyLink, eventShareUrl } from '../events/eventFormat'
 import { lobbyEvents } from '../events/eventsStore'
@@ -51,7 +52,8 @@ import { useStoredProfile } from '../login/useStoredProfile'
 import { openPlaceDetail } from '../places/PlaceDetail'
 import { openPassport } from '../profile/Passport'
 import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
-import { signOutOfWorld } from '../gate/signOutOfWorld'
+import { createArt } from '../sidebar/railIcons'
+import { signOutFor } from '../gate/signOutFor'
 import { useSession } from '../session/SessionContext'
 import { SIGNING_IN_PICK, type Destination } from '../session/useEngineSession'
 import { LobbyPicture, type ConnectedFriend } from './LobbyCards'
@@ -65,6 +67,7 @@ import { offlineTitle, refreshWhere, useFriendLocations, useLanding, usePlaces }
 import { STAGE_BACKDROPS } from './stageBackdrops'
 import styles from './LobbyHome.module.css'
 import type { EngineViewportRegion } from '@explorer-core/engine/protocol'
+import { pressedWith } from '../../lib/pressedWith'
 
 const cx = (...names: Array<string | false | null | undefined>): string => names.filter(Boolean).join(' ')
 
@@ -269,9 +272,14 @@ export function LobbyHome({
   const busyRef = useRef(busy)
   busyRef.current = busy
   // moves on with every pick, lookup, modal or page opened over the lobby and on unmount: a
-  // lookup answering later neither travels nor reports a failure
+  // lookup answering later neither travels nor reports a failure, and the notifications close,
+  // as anything else the lobby opens takes their place
   const travels = useRef(0)
-  const moveOn = (): void => void travels.current++
+  const closeNotifications = session.notifications.close
+  const moveOn = (): void => {
+    travels.current++
+    closeNotifications()
+  }
   useEffect(() => () => void travels.current++, [])
   const covered = session.lobbyData.covered
   const wasCovered = useRef(covered)
@@ -321,6 +329,15 @@ export function LobbyHome({
     moveOn()
     if (inWorldShop) session.shop.toggle('lobby')
     else openWebShop()
+  }
+
+  const createOffered = useContext(EditorOffered)
+  const openCreate = (): void => {
+    clickButton('CREATE', 'LOBBY')
+    moveOn()
+    // a scene opened from Create travels, as a pick does
+    if (startup && busyRef.current) showToast(SIGNING_IN_PICK)
+    else session.create.show(true)
   }
 
   /** False when the place names nowhere to travel to or the pick is refused. */
@@ -402,6 +419,7 @@ export function LobbyHome({
     shareEvent: (e, anchor) => {
       const box = anchor.getBoundingClientRect()
       const p = toCanvas(box.left + box.width / 2, box.top + box.height / 2)
+      closeNotifications()
       setShare({ event: e, x: p.x, y: p.y })
     },
     openFriend: (f: Friend) => {
@@ -629,6 +647,12 @@ export function LobbyHome({
       </header>
 
       <nav className={styles.topBar} aria-label="Lobby">
+        {createOffered && (
+          <BarButton tone="brand" onClick={openCreate}>
+            <img src={createArt} alt="" width={26} height={26} draggable={false} />
+            <span className={styles.pillLabel}>Create with AI</span>
+          </BarButton>
+        )}
         <BarButton onClick={() => openSection('map')}>
           <img src={mapIcon} alt="" width={32} height={32} />
           <span className={styles.pillLabel}>Map</span>
@@ -646,7 +670,7 @@ export function LobbyHome({
           <span className={styles.pillLabel}>Shop</span>
         </BarButton>
         {credits != null && (
-          <BarButton aria-label={`${wholeCredits(credits)} Credits. Buy Credits`} onClick={(e) => buyCredits(e.detail === 0 ? 'keyboard' : 'pointer')}>
+          <BarButton aria-label={`${wholeCredits(credits)} Credits. Buy Credits`} onClick={(e) => buyCredits(pressedWith(e))}>
             <img src={creditsIcon} alt="" width={32} height={32} draggable={false} />
             <span className={styles.pillLabel}>{wholeCredits(credits)}</span>
           </BarButton>
@@ -659,13 +683,22 @@ export function LobbyHome({
           aria-expanded={session.notifications.open}
           onClick={() => {
             clickButton('NOTIFICATIONS', 'LOBBY')
-            moveOn()
+            travels.current++
+            setMenuOpen(false)
             session.notifications.toggle()
           }}
         >
           <img src={session.notifications.open ? notificationsOn : notificationsOff} alt="" width={32} height={32} />
         </BarButton>
-        <BarButton className={styles.profile} aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+        <BarButton
+          className={styles.profile}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => {
+            if (!menuOpen) closeNotifications()
+            setMenuOpen((o) => !o)
+          }}
+        >
           <LobbyPicture name={profile?.name || 'Guest'} color={nameColor} picture={profile?.picture} size={32} className={styles.profilePicture} />
           <span className={styles.profileName}>{profile?.name || 'Guest'}</span>
         </BarButton>
@@ -728,8 +761,7 @@ export function LobbyHome({
           }
           onSettings={() => openSection('settings')}
           onReportBug={() => window.open(bugReportUrl(), '_blank', 'noopener')}
-          // in world the engine keeps its account while a realm is loaded
-          onSignOut={onClose == null ? session.logout : session.login.signedInAs != null && !isNativeHud() ? signOutOfWorld : null}
+          onSignOut={startup || (session.login.signedInAs != null && !isNativeHud()) ? signOutFor(session) : null}
           onExit={exitApplication}
         />
       )}

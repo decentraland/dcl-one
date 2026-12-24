@@ -23,9 +23,20 @@
 //                            page's origin, and anything else leaves the stream off
 //   provided by this module:
 //     __bevyLoadProgress / __bevyLoadStep  — weighted boot progress for the login bar
+//     __bevyLoadReports — how many times the loader has reported (every chunk of the download): the
+//       host's sign that a slow boot is still going
 //     __bevyReadyToLaunch / __bevyLaunch(realm?, position?, host?) — deferred engine_run; `host`
 //                            carries the host's own options (holdWorld, sessionId, campaignAnonUserId) for this launch
 //     __bevyPanic — readable Rust panic text (the JS throw is a generic "unreachable" trap)
+//     __bevyBootFailure — { message }, set when the engine does not start: its initialisation
+//       rejected, or its render or engine worker reported that it did not start. The crash watchdog
+//       is not armed before the first heartbeat, so the host shows its start-up error for it
+//       (library/explorer-core/engine/startupWatch.ts); the host sets it too when this module does
+//       not load (EngineHost)
+//     __bevyBootRan — false from this module's first statement, true from its last: false once it
+//       loaded means that it threw as it ran
+//     __engineFirstFrame — false until the launched engine's first heartbeat, then true: the host's
+//       sign of life after a launch
 //     __perfAppend / __perfPanic / __perfEnd / __perfStream — the benchmark stream's page side,
 //       defined only when the host set window.__bevyPerfStream (above) with a path perf_stream.js
 //       accepts: the engine's log and CSV bytes go to the harness through it. The engine's panic
@@ -44,6 +55,10 @@
 //     __engineTextFocus — true while anything claims the keyboard: an engine-rendered text field,
 //       press-a-key capture, or the HUD's own declared `text` focus (the wasm keeps it current via
 //       __setEngineTextFocus); HUD hotkeys must not fire while set
+//     __bevyExitFullscreen — the engine's Cancel with the cursor free: leaves fullscreen, through the
+//       web shell (bevy-shell:exit-fullscreen) when the page is its frame
+//     __hudTakesCancel() — OPTIONAL, set by the HUD: true while the player's Cancel closes a HUD
+//       surface the engine cannot see (one that holds no input), so __bevyExitFullscreen stays
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
 //       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
 //       Explorer Error itself (engine_crash_event): the engine can no longer.
@@ -67,6 +82,9 @@
 import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
 import { createPerfStream } from './perf_stream.js'
 
+window.__bevyBootRan = false
+window.__engineFirstFrame = false
+
 // ---- boot progress (replaces ui.js's DOM loading steps) -----------------------------------------
 // Weight of each step in the overall bar (sums to 100). Step ids are read by the React login bar
 // (LoadingAndLogin STEP_LABEL) — keep in sync.
@@ -81,6 +99,7 @@ function publish() {
   if (currentStep != null) total += ((STEP_WEIGHTS[currentStep] ?? 0) * currentProgress) / 100
   window.__bevyLoadProgress = Math.min(100, Math.round(total))
   window.__bevyLoadStep = currentStep
+  window.__bevyLoadReports = (window.__bevyLoadReports ?? 0) + 1
 }
 // engine.js calls these as bare globals.
 window.setLoadingStepActive = (step) => { currentStep = step; currentProgress = 0; publish() }
@@ -132,11 +151,6 @@ publish()
   const floodCounts = new Map()
 
   const nowMs = () => (window.performance?.now ? performance.now() : Date.now())
-  const errMessage = (err) => {
-    if (!err) return 'Unknown error'
-    if (typeof err === 'string') return err
-    return err.message || err.stack || String(err)
-  }
 
   // A benchmark run that hangs or loses its GPU ends here, as a failure (exit code 101): without
   // this it waits for the harness's timeout, and with the device lost the engine's own end reports
@@ -246,8 +260,8 @@ publish()
   }
 
   // Engine LOG lines — including every error!() — come through console.LOG, not console.error:
-  // bevy_log's wasm path (LogPlugin with no custom_layer) is tracing-wasm, whose only console
-  // binding is `log`. Each event is a 4-arg styled call whose first argument starts with the level
+  // the engine's wasm logging (src/logging) is tracing-wasm, whose only console binding is
+  // `log`. Each event is a 4-arg styled call whose first argument starts with the level
   // ("%cERROR%c src/lib.rs:505 …"). So the flood detector has to listen here, or the wgpu storm this
   // watchdog exists for never reaches it. FATAL_SIGNALS keeps the benign ERROR spam out.
   const origConsoleLog = console.log.bind(console)
@@ -260,6 +274,7 @@ publish()
   }
 
   window.__engineHeartbeat = () => {
+    if (!beatsSeen) window.__engineFirstFrame = true
     lastBeat = nowMs()
     beatsSeen = true
     beatCount++
@@ -364,12 +379,19 @@ const pressedControl = new Set()
 const keptByField = new Set()
 const forwardKeyToEngine = (e) => {
   const canvas = document.getElementById('mygame-canvas')
-  if (!canvas || e.target === canvas) return
+  if (!canvas) return
+  if (e.target === canvas) {
+    // A keyup can land on the canvas after a text field kept the keydown. Clear that stale
+    // press here too, so a later press on a HUD control starts a new sequence.
+    keptByField.delete(e.code)
+    return
+  }
   // the composed path: a field inside a shadow root (the scene editor's UI) is retargeted to its host
   const t = e.composedPath()[0] ?? e.target
-  if (isTextField(t)) {
-    if (e.type === 'keydown') keptByField.add(e.code)
-    else keptByField.delete(e.code)
+  if (e.type === 'keydown' && isTextField(t)) {
+    // A repeat may move into a field after its original press already reached the engine.
+    // Only the initial keydown decides who owns the press and its eventual keyup.
+    if (!e.repeat) keptByField.add(e.code)
     return
   }
   if (keptByField.has(e.code)) {
@@ -467,6 +489,10 @@ window.set_url_params = (optionsJson) => {
 // ---- F11 fullscreen -----------------------------------------------------------------------------
 // The page goes fullscreen, not the canvas: the HUD is DOM beside the canvas (EngineHost), and a
 // fullscreen element shows only itself and what it holds, so a fullscreen canvas hid every panel.
+// It is element fullscreen, not the browser window's. There the browser keeps only its fullscreen
+// keys, so Ctrl+W and the other chords it keeps in a window reach the engine, and inside the web
+// shell the shell locks the bound keys and Escape (navigator.keyboard.lock, top-level only), so
+// Escape reaches the engine too.
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()
@@ -477,7 +503,35 @@ window.addEventListener('keydown', (event) => {
   }
 })
 
+// CALLED BY THE WASM (src/web.rs page_exit_fullscreen): the player's Cancel found the cursor free and
+// nothing to close. With the keys locked the browser no longer leaves fullscreen on Escape, so the
+// engine asks; inside the web shell the shell leaves it, since it holds the lock. The engine sees only
+// the HUD surfaces that hold input: one that holds none (the debug panel) says through
+// __hudTakesCancel that this Cancel closes it.
+window.__bevyExitFullscreen = () => {
+  if (!document.fullscreenElement || window.__hudTakesCancel?.()) return
+  if (window.parent !== window && !window.credentialless) {
+    window.parent.postMessage({ type: 'bevy-shell:exit-fullscreen' }, window.location.origin)
+  } else {
+    document.exitFullscreen?.()
+  }
+}
+
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
+function errMessage(err) {
+  if (!err) return 'Unknown error'
+  if (typeof err === 'string') return err
+  return err.message || err.stack || String(err)
+}
+
+// The engine did not start. The watchdog is not armed before the first heartbeat, so the host shows
+// its start-up error for this.
+function bootFailed(e) {
+  console.error('[boot] the engine did not start', e)
+  window.reportEngineError?.(e, 'boot')
+  window.__bevyBootFailure ??= { message: `The engine could not start: ${errMessage(e)}` }
+}
+
 initEngine()
   .then(() => {
     // An invalid hash throws here and fails the boot, rather than the engine quietly connecting
@@ -509,13 +563,13 @@ initEngine()
     }
     window.setLoadingStepActive('gpu')
     // spawns the render worker; gpu_cache.js warms its device there before the launch
-    return prepareRender()
+    return prepareRender(bootFailed)
   })
   .then(() => {
     window.setLoadingStepCompleted('gpu')
     // Deferred launch: the host calls this once the user picks a destination — avoiding a wasted
     // default-realm load. One engine per page (see start()'s __bevyStarted guard).
-    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position })
+    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position }, bootFailed)
     // The home that applies at startup ({ realm (null = none pinned), parcel: "x,y", pinned }), valid once
     // engine_init has loaded the config — the host's places picker targets it from "Skip to
     // Home" before launching.
@@ -525,7 +579,6 @@ initEngine()
     window.__bevyTermsAccepted = () => { try { return engine_terms_accepted() } catch { return null } }
     window.__bevyReadyToLaunch = true
   })
-  .catch((e) => {
-    console.error('[boot] engine init failed', e)
-    window.reportEngineError?.(e, 'boot')
-  })
+  .catch(bootFailed)
+
+window.__bevyBootRan = true

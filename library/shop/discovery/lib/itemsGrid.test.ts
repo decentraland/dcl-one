@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery } from "./itemsGrid";
+import { itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery, networkRequestedIn } from "./itemsGrid";
 import { readUrlFilters } from "./urlFilters";
 
 describe("itemsGrid", () => {
@@ -38,6 +38,20 @@ describe("itemsGrid", () => {
     // Nothing not for sale has a price: a range there would empty the grid.
     const { key } = itemsGrid({ ...itemsFilterDefaults("", false), status: "not_for_sale", priceMin: "5", priceMax: "20" }, "", false);
     expect(key?.[1]).toMatchObject({ minPriceCredits: undefined, maxPriceCredits: undefined });
+  });
+
+  it("asks both reads for the network picked, and starts Ethereum on every status", () => {
+    const read = (query: string, scope?: Parameters<typeof itemsGrid>[3]) => {
+      const params = new URLSearchParams(query);
+      return itemsGrid(readUrlFilters(params, itemsFilterDefaults("", false, networkRequestedIn(params))), "", false, scope).key;
+    };
+    expect(read("network=ethereum")).toEqual(["catalog-items", expect.objectContaining({ network: "ETHEREUM" })]);
+    expect(read("network=ethereum&status=on_sale")).toEqual(["shop-items", expect.objectContaining({ network: "ETHEREUM" })]);
+    expect(read("network=polygon")).toEqual(["shop-items", expect.objectContaining({ network: "MATIC" })]);
+    for (const query of ["", "network=all", "network=solana", "network=constructor"]) {
+      expect(read(query), query).toEqual(["shop-items", expect.objectContaining({ network: undefined })]);
+    }
+    expect(read("network=ethereum", { contracts: ["0xc1"], lockStatus: "on_sale" })).toEqual(["shop-items", expect.objectContaining({ network: undefined })]);
   });
 
   it("asks for items not on sale when the status says so", () => {
@@ -82,5 +96,15 @@ describe("itemsGrid", () => {
     const on = itemsGrid(resale, "", false, { marketplace: true });
     expect(on.listingType).toBe("secondary");
     expect(on.key?.[1]).toMatchObject({ listingType: "secondary" });
+  });
+
+  it("asks the listings feed for a page's single items beside its contracts, and for them alone when it has no contracts", () => {
+    const onSale = { ...itemsFilterDefaults("", false), status: "on_sale" };
+    const both = itemsGrid(onSale, "", false, { contracts: ["0xc1"], itemIds: ["0xc2-7"], lockStatus: "on_sale" });
+    expect(both.key).toEqual(["shop-items", expect.objectContaining({ contractAddresses: ["0xc1"], itemIds: ["0xc2-7"] })]);
+    const single = itemsGrid(onSale, "", false, { contracts: [], itemIds: ["0xc2-7"], lockStatus: "on_sale" });
+    expect(single.key).toEqual(["shop-items", expect.objectContaining({ contractAddresses: undefined, itemIds: ["0xc2-7"] })]);
+    expect(itemsGrid(onSale, "", false, { contracts: [], itemIds: [], lockStatus: "on_sale" }).key).toBeNull();
+    expect(itemsGrid(onSale, "", false).key?.[1]).toMatchObject({ itemIds: undefined });
   });
 });

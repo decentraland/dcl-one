@@ -1,6 +1,7 @@
 .AppSettingsModal .AboutTabContainer {
   display: flex;
   flex-direction: column;
+  gap: 32px;
   width: 100%;
   height: 100%;
   flex: 1;
@@ -24,11 +25,14 @@
 .AppSettingsModal .AboutInfo {
   display: flex;
   flex-direction: column;
+  gap: 2px;
 }
 
-.AppSettingsModal .AboutTitle {
-  color: var(--white);
-  font-weight: 500;
+.AppSettingsModal .AboutTitle[data-variant] {
+  color: var(--palette-neutral-softWhite);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .AppSettingsModal .AboutVersionRow {
@@ -38,15 +42,10 @@
   gap: 12px;
 }
 
-.AppSettingsModal .AboutChangelogLink {
-  color: var(--dcl);
-  cursor: pointer;
+.AppSettingsModal .AboutVersion[data-variant] {
+  color: var(--gray);
   font-size: 14px;
-  text-decoration: none;
-}
-
-.AppSettingsModal .AboutChangelogLink:hover {
-  text-decoration: underline;
+  line-height: 20px;
 }
 
 .AppSettingsModal .AboutUpdateSection {
@@ -66,19 +65,16 @@
 }
 
 .AppSettingsModal .AboutUpdateSettings .update-settings__status-area {
-  margin-top: 8px;
   overflow: hidden;
   min-height: 0;
 }
 
-.AppSettingsModal .AboutUpdateSettings .update-settings__button-area {
+/* The button and the download progress sit at the bottom of the tab. */
+.AppSettingsModal .AboutUpdateSettings .update-settings__button-area,
+.AppSettingsModal .AboutUpdateSettings .update-settings__download {
   margin-top: auto;
 }
 
 .AppSettingsModal .AboutUpdateSettings .update-settings__button-area button {
   width: 100%;
-}
-
-.AppSettingsModal .AboutUpdateSettings .update-settings__message-container {
-  margin-top: 8px;
 }

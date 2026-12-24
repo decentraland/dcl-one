@@ -1,6 +1,6 @@
 //! The admission routes: the scene adapter tokens (`/get-scene-adapter`,
-//! `/get-server-scene-adapter`), the room roster (`/scene-participants` and
-//! the destinations feed's `Participants`), `/ping` and `/status`.
+//! `/get-server-scene-adapter`), the room roster (`/scene-participants`),
+//! `/ping` and `/status`.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -13,7 +13,9 @@ use serde_json::Value;
 use crate::Address;
 
 use super::scene;
-use crate::gatekeeper::auth::{device_identifier, get_request_ip, verify_wallet_signed_fetch};
+use crate::gatekeeper::auth::{
+    device_identifier, get_request_ip, verify_scene_adapter_signed_fetch,
+};
 use crate::gatekeeper::errors::{ApiError, unauthorized};
 use crate::gatekeeper::livekit::{
     AccessToken, address_from_identity, build_adapter_url, join_grants,
@@ -109,7 +111,7 @@ pub async fn get_scene_adapter(
     _body: Bytes,
 ) -> Result<Json<SceneAdapterResponse>, ApiError> {
     // upstream verifies in the handler and answers every refusal as one 401
-    let sf = verify_wallet_signed_fetch(
+    let sf = verify_scene_adapter_signed_fetch(
         &headers,
         "post",
         &SignedPath::at(&uri, "/get-scene-adapter"),
@@ -276,7 +278,7 @@ pub async fn get_server_scene_adapter(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Json<SceneAdapterResponse>, ApiError> {
-    let sf = crate::gatekeeper::auth::verify_server_signed_fetch(
+    let sf = crate::gatekeeper::auth::verify_server_adapter_signed_fetch(
         &headers,
         "post",
         &SignedPath::at(&uri, "/get-server-scene-adapter"),
@@ -346,11 +348,33 @@ pub async fn list_participants(
     }))
 }
 
-/// Shared roster lookup for HTTP, destinations and the presence archive.
+/// The roster lookup behind `GET /scene-participants`.
 pub async fn participants(
     state: &CommsState,
     q: ParticipantsQuery,
 ) -> Result<Vec<String>, ApiError> {
+    let room_name = participant_room(state, q).await?;
+    let identities = if state.livekit.configured {
+        state
+            .room_service()
+            .list_participant_identities(&room_name)
+            .await
+    } else {
+        Vec::new()
+    };
+    Ok(wallet_addresses(&identities))
+}
+
+fn wallet_addresses(identities: &[String]) -> Vec<String> {
+    identities
+        .iter()
+        .filter_map(|id| address_from_identity(id))
+        .collect()
+}
+
+/// The room of a roster query: a world scene by parcel, a Genesis scene by its pointer, or a
+/// world's room.
+async fn participant_room(state: &CommsState, q: ParticipantsQuery) -> Result<String, ApiError> {
     let pointer = q.pointer.as_deref().filter(|s| !s.is_empty());
     let mut realm_name = q.realm_name.or(q.room).filter(|s| !s.is_empty());
     if pointer.is_some() && realm_name.is_none() {
@@ -396,43 +420,7 @@ pub async fn participants(
             }
         }
     };
-    let identities = if state.livekit.configured {
-        state
-            .room_service()
-            .list_participant_identities(&room_name)
-            .await
-    } else {
-        Vec::new()
-    };
-    let addresses: Vec<String> = identities
-        .iter()
-        .filter_map(|id| address_from_identity(id))
-        .collect();
-    Ok(addresses)
-}
-
-impl CommsState {
-    /// The destinations feed's connected wallets (`serve` hands them to
-    /// Explore's live counts): the same room resolution as
-    /// `/scene-participants` (a Genesis scene by its pointer in realm `main`,
-    /// a world by its room), `None` without LiveKit or when no scene stands at
-    /// the pointer (the old route's 400/404, which the places client read as
-    /// unknown).
-    pub async fn live_participants(&self, world: bool, key: &str) -> Option<Vec<String>> {
-        if !self.livekit.configured {
-            return None;
-        }
-        participants(
-            self,
-            ParticipantsQuery {
-                pointer: (!world).then(|| key.to_string()),
-                realm_name: Some(if world { key } else { "main" }.to_string()),
-                room: None,
-            },
-        )
-        .await
-        .ok()
-    }
+    Ok(room_name)
 }
 
 #[cfg(test)]

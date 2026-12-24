@@ -1,16 +1,17 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import postcss from 'postcss'
 import type { MouseEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 
 import { JumpInModal, type JumpInModalPlace } from './JumpInModal'
+import styles from './JumpInModal.module.css'
 
 const labels = {
   close: 'Close',
   jumpIn: 'Jump in',
-  copyLink: 'Copy link',
-  copied: 'Copied!',
-  by: 'By',
-  whatToExpect: 'What to expect'
+  copied: 'Copied!'
 }
 const JUMP = '/play/?position=1%2C95'
 const place: JumpInModalPlace = {
@@ -41,6 +42,32 @@ describe('JumpInModal', () => {
       dialog = screen.getByRole('dialog', { name: 'Quiet' })
     })
 
+    it('uses the full mobile viewport for every detail dialog', () => {
+      expect(dialog).toHaveClass(styles.dialog)
+      expect(dialog).toHaveAttribute('data-layout', 'detail')
+      expect(dialog).toHaveAttribute('data-mobile-navigation')
+
+      const sheet = postcss.parse(readFileSync(join(__dirname, 'JumpInModal.module.css'), 'utf8'))
+      const geometry: string[] = []
+      sheet.walkAtRules('media', (media) => {
+        if (media.params === '(min-width: 768px)') return
+        media.walkRules((rule) => {
+          if (!rule.selector.includes('.dialog') || rule.selector.includes('>')) return
+          rule.walkDecls(/^(height|width|margin.*|inset.*|top|border.*radius)$/, (decl) => {
+            expect(media.params).toBe('(max-width: 767px)')
+            expect(rule.selector).toBe(".dialog[data-layout='detail']")
+            geometry.push(`${decl.prop}: ${decl.value}`)
+          })
+        })
+      })
+      expect(geometry.sort()).toEqual([
+        'border-radius: 0',
+        'height: 100dvh',
+        'margin: 0',
+        'width: 100%'
+      ])
+    })
+
     it('should link Jump in to the scene', () => {
       expect(within(dialog).getByRole('link', { name: 'Jump in' })).toHaveAttribute('href', JUMP)
     })
@@ -50,10 +77,17 @@ describe('JumpInModal', () => {
       expect(onJumpIn).toHaveBeenCalledOnce()
     })
 
-    it('should draw the copy button as the shared outlined icon button', () => {
-      const copy = within(dialog).getByRole('button', { name: 'Copy link' })
-      expect(copy).toHaveAttribute('data-variant', 'outline')
-      expect(copy).toHaveAttribute('data-icon-only', 'true')
+    it('should open the place sharing menu with the canonical page address', () => {
+      const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+      try {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Share Quiet' }))
+        fireEvent.click(within(dialog).getByRole('menuitem', { name: 'Share on X' }))
+        const url = new URL(String(open.mock.calls[0]?.[0]))
+        expect(url.searchParams.get('url')).toBe(place.shareUrl)
+        expect(url.searchParams.get('text')).toBe(place.title)
+      } finally {
+        open.mockRestore()
+      }
     })
 
     describe('and the visitor presses the close button', () => {
@@ -85,9 +119,9 @@ describe('JumpInModal', () => {
       expect(within(dialog).queryByRole('button', { name: 'Jump in' })).toBeNull()
     })
 
-    it('should still offer the close and copy buttons', () => {
+    it('should still offer the close and share buttons', () => {
       expect(within(dialog).getByRole('button', { name: 'Close' })).toBeInTheDocument()
-      expect(within(dialog).getByRole('button', { name: 'Copy link' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Share Quiet' })).toBeInTheDocument()
     })
   })
 })

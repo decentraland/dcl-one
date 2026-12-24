@@ -7,7 +7,18 @@
    The flap's 45px corner, the shine's conic stops, the 2.5px shine and the 1.429px face border keep
    the design's sizes; they have no tokens. */
 @layer dcl.components {
+  /* What a catalogue card with a note grows by while it is hovered (see .note): the info's space/8 gap, the note 4px
+     under the creator (space/4 less that gap), its body/xs line and the room under it, which reaches 6px over the 40px
+     actions (they rise 14px above the 26px row they cover, less the info's 8px gap). A host that keeps the room, so a
+     row does not grow under the pointer, reads --shop-card-note-growth; it is on the root because a cell cannot read
+     its card's properties. */
+  :root {
+    --shop-card-note-growth: calc(var(--dcl-space-4) + 1.43 * var(--dcl-font-size-body-xs) + 40px - 26px - var(--dcl-space-8) + 6px);
+  }
+
   .card {
+    /* The room under the note: the growth less the note's 4px and its line. */
+    --shop-card-note-after: calc(var(--shop-card-note-growth) - var(--dcl-space-4) - 1.43 * var(--dcl-font-size-body-xs));
     --shop-card-rarity: var(--dcl-neutrals-gray);
     --shop-card-rarity-light: var(--dcl-neutrals-gray);
 
@@ -189,6 +200,14 @@
     height: 45.12px;
     padding: var(--dcl-space-4) 0 0 var(--dcl-space-4);
     color: var(--dcl-text-primary);
+    transition: opacity 0.15s ease;
+  }
+
+  /* Artwork that covers the whole thumbnail while it shows (a LAND card's drone shot, an earlier sibling carrying
+     data-covers-flap) takes the flap away meanwhile. */
+  [data-covers-flap] ~ .flap {
+    opacity: 0;
+    transition: opacity 0.22s ease;
   }
 
   .flapShape {
@@ -258,6 +277,40 @@
     z-index: 3;
     bottom: 6px;
     left: 6px;
+  }
+
+  /* The ribbon: the flap's shape turned to the thumbnail's bottom right, on Primary Dark 2 (white reads at
+     5.3:1 on it), its words one to a line along the diagonal. The 56px corner has no token. */
+  .ribbon {
+    position: absolute;
+    z-index: 3;
+    right: 0;
+    bottom: 0;
+    width: 56px;
+    height: 56px;
+    color: var(--dcl-neutrals-white);
+    pointer-events: none;
+  }
+
+  .ribbon > .flapShape {
+    transform: rotate(180deg);
+  }
+
+  .ribbon .flapSolid {
+    fill: var(--dcl-primary-primary-dark-2);
+  }
+
+  .ribbonText {
+    position: absolute;
+    top: 70%;
+    left: 70%;
+    width: min-content;
+    transform: translate(-50%, -50%) rotate(-45deg);
+    font-size: var(--dcl-font-size-caption);
+    font-weight: 600;
+    line-height: 1.1;
+    text-align: center;
+    text-transform: uppercase;
   }
 
   /* It fills a card stretched to its grid row, so a row of cards ends level. */
@@ -596,6 +649,47 @@
     transform: translateY(0);
   }
 
+  /* A suggestion's reason (note): its icon and one line in body/xs, under the creator. */
+  .note {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+    font-size: var(--dcl-font-size-body-xs);
+    line-height: 1.43;
+    color: var(--dcl-text-primary);
+    white-space: nowrap;
+  }
+
+  /* Where the card can be hovered the note waits for the actions: hover or keyboard focus shows it under the
+     creator, which stays, and the card grows by its line, as decentraland.org's suggested cards do. It sits 4px
+     under the creator and 6px over the 40px actions, which rise 14px above the 26px row they cover (less the
+     info's 8px gap). */
+  @media (hover: hover) and (min-width: 721px) {
+    .catalogue[data-note] .note {
+      display: none;
+    }
+
+    .catalogue.hasActions[data-note]:is(:hover, :has(:focus-visible)) .note {
+      display: flex;
+      margin-block: calc(var(--dcl-space-4) - var(--dcl-space-8)) var(--shop-card-note-after);
+    }
+
+    .catalogue.hasActions[data-note]:is(:hover, :has(:focus-visible)) .creator {
+      opacity: 1;
+    }
+  }
+
+  /* Two cards share a phone's width: the note takes two lines, at a fixed height, so every card in a row stays the
+     same size whatever its note says. */
+  @media (max-width: 720px) {
+    .note {
+      align-items: flex-start;
+      height: calc(2 * 1.43em);
+      white-space: normal;
+    }
+  }
+
   .catalogue .creator,
   .catalogue .meta {
     transition: opacity 150ms ease-out;
@@ -674,6 +768,87 @@
     .catalogue:hover:not(.selected, :has(:focus-visible))::after {
       opacity: 0;
     }
+  }
+
+  /* The tile variant (a profile's item grids): the design's explorer-shop-card at size=md, 150px wide in the
+     passport's grid. The info is 104px high (space/12 around the body/sm-strong name, space/8, then the 26px
+     rarity-tag and the body/sm-strong price space/4 under it), so every tile is 254px, the design's card with a
+     price: the design's card without one hugs its tag at 229px, and the tile keeps the one height so a row stays
+     even and nothing moves under the pointer. Hover or keyboard focus draws the card's ring and swaps the tag and
+     the price for the 32px actions, at the info's bottom. The 104px and 32px have no tokens. */
+  .tile .info {
+    min-height: 104px;
+    padding: var(--dcl-space-12);
+  }
+
+  /* Its item-card is the design's size=regular drawn at 150px: the CategoryFlap about 56.6px, its 20px glyph 5px
+     from the corner (the 45px flap and its 16px glyph at 4px, a quarter larger). The sizes have no tokens. */
+  .tile .flap {
+    width: 56.6px;
+    height: 56.4px;
+    padding: 5px 0 0 5px;
+  }
+
+  .tile .flapIcon {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* The base item-card: a lilac ground under Neutrals/Gray from the bottom right and Neutrals/Snow from the top
+     left, each at 90%, the rim in Neutrals/Gray, and the flap in Rarities/Base, which is Neutrals/Silver. The
+     lilac has no token. The other rarities take their tag's colours (set on the card, see ShopCard.tsx). */
+  .tile[data-rarity='base'] {
+    --shop-card-rarity: var(--dcl-neutrals-silver);
+  }
+
+  .tile[data-rarity='base'] > .thumb {
+    background:
+      radial-gradient(62% 62% at 29% 30%, color-mix(in srgb, var(--dcl-neutrals-snow) 90%, transparent) 0%, transparent 100%),
+      radial-gradient(60% 60% at 76% 76%, color-mix(in srgb, var(--dcl-neutrals-gray) 90%, transparent) 0%, transparent 100%),
+      #b48cd7;
+  }
+
+  .tile .meta {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: var(--dcl-space-4);
+  }
+
+  .tile .meta > .price {
+    margin-left: 0;
+  }
+
+  .rarityTag {
+    display: inline-flex;
+    max-width: 100%;
+  }
+
+  .tile .price {
+    font-size: var(--dcl-font-size-body-sm-strong);
+    line-height: 1.5;
+  }
+
+  /* The first action takes the row's spare width. */
+  .tile .actions {
+    right: var(--dcl-space-12);
+    bottom: var(--dcl-space-12);
+    left: var(--dcl-space-12);
+    height: 32px;
+  }
+
+  .tile .actions > * {
+    flex: none;
+  }
+
+  .tile .actions > :first-child {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* A tile with no actions does not answer the pointer; keyboard focus and selection still ring it. */
+  .tile:not(.hasActions):hover:not(.selected, :has(:focus-visible))::after {
+    opacity: 0;
   }
 
   /* Forced colours drop the ring (a masked background), so keyboard focus gets an outline. */
@@ -772,6 +947,21 @@
     }
   }
 
+  /* A skeleton for cards with a note keeps the note's room wherever the note shows at rest (no hover, or a phone):
+     its line in body/xs and the info's 8px gap, over the 112px info (114px on a phone, where the note takes two lines). Where the card can be hovered, the note waits
+     for hover and the rail's cell keeps that room instead. */
+  @media (hover: none), (max-width: 720px) {
+    .skeletonCatalogue[data-note] .skeletonInfo {
+      flex-basis: calc(112px + var(--dcl-space-8) + 1.43 * var(--dcl-font-size-body-xs));
+    }
+  }
+
+  @media (max-width: 720px) {
+    .skeletonCatalogue[data-note] .skeletonInfo {
+      flex-basis: calc(114px + var(--dcl-space-8) + 2 * 1.43 * var(--dcl-font-size-body-xs));
+    }
+  }
+
   @keyframes shop-card-sweep {
     from {
       background-position-x: 100%;
@@ -782,7 +972,7 @@
     }
   }
 
-  /* Reduced motion: every state shows at once in its final place; nothing lifts or slides. */
+  /* Reduced motion: every state shows at once in its final place; nothing slides. */
   @media (prefers-reduced-motion: reduce) {
     .sheen {
       animation: none;

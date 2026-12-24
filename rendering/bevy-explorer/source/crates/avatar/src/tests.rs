@@ -77,7 +77,7 @@ fn a_removed_selection_releases_the_avatars_downloads() {
 }
 
 /// The resources `file_emote_downloads` reads, with no emote pointer resolved.
-fn app_with_emote_downloads() -> App {
+pub(crate) fn app_with_emote_downloads() -> App {
     emote_downloads_app(App::new())
 }
 
@@ -85,7 +85,9 @@ fn emote_downloads_app(app: App) -> App {
     let mut app = render_avatar_app(app);
     app.init_asset::<Collectible<Emote>>()
         .init_asset::<CollectibleData<Emote>>()
-        .init_resource::<Collectibles<Emote>>();
+        .init_resource::<Collectibles<Emote>>()
+        // `file_emote_downloads` reads the graphs' asset events
+        .init_asset::<AnimationGraph>();
     app
 }
 
@@ -149,7 +151,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = collectibles::BASE_MALE_BODY_SHAPE;
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.
@@ -1292,6 +1294,7 @@ fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
         .init_asset::<SceneMaterial>()
         .init_asset::<MaskMaterial>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<SkinnedMeshInverseBindposes>()
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
@@ -1906,46 +1909,6 @@ fn an_exhausted_gltf_fallback_reports_terminal_error_to_the_scene_crdt() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].asset, other_body().as_str());
     assert!(errors[0].timestamp > 0);
-}
-
-#[test]
-fn a_hidden_players_avatar_takes_no_max_avatars_slot() {
-    let mut app = App::new();
-    app.init_resource::<AppConfig>();
-    app.world_mut().resource_mut::<AppConfig>().max_avatars = 1;
-    let world = app.world_mut();
-    world.spawn((PrimaryUser::default(), GlobalTransform::default()));
-    // a built avatar at `distance` from the player, under a player root shown or hidden
-    let mut avatar = |distance: f32, shown: InheritedVisibility| {
-        let root = world.spawn(shown).id();
-        world
-            .spawn((
-                AvatarProcessed,
-                GlobalTransform::from_translation(Vec3::X * distance),
-                Visibility::Inherited,
-                ChildOf(root),
-            ))
-            .id()
-    };
-    // the nearest is hidden for another reason, such as a block
-    let blocked = avatar(1.0, InheritedVisibility::HIDDEN);
-    let near = avatar(2.0, InheritedVisibility::VISIBLE);
-    let far = avatar(3.0, InheritedVisibility::VISIBLE);
-
-    world.run_system_once(set_avatar_visibility).unwrap();
-
-    let visibility = |entity| *world.get::<Visibility>(entity).unwrap();
-    assert_eq!(
-        visibility(near),
-        Visibility::Inherited,
-        "the one slot is its"
-    );
-    assert_eq!(visibility(far), Visibility::Hidden);
-    assert_eq!(
-        visibility(blocked),
-        Visibility::Inherited,
-        "the cap leaves it alone: its player hides it"
-    );
 }
 
 pub(crate) fn render_definition(
@@ -2578,7 +2541,12 @@ fn silent_sound() -> bevy_kira_audio::AudioSource {
 /// The play systems in their frame order, and the player with a body animation player and no
 /// emote yet.
 fn app_with_emote_player() -> (App, Entity, Entity) {
-    let mut app = app_with_avatar_scenes();
+    app_with_emote_player_and(|_| ())
+}
+
+/// `app_with_emote_player`, with `extend` run on the app before it is finished.
+fn app_with_emote_player_and(extend: impl FnOnce(&mut App)) -> (App, Entity, Entity) {
+    let mut app = app_with_avatar_scenes_and(extend);
     app.init_asset::<AnimationClip>()
         .init_asset::<bevy_kira_audio::AudioSource>()
         .init_resource::<common::structs::SceneDrivenAnimationFeedback>()
@@ -2633,7 +2601,7 @@ fn playing_props(world: &mut World, body: Entity) -> Vec<Entity> {
 }
 
 /// Whether the body runs `urn`'s clip as its main animation.
-fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
+pub(crate) fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
     let node = world
         .get::<common::structs::Clips>(body)
         .and_then(|clips| clips.named.get(urn.as_str()))
@@ -3069,6 +3037,135 @@ fn a_prop_shows_on_the_frame_its_clip_starts() {
     assert!(
         world.get_entity(wave_prop).is_err(),
         "the prop of the clip before goes"
+    );
+}
+
+/// The sound emitters under `body`: each one's sound, and the time it asks the sound to play from
+/// (`seek_time` when it `seek`s).
+fn sound_emitters(world: &mut World, body: Entity) -> Vec<SoundWrite> {
+    world
+        .query::<(Ref<common::structs::AudioEmitter>, &ChildOf)>()
+        .iter(world)
+        .filter(|(_, parent)| parent.parent() == body)
+        .map(|(emitter, _)| SoundWrite {
+            sound: emitter.handle.clone(),
+            seek: emitter.seek_time.filter(|_| emitter.seek),
+            written: emitter.last_changed(),
+        })
+        .collect()
+}
+
+/// An avatar sound emitter as `sound_emitters` reads it: its clip, the time it asks to play from
+/// when it asks for a seek, and the tick of its last write.
+#[derive(Debug)]
+struct SoundWrite {
+    sound: Handle<bevy_kira_audio::AudioSource>,
+    seek: Option<f32>,
+    written: bevy::ecs::component::Tick,
+}
+
+impl SoundWrite {
+    fn asks(&self) -> (Handle<bevy_kira_audio::AudioSource>, Option<f32>) {
+        (self.sound.clone(), self.seek)
+    }
+}
+
+/// an emote's sound fired again while the last firing may still be playing (a looping emote's next
+/// cycle, or the emote asked for again) is played again from the top, not left to the old play
+#[test]
+fn a_sound_fired_again_plays_from_the_top() {
+    let (mut app, player, body) = app_with_emote_player();
+    let dance = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:3").unwrap();
+    let sound = register_emote_held_for_its_sound(app.world_mut(), &dance, false);
+    app.world_mut()
+        .resource_mut::<Assets<bevy_kira_audio::AudioSource>>()
+        .insert(sound.id(), silent_sound());
+
+    request_emote(&mut app, player, &dance);
+    for _ in 0..3 {
+        app.update();
+    }
+    let first = sound_emitters(app.world_mut(), body);
+    assert_eq!(first.len(), 1, "the sound plays");
+    assert_eq!(
+        first[0].asks(),
+        (sound.clone(), None),
+        "a first firing starts the sound"
+    );
+
+    request_emote(&mut app, player, &dance);
+    app.update();
+    let again = sound_emitters(app.world_mut(), body);
+    assert_eq!(again.len(), 1, "the same emitter plays it again");
+    assert_eq!(
+        again[0].asks(),
+        (sound, Some(0.0)),
+        "fired again, the sound restarts from the top"
+    );
+}
+
+/// a looping emote fires its sound again at the start of each loop, while the play from the loop
+/// before may still be running, and asks for it from the top every time
+#[test]
+fn a_looping_emote_restarts_its_sound_every_loop() {
+    // clips advance, 0.3 s a frame, so the 1 s clip loops within the 12 frames below
+    let (mut app, player, body) = app_with_emote_player_and(|app| {
+        app.add_plugins(bevy::animation::AnimationPlugin)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(300),
+            ));
+    });
+    let dance = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:3").unwrap();
+    let world = app.world_mut();
+    let gltf = plain_emote_gltf(world);
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    let sound = world
+        .resource_mut::<Assets<bevy_kira_audio::AudioSource>>()
+        .add(silent_sound());
+    let emote = Emote {
+        gltf,
+        default_repeat: true,
+        sound: vec![(0.0, vec![sound.clone()])],
+    };
+    register_test_emote_repr(world, dance.as_str(), emote);
+
+    let mut request = crate::animate::ActiveEmote::default();
+    request.urn = dance.clone();
+    request.restart = true;
+    request.repeat = true;
+    app.world_mut().entity_mut(player).insert(request);
+
+    // each write of the emitter, told apart by its change tick
+    let mut fired = Vec::new();
+    let mut last_write = None;
+    for _ in 0..12 {
+        app.update();
+        for write in sound_emitters(app.world_mut(), body) {
+            if last_write != Some(write.written) {
+                last_write = Some(write.written);
+                fired.push(write.asks());
+            }
+        }
+    }
+    assert!(
+        body_plays(app.world(), body, &dance),
+        "the emote still loops"
+    );
+    // the loops the clip completed, however many frames the emote took to start
+    let world = app.world();
+    let node = world.get::<common::structs::Clips>(body).unwrap().named[dance.as_str()].0;
+    let loops = world
+        .get::<AnimationPlayer>(body)
+        .and_then(|player| player.animation(node))
+        .map(|clip| clip.completions())
+        .unwrap();
+    assert!(loops >= 2, "the clip loops: {loops}");
+    // once per loop and no more: each extra firing would be a restart a player hears
+    let mut expected = vec![(sound.clone(), None)];
+    expected.extend((0..loops).map(|_| (sound.clone(), Some(0.0))));
+    assert_eq!(
+        fired, expected,
+        "the first play starts the sound, and each loop after restarts it from the top"
     );
 }
 

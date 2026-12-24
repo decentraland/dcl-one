@@ -1,5 +1,9 @@
 # Measured query workloads
 
+## Presence archive passes skipped while the population view is unavailable (2026-12-11)
+
+`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot, still runs the roll-up and the retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable`.
+
 ## Explore mirror starts and derived-row reads (2026-12-08)
 
 A start no longer repeats a catalogue mirror's pass that completed within its interval, and the reads of the rows derived from this node's scenes have indexes (DATABASE.md, "Place catalogue mirror starts and derived-row reads").
@@ -18,11 +22,21 @@ A start no longer repeats a catalogue mirror's pass that completed within its in
 
 **Series.** A deferred run counts as a successful pass. `dcl_job_runs_total{worker, outcome="success"}` gains one for it, and `dcl_job_duration_seconds{worker}` gets a near-zero sample (one statement). The mirrors' duration histogram therefore mixes passes with deferred runs: read pass durations from the `place catalogue mirrored from upstream` line (and its worlds and events counterparts), and count deferrals from the `mirror pass deferred` info line, which carries `mirror` and `wait_s`. A deferred run also sets `dcl_job_last_success_timestamp_seconds{worker}` to its time: for a mirror that gauge says the job ran, not that the copy is fresh. The copy's freshness is `/api/status`'s `mirrors[].lag`, from `last_complete_pass_at`.
 
-**To measure after the deploy:**
+**After the deploy,** on the development deployment, 2026-12-09 (up at 11:42Z):
 
-- the places mirror's upsert in `pg_stat_statements`: about 263 calls per hour of wall time, from the hourly pass alone, with no step at a deploy. Read it per hour, not per deploy, or the hourly pass looks like a regression;
-- `PRUNE` and `RECLAIM_LOCAL`: under 50 buffers a call;
-- one `mirror pass deferred` line per mirror after each deploy that lands within the interval.
+- Both indexes were valid and ready by 11:42Z. They were built concurrently after the migrate transaction.
+- The deploy ran no pass. Each mirror logged one `mirror pass deferred` line: places with `wait_s` 2,230, events 2,166 and worlds 2,172. `explore.place` took 3 updates instead of a 26k-row rewrite. Each mirror's next pass started within a second of the time its line named, between 12:18:30 and 12:19:33.
+- In `pg_stat_statements` from 11:43Z to 12:30Z, a window with one places pass:
+  - the upsert ran 263 calls, at 6,840 buffers and 50 ms a call;
+  - `PRUNE` ran 9 calls at 6.3 buffers a call;
+  - `RECLAIM_LOCAL` ran 5 calls at 1 buffer a call.
+
+  Before the deploy, those two averaged 12,956 and 13,490 buffers a call.
+- The read-only forms, measured as counts:
+  - `PRUNE` read 3 buffers at 11:42Z, by bitmap scan of `place_source_fetched_idx`. At 11:28Z it read 16,757 by sequential scan.
+  - `RECLAIM_LOCAL` read 1 buffer at 11:42Z, by index-only scan of `place_local_upstream_idx`. At 11:28Z it read 16,732.
+
+Read the upsert per hour, not per deploy, or the hourly pass looks like a regression.
 
 ## Shared failures of cached reads (2026-12-07)
 
@@ -49,6 +63,14 @@ Every statement a market read route runs is bounded at min(10 s, the time the re
 
 **Series.**
 
+- `catalyst_shop_catalog_v2_source_refusals_total{source}` counts V2 catalog
+  responses that carry a named source's unavailable envelope. The label
+  is the source name already in the response. The message, URL and item
+  filters stay out of the labels. To locate a burst of fast 503s across
+  replicas, use `sum by (source) (increase(catalyst_shop_catalog_v2_source_refusals_total[15m]))`.
+  Compare this with HTTP 503s and statement cancellations for the same
+  route and window. Untagged failures and responses produced outside the
+  handler can also contribute to the HTTP total.
 - `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
   - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
@@ -117,13 +139,184 @@ On PostgreSQL 17.6 with 128 MiB of shared buffers and 16 MiB of session work mem
 
 The partial receipt index occupied 872 KiB for 10,000 receipts. A separate single insert of 10,000 synthetic events (90% transfers, 5% Issues, 5% NAME registrations) into two initially empty copies with the normal event indexes wrote 8,263,191 WAL bytes without the extra index and 8,434,443 bytes with it. These are local single-writer measurements.
 
+## Chain RPC attempts and refusals
+
+The index and serve processes register three counters for RPC reads and observation quality.
+
+- `catalyst_chain_rpc_sends_total{method}` counts each HTTP attempt when handed to the guarded client, including local refusals, retries, errors and cancellations. Methods are `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_getTransactionReceipt`, `eth_call`, `batch` (one attempt for the whole batch) and `other`. The same request can appear in the portal attribution metrics. Use this counter alone for the total. Provider billing units and individual operations inside a batch are outside its scope.
+- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). The `land_log_coverage` reason counts rejected LAND windows or logs outside the accepted block range. Repeated increases warrant checking the provider before the cursor falls behind. Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
+- `catalyst_index_rpc_observation_drops_total{reason}` counts omitted [RPC observations](services/catalyst/docs/index-rpc-duplicates.md). `queue` and `filtered` count individual records. `unsupported` and `oversized` count rejected inputs, once per bounded read or window. One read can issue several requests. Treat intervals with drops as incomplete. Only the index process emits observations. The counter stays at zero in serve.
+
+For `eth_getLogs`, transport errors and unclassified HTTP 504 or 524 gateway timeouts count as `log_transport` without holding the URL. The reader checks JSON error bodies for endpoint failures and filter hints before treating a gateway timeout as opaque. Credential and throttling codes retain priority. An explicit range hint can mention plan rate limits without causing a hold.
+
+A wide range can exceed a gateway timeout, client timeout or response size limit. Untyped transport errors, including connection failures, follow the same narrowing policy as opaque refusals. The caller's request budget and a shared 120 s deadline bound each log range read. This allows a 60 s request timeout and one narrower retry. A successful single-block probe can supply that block if the deadline interrupts a later attempt. Without a successful probe, the deadline ends the read in error. For a finite request budget, the error carries any narrowed upper bound so the next pass can retry from the same starting block through that bound. If the deadline interrupts a single-block probe, the retry hint keeps the halved range. LAND transfer repair remembers that hint independently of the live walk while the first missing block stays the same. The 30 s repair limit expires before the 120 s log deadline. Before awaiting logs, the repair saves a halved range for the next attempt. A request-budget error replaces it with the reader's bound. Committing the repair clears it.
+
+Shop's chain-walk supervisor defers new attempts using a failed URL, including solo fallback after a grouped read. The hold lasts 2 seconds for availability failures, 5 for throttling and 30 for credentials. Each delayed attempt adds up to one second of jitter. A later failure can extend a hold. Existing work, other supervisors and independent RPC users continue. The carried budget and checkpoint survive the wait.
+
+**Loopback measurements (2026-12-12).** The `log_range_request_costs` test counts requests received by a local HTTP server on a 10,000-block `eth_getLogs` call. The control used the original reader on the same scripted replies. No provider cost or production failure frequency is inferred.
+
+| Reply | Control attempts | Attempts with classification |
+| --- | ---: | ---: |
+| Upstream unavailable | 15 | 1 |
+| Rate limit exceeded | 15 | 1 |
+| Invalid API key | 15 | 1 |
+| Persistent unknown refusal | 15 | 4 |
+| Width hint of 1,000 blocks then success | 2 | 2 |
+| Address count refused, before splitting | 1 | 1 |
+
+After three opaque refusals the reader probes a single block. If that succeeds, the reader can resume narrowing to avoid processing the entire history one block at a time. Explicit range hints retain priority. The caller's hard send budget always applies.
+
+### Shop index RPC cost dashboard
+
+`catalyst_index_rpc_sends_total{indexer,network,phase}` and
+`catalyst_index_rpc_refusals_total{indexer,network,phase}` attribute a subset
+of the chain counters above. Never add them to the chain totals. A batch
+costs one attempt, and a dropped or failed request still counts. Refusals
+follow the same classification as the chain counter. For example, a
+successful range retry can contribute two sends and one refusal.
+
+| Phase | Attribution |
+| --- | --- |
+| `group` | One count per shared walk request under `indexer="shared"`, independent of member budgets or group size |
+| `solo` | A projection's independent pass, including fallback after a failed group |
+| `close` | The projection sending a request during its close after a grouped walk |
+| `gate` | Sales and collections prerequisites |
+| `seeds` | Collections creation reads during fold |
+| `accounting` | Periodic sales accounting |
+
+Shop uses `network="ethereum"` or `network="matic"`. LAND reports
+`indexer="land_authz"` with phases `walk` and `repair` and registry labels
+`network="ethereum-mainnet"` or `network="ethereum-sepolia"` (`other` for an
+unknown registry). The same Ethereum endpoint can appear under two labels.
+To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
+
+`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a
+projection of the index process starts, once per member of a shared walk.
+`shared` had a companion. A solo walk counts its own reason first: `alone`
+owes a walk by itself, such as a backfill or the retry after a failed shared
+walk, and `unplaced` has no recorded position yet. Otherwise it counts the
+peer on its endpoint that came nearest to joining: `not_due` stood at the same
+block, `busy` was still walking or folding, `elsewhere` stood idle at another
+block, `unavailable` lacked its lease, was backing off or owed a solo walk.
+`no_peer` has no other projection on the endpoint. This query gives the share
+of each outcome:
+
+```promql
+sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
+/ on (network) group_left
+sum by (network) (increase(catalyst_index_walks_total[1d]))
+```
+
+Portal HTTP requests and database work are
+outside these counters. Only the sender counts an attempt when projections
+share a response. Each Shop follower increments
+`catalyst_index_shared_heads_total{indexer,network}` once per reused head
+observation. On Polygon this observation includes the finalized height.
+
+With timestamp sharing enabled,
+`catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
+one decision per batch. A `leader` starts a read, a `shared` follower reuses
+it, and a `bypass` lacks a complete key. A follower sends independently
+after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
+Group walks use `indexer="shared"`. Compare totals by network because the
+leader can vary across projections. Divide timeouts by all follower outcomes
+(`shared`, `timeout`, `closed`) to measure the share that exhaust the wait.
+
+Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
+in Grafana. Select a source scoped to one deployment using the dashboard's
+Prometheus selector. The commit panel uses `catalyst_index_commit_seconds` from
+pool acquisition through a successful forward commit, including application
+work within the transaction. RPC counts are physical attempts. Monetary cost
+requires the provider's per-method tariff and billing data.
+
+**Hourly spend in HTTP attempts** shows which phases dominate during quiet
+hours. Filter all panels to the same deployment. Wait for two scrapes after
+a series first appears before interpreting its rate.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
+```
+
+**Classified refusals per 100 attempts** helps locate retry pressure.
+Check the chain refusal reasons alongside this panel.
+
+```promql
+100 * sum by (network, indexer, phase) (rate(catalyst_index_rpc_refusals_total[15m]))
+/ (sum by (network, indexer, phase) (rate(catalyst_index_rpc_sends_total[15m])) > 0)
+```
+
+**Walk attempts per 1,000 committed projection blocks** compares catch-up
+runs with the same enabled projections, source and replay mix. A shared
+window contributes blocks once per projection and requests once per send.
+This ratio includes failed and idle walks. Intervals with no progress drop
+out, so check hourly attempts and publication freshness as well.
+
+```promql
+1000 * sum by (network) (rate(catalyst_index_rpc_sends_total{phase=~"solo|group|close"}[15m]))
+/ (sum by (network) (rate(catalyst_index_committed_blocks_total[15m])) > 0)
+```
+
 ## Marketplace sales indexing
+
+The index process records `catalyst_index_sales_transaction_seconds{network,outcome}` from the client's successful BEGIN until commit acknowledgement (`committed`) or the fold dropping the transaction (`abandoned`, including cancellation). Provider reads, pool waits before BEGIN and server rollback after cancellation fall outside it. A cancellation or validation failure before BEGIN adds no transaction sample. An unfinished transaction contributes no sample yet. Inspect `pg_stat_activity.xact_start` for work still open.
+
+`catalyst_index_sales_deferred_receipts_total{network}` counts individual receipt retries that the sales fold leaves for another pass when a rejected batch would start them after the first 120 seconds of evidence preparation. Each index worker that configures the sales job registers the counter at zero for each enabled accounting network, even when the worker never contends for the lease. Prometheus needs a sample before the first deferral to observe that increase. This counts scheduling decisions even when the fold later rolls back. It excludes normal batched lookups and already running retries. Watch provider latency alongside the deferral rate and the age of unread receipts. Transaction p95 measures the database publication phase. The [index alert](infra/monitoring/README.md#index-alerts) `CatalystIndexSalesReceiptsDeferred` warns about repeated deferrals on one network. A sustained backlog can indicate a provider that rejects batches or answers too slowly.
 
 The first-purchase repair was measured on PostgreSQL 17.6 with 400,000 synthetic Polygon sales over 365 UTC days, including 80,000 trade bids. One buyer made 240,000 purchases and held 59,400 of the 219,400 distinct first-purchase relationships. On the full set of bid days, the per-relationship public-seller lookup exceeded a 15-second statement timeout. Grouping the raw-seller and payment-beneficiary candidates before resolving their sellers took 4.451 seconds for the same repair, and 0.828 seconds for one day. These are `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` execution times for the first-purchase statement alone. The fixture used the existing indexes and rolled each repair back to the same starting data.
 
 A PostgreSQL 17.6 fixture held 200,000 Polygon event rows, with one accepted bid per 1,000 blocks and a mint in each other block. After `ANALYZE`, the fold's ordered lookup for 96 accepted bids between blocks 20,001 and 150,000 scanned 200,000 rows and read 2,273 local buffers in 9.763 ms. The 16 KiB partial index on accepted bids returned those 96 rows in 0.204 ms with 97 local buffer reads.
 
 A local Polygon refold fixture replayed 288 legacy sales in 288 distinct blocks using PostgreSQL and a loopback RPC with successful receipts. Replacing the NFT cursor epoch without a boundary forced a complete rebuild. Each rebuild settled all 288 payments and published in three consecutive passes with 36 RPC requests. Three warmed runs took 90, 88 and 85 ms, excluding scheduling delays. Production history size, provider latency, retries and pass scheduling determine deployment recovery time.
+
+The index process counts forward progress per `indexer` and `network` after
+each projection commits. `catalyst_index_committed_blocks_total` includes
+replayed ranges, `catalyst_index_committed_logs_total` counts the input logs
+offered and `catalyst_index_committed_rows_total` counts what the writer
+reports. A shared window counts once per projection. Backfill lanes and
+post-publication repairs are outside these counters. For rows per input log,
+divide the two rates over the same interval when the log rate is positive.
+
+`catalyst_index_fold_seconds` times a completed fold call including errors,
+excluding held and cancelled folds. The p95 over 15 minutes is
+`histogram_quantile(0.95, sum by (le, indexer, network) (rate(catalyst_index_fold_seconds_bucket[15m])))`.
+`catalyst_index_publication_lag_blocks` samples the gap to the measured head
+on successful publications. Check its sample count and cursor freshness
+together since a projection unable to publish emits no new lag samples.
+
+**Window timestamps.** Solo walks, shared walks and the RPC side of
+`compare-sources` reuse the opening
+header's time for trailing logs that lack a timestamp and name its exact
+height and hash. The closing header still has to match. A loopback window
+read with no checkpoint used two header requests and one log request.
+With timestamps omitted and hashes withheld, one distinct log block added
+one HTTP batch and 101 distinct blocks added two batches. Supplying matching
+hashes removed the batch in the first case and left one 100-header batch
+in the second. With two distinct blocks, one batch of two headers
+became one batch containing only the earlier header. The HTTP count stayed
+the same. Logs with timestamps saved no
+requests. These counts exclude setup and publication. Provider billing and
+the fraction of windows with a matching untimed last block remain unknown.
+
+**Grouped routing allocations (2026-12-12).** A standalone optimized Rust
+fixture routed 10,000 logs to three filters in order. Each log had a
+lowercase address, two lowercase topics, a 256-byte data string and both
+hashes. A counting allocator measured routing after building the inputs,
+including temporary buffers and vector growth. Each filter consumed its
+own contiguous vector. The control lowercased and cloned per filter. The
+shared router normalized each key once and moved a matching payload to
+its final recipient. All three runs gave the same ordered output digests
+and allocation counts.
+
+| Matching filters per log | Control allocation calls | Shared router allocation calls |
+| --- | ---: | ---: |
+| One, rotating across three filters | 140,033 | 38 |
+| All three | 360,039 | 200,044 |
+| 60% one, 20% all three, 20% none | 162,033 | 40,038 |
+
+These counts exclude RPC decoding and SQL. They measure allocation calls,
+not peak process memory or pass latency.
+
+The index process increments `catalyst_index_fold_holds_total` by indexer, network and outcome each time a pass leaves its fold to a later one because a backfill is owed: `held` while the standing publication keeps serving, `expired` when that publication aged past the ready window and was withdrawn. `catalyst_index_nft_backfill_withdrawals_total` counts, by network, the backfill lane windows that wrote rows and so withdrew the publication until their fold.
 
 The index process increments `catalyst_index_sales_repair_failures_total` by indexer and network when a historical sales repair fails. The error log includes the starting block and requests spent. The cursor keeps its last verified boundary.
 
@@ -196,6 +389,26 @@ A page notified an available competing writer after acquiring the cursor. The pa
 
 These gate runs used a local archive response, no competing writer, and real cadence sleeps and publication commits. Timing started at the final archive window. Earlier archive catch-up time depends on provider history and the walk's spare budget. The last page completed the archive marker. The next ordinary publication acknowledged the book writes. Cold runs evicted the private database files and began with zero Shop shared buffers.
 
+## Committee event windows
+
+The Polygon committee writer skips the event insert when a verified window
+has no matching logs. The cursor still advances and can publish. A statement
+trigger in `a_committee_pass_without_new_logs_refreshes_the_publish` rejects
+even an insert with no rows while the test checks that publication advances.
+
+A local PostgreSQL 18.7 replay used four windows of 1,024 blocks per pass,
+a loopback RPC source and `pg_stat_statements` scoped to the scratch database.
+The counts include the walker's verification and publication work.
+
+| Warm pass | SQL calls before | SQL calls after | HTTP requests in both | Event rows inserted in both |
+| --- | ---: | ---: | ---: | ---: |
+| 4,096 new blocks, no events | 57 | 53 | 22 | 0 |
+| 4,096 new blocks, one event every four blocks | 57 | 57 | 22 | 1,024 |
+| Head unchanged | 17 | 17 | 6 | 0 |
+
+The dense case exercises the insert path. Real committee history has tens
+of events. Production savings depend on how many windows contain none.
+
 ## Bids fold (2026-12-05)
 
 **Fault:** the bids fold runs about four times a minute per network. Each
@@ -247,6 +460,41 @@ fixed both. The work per dirty key is the unchanged per-key statement, about
 keys over one, on the development database. The first fold after the
 upgrade revisits every seller-less bid at or below the walk, and every open
 bid with a later acceptance, once, as each pass did before.
+
+## Comparing historical Shop log sources
+
+`catalyst shop compare-sources` reports `totals.rpc_reads` and
+`totals.portal_reads`. Each has a `calls` count and cumulative `elapsed_us`
+measured with a monotonic clock. One call covers a logical window read.
+RPC reads include header checks and timestamp enrichment. Portal reads
+include paging and rate limiter waits. Both include failed reads and
+retries to reach a common end. Setup, database filter selection and local
+comparison are outside the timers. Use `sends` for HTTP counts. A portal's
+upstream calls and a provider's billing units are invisible to this client.
+
+For a repeatable comparison, use the same chain, range, projection, window
+size and filter fingerprints. Check that the verdict is `equal` and the
+expected logs are present before comparing times. A shortened page can
+force the comparator to read an RPC prefix again, so the two sides' costs
+are coupled. The command does not change production routing.
+
+The 2026-12-12 debug build (`cargo test`, without `--release`) used a local
+PostgreSQL scratch database and loopback servers for Polygon blocks 101–400
+with three MANA transfers and a 100-block window. The median was calculated
+manually from the five samples after one warm-up. The portal limiter allows
+1,000 requests per second. Tokio rounds sleeps to whole milliseconds, so
+limiter waits account for much of the roughly 2 ms per page. Both cases returned
+the same three transfers. These numbers measure fixture behavior. Live
+network latency, provider cost and publication time require separate
+measurements.
+
+| Portal page limit | RPC requests | Portal pages | RPC window time | Portal window time |
+| --- | ---: | ---: | ---: | ---: |
+| Full window | 15 | 3 | 1.792 ms | 4.024 ms |
+| 10 blocks | 31 | 30 | 4.130 ms | 63.673 ms |
+
+From `services/catalyst` with `CATALYST_TEST_DATABASE_URL` pointing to a disposable PostgreSQL cluster, run
+`cargo test --locked -p catalyst-shop --features test-support --lib benchmark_source_windows -- --ignored --nocapture`.
 
 ## Marketplace legacy book publication
 
@@ -390,7 +638,10 @@ A warm PostgreSQL 17.6 pool measured 20 Polygon folds at each latency.
 Each fold committed a change to one ownership row, recorded the fold, waited
 for two simulated successful head RPCs, and committed its publication.
 The timing starts when the fold commit returns and ends when publication
-returns.
+returns. The benchmark serializes both RPCs to give an upper bound on
+their latency contribution at each fixed delay. The walk sends Polygon's
+two head reads together. The table describes the serial benchmark only,
+and places no bound on production latency or failed requests.
 
 | Delay per RPC | Median gap | p95 gap | p95 gap / 5 s |
 | ---: | ---: | ---: | ---: |
@@ -1104,6 +1355,38 @@ The triggers' buffers are their nested statements', as auto_explain logs them. E
 - With a fold every 60 s, the table holds the folded row and, most of the time, no delta. A day under a held xmin horizon adds about one page.
 - `catalyst_shop_trades_count_folded_deltas_total` measures the rate once deployed: the rows each fold deletes, but the one that held the counts.
 
+### Idle passes of the index drain jobs (2026-12-12)
+
+The trade listing legs drain (one pass per network) and the LAND and item offer refreshes run every second, and each pass that found nothing to do rewrote its state row (`drained_at` / `refreshed_at`) in a transaction of its own. The sale-categories job, every 2 seconds per network, inserted the empty-contract cursor row and locked it `FOR UPDATE` in two transactions on every pass. Now an idle drain or refresh records itself only once its record is `HEARTBEAT_EVERY` (60 s) old, which keeps the stand-down rule's 600 s window, and an idle sale-categories pass opens no transaction (DATABASE.md, "Shop open-trade listing legs", "Historical marketplace sale inputs", and the LAND and item offers sections).
+
+**Before,** on the proof-of-concept deployment, from two statistics snapshots 3,613 s apart (02:27:50 to 03:28:04 UTC, 2026-12-12), scaled to one hour. The database runs with `synchronous_commit = on`, so each transaction that takes an xid flushes WAL at commit.
+
+| Counter | Over the 3,613 s | Per hour |
+| --- | ---: | ---: |
+| `shop.trade_listing_state` updates (`n_tup_upd`, two network rows) | 7,122 | 7,096 |
+| `shop.land_listing_state` updates | 3,584 | 3,571 |
+| `shop.item_offer_state` updates | 3,582 | 3,569 |
+| transaction ids (`next_xid`), whole database | 68,699 | 68,444 |
+| commits (`xact_commit`), whole database | 416,564 | 415,015 |
+| WAL (`pg_stat_wal.wal_bytes`), whole database | 103.7 MB | 103.3 MB |
+
+The three state tables took about one update a second per row, 14,236 an hour, each in a transaction of its own. The last three rows count everything the database ran, not these jobs alone. The sale-categories passes show in no update counter: they took row locks, not updates.
+
+**After,** local, synthetic: PostgreSQL 18 otherwise idle, with `synchronous_commit = on`. Each job ran alone at its production cadence for 300 s of real time, every pass idle. xids from `pg_current_snapshot()`, WAL from `pg_current_wal_insert_lsn()`:
+
+| Job | xids per 5 min, before / after | WAL bytes per 5 min, before / after |
+| --- | ---: | ---: |
+| trade listing legs (2 networks) | 599 / 10 | 129,128 / 4,240 |
+| LAND offer refresh | 303 / 5 | 68,608 / 4,008 |
+| item offer refresh | 303 / 5 | 72,280 / 3,968 |
+| sale categories (2 networks) | 596 / 0 | 61,096 / 2,600 |
+
+A 300 s window with no pass wrote 2,576 bytes, so an idle sale-categories pass writes nothing. What remains is one heartbeat per state row a minute. The heartbeat updates were HOT on both sides, and `xact_commit` barely moved: idle passes still commit, read-only.
+
+The item refresh and the reader gate share the SHA-256 of the full decision SQL after the process installs its served chains. Earlier calls compute the digest each time so the default mainnet pair cannot persist into a testnet run. In separate unoptimized local Rust test processes, constructing and hashing 36,227 bytes of mainnet SQL took 42.34 µs per call, and borrowing its cached digest took 9 ns. For Sepolia and Amoy (36,290 bytes) the times were 41.61 µs and 10 ns. These are medians of nine rounds with 50 fresh computations and 100,000 warm lookups per round. Both digests matched fresh computation. This isolates the fingerprint cost and excludes database and end-to-end latency.
+
+**To measure after the deploy:** the same two snapshots an hour apart. `n_tup_upd` of each state table should fall to about 60 an hour per row (`shop.trade_listing_state` about 120, for its two rows) while the jobs are idle, and `next_xid` should fall by the heartbeats removed plus the sale-categories passes' xids.
+
 ## Factory list hint revalidation
 
 On 2026-12-05, the collections walk held 6,250 verified hints and had zero
@@ -1258,6 +1541,56 @@ fold would have published. In between, priced reads are served the standing
 publication within its 30-minute window, and descriptive reads whatever its
 age. An authorizing read still refuses while catalogue events are walked
 past the publication, as before.
+
+## Collections publication writes only the changed rows (2026-12-12)
+
+A publication that resumes a collection from the stored rows (`collections_projection::advance`, the Polygon incremental path) upserts only the collection and item rows its events change. Before, it upserted the collection row and every item of each collection an event touched, so one mint in a collection of K items rewrote K + 1 rows under the exclusive catalogue lock and the `collections` cursor row. Rebuilds and collections folded again from their creation still write every row (DATABASE.md, "Builder chain state workload" and "The item offers: what the grouped item reads will read").
+
+**Before,** on the proof-of-concept deployment, 2026-12-12 (cumulative `pg_stat_statements` counters, and the Polygon mints of the preceding ~43,200 blocks, about a day):
+
+- The index's item upsert wrote 74,889 rows in 1,772 calls, 42.3 rows a call; its collection upsert wrote 7,473 rows in the same number of calls, 4.2 a call. The item upsert is the one statement of every catalogue write of the index (a rebuild, the Ethereum fold and a resume alike), so the counter does not separate resumes from whole writes.
+- 650 mints landed in 60 collections a day. The minted collections held 2 items at the median, 9 at p90 and 17 at most; weighted by mints, 5.6 items. So a resumed publication rewrote up to 5.6 item rows and the collection row for each mint: up to 650 × 5.6, about 3,600 item rows a day, where it now writes the minted item alone.
+
+**After,** local, synthetic: one publication through the walk's path (cursor update, catalogue lock, projection, commit) over 6,200 collections of 2 items plus the minted ones, on PostgreSQL 18, debug build. Rows from `pg_stat_xact_user_tables` inside the publishing transaction, WAL from `pg_current_wal_insert_lsn()` around it, time as the median of 7 runs:
+
+The synthetic comparison used regenerated keys. It excludes the cost of comparing stored URNs and derived columns directly and of replaying a collection with unrepresentable values. Treat the timings as estimates for clean data.
+
+| One publication | Item rows written before / after | WAL before / after | Time before / after |
+| --- | ---: | ---: | ---: |
+| one mint, 1 item | 1 / 1 | 1.4 KB / 1.2 KB | 9.5 / 8.2 ms |
+| one mint, 10 items | 10 / 1 | 5.9 KB / 1.2 KB | 9.0 / 7.8 ms |
+| one mint, 100 items | 100 / 1 | 160 KB / 1.3 KB | 18.4 / 12.1 ms |
+| one mint, 1,000 items | 1,000 / 1 | 1.7 MB / 1.2 KB | 74.3 / 19.9 ms |
+| 50 mints in 50 collections of 100 | 5,000 / 50 | 8.5 MB / 86 KB | 367 / 66 ms |
+
+A mint no longer rewrites the collection row. Before, 84 % of the rewritten item rows at 100 items, and 98 % at 1,000, were not HOT updates, so each added an entry to every `shop.items` index. The item offer journal gets one row per mint either way: the trigger's `WHEN` already dropped the unchanged rows. The catalogue lock and the cursor row are held for the whole publication, so their hold time is the time column. The time after still grows with the collection's size, because the fold reads and resumes every item of a touched collection; only the write is cut. At the deployment's 5.6 items per mint the gain is the 1-to-10-item rows of the table, about 1 ms and a few KB per mint; it grows with the size of the collections minted. An approval change or a creatorship transfer still rewrites every item it changes.
+
+**To measure after the deploy:** the item upsert's rows per call in `pg_stat_statements`, taken as a difference over a day and set against the day's mints; on resumes it approaches the number of item rows the events change.
+
+### Incremental collection discovery and bounded JSON batches (2026-12-12)
+
+**Before**
+
+The full check for walked collections missing from the catalogue read about 6,250 buffers at 6,200 collections and 5.6 million logged events. It took 4.5 to 5.5 ms warm and 72 to 152 ms with cold shared buffers.
+
+**After**
+
+The Polygon walk checks all creations every 64 committed generations. It rolls back a waiting publication and retries the same window. A direct projection that persists a positive pending count also triggers the full check. A touched collection without a usable row is always replayed.
+
+The table compares scanning every publication and copying each JSON chunk with incremental discovery and serializing only the current chunk. Local PostgreSQL 18.7, warm database, debug test builds. The fixture used the Polygon collection log, a proven seed, and 6,200 additional matched creation and collection rows. The single mint changed the supply of item 0 in the two-item fixture. The large write used 2,500 distinct items copied from that collection. Each trial rolled back to the same input. Projection timings cover `project_in` in an open transaction, including the catalogue lock and the marker update. The write timing covers `write` alone. All exclude commit.
+
+| Median across three runs per build | Before | After |
+| --- | ---: | ---: |
+| Quiet projection | 2.436 ms | 0.621 ms |
+| One mint | 2.760 ms | 1.229 ms |
+| Full 2,500-item write | 184.3 ms | 192.1 ms |
+| Peak test process RSS | 55.0 MiB | 43.6 MiB |
+
+Each run used 21 timed quiet and mint trials after three warmups and seven large writes after three warmups. The times are medians of those run medians. Runs alternated in pairs on a dedicated cluster, with other builds on the host. Peak RSS from macOS `/usr/bin/time -l` covers the entire test process. The full write traded lower memory for a slightly higher observed median, with overlapping run ranges (165–212 and 188–197 ms). Under concurrent database tests the full-write medians were 225 and 250 ms and peak RSS was 55.0 and 44.8 MiB. No write latency improvement is claimed. The quiet and mint measurements cover ordinary generations between audits.
+
+**To measure after the deploy**
+
+Include reconciliation passes when comparing production p95 and p99 publication times, and check the anti-join call count against committed generations in `pg_stat_statements`.
 
 ## Sales coverage of collections without an NFT watch (2026-12-06)
 
@@ -1481,6 +1814,8 @@ timings, with no schema or writer changes.
 
 `catalyst_shop_activity_partial_sales_total{reason}` counts each activity response that omitted sales once. The reasons are `busy` for an exhausted seller permit, `snapshot` for a failed publication read, `read` for a failed role query, and `disabled` when the process does not serve the sales index. Both roles share one publication.
 
+`catalyst_shop_sales_admission_refusals_total{network,reason}` counts each time a read refused a network's sales publication (`sale_fold::published`, the sales snapshot and the latest-sale networks). The reasons are `no_publication`; `inputs` when an accounting cursor is not ready; `publication_moved` when the marker changed between the read's statements; `backfill_state` for a network without its state row; `changed`, `owed` and `undiscovered` for a late collection's intake at or below the marker's block (a collection provably above it is not counted); `store_issue`, `factory` and `store_lines` for Polygon store coverage; `unpublished`; `history` when an input changed since the publication; `late_count` when the covered late collections differ from the marker's count; and `stale` past the freshness deadline.
+
 A PostgreSQL 17 fixture held one million synthetic sales across Ethereum and Polygon, plus 32,000 sales for a single seller. The account plan used 40,004 published account totals and the creator plan included 9,900 mints. Timings are SQL execution times from local `EXPLAIN (ANALYZE, BUFFERS)`, measured with the publication present. The request statement budget is 10 seconds.
 
 | Read | Execution time |
@@ -1532,9 +1867,9 @@ A synthetic PostgreSQL 17.6 fixture on a laptop held 1.05M `land_authz.authz_eve
 | 23 transfers | 15 | 6.5 ms | 0.9 ms |
 | 5,000 transfers, 90% of them sales | 500 | 94 ms | 17 to 30 ms |
 
-On the heavy wallet each side read its 2,500 rows through its index (a bitmap scan and a sort at that size) and made one `sale_asset_pkey` probe per row. The readiness probe (`EXISTS` over the due set) took 0.05 ms.
+On the heavy wallet each side read its 2,500 rows through its index (a bitmap scan and a sort at that size) and made one `sale_asset_pkey` probe per row. The readiness probe (at the time an `EXISTS` over the due set) took 0.05 ms on this fixture. The probe is an ordered read; the next paragraph has why.
 
-On dcl.dev on 2026-12-09 (PostgreSQL 18.6), the log held 498,180 rows. 310,314 of them were transfers, none of them due. That `EXISTS` read the whole log: a sequential scan of 16,925 buffers, 120 to 277 ms warm, and 1.04 s and 1.59 s in the slow log. The planner expected 189,979 matching rows: the share of transfers (0.622) times the chance of a NULL sender or hash, each 0.378 and taken as independent (0.613), which is 0.381 of the log. Every NULL sender and hash belonged to another kind. With `ORDER BY block_number LIMIT 1` inside the `EXISTS`, the plan was the same scan. The ordered read on its own walked `authz_event_transfer_unrepaired_idx`: 6 buffers, 0.03 ms. The repair's next-row read (`min(block_number)`) took the same index, also 6 buffers. Its unfilled-row check runs only inside a repair. On the densest 50,000-block window it walked the primary key: 34,161 buffers, 17 ms.
+On dcl.dev on 2026-12-09 (PostgreSQL 18.6), the log held 498,180 rows. 310,314 of them were transfers, none of them due. That `EXISTS` read the whole log: a sequential scan of 16,925 buffers, 120 to 277 ms warm, and 1.04 s and 1.59 s in the slow log. The planner expected 189,979 matching rows: the share of transfers (0.622) times the chance of a NULL sender or hash, each 0.378 and taken as independent (0.613), which is 0.381 of the log. Every NULL sender and hash belonged to another kind. With `ORDER BY block_number LIMIT 1` inside the `EXISTS`, the plan was the same scan. The ordered read on its own walked `authz_event_transfer_unrepaired_idx`: 6 buffers, 0.03 ms. The repair's next-row read (`min(block_number)`) took the same index, also 6 buffers. Its unfilled-row check runs only inside a repair. On the densest 50,000-block window it walked the primary key: 34,161 buffers, 17 ms. Deployed on dcl.dev, at 2026-12-09 14:44:56Z the probe planned as a `Limit` over an Index Only Scan of `authz_event_transfer_unrepaired_idx`: 6 buffers, 0.055 ms, though the planner still estimated 189,979 rows.
 
 The repair, with every transfer due: the next due row took 4.1 ms; one 50,000-block window's `UPDATE` of 1,111 rows took 20 ms; the check for an unfilled row took 0.4 ms. The fixture's history is about 322 windows. Each costs two header reads and at least one `eth_getLogs`. At the defaults (`LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` 50, which counts the repair's header reads, a pass every 120 s), an idle pass leaves room for about 15 windows. The repair then takes about 22 passes, some 45 minutes, unless the endpoint narrows the ranges. That estimate is not a measurement against a real endpoint. Other agents' builds were running during these measurements.
 
@@ -1918,13 +2253,48 @@ The indexes, built `CONCURRENTLY` on this seed:
 
 ## Credits metrics snapshot
 
-The `credits-settlement` pass sets the settlement gauges (`credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`, `credits_revocations_pending`) from one statement, `shop::credits::metrics::SNAPSHOT_SQL`, every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). It was measured on a synthetic seed on a laptop with PostgreSQL 17.6, three runs of `EXPLAIN (ANALYZE, BUFFERS)`:
+Every credits writer registers `credits-settlement-report` with the shared
+expiry dispatcher. The lease holder reads `shop::credits::metrics::SNAPSHOT_SQL`
+every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). That statement sets
+`credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`
+and `credits_revocations_pending`. The gauges persist between passes and
+clear on lease loss or release. The `credits-settlement` operation in
+`transaction-reconciliation` sends revocations on writers with a configured
+revoker. Its lease and retries are independent of the report and NAME recovery.
 
-| Rows | Live pledges | Unpaid uses | Pending revocations | Time |
-| --- | ---: | ---: | ---: | ---: |
-| 100,000 authorizations, 90,000 indexed uses (all but 25 settled), 90,000 revocations | 2,000 | 25 | 9,000 | 42 to 45 ms |
+Monitor `broker-reconcile` and `credits-settlement` by operation name.
+Grouped operations log `first pass done` even if the pass failed or panicked.
+Use each operation's successful passes, progress, errors and pending work
+for alerts. A startup log alone cannot establish success.
 
-The live pledges and their cents are read through the partial `authorizations_expiry_idx` (2,000 rows), and the pending revocations through `revocations_due_idx`. Each is bounded by what is live, not by the table. The unpaid count costs most of the time: a parallel hash anti-join of every indexed use at or below the fold against `usage_settlements`, then a primary key probe of the authorization for each unsettled use. It grows linearly with the uses the index has stored, about 0.5 ms per 1,000.
+The report has a 60 s deadline for the snapshot and the daily count of
+stale processing orders together. A timeout can defer the count to the
+next pass. Check the report handler for `expiry pass timed out` if its
+last successful snapshot is stale.
+
+A disposable PostgreSQL 18.7 database used the schema and indexes from
+`schemas/60_ops.sql`. Its synthetic data held 100,000 authorizations
+(1,000 authorized, 1,000 retired and 98,000 consumed), 90,000 indexed
+uses on one chain at or below its published fold, 89,975 settlements
+and 90,000 revocations. Both statements returned 2,000 live pledges
+worth 200,000 cents, 25 unpaid uses and 9,000 pending revocations.
+
+After `VACUUM ANALYZE` and a warm-up, eight runs of each statement
+alternated in order using `EXPLAIN (ANALYZE, BUFFERS)`.
+
+| Pledge calculation | Median execution | Range | Median shared buffer accesses |
+| --- | ---: | ---: | ---: |
+| Separate count and sum | 26.77 ms | 25.17–38.47 ms | 4,882 |
+| Combined count and sum (`SNAPSHOT_SQL`) | 26.48 ms | 24.62–36.07 ms | 4,878 |
+
+The combined aggregate scans `authorizations_expiry_idx` once for the
+2,000 live rows. This saves four buffer accesses on this fixture. The
+timings overlap. The unpaid count dominates both plans because it checks
+every indexed use against `usage_settlements` in a parallel hash anti-join,
+then probes the authorization primary key for each unpaid use.
+`revocations_due_idx` covers the pending revocations. These figures measure
+warm database reads only. Production latency depends on the indexed
+history, data distribution and competing work.
 
 ## Marketplace sales day rollups
 
@@ -2076,9 +2446,42 @@ performs this extra query; the measurement does not claim source performance par
 
 ## Community ranking and compliance cache
 
-A disposable PostgreSQL 18.6 database uses the schema and query text in
-`services/catalyst/social/src/communities/ranking.rs` and `compliance.rs`,
-including the cache expiry recheck. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
+### Scoring a page in PostgreSQL
+
+A disposable PostgreSQL 18 database ran alternating prepared statements
+under concurrent builds. Each pair read the same 100 communities. The
+baseline measured the former facts query alone, excluding the Rust
+calculation and the subsequent update. The new statement groups the facts,
+calculates the scores and performs the conditional update. The first pair
+warmed each fixture and populated the scores. The remaining pairs measured
+unchanged scores with `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`.
+
+| Communities | Memberships | Posts | Places | Measured pairs | Median previous read | Median current statement |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | 100,000 | 10,000 | 1,000 | 11 | 156.079 ms | 36.847 ms |
+| 1,000 | 1,000,000 | 1,000,000 | 10,000 | 5 | 387.069 ms | 98.322 ms |
+
+The fixtures used simplified child tables indexed by community, including
+a composite membership index on community and member. Every membership
+was recent, the thumbnail table was empty and each community had the same
+number of child rows. These measurements describe those synthetic page
+queries. Production distributions, changed-score writes, database queueing
+and request latencies can differ. With leases enabled, each page also
+performs a generation check before commit. These statement timings exclude
+that check, transaction setup and commit.
+
+For the generation check alone, a disposable PostgreSQL 18 instance with
+500 synthetic leases used the primary key of `ops.job_lease_fence`. After
+one warmup, 100 uncontended prepared `SELECT ... FOR SHARE` statements
+measured with `EXPLAIN (ANALYZE, TIMING OFF, BUFFERS, WAL)` took a median
+0.007 ms and a 95th percentile of 0.028 ms of server execution. Each
+reported one 54-byte WAL record for locking the row. These numbers exclude
+connection latency, commit and any waiting during a takeover.
+
+### Earlier measurements
+
+The historical PostgreSQL 18.6 sample used a separate ranking facts query.
+It also measured photo processing and compliance cache expiry. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
 1,000 community places, 100,000 photos, 100,000 ended local event occurrences and
 100,000 compliance results. These are single `EXPLAIN (ANALYZE, BUFFERS)` samples
 from a developer machine during a concurrent build, with uncontrolled cache state.
@@ -2629,13 +3032,28 @@ each lookup.
 
 ## Durable webhook receipts
 
-Every serve samples the shared PostgreSQL budget after its independent webhook
-cleanup pass, scheduled every five seconds after the preceding pass.
+Scraping `/metrics` requests a sample of the shared PostgreSQL budget at most
+once every five seconds per serve replica. Only the first scrape waits for
+the initial sample. Later scrapes can return the previous values while a
+refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
+sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
-Both describe one database and are duplicated by replicas: do not sum replica
-samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
-or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+These values exclude PostgreSQL table, index and WAL overhead and process memory.
+`comms_webhook_pending_receipts` counts all unfinished receipts, including active
+claims, delayed retries and parked receipts.
+`comms_webhook_parked_receipts` counts the unfinished subset with at least 300
+claims and no live lease at sample time. A failed final attempt counts even
+during backoff. A crashed final attempt counts once its lease expires.
+Background recovery skips these receipts. See
+[LiveKit webhook recovery](DATABASE.md#livekit-webhook-authority-and-recovery-workload)
+for signed redelivery and operator retry instructions.
+`comms_webhook_oldest_pending_age_seconds` measures
+elapsed time since the oldest unfinished receipt was created. It reads zero
+when none are pending. Retries do not reset the age.
+
+Each replica reports the same database. Do not sum these gauges across replicas.
+`comms_webhook_budget_sample_ok` is one after a successful
 sample and zero after a failed sample; failure retains the previous gauge values,
 which must not be treated as a fresh observation.
 
@@ -2645,6 +3063,23 @@ released by that process after committed cleanup. These process counters can be
 summed across replicas. Cleanup cannot release pending obligations or durable
 room, identity and ingress watermarks. Budget saturation rejects new receipts;
 backoff does not free the space held by an unavailable required receiver.
+
+## Wallets held by island cleanup
+
+An unfinished island removal keeps its wallet out of nearby chat and voice. Scraping `/metrics`
+samples these gauges from the shared database under the same five-second and 500 ms limits as the
+webhook budget. Every replica reports the same rows: aggregate with `max`, never `sum`.
+
+| Gauge | Meaning |
+| --- | --- |
+| `comms_island_superseded_takeover_wallets` | Wallets held by an unfinished takeover of a Pulse that a newer one replaced. The connector finishes these in a few minutes, so a count that stays above zero means it cannot. |
+| `comms_island_superseded_takeover_oldest_age_seconds` | Seconds since the oldest of those takeovers was recorded, zero when there are none. It counts from the takeover and not from the restart. |
+| `comms_island_uncertain_cleanup_wallets` | Wallets held by a removal sent over 30 seconds ago whose outcome was never learned. A takeover is sent again once its Pulse is replaced; nothing retries a ban removal. |
+| `comms_island_uncertain_cleanup_oldest_age_seconds` | Seconds since the oldest of those removals was sent, zero when there are none. |
+| `comms_island_cleanup_sample_ok` | One after a successful sample and zero after a failed one, which keeps the earlier values. |
+
+A wallet with an uncertain removal counts only as uncertain, except that a replaced Pulse's
+removal is sent again and counts as superseded.
 
 ## Category-filtered sales pages
 
@@ -2717,7 +3152,7 @@ The capture then captured every update, one `token` key a row, so each batch's 1
 
 ### The names' time (step 0135)
 
-A process's first map pass reads every name with its time. On the dev deployment (PostgreSQL 18.6, 2026-12-08) that read took 58,306 buffers: 49,869 of them were the 12,467 primary-key probes of `shop.nft_event`, about 4 per name, for one `block_time` each. It took 1,014 ms with 7,825 disk reads, and 2.86 s at a deploy. Step 0131 stores each name's time with its position, and the read takes the log only for a row whose stored time is not its position's.
+A process's first map pass reads every name with its time. On the dev deployment (PostgreSQL 18.6, 2026-12-08) that read took 58,306 buffers: 49,869 of them were the 12,467 primary-key probes of `shop.nft_event`, about 4 per name, for one `block_time` each. It took 1,014 ms with 7,825 disk reads, and 2.86 s at a deploy. Step 0135 stores each name's time with its position, and the read takes the log only for a row whose stored time is not its position's.
 
 The fill that stores the time of the rows written before the step runs once per index: at each lease acquisition, and after an attempt is cut short, after that index's first Ethereum fold. With nothing to fill it is one scan of the table. On the dev deployment its join, read alone and cold, took 50,170 buffers and 2.25 s, 7,441 of them disk reads; warm, 71 ms. A PostgreSQL 17.6 copy with the same 12,467 names and 2,012,467 `shop.nft_event` rows measured:
 
@@ -2728,6 +3163,8 @@ The fill that stores the time of the rows written before the step runs once per 
 | the fill, nothing to fill | a scan of the table: 1,158 on a copy repeated fills had grown to 1,158 pages | 7.5 ms |
 
 The fill writes a new version of every row, and the table's pages are full, so the table grows from 302 pages to about 555, as it did on the copy. Until the fill has run, each row reads its log as before, so a deploy pays the old read at most once more.
+
+On the dev deployment on 2026-12-09, with `shop.nft_event` at 8,530,473 rows on 302,914 pages and `shop.land_data` at 12,467 rows on 302 pages, the fill's join planned as a Nested Loop over `nft_event_pkey`, at a cost of about 59.5k to 59.8k. That was the plan of the equivalent SELECT, read before step 0135 ran, with every row qualifying and with the two-column `IS DISTINCT FROM`. A hash join's sequential scan of the log alone would cost at least 302.9k. After the first fill (read on 2026-12-10), every one of the 12,471 rows held its position's time. On the dev deployment the first fill left the table at 530 pages, close to the 555 projected above.
 
 ### The trades on the LAND offers (2026-12-06)
 
@@ -3183,15 +3620,19 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - `content_deleter_checked_total{source}`: queue rows (`queue`) and older
   rows (`older_rows`) whose chains a chunk read;
 - `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
-  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
-  "The deleter queue"); under `older_rows`, a row the old whole-table pass
-  left active;
+  For `queue`, check for skipped pointer locks and old unpublish callers.
+  For `older_rows`, check the rows the previous repair left active.
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
   process draining it before and after every pass, and once per tick during
   a pass that runs longer (the repair of older rows runs for about 45 minutes
   on dev, and before this the gauges kept their value from before the pass
   for all of it). They are `NaN` in a process that does not drain.
+
+After explicit retirement (DATABASE.md, "Retiring and resuming the queue"),
+the job is absent and the gauges stay `NaN`. The stuck-queue alert cannot
+detect re-enabled producers on a running retired fleet. Check the database
+directly after a restore or a mode change.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -3347,7 +3788,13 @@ Before, the snapshot generator's schedule lived in one process's memory, so ever
 
 None of those passes found a late arrival: 0 in all 19 windows. A high-water mark (`max(local_timestamp)` against a generation) cannot answer instead, because rows land every hour; one combined read of every window cost 1.8 s and 70 k buffers, no real saving.
 
-Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick. A process reads the mark once, before its first pass: one that held the lease before and takes it back keeps its own schedule.
+A pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md).
+A new process can wait out the rest of the interval after checking the key,
+the saved windows and their files. Local storage checks existence. With
+reader views each window requires comparing the writer and reader bytes.
+A pending rebuild skips that startup scan and verifies the new files at
+publication. A stale mark, an outdated window or a missing file still
+triggers a pass at the first tick.
 
 **After the deploy:**
 
@@ -3355,3 +3802,48 @@ Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), a
 - Read `snapshot_pass_completed_at` before and after a deploy: the deploy does not change it, unless the interval ran out in between.
 - The first tick logs "Snapshot pass deferred" with the seconds left. The job's progress line reads `pass N ok in X ms` at every tick, and carries a pass's detail (`W windows: R reused, G generated, P pruned`) only when a pass runs, at the interval.
 - Leg-1 calls in `pg_stat_statements`: none from the deploy, then at most one per saved window and pass (19 windows when this was written, 20 on 2026-12-08), four passes a day at the default 6 h interval.
+
+## Creator directory off the request path (2026-12-10)
+
+The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and suggest. It is memoized for 15 minutes.
+
+**Before.** The first search after each expiry, per catalogue source, waited for the whole statement. The database slow log of the development deployment (statements over 1 s) caught it 6 times between 2026-12-09 11:12 and 2026-12-10 09:34 UTC, at 2,155–2,509 ms.
+
+**The statement today, on the development deployment.** PostgreSQL 18.6, read-only, `EXPLAIN (ANALYZE, BUFFERS)`, 1,612 creators.
+
+| Statement | Buffers | Execution |
+| --- | ---: | ---: |
+| each use parses the metadata (before) | 29,430 | 282–284 ms |
+| the first avatar parsed once (now) | 25,208 | 199–201 ms |
+
+- **Where the time goes.** The NAME probes are cheap. `claimed` is one hashed pass over `nft_named_owner_idx` (44,822 entries, about 10–13 ms), and `names` is 1,612 index-only probes at about 12 µs each. The creators aggregate takes about 46 ms, and the pointer and deployment joins about 10 ms.
+- **The rest is the profile metadata.** `content.deployments.entity_metadata` is `json`: 5.4 KB of text on average over these 789 profiles, 430 KB at most. Each `->` on it parses the document again, and the statement read it three times per row. The statement now takes the first avatar once, in a lateral subquery fenced with `OFFSET 0`.
+- **Same rows.** Both statements, in one snapshot, gave the same 1,612 rows. Over the rows' text in address order, `md5` gives `b09767f224127b52ccbb493b07ea6771` for both.
+- **The 2.2–2.5 s runs are not explained.** They are 7–9 times today's timing. One hypothesis is the profiles' metadata pages read cold from disk once the 15 minutes have passed. The duration series below will tell.
+
+**Now.** A request answers from the kept directory (up to an hour old) once the memo expires, and starts one background refresh per key. Only a directory kept for an hour or none is read inline.
+
+**Series.**
+- `catalyst_shop_creator_directory_total{answer}` counts one answer per creator search or suggest that reached the directory. `answer` is one of:
+  - `fresh`: the memo answered;
+  - `kept`: the kept directory answered, and a refresh was started or already running;
+  - `computed`: the request read it itself, or waited on the request that did.
+- `catalyst_shop_creator_directory_refresh_seconds{outcome}` is the duration of each background refresh, from its start to its end; its `_count` counts the refreshes. `outcome` is one of:
+  - `filled`: it filled its key;
+  - `elsewhere`: its read had other catalogue sources, and it filed the directory under theirs;
+  - `refused`: the catalogue gate refused a source of its read;
+  - `failed`: its read could not be opened (a pool acquire, `BEGIN`, a failed or cut gate statement), or the statement failed;
+  - `aborted`: it panicked or was cancelled.
+
+  Every outcome but `filled` holds the key off for 60 s before another refresh starts.
+- `dcl_read_requests_total{route="creator-directory refresh"}` counts the refreshes, and `dcl_read_statements_cancelled_total{route="creator-directory refresh",statement="search.creator_directory"}` the ones the 10 s statement bound cut. The refresh's scope has no deadline: each statement gets the whole 10 s, however long the pool or the gate took before it.
+
+**What to read after the deploy.**
+- Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
+- Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
+
+## Connector and index observations
+
+The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.
+
+The index exporter reads durable progress on scrape. `catalyst_index_head_age_seconds{source,network}` measures time since a verified height request. A successful database sample updates `catalyst_index_sample_timestamp_seconds` even if a height is unavailable. Lag becomes unknown when its observation expires. See the [alert and rollout guide](infra/monitoring/README.md#index-alerts).

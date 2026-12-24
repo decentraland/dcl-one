@@ -20,209 +20,150 @@
   }
 }
 
-/* the screen outside the photo */
+/* the screen outside the photo: Figma camera-viewfinder's Black 60 */
 .mask {
   position: absolute;
-  background: var(--scrim-photo);
+  background: var(--dcl-transparencies-black-60);
 }
 
-/* the rule-of-thirds guide */
+/* Figma camera-viewfinder: the rule-of-thirds guide, 2px White 20 lines */
 .grid {
   position: absolute;
 }
 .gridV,
 .gridH {
   position: absolute;
-  background: var(--ink-45);
+  background: var(--dcl-transparencies-white-20);
 }
 .gridV {
   top: 0;
   bottom: 0;
-  width: 1px;
+  width: calc(2px * var(--s));
+  transform: translateX(-50%);
 }
 .gridH {
   left: 0;
   right: 0;
-  height: 1px;
+  height: calc(2px * var(--s));
+  transform: translateY(-50%);
 }
 
-/* The frame corners: white brackets just inside the photo's edge */
+/* The frame corners: 4px white brackets, 90px long, on the photo's corners */
 .corner {
   position: absolute;
   box-sizing: border-box;
-  width: calc(92px * var(--s));
-  height: calc(92px * var(--s));
+  width: calc(90px * var(--s));
+  height: calc(90px * var(--s));
   border: 0 solid var(--text);
 }
 .corner[data-corner='tl'] {
-  left: calc(7px * var(--s));
-  top: calc(2px * var(--s));
-  border-width: calc(3px * var(--s)) 0 0 calc(3px * var(--s));
+  left: 0;
+  top: 0;
+  border-width: calc(4px * var(--s)) 0 0 calc(4px * var(--s));
 }
 .corner[data-corner='tr'] {
-  right: calc(7px * var(--s));
-  top: calc(2px * var(--s));
-  border-width: calc(3px * var(--s)) calc(3px * var(--s)) 0 0;
+  right: 0;
+  top: 0;
+  border-width: calc(4px * var(--s)) calc(4px * var(--s)) 0 0;
 }
 .corner[data-corner='bl'] {
-  left: calc(7px * var(--s));
-  bottom: calc(2px * var(--s));
-  border-width: 0 0 calc(3px * var(--s)) calc(3px * var(--s));
+  left: 0;
+  bottom: 0;
+  border-width: 0 0 calc(4px * var(--s)) calc(4px * var(--s));
 }
 .corner[data-corner='br'] {
-  right: calc(7px * var(--s));
-  bottom: calc(2px * var(--s));
-  border-width: 0 calc(3px * var(--s)) calc(3px * var(--s)) 0;
+  right: 0;
+  bottom: 0;
+  border-width: 0 calc(4px * var(--s)) calc(4px * var(--s)) 0;
 }
 
-/* the design's control button at the frame's reference size */
+/* The controls are drawn at their reference size and scaled from the corner they hold to. */
 .close {
   position: absolute;
   top: calc(12px * var(--s));
   right: calc(12px * var(--s));
-  width: calc(46px * var(--s));
-  height: calc(46px * var(--s));
-  border-radius: var(--r-md);
+  transform: scale(var(--s));
+  transform-origin: top right;
   pointer-events: auto;
 }
-/* The cross is drawn alone; the box shows on hover. */
-button.close:not(:hover) {
-  background: transparent;
-}
 
-/* the row under the frame: Gallery left, Shoot centre, camera controls right */
+/* the row under the frame: Gallery left, Shoot (or the Gallery-full message) centre, camera controls right */
 .row {
   position: absolute;
-  height: calc(56px * var(--s));
+  height: calc(70px * var(--s));
   pointer-events: auto;
 }
-.button {
+.slot {
   position: absolute;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  box-sizing: border-box;
-  height: calc(46px * var(--s));
-  border: 0;
-  border-radius: var(--r-md);
-  padding: 0;
-  background: var(--black);
-  color: var(--text);
-  font-family: inherit;
-  cursor: pointer;
+  top: 50%;
 }
-.button:hover {
-  background: var(--panel);
-}
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.label {
-  font-size: calc(var(--type-15) * var(--s));
-  font-weight: var(--fw-semibold);
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.key {
-  color: var(--ink-muted);
-}
-.gallery {
+.start {
   left: 0;
-  width: calc(140px * var(--s));
-  gap: calc(2px * var(--s));
-  padding-left: calc(6px * var(--s));
+  transform: translateY(-50%) scale(var(--s));
+  transform-origin: left center;
 }
-.galleryIcon {
+.center {
+  left: 50%;
+  transform: translate(-50%, -50%) scale(var(--s));
+  transform-origin: center;
+}
+.end {
+  right: 0;
+  transform: translateY(-50%) scale(var(--s));
+  transform-origin: right center;
+}
+
+/* The Gallery button's icon, which a taken photo flies into */
+.ctaIcon {
   display: inline-flex;
 }
-.shoot {
-  left: 50%;
-  width: calc(170px * var(--s));
-  gap: calc(8px * var(--s));
-  justify-content: center;
-  background: var(--brand);
-  transform: translateX(-50%);
-}
-.shoot:hover:not(:disabled) {
-  background: var(--brand-hover);
-}
-.shootText {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.1;
-}
-.shootKey {
-  font-size: calc(var(--type-10) * var(--s));
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.controlsAnchor {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-}
-.controls {
-  position: relative;
-  width: calc(200px * var(--s));
-  gap: calc(8px * var(--s));
-  justify-content: center;
-}
-.controls[aria-expanded='true'] {
-  background: var(--menu-tab-selected);
-}
-.controlsLabel {
-  font-size: calc(var(--type-14) * var(--s));
-  font-weight: var(--fw-semibold);
-  text-transform: uppercase;
-  white-space: nowrap;
+
+/* Figma gallery-full-message, in Shoot's place: at most 680px, never wider than the frame allows */
+.full {
+  width: max-content;
+  max-width: min(680px, calc(100vw / var(--s) - 2 * 220px));
 }
 
-/* the storage notice stands where the Shoot button was */
-.notice {
-  position: absolute;
-  left: 50%;
-  top: calc(-4px * var(--s));
-  box-sizing: border-box;
-  width: calc(610px * var(--s));
-  height: calc(54px * var(--s));
-  display: flex;
-  align-items: center;
-  padding: 0 calc(16px * var(--s));
-  border-radius: var(--r-md);
-  background: var(--panel);
-  transform: translateX(-50%);
-}
-.noticeText {
-  font-size: calc(var(--type-14) * var(--s));
-  line-height: 1.2;
-  color: var(--ink-50);
-}
-
-/* the camera controls panel, bottom-right of the screen */
+/* Figma camera-controls-panel: the bold/menu surface, 299px wide, 12px above its button */
 .panel {
   position: absolute;
-  right: calc(35.8px * var(--s));
-  bottom: calc(70px * var(--s));
+  right: 0;
+  bottom: calc(100% + var(--dcl-space-12));
   box-sizing: border-box;
-  width: calc(290px * var(--s));
-  height: calc(370px * var(--s));
-  padding: calc(20px * var(--s)) calc(20px * var(--s)) 0;
-  border-radius: var(--r-md);
-  background: var(--panel);
-  color: var(--text);
-  pointer-events: auto;
+  width: 299px;
+  padding: var(--dcl-space-8) var(--dcl-space-12) var(--dcl-space-16);
+  border: 2px solid var(--dcl-border-subtle);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-bg-page);
+  box-shadow: var(--shadow-popup);
+  color: var(--dcl-text-primary);
+  animation: panel-in var(--dur-fast) ease-out;
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 .panelTitle {
-  margin: 0 0 calc(14px * var(--s));
-  font-size: calc(var(--type-15) * var(--s));
-  font-weight: var(--fw-semibold);
+  display: flex;
+  align-items: center;
+  height: 36px;
+  margin: 0 0 var(--dcl-space-4);
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
 }
 .rows {
   display: flex;
   flex-direction: column;
-  gap: calc(10px * var(--s));
+  gap: var(--dcl-space-12);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -230,33 +171,42 @@ button.close:not(:hover) {
 .hint {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--s));
-  height: calc(20px * var(--s));
+  gap: var(--dcl-space-8);
+  min-height: 20px;
 }
 .hintKeys {
   display: flex;
   flex: none;
   align-items: center;
-  gap: calc(4px * var(--s));
-  min-width: calc(46px * var(--s));
+  gap: var(--dcl-space-4);
+  min-width: 46px;
 }
+/* Figma general/key: a white outline with the key in Brand/Orange */
 .keyCap {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  min-width: calc(20px * var(--s));
-  height: calc(20px * var(--s));
-  padding: 0 calc(3px * var(--s));
-  border: 1px solid var(--text);
-  border-radius: var(--r-xs);
-  font-size: calc(var(--type-14) * var(--s));
+  min-width: 20px;
+  height: 20px;
+  padding: 0 3px;
+  border: 1.5px solid var(--dcl-neutrals-snow);
+  border-radius: var(--dcl-radius-xs);
+  color: var(--dcl-brand-orange);
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
 }
 .hintText {
-  font-size: calc(var(--type-16) * var(--s));
+  font-size: var(--dcl-font-size-body-md);
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel {
+    animation: none;
+  }
 }
 
 /* the capture effect: the flash fades out, then the photo flies into the Gallery button's icon */

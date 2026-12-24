@@ -25,6 +25,7 @@ pub mod env;
 pub mod flags;
 #[cfg(test)]
 pub mod fuzz;
+pub mod geo;
 pub mod handshake;
 pub mod hardening;
 pub mod interest;
@@ -34,6 +35,7 @@ pub mod messages;
 pub mod metrics;
 pub mod quantize;
 pub mod realm_grids;
+pub mod sender_clock;
 pub mod server;
 pub mod simulation;
 pub mod snapshot;

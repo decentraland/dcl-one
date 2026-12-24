@@ -84,22 +84,56 @@ describe('findAssetThumbnails', () => {
   it('should find a thumbnail by the hash of its model path', async () => {
     const name = await getThumbnailHashNameForAsset('models/jetpack_suit.glb');
     const map = await utils.findAssetThumbnails(
-      ['models/jetpack_suit.glb'],
+      ['assets/models/jetpack_suit.glb'],
       [{ path: `thumbnails/${name}`, content: bytes(1) }],
     );
-    expect(map.get('models/jetpack_suit.glb')).toEqual(bytes(1));
+    expect(map.get('assets/models/jetpack_suit.glb')).toEqual(bytes(1));
   });
 
   it("should fall back to an older scene's thumbnail named after the file", async () => {
     const map = await utils.findAssetThumbnails(
-      ['models/jetpack_suit.glb'],
+      ['assets/models/jetpack_suit.glb'],
       [{ path: 'thumbnails/jetpack_suit.png', content: bytes(2) }],
     );
-    expect(map.get('models/jetpack_suit.glb')).toEqual(bytes(2));
+    expect(map.get('assets/models/jetpack_suit.glb')).toEqual(bytes(2));
+  });
+
+  it('should name the thumbnail of a model outside assets after its path from there', async () => {
+    const name = await getThumbnailHashNameForAsset('../prototypes/rock.glb');
+    const map = await utils.findAssetThumbnails(
+      ['prototypes/rock.glb'],
+      [{ path: `thumbnails/${name}`, content: bytes(3) }],
+    );
+    expect(map.get('prototypes/rock.glb')).toEqual(bytes(3));
   });
 
   it('should leave out a model with no thumbnail', async () => {
-    const map = await utils.findAssetThumbnails(['models/tree.glb'], []);
-    expect(map.has('models/tree.glb')).toBe(false);
+    const map = await utils.findAssetThumbnails(['assets/models/tree.glb'], []);
+    expect(map.has('assets/models/tree.glb')).toBe(false);
+  });
+});
+
+describe('getOpenTarget', () => {
+  it('should open code and documents in the code editor', () => {
+    for (const path of [
+      'src/index.ts',
+      'scene.json',
+      'design/gdd.md',
+      'htn-notices.txt',
+      '.dclignore',
+      '.gitignore',
+    ]) {
+      expect(utils.getOpenTarget(path)).toBe('editor');
+    }
+  });
+
+  it('should open a web page in the browser', () => {
+    expect(utils.getOpenTarget('promote/index.html')).toBe('browser');
+  });
+
+  it('should leave assets the panel previews alone', () => {
+    for (const path of ['assets/models/tree.glb', 'assets/images/sky.png', 'assets/sound.mp3']) {
+      expect(utils.getOpenTarget(path)).toBeUndefined();
+    }
   });
 });

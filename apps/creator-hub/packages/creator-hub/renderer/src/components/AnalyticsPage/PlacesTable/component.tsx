@@ -3,17 +3,20 @@ import Text from '/@/atoms/Text';
 
 import { PushPinIcon, FileDownloadOutlinedIcon as DownloadIcon } from '/@/atoms/icons-material';
 
-import type { PlaceAnalyticsSummary } from '/shared/types/place-analytics';
+import type { PlaceAnalyticsSummary, SortBy } from '/shared/types/place-analytics';
 
 import { t } from '/@/modules/store/translation/utils';
 
 import { Dropdown } from '../../Dropdown';
+import { ChevronDownIcon } from '../../Icons';
 import {
   formatCount,
   formatDecimal,
   formatMinutes,
   formatPercentage,
   getRetentionColor,
+  getSortedColumn,
+  type SortedColumn,
 } from '../utils';
 
 import './styles.css';
@@ -25,12 +28,50 @@ const PALETTE_COLORS: Record<string, string> = {
 
 type Props = {
   places: PlaceAnalyticsSummary[];
+  /** The bar's sort: its column's header carries the sort mark. */
+  sortBy?: SortBy;
   pinnedPlaceIds: string[];
   onTogglePin: (placeId: string) => void;
   onSelectPlace: (placeId: string) => void;
 };
 
-export function PlacesTable({ places, pinnedPlaceIds, onTogglePin, onSelectPlace }: Props) {
+function HeaderCell({
+  label,
+  sorted,
+  announceSort = true,
+}: {
+  label: string;
+  sorted?: SortedColumn['direction'];
+  /** False when the rows are not all in the column's order, so `aria-sort` would be untrue. */
+  announceSort?: boolean;
+}) {
+  return (
+    <th
+      scope="col"
+      aria-sort={announceSort ? sorted : undefined}
+    >
+      {label}
+      {sorted && (
+        <span
+          className="SortChevron"
+          data-direction={sorted}
+          aria-hidden
+        >
+          <ChevronDownIcon />
+        </span>
+      )}
+    </th>
+  );
+}
+
+export function PlacesTable({ places, sortBy, pinnedPlaceIds, onTogglePin, onSelectPlace }: Props) {
+  const sorted = sortBy ? getSortedColumn(sortBy) : undefined;
+  const sortedAs = (column: SortedColumn['column']) =>
+    sorted?.column === column ? sorted.direction : undefined;
+  // Pinned places come first whatever the sort, so with both kinds listed the rows are in two runs.
+  const pinnedCount = places.filter(place => pinnedPlaceIds.includes(place.placeId)).length;
+  const announceSort = pinnedCount === 0 || pinnedCount === places.length;
+
   const getDropdownOptions = useCallback(
     (place: PlaceAnalyticsSummary) => [
       {
@@ -55,15 +96,23 @@ export function PlacesTable({ places, pinnedPlaceIds, onTogglePin, onSelectPlace
     <table className="PlacesTable">
       <thead>
         <tr>
-          <th scope="col">{t('analytics.list.columns.place')}</th>
-          <th scope="col">{t('analytics.list.columns.total_visits')}</th>
+          <HeaderCell
+            label={t('analytics.list.columns.place')}
+            sorted={sortedAs('place')}
+            announceSort={announceSort}
+          />
+          <HeaderCell
+            label={t('analytics.list.columns.total_visits')}
+            sorted={sortedAs('total_visits')}
+            announceSort={announceSort}
+          />
           {/* new_users: awaiting a first-time-visitor metric.
           <th scope="col">{t('analytics.list.columns.new_users')}</th> */}
-          <th scope="col">{t('analytics.list.columns.day_7_retention')}</th>
+          <HeaderCell label={t('analytics.list.columns.day_7_retention')} />
           {/* revenue: awaiting a revenue metric.
           <th scope="col">{t('analytics.list.columns.revenue')}</th> */}
-          <th scope="col">{t('analytics.list.columns.median_playtime')}</th>
-          <th scope="col">{t('analytics.list.columns.concurrent_users')}</th>
+          <HeaderCell label={t('analytics.list.columns.median_playtime')} />
+          <HeaderCell label={t('analytics.list.columns.concurrent_users')} />
           <th className="ActionsCell" />
         </tr>
       </thead>
@@ -141,6 +190,7 @@ export function PlacesTable({ places, pinnedPlaceIds, onTogglePin, onSelectPlace
             )}
             <td className="ActionsCell">
               <Dropdown
+                variant="filled"
                 label={t('menu.options_for', { name: place.name })}
                 options={getDropdownOptions(place)}
               />

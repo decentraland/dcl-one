@@ -7,7 +7,7 @@ import type {
 import { CrdtMessageType } from '@dcl/ecs';
 import type { FileSystemInterface } from '../types';
 import upsertAsset from './upsert-asset';
-import { findPrevValue } from './utils/component';
+import { findPrevValue, isEqual } from './utils/component';
 import { DEFAULT_UNDO_MAX_SIZE, UndoRedoArray } from './utils/undo-redo-array';
 import { isFileInAssetDir, withAssetDir } from './fs-utils';
 import {
@@ -464,8 +464,22 @@ export class UndoRedoProvider implements StateProvider {
     operations.push(crdtOperation);
   }
 
+  private changesAnyValue(operations: CrdtOperation[]): boolean {
+    return operations.some(operation => {
+      const component = this.engine.getComponentOrNull(operation.componentName);
+      if (!component) return true;
+      try {
+        return !isEqual(component, operation.prevValue, operation.newValue);
+      } catch {
+        return true;
+      }
+    });
+  }
+
   async onTransactionComplete(transaction: Transaction): Promise<void> {
-    const operations = this.pendingCrdtOperations.get(transaction.id);
+    const captured = this.pendingCrdtOperations.get(transaction.id);
+    const operations =
+      captured && (!transaction.rollback || this.changesAnyValue(captured)) ? captured : undefined;
     if (operations && operations.length > 0) {
       // Check if we're in deferred mode and should create a composite entry
       if (this.deferredFileOperations) {
@@ -747,8 +761,17 @@ export class UndoRedoProvider implements StateProvider {
     }
   }
 
+  /**
+   * Keeps the file operations that wait for what follows them waiting while more files are written,
+   * which can take longer than the window. The `addUndoFile` after the write opens it again.
+   */
+  holdFileOperations(): void {
+    if (this.deferredTimeout) clearTimeout(this.deferredTimeout);
+    this.deferredTimeout = null;
+  }
+
   addUndoFile(operations: FileOperation[]): void {
-    if (operations.length === 0) {
+    if (operations.length === 0 && !this.deferredFileOperations) {
       return;
     }
     // start deferred mode to potentially group with subsequent CRDT operations

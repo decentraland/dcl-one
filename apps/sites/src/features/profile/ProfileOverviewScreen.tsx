@@ -1,3 +1,5 @@
+import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
+
 import {
   AvatarBody,
   EquippedItems,
@@ -6,68 +8,81 @@ import {
   CollectiblesPanel,
   type CollectiblesState,
   Button,
+  profileCopy,
+  useProfileCopy,
+  type ProfileCopy,
 } from "@dcl/one-ui";
 
 import { playUrl } from "@/data/lib/catalyst/bases";
 import type { ProfileBadge } from "@/data/lib/catalyst/social/badges";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
+import avatarStyles from "./ProfileAvatar.module.css";
 import { CreationCard } from "./collectibles";
 import { useProfileBadges, useWornCollectibles } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
+
+// The avatar draws in the Bevy avatar preview iframe through the Shop's stage, loaded only in the browser.
+const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
 
 export type ProfileOverviewScreenProps = {
   profile: ProfileVM;
   /** Whether the wallet has a profile at all; badges are read only then. */
   hasProfile: boolean;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
-/** The site is in English; a fixed locale keeps the server and browser renders the same. */
-const UNLOCKED = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
-
-export function badgeItems(badges: readonly ProfileBadge[]) {
+/** A fixed time zone keeps the server and browser renders the same; the language follows the site's. */
+export function badgeItems(badges: readonly ProfileBadge[], copy: ProfileCopy = profileCopy.en) {
+  const unlocked = new Intl.DateTimeFormat(copy.dateLocale, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
   return badges.map(({ unlockedAt, ...badge }) => ({
     ...badge,
-    unlocked: unlockedAt === undefined ? undefined : `Unlocked on ${UNLOCKED.format(unlockedAt)}`,
+    unlocked: unlockedAt === undefined ? undefined : copy.unlockedOn(unlocked.format(unlockedAt)),
   }));
 }
 
-const NO_WORN_ITEMS = "No equipped items yet.";
-
 /**
  * The collectibles the avatar wears, as the Shop's cards. A visitor gets each card's Buy or View in
- * Shop; on the member's own profile the card only links to the item.
+ * Shop. An owner's cards offer View and open the token worn, as in My Assets, so they can sell it; an
+ * item worn without a token id opens its catalogue page.
  */
-function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean }) {
+function WornCollectibles({ profile, own }: { profile: ProfileVM; own: boolean }) {
+  const urns = profile.wornCollectibles;
+  const copy = useProfileCopy();
   const query = useWornCollectibles(urns);
   const items = query.data;
   const state: CollectiblesState =
     urns.length === 0
-      ? { kind: "empty-note", message: NO_WORN_ITEMS }
+      ? { kind: "empty-note", message: copy.noEquippedItems }
       : items === undefined
         ? query.isError
           ? {
               kind: "error",
-              message: "Equipped items are unavailable right now.",
+              message: copy.equippedUnavailable,
               action: (
                 <Button variant="secondary" size="md" loading={query.isFetching} onClick={() => void query.refetch()}>
-                  Try again
+                  {copy.tryAgain}
                 </Button>
               ),
             }
-          : { kind: "loading", label: "Loading equipped items" }
+          : { kind: "loading", label: copy.loadingEquipped, cards: 4, showCount: false }
         : items.length === 0
-          ? { kind: "empty-note", message: NO_WORN_ITEMS }
+          ? { kind: "empty-note", message: copy.noEquippedItems }
           : {
               kind: "list",
-              count: items.length === 1 ? "1 equipped item" : `${items.length} equipped items`,
+              count: copy.equippedCount(items.length),
               showCount: false,
               children: items.map((item) => (
                 <CollectiblesItem key={item.id}>
-                  <CreationCard item={item} actions={!own} />
+                  <CreationCard
+                    item={item}
+                    tokenId={own && item.urn ? profile.wornTokenIds[item.urn] : undefined}
+                    actions={own ? "view" : true}
+                  />
                 </CollectiblesItem>
               )),
             };
@@ -78,29 +93,107 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
   );
 }
 
-/** Overview with the profile site's look: header, tab bar, avatar column, About, Links and the items worn. */
-export function ProfileOverviewScreen({ profile, hasProfile, own, tabs, onTab }: ProfileOverviewScreenProps) {
-  const badges = useProfileBadges(profile.address, hasProfile);
+/**
+ * The preview's view of the aside's avatar: the size and place the body snapshot shows it at, turned by dragging only
+ * (no zoom, pan or turning on its own), with no floor shadow, which the frame's edge would cut. `zoom` is calibrated for
+ * Bevy; under the Unity fallback the same value travels in the mount URL and may frame the avatar differently. Unity's
+ * frame is on another origin, so two things hold for Bevy only: the wheel and vertical swipes over the avatar scroll the
+ * page (`lockRadius`, read by this site's preview page), and focus returns to the page after a drag (`decorative`).
+ * The stage follows the Shop's rule, as on the Invite page: unlike the NAMEs hero and the menu portrait, Data Saver and
+ * a slow connection do not keep the body picture here.
+ */
+const PROFILE_AVATAR_VIEW = {
+  urns: [],
+  disableBackground: true,
+  disableLoader: true,
+  hideControls: true,
+  disableAutoRotate: true,
+  lockRadius: true,
+  panning: false,
+  shadow: "off" as const,
+  zoom: 22,
+};
+
+/** How near the viewport the avatar's box comes before its preview mounts. */
+const NEAR_VIEWPORT = "120px";
+
+/** Whether the element has come near the viewport; once it has, it stays so. True where nothing can tell. */
+function useNearViewport(ref: RefObject<HTMLElement | null>): boolean {
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNear(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: NEAR_VIEWPORT },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [ref]);
+  return near;
+}
+
+function ProfileAvatar({ profile }: { profile: ProfileVM }) {
+  // The body snapshot stays until the preview has drawn, and for good when nothing can draw.
+  const [drawn, setDrawn] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const near = useNearViewport(box);
   return (
-    <ProfileShell
-      profile={profile}
+    <AvatarBody
+      imageUrl={profile.bodyUrl || undefined}
+      name={profile.name}
+      preview={{
+        ready: drawn,
+        content: (
+          <div ref={box} className={avatarStyles.previewBox}>
+            {near ? (
+              <Suspense fallback={null}>
+                <AvatarStage
+                  options={{ ...PROFILE_AVATAR_VIEW, profile: profile.address }}
+                  unityMode="marketplace"
+                  hiddenUntilDrawn
+                  decorative
+                  onDrawnChange={setDrawn}
+                />
+              </Suspense>
+            ) : null}
+          </div>
+        ),
+      }}
+    />
+  );
+}
+
+export function ProfilePortrait({ profile, hasProfile }: Pick<ProfileOverviewScreenProps, "profile" | "hasProfile">) {
+  return hasProfile ? (
+    <ProfileAvatar key={profile.address} profile={profile} />
+  ) : (
+    <AvatarBody imageUrl={profile.bodyUrl || undefined} name={profile.name} />
+  );
+}
+
+export function ProfileOverviewScreen({ profile, hasProfile, own }: ProfileOverviewScreenProps) {
+  const badges = useProfileBadges(profile.address, hasProfile);
+  const copy = useProfileCopy();
+  return (
+    <ProfileOverview
       own={own}
-      tabs={tabs}
-      active="overview"
-      onTab={onTab}
-      aside={<AvatarBody imageUrl={profile.bodyUrl || undefined} name={profile.name} />}
-    >
-      <ProfileOverview
-        own={own}
-        bio={profile.bio.trim()}
-        info={profile.info}
-        links={profile.links}
-        badges={badgeItems(badges.data ?? [])}
-        badgesLoading={hasProfile && badges.isPending}
-        badgesError={badges.isError && !badges.data}
-        editHref={playUrl()}
-        equipped={<WornCollectibles urns={profile.wornCollectibles} own={own} />}
-      />
-    </ProfileShell>
+      bio={profile.bio.trim()}
+      info={profile.info}
+      links={profile.links}
+      badges={badgeItems(badges.data ?? [], copy)}
+      badgesLoading={hasProfile && badges.isPending}
+      badgesError={badges.isError && !badges.data}
+      editHref={playUrl()}
+      equipped={<WornCollectibles profile={profile} own={own} />}
+    />
   );
 }

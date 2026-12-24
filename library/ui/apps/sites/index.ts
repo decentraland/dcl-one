@@ -20,6 +20,8 @@ export {
   type BlogLinkProps,
   BlogNotFound,
   type BlogNotFoundKind,
+  BlogPreviewRefused,
+  type BlogPreviewRefusal,
   type BlogRouting,
   BlogRoutingProvider,
   BlogSearchForm,
@@ -115,6 +117,7 @@ export {
 } from './events/types'
 export { default as ExFlowMapPage } from './flow-map/ExFlowMapPage'
 export { HelpAccordion } from './help/HelpAccordion'
+export { DiscordInvitePage } from './help/DiscordInvitePage'
 export { HelpChatBanner } from './help/HelpChatBanner'
 export { HelpPage } from './help/HelpPage'
 export { HelpSection } from './help/HelpSection'
@@ -140,10 +143,12 @@ export {
   type LegalTocEntry
 } from './legal/LegalPageLayout'
 export { ExploreBand, type ExploreBandLabels } from './places/ExploreBand'
+export { PlaceShareMenu } from './places/PlaceShareMenu'
 export { JumpInModal, type JumpInModalPlace } from './places/JumpInModal'
 export { LiveNow as PlacesLiveNow } from './places/LiveNow'
 export {
   PlaceDetail,
+  showsLiveScene,
   type PlaceDetailCreator,
   type PlaceDetailProps,
   type SceneChatView
@@ -163,7 +168,19 @@ export {
 export { AssetCard, NameActions } from './profile/ProfileAssetCard'
 export { ProfileCommunities } from './profile/ProfileCommunities'
 export { ProfileError } from './profile/ProfileError'
-export { ProfileFrame, type ProfileShellTab } from './profile/ProfileFrame'
+export { ProfileFrame, ProfileMenuAction, type ProfileShellTab } from './profile/ProfileFrame'
+export {
+  profileCopy,
+  useProfileCopy,
+  type CollectiblesCopy,
+  type FriendsCopy,
+  type PhotosCopy,
+  type PhotoViewerCopy,
+  type ProfileCopy,
+  type ProfileTabCopy,
+  type ReferralsCopy,
+  type ScreensCopy
+} from './profile/profile-copy'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
   type MemberActionNotice,
@@ -175,6 +192,7 @@ export {
   ProfileFriendsDialog,
   ProfileInviteButton
 } from './profile/ProfileOwnerActions'
+export { ProfileShareMenu } from './profile/ProfileMoreActions'
 export {
   OWNER_EMPTY_TITLE,
   PlacesOwnerEmpty,
@@ -229,7 +247,6 @@ export { default as catchTheVibeRoustanUrl } from './assets/catch_the_vibe/roust
 export { default as catchTheVibeRoustanVideoUrl } from './assets/catch_the_vibe/roustan.mp4'
 export { default as creatorHubBannerUrl } from './assets/creator-hub-banner.png'
 export { default as dclLogoUrl } from './assets/dcl-logo.svg?url'
-export { default as dclNameUrl } from './assets/dcl_name.svg?url'
 export { default as downloadStepsMacosBraveStep1Url } from './assets/download-steps/macos-brave-step1.webp'
 export { default as downloadStepsMacosChromeStep1Url } from './assets/download-steps/macos-chrome-step1.webp'
 export { default as downloadStepsMacosFirefoxStep1Url } from './assets/download-steps/macos-firefox-step1.webp'
@@ -255,3 +272,5 @@ export { default as weeklyRitualsMobileWednesdayMobileUrl } from './assets/weekl
 export { default as weeklyRitualsMondayUrl } from './assets/weekly-rituals/monday.webp'
 export { default as weeklyRitualsTuesdayUrl } from './assets/weekly-rituals/tuesday.webp'
 export { default as weeklyRitualsWednesdayUrl } from './assets/weekly-rituals/wednesday.webp'
+
+export { CreatorFund } from './creator-hub/CreatorFund'

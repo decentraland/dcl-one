@@ -372,22 +372,22 @@ pub async fn insert_events(
                  OR (sale_event.fingerprint IS NULL AND EXCLUDED.fingerprint IS NOT NULL))",
         )
         .bind(net.db_name())
-        .bind(chunk.iter().map(|r| r.block_number).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.log_index).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.block_time).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.kind.to_string()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.emitter.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.contract_address.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.token_id.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.item_id.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.bid_id.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.buyer.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.seller.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.price.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.expires_at).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.tx_hash.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.bid_fee.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.fingerprint.clone()).collect::<Vec<_>>())
+        .bind(chain_walk::event_column(chunk, |r| r.block_number))
+        .bind(chain_walk::event_column(chunk, |r| r.log_index))
+        .bind(chain_walk::event_column(chunk, |r| r.block_time))
+        .bind(chain_walk::event_column(chunk, |r| r.kind))
+        .bind(chain_walk::event_column(chunk, |r| r.emitter.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.contract_address.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.token_id.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.item_id.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.bid_id.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.buyer.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.seller.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.price.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.expires_at))
+        .bind(chain_walk::event_column(chunk, |r| r.tx_hash.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.bid_fee.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.fingerprint.as_deref()))
         .execute(&mut *conn)
         .await?;
         written += r.rows_usize();
@@ -538,7 +538,6 @@ pub async fn fold_in(
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<u64> {
     owner.check(tx).await?;
-    let since = since.unwrap_or(-1);
     // The nft walk's rewinds since the last fold, read before the fold's own
     // statement (whose newer snapshot sees each one's rows); only these are
     // deleted after it, so one recorded meanwhile waits for the next fold.
@@ -551,10 +550,12 @@ pub async fn fold_in(
     sqlx::query("SET LOCAL statement_timeout = '3600s'")
         .execute(&mut *tx)
         .await?;
-    chain_walk::analyze_if_stale(&mut *tx, "shop", "sale_event", since < 0).await?;
+    // The statement also drains this network's seller and acceptance
+    // repairs, even when no sale event follows the lower bound.
+    let range = chain_walk::EventLog::Sales.prepare(tx, since).await?;
     let bids = sqlx::query(FOLD_BIDS_SQL)
         .bind(owner.net.db_name())
-        .bind(since)
+        .bind(range.since())
         .bind(owner.chain_id)
         .bind(chain_walk::INDEXER_NFT)
         .bind(recheck_from)
@@ -576,6 +577,10 @@ pub async fn fold_in(
 /// and the bid contract's three events from its deployment.
 #[async_trait::async_trait]
 impl ChainIndex for SalesIndex {
+    fn cursor_only_publication(&self) -> bool {
+        true
+    }
+
     fn indexer(&self) -> &'static str {
         INDEXER_SALES
     }
@@ -815,6 +820,9 @@ pub async fn check_venues(
                 "sales index: royaltiesCutPerMillion() is unreadable"
             ),
         }
+        if check.live.is_some() {
+            crate::chain_index::runtime::admission::completed("venue check");
+        }
         out.push(check);
     }
     Ok(out)
@@ -911,16 +919,8 @@ pub(crate) mod tests {
         block: u64,
         index: u64,
     ) -> RpcLog {
-        RpcLog {
-            address: address.to_string(),
-            topics,
-            data: format!("0x{}", hex::encode(data)),
-            block_number: format!("0x{block:x}"),
-            log_index: format!("0x{index:x}"),
-            block_timestamp: Some(format!("0x{:x}", 1_600_000_000 + block)),
-            block_hash: None,
-            transaction_hash: Some(format!("0x{:064x}", block * 100 + index)),
-        }
+        // Use the same clock as the fake chain's block headers.
+        crate::market::index_tests::log_at(address, topics, data, block, index)
     }
 
     pub(crate) fn issue_log(

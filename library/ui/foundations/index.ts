@@ -9,5 +9,11 @@ export {
   GeneralClock,
   GeneralCloseThick,
   GeneralFavoritesBlocked,
-  GeneralPaste
+  GeneralGameplay,
+  GeneralLocked,
+  GeneralPaste,
+  GeneralPrivateAllowedUnlocked,
+  GeneralShareOutline,
+  GeneralStream,
+  GeneralUser
 } from './icon-additions'

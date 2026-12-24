@@ -2,12 +2,15 @@ import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
+import { profileCopy } from '../profile/profile-copy'
 import { PlaceDetail } from './PlaceDetail'
+import modalStyles from './JumpInModal.module.css'
 
 type Props = Parameters<typeof PlaceDetail>[0]
 
 const place = {
   id: 'p1',
+  live: true,
   title: 'Meta GamiMall',
   coords: '1,95',
   description: 'Shops and games',
@@ -25,6 +28,71 @@ describe('PlaceDetail', () => {
 
   afterEach(() => {
     vi.resetAllMocks()
+  })
+
+  it('lets the Places route display the back label and arrow as one mobile action', () => {
+    const onClose = vi.fn()
+    mount({ mobile: true, showMobileBackLabel: true, onClose })
+    const back = screen.getByRole('button', { name: 'Back to Places' })
+    expect(back).toHaveTextContent('Back to Places')
+    expect(back.firstElementChild?.tagName).toBe('svg')
+    fireEvent.click(back)
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a live place in a dismissible dialog when opened over another page', () => {
+    const onClose = vi.fn()
+    mount({
+      overlayShareUrl: 'https://example.test/places/p1',
+      mobileBackLabel: 'Back to Profile',
+      onClose
+    })
+    const dialog = screen.getByRole('dialog', { name: place.title })
+    expect(dialog).toHaveClass(modalStyles.dialog)
+    expect(dialog).toHaveAttribute('data-mobile-navigation')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Back to Profile' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('uses the profile labels for a place opened over the list', () => {
+    mount({
+      overlayShareUrl: 'https://example.test/places/p1',
+      overlayLabels: profileCopy.es.placeDetail,
+      place: { ...place, description: '', categories: ['music'], visits: 12 },
+      scenePicker: {
+        value: 'a',
+        options: [
+          { value: 'a', label: 'A' },
+          { value: 'b', label: 'B' }
+        ],
+        onChange: vi.fn()
+      },
+      onLike: vi.fn(),
+      onFavorite: vi.fn()
+    })
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('Sin descripción.')).toBeInTheDocument()
+    expect(dialog.getByText('MÚSICA')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Visitas')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Escena')).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Me gusta' })).toBeInTheDocument()
+    expect(dialog.getByRole('link', { name: 'Entrar' })).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Compartir Meta GamiMall' }))
+    expect(screen.getByRole('menuitem', { name: 'Copiar enlace' })).toBeInTheDocument()
+  })
+
+  it('shares the canonical place URL when the address bar still shows the list', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      const overlayShareUrl = 'https://example.test/places/p1'
+      mount({ overlayShareUrl })
+      const dialog = within(screen.getByRole('dialog'))
+      fireEvent.click(dialog.getByRole('button', { name: 'Share Meta GamiMall' }))
+      fireEvent.click(dialog.getByRole('menuitem', { name: 'Share on X' }))
+      expect(new URL(String(open.mock.calls[0]?.[0])).searchParams.get('url')).toBe(overlayShareUrl)
+    } finally {
+      open.mockRestore()
+    }
   })
 
   describe('when the cover address has a quote', () => {
@@ -77,10 +145,16 @@ describe('PlaceDetail', () => {
 
     it('should say what to expect', () => {
       expect(screen.getByText('What to expect')).toBeInTheDocument()
+      expect(screen.getByText(place.description)).toBeInTheDocument()
     })
 
-    it('should not open the jump-in dialog', () => {
+    it('should show a single standalone viewer with chat and no place dialog', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.getAllByRole('heading', { name: place.title })).toHaveLength(1)
+      expect(screen.getByRole('region', { name: place.title })).toContainElement(
+        screen.getByRole('button', { name: 'Explore the scene' })
+      )
+      expect(screen.getByRole('heading', { name: 'In-World Chat' })).toBeInTheDocument()
     })
 
     describe('and the visitor explores the scene', () => {
@@ -318,36 +392,33 @@ describe('PlaceDetail', () => {
     let dialog: HTMLElement
 
     beforeEach(() => {
-      mount({ livePlayers: 0 })
+      mount({ livePlayers: 0, place: { ...place, live: false } })
       dialog = screen.getByRole('dialog', { name: 'Meta GamiMall' })
     })
 
     it("should draw the jump-in card as the page's own shared dialog, its title the page heading", () => {
       expect(dialog.tagName).toBe('DIALOG')
-      expect(dialog).toHaveAttribute('data-layout', 'scene')
+      expect(dialog).toHaveAttribute('data-layout', 'detail')
       expect(dialog).toHaveAttribute('data-page')
       expect(screen.getByRole('heading', { level: 1, name: 'Meta GamiMall' })).toBeInTheDocument()
     })
 
     it('should show the jump-in card actions', () => {
       expect(within(dialog).getByRole('button', { name: 'Close' })).toBeInTheDocument()
-      expect(within(dialog).getByRole('button', { name: 'Copy link' })).toBeInTheDocument()
+      expect(
+        within(dialog).getByRole('button', { name: 'Share Meta GamiMall' })
+      ).toBeInTheDocument()
       expect(within(dialog).getByRole('link', { name: 'Jump in' })).toHaveAttribute('href', JUMP)
     })
 
-    it('should draw the close button and the copy button as shared controls', () => {
-      expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveAttribute(
-        'data-variant',
-        'filled'
-      )
-      const copy = within(dialog).getByRole('button', { name: 'Copy link' })
-      expect(copy).toHaveAttribute('data-variant', 'outline')
-      expect(copy).toHaveAttribute('data-icon-only', 'true')
-      expect(copy).toHaveAttribute('data-size', 'lg')
+    it('should offer Share on X and Copy link inside the dialog', () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Share Meta GamiMall' }))
+      expect(within(dialog).getByRole('menuitem', { name: 'Share on X' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('menuitem', { name: 'Copy link' })).toBeInTheDocument()
     })
 
     it('should not show the live badges', () => {
-      expect(screen.queryByTestId('SensorsRoundedIcon')).toBeNull()
+      expect(screen.queryByLabelText('Live')).toBeNull()
       expect(screen.queryByText('In-World Chat')).toBeNull()
     })
   })
@@ -386,19 +457,35 @@ describe('PlaceDetail', () => {
     })
 
     it('should stay silent when the clipboard refuses and confirm once it accepts', async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Share Meta GamiMall' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
       await waitFor(() => expect(writeText).toHaveBeenCalledOnce())
       expect(screen.queryByText('Copied!')).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Share Meta GamiMall' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Copied!'))
     })
 
     it('should keep the empty live region outside the copy button before the first copy', () => {
       const status = screen.getByRole('status')
       expect(status).toHaveTextContent('')
-      expect(screen.getByRole('button', { name: 'Copy link' })).not.toContainElement(status)
+      expect(screen.getByRole('button', { name: 'Share Meta GamiMall' })).not.toContainElement(
+        status
+      )
     })
   })
+
+  it.each([false, undefined])(
+    'keeps a populated place with live=%s in the standard dialog',
+    (live) => {
+      mount({ place: { ...place, live } })
+      const dialog = screen.getByRole('dialog', { name: place.title })
+      expect(within(dialog).getByLabelText('6 online')).toBeInTheDocument()
+      expect(screen.queryByText('In-World Chat')).toBeNull()
+      expect(screen.queryByText('Explore the scene')).toBeNull()
+      expect(document.querySelector('[style*="--cover"]')).toBeNull()
+    }
+  )
 
   describe('when the visitor is on a phone', () => {
     beforeEach(() => {
@@ -409,10 +496,22 @@ describe('PlaceDetail', () => {
       expect(screen.getByRole('dialog')).toBeInTheDocument()
     })
 
-    it('should show the live player count', () => {
-      expect(screen.getByText('Live')).toBeInTheDocument()
-      expect(screen.getByTestId('PermIdentityRoundedIcon').parentElement).toHaveTextContent('6')
+    it('should keep the mobile detail free of the desktop viewer and chat', () => {
+      expect(screen.queryByRole('button', { name: 'Explore the scene' })).toBeNull()
+      expect(screen.queryByRole('heading', { name: 'In-World Chat' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Back to Places' })).toBeInTheDocument()
     })
+
+    it('should show both the running event and the people online', () => {
+      expect(screen.getByText('LIVE')).toBeInTheDocument()
+      expect(screen.getByLabelText('6 online')).toHaveTextContent('6')
+    })
+  })
+
+  it('shows a running event with nobody online', () => {
+    mount({ place: { ...place, live: true, liveName: 'Encore' }, livePlayers: 0 })
+    expect(screen.getByLabelText('Live: Encore')).toHaveTextContent('LIVE')
+    expect(screen.queryByLabelText(/online$/)).toBeNull()
   })
 
   describe('when the place is missing', () => {

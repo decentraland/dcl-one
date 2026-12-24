@@ -131,7 +131,6 @@
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
-.shop-land-input,
 .shop-lands__filters input[type="text"],
 .shop-lands__filters input[type="number"],
 .shop-lands__toolbar input[type="search"],
@@ -264,6 +263,7 @@
   height: 260px;
 }
 .shop-land-box {
+  overflow-wrap: anywhere;
   display: grid;
   gap: var(--dcl-space-12);
   padding: var(--dcl-space-16);
@@ -344,79 +344,38 @@
   padding: 0;
   border: 0;
 }
-.shop-land-periods label {
+/* A rent period: its terms, then its radio or checkbox at the end. */
+.shop-land-period {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid rgba(255,255,255,.08);
-  border-radius: 10px;
+  gap: var(--dcl-space-12);
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: var(--dcl-space-4) var(--dcl-space-12);
+  border: 1px solid var(--dcl-transparencies-white-10);
+  border-radius: var(--dcl-radius-md);
   cursor: pointer;
 }
-.shop-land-periods label:has(input:checked) {
+.shop-land-period:has(input:checked) {
   border-color: var(--dcl-brand-ruby);
-  background: rgba(255,255,255,.06);
+  background: var(--dcl-bg-hover);
 }
-.shop-land-periods small {
+.shop-land-period > label {
+  flex: 1;
+}
+.shop-land-period__price {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+}
+.shop-land-period small {
   display: block;
-  color: var(--dcl-transparencies-white-60);
-}
-.shop-land-steps {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 13px;
-}
-.shop-land-steps li[aria-current="step"] {
-  font-weight: 600;
-}
-.shop-land-steps li[data-done="true"] {
   color: var(--dcl-transparencies-white-60);
 }
 .shop-land-form {
   display: grid;
   gap: var(--dcl-space-12);
-}
-.shop-land-form > label {
-  display: grid;
-  gap: 6px;
-  font-size: 13px;
-}
-.shop-land-form .shop-land-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.shop-land-form small {
-  color: var(--dcl-transparencies-white-60);
-}
-.shop-land-form small[role="alert"] {
-  color: var(--dcl-feedback-error);
-}
-.shop-land-dialog .shop-land-form small[role="alert"] {
-  color: var(--dcl-feedback-error-subtle);
-}
-.shop-land-dialog {
-  --shop-land-dialog-width: 440px;
-  width: min(var(--shop-land-dialog-width), calc(100vw - var(--dcl-space-32)));
-}
-.shop-land-dialog--listing {
-  --shop-land-dialog-width: 480px;
-}
-.shop-land-modal {
-  text-align: start;
-  display: grid;
-  gap: var(--dcl-space-16);
-  color: var(--dcl-neutrals-snow);
-}
-.shop-land-modal p {
-  margin: 0;
-  color: rgba(255,255,255,.85);
-  font-size: var(--dcl-font-size-body-sm);
-  line-height: 1.45;
 }
 .shop-land-cta-list {
   display: grid;
@@ -446,18 +405,7 @@
   }
 }
 
-.shop-land-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.shop-land-table th,
-.shop-land-table td {
-  padding: 8px 6px;
-  border-bottom: 1px solid rgba(255,255,255,.08);
-  text-align: left;
-}
-.shop-land-table th {
-  color: var(--dcl-transparencies-white-60);
-  font-weight: 500;
+/* A plain link in a notice, in its text's color: the browser's blue can't be read on its dark fill. */
+.shop-land-note a:not([class]) {
+  color: inherit;
 }

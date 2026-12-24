@@ -5,7 +5,9 @@
  *
  * A standalone, dependency-free package (`@dcl/inspector-bevy-protocol`) both
  * sides depend on via `file:` — so neither reaches into the other's source. It
- * MUST stay pure types + constants with ZERO imports: the two sides build with
+ * also holds the wire format of the engine's `/editor_mesh` command (see the
+ * end of this file). It MUST stay types, constants and pure functions with ZERO
+ * imports: the two sides build with
  * different toolchains/SDKs, and only a dependency-free module resolves + bundles
  * cleanly in both (the same reason bevy-editor keeps its bus protocol in a
  * pure-types `@dcl-editor/contract`). Vectors are plain `{x,y,z}`, entity ids are
@@ -15,11 +17,41 @@
 /** The BroadcastChannel name both sides open. */
 export const EDITOR_BUS_CHANNEL = 'dcl-editor-bus';
 
+/** The lowest entity id a scene can use for its own items; the ones below are reserved. */
+export const FIRST_SCENE_ENTITY = 512;
+
+/**
+ * The box that makes an NPC clickable, in metres, standing on the entity's origin: a standing
+ * avatar is about 1.8 m tall.
+ */
+export const AVATAR_HITBOX = { width: 0.8, height: 1.9 };
+
+/**
+ * Whether a `/scene_stats` reply says the engine has frozen the scene. It reports
+ * `status: blocked({"frozen", "gltfs loading"})`, one set of reasons, while frozen,
+ * and `status: running` otherwise. Both sides wait on this reading: the agent after
+ * a reload, the inspector after the first load.
+ */
+export function isFrozenSceneStatus(stats: string): boolean {
+  const blocked = /status:\s*blocked\(([^)]*)\)/i.exec(stats);
+  return blocked !== null && /"frozen"/i.test(blocked[1]);
+}
+
 /** A plain position on the wire (no engine vector type). */
 export interface BusVec3 {
   x: number;
   y: number;
   z: number;
+}
+
+/**
+ * The viewport camera: scene-local position, world rotation (+X right, +Y up, +Z forward)
+ * and vertical field of view in radians.
+ */
+export interface BusCamera {
+  position: BusVec3;
+  rotation: BusQuat;
+  fovY: number;
 }
 
 /** A plain quaternion on the wire (no engine quaternion type). */
@@ -127,6 +159,13 @@ export interface AvatarHitbox {
  */
 export type AgentToPage =
   | { kind: 'pick'; entity: number; shift: boolean; ctrl: boolean }
+  // A viewport press that grabbed no gizmo handle, while editing is on: a click, or the
+  // start of an area selection. The inspector reads the pointer itself and only needs to
+  // know that the press is not a gizmo drag.
+  | { kind: 'area-press' }
+  // That press was released. Sent before the press's own `pick` / `spawn-pick`, with the
+  // camera to project the scene through.
+  | { kind: 'area-release'; camera: BusCamera }
   // A committed gizmo drag. Only the field(s) the active mode changes are sent;
   // the inspector merges them into the entity's existing Transform, preserving
   // the rest. The agent can't read the entity's base transform (separate engine),
@@ -139,6 +178,9 @@ export type AgentToPage =
   //  - scale:    a per-axis MULTIPLIER → newScale = current * factor.
   | {
       kind: 'gizmoCommit';
+      // A free move: the inspector sets each position's height to the editor tools'
+      // ground (a terrain) where there is one.
+      onGround?: boolean;
       transforms: {
         entity: number;
         position?: BusVec3;
@@ -154,6 +196,7 @@ export type AgentToPage =
   // the entity tracks the gizmo continuously but a whole drag stays one undo step.
   | {
       kind: 'gizmoPreview';
+      onGround?: boolean;
       transforms: {
         entity: number;
         position?: BusVec3;
@@ -163,8 +206,14 @@ export type AgentToPage =
     }
   // Reply to `query-drop-point`: the world point under the engine's current
   // pointer on the scene ground plane (null if the pointer ray misses / isn't
-  // available). `id` correlates the reply with its request.
-  | { kind: 'drop-point'; id: number; position: BusVec3 | null }
+  // available), and that pointer ray, scene-local, which the inspector meets with
+  // the editor tools' ground (a terrain). `id` correlates the reply with its request.
+  | {
+      kind: 'drop-point';
+      id: number;
+      position: BusVec3 | null;
+      ray?: { origin: BusVec3; direction: BusVec3 } | null;
+    }
   // A committed spawn-point handle drag (world position). The inspector routes it
   // to the active spawn point's onPositionChange (scene metadata, not a Transform).
   | { kind: 'spawn-gizmo-commit'; position: BusVec3 }
@@ -184,13 +233,15 @@ export type AgentToPage =
   // this once its bus is wired so the host can (re)send that state. Also fires
   // after an engine reboot (#1369/#1376), which restarts the agent.
   | { kind: 'editor-ready' }
-  // A Stop/reset (`reset-scene`) finished: the reloaded scene has been re-pinned
-  // and re-frozen (or the agent gave up after its retries — `ok:false`). Until
-  // this arrives the reloaded scene isn't pinned, so unfreeze/play targets nothing
-  // (#1420 false-play) and the editor overrides / animation pause aren't replayed
-  // (#1421 anims run a few frames). The host waits for this to re-enable Play and
+  // A Stop/reset (`reset-scene`) or a hot reload (`reload-scene`) finished: the
+  // reloaded scene has been re-pinned and re-frozen (or the agent gave up after its
+  // retries — `ok:false`). Until this arrives the reloaded scene isn't pinned, so
+  // unfreeze/play targets nothing (#1420 false-play) and the editor overrides /
+  // animation pause aren't replayed (#1421 anims run a few frames). The host waits for this to re-enable Play and
   // to reconcile overrides, instead of guessing with a fixed timeout.
-  | { kind: 'reset-complete'; ok: boolean }
+  // `id`: the `reset-scene` or `reload-scene` it answers. `reloaded: false`: the
+  // scene was not reloaded.
+  | { kind: 'reset-complete'; ok: boolean; id?: number; reloaded?: boolean }
   // The inspected scene logged a runtime error (a throw in main()/a system — the
   // engine records it as a SceneError). The agent polls the scene logs and reports
   // each NEW error so the host can notify the user and stop the scene (#1448).
@@ -205,7 +256,17 @@ export type AgentToPage =
   // Session-recorder activity, sent only while the host has turned reporting on
   // (`set-activity-reporting`). Wrapped rather than flattened so its own `kind`
   // can't collide with the bus message kinds.
-  | { kind: 'activity'; activity: BusActivity };
+  | { kind: 'activity'; activity: BusActivity }
+  // An editor tool's pointer ray, streamed while the host asks for it
+  // (`set-tool-pointer`): the ray under the pointer in scene-local coordinates, sent
+  // each frame it changes. The host reads the buttons from the DOM.
+  | { kind: 'tool-ray'; origin: BusVec3; direction: BusVec3 };
+
+/** A line an editor tool draws over the scene (scene-local points, linear RGB). */
+export interface ToolOverlayLine {
+  points: BusVec3[];
+  color: [number, number, number];
+}
 
 /** One selected entity's world pose, supplied by the inspector (the agent can't
  * read the inspected scene's Transform from its own engine). */
@@ -324,7 +385,11 @@ export type PageToScene =
   // (leaves the editor-agent portable running), and re-runs the SDK7 code from
   // scratch so anything that moved (a walking NPC) returns to start. Freeze is
   // re-asserted by the inspector afterwards (a fresh scene starts running).
-  | { kind: 'reset-scene' }
+  // `reload-scene` is the same restart for a hot reload: it keeps the player where it
+  // stands instead of returning it to the spawn point. Both carry `id`, echoed in
+  // `reset-complete`, and `paused`: the scene lands paused, not stopped.
+  | { kind: 'reset-scene'; id?: number; paused?: boolean }
+  | { kind: 'reload-scene'; id?: number; paused?: boolean }
   // The fly-camera movement keys currently held on the HOST. While the editor
   // camera is free, the inspector swallows WASD / Space / E / Q on the engine window
   // (so the same keys can't also walk the engine's avatar — the engine never sees
@@ -354,10 +419,301 @@ export type PageToScene =
   // costs a hover raycast every few frames even while editing, so the agent only
   // runs it while the host has a recorder subscribed. Not persisted — an agent
   // reboot comes back off, so the host re-sends it on `editor-ready`.
-  | { kind: 'set-activity-reporting'; enabled: boolean };
+  | { kind: 'set-activity-reporting'; enabled: boolean }
+  // An editor tool (terrain) works in the viewport. `stream` sends `tool-ray`
+  // messages; `capture` keeps the primary button from picking or grabbing the gizmo,
+  // so it goes to the tool alone. The camera keeps working. Not persisted — the host
+  // re-sends it on `editor-ready`.
+  | { kind: 'set-tool-pointer'; capture: boolean; stream: boolean }
+  // Whether the camera button (right) is held over the viewport, as the host's DOM saw it.
+  // While a tool works in the viewport the camera turns only while it is held: the engine's
+  // own rules would keep turning it after a quick right click, until another one. Not
+  // persisted — the host re-sends it on `editor-ready`.
+  | { kind: 'set-tool-camera-held'; held: boolean }
+  // Draw an editor tool's lines under an id it owns; an empty list removes them.
+  | { kind: 'set-tool-overlay'; id: string; lines: ToolOverlayLine[] }
+  // Answers an `onGround` gizmoPreview: how far the host lifted the dragged item to
+  // stand it on the editor tools' ground, so the free handle follows it.
+  | { kind: 'gizmo-ground'; lift: number };
 
 /** Every message is wrapped so a peer ignores its own posts / the wrong direction. */
 export interface BusEnvelope {
   to: 'page' | 'scene';
   msg: AgentToPage | PageToScene;
+}
+
+// ---------------------------------------------------------------------------
+// `/editor_mesh`: an editor tool's live mesh, drawn by the engine itself.
+//
+// The inspector sends it straight to the engine console (the editor-only write
+// path), not over the bus: an SDK scene such as the agent cannot build a mesh
+// from arrays. The engine side is `scene_inspector/src/editor_mesh.rs` in
+// bevy-explorer, which documents the same layout; both read version 1. An engine
+// without the command answers an unknown-command error, which the inspector
+// takes as "not supported".
+// ---------------------------------------------------------------------------
+
+/** The `/editor_mesh` payload layout this package writes. */
+export const EDITOR_MESH_VERSION = 1;
+/** The largest decoded payload the engine takes in one command. */
+export const EDITOR_MESH_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+export const EDITOR_MESH_MAX_VERTICES = 131_072;
+export const EDITOR_MESH_MAX_PARTS = 16;
+
+/** A mesh in scene space (+z north), as `put` draws it. */
+export interface EditorMeshData {
+  positions: Float32Array;
+  normals?: Float32Array;
+  /** Linear RGBA per vertex. */
+  colors?: Float32Array;
+  uvs?: Float32Array;
+  /** Linear RGBA multiplied with every part. */
+  color: [number, number, number, number];
+  /** Lit like a rough PBR surface; otherwise unlit. */
+  lit: boolean;
+  transform?: { position: BusVec3; rotation: BusQuat; scale: BusVec3 };
+  parts: Array<{
+    indices: Uint32Array;
+    doubleSided?: boolean;
+    roughness?: number;
+    /** Linear RGBA multiplied with `color`, as a glTF material's base colour factor. */
+    color?: [number, number, number, number];
+    /** A file of the scene, drawn repeating. */
+    texture?: string;
+  }>;
+}
+
+/** UTF-8 bytes of `text`, without `TextEncoder`: the scene runtime that also builds this file lacks it. */
+function utf8(text: string): Uint8Array {
+  const out: number[] = [];
+  for (const char of text) {
+    const c = char.codePointAt(0)!;
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    else
+      out.push(
+        0xf0 | (c >> 18),
+        0x80 | ((c >> 12) & 0x3f),
+        0x80 | ((c >> 6) & 0x3f),
+        0x80 | (c & 0x3f),
+      );
+  }
+  return Uint8Array.from(out);
+}
+const pad4 = (n: number) => (4 - (n % 4)) % 4;
+
+/** The `put` payload's bytes; throws when the mesh is over the engine's limits. */
+export function encodeEditorMeshPut(mesh: EditorMeshData): Uint8Array {
+  const vertices = mesh.positions.length / 3;
+  if (!Number.isInteger(vertices)) throw new Error('positions are not whole vertices');
+  if (vertices > EDITOR_MESH_MAX_VERTICES) {
+    throw new Error(`${vertices} vertices; at most ${EDITOR_MESH_MAX_VERTICES}`);
+  }
+  if (mesh.parts.length === 0 || mesh.parts.length > EDITOR_MESH_MAX_PARTS) {
+    throw new Error(`${mesh.parts.length} parts; 1 to ${EDITOR_MESH_MAX_PARTS} allowed`);
+  }
+  const check = (values: Float32Array | undefined, per: number, name: string) => {
+    if (values && values.length !== vertices * per) throw new Error(`${name} do not match`);
+  };
+  check(mesh.normals, 3, 'normals');
+  check(mesh.colors, 4, 'colours');
+  check(mesh.uvs, 2, 'uvs');
+  const textures = mesh.parts.map(part => utf8(part.texture ?? ''));
+  let size = 64 + vertices * 4 * (3 + (mesh.normals ? 3 : 0) + (mesh.colors ? 4 : 0));
+  size += mesh.uvs ? vertices * 8 : 0;
+  mesh.parts.forEach((part, i) => {
+    size += 12 + (part.color ? 16 : 0) + textures[i].length + pad4(textures[i].length);
+    size += part.indices.length * 4;
+  });
+  if (size > EDITOR_MESH_MAX_PAYLOAD_BYTES) {
+    throw new Error(`${size} bytes; at most ${EDITOR_MESH_MAX_PAYLOAD_BYTES}`);
+  }
+  const bytes = new Uint8Array(size);
+  const view = new DataView(bytes.buffer);
+  const flags =
+    (mesh.normals ? 1 : 0) | (mesh.colors ? 2 : 0) | (mesh.uvs ? 4 : 0) | (mesh.lit ? 8 : 0);
+  bytes.set([EDITOR_MESH_VERSION, 1, flags, mesh.parts.length]);
+  view.setUint32(4, vertices, true);
+  const t = mesh.transform;
+  const head = [
+    t?.position.x ?? 0,
+    t?.position.y ?? 0,
+    t?.position.z ?? 0,
+    t?.rotation.x ?? 0,
+    t?.rotation.y ?? 0,
+    t?.rotation.z ?? 0,
+    t?.rotation.w ?? 1,
+    t?.scale.x ?? 1,
+    t?.scale.y ?? 1,
+    t?.scale.z ?? 1,
+    ...mesh.color,
+  ];
+  let at = 8;
+  for (const v of head) {
+    view.setFloat32(at, v, true);
+    at += 4;
+  }
+  const floats = (values?: Float32Array) => {
+    if (!values) return;
+    for (let i = 0; i < values.length; i++, at += 4) view.setFloat32(at, values[i], true);
+  };
+  floats(mesh.positions);
+  floats(mesh.normals);
+  floats(mesh.colors);
+  floats(mesh.uvs);
+  mesh.parts.forEach((part, i) => {
+    view.setUint32(at, part.indices.length, true);
+    bytes[at + 4] = (part.doubleSided ? 1 : 0) | (part.color ? 2 : 0);
+    view.setUint16(at + 6, textures[i].length, true);
+    view.setFloat32(at + 8, part.roughness ?? 1, true);
+    at += 12;
+    for (const v of part.color ?? []) {
+      view.setFloat32(at, v, true);
+      at += 4;
+    }
+    bytes.set(textures[i], at);
+    at += textures[i].length + pad4(textures[i].length);
+    for (let k = 0; k < part.indices.length; k++, at += 4) {
+      view.setUint32(at, part.indices[k], true);
+    }
+  });
+  return bytes;
+}
+
+/** Base64 of bytes, in pieces small enough for `String.fromCharCode`. */
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Standard padded base64, without `btoa`: the scene runtime that also builds this file lacks it. */
+export function editorMeshBase64(bytes: Uint8Array): string {
+  const out: string[] = [];
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out.push(
+      BASE64[(n >> 18) & 63] +
+        BASE64[(n >> 12) & 63] +
+        (i + 1 < bytes.length ? BASE64[(n >> 6) & 63] : '=') +
+        (i + 2 < bytes.length ? BASE64[n & 63] : '='),
+    );
+  }
+  return out.join('');
+}
+
+// ---------------------------------------------------------------------------
+// Editor instances: many copies of one scene model, drawn by the engine
+// ---------------------------------------------------------------------------
+// `/editor_instances put <id> <base64>` draws copies of one model file of the
+// scene, each at its own transform; `patch <id> <base64>` sets, adds or drops
+// copies by key; `remove <id>` and `clear` take sets away; `version` answers
+// `editor_instances 1`. The engine loads the model once per set and shares its
+// meshes and materials across the copies. Copies are editor-only: never
+// pickable, never colliding, never part of the scene's state. The engine side is
+// `scene_inspector/src/editor_instances.rs` in bevy-explorer, which documents the
+// same layout.
+//
+// put:   u8 version, u8 1, u16 path bytes, u32 count, path (UTF-8, padded to 4),
+//        count x instance
+// patch: u8 version, u8 2, u16 0, u32 set count, u32 drop count,
+//        set count x instance, drop count x u32 key
+// instance: u32 key, f32 x 10 (position xyz, rotation xyzw, scale xyz), in
+//        scene space, as an entity's Transform. Little-endian throughout.
+// ---------------------------------------------------------------------------
+
+export const EDITOR_INSTANCES_VERSION = 1;
+/**
+ * `/editor_instances version` answers `editor_instances <n>`: 1 polls a set with `state`,
+ * 2 also has `wait <id> [timeout_ms]`, which answers once the set's model has loaded or failed.
+ */
+export const EDITOR_INSTANCES_WAIT_VERSION = 2;
+export const EDITOR_INSTANCES_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+/** Most copies one set holds. */
+export const EDITOR_INSTANCES_MAX_COUNT = 16_384;
+/** Most sets the engine keeps at once. */
+export const EDITOR_INSTANCES_MAX_SETS = 256;
+export const EDITOR_INSTANCES_MAX_PATH_BYTES = 512;
+const INSTANCE_BYTES = 44;
+
+/** Where one copy stands, in scene space. */
+export interface EditorInstance {
+  position: BusVec3;
+  rotation: BusQuat;
+  scale: BusVec3;
+}
+
+function writeInstance(view: DataView, at: number, key: number, t: EditorInstance) {
+  view.setUint32(at, key >>> 0, true);
+  const values = [
+    t.position.x,
+    t.position.y,
+    t.position.z,
+    t.rotation.x,
+    t.rotation.y,
+    t.rotation.z,
+    t.rotation.w,
+    t.scale.x,
+    t.scale.y,
+    t.scale.z,
+  ];
+  for (let i = 0; i < 10; i++) view.setFloat32(at + 4 + i * 4, values[i], true);
+}
+
+/** The `put` payload's bytes; throws when the set is over the engine's limits. */
+export function encodeEditorInstancesPut(
+  src: string,
+  instances: ReadonlyMap<number, EditorInstance>,
+): Uint8Array {
+  const path = utf8(src);
+  if (path.length === 0 || path.length > EDITOR_INSTANCES_MAX_PATH_BYTES) {
+    throw new Error(
+      `a model path of ${path.length} bytes; 1 to ${EDITOR_INSTANCES_MAX_PATH_BYTES}`,
+    );
+  }
+  if (instances.size > EDITOR_INSTANCES_MAX_COUNT) {
+    throw new Error(`${instances.size} copies; at most ${EDITOR_INSTANCES_MAX_COUNT}`);
+  }
+  const start = 8 + path.length + pad4(path.length);
+  const bytes = new Uint8Array(start + instances.size * INSTANCE_BYTES);
+  const view = new DataView(bytes.buffer);
+  bytes.set([EDITOR_INSTANCES_VERSION, 1]);
+  view.setUint16(2, path.length, true);
+  view.setUint32(4, instances.size, true);
+  bytes.set(path, 8);
+  let at = start;
+  for (const [key, t] of instances) {
+    writeInstance(view, at, key, t);
+    at += INSTANCE_BYTES;
+  }
+  return bytes;
+}
+
+/** The `patch` payload's bytes: copies to set or add, and keys to drop. */
+export function encodeEditorInstancesPatch(
+  set: ReadonlyMap<number, EditorInstance>,
+  drop: Iterable<number>,
+): Uint8Array {
+  const dropped = [...drop];
+  const size = 12 + set.size * INSTANCE_BYTES + dropped.length * 4;
+  if (set.size + dropped.length > EDITOR_INSTANCES_MAX_COUNT * 2) {
+    throw new Error(
+      `${set.size + dropped.length} changes; at most ${EDITOR_INSTANCES_MAX_COUNT * 2}`,
+    );
+  }
+  const bytes = new Uint8Array(size);
+  const view = new DataView(bytes.buffer);
+  bytes.set([EDITOR_INSTANCES_VERSION, 2]);
+  view.setUint32(4, set.size, true);
+  view.setUint32(8, dropped.length, true);
+  let at = 12;
+  for (const [key, t] of set) {
+    writeInstance(view, at, key, t);
+    at += INSTANCE_BYTES;
+  }
+  for (const key of dropped) {
+    view.setUint32(at, key >>> 0, true);
+    at += 4;
+  }
+  return bytes;
 }

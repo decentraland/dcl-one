@@ -1,7 +1,6 @@
-import path from 'node:path'
 import { diagnostic, type Diagnostic } from './diagnostics.js'
 import type { FigmaSet } from './figma-index.js'
-import type { LibraryInfo } from './library.js'
+import { relativeToLibrary, type LibraryInfo } from './library.js'
 import type { ParsedMapping } from './mapping-file.js'
 import type { ResolveInput } from './resolve.js'
 
@@ -21,8 +20,46 @@ import type { ResolveInput } from './resolve.js'
  * resolution and remove the temporary fallback if appropriate.
  */
 
-// The fallback is resolveByName and setsFittingVariantProperties in this file; resolve.ts calls them and adds
-// the capture-side identity-name-match warning, and diagnostics.ts holds the name-* reasons.
+// The fallback is identifyByManifest, resolveByName and setsFittingVariantProperties in this file; resolve.ts
+// calls them and adds the capture-side identity-name-match warning, and diagnostics.ts holds the name-* reasons.
+
+// Without a capture the tracked mapping manifest still holds every mapped set's own name and variants. A name
+// equal to a set's name, with exactly the variant properties of one of its variants, says as much as a node id,
+// so the set continues down the node id path, where a property the mapping does not read is a warning. Nothing is
+// inferred: a missing property, an extra one, another value or a second set that fits leaves the name to
+// resolveByName.
+function identifyByManifest(
+  sets: FigmaSet[],
+  mappings: ParsedMapping[],
+  name: string,
+  variantProperties: Readonly<Record<string, string>> = {}
+): { setId: string; warning: Diagnostic } | undefined {
+  const requested = Object.entries(variantProperties)
+  const fits = sets.filter(
+    (set) =>
+      set.name === name &&
+      set.variants.some(
+        ({ props }) =>
+          Object.keys(props).length === requested.length &&
+          requested.every(
+            ([property, value]) => Object.hasOwn(props, property) && props[property] === value
+          )
+      )
+  )
+  if (fits.length !== 1) return undefined
+  const [{ setId }] = fits as [FigmaSet]
+  // An entry no mapping names any more identifies nothing the library can render.
+  const mapping = mappings.find((candidate) => candidate.figma?.nodeId === setId)
+  if (!mapping) return undefined
+  return {
+    setId,
+    warning: diagnostic(
+      'identity-name-match',
+      `Identified "${name}" by name (manifest) as ${mapping.header.component}: the name and the variant properties are exactly those of one tracked Figma set.`,
+      { name, matchedBy: 'manifest', component: mapping.header.component }
+    )
+  }
+}
 
 type NameMatch = { mapping: ParsedMapping; matchedBy: 'component' | 'id' | 'alias' }
 
@@ -79,7 +116,6 @@ function nameCompatibility(
   // least one of them must be given.
   if (enums.size > 0 && !requested.some(([property]) => enums.has(property)))
     return { ok: false, reason: 'name-unconfirmed', reads: [...enums.keys()] }
-  if (requested.length === 0) return { ok: true }
   // A Figma BOOLEAN component property (booleanProperties) does not tell two components apart, so one the
   // mapping does not read is left to the unmapped-figma-property warning. One the mapping reads as a variant
   // is a different property, so it does not fit.
@@ -91,9 +127,13 @@ function nameCompatibility(
     const supported = enums.get(property)
     return supported && !supported.includes(value) ? [{ property, value, supported }] : []
   })
-  return unknown.length || unsupported.length
-    ? { ok: false, reason: 'name-incompatible', unknown, unsupported }
-    : { ok: true }
+  if (unknown.length || unsupported.length)
+    return { ok: false, reason: 'name-incompatible', unknown, unsupported }
+  // Without a required property the usage would miss a prop the component needs.
+  const missing = (mapping.header.required ?? []).filter(
+    (property) => !Object.hasOwn(variantProperties, property)
+  )
+  return missing.length ? { ok: false, reason: 'name-unconfirmed', reads: missing } : { ok: true }
 }
 
 // With a capture, several captured sets can share a name: the instance's variant properties may fit exactly
@@ -141,7 +181,7 @@ function resolveByName(
         diagnostic('identity-ambiguous', `"${name}" matches ${matches.length} mappings.`, {
           reason: 'name-mappings',
           name,
-          files: matches.map(({ mapping }) => path.relative(library.rootDir, mapping.file))
+          files: matches.map(({ mapping }) => relativeToLibrary(library.rootDir, mapping.file))
         })
       ]
     }
@@ -198,5 +238,11 @@ function resolveByName(
   }
 }
 
-export { matchMappingsByName, nameCompatibility, resolveByName, setsFittingVariantProperties }
+export {
+  identifyByManifest,
+  matchMappingsByName,
+  nameCompatibility,
+  resolveByName,
+  setsFittingVariantProperties
+}
 export type { Compatibility, NameMatch }

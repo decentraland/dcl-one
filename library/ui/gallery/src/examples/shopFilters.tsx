@@ -18,32 +18,51 @@ const STATUSES = [
   ['not_for_sale', 'Not for Sale']
 ] as const
 const TYPES = ['Wearables', 'Emotes'] as const
+// The hosted gallery builds from components/ alone, so the panel's own rows stand in as radios here: the Shop's
+// category rows live in apps/shop.
+const SECTIONS = ['Wearables', 'Emotes', 'NAMEs'] as const
 
 function FiltersExample({
   allClosed = false,
+  selected = false,
   fill = false
 }: {
   allClosed?: boolean
+  selected?: boolean
   fill?: boolean
 }) {
   const name = useId()
+  const sectionName = useId()
   const [open, setOpen] = useState({ type: !allClosed, status: !allClosed })
   const [status, setStatus] = useState<string>('on_sale')
   const [types, setTypes] = useState<readonly string[]>(['Wearables'])
   const [onSale, setOnSale] = useState(true)
   const [smart, setSmart] = useState(false)
-  const statusLabel = STATUSES.find(([value]) => value === status)?.[1] ?? ''
+  const [section, setSection] = useState<string>('Wearables')
   return (
     <div style={{ width: fill ? '100%' : 291 }}>
       <ShopFilters>
+        <FilterSection title="My Items" titleStyle="label" divider>
+          <div role="radiogroup" aria-label="My Items" className={styles.marks}>
+            {SECTIONS.map((label) => (
+              <RadioLabel
+                key={label}
+                label={label}
+                name={sectionName}
+                value={label}
+                checked={section === label}
+                onChange={() => setSection(label)}
+              />
+            ))}
+          </div>
+        </FilterSection>
         <FilterSection
           title="Type"
           open={open.type}
           onToggle={() => setOpen((o) => ({ ...o, type: !o.type }))}
-          summary={types.join(', ')}
           divider
         >
-          <div role="group" aria-label="Type" className={styles.stack}>
+          <div role="group" aria-label="Type" className={styles.marks}>
             {TYPES.map((type) => (
               <CheckboxLabel
                 key={type}
@@ -59,11 +78,11 @@ function FiltersExample({
         <FilterSection
           title="Status"
           open={open.status}
+          selected={selected}
           onToggle={() => setOpen((o) => ({ ...o, status: !o.status }))}
-          summary={status === 'all' ? '' : statusLabel}
           divider
         >
-          <div role="radiogroup" aria-label="Status" className={styles.stack}>
+          <div role="radiogroup" aria-label="Status" className={styles.marks}>
             {STATUSES.map(([value, label]) => (
               <RadioLabel
                 key={value}
@@ -110,15 +129,20 @@ export const shopFiltersEntry: GalleryEntry = {
   name: 'ShopFilters',
   group: 'Forms',
   summary:
-    'The Shop filters column: collapsible filter sections, each closed by its divider, then the on/off rows with a switch. On a phone it sits in a bottom sheet with one full-width action.',
+    'The Shop filters column: a fixed first section that names the panel (no chevron), collapsible filter sections, each closed by its divider, then the on/off rows with a switch, all from one left edge space/12 in. On a phone it sits in a bottom sheet with one full-width action.',
   components: ['ShopFilters', 'FilterSection', 'FilterSwitchRow', 'ShopFiltersSheet'],
   minHeight: 720,
   examples: [
     { id: 'panel', title: 'Panel: sections open', render: () => <FiltersExample /> },
     {
       id: 'closed',
-      title: 'Panel: every section closed, with its summary',
+      title: 'Panel: every section closed',
       render: () => <FiltersExample allClosed />
+    },
+    {
+      id: 'selected',
+      title: 'Panel: a closed section whose choice filters the list',
+      render: () => <FiltersExample allClosed selected />
     },
     { id: 'sheet', title: 'Sheet: the filters on a phone', render: () => <SheetExample /> }
   ]

@@ -13,9 +13,12 @@ import {
   GeneralMana,
   GeneralPolygonMana
 } from '../../foundations/icons/general'
+import { NavbarCredits } from '../../foundations/icons/navbar'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import { CurrencyTips } from '../CurrencyTip/CurrencyTip'
 import { FavoriteCounter } from '../FavoriteCounter/FavoriteCounter'
+import { RarityTag, rarityTagPalette } from '../RarityTag/RarityTag'
 import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
@@ -60,6 +63,11 @@ export type ShopCardProps = {
   subtitle?: ReactNode
   /** Additional stock detail below the main rows. */
   footer?: ReactNode
+  /**
+   * Why the card is shown (a suggestion's reason), one line under the creator. Where the card can be hovered it
+   * shows with the actions, on hover or keyboard focus, and the card grows by its line; elsewhere it always shows.
+   */
+  note?: ReactNode
   /** Compact action rendered alongside the price in narrow catalogue grids. */
   compactAction?: ReactNode
   image?: string
@@ -82,6 +90,8 @@ export type ShopCardProps = {
   flapSize?: 'regular' | 'large'
   /** A sale's tag over the thumbnail, e.g. "-20%", drawn as the design system's discount-badge. */
   discount?: string
+  /** A corner ribbon over the thumbnail's bottom right, e.g. "On sale": a word to a line along the diagonal. */
+  ribbon?: string
   creator?: ShopCardCreator
   /** Glyphs after the rarity label, e.g. body shape or smart wearable badges. */
   badges?: ReactNode
@@ -116,13 +126,18 @@ export type ShopCardProps = {
   /**
    * `shop` is the in-world Shop's card, its actions on hover or focus. `catalogue` is a web grid's, whose
    * actions a touch screen always shows. In both, a price too long to share the meta row wraps under the label.
+   * `tile` is a profile grid's card, the design's explorer-shop-card at size=md: under the thumbnail the name, the
+   * rarity as a `RarityTag` and the price below it. Hover or focus swaps the tag and the price for its 32px actions;
+   * a tile without actions does not answer the pointer.
    */
-  variant?: 'shop' | 'catalogue'
+  variant?: 'shop' | 'catalogue' | 'tile'
   /** Renders the name as a heading of this level, so a grid of cards can be navigated by heading. */
   headingLevel?: 2 | 3 | 4 | 5 | 6
 }
 
 const RARITIES = new Set<string>(TINTED)
+/** Narrows a rarity to the ones the card tints, so what it hands to `RarityTag` is checked by the compiler. */
+const isTinted = (rarity: string): rarity is (typeof TINTED)[number] => RARITIES.has(rarity)
 
 /**
  * Whether the image failed. A server-rendered page can fail it before React attaches `onError`, so
@@ -142,9 +157,18 @@ function useFailedImage(src: string | undefined) {
  * A catalogue item (a wearable, emote, NAME or LAND) in a grid: the thumbnail on its rarity's glow with
  * the category flap, then the name, the creator and a row with the rarity label, badges and price.
  * Hover or keyboard focus swaps the creator and that row for the actions and draws the ring, as does
- * `selected`. Presentational: the caller decides the price, the actions and where the card goes.
+ * `selected`. Presentational: the caller decides the price, the actions and where the card goes. Its currency marks name
+ * no currency on hover (CurrencyTips off): a card's price stays as it is drawn.
  */
-export function ShopCard({
+export function ShopCard(props: ShopCardProps) {
+  return (
+    <CurrencyTips on={false}>
+      <ShopCardBody {...props} />
+    </CurrencyTips>
+  )
+}
+
+function ShopCardBody({
   name,
   'data-testid': testId,
   'aria-label': label,
@@ -153,6 +177,7 @@ export function ShopCard({
   favorite,
   subtitle,
   footer,
+  note,
   compactAction,
   image,
   placeholder,
@@ -162,6 +187,7 @@ export function ShopCard({
   categoryIcon,
   flapSize = 'regular',
   discount,
+  ribbon,
   creator,
   badges,
   price,
@@ -186,10 +212,14 @@ export function ShopCard({
   const { failed, ref, onError } = useFailedImage(thumbnail)
   const faceImage = useFailedImage(face)
   const normalizedRarity = rarity?.toLowerCase()
-  const tint = normalizedRarity && RARITIES.has(normalizedRarity) ? normalizedRarity : 'base'
+  const tint: ShopCardRarity = normalizedRarity && isTinted(normalizedRarity) ? normalizedRarity : 'base'
+  // A tile's corner, glow and rim take the colours its RarityTag draws, as the design binds both to one variable;
+  // the base tile has its own ground (see the stylesheet).
+  const tilePalette = variant === 'tile' && tint !== 'base' ? rarityTagPalette(tint) : undefined
   const classes = [
     styles.card,
     variant === 'catalogue' && styles.catalogue,
+    variant === 'tile' && styles.tile,
     selected && styles.selected,
     actions != null && styles.hasActions
   ]
@@ -231,9 +261,17 @@ export function ShopCard({
       onClick={onSelect}
     />
   ) : null
+  const priceLine = (
+    <span className={styles.price} id={onSelect ? priceId : undefined}>
+      {price}
+    </span>
+  )
   return (
     <article
       {...articleAttributes}
+      {...(tilePalette && {
+        style: { '--shop-card-rarity': tilePalette[0], '--shop-card-rarity-light': tilePalette[1] } as CSSProperties
+      })}
       className={classes}
       aria-label={label}
       data-testid={testId}
@@ -241,6 +279,7 @@ export function ShopCard({
       data-rarity={tint}
       data-flap={flapSize === 'large' ? 'large' : undefined}
       data-compact={compactAction != null || undefined}
+      data-note={note != null || undefined}
     >
       {hit}
       {favorite != null && <span className={styles.favoriteSlot}>{favorite}</span>}
@@ -275,6 +314,12 @@ export function ShopCard({
           </span>
         )}
         {discount != null && <ShopDiscountBadge label={discount} className={styles.discount} />}
+        {ribbon != null && (
+          <span className={styles.ribbon}>
+            <FlapGlyph />
+            <span className={styles.ribbonText}>{ribbon}</span>
+          </span>
+        )}
       </span>
       <div className={styles.info}>
         {headingLevel ? (
@@ -310,6 +355,11 @@ export function ShopCard({
             </span>
           </span>
         )}
+        {note != null && (
+          <span className={styles.note} data-testid="card-note">
+            {note}
+          </span>
+        )}
         <span
           className={styles.meta}
           data-chips={actions != null || undefined}
@@ -317,14 +367,23 @@ export function ShopCard({
           data-price-status={priceStatus || undefined}
         >
           <span className={styles.tags}>
-            {rarity != null && (
-              <span className={styles.rarity} title={rarityDescription}>
-                {rarityLabel ?? rarity}
-              </span>
-            )}
+            {rarity != null &&
+              (variant === 'tile' ? (
+                <span className={styles.rarityTag} title={rarityDescription}>
+                  <RarityTag
+                    rarity={tint}
+                    label={rarityLabel ?? rarity}
+                    appearance="semi-transparent"
+                  />
+                </span>
+              ) : (
+                <span className={styles.rarity} title={rarityDescription}>
+                  {rarityLabel ?? rarity}
+                </span>
+              ))}
             {badges != null && <span className={styles.badges}>{badges}</span>}
           </span>
-          {price != null && <span className={styles.price} id={onSelect ? priceId : undefined}>{price}</span>}
+          {price != null && priceLine}
         </span>
         {actions != null && <span className={styles.actions}>{actions}</span>}
         {compactAction != null && <span className={styles.compactAction}>{compactAction}</span>}
@@ -433,7 +492,13 @@ export function ShopCardFavorite({
 }
 
 export type ShopCardPriceProps =
-  | { kind: 'credits'; amount: string; title?: string }
+  | {
+      kind: 'credits'
+      amount: string
+      title?: string
+      /** The coloured Credits coin (the navigation bar's) in place of the outline mark. */
+      coin?: boolean
+    }
   | { kind: 'mana'; amount: string; network?: 'ethereum' | 'polygon'; title?: string }
   /** No price: why, e.g. "Not for sale" or "Credits price unavailable". */
   | { kind: 'none'; label: string }
@@ -446,7 +511,9 @@ export function ShopCardPrice(props: ShopCardPriceProps) {
   if (props.kind === 'none') return <span className={styles.unavailablePrice}>{props.label}</span>
   const Mark =
     props.kind === 'credits'
-      ? ShopCredits
+      ? props.coin
+        ? NavbarCredits
+        : ShopCredits
       : props.network === 'ethereum'
         ? GeneralMana
         : GeneralPolygonMana
@@ -465,14 +532,21 @@ export function ShopCardPrice(props: ShopCardPriceProps) {
 /** A ShopCard's place while the grid loads: the thumbnail and two bars under the purple sweep. */
 export function ShopCardSkeleton({
   variant = 'shop',
+  note = false,
   'data-testid': testId
-}: Pick<ShopCardProps, 'variant'> & { 'data-testid'?: string } = {}) {
+}: {
+  variant?: 'shop' | 'catalogue'
+  /** The cards it stands for carry a note (a suggestion's reason): it keeps the note's room where the note shows. */
+  note?: boolean
+  'data-testid'?: string
+} = {}) {
   return (
     <span
       className={
         variant === 'catalogue' ? `${styles.skeleton} ${styles.skeletonCatalogue}` : styles.skeleton
       }
       aria-hidden="true"
+      data-note={note || undefined}
       data-testid={testId}
     >
       <span className={`${styles.sheen} ${styles.skeletonTile}`} />

@@ -121,7 +121,10 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(resolve(E2E + 'Transform.spec.ts').inspector, {'test/e2e/Transform.spec.ts'})
 
     def test_a_page_object_runs_the_specs_that_import_it(self):
-        self.assertEqual(resolve(E2E + 'pageObjects/Transform.ts').inspector, {'test/e2e/Transform.spec.ts'})
+        self.assertEqual(
+            resolve(E2E + 'pageObjects/Transform.ts').inspector,
+            {'test/e2e/Transform.spec.ts', 'test/e2e/Terrain.spec.ts'},
+        )
 
     def test_a_helper_runs_the_specs_that_reach_it_through_page_objects(self):
         got = resolve(E2E + 'utils/sleep.ts').inspector
@@ -299,6 +302,20 @@ class PlanTest(unittest.TestCase):
     def test_outside_the_creator_hub_the_status_passes_without_reading_the_labels(self):
         out = pull_request('services/catalyst/src/main.rs', read_labels=labels_never_read)
         self.assertEqual((out['creator-hub'], out['state']), ('false', 'success'))
+
+    def test_only_a_smart_item_change_runs_the_version_check(self):
+        item = 'apps/creator-hub/packages/asset-packs/packs/smart_items/assets/bell/Bell.ts'
+        for path, runs in ((item, 'true'), ('tooling/smart-item-version-check.py', 'true'),
+                           ('apps/creator-hub/packages/asset-packs/src/types.ts', 'false'),
+                           ('services/catalyst/src/main.rs', 'false')):
+            with self.subTest(path=path):
+                self.assertEqual(pull_request(path)['smart-items'], runs)
+
+    def test_a_push_to_main_runs_the_version_check(self):
+        for event, runs in (('push', 'true'), ('workflow_dispatch', 'false')):
+            with self.subTest(event=event):
+                out = ci.plan(event, '', [], labels_never_read, selection(), ci.e2e_importers())
+                self.assertEqual(out['smart-items'], runs)
 
     def test_labels_the_api_cannot_read_count_as_no_label(self):
         out = pull_request(E2E + 'Transform.spec.ts', action='synchronize', read_labels=unreadable_labels)

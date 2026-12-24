@@ -1,3 +1,4 @@
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -23,11 +24,14 @@ export function testIdentity(signer: string, ms = 3_600_000): AuthIdentity {
 
 export type Who = "signedOut" | "web2" | "web3";
 
-export type Mounted = { shop: FakeShop; wallet: FakeWallet; host: ShopWalletHost; client: QueryClient; router: ReturnType<typeof createMemoryRouter> };
+export type Mounted = {
+  /** Signs in with another account, as switching the wallet's does, without leaving the page. */
+  setHost: (next: Partial<ShopWalletHost>) => void;
+  shop: FakeShop; wallet: FakeWallet; host: ShopWalletHost; client: QueryClient; router: ReturnType<typeof createMemoryRouter> };
 
-export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; wallet?: FakeWallet; host?: Partial<ShopWalletHost>; marketplace?: boolean | null }): Mounted & ReturnType<typeof render> {
-  // These are the Marketplace's pages: its rollout is on unless a test says otherwise (market/access.tsx still
-  // asks for a web3 session).
+export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; wallet?: FakeWallet; host?: Partial<ShopWalletHost>; marketplace?: boolean | null; manaHeld?: boolean | null; hostQueryClient?: boolean }): Mounted & ReturnType<typeof render> {
+  // These are the Marketplace's pages: its rollout is on unless a test says otherwise (market/access.tsx then asks
+  // each page's audience of the session, and of a web2 account's MANA for `mana`).
   // `null` declares nothing: the page asks the flags service (a test stubs it).
   if (opts.marketplace !== null) onTestFinished(marketplaceOn(opts.marketplace ?? true));
   const wallet = opts.wallet ?? fakeWallet();
@@ -44,14 +48,18 @@ export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
   onTestFinished(() => client.clear());
   const router = createMemoryRouter([{ path: "/shop", children: nativeShopPages }], { initialEntries: [opts.path] });
-  const view = render(
-    <QueryClientProvider client={client}>
-      <ShopWalletProvider host={host}>
+  const pages = (current: ShopWalletHost) => (
+    <ShopWalletProvider host={current}>
+      {/* Whether a web2 account holds Polygon MANA (the Marketplace's `mana` audience); unread (pending) unless a test says. */}
+      <ShopManaHeldContext.Provider value={opts.manaHeld ?? null}>
         <RouterProvider router={router} />
-      </ShopWalletProvider>
-    </QueryClientProvider>,
+      </ShopManaHeldContext.Provider>
+    </ShopWalletProvider>
   );
-  return { ...view, shop, wallet, host, client, router };
+  // `hostQueryClient: false` mounts the pages as a host without a query client would: each page brings its own.
+  const tree = (current: ShopWalletHost) => (opts.hostQueryClient === false ? pages(current) : <QueryClientProvider client={client}>{pages(current)}</QueryClientProvider>);
+  const view = render(tree(host));
+  return { ...view, setHost: (next) => view.rerender(tree({ ...host, ...next })), shop, wallet, host, client, router };
 }
 
 /** For stories: the same providers around a single element, with a fixed session. */

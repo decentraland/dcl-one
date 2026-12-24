@@ -9,14 +9,14 @@
 // still granted by the node, and the app is still told, so its balance is read again.
 //
 // The node's card switch (`dapps-shop-credits-card`, its credits read's `cardPurchases`) decides whether anyone may buy:
-// off, the app is told Buy Credits is unavailable, and a dialog opened from this page says why instead of listing packs.
-// A read that fails leaves it to the node, which refuses the order itself.
+// off, the dialog still opens and says so instead of listing packs. A read that fails leaves it to the node, which
+// refuses the order itself.
 
 import type { ReviewToken } from '@shop/model/review'
 import { isShopApiError } from '@shop/api/client'
 import { createShopClient, type ShopClient } from '@shop/api/shop'
 import type { ShopSigner } from '@shop/api/signer'
-import { CARD_CLOSED, cardRefusal, getUsdBalance, type CardPurchases } from '@shop/credits/credits'
+import { CARD_CLOSED, cardRefusal, getUsdBalance, type UsdBalance } from '@shop/credits/credits'
 import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { ShellError } from '@explorer-core/lib/shellReply'
 import {
@@ -63,10 +63,8 @@ export interface ShellTopUpUi {
 export interface ShellTopUpServices {
   client(signer: () => ShopSigner | null): ShopClient
   packs(client: ShopClient): Promise<CreditPack[]>
-  /** The account's whole Credits. */
-  balance(account: string, client: ShopClient): Promise<number>
-  /** The node's card switch, as the account's credits read tells it. */
-  cardPurchases(account: string, client: ShopClient): Promise<CardPurchases>
+  /** The account's Credits read: its whole Credits, and the node's card switch for it. */
+  account(account: string, client: ShopClient): Promise<UsdBalance>
   /** `review`: the top-up still open (`@shop/model/review`), read before the order is created and once it is. */
   checkout(packId: string, client: ShopClient, review: ReviewToken): Promise<CheckoutSession>
   poll(orderId: string, opts: { intervalMs: number; timeoutMs: number; onPaymentConfirmed: () => void }, client: ShopClient): Promise<OrderStatus>
@@ -100,8 +98,7 @@ export interface ShellTopUp {
 const LIVE: ShellTopUpServices = {
   client: (signer) => createShopClient(hostApiOptions({ signer })),
   packs: (client) => fetchCreditPacks(client),
-  balance: async (account, client) => (await getUsdBalance(account, client)).credits,
-  cardPurchases: async (account, client) => (await getUsdBalance(account, client)).cardPurchases ?? 'open',
+  account: (account, client) => getUsdBalance(account, client),
   checkout: (packId, client, review) => createPackCheckout(packId, review, client, 'client'),
   poll: (orderId, opts, client) => pollCreditGrant(orderId, opts, client),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -163,25 +160,13 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
       return login && rootAddress(login.identity).toLowerCase() === buyer ? loginSigner(login) : null
     })
 
-  /** Whether this login can buy at all, before the node is asked. */
-  function loginCapabilities(): CreditsCapabilities {
+  /** Whether this login can open the dialog. The node's card switch is not asked: while it is off, the dialog says so. */
+  function capabilities(): CreditsCapabilities {
     const login = deps.login()
     if (!login || loginExpired(login)) return { v: CREDITS_PROTOCOL, available: false, reason: 'signedOut' }
     if (login.guest || buyerNow() == null) return { v: CREDITS_PROTOCOL, available: false, reason: 'guest' }
     return { v: CREDITS_PROTOCOL, available: true }
   }
-
-  /** The app's question: the login's own answer, then the node's card switch for it. */
-  async function capabilities(): Promise<CreditsCapabilities> {
-    const caps = loginCapabilities()
-    const buyer = buyerNow()
-    if (!caps.available || buyer == null) return caps
-    const card = await cardFor(buyer)
-    if (card === 'open') return caps
-    return { v: CREDITS_PROTOCOL, available: false, reason: 'paused' }
-  }
-
-  const cardFor = (buyer: string): Promise<CardPurchases> => svc.cardPurchases(buyer, client(buyer)).catch(() => 'open' as const)
 
   const live = (s: Session): boolean => session === s
   const report = bestEffortCommerceAnalytics((buyer, event, properties) => {
@@ -201,10 +186,13 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
     const closing: CreditsTopUpHandlers = { onClose: () => close(s) }
     show(s, { step: 'loading' }, closing)
     const c = client(s.buyer)
-    const [packs, balance, card] = await Promise.all([svc.packs(c).catch(() => null), svc.balance(s.buyer, c).catch(() => null), cardFor(s.buyer)])
+    // One read of the account gives both its Credits and the card switch; a failed one leaves the node to refuse.
+    const [packs, account] = await Promise.all([svc.packs(c).catch(() => null), svc.account(s.buyer, c).catch(() => null)])
     if (!live(s)) return
+    const balance = account?.credits ?? null
+    const card = account?.cardPurchases ?? 'open'
     if (card !== 'open') {
-      show(s, { step: 'failed', message: CARD_CLOSED[card], retry: false }, closing)
+      show(s, { step: 'paused', message: CARD_CLOSED[card] }, closing)
       return
     }
     if (!packs || packs.length === 0) {
@@ -321,7 +309,7 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
         })
         deps.post({ type: CREDITS_EVENT, v: CREDITS_PROTOCOL, state: 'credited' })
         if (!live(s)) return
-        const balance = Number.isFinite(status.newBalance) ? (status.newBalance as number) : await svc.balance(s.buyer, c).catch(() => null)
+        const balance = Number.isFinite(status.newBalance) ? (status.newBalance as number) : ((await svc.account(s.buyer, c).catch(() => null))?.credits ?? null)
         show(s, { step: 'credited', credits: status.creditsGranted ?? pack.credits, balance, ...(pack.artUrl ? { artUrl: pack.artUrl } : {}) }, { onClose: () => close(s) })
         return
       }
@@ -366,11 +354,10 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
     async request(method, params) {
       switch (method) {
         case CREDITS_METHODS.capabilities:
-          return await capabilities()
+          return capabilities()
         case CREDITS_METHODS.open: {
           const req = parseCreditsOpen(params)
-          // The login alone: a dialog opened while the switch is off says why itself.
-          const caps = loginCapabilities()
+          const caps = capabilities()
           if (!caps.available) throw new ShellError(CREDITS_UNAVAILABLE, `Buy Credits is unavailable (${caps.reason ?? 'unknown'})`)
           if (!begin(req.input)) throw new ShellError(CREDITS_BUSY, 'a dialog is already open')
           return { v: CREDITS_PROTOCOL }

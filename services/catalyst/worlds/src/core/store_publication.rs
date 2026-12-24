@@ -49,49 +49,75 @@ pub async fn ensure_world(
     Ok(())
 }
 
-/// One transaction: upsert the world (owner from a proven `Deploy::Owner`,
-/// an operator disable kept, settings refreshed from the entity when the
-/// scene ends up the sole occupant), refuse (400) when an overlapping scene
-/// is newer (greater entity timestamp, ties by byte-wise greater entity id), delete
-/// what the authorization allows replacing (a
-/// leftover overlap under a scoped authorization is a 409 and rolls back),
-/// upsert the scene row as a local publish and apply the storage identity
-/// rule (`scene_identity`). A world this node only mirrored
-/// becomes local here: every mirrored scene goes, overlapping or not, and
-/// the world row's `mirror_source` is cleared in the same transaction, so
-/// the row says what its scenes are (the mirror refuses to write a world
-/// with a local scene from then on, `worlds::mirror`).
-/// The refusal for the first key the scene names that the store no longer holds.
-async fn missing_stored_file(
-    storage: &Storage,
-    entity_id: &str,
-    entity: &Value,
-) -> Result<Option<ApiError>, ApiError> {
-    let mut named: Vec<(String, String)> = vec![(entity_id.to_string(), entity_id.to_string())];
-    if let Some(Value::Array(items)) = entity.get("content") {
-        for item in items {
-            if let Some(hash) = item.get("hash").and_then(Value::as_str) {
-                let file = item.get("file").and_then(Value::as_str).unwrap_or("");
-                named.push((file.to_string(), hash.to_string()));
+/// Deduplicate files by CID while retaining the first name for a refusal.
+pub(in crate::core) struct SceneFiles<'a>(Vec<(&'a str, &'a str)>);
+
+fn storage_error(e: catalyst_storage::StorageError) -> ApiError {
+    if e.retryable_write() {
+        ApiError::StorageBusy("The content store is busy, retry shortly".into())
+    } else {
+        ApiError::internal(format!("checking stored content: {e}"))
+    }
+}
+
+impl<'a> SceneFiles<'a> {
+    /// Compare reused files before the transaction. Only this request's
+    /// successful stores and inventory checks can supply verified hashes.
+    pub(in crate::core) async fn verify(
+        storage: &Storage,
+        entity_id: &'a str,
+        entity: &'a Value,
+        verified: &HashSet<&str>,
+    ) -> Result<Self, ApiError> {
+        let mut named = vec![(entity_id, entity_id)];
+        if let Some(Value::Array(items)) = entity.get("content") {
+            for item in items {
+                if let Some(hash) = item.get("hash").and_then(Value::as_str) {
+                    let file = item.get("file").and_then(Value::as_str).unwrap_or("");
+                    named.push((file, hash));
+                }
             }
         }
+        let mut seen = HashSet::new();
+        named.retain(|(_, hash)| crate::auth::is_canonical_cid(hash) && seen.insert(*hash));
+        if storage.has_read_views() {
+            let reused: Vec<_> = named
+                .iter()
+                .map(|&(_, hash)| hash)
+                .filter(|hash| !verified.contains(hash))
+                .collect();
+            let published = storage
+                .published_multiple(&reused)
+                .await
+                .map_err(storage_error)?;
+            for &(file, hash) in &named {
+                if !verified.contains(hash) && !published.get(hash).copied().unwrap_or(false) {
+                    return Err(Self::gone(file, hash));
+                }
+            }
+        }
+        Ok(Self(named))
     }
-    // Only a canonical CID can be a stored (and so collectable) key.
-    named.retain(|(_, hash)| crate::auth::is_canonical_cid(hash));
-    let hashes: Vec<&str> = named.iter().map(|(_, h)| h.as_str()).collect();
-    let present = storage
-        .exist_multiple(&hashes)
-        .await
-        .map_err(|e| ApiError::internal(format!("checking stored content: {e}")))?;
-    Ok(named
-        .iter()
-        .find(|(_, hash)| !present.get(hash).copied().unwrap_or(false))
-        .map(|(file, hash)| {
-            // Validation saw every key, so a missing one was collected meanwhile: retryable.
-            ApiError::service_unavailable(format!(
-                "The file {file} ({hash}) was removed from storage while the deployment was in progress, please retry"
-            ))
-        }))
+
+    async fn check_presence(&self, storage: &Storage) -> Result<(), ApiError> {
+        let hashes: Vec<_> = self.0.iter().map(|&(_, hash)| hash).collect();
+        let present = storage
+            .present_on_views_multiple(&hashes)
+            .await
+            .map_err(storage_error)?;
+        for &(file, hash) in &self.0 {
+            if !present.get(hash).copied().unwrap_or(false) {
+                return Err(Self::gone(file, hash));
+            }
+        }
+        Ok(())
+    }
+
+    fn gone(file: &str, hash: &str) -> ApiError {
+        ApiError::StorageBusy(format!(
+            "The file {file} ({hash}) was removed from storage while the deployment was in progress, please retry"
+        ))
+    }
 }
 
 /// The transaction advisory lock key a scene publish of `world` holds.
@@ -119,8 +145,19 @@ pub async fn deploy_scene_with(
     deployment: SceneDeployment<'_>,
     completion: Option<&PartialCompletion<'_>>,
 ) -> Result<Deployed, ApiError> {
+    let files = SceneFiles::verify(
+        storage,
+        deployment.entity_id,
+        deployment.entity,
+        &HashSet::new(),
+    )
+    .await?;
     let mut conn = pool.acquire().await?;
-    deploy_scene_with_on(&mut conn, storage, deployment, completion).await
+    let deployed =
+        deploy_verified_scene_with_on(&mut conn, storage, deployment, completion, files).await?;
+    drop(conn);
+    crate::jobs::hint(pool, "world-index-reload");
+    Ok(deployed)
 }
 
 pub async fn deploy_scene_with_on(
@@ -128,6 +165,36 @@ pub async fn deploy_scene_with_on(
     storage: &Storage,
     deployment: SceneDeployment<'_>,
     completion: Option<&PartialCompletion<'_>>,
+) -> Result<Deployed, ApiError> {
+    let files = SceneFiles::verify(
+        storage,
+        deployment.entity_id,
+        deployment.entity,
+        &HashSet::new(),
+    )
+    .await?;
+    deploy_verified_scene_with_on(conn, storage, deployment, completion, files).await
+}
+
+/// One transaction: upsert the world (owner from a proven `Deploy::Owner`,
+/// the grants a replaced owner issued dropped,
+/// an operator disable kept, settings refreshed from the entity when the
+/// scene ends up the sole occupant), refuse (400) when an overlapping scene
+/// is newer (greater entity timestamp, ties by byte-wise greater entity id), delete
+/// what the authorization allows replacing (a
+/// leftover overlap under a scoped authorization is a 409 and rolls back),
+/// upsert the scene row as a local publish and apply the storage identity
+/// rule (`scene_identity`). A world this node only mirrored
+/// becomes local here: every mirrored scene goes, overlapping or not, and
+/// the world row's `mirror_source` is cleared in the same transaction, so
+/// the row says what its scenes are (the mirror refuses to write a world
+/// with a local scene from then on, `worlds::mirror`).
+pub(in crate::core) async fn deploy_verified_scene_with_on(
+    conn: &mut sqlx::PgConnection,
+    storage: &Storage,
+    deployment: SceneDeployment<'_>,
+    completion: Option<&PartialCompletion<'_>>,
+    files: SceneFiles<'_>,
 ) -> Result<Deployed, ApiError> {
     let SceneDeployment {
         world,
@@ -139,7 +206,6 @@ pub async fn deploy_scene_with_on(
         parcels,
         size,
         replacement,
-        forward_to,
         quota,
         name_check,
     } = deployment;
@@ -153,9 +219,7 @@ pub async fn deploy_scene_with_on(
 
     // The collector unlinks under the exclusive side: every key named here exists until commit.
     catalyst_storage::gc::lock_store_shared(&mut tx).await?;
-    if let Some(error) = missing_stored_file(storage, entity_id, entity).await? {
-        return Err(error);
-    }
+    files.check_presence(storage).await?;
 
     // Serializes publishes of one world, so a first publish cannot race past the owner read.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -215,6 +279,13 @@ pub async fn deploy_scene_with_on(
     // Under the world row's lock, so a disable racing this publish wins.
     if disabled {
         return Err(world_disabled(world));
+    }
+
+    // The grants on the row were issued under the owner it named.
+    if let (Some(previous), Some(owner)) = (previous_owner.as_deref(), name_owner)
+        && previous != owner.as_str()
+    {
+        super::access::drop_previous_owner_grants(&mut tx, world).await?;
     }
 
     // Under the world row's lock, so a concurrent publish cannot slip past.
@@ -372,24 +443,6 @@ pub async fn deploy_scene_with_on(
         )));
     }
 
-    if let Some(target) = forward_to {
-        // A re-publish of the same entity replaces its record: the new id
-        // keeps a send still in flight for the old one from finishing it.
-        // The world row's lock above serializes publishes of one world.
-        sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = $1")
-            .bind(entity_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO worlds.forward_outbox (entity_id, world_name, target) VALUES ($1, $2, $3)",
-        )
-        .bind(entity_id)
-        .bind(world.key())
-        .bind(target)
-        .execute(&mut *tx)
-        .await?;
-    }
-
     // Any publish of the entity supersedes its partial upload; only the completing one keeps a receipt.
     let pending_live: Option<bool> = sqlx::query_scalar(
         "DELETE FROM worlds.pending_scenes WHERE entity_id = $1 \
@@ -534,6 +587,7 @@ async fn delete_scenes_locked(
         crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     }
     tx.commit().await?;
+    crate::jobs::hint(pool, "world-index-reload");
     Ok(affected)
 }
 
@@ -595,7 +649,9 @@ fn spawn_within(current: Option<&str>, rect: Option<(i32, i32, i32, i32)>) -> Op
     Some(format!("{},{}", mid(min_x, max_x), mid(min_y, max_y)))
 }
 
-/// Deletes the retired scenes older than `ttl` (`SCENE_EVICTION_TTL_MS`);
+pub const EVICTION_BATCH: i64 = 1000;
+
+/// Deletes a batch of retired scenes older than `ttl` (`SCENE_EVICTION_TTL_MS`);
 /// their content becomes collectable. Returns the rows evicted.
 pub async fn evict_retired_scenes(
     pool: &PgPool,
@@ -606,13 +662,17 @@ pub async fn evict_retired_scenes(
         .naive_utc()
         .checked_sub_signed(ttl)
         .unwrap_or(NaiveDateTime::MIN);
-    Ok(
-        sqlx::query("DELETE FROM worlds.retired_world_scenes WHERE retired_at < $1")
-            .bind(cutoff)
-            .execute(pool)
-            .await?
-            .rows_affected(),
+    Ok(sqlx::query(
+        "DELETE FROM worlds.retired_world_scenes WHERE (world_name, entity_id) IN (
+                SELECT world_name, entity_id FROM worlds.retired_world_scenes WHERE retired_at < $1
+                ORDER BY retired_at LIMIT $2 FOR UPDATE SKIP LOCKED
+            )",
     )
+    .bind(cutoff)
+    .bind(EVICTION_BATCH)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 /// Undeploy every scene standing on `parcel`. `authorized` scopes the delete
@@ -661,4 +721,57 @@ pub async fn undeploy_world(pool: &PgPool, world: &WorldName) -> Result<u64, Api
         move |q| q.bind(key),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reused_scene_files_need_matching_bytes_and_all_files_must_remain_present() {
+        let root = std::env::temp_dir().join(format!("world-scene-files-{}", Uuid::new_v4()));
+        let view = root.join("peer");
+        let storage = Storage::from_config(&root).await.unwrap();
+        let entity_id = crate::auth::hash_bytes_v1(b"entity");
+        let hash = crate::auth::hash_bytes_v1(b"asset");
+        let entity = json!({"content": [
+            {"file": "first", "hash": hash},
+            {"file": "second", "hash": hash}
+        ]});
+        let peer_path = |key: &str| catalyst_storage::resolve_file_path(&view, key).unwrap();
+        for (key, data) in [(&entity_id, "entity"), (&hash, "asset")] {
+            storage
+                .store(key, data.as_bytes().to_vec().into())
+                .await
+                .unwrap();
+            std::fs::create_dir_all(peer_path(key).parent().unwrap()).unwrap();
+            std::fs::write(peer_path(key), data).unwrap();
+        }
+        let layout = storage
+            .layout()
+            .clone()
+            .with_read_views(vec![view.clone()], vec![], vec![])
+            .unwrap();
+        let storage = Storage::from_layout(layout).await.unwrap();
+        let uploaded = HashSet::from([entity_id.as_str()]);
+        std::fs::write(peer_path(&hash), "stale").unwrap();
+        let refused = SceneFiles::verify(&storage, &entity_id, &entity, &uploaded).await;
+        assert_eq!(refused.err().unwrap().status(), 503);
+        std::fs::write(peer_path(&hash), "asset").unwrap();
+        let verified = SceneFiles::verify(&storage, &entity_id, &entity, &uploaded)
+            .await
+            .unwrap();
+        assert_eq!(verified.0.len(), 2);
+        verified.check_presence(&storage).await.unwrap();
+        std::fs::remove_file(peer_path(&entity_id)).unwrap();
+        assert_eq!(
+            verified
+                .check_presence(&storage)
+                .await
+                .unwrap_err()
+                .status(),
+            503
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

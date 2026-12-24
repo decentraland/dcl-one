@@ -4,11 +4,12 @@
 import { MaskIcon } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
-import { isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
+import { drawsGenesisImagery, isGenesisRealm } from '@explorer-core/features/map/atlas'
 import { homeOf, isPlacePanelHome, placeHomeTarget } from '@explorer-core/features/map/home'
 import { isRoad, isWorldPlace, type PlacePhoto } from '@explorer-core/features/map/mapApi'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import type { EventData } from '@explorer-core/engine/protocol'
+import { eventDestination } from '@explorer-core/features/events/eventsApi'
 import { parseParcel, playerMarkerPosition, worldToGrid, type Vec2 } from '@explorer-core/features/map/mapCoords'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
 import type { EventMarker, PlaceMarker } from '@explorer-core/features/map/mapMarkers'
@@ -46,6 +47,11 @@ import styles from './MapPage.module.css'
 // Dismissing the worlds warning holds for the session.
 let worldWarningClosed = false
 
+/** Shows the worlds warning again, as a new session would; for tests. */
+export function resetWorldWarningForTests(): void {
+  worldWarningClosed = false
+}
+
 const ARRIVAL_CHECK_MS = 250
 
 export function MapPage({
@@ -68,7 +74,6 @@ export function MapPage({
   const session = useOptionalSession()
   const playSound = session?.playSound
   const camera = useMapCamera((zoomIn) => playSound?.(zoomIn ? 'mapZoomIn' : 'mapZoomOut'))
-  const fetchSatelliteTile = session?.fetchSatelliteTile
   const layers = useSyncExternalStore(mapLayers.subscribe, mapLayers.getSnapshot)
   const nav = useMemo(() => new Navmap(), [])
   const snap = useSyncExternalStore(nav.subscribe, nav.getSnapshot)
@@ -79,7 +84,9 @@ export function MapPage({
   const [warning, setWarning] = useState(false)
   const [photo, setPhoto] = useState<{ photos: PlacePhoto[]; index: number } | null>(null)
 
-  const genesis = isGenesisSatelliteView(minimap.satelliteView)
+  // Genesis City decides the warning and the route; its imagery is drawn only where the realm advertises a map too.
+  const genesis = isGenesisRealm(minimap)
+  const imagery = drawsGenesisImagery(minimap)
   const address = profile.data?.address
   const { pose } = minimap
   const data = useMapLayerData(open, layers, address)
@@ -208,10 +215,10 @@ export function MapPage({
       )
     }
   }
-  const jumpInEvent = (): void => {
-    const view = snap.event
-    if (view == null) return
-    go(() => map.teleportToPlace(view.event.x, view.event.y), () => nav.clearInput())
+  const jumpInEvent = (event: EventData): void => {
+    const dest = eventDestination(event)
+    if (dest == null) return
+    go(() => (dest.kind === 'world' ? map.changeRealm(dest.realm) : map.teleportToPlace(dest.x, dest.y)), () => nav.clearInput())
   }
   const placeIsHome = (place: DiscoverPlace, origin: Vec2 | null): boolean => isPlacePanelHome(home, place, origin)
   const toggleHome = (place: DiscoverPlace, origin: Vec2 | null): void => {
@@ -228,7 +235,7 @@ export function MapPage({
           camera={camera}
           open={open}
           layers={layers}
-          genesis={genesis}
+          hasPlace={imagery}
           pose={pose}
           liveEvents={data.liveEvents}
           pois={data.pois}
@@ -246,8 +253,7 @@ export function MapPage({
           onEvent={onEvent}
           onPlace={onPlace}
           onHome={showHome}
-          fetchSatelliteTile={fetchSatelliteTile}
-          satelliteDetail={open && genesis}
+          satelliteDetail={open && imagery}
         >
           <RouteLayer destination={destination} pose={pose} active={open} />
         </MapCanvas>
@@ -321,6 +327,7 @@ export function MapPage({
               onStopNavigation={navigation.stop}
               onJumpIn={jumpInPlace}
               onOpenEvent={(event: EventData) => void nav.selectEvent(event, snap.place?.place ?? null)}
+              onJumpInEvent={jumpInEvent}
               onOpenPhoto={(photos, index) => setPhoto({ photos, index })}
             />
           )}

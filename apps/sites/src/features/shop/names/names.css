@@ -49,13 +49,6 @@
   flex-direction: column;
   gap: var(--dcl-space-48);
 }
-/* The NAMEs shop-card's second line: body/xs in text/secondary. */
-.shop-name-card__kind {
-  color: var(--dcl-text-secondary);
-  font-size: var(--dcl-font-size-body-xs);
-  font-weight: 400;
-  line-height: 1.5;
-}
 .shop-names-browse__search {
   display: contents;
 }

@@ -15,6 +15,13 @@ export type {
   NavBarSection,
   NavBarSignIn
 } from './components/NavBar/NavBar'
+export { DECENTRALAND_SOCIALS, Footer, FooterChevron } from './components/Footer/Footer'
+export type {
+  FooterColumn,
+  FooterLink,
+  FooterProps,
+  FooterSocial
+} from './components/Footer/Footer'
 export {
   decentralandNavigation,
   decentralandNavigationSection,
@@ -69,6 +76,11 @@ export * from './components/CommunityCard/CommunityCard'
 export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
+export {
+  EventBanner,
+  type EventBannerPagination,
+  type EventBannerProps
+} from './components/EventBanner/EventBanner'
 export * from './components/ButtonDownload/ButtonDownload'
 export * from './components/JumpInCTA/JumpInCTA'
 export * from './components/NavCreditsBalance/NavCreditsBalance'
@@ -80,8 +92,19 @@ export * from './components/BlogBanner/BlogBanner'
 export * from './components/CampaignBanner/CampaignBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
+export {
+  EventDetailPanel,
+  type EventDetailPanelAction,
+  type EventDetailPanelDate,
+  type EventDetailPanelProps
+} from './components/EventDetailPanel/EventDetailPanel'
+export {
+  PlaceDetailPanel,
+  type PlaceDetailPanelProps
+} from './components/PlaceDetailPanel/PlaceDetailPanel'
 export { Photo, type PhotoProps } from './components/Photo/Photo'
 export * from './components/SearchBar/SearchBar'
+export { isComposingKey } from './components/SearchBar/isComposingKey'
 export * from './components/ShopCard/ShopCard'
 export * from './components/Skeleton/Skeleton'
 export * from './components/Spinner/Spinner'
@@ -106,6 +129,8 @@ export type {
   CheckboxLabelProps
 } from './components/CheckboxLabel/CheckboxLabel'
 
+export { CoverUploader } from './components/CoverUploader/CoverUploader'
+export type { CoverUploaderProps } from './components/CoverUploader/CoverUploader'
 export { InputExplorerNames } from './components/InputExplorerNames/InputExplorerNames'
 export type { InputExplorerNamesProps } from './components/InputExplorerNames/InputExplorerNames'
 
@@ -146,6 +171,12 @@ export type {
 
 export { ProfilePic } from './components/ProfilePic/ProfilePic'
 export type { ProfilePicProps, ProfilePicSize } from './components/ProfilePic/ProfilePic'
+export { VideoCard } from './components/VideoCard/VideoCard'
+export type {
+  VideoCardItem,
+  VideoCardLabels,
+  VideoCardProps
+} from './components/VideoCard/VideoCard'
 
 export {
   BrowseControl,
@@ -168,7 +199,7 @@ export { ColorPicker } from './components/ColorPicker/ColorPicker'
 export type { ColorPickerProps } from './components/ColorPicker/ColorPicker'
 export { AnchoredMenu, anchoredMenuPosition } from './components/ContextMenu/AnchoredMenu'
 export type { AnchoredMenuProps } from './components/ContextMenu/AnchoredMenu'
-export { ContextMenu, Submenu } from './components/ContextMenu/ContextMenu'
+export { ContextMenu, Submenu, focusMenu } from './components/ContextMenu/ContextMenu'
 export type {
   ContextMenuItem,
   ContextMenuProps,
@@ -181,6 +212,8 @@ export { pressedWith } from './components/ContextMenu/pressedWith'
 export type { PressedWith } from './components/ContextMenu/pressedWith'
 export { CountBadge } from './components/CountBadge/CountBadge'
 export type { CountBadgeProps } from './components/CountBadge/CountBadge'
+export { Table } from './components/Table/Table'
+export type { TableColumn, TableProps } from './components/Table/Table'
 export { DateField } from './components/DateField/DateField'
 export type { DateFieldProps } from './components/DateField/DateField'
 export { DclLogo } from './components/DclLogo/DclLogo'
@@ -202,8 +235,14 @@ export { MaskIcon } from './components/MaskIcon/MaskIcon'
 export type { MaskIconProps } from './components/MaskIcon/MaskIcon'
 export { MenuDivider, MenuList, MenuPanel, MenuRow } from './components/MenuPanel/MenuPanel'
 export type { MenuPanelProps, MenuRowProps } from './components/MenuPanel/MenuPanel'
+export { CalendarDate } from './components/CalendarDate/CalendarDate'
+export type { CalendarDateProps } from './components/CalendarDate/CalendarDate'
 export { OptionMenu } from './components/OptionMenu/OptionMenu'
-export type { OptionMenuProps, OptionSection } from './components/OptionMenu/OptionMenu'
+export type {
+  OptionMenuProps,
+  OptionSection,
+  OptionToggleSection
+} from './components/OptionMenu/OptionMenu'
 export { PagedRail } from './components/PagedRail/PagedRail'
 export type { PagedRailProps } from './components/PagedRail/PagedRail'
 export { Pager } from './components/Pager/Pager'
@@ -220,7 +259,7 @@ export { RailButton } from './components/RailButton/RailButton'
 export type { RailButtonProps } from './components/RailButton/RailButton'
 export { RangeSlider } from './components/RangeSlider/RangeSlider'
 export type { RangeSliderHandle, RangeSliderProps } from './components/RangeSlider/RangeSlider'
-export { ScrollThumb } from './components/ScrollThumb/ScrollThumb'
+export { ScrollThumb, webScrollbarClassName } from './components/ScrollThumb/ScrollThumb'
 export type { ScrollThumbProps } from './components/ScrollThumb/ScrollThumb'
 export { Slider } from './components/Slider/Slider'
 export type { SliderProps } from './components/Slider/Slider'
@@ -268,13 +307,25 @@ export { ResultsBlogEntry } from './components/ResultsBlogEntry/ResultsBlogEntry
 export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/ResultsBlogEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
+export { useMobileDialogMotion } from './components/Modal/useMobileDialogMotion'
 export { Modal } from './components/Modal/Modal'
 export type { ModalProps } from './components/Modal/Modal'
 export * from './components/ModalCard/ModalCard'
 
 export { Toast } from './components/Toast/Toast'
 export type { ToastProps, ToastVariant } from './components/Toast/Toast'
-export { Tooltip } from './components/Tooltip/Tooltip'
+export { Tooltip, TOOLTIP_VIEWPORT_EDGE } from './components/Tooltip/Tooltip'
+export { useInsideModal } from './components/Tooltip/ModalPortalContext'
+export { OverlayLayer, useOverlayLayer } from './components/Tooltip/ModalPortalContext'
+export type { OverlayLayerValue } from './components/Tooltip/ModalPortalContext'
+export {
+  CurrencyTip,
+  CurrencyTips,
+  useCurrencyName,
+  useCurrencyTip,
+  useCurrencyTipsOn
+} from './components/CurrencyTip/CurrencyTip'
+export type { CurrencyTipChains, TipCurrency } from './components/CurrencyTip/CurrencyTip'
 export type { TooltipAlign, TooltipProps, TooltipSide } from './components/Tooltip/Tooltip'
 export { VoiceBars } from './components/VoiceBars/VoiceBars'
 export type { VoiceBarsProps } from './components/VoiceBars/VoiceBars'
@@ -285,6 +336,17 @@ export type {
   WearableCardProps,
   WearableCardRarity
 } from './components/WearableCard/WearableCard'
+export { WearableSlot } from './components/WearableSlot/WearableSlot'
+export type { WearableSlotLabels, WearableSlotProps } from './components/WearableSlot/WearableSlot'
+export { EmoteSlot } from './components/EmoteSlot/EmoteSlot'
+export type { EmoteSlotProps } from './components/EmoteSlot/EmoteSlot'
+export { IconButtonSplit } from './components/IconButtonSplit/IconButtonSplit'
+export type {
+  IconButtonSplitPart,
+  IconButtonSplitProps
+} from './components/IconButtonSplit/IconButtonSplit'
+export { OutfitSlot } from './components/OutfitSlot/OutfitSlot'
+export type { OutfitSlotLabels, OutfitSlotProps } from './components/OutfitSlot/OutfitSlot'
 
 export { ProgressBar } from './components/ProgressBar/ProgressBar'
 export type { ProgressBarProps } from './components/ProgressBar/ProgressBar'
@@ -298,8 +360,15 @@ export type {
   PaymentOptionCurrency,
   PaymentOptionProps
 } from './components/PaymentOption/PaymentOption'
+export { CreditsPack } from './components/CreditsPack/CreditsPack'
+export type { CreditsPackProps } from './components/CreditsPack/CreditsPack'
 
 export { Dropdown } from './components/Dropdown/Dropdown'
+export { LanguageDropdown } from './components/LanguageDropdown/LanguageDropdown'
+export type {
+  LanguageDropdownProps,
+  LanguageOption
+} from './components/LanguageDropdown/LanguageDropdown'
 export type {
   HudDropdownOption,
   HudDropdownProps,
@@ -331,6 +400,7 @@ export {
 export type { MapLayer, MapViewport } from './components/ParcelAtlas/mapView'
 export type { MapImage } from './components/ParcelAtlas/MapImagery'
 export { useMediaQuery } from './hooks/useMediaQuery'
+export { useScrolledMark } from './hooks/useScrolledMark'
 
 export { NotificationsPanel } from './components/NotificationsPanel/NotificationsPanel'
 export type { NotificationsPanelProps } from './components/NotificationsPanel/NotificationsPanel'
@@ -343,10 +413,13 @@ export {
   DateRangeDropdown,
   DateRangePicker,
   DateRangePickerMobile,
-  DateRangeTrigger
+  DateRangeTrigger,
+  formatDateRange
 } from './components/DateRangePicker/DateRangePicker'
 export type {
   DateRange,
   DateRangeLabels,
   DateRangePreset
 } from './components/DateRangePicker/DateRangePicker'
+export { ManaAmount } from './components/ManaAmount/ManaAmount'
+export type { ManaAmountProps, ManaNetwork } from './components/ManaAmount/ManaAmount'

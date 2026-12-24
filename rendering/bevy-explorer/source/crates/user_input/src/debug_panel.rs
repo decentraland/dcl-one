@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{diagnostic::DiagnosticsStore, prelude::*};
 use bevy_console::ConsoleCommand;
 use common::{
     dynamics::landed,
@@ -10,12 +10,14 @@ use console::{
     reply::refusal, AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand,
 };
 use dcl_component::proto_components::common::Vector3;
+use input_manager::WalkToggle;
 use scene_runner::renderer_context::RendererSceneContext;
 use serde_json::json;
 
 use crate::{
     avatar_movement::{
         ActivePlayerComponent, AvatarLocomotionSettings, AvatarMovement, LastMovementStep,
+        REUSED_MOVEMENT_REPLY,
     },
     camera_collision::{CameraCollision, CameraCollisionState},
     camera_zoom::CameraZoom,
@@ -28,7 +30,6 @@ impl Plugin for InputDebugPanelPlugin {
         app.add_console_command::<CameraState, _>(camera_state)
             .add_console_command::<CameraMode, _>(camera_mode)
             .add_console_command::<MovementState, _>(movement_state)
-            .add_preview_console_command::<CameraSensitivity, _>(camera_sensitivity)
             .add_preview_console_command::<CameraCollisions, _>(camera_collisions)
             .add_preview_debug_inputs(DebugSection {
                 title: "Camera",
@@ -59,16 +60,6 @@ impl Plugin for InputDebugPanelPlugin {
                         ]),
                     },
                     DebugInput {
-                        label: "Look sensitivity",
-                        field: "sensitivity",
-                        command: "/camera_sensitivity {value}",
-                        kind: DebugInputKind::Number {
-                            min: 0.01,
-                            max: 100.0,
-                            step: 0.01,
-                        },
-                    },
-                    DebugInput {
                         label: "Camera collisions",
                         field: "collisions",
                         command: "/camera_collisions {value}",
@@ -92,6 +83,15 @@ impl Plugin for InputDebugPanelPlugin {
                     ("External velocity (X / Y / Z)", "external"),
                     ("On the ground", "grounded"),
                     ("Height over the ground (m)", "groundHeight"),
+                    ("Walk toggled on", "walkToggled"),
+                    (
+                        "Frames on a reused scene reply, of the last ones a scene moved the player (reused / frames)",
+                        "reusedReplies",
+                    ),
+                    (
+                        "Longest run of reused scene replies in those frames",
+                        "longestReusedRun",
+                    ),
                 ],
                 inputs: &[],
                 actions: &[],
@@ -183,30 +183,6 @@ fn camera_mode(
     );
 }
 
-/// Set look sensitivity for the player's camera in preview.
-#[derive(clap::Parser, ConsoleCommand)]
-#[command(name = "/camera_sensitivity")]
-struct CameraSensitivity {
-    value: f32,
-}
-
-fn camera_sensitivity(
-    mut cmd: ConsoleCommand<CameraSensitivity>,
-    mut camera: Query<&mut PrimaryCamera>,
-) {
-    let Some(Ok(args)) = cmd.take() else { return };
-    if !(0.01..=100.0).contains(&args.value) {
-        cmd.reply_failed("sensitivity must be in 0.01..=100");
-        return;
-    }
-    if let Ok(mut camera) = camera.single_mut() {
-        camera.sensitivity = args.value;
-        cmd.reply_ok(format!("camera sensitivity {}", args.value));
-    } else {
-        cmd.reply_failed("player camera unavailable");
-    }
-}
-
 /// Turn the third-person camera's collisions on or off in preview.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/camera_collisions")]
@@ -252,7 +228,6 @@ fn camera_state(
         .map(|level| zoom.shoulder_offset(level).to_array());
     cmd.reply_ok(
         json!({
-            "sensitivity": camera.sensitivity,
             "level": level_name(camera.level),
             "levelInEffect": zoom.level().map(level_name),
             "shoulder": format!("{:?}", camera.shoulder),
@@ -271,8 +246,8 @@ fn camera_state(
     );
 }
 
-/// Read the active SDK movement settings, the last movement step and the player's height over the
-/// ground.
+/// Read the active SDK movement settings, the last movement step, the player's height over the
+/// ground and whether a tap of the walk key toggled walking on.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/movement_state")]
 struct MovementState;
@@ -282,6 +257,8 @@ fn movement_state(
     active: Query<&ActivePlayerComponent<AvatarLocomotionSettings>, With<PrimaryUser>>,
     player: Query<(&ActivePlayerComponent<AvatarMovement>, &AvatarDynamicState), With<PrimaryUser>>,
     step: Res<LastMovementStep>,
+    walk: Res<WalkToggle>,
+    diagnostics: Res<DiagnosticsStore>,
 ) {
     let Some(Ok(_)) = cmd.take() else { return };
     let ground_height = player
@@ -294,6 +271,9 @@ fn movement_state(
     let requested = step.requested_velocity.or_else(|| {
         player.map(|(movement, _)| Vector3::world_vec_from_vec3(&movement.component.velocity))
     });
+    let reused = diagnostics
+        .get(&REUSED_MOVEMENT_REPLY)
+        .filter(|replies| replies.history_len() > 0);
     // before the first step, a stationary controller reads as zero
     let actual = step.actual_velocity.or_else(|| {
         player
@@ -313,6 +293,9 @@ fn movement_state(
         "external":step.external_velocity.map(vector),
         "grounded":ground_height.map(landed),
         "groundHeight":ground_height,
+        "walkToggled":walk.toggled(),
+        "reusedReplies":reused.map(|d| [d.values().filter(|v| **v > 0.0).count(), d.history_len()]),
+        "longestReusedRun":reused.map(|d| longest_run(d.values().map(|v| *v > 0.0))),
         "unavailable":{
             "grounded":"No player movement state.",
             "groundHeight":"No player movement state.",
@@ -321,8 +304,20 @@ fn movement_state(
             "requested":"No active player movement controller.",
             "actual":"No completed player movement step.",
             "external":"No SDK force or impulse in the last movement step.",
+            "reusedReplies":"No scene reply has moved the player yet.",
+            "longestReusedRun":"No scene reply has moved the player yet.",
         },
     }).to_string());
+}
+
+/// The most `true`s in a row.
+fn longest_run(flags: impl Iterator<Item = bool>) -> usize {
+    flags
+        .fold((0, 0), |(run, longest), flag| {
+            let run = if flag { run + 1 } else { 0 };
+            (run, longest.max(run))
+        })
+        .1
 }
 
 #[cfg(test)]
@@ -339,6 +334,8 @@ mod tests {
         app.add_event::<ConsoleCommandEntered>()
             .add_event::<PrintConsoleLine>()
             .init_resource::<LastMovementStep>()
+            .init_resource::<WalkToggle>()
+            .init_resource::<DiagnosticsStore>()
             .add_systems(Update, movement_state);
         app.world_mut().spawn((
             PrimaryUser::default(),
@@ -357,6 +354,91 @@ mod tests {
         assert_eq!(report["requested"], json!([0.0, 0.0, 0.0]));
         assert_eq!(report["actual"], json!([0.0, 0.0, 0.0]));
         assert!(report["external"].is_null());
+    }
+
+    #[test]
+    fn the_movement_state_counts_reused_replies_and_their_longest_run_in_the_window() {
+        use bevy::diagnostic::{DiagnosticMeasurement, RegisterDiagnostic};
+        use bevy::platform::time::Instant;
+
+        let mut app = App::new();
+        app.add_event::<ConsoleCommandEntered>()
+            .add_event::<PrintConsoleLine>()
+            .init_resource::<LastMovementStep>()
+            .init_resource::<WalkToggle>()
+            .register_diagnostic(crate::avatar_movement::reused_reply_diagnostic())
+            .add_systems(Update, movement_state);
+        let report = |app: &mut App| -> serde_json::Value {
+            let (tx, rx) = mpsc::channel();
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: "/movement_state".into(),
+                args: vec![],
+                responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+            });
+            app.update();
+            serde_json::from_str(&rx.try_recv().unwrap().unwrap()).unwrap()
+        };
+
+        // before a scene's reply moves the player there is nothing to count
+        let empty = report(&mut app);
+        for field in ["reusedReplies", "longestReusedRun"] {
+            assert!(empty[field].is_null(), "{field}");
+            assert!(empty["unavailable"][field].is_string(), "{field}");
+        }
+
+        let mut store = app.world_mut().resource_mut::<DiagnosticsStore>();
+        let diagnostic = store.get_mut(&REUSED_MOVEMENT_REPLY).unwrap();
+        for value in [0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0] {
+            diagnostic.add_measurement(DiagnosticMeasurement {
+                time: Instant::now(),
+                value,
+            });
+        }
+        let counted = report(&mut app);
+        assert_eq!(counted["reusedReplies"], json!([5, 8]));
+        assert_eq!(counted["longestReusedRun"], json!(3));
+    }
+
+    #[test]
+    fn the_movement_state_tells_whether_a_tap_toggled_walking_on() {
+        use bevy::input::ButtonInput;
+        use common::inputs::InputMap;
+        use input_manager::{update_walk_toggle, CumulativeAxisData, InputPriorities};
+
+        let mut app = App::new();
+        app.add_event::<ConsoleCommandEntered>()
+            .add_event::<PrintConsoleLine>()
+            .init_resource::<LastMovementStep>()
+            .init_resource::<WalkToggle>()
+            .init_resource::<DiagnosticsStore>()
+            .init_resource::<InputMap>()
+            .init_resource::<Time>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<CumulativeAxisData>()
+            .init_resource::<InputPriorities>()
+            .add_systems(Update, (update_walk_toggle, movement_state).chain());
+        let walk_toggled = |app: &mut App| {
+            let (tx, rx) = mpsc::channel();
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: "/movement_state".into(),
+                args: vec![],
+                responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+            });
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .clear();
+            let reply = rx.try_recv().unwrap().unwrap();
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["walkToggled"].clone()
+        };
+        assert_eq!(walk_toggled(&mut app), json!(false));
+        // a tap of the walk key (left Ctrl by default)
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.release(KeyCode::ControlLeft);
+        assert_eq!(walk_toggled(&mut app), json!(true));
+        assert_eq!(walk_toggled(&mut app), json!(true), "until the next tap");
     }
 
     /// Sends `/camera_mode <level>` and returns its reply.
@@ -478,6 +560,8 @@ mod tests {
             app.add_event::<ConsoleCommandEntered>()
                 .add_event::<PrintConsoleLine>()
                 .init_resource::<LastMovementStep>()
+                .init_resource::<WalkToggle>()
+                .init_resource::<DiagnosticsStore>()
                 .add_systems(Update, movement_state);
             app.world_mut().spawn((
                 PrimaryUser::default(),
@@ -518,6 +602,9 @@ mod tests {
             .add_event::<PrintConsoleLine>()
             .init_resource::<AvatarMovementInfo>()
             .init_resource::<LastMovementStep>()
+            .init_resource::<WalkToggle>()
+            .init_resource::<DiagnosticsStore>()
+            .init_resource::<bevy::diagnostic::FrameCount>()
             .init_resource::<CentralCollisions>()
             .init_resource::<PenetrationBounds>()
             .init_resource::<ScenePointers>()

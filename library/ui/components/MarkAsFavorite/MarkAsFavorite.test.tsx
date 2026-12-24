@@ -67,6 +67,22 @@ describe('MarkAsFavorite', () => {
     })
   })
 
+  describe('when it is unavailable for now', () => {
+    it('should keep its state and the focus, ignore presses and not claim to be busy', () => {
+      const onClick = vi.fn()
+      render(<MarkAsFavorite selected aria-disabled aria-label="Remove from favorites" onClick={onClick} />)
+      const button = screen.getByRole('button', { name: 'Remove from favorites' })
+      button.focus()
+      expect(button).toHaveFocus()
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toHaveAttribute('aria-busy')
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+      expect(button).toHaveAttribute('data-state', 'selected')
+      fireEvent.click(button)
+      expect(onClick).not.toHaveBeenCalled()
+    })
+  })
+
   describe('when the item cannot be favorited', () => {
     it('should stay focusable and aria-disabled, draw the crossed heart and ignore clicks', () => {
       const onClick = vi.fn()

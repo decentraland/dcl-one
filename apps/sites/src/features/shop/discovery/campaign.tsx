@@ -6,7 +6,7 @@ import { useNavigate } from "react-router";
 
 import type { Campaign } from "@catalyst-api/market/Campaign";
 import { CampaignBanner, SitesLocaleContext, useShopQuery, type CampaignBannerCta } from "@dcl/one-ui";
-import { CAMPAIGN_KEYS, readActiveCampaign, readCampaignItems, readCampaignRail } from "@shop/discovery/campaign";
+import { CAMPAIGN_KEYS, readActiveCampaign, readCampaignRail } from "@shop/discovery/campaign";
 import { campaignArt, campaignText } from "@shop/model/campaign";
 import { SHOP_BASE } from "@shop/route-aliases";
 
@@ -36,11 +36,6 @@ export function campaignLabel(campaign: Campaign | null | undefined, locale: str
 /** The campaign's rail on the overview: its single items, then its collections' newest. */
 export function useCampaignRail(campaign: Campaign | null | undefined) {
   return useShopQuery(campaign ? CAMPAIGN_KEYS.rail(campaign) : null, (signal) => readCampaignRail(campaign!, shopReads(signal)), { staleMs: CAMPAIGN_STALE_MS });
-}
-
-/** The campaign's single items, for the event page's leading rail. */
-export function useCampaignItems(campaign: Campaign | null | undefined) {
-  return useShopQuery(campaign ? CAMPAIGN_KEYS.items(campaign) : null, (signal) => readCampaignItems(campaign!, shopReads(signal)), { staleMs: CAMPAIGN_STALE_MS });
 }
 
 /** Whether a click is a plain one the router may take: no modifier, the main button, not already handled. */

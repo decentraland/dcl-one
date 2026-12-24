@@ -74,6 +74,14 @@ pub fn genesis_room_realm(node_realm: &str) -> Option<&str> {
     usable.then_some(node_realm)
 }
 
+pub(super) fn genesis_not_hosted() -> ApiError {
+    ApiError::labeled(
+        503,
+        "genesis-not-hosted",
+        "This node's REALM_NAME cannot name a Genesis City room",
+    )
+}
+
 /// Whether `scene_id` has an entity hash's shape (`Qm...`, `bafy...`): ASCII letters and digits.
 fn is_entity_hash_shaped(scene_id: &str) -> bool {
     !scene_id.is_empty() && scene_id.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -209,8 +217,8 @@ pub async fn list(
     Ok(([(CACHE_CONTROL, "no-store")], Json(OccupiedRooms { rooms })))
 }
 
-/// GET /v1/scene-rooms/{realm}/{scene_id}: the wallets in that scene's room; a room LiveKit
-/// does not have is empty. Only canonical input is read: the signed path folds case.
+/// GET /v1/scene-rooms/{realm}/{scene_id}: the wallets in that scene's room; a room `ListRooms`
+/// does not list is empty. Only canonical input is read: the signed path folds case.
 pub async fn get(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
@@ -226,18 +234,14 @@ pub async fn get(
         None if genesis_room_realm(node_realm).is_none()
             && scene_room(&realm, &scene_id, GENESIS_CITY_REALM).is_some() =>
         {
-            return Err(ApiError::labeled(
-                503,
-                "genesis-not-hosted",
-                "This node's REALM_NAME cannot name a Genesis City room",
-            ));
+            return Err(genesis_not_hosted());
         }
         None => return Err(ApiError::bad_request("Not a scene room")),
     };
     require_livekit(&state)?;
     let identities = state
         .room_service()
-        .strict_identities(&room)
+        .listed_identities(&room)
         .await
         .map_err(livekit_unavailable)?;
     let participants: BTreeSet<String> = identities

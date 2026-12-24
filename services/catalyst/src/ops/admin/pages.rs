@@ -435,7 +435,7 @@ fn data_cards(n: &mut usize) -> String {
         n,
     ) + &card(
         "EVM relay",
-        "The read-only method allowlist and the per-network upstreams (process state, audited).",
+        "The read-only method allowlist, stored for every replica, and the per-network upstreams, which change only the process that answers until it restarts (audited).",
         &[
             Form {
                 pre: true,
@@ -745,7 +745,7 @@ fn worlds_cards(n: &mut usize) -> String {
         n,
     ) + &card(
         "Explorer overlays",
-        "Local overrides over the mirrored dcl-lists POIs, feature flags and denylist (OPS_WRITES_ENABLED); reloads rebuild what is served.",
+        "Edit local points of interest and override mirrored feature flags and the wallet denylist (OPS_WRITES_ENABLED).",
         &[
             Form {
                 pre: true,
@@ -797,7 +797,7 @@ fn worlds_cards(n: &mut usize) -> String {
                         "Remove",
                         "/admin/api/explorer-api/blocklist-remove",
                         "wallet",
-                        "Remove this wallet from the denylist?",
+                        "Remove this wallet from the denylist? This undoes an entry only you made. A wallet on the fetched list, or without an entry of yours, is exempted from it instead. The answer's entry field tells which, also when it reports an error. After undone the fetched list still applies, so a wallet on it stays refused.",
                     ),
                     Extra("Reload", "/admin/api/explorer-api/blocklist-reload", "", ""),
                 ],
@@ -1223,6 +1223,7 @@ fn controls(family: Option<&str>) -> String {
 
 async fn status(state: &SharedState) -> String {
     let sync = &state.content.sync;
+    sync.refresh().await;
     let sync_state = match sync.state() {
         SyncState::Bootstrapping => "Bootstrapping".to_string(),
         SyncState::PartiallySynced { .. } => "PartiallySynced".to_string(),
@@ -1341,12 +1342,16 @@ async fn status(state: &SharedState) -> String {
         Err(_) => b.push_str("<p>Fleet job observations unavailable.</p>"),
         Ok(report) => {
             b.push_str(&format!(
-                "<p>Sync intent: {}; revision {}; force generation {}. Snapshot generations: requested {}, completed {} ({}). Cache epoch: {}.</p>",
+                "<p>Sync intent: {}; revision {}; force generation {}. Snapshot generations: requested {}, completed {} ({}). Place rebuild generations: requested {}, completed {} ({}). Cache epoch: {}. Stored switches: read-only {}, accepting users {}; revision {}.</p>",
                 if report.sync_intent.paused { "paused" } else { "running" },
                 report.sync_intent.revision, report.sync_intent.force_generation,
                 report.snapshot_intent.requested_generation, report.snapshot_intent.completed_generation,
                 if report.snapshot_intent.requested_generation > report.snapshot_intent.completed_generation { "pending; requires an enabled, ready worker" } else { "complete" },
+                report.place_rebuild_intent.requested_generation, report.place_rebuild_intent.completed_generation,
+                if report.place_rebuild_intent.pending() { "pending; requires the places-derive leaseholder" } else { "complete" },
                 report.cache_epoch,
+                report.operator_switches.read_only, report.operator_switches.accepting_users,
+                report.operator_switches.revision,
             ));
             b.push_str(&format!("<p>Each row is one process and job. Process heartbeats become stale after {} seconds. Job details refresh every {} seconds and on changes to job membership, restarts, state, errors, fleet-wide status or lease ownership. Details become stale when the heartbeat is stale or the details are over {} seconds old. Processes become eligible for pruning after 24 hours; at most 128 processes and 4,096 rows are shown.</p>", super::fleet_jobs::HEARTBEAT_STALE.num_seconds(), super::fleet_jobs::FULL_INTERVAL.as_secs(), super::fleet_jobs::DETAIL_STALE.num_seconds()));
             if let Some(cleanup) = &report.worlds_cleanup {

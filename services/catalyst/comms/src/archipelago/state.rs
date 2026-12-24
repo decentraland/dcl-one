@@ -6,6 +6,7 @@ use crate::archipelago::enforcement::Enforcement;
 use crate::archipelago::feed::{FeedCache, Outbox};
 use crate::archipelago::registry::PeersRegistry;
 use crate::deny_list::DenyList;
+use crate::gatekeeper::bus::NatsSubscription;
 use std::sync::Arc;
 
 crate::shared::send_sync_once! {
@@ -13,6 +14,8 @@ crate::shared::send_sync_once! {
         #[cfg(feature = "test-support")]
         pub ws_ping_gate: super::ws::assignment_test_support::PingGate,
         pub settings: Settings,
+        /// True for every configured connector candidate, including standbys between lease terms.
+        pub(super) primary: bool,
         pub sockets: Arc<tokio::sync::Semaphore>,
         /// Sockets that have not completed the handshake; released at the welcome.
         pub pending_handshakes: Arc<PendingHandshakes>,
@@ -20,12 +23,15 @@ crate::shared::send_sync_once! {
         pub pending_handshakes_per_ip: Arc<IpSlots>,
         pub sockets_per_ip: Arc<IpSlots>,
         pub handlers: Arc<tokio::sync::Semaphore>,
-        pub restart: tokio_util::sync::CancellationToken,
+        pub restart: Restart,
+        pub(super) upgrade_probe: tokio::sync::Mutex<Option<UpgradeProbe>>,
         pub enforcement: Arc<Enforcement>,
         pub statistics: Arc<crate::stats::Reader>,
-        pub(crate) _statistics_subscription: crate::gatekeeper::bus::NatsSubscription,
-        pub observations: super::observations::Observations,
+        pub(crate) _statistics_subscription: NatsSubscription,
+        /// Non-candidates retain these until connector shutdown.
+        pub(super) diagnostic_subscriptions: parking_lot::Mutex<Vec<NatsSubscription>>,
         pub started_at: std::time::Instant,
+        pub(super) started_unix_secs: u64,
         pub started: std::sync::atomic::AtomicBool,
         pub registry: Arc<PeersRegistry>,
         pub feed: Arc<FeedCache>,
@@ -47,10 +53,173 @@ crate::shared::send_sync_once! {
 
 pub type AppState = Arc<AppStateInner>;
 
+/// Fixed log categories only. Database diagnostics may contain private data.
+#[derive(Debug)]
+pub(super) enum RegistrationError {
+    TermClosed,
+    StaleGeneration,
+    DatabaseUnavailable,
+}
+
+pub(super) struct UpgradeProbe {
+    generation: i64,
+    stale: bool,
+    checked: tokio::time::Instant,
+}
+
 impl AppStateInner {
+    fn broker_ready(&self) -> bool {
+        !self.gatekeeper.bus.is_enabled() || self.gatekeeper.bus.is_ready()
+    }
+
+    /// Probe handlers check candidacy and listener readiness separately.
+    pub async fn connector_ready(&self) -> bool {
+        self.can_upgrade().await && self.broker_ready()
+    }
+
+    /// Coalesce unauthenticated requests and probes per term. An idle connection
+    /// can detect a takeover before the lease keeper notices. On pool pressure
+    /// rely on local cancellation. Registration always rechecks under lock.
+    pub(super) async fn can_upgrade(&self) -> bool {
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        if self.restart.is_cancelled() {
+            return false;
+        }
+        let Some(role) = self.gatekeeper.connector_term.get() else {
+            return true;
+        };
+        // Direct upgrades can race a gateway withdrawal. A leased owner
+        // requires the same broker readiness as its admission probe.
+        if !self.broker_ready() {
+            return false;
+        }
+        // Either wait below can outlive a broker connection. Only the SQL
+        // generation check is cached.
+        let still_ready = || !self.restart.is_cancelled() && self.broker_ready();
+        let mut cached = self.upgrade_probe.lock().await;
+        let Some(fence) = role.lock().clone() else {
+            return false;
+        };
+        let generation = fence.generation();
+        if let Some(probe) = cached.as_ref()
+            && probe.generation == generation
+            && (probe.stale || probe.checked.elapsed() < Duration::from_millis(200))
+        {
+            return !probe.stale && still_ready();
+        }
+        let stale = if let Some(mut conn) = self.gatekeeper.pool.try_acquire() {
+            matches!(
+                tokio::time::timeout(Duration::from_millis(200), fence.check(&mut conn)).await,
+                Ok(Err(error)) if error.is_fenced()
+            )
+        } else {
+            false
+        };
+        *cached = Some(UpgradeProbe {
+            generation,
+            stale,
+            checked: Instant::now(),
+        });
+        !stale && still_ready()
+    }
+
+    /// Keep the shared generation lock through synchronous registry insertion.
+    /// Dropping the read-only transaction releases it before any socket I/O.
+    pub(super) async fn lock_registration(
+        &self,
+    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, RegistrationError> {
+        let Some(role) = self.gatekeeper.connector_term.get() else {
+            return Ok(None);
+        };
+        let fence = role.lock().clone().ok_or(RegistrationError::TermClosed)?;
+        let mut tx = self
+            .gatekeeper
+            .pool
+            .begin()
+            .await
+            .map_err(|_| RegistrationError::DatabaseUnavailable)?;
+        fence.check(&mut tx).await.map_err(|error| match error {
+            crate::jobs::FenceError::Fenced { .. } => RegistrationError::StaleGeneration,
+            crate::jobs::FenceError::Database(_) => RegistrationError::DatabaseUnavailable,
+        })?;
+        Ok(Some(tx))
+    }
+
     /// The serve listener has started and has not begun draining.
     pub fn listener_ready(&self) -> bool {
-        self.started.load(std::sync::atomic::Ordering::Acquire) && !self.restart.is_cancelled()
+        self.started.load(std::sync::atomic::Ordering::Acquire) && !self.restart.shutting_down()
+    }
+}
+
+/// Whether the connector admits sockets, and the signal that closes the ones it holds.
+///
+/// A term is a span in which this process is the connector primary. It is cancelled when the
+/// term ends: upgrades are refused with 503 and every socket closes with 1012. Without a leased
+/// role there is one term, from startup to shutdown. With one, a term opens each time the
+/// process takes the role's lease and closes when it loses it. A new term opens only after the
+/// previous term's sockets are gone ([`super::begin_term`]), so a socket never outlives its term
+/// by reading the next one's signal.
+pub struct Restart {
+    shutdown: tokio_util::sync::CancellationToken,
+    term: parking_lot::Mutex<tokio_util::sync::CancellationToken>,
+}
+
+impl Default for Restart {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Restart {
+    /// One open term.
+    pub fn new() -> Self {
+        Self {
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            term: parking_lot::Mutex::new(tokio_util::sync::CancellationToken::new()),
+        }
+    }
+
+    /// No term is open, or the process is shutting down.
+    pub fn is_cancelled(&self) -> bool {
+        self.term.lock().is_cancelled()
+    }
+
+    /// Resolves when the term that is current at the call ends.
+    pub fn cancelled(&self) -> tokio_util::sync::WaitForCancellationFutureOwned {
+        self.term.lock().clone().cancelled_owned()
+    }
+
+    /// Process shutdown: ends the term for good.
+    pub fn cancel(&self) {
+        let term = self.term.lock();
+        self.shutdown.cancel();
+        term.cancel();
+    }
+
+    pub fn shutting_down(&self) -> bool {
+        self.shutdown.is_cancelled()
+    }
+
+    /// Ends the current term. A later [`Self::open_term`] starts another.
+    pub fn close_term(&self) {
+        self.term.lock().cancel();
+    }
+
+    /// Starts a term unless one is open or the process is shutting down.
+    pub fn open_term(&self) {
+        self.try_open_term(|| true);
+    }
+
+    /// Serialize fence publication and admission with permanent cancellation.
+    pub(super) fn try_open_term(&self, publish: impl FnOnce() -> bool) -> bool {
+        let mut term = self.term.lock();
+        if !term.is_cancelled() || self.shutdown.is_cancelled() || !publish() {
+            return false;
+        }
+        *term = tokio_util::sync::CancellationToken::new();
+        true
     }
 }
 

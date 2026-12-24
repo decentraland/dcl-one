@@ -14,7 +14,7 @@ export const LIVE_NOW_REFRESH_MS = 60_000;
 const LIVE_EVENTS_LIMIT = 20;
 const UPCOMING_LIMIT = 10;
 const UPCOMING_WINDOW_MS = 24 * 60 * 60_000;
-/** The source's All Events window: every active event, bucketed by day on the client. */
+/** The source's All Events window: one read of at most 200 active events, bucketed by day on the client; it pages no further. */
 export const CALENDAR_LIMIT = 200;
 /** A dated read pages one-time events at the list's own maximum. */
 export const DATED_PAGE_LIMIT = 500;
@@ -23,7 +23,7 @@ export const RECURRING_PAGE_LIMIT = 25;
 /** Each later page starts this many rows early: rows that end between two reads shift none past it unread. */
 export const PAGE_OVERLAP = 5;
 /**
- * The most pages one dated page request reads of each list, so a crafted `?from=&to=` costs the events API at most
+ * The most pages one dated page request reads of each list, so a dated link costs the events API at most
  * DATED_MAX_READS + RECURRING_MAX_READS calls (about 1,985 one-time and 165 recurring events). A list with more
  * fails the read, so the page shows the calendar unavailable rather than an incomplete one.
  */
@@ -127,6 +127,12 @@ async function readEveryPage(
   throw new CatalystError(`more events before ${params.to} than ${reads} pages hold`, "events");
 }
 
+/** The public directory of active events, using the calendar's overlap and visibility rules. */
+export async function fetchSitemapEvents(opts: GetOptions): Promise<Event[]> {
+  const events = await readEveryPage({ list: "active" }, 100, 10, opts);
+  return events.filter(isPublic);
+}
+
 /** Null when the events service does not know the id; an outage throws. */
 export async function fetchEventDetail(id: string, opts: GetOptions = {}): Promise<Event | null> {
   try {
@@ -158,7 +164,7 @@ export function readPlaceTarget(params: URLSearchParams): PlaceTarget | null {
   const world = params.get("world")?.trim().toLowerCase();
   if (world) {
     const name = world.endsWith(".eth") ? world : `${world}.dcl.eth`;
-    if (isEnsRealm(name)) return { world: name };
+    if (name.length <= 255 && isEnsRealm(name) && name.split(".").every(Boolean)) return { world: name };
   }
   const position = params.get("position")?.trim();
   if (position) {

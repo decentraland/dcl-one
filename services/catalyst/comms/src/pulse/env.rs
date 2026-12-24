@@ -16,6 +16,7 @@ use super::cluster::{
     DEFAULT_ID_PREFIX, DEFAULT_PASS_INTERVAL_MS, DEFAULT_SESSION_RETENTION_PASSES,
     format_cluster_id,
 };
+use super::geo::ContinentResolver;
 use super::handshake::MAX_TIMESTAMP_SKEW_MS;
 use super::hardening::{
     DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC, DEFAULT_INPUT_BURST,
@@ -32,6 +33,7 @@ use super::transport::webtransport::WtConfig;
 use super::transport::webtransport::config::{
     DEFAULT_MAX_DATAGRAM_BYTES, DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_SERVICE_TIMEOUT_MS,
 };
+use super::transport::webtransport::quic::check_pem;
 
 const DEFAULT_BIND: &str = "0.0.0.0:9000";
 const DEFAULT_WT_BIND: &str = "0.0.0.0:7743";
@@ -70,6 +72,14 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
         "required HTTPS moderator GET /bans endpoint (loopback HTTP permitted)",
     ),
     (
+        "PULSE_AVATAR_ADMISSION_URL",
+        "optional HTTPS Gatekeeper avatar admission endpoint; uses COMMS_MODERATOR_TOKEN (loopback HTTP permitted)",
+    ),
+    (
+        "REALM_NAME",
+        "additional public Genesis realm when avatar admission is enabled; use the same value as Gatekeeper",
+    ),
+    (
         "PULSE_BANS_POLL_INTERVAL_SECONDS",
         "positive ban poll interval (default 30)",
     ),
@@ -93,6 +103,10 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     (
         "PULSE_METRICS_BIND",
         "prometheus /metrics bind address (default 127.0.0.1:5005)",
+    ),
+    (
+        "PULSE_GEO_DB_DIR",
+        "folder with geo-whois-asn-country-ipv4-num.csv, geo-whois-asn-country-ipv6-num.csv and countryInfo.txt, which give the region (continent) label of pulse_peer_rtt_seconds; unset or blank leaves every peer's region unknown, and data that is unreadable, incomplete or malformed does the same after one warning at startup (default unset; the foundation-apis image sets it to its pinned copy)",
     ),
     (
         "PULSE_INPUT_MAX_HZ",
@@ -148,7 +162,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_AOI_MAX_RADIUS",
-        "player AoI cutoff in world units: peers between tier-1 and this get position-only updates, beyond it they are invisible; at most 800 (default 200)",
+        "player AoI cutoff in world units: peers between tier-1 and this get the tier-1 fields at the tier-2 interval, beyond it they are invisible; at most 800 (default 200)",
     ),
     (
         "PULSE_WT_ENABLED",
@@ -201,7 +215,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_NATS_URL",
-        "broker URL for the cluster feed; blank or unset leaves the tracker in stats-only mode, deriving clusters and reporting metrics while publishing nothing (default unset)",
+        "broker URL for the cluster feed and the statistics stream, which carries the native members even with clustering off; blank or unset leaves the tracker in stats-only mode, deriving clusters and reporting metrics while publishing nothing (default unset)",
     ),
     (
         "NATS_URL",
@@ -268,10 +282,11 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
 ];
 
 /// The URLs `NODE_POSTURE` holds to loopback and this node's own host.
-const POSTURE_CHECKED: [&str; 5] = [
+const POSTURE_CHECKED: [&str; 6] = [
     "PUBLIC_URL",
     "PULSE_ROOM_AUTHORITY_URL",
     "PULSE_BANS_URL",
+    "PULSE_AVATAR_ADMISSION_URL",
     "PULSE_NATS_URL",
     "NATS_URL",
 ];
@@ -318,144 +333,246 @@ pub fn validate_auth_requests(
     Ok(())
 }
 
-/// `catalyst pulse`: tracing, the Prometheus exporter, and the server assembled from the
-/// environment; returns when the loop ends.
+/// A Pulse without a deployment generation: reads the environment and runs until the loop ends.
 pub async fn run_from_env() -> anyhow::Result<()> {
-    run_from_env_with_generation_until(None, std::future::pending()).await
+    Startup::from_env()?.run(None, std::future::pending()).await
 }
 
-pub async fn run_from_env_with_generation_until(
-    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
-    shutdown: impl std::future::Future<Output = ()>,
-) -> anyhow::Result<()> {
-    validate_auth_requests(
-        std::env::var("PULSE_LEGACY_HANDSHAKE"),
-        std::env::var("PULSE_V4_ENABLED"),
-    )?;
-    let options = StartupOptions::from_lookup(&|key| std::env::var(key))?;
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .init();
-    refuse_outside_hosts(&|key| std::env::var(key).ok())?;
+/// Everything Pulse reads from its environment, checked before the process waits for its
+/// database: a wrong setting fails at once whatever state the database is in.
+pub struct Startup {
+    options: StartupOptions,
+    ban_poller: super::bans::BanPoller,
+    metrics_bind: std::net::SocketAddr,
+    bind: std::net::SocketAddr,
+    aoi: SpatialAreaOfInterestOptions,
+    geo_dir: Option<std::path::PathBuf>,
+    avatar_authority: Option<super::server::HttpAvatarAuthority>,
+    replay_state: ReplayState,
+    replay_entries_per_source: usize,
+    replay_entries_per_wallet: usize,
+    replay_entries_whitelisted: usize,
+    gameplay_limiter: GameplayRateLimiter,
+    scene_listeners: SceneListeners,
+    ip_limiter: super::ip_limiter::IpLimiterOptions,
+    flags: Option<super::flags::FlagsPoller>,
+    control_audience: Option<String>,
+    clusters: Option<ClusterOptions>,
+    feed: Option<NatsFeedOptions>,
+}
 
-    let ban_poller = super::bans::BanPoller::from_lookup(&|key| std::env::var(key).ok())?;
-    let metrics_bind = super::metrics::metrics_bind_from_env()?;
-    crate::metrics::install_prometheus_exporter(metrics_bind)?;
-    super::metrics::register_resync_seq_gap_series();
-    super::metrics::nats_connected(false);
-    tracing::info!(%metrics_bind, "pulse /metrics listening");
-    let bind = std::env::var("PULSE_BIND")
-        .unwrap_or_else(|_| DEFAULT_BIND.to_string())
-        .parse()?;
-    let wt = webtransport_config_from_env()?;
-    let aoi = aoi_options_from_env()?;
-    tracing::info!(
-        tier0 = aoi.tier0_radius,
-        tier1 = aoi.tier1_radius,
-        max = aoi.max_radius,
-        "player AoI radii"
-    );
-    let mut server = PulseServer::with_config(
-        PEER_SLOT_CAPACITY,
-        options.snapshot_history_capacity,
-        &options.simulation_steps_ms,
-        options.resync_with_delta,
-    );
-    server.max_admitted_connections = options.max_peers;
-    let tick_ms = u64::from(server.simulation.base_tick_ms);
-    server.ban_snapshots = Some(ban_poller.spawn());
-    let replay_state = replay_state_from(
-        env_value(
-            "PULSE_REPLAY_STATE_PATH",
-            std::env::var("PULSE_REPLAY_STATE_PATH"),
-        )?,
-        env_value(
-            "PULSE_REPLAY_STATE_DIR",
-            std::env::var("PULSE_REPLAY_STATE_DIR"),
-        )?,
-        env_value(
-            "PULSE_REPLAY_STATE_INITIALIZE",
-            std::env::var("PULSE_REPLAY_STATE_INITIALIZE"),
-        )?,
-    )?;
-    server.replay_policy =
-        open_replay_policy(&replay_state, chrono::Utc::now().timestamp_millis())?;
-    server.replay_policy.set_max_entries_per_source(env_or(
-        "PULSE_REPLAY_ENTRIES_PER_SOURCE",
-        DEFAULT_REPLAY_ENTRIES_PER_SOURCE,
-    )?);
-    server.replay_policy.set_max_entries_per_wallet(env_or(
-        "PULSE_REPLAY_ENTRIES_PER_WALLET",
-        DEFAULT_REPLAY_ENTRIES_PER_WALLET,
-    )?);
-    server.replay_policy.set_max_entries_whitelisted(env_or(
-        "PULSE_REPLAY_ENTRIES_WHITELISTED",
-        DEFAULT_REPLAY_ENTRIES_WHITELISTED,
-    )?);
-    tracing::info!("durable Pulse handshake replay protection enabled");
-    server.gameplay_limiter = GameplayRateLimiter::new(
-        env_or("PULSE_INPUT_MAX_HZ", DEFAULT_INPUT_MAX_HZ)?,
-        env_or("PULSE_INPUT_BURST", DEFAULT_INPUT_BURST)?,
-        env_or("PULSE_DISCRETE_RATE_PER_SEC", DEFAULT_DISCRETE_RATE_PER_SEC)?,
-        env_or("PULSE_DISCRETE_BURST", DEFAULT_DISCRETE_BURST)?,
-    );
-    server.aoi = SpatialAreaOfInterest::new(aoi);
-    apply_scene_listener_env(&mut server, &|key| std::env::var(key).ok())?;
-    let fallback = limiter_options_from_lookup(&|key| std::env::var(key).ok())?;
-    server.apply_ip_limiter_options(fallback.clone());
-    if let Some(url) = env_value("PULSE_FLAGS_URL", std::env::var("PULSE_FLAGS_URL"))? {
-        let (initial, receiver) = super::flags::FlagsPoller::new(&url, fallback)?
-            .start()
-            .await;
-        server.apply_ip_limiter_options(initial);
-        server.flag_snapshots = Some(receiver);
-    }
-    let control_audience = control_audience_from(
-        env_value(
-            "ARCHIPELAGO_CONTROL_V4_AUDIENCE",
-            std::env::var("ARCHIPELAGO_CONTROL_V4_AUDIENCE"),
-        )?,
-        env_value("PULSE_V4_AUDIENCE", std::env::var("PULSE_V4_AUDIENCE"))?,
-    )?;
-    if let Some(audience) = control_audience.as_deref() {
-        anyhow::ensure!(
-            generation
-                .as_ref()
-                .is_some_and(|authority| authority.binding().valid()
-                    && authority.binding().audience == audience
-                    && !authority.lost().is_cancelled()),
-            "configured Pulse requires the root's current deployment generation"
-        );
-    }
-    server.clusters =
-        clusters_from_env_with_generation(control_audience.as_deref(), generation.clone())?;
-    if let Some(clusters) = &server.clusters {
-        clusters.bind_identity(&mut server.identity);
-    }
-    let publisher = server
-        .clusters
-        .as_ref()
-        .map(|clusters| clusters.publisher());
-    let run = server.run_with_webtransport_until(bind, tick_ms, wt, shutdown);
-    let result = if let Some(authority) = &generation {
-        tokio::select! {
-            biased;
-            _ = authority.lost().cancelled() => Err(anyhow::anyhow!("Pulse deployment generation was revoked")),
-            result = run => result,
+impl Startup {
+    /// Reads and checks the environment, and starts tracing.
+    pub fn from_env() -> anyhow::Result<Self> {
+        validate_auth_requests(
+            std::env::var("PULSE_LEGACY_HANDSHAKE"),
+            std::env::var("PULSE_V4_ENABLED"),
+        )?;
+        let options = StartupOptions::from_lookup(&|key| std::env::var(key))?;
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .init();
+        let lookup = |key: &str| std::env::var(key).ok();
+        refuse_outside_hosts(&lookup)?;
+
+        let ban_poller = super::bans::BanPoller::from_lookup(&lookup)?;
+        let metrics_bind = super::metrics::metrics_bind_from_env()?;
+        let bind = std::env::var("PULSE_BIND")
+            .unwrap_or_else(|_| DEFAULT_BIND.to_string())
+            .parse()?;
+        // Only a check: `run` reads the certificate again, since it can be renewed during the wait.
+        if let Some(wt) = webtransport_config_from_env()? {
+            check_pem(&wt.cert_pem, &wt.key_pem)?;
         }
-    } else {
-        run.await
-    };
-    if let Some(authority) = &generation {
-        authority.lost().cancel();
+        let aoi = aoi_options_from_env()?;
+        let avatar_authority = match env_value(
+            "PULSE_AVATAR_ADMISSION_URL",
+            std::env::var("PULSE_AVATAR_ADMISSION_URL"),
+        )? {
+            Some(url) => {
+                let token = std::env::var("COMMS_MODERATOR_TOKEN").map_err(|_| {
+                    anyhow::anyhow!("avatar admission requires COMMS_MODERATOR_TOKEN")
+                })?;
+                let genesis = env_value("REALM_NAME", std::env::var("REALM_NAME"))?;
+                Some(super::server::HttpAvatarAuthority::new(
+                    &url, &token, genesis,
+                )?)
+            }
+            None => None,
+        };
+        let replay_state = replay_state_from(
+            env_value(
+                "PULSE_REPLAY_STATE_PATH",
+                std::env::var("PULSE_REPLAY_STATE_PATH"),
+            )?,
+            env_value(
+                "PULSE_REPLAY_STATE_DIR",
+                std::env::var("PULSE_REPLAY_STATE_DIR"),
+            )?,
+            env_value(
+                "PULSE_REPLAY_STATE_INITIALIZE",
+                std::env::var("PULSE_REPLAY_STATE_INITIALIZE"),
+            )?,
+        )?;
+        let ip_limiter = limiter_options_from_lookup(&lookup)?;
+        let flags = env_value("PULSE_FLAGS_URL", std::env::var("PULSE_FLAGS_URL"))?
+            .map(|url| super::flags::FlagsPoller::new(&url, ip_limiter.clone()))
+            .transpose()?;
+        Ok(Self {
+            options,
+            ban_poller,
+            metrics_bind,
+            bind,
+            aoi,
+            geo_dir: geo_dir_from(std::env::var("PULSE_GEO_DB_DIR")),
+            avatar_authority,
+            replay_state,
+            replay_entries_per_source: env_or(
+                "PULSE_REPLAY_ENTRIES_PER_SOURCE",
+                DEFAULT_REPLAY_ENTRIES_PER_SOURCE,
+            )?,
+            replay_entries_per_wallet: env_or(
+                "PULSE_REPLAY_ENTRIES_PER_WALLET",
+                DEFAULT_REPLAY_ENTRIES_PER_WALLET,
+            )?,
+            replay_entries_whitelisted: env_or(
+                "PULSE_REPLAY_ENTRIES_WHITELISTED",
+                DEFAULT_REPLAY_ENTRIES_WHITELISTED,
+            )?,
+            gameplay_limiter: GameplayRateLimiter::new(
+                env_or("PULSE_INPUT_MAX_HZ", DEFAULT_INPUT_MAX_HZ)?,
+                env_or("PULSE_INPUT_BURST", DEFAULT_INPUT_BURST)?,
+                env_or("PULSE_DISCRETE_RATE_PER_SEC", DEFAULT_DISCRETE_RATE_PER_SEC)?,
+                env_or("PULSE_DISCRETE_BURST", DEFAULT_DISCRETE_BURST)?,
+            ),
+            scene_listeners: SceneListeners::from_lookup(&lookup)?,
+            ip_limiter,
+            flags,
+            control_audience: control_audience_from(
+                env_value(
+                    "ARCHIPELAGO_CONTROL_V4_AUDIENCE",
+                    std::env::var("ARCHIPELAGO_CONTROL_V4_AUDIENCE"),
+                )?,
+                env_value("PULSE_V4_AUDIENCE", std::env::var("PULSE_V4_AUDIENCE"))?,
+            )?,
+            clusters: cluster_options_from_env()?,
+            feed: nats_feed_options_from_env()?,
+        })
     }
-    if let Some(publisher) = publisher {
-        publisher.shutdown().await;
+
+    /// The deployment audience whose generation this process must hold.
+    pub fn control_audience(&self) -> Option<&str> {
+        self.control_audience.as_deref()
     }
-    result
+
+    /// Starts `/metrics`, assembles the server and serves players until `shutdown`, or until
+    /// `generation` is lost.
+    pub async fn run(
+        self,
+        generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) -> anyhow::Result<()> {
+        if let Some(audience) = self.control_audience.as_deref() {
+            anyhow::ensure!(
+                generation
+                    .as_ref()
+                    .is_some_and(|authority| authority.binding().valid()
+                        && authority.binding().audience == audience
+                        && !authority.lost().is_cancelled()),
+                "configured Pulse requires the root's current deployment generation"
+            );
+        }
+        let (metrics_bind, aoi) = (self.metrics_bind, self.aoi);
+        let wt = webtransport_config_from_env()?;
+        crate::metrics::install_prometheus_exporter(metrics_bind)?;
+        super::metrics::register_all_series();
+        super::metrics::nats_connected(false);
+        tracing::info!(%metrics_bind, "pulse /metrics listening");
+        tracing::info!(
+            tier0 = aoi.tier0_radius,
+            tier1 = aoi.tier1_radius,
+            max = aoi.max_radius,
+            "player AoI radii"
+        );
+        let mut server = PulseServer::with_config(
+            PEER_SLOT_CAPACITY,
+            self.options.snapshot_history_capacity,
+            &self.options.simulation_steps_ms,
+            self.options.resync_with_delta,
+        );
+        if let Some(authority) = self.avatar_authority {
+            server = server.with_avatar_authority(Arc::new(authority));
+        }
+        server.max_admitted_connections = self.options.max_peers;
+        let tick_ms = u64::from(server.simulation.base_tick_ms);
+        server.ban_snapshots = Some(self.ban_poller.spawn());
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        server.replay_policy = open_replay_policy(&self.replay_state, now_ms)?;
+        let replay = &mut server.replay_policy;
+        replay.set_max_entries_per_source(self.replay_entries_per_source);
+        replay.set_max_entries_per_wallet(self.replay_entries_per_wallet);
+        replay.set_max_entries_whitelisted(self.replay_entries_whitelisted);
+        tracing::info!("durable Pulse handshake replay protection enabled");
+        server.gameplay_limiter = self.gameplay_limiter;
+        server.aoi = SpatialAreaOfInterest::new(aoi);
+        if let Some(dir) = self.geo_dir {
+            let continents =
+                tokio::task::spawn_blocking(move || ContinentResolver::load_or_empty(&dir)).await?;
+            server.set_continent_resolver(continents);
+        }
+        self.scene_listeners.apply(&mut server);
+        server.apply_ip_limiter_options(self.ip_limiter);
+        if let Some(flags) = self.flags {
+            let (initial, receiver) = flags.start().await;
+            server.apply_ip_limiter_options(initial);
+            server.flag_snapshots = Some(receiver);
+        }
+        let feed = self.feed;
+        server.clusters = match self.clusters {
+            Some(options) => Some(ClusterTracker::new(
+                options,
+                ENET_CAPACITY + WT_CAPACITY,
+                cluster_feed(
+                    feed.clone(),
+                    self.control_audience.as_deref(),
+                    generation.clone(),
+                )?,
+            )),
+            None => None,
+        };
+        if let Some(clusters) = &server.clusters {
+            clusters.bind_identity(&mut server.identity);
+        }
+        let cluster_publisher = server
+            .clusters
+            .as_ref()
+            .map(|clusters| clusters.publisher());
+        server.population =
+            population_publisher(cluster_publisher.clone(), feed.is_some(), || {
+                Ok(feed.map(|options| population_feed(options, generation.clone())))
+            })?;
+        let publisher = cluster_publisher.or_else(|| server.population.clone());
+        let run = server.run_with_webtransport_until(self.bind, tick_ms, wt, shutdown);
+        let result = if let Some(authority) = &generation {
+            tokio::select! {
+                biased;
+                _ = authority.lost().cancelled() => Err(anyhow::anyhow!("Pulse deployment generation was revoked")),
+                result = run => result,
+            }
+        } else {
+            run.await
+        };
+        if let Some(authority) = &generation {
+            authority.lost().cancel();
+        }
+        if let Some(publisher) = publisher {
+            publisher.shutdown().await;
+        }
+        result
+    }
 }
 
 /// Where the consumed-handshake journal lives.
@@ -651,23 +768,39 @@ fn listener_wallets_from(
     Ok(wallets)
 }
 
-/// The scene-listener allow-list, exempt hosts and grant signers `run_from_env` gives the server.
+/// The scene-listener allow-list, exempt hosts and grant signers.
+struct SceneListeners {
+    hosts: std::collections::HashSet<String>,
+    listeners: std::collections::HashSet<String>,
+}
+
+impl SceneListeners {
+    fn from_lookup(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let hosts = listener_wallets_from(env, "AUTHORITATIVE_SERVER_ADDRESS")?;
+        let mut listeners = listener_wallets_from(env, "PULSE_SCENE_LISTENER_WALLETS")?;
+        listeners.extend(hosts.iter().cloned());
+        if listeners.is_empty() {
+            tracing::warn!(
+                "PULSE_SCENE_LISTENER_WALLETS and AUTHORITATIVE_SERVER_ADDRESS are unset; scene listeners are refused"
+            );
+        }
+        Ok(Self { hosts, listeners })
+    }
+
+    fn apply(self, server: &mut PulseServer) {
+        server.scene_listener_wallets = Some(self.listeners);
+        // the host key also signs scene-listener grants
+        server.scene_listener_grant_signers.clone_from(&self.hosts);
+        server.authoritative_listener_wallets = self.hosts;
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn apply_scene_listener_env(
     server: &mut PulseServer,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> anyhow::Result<()> {
-    let hosts = listener_wallets_from(env, "AUTHORITATIVE_SERVER_ADDRESS")?;
-    let mut listeners = listener_wallets_from(env, "PULSE_SCENE_LISTENER_WALLETS")?;
-    listeners.extend(hosts.iter().cloned());
-    if listeners.is_empty() {
-        tracing::warn!(
-            "PULSE_SCENE_LISTENER_WALLETS and AUTHORITATIVE_SERVER_ADDRESS are unset; scene listeners are refused"
-        );
-    }
-    server.scene_listener_wallets = Some(listeners);
-    // the host key also signs scene-listener grants
-    server.scene_listener_grant_signers.clone_from(&hosts);
-    server.authoritative_listener_wallets = hosts;
+    SceneListeners::from_lookup(env)?.apply(server);
     Ok(())
 }
 
@@ -756,13 +889,11 @@ fn cluster_id_prefix_from(raw: Result<String, VarError>) -> anyhow::Result<Strin
     Ok(prefix)
 }
 
-/// The cluster tracker, or `None` when clustering is off entirely -- which leaves every cluster
-/// path out of the server loop rather than running a tracker that publishes nothing. Publishing
-/// nothing is the separate, and far more common, stats-only mode: clustering on with no broker URL.
-fn clusters_from_env_with_generation(
-    control_audience: Option<&str>,
-    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
-) -> anyhow::Result<Option<ClusterTracker>> {
+/// The cluster tracker's options, or `None` when clustering is off entirely -- which leaves every
+/// cluster path out of the server loop rather than running a tracker that publishes nothing.
+/// Publishing nothing is the separate, and far more common, stats-only mode: clustering on with no
+/// broker URL.
+fn cluster_options_from_env() -> anyhow::Result<Option<ClusterOptions>> {
     if !env_bool_or("PULSE_CLUSTERS_ENABLED", DEFAULT_CLUSTERS_ENABLED)? {
         tracing::info!("peer clustering disabled");
         return Ok(None);
@@ -788,11 +919,7 @@ fn clusters_from_env_with_generation(
         id_prefix = %options.id_prefix,
         "peer clustering enabled"
     );
-    Ok(Some(ClusterTracker::new(
-        options,
-        ENET_CAPACITY + WT_CAPACITY,
-        cluster_feed_from_env_with_generation(control_audience, generation)?,
-    )))
+    Ok(Some(options))
 }
 
 /// The deployed build's commit, which is what a discovery consumer tells deployments apart by.
@@ -818,15 +945,13 @@ fn nats_url_from_env() -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-fn cluster_feed_from_env_with_generation(
-    control_audience: Option<&str>,
-    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
-) -> anyhow::Result<Arc<dyn ClusterFeedPublisher>> {
+/// The feed options both Pulse feeds read from the environment, `None` without a broker: the
+/// cluster feed and the statistics-only feed differ only in `statistics_only`.
+fn nats_feed_options_from_env() -> anyhow::Result<Option<NatsFeedOptions>> {
     let Some(url) = nats_url_from_env()? else {
-        tracing::info!("cluster feed in stats-only mode: no broker URL set");
-        return Ok(Arc::new(NoopClusterFeedPublisher));
+        return Ok(None);
     };
-    let options = NatsFeedOptions {
+    Ok(Some(NatsFeedOptions {
         url,
         server_name: env_or("PULSE_NATS_SERVER_NAME", DEFAULT_SERVER_NAME.to_string())?,
         commit_hash: commit_hash_from_env(),
@@ -835,6 +960,18 @@ fn cluster_feed_from_env_with_generation(
             DEFAULT_DISCOVERY_INTERVAL_MS,
         )?,
         capacity: env_or("PULSE_NATS_CHANNEL_CAPACITY", DEFAULT_CHANNEL_CAPACITY)?,
+        statistics_only: false,
+    }))
+}
+
+fn cluster_feed(
+    options: Option<NatsFeedOptions>,
+    control_audience: Option<&str>,
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+) -> anyhow::Result<Arc<dyn ClusterFeedPublisher>> {
+    let Some(options) = options else {
+        tracing::info!("cluster feed in stats-only mode: no broker URL set");
+        return Ok(Arc::new(NoopClusterFeedPublisher));
     };
     if options.capacity == 0 {
         tracing::warn!(
@@ -856,6 +993,37 @@ fn cluster_feed_from_env_with_generation(
         tracing::info!(%audience, "control position clustering enabled");
     }
     Ok(Arc::new(feed))
+}
+
+/// Where the member pass publishes: the cluster feed when clustering runs, else a feed of its
+/// own (`statistics_only`), and nothing without a broker.
+fn population_publisher(
+    clusters: Option<Arc<dyn ClusterFeedPublisher>>,
+    broker_configured: bool,
+    statistics_only: impl FnOnce() -> anyhow::Result<Option<Arc<dyn ClusterFeedPublisher>>>,
+) -> anyhow::Result<Option<Arc<dyn ClusterFeedPublisher>>> {
+    if !broker_configured {
+        return Ok(None);
+    }
+    match clusters {
+        Some(clusters) => Ok(Some(clusters)),
+        None => statistics_only(),
+    }
+}
+
+/// The feed of a Pulse with a broker but no clustering: the statistics stream and nothing else,
+/// so clustering off silences no count. Assignments, lookups, topology and discovery stay what
+/// they are with clustering off: not served.
+fn population_feed(
+    options: NatsFeedOptions,
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+) -> Arc<dyn ClusterFeedPublisher> {
+    let options = NatsFeedOptions {
+        statistics_only: true,
+        ..options
+    };
+    tracing::info!(server_name = %options.server_name, "statistics stream publishing without clustering");
+    Arc::new(NatsClusterFeed::spawn_with_generation(options, generation))
 }
 
 fn env_bool(key: &str) -> anyhow::Result<bool> {
@@ -905,6 +1073,25 @@ where
     parse_or(key, env_value(key, std::env::var(key))?, default)
 }
 
+/// The folder `PULSE_GEO_DB_DIR` names, trimmed; `None` when it is unset, blank or not valid UTF-8.
+/// Bad region configuration never stops startup: a value that cannot be read logs one warning and
+/// every region reads `unknown`.
+fn geo_dir_from(raw: Result<String, VarError>) -> Option<std::path::PathBuf> {
+    match raw {
+        Ok(value) => Some(value.trim())
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from),
+        Err(VarError::NotPresent) => None,
+        Err(VarError::NotUnicode(value)) => {
+            tracing::warn!(
+                value = %value.to_string_lossy(),
+                "PULSE_GEO_DB_DIR is not valid UTF-8; peer region data not loaded, every peer's region reads unknown"
+            );
+            None
+        }
+    }
+}
+
 /// Unset is the default; a value that is not UTF-8 fails startup naming the key, because reading
 /// it as unset would swap an operator's explicit setting for the default without a trace.
 fn env_value(key: &str, raw: Result<String, VarError>) -> anyhow::Result<Option<String>> {
@@ -952,6 +1139,38 @@ fn read_pem(inline_key: &str, path_key: &str) -> anyhow::Result<Option<String>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_member_pass_publishes_whenever_a_broker_is_configured_with_or_without_clustering() {
+        use crate::pulse::cluster::feed::RecordingClusterFeed;
+        let own: Arc<dyn ClusterFeedPublisher> = Arc::new(RecordingClusterFeed::default());
+        let clustering: Arc<dyn ClusterFeedPublisher> = Arc::new(RecordingClusterFeed::default());
+        // Clustering off, broker set: a feed of its own, built only now.
+        let chosen = population_publisher(None, true, || Ok(Some(own.clone())))
+            .unwrap()
+            .expect("clustering off still publishes the members");
+        assert!(Arc::ptr_eq(&chosen, &own));
+        // Clustering on, broker set: the cluster feed carries them, and no second feed is built.
+        let chosen = population_publisher(Some(clustering.clone()), true, || {
+            panic!("a second feed would open a second connection")
+        })
+        .unwrap()
+        .unwrap();
+        assert!(Arc::ptr_eq(&chosen, &clustering));
+        // No broker: no member pass, whatever clustering does.
+        for clusters in [None, Some(clustering.clone())] {
+            assert!(
+                population_publisher(clusters, false, || panic!("no broker, no feed"))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            population_publisher(None, true, || Ok(None))
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn cluster_id_prefix_keeps_worst_case_island_rooms_valid() {
@@ -1708,6 +1927,20 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_region_data_folder_is_trimmed_and_a_bad_value_does_not_stop_startup() {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            geo_dir_from(Ok("  /data/geo \n".into())),
+            Some(std::path::PathBuf::from("/data/geo"))
+        );
+        assert_eq!(geo_dir_from(Ok(" \t".into())), None);
+        assert_eq!(geo_dir_from(Err(VarError::NotPresent)), None);
+        let raw = std::ffi::OsString::from_vec(vec![b'/', 0xff]);
+        assert_eq!(geo_dir_from(Err(VarError::NotUnicode(raw))), None);
     }
 
     #[cfg(unix)]

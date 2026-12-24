@@ -18,5 +18,5 @@ const fieldSize = instance.getEnum('size', {
 export default {
   example: figma.tsx`<SearchBar appearance="semiTransparent" fieldSize="${fieldSize}" label="Search" placeholder="Search" value={value} onValueChange={setValue} onClear={clear} leading={<GeneralSearch />} />`,
   imports: ["import { GeneralSearch, SearchBar } from '@dcl/one-ui'"],
-  id: 'search-bar-semi-transparent'
+  id: 'searchbar-semi-transparent'
 }

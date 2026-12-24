@@ -11,7 +11,7 @@ use texture_camera::CameraLayers;
 
 use crate::{
     animate::{ActiveEmote, EmoteProp},
-    find_bone,
+    find_bones,
     pause_hidden::PausedAnimation,
     two_bone_ik::solve_two_bone,
     AvatarShape,
@@ -22,7 +22,7 @@ use crate::{
 /// interact with world geometry — skip foot IK for them.
 const WORLD_CAMERA_LAYER: u32 = 0;
 
-fn is_display_only(layers: Option<&CameraLayers>) -> bool {
+pub(super) fn is_display_only(layers: Option<&CameraLayers>) -> bool {
     layers.is_some_and(|l| !l.0.contains(&WORLD_CAMERA_LAYER))
 }
 
@@ -33,7 +33,10 @@ impl Plugin for FootIkPlugin {
         app.init_resource::<FootIkConfig>();
         app.add_systems(
             PostUpdate,
-            (cache_foot_ik_rig, apply_foot_ik)
+            (
+                cache_foot_ik_rig.before(crate::remote_ik::rank),
+                apply_foot_ik.after(crate::remote_ik::rank),
+            )
                 .chain()
                 .in_set(PostUpdateSets::InverseKinematics),
         );
@@ -163,13 +166,21 @@ pub(crate) fn cache_foot_ik_rig(
         if is_display_only(layers) {
             continue;
         }
-        let hips = find_bone(avatar, "avatar_hips", &children_q, &name_q, &props_q);
-        let lu = find_bone(avatar, "avatar_leftupleg", &children_q, &name_q, &props_q);
-        let ll = find_bone(avatar, "avatar_leftleg", &children_q, &name_q, &props_q);
-        let lf = find_bone(avatar, "avatar_leftfoot", &children_q, &name_q, &props_q);
-        let ru = find_bone(avatar, "avatar_rightupleg", &children_q, &name_q, &props_q);
-        let rl = find_bone(avatar, "avatar_rightleg", &children_q, &name_q, &props_q);
-        let rf = find_bone(avatar, "avatar_rightfoot", &children_q, &name_q, &props_q);
+        let [hips, lu, ll, lf, ru, rl, rf] = find_bones(
+            avatar,
+            [
+                "avatar_hips",
+                "avatar_leftupleg",
+                "avatar_leftleg",
+                "avatar_leftfoot",
+                "avatar_rightupleg",
+                "avatar_rightleg",
+                "avatar_rightfoot",
+            ],
+            &children_q,
+            &name_q,
+            &props_q,
+        );
 
         if let (Some(hips), Some(lu), Some(ll), Some(lf), Some(ru), Some(rl), Some(rf)) =
             (hips, lu, ll, lf, ru, rl, rf)
@@ -254,7 +265,8 @@ struct LegPlan {
 #[derive(Default, Clone, Copy)]
 struct LegEngState {
     /// Per-leg engagement, ramped over `engage_transition_seconds` toward
-    /// 1.0 while `reach_ok` and 0.0 otherwise.
+    /// 1.0 while `reach_ok` and 0.0 otherwise; set straight from the ground on
+    /// the first solved frame after a zero-weight skip.
     engaged: f32,
     /// Last frame's final foot Y *relative to the avatar root* after the
     /// velocity limit. Tracking the avatar-relative offset means continuous
@@ -269,6 +281,10 @@ struct LegEngState {
 struct FootIkRuntime {
     /// Animation-driven IK strength, ramped toward 1.0 while in an idle pose.
     anim_w: f32,
+    /// Whether the avatar took the zero-weight early return since its last active frame.
+    /// Distinguishes resuming idle after walking (snap `engaged` to `target_eng`) from initial
+    /// spawn directly into idle (ramp `engaged` smoothly from `0.0`).
+    skipped_inactive_frame: bool,
     /// Per-leg engagement + rate-limited final-Y state.
     legs: [LegEngState; 2],
 }
@@ -323,7 +339,7 @@ fn read_avatar_globals(
 
 fn apply_foot_ik(
     config: Res<FootIkConfig>,
-    time: Res<Time>,
+    clock: crate::PoseClock,
     mut avatars: Query<
         (
             Entity,
@@ -332,6 +348,7 @@ fn apply_foot_ik(
             &mut FootIkRuntime,
             Option<&CameraLayers>,
             Has<PausedAnimation>,
+            Option<&crate::remote_ik::RemoteIk>,
         ),
         With<AvatarShape>,
     >,
@@ -346,16 +363,15 @@ fn apply_foot_ik(
 ) {
     if !config.enabled {
         // Reset all per-avatar runtime state so re-enabling doesn't pop in.
-        for (_, _, _, mut runtime, _, _) in &mut avatars {
+        for (_, _, _, mut runtime, ..) in &mut avatars {
             *runtime = FootIkRuntime::default();
         }
         return;
     }
     *log_tick = log_tick.wrapping_add(1);
     let log_now = *log_tick % 60 == 1;
-    let dt = time.delta_secs();
 
-    for (avatar_ent, rig, active_emote, mut runtime, layers, paused) in &mut avatars {
+    for (avatar_ent, rig, active_emote, mut runtime, layers, paused, remote) in &mut avatars {
         // Display-only avatars (booth/portrait/secondary cameras) shouldn't
         // raycast against world geometry. cache_foot_ik_rig already strips
         // their FootIkRig, but gate here too in case the layers flipped this
@@ -366,10 +382,46 @@ fn apply_foot_ik(
             *runtime = FootIkRuntime::default();
             continue;
         }
+
+        let Some(dt) = clock.delta(avatar_ent) else {
+            continue;
+        };
+
+        // Animation-driven IK strength: ramp toward 1.0 while the active emote
+        // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
+        // declared transition_seconds. An absent emote or lost IK slot ramps out.
+        let target = active_emote
+            .filter(|_| remote.is_none_or(|r| r.selected))
+            .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
+            .unwrap_or(0.0);
+        let cur_w = runtime.anim_w;
+        let transition = active_emote
+            .map(|e| e.transition_seconds())
+            .unwrap_or(config.min_transition_seconds)
+            .max(config.min_transition_seconds);
+        let next_w = if target > cur_w {
+            (cur_w + dt / transition).min(target)
+        } else {
+            (cur_w - dt / transition).max(target)
+        };
+        // While the weight is zero and not rising the legs are not solved. The first
+        // solved frame after that sets `engaged` straight from the ground; clearing it
+        // here also restarts the foot's velocity limit on that frame.
+        if next_w <= 1e-4 && target == 0.0 {
+            runtime.anim_w = next_w;
+            runtime.skipped_inactive_frame = true;
+            for leg in &mut runtime.legs {
+                leg.engaged = 0.0;
+            }
+            continue;
+        }
+        let w_anim = next_w;
         // Phase 1: fresh globals (see `read_avatar_globals`).
         let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
             continue;
         };
+        runtime.anim_w = w_anim;
+        let resumed_after_skip = std::mem::replace(&mut runtime.skipped_inactive_frame, false);
         let avatar_global = g.avatar;
         // Scale world-unit thresholds by the avatar's Y scale so a non-unit
         // avatar (e.g. shrunk/grown via wearable or emote) still plants its
@@ -378,23 +430,6 @@ fn apply_foot_ik(
         // pelvis-drop math don't need any scale fixup — only these tuned
         // thresholds do. Y-scale only: shear isn't expected on avatars.
         let s = avatar_global.compute_transform().scale.y.abs().max(1e-3);
-
-        // Animation-driven IK strength: ramp toward 1.0 while the active emote
-        // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
-        // declared transition_seconds. No active emote → ramp out.
-        let target = active_emote
-            .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
-            .unwrap_or(0.0);
-        let transition = active_emote
-            .map(|e| e.transition_seconds())
-            .unwrap_or(config.min_transition_seconds)
-            .max(config.min_transition_seconds);
-        runtime.anim_w = if target > runtime.anim_w {
-            (runtime.anim_w + dt / transition).min(target)
-        } else {
-            (runtime.anim_w - dt / transition).max(target)
-        };
-        let w_anim = runtime.anim_w;
 
         // Bound the raycasts to scenes containing *this* avatar's position, plus the ground
         // outside any scene.
@@ -451,7 +486,9 @@ fn apply_foot_ik(
                 Some(p) if p.reach_ok => 1.0,
                 _ => 0.0,
             };
-            state.engaged = if target_eng > state.engaged {
+            state.engaged = if resumed_after_skip {
+                target_eng
+            } else if target_eng > state.engaged {
                 (state.engaged + eng_step).min(target_eng)
             } else {
                 (state.engaged - eng_step).max(target_eng)
@@ -755,3 +792,303 @@ fn compute_leg_ik(
         foot_local_rot,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        update_world::mesh_collider::ColliderId,
+    };
+
+    use super::*;
+
+    pub(super) fn idle_emote() -> ActiveEmote {
+        let mut emote = ActiveEmote::default();
+        emote.urn = collectibles::EmoteUrn::new("idle").unwrap();
+        emote
+    }
+
+    fn foot_ik_test_app() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins((
+            crate::remote_ik::RemoteIkPlugin,
+            crate::pause_hidden::PauseHiddenAvatarsPlugin,
+        ))
+        .init_resource::<common::structs::AppConfig>()
+        .insert_resource(crate::remote_ik::IkLimit(1))
+        .init_resource::<FootIkConfig>()
+        .init_resource::<Time>()
+        .init_resource::<ScenePointers>()
+        .init_resource::<LiveScenes>()
+        .init_resource::<PortableScenes>()
+        .add_systems(
+            PostUpdate,
+            (
+                cache_foot_ik_rig.before(crate::remote_ik::rank),
+                apply_foot_ik.after(crate::remote_ik::rank),
+            )
+                .chain()
+                .in_set(PostUpdateSets::InverseKinematics),
+        );
+
+        // Floor boxes 10 m wide around x = 0 and x = 100. The first has its top at y = 0.15 so
+        // IK bends the legs; the second at y = -0.43, which the raycast hits and the legs
+        // cannot reach.
+        let mut col_data = SceneColliderData::default();
+        let group = Group::from_bits_truncate(GROUND_COLLISION_MASK);
+        for (index, (x, top)) in [(0.0, 0.15), (100.0, -0.43)].into_iter().enumerate() {
+            let floor = ColliderBuilder::cuboid(5.0, 0.5, 5.0)
+                .translation(Vec3::new(x, top - 0.5, 0.0).as_dvec3().into())
+                .collision_groups(InteractionGroups::new(
+                    group,
+                    group,
+                    InteractionTestMode::And,
+                ))
+                .build();
+            col_data.set_collider(
+                &ColliderId::new(dcl_component::SceneEntityId::new(10, 0), None, index as u32),
+                floor,
+                None,
+            );
+        }
+        app.world_mut().spawn((GlobalGroundCollider, col_data));
+
+        let root = app
+            .world_mut()
+            .spawn((
+                AvatarShape(Default::default()),
+                idle_emote(),
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let hips = app
+            .world_mut()
+            .spawn((
+                Name::new("Avatar_Hips"),
+                Transform::from_xyz(0.0, 0.9, 0.0),
+                GlobalTransform::default(),
+                ChildOf(root),
+            ))
+            .id();
+        let mut spawn_leg = |side: &str, x: f32| {
+            let upper = app
+                .world_mut()
+                .spawn((
+                    Name::new(format!("Avatar_{side}UpLeg")),
+                    Transform::from_xyz(x, 0.0, 0.0),
+                    GlobalTransform::default(),
+                    ChildOf(hips),
+                ))
+                .id();
+            let lower = app
+                .world_mut()
+                .spawn((
+                    Name::new(format!("Avatar_{side}Leg")),
+                    Transform::from_xyz(0.0, -0.45, -0.05),
+                    GlobalTransform::default(),
+                    ChildOf(upper),
+                ))
+                .id();
+            app.world_mut().spawn((
+                Name::new(format!("Avatar_{side}Foot")),
+                Transform::from_xyz(0.0, -0.35, 0.05),
+                GlobalTransform::default(),
+                ChildOf(lower),
+            ));
+            lower
+        };
+        let left_knee = spawn_leg("Left", -0.1);
+        let _right_knee = spawn_leg("Right", 0.1);
+
+        (app, root, left_knee)
+    }
+
+    fn step(app: &mut App, dt_secs: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(dt_secs));
+        app.update();
+    }
+
+    fn fading_remote_feet() -> (App, Entity, Entity, f32) {
+        use common::structs::{ForeignAvatar, PrimaryCamera};
+        let (mut app, root, _) = foot_ik_test_app();
+        app.world_mut().entity_mut(root).insert(ForeignAvatar);
+        for x in [18., 19.] {
+            app.world_mut().spawn((
+                ForeignAvatar,
+                crate::head_ik::test_rig(),
+                GlobalTransform::from_xyz(x, 0., 0.),
+            ));
+        }
+        let camera = app
+            .world_mut()
+            .spawn((PrimaryCamera::default(), Transform::default()))
+            .id();
+        for _ in 0..6 {
+            step(&mut app, 0.1);
+        }
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_xyz(12., 0., 0.));
+        step(&mut app, 0.025);
+        let fading = weight(&app, root);
+        assert!(fading > 0. && fading < 1.);
+        (app, root, camera, fading)
+    }
+
+    fn weight(app: &App, root: Entity) -> f32 {
+        app.world().get::<FootIkRuntime>(root).unwrap().anim_w
+    }
+
+    #[test]
+    fn feet_reverse_mid_fade_on_return() {
+        let (mut app, root, camera, fading) = fading_remote_feet();
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::default());
+        step(&mut app, 0.01);
+        assert!(weight(&app, root) > fading && weight(&app, root) < 1.);
+    }
+
+    #[test]
+    fn feet_reverse_mid_fade_with_unlimited_ik() {
+        let (mut app, root, _, fading) = fading_remote_feet();
+        app.world_mut()
+            .resource_mut::<crate::remote_ik::IkLimit>()
+            .0 = 0;
+        step(&mut app, 0.01);
+        assert!(weight(&app, root) > fading && weight(&app, root) < 1.);
+    }
+
+    #[test]
+    fn feet_reset_on_rebuild_mid_fade() {
+        let (mut app, root, _, _) = fading_remote_feet();
+        app.world_mut()
+            .entity_mut(root)
+            .remove::<(FootIkRig, FootIkRuntime)>();
+        step(&mut app, 0.01);
+        assert_eq!(weight(&app, root), 0.);
+    }
+
+    #[test]
+    fn feet_reset_when_hidden_mid_fade() {
+        let (mut app, root, _, _) = fading_remote_feet();
+        crate::pause_hidden::tests::spawn_build(&mut app, root, InheritedVisibility::HIDDEN);
+        step(&mut app, 0.01);
+        assert!(app.world().get::<PausedAnimation>(root).is_some());
+        assert_eq!(weight(&app, root), 0.);
+    }
+
+    #[test]
+    fn feet_reverse_on_camera_loss_mid_fade() {
+        let (mut app, root, camera, fading) = fading_remote_feet();
+        app.world_mut().despawn(camera);
+        step(&mut app, 0.01);
+        assert!(weight(&app, root) > fading && weight(&app, root) < 1.);
+    }
+
+    #[test]
+    fn remote_feet_resume_from_rest_when_the_camera_returns() {
+        let (mut app, root, camera, _) = fading_remote_feet();
+        for _ in 0..5 {
+            step(&mut app, 0.1);
+        }
+        assert_eq!(weight(&app, root), 0.);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::default());
+        step(&mut app, 0.025);
+        assert!(weight(&app, root) > 0. && weight(&app, root) < 1.);
+    }
+
+    #[test]
+    fn apply_foot_ik_ramps_on_spawn_skips_while_walking_and_resumes_cleanly() {
+        let (mut app, avatar, left_knee) = foot_ik_test_app();
+
+        // Spawning straight into idle over reachable ground ramps the legs' engagement in
+        // (0.2 after this frame), so the knee bends only part of the way.
+        step(&mut app, 0.1);
+        let spawn_bend = knee_bend(&app, left_knee);
+        assert!(
+            spawn_bend > 1e-3,
+            "active idle IK should bend the knee toward the raised floor"
+        );
+
+        // Walk (non-idle) until the weight reaches 0: the skipped frames write no bone.
+        app.world_mut().entity_mut(avatar).remove::<ActiveEmote>();
+        step(&mut app, 0.1);
+        step(&mut app, 0.1);
+        app.world_mut()
+            .get_mut::<Transform>(left_knee)
+            .unwrap()
+            .rotation = Quat::IDENTITY;
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<Transform>(left_knee).unwrap().rotation,
+            Quat::IDENTITY,
+            "zero-weight walking frame must not write leg bone rotations"
+        );
+
+        // Move over ground the legs cannot reach and resume idle: the legs stay unbent.
+        app.world_mut()
+            .get_mut::<Transform>(avatar)
+            .unwrap()
+            .translation = Vec3::new(100.0, 0.0, 0.0);
+        app.world_mut().entity_mut(avatar).insert(idle_emote());
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<Transform>(left_knee).unwrap().rotation,
+            Quat::IDENTITY,
+        );
+
+        // Walk back to zero weight, return over reachable ground, and resume idle: engagement is
+        // set from the ground at once, so the knee bends further than on spawn.
+        app.world_mut().entity_mut(avatar).remove::<ActiveEmote>();
+        step(&mut app, 0.1);
+        step(&mut app, 0.1);
+        app.world_mut()
+            .get_mut::<Transform>(avatar)
+            .unwrap()
+            .translation = Vec3::ZERO;
+        app.world_mut().entity_mut(avatar).insert(idle_emote());
+        step(&mut app, 0.1);
+        assert!(
+            knee_bend(&app, left_knee) > 2.0 * spawn_bend,
+            "resuming idle after walking must not ramp engagement in again"
+        );
+    }
+
+    #[test]
+    fn held_feet_wait_for_the_accumulated_pose_time() {
+        use crate::pose_lod::PoseCadence;
+        let (mut app, root, knee) = foot_ik_test_app();
+        app.world_mut().entity_mut(root).insert(PoseCadence::held());
+        step(&mut app, 0.01);
+        assert_eq!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w, 0.);
+        app.world_mut().get_mut::<PoseCadence>(root).unwrap().delta = Some(0.1);
+        step(&mut app, 0.01);
+        assert!(knee_bend(&app, knee) > 1e-3);
+        assert!(
+            (app.world().get::<FootIkRuntime>(root).unwrap().anim_w
+                - 0.1 / idle_emote().transition_seconds())
+            .abs()
+                < 1e-5
+        );
+    }
+
+    fn knee_bend(app: &App, knee: Entity) -> f32 {
+        app.world()
+            .get::<Transform>(knee)
+            .unwrap()
+            .rotation
+            .angle_between(Quat::IDENTITY)
+    }
+}
+
+#[cfg(test)]
+mod bench;

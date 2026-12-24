@@ -137,6 +137,231 @@ fn random_key() -> String {
     format!("0x{}", hex::encode(PrivateKeySigner::random().to_bytes()))
 }
 
+fn economy(pool: &sqlx::PgPool, names_enabled: bool) -> crate::evm::SharedState {
+    let url = "http://127.0.0.1:1";
+    Arc::new(
+        crate::evm::State::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::evm::Settings {
+                eth_rpc_url: Some(url.into()),
+                polygon_rpc_url: Some(url.into()),
+                relayer_private_key: Some(random_key()),
+                meta_tx_broadcast_enabled: true,
+                names_signer_enabled: names_enabled,
+                ..crate::evm::Settings::for_tests()
+            },
+        )
+        .unwrap(),
+    )
+}
+
+fn writer(
+    pool: &sqlx::PgPool,
+    writes_enabled: bool,
+    sender: Option<Arc<Revoker>>,
+) -> super::SharedState {
+    let mut state = super::tests::test_state(
+        pool.clone(),
+        super::tests::StateCfg {
+            writes_enabled,
+            ..Default::default()
+        },
+    );
+    Arc::get_mut(&mut state).unwrap().revoker = sender;
+    state
+}
+
+#[tokio::test]
+async fn transaction_reconciliation_keeps_independent_signer_and_writer_gates() {
+    let pool = super::tests::lazy_pool();
+    for names in [false, true] {
+        let economy = economy(&pool, names);
+        for writes in [false, true] {
+            for signed in [false, true] {
+                let sender =
+                    signed.then(|| Arc::new(revoker(&pool, "http://127.0.0.1:1", &random_key())));
+                let state = writer(&pool, writes, sender);
+                for fleet in [false, true] {
+                    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(fleet);
+                    crate::spawn_transaction_reconciliation(&jobs, &economy, &state);
+                    // Registration is synchronous. Stop before any network or database access.
+                    jobs.root_token().cancel();
+                    let parents = jobs.report();
+                    let revocations = writes && signed;
+                    assert_eq!(parents.len(), usize::from(fleet && (names || revocations)));
+                    if let Some(parent) = parents.first() {
+                        assert_eq!(parent.name, "transaction-reconciliation");
+                        assert!(!parent.fleet_wide);
+                    }
+                    let group = jobs.group_reports();
+                    assert_eq!(group.len(), usize::from(names) + usize::from(revocations));
+                    assert!(group.iter().all(|op| op.fleet_wide));
+                    if !fleet {
+                        assert!(
+                            group
+                                .iter()
+                                .all(|op| op.state == crate::jobs::JobState::StoodDown)
+                        );
+                    }
+                    assert_eq!(group.iter().any(|op| op.name == "broker-reconcile"), names);
+                    assert_eq!(
+                        group
+                            .iter()
+                            .any(|op| op.name == super::settlement::JOB_NAME),
+                        revocations
+                    );
+                    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+                }
+            }
+        }
+    }
+}
+
+/// Only the revoker's database read fails. The independent report must
+/// finish successfully and the leased sender must expose its pass error.
+#[tokio::test]
+async fn a_configured_sender_reports_its_error_without_stopping_the_report() {
+    use super::settlement::{JOB_NAME, register_report};
+    use crate::jobs::{Jobs, LeaseSettings, Leases};
+
+    let Some(db) = OwnDatabase::create("revoke_jobs").await else {
+        return;
+    };
+    let closed = db.another_pool(1).await;
+    let sender = Arc::new(revoker(&closed, "http://127.0.0.1:1", &random_key()));
+    closed.close().await;
+    let expected = sender.run_pass(None).await.unwrap_err().to_string();
+    let settings = LeaseSettings {
+        poll: Duration::from_millis(100),
+        ..Default::default()
+    };
+    // The old replica holds both original leases and hands them off one at a time.
+    let peer = Arc::new(Leases::new(db.pool.clone(), settings.clone()));
+    let broker_lease = peer.try_acquire("broker-reconcile").await.unwrap().unwrap();
+    let revocation_lease = peer
+        .try_acquire("credits-settlement")
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
+    let state = writer(&db.pool, true, Some(sender));
+    crate::spawn_transaction_reconciliation(&jobs, &economy(&db.pool, true), &state);
+    register_report(
+        &jobs,
+        state.credits.clone(),
+        true,
+        Duration::from_secs(3600),
+    );
+    jobs.verify_lease_names().await.unwrap();
+    assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(jobs.leases().unwrap().held(), ["credits-settlement-report"]);
+    let group = jobs.group_reports();
+    assert_eq!(group.len(), 2);
+    for op in group {
+        assert_eq!(op.state, crate::jobs::JobState::Standby, "{op:?}");
+        assert_eq!(op.passes, 0, "{op:?}");
+    }
+    revocation_lease.release().await;
+    let sender = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let job = jobs
+                .group_reports()
+                .into_iter()
+                .find(|job| job.name == JOB_NAME)
+                .unwrap();
+            if job.passes > 0 {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(sender.fleet_wide);
+    assert!(
+        sender
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains(&expected))
+    );
+    assert!(jobs.expiry_reports()[0].last_error.is_none());
+    assert_eq!(
+        jobs.leases().unwrap().held(),
+        [JOB_NAME, "credits-settlement-report"]
+    );
+    broker_lease.release().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let broker = jobs
+                .group_reports()
+                .into_iter()
+                .find(|r| r.name == "broker-reconcile")
+                .unwrap();
+            if broker.passes > 0 {
+                assert!(broker.last_error.is_none(), "{broker:?}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs.leases().unwrap().held(),
+        ["broker-reconcile", JOB_NAME, "credits-settlement-report"]
+    );
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    drop(peer);
+    db.drop().await;
+}
+
+/// A pass in which every revocation failed is the job's error, so it is retried sooner.
+#[tokio::test]
+async fn a_sender_whose_revocations_all_failed_reports_an_error() {
+    use super::settlement::JOB_NAME;
+
+    let Some(db) = OwnDatabase::create("revoke_all_failed").await else {
+        return;
+    };
+    enqueue(&db.pool, &credit_hash(0xf3)).await;
+    let sender = Arc::new(revoker(&db.pool, "http://127.0.0.1:1", &random_key()));
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    let state = writer(&db.pool, true, Some(sender));
+    crate::spawn_transaction_reconciliation(&jobs, &economy(&db.pool, false), &state);
+    let report = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let reports = jobs.group_reports();
+            if let Some(job) = reports
+                .into_iter()
+                .find(|job| job.name == JOB_NAME && job.passes > 0)
+            {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        report
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("all 1 revocations failed")),
+        "{report:?}"
+    );
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    db.drop().await;
+}
+
 fn credit_hash(n: u64) -> String {
     format!("0x{n:064x}")
 }
@@ -445,6 +670,176 @@ async fn passes_send_a_queued_revocation_then_confirm_it() {
     assert_eq!((second.sent, second.confirmed, second.errors), (0, 1, 0));
     assert_eq!(state(&db.pool, &hash).await.0, "confirmed");
     assert_eq!(chain.lock().unwrap().sent.len(), 1);
+    db.drop().await;
+}
+
+/// A `pending` row outlives any RPC outage while its credit can be spent, and
+/// is closed unsent once the credit expired, its attempts spent or not.
+#[tokio::test]
+async fn an_unsent_revocation_is_retried_until_its_credit_expires() {
+    let Some(db) = OwnDatabase::create("revoke_outage").await else {
+        return;
+    };
+    let (live, expired) = (credit_hash(0xf1), credit_hash(0xf2));
+    for (id, hash, ttl) in [("live", &live, 300.0), ("expired", &expired, -1.0)] {
+        enqueue(&db.pool, hash).await;
+        sqlx::query("UPDATE credits.revocations SET authorization_id = $2, created_at = created_at - interval '1 minute' WHERE credit_hash = $1")
+            .bind(hash)
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+             VALUES ($1, $2, 500, 1, 'consumed', timezone('UTC', now()) + make_interval(secs => $3))",
+        )
+        .bind(id)
+        .bind(MANAGER)
+        .bind(ttl)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE credits.revocations SET attempts = 10, last_error = 'rpc down' WHERE credit_hash = $1")
+        .bind(&expired)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let key = random_key();
+    let down = revoker(&db.pool, "http://127.0.0.1:1", &key);
+    for pass in 0..12 {
+        let out = down.run_pass(None).await.unwrap();
+        assert_eq!((out.errors, out.expired), (1, usize::from(pass == 0)));
+        assert!(out.all_failed(), "{out:?}");
+    }
+    let (status, _, _, attempts) = state(&db.pool, &live).await;
+    assert_eq!((status.as_str(), attempts), ("pending", 0));
+    assert_eq!(state(&db.pool, &expired).await.0, "failed");
+    assert_eq!(
+        notes(&db.pool, &expired).await.0.as_deref(),
+        Some("the credit expired before it was revoked: rpc down")
+    );
+
+    // One an older version gave up on is sent too, with its attempts ahead of it.
+    sqlx::query("UPDATE credits.revocations SET attempts = 10 WHERE credit_hash = $1")
+        .bind(&live)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (url, chain) = fake_chain().await;
+    let up = revoker(&db.pool, &url, &key);
+    let out = up.run_pass(None).await.unwrap();
+    assert_eq!((out.sent, out.errors), (1, 0));
+    assert!(!out.all_failed());
+    let (status, tx_hash, _, attempts) = state(&db.pool, &live).await;
+    assert_eq!((status.as_str(), attempts), ("sent", 0));
+    chain
+        .lock()
+        .unwrap()
+        .receipts
+        .insert(tx_hash.unwrap(), "0x1");
+    let out = up.run_pass(None).await.unwrap();
+    assert_eq!((out.confirmed, out.errors), (1, 0));
+    db.drop().await;
+}
+
+/// `expired` counts the sends that were missed: not a row queued after its credit expired, and
+/// also when the pass fails later, since no other pass sees the closed rows.
+#[tokio::test]
+async fn only_revocations_queued_in_time_count_as_expired() {
+    let Some(db) = OwnDatabase::create("revoke_expired_count").await else {
+        return;
+    };
+    let (recorder, handle) = super::metrics_tests::recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let counted =
+        || super::metrics_tests::value(&handle, "credits_revocations_total{status=\"expired\"}");
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+         VALUES ('expired', $1, 500, 1, 'consumed', timezone('UTC', now()) - interval '1 minute')",
+    )
+    .bind(MANAGER)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (in_time, late, live) = (credit_hash(0xe1), credit_hash(0xe2), credit_hash(0xe3));
+    for hash in [&in_time, &late, &live] {
+        enqueue(&db.pool, hash).await;
+    }
+    sqlx::query(
+        "UPDATE credits.revocations SET authorization_id = 'expired', created_at = CASE \
+             WHEN credit_hash = $1 THEN created_at - interval '2 minutes' ELSE created_at END \
+         WHERE credit_hash IN ($1, $2)",
+    )
+    .bind(&in_time)
+    .bind(&late)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE shop.worker_progress RENAME TO hidden")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (url, _chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    assert!(revoker.run_pass(None).await.is_err());
+    for hash in [&in_time, &late] {
+        assert_eq!(state(&db.pool, hash).await.0, "failed");
+    }
+    assert_eq!(counted(), 1.0);
+
+    sqlx::query("ALTER TABLE shop.hidden RENAME TO worker_progress")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let out = revoker.run_pass(None).await.unwrap();
+    assert_eq!((out.sent, out.expired), (1, 0));
+    assert_eq!(counted(), 1.0);
+    db.drop().await;
+}
+
+/// Closing expired rows is upkeep: when it fails, live revocations still go out.
+#[tokio::test]
+async fn a_failing_close_does_not_hold_back_live_revocations() {
+    let Some(db) = OwnDatabase::create("revoke_close_fails").await else {
+        return;
+    };
+    let hash = credit_hash(0xf4);
+    enqueue(&db.pool, &hash).await;
+    let expired = credit_hash(0xf5);
+    enqueue(&db.pool, &expired).await;
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+         VALUES ('expired', $1, 500, 1, 'consumed', timezone('UTC', now()) - interval '1 second')",
+    )
+    .bind(MANAGER)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE credits.revocations SET authorization_id = 'expired' WHERE credit_hash = $1",
+    )
+    .bind(&expired)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION credits.refuse_close() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'close refused'; END; $$; \
+         CREATE TRIGGER refuse_close BEFORE UPDATE ON credits.revocations FOR EACH ROW \
+         WHEN (NEW.status = 'failed') EXECUTE FUNCTION credits.refuse_close()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let (url, _chain) = fake_chain().await;
+    let out = (revoker(&db.pool, &url, &random_key()).run_pass(None))
+        .await
+        .unwrap();
+    assert_eq!(out.expired, 0);
+    assert_eq!(state(&db.pool, &hash).await.0, "sent");
     db.drop().await;
 }
 

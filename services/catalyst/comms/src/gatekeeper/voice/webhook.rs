@@ -15,6 +15,10 @@ struct Member {
 #[derive(Debug, Deserialize, Serialize)]
 struct Deletion {
     room: String,
+    // Only new plans set this. An attempt on such a plan also proves
+    // retirement committed. Older receipts have to revalidate on every retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<Uuid>,
     scope: Uuid,
     revision: Option<i64>,
 }
@@ -138,9 +142,9 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
     if reason == Some(DisconnectReason::DuplicateIdentity) {
         return Ok(());
     }
-    let community = crate::rooms::community_id_from_room_name(&p.room);
+    let community = crate::rooms::community_room_parts(&p.room);
     let private = crate::rooms::private_call_id_from_room_name(&p.room);
-    let Some(target) = community.map(|id| id.as_uuid()).or(private) else {
+    let Some(target) = community.map(|(id, _)| id.as_uuid()).or(private) else {
         return Ok(());
     };
     let mut deletion_rooms = Vec::new();
@@ -156,13 +160,54 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         delete_rooms: Vec::new(),
         at: event.at,
     };
-    if let Some(community) = community {
+    if let Some((community, event_generation)) = community {
         if event.joined() {
-            sqlx::query("UPDATE social.community_voice_chat_users SET status='connected',sid=$3,status_updated_at=$4 WHERE community_id=$1 AND address=$2")
-                .bind(community).bind(&p.voice_address).bind(&p.sid).bind(now_utc()).execute(&mut *conn).await?;
+            // An UPDATE rechecks its predicate after a concurrent row change.
+            // A join needs just this member, never the community or the first
+            // member of the room. Legacy names must still match exactly.
+            if event_generation.is_none() && crate::rooms::community_room(community, None) != p.room
+            {
+                return Ok(());
+            }
+            let joined = sqlx::query(
+                "UPDATE social.community_voice_chat_users
+                 SET status='connected',sid=$3,status_updated_at=$4
+                 WHERE community_id=$1 AND address=$2
+                   AND room_generation IS NOT DISTINCT FROM $5",
+            )
+            .bind(community)
+            .bind(&p.voice_address)
+            .bind(&p.sid)
+            .bind(now_utc())
+            .bind(event_generation)
+            .execute(&mut *conn)
+            .await?;
+            if joined.rows_affected() == 0
+                && let Some(generation) = event_generation
+            {
+                // A kick can remove one member while the room remains live.
+                // Only an absent generation can be retired. UUIDs are never reused.
+                let occupied: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM social.community_voice_chat_users
+                     WHERE community_id=$1 AND room_generation=$2)",
+                )
+                .bind(community)
+                .bind(generation)
+                .fetch_one(&mut *conn)
+                .await?;
+                if !occupied {
+                    return retire_stale_generation(conn, &event.id, true, target, &p.room, reason)
+                        .await;
+                }
+            }
             return Ok(());
         }
+        // Departures can close the entire room and require a stable roster.
         lock_scopes(conn, true, &[target]).await?;
+        let generation = db::locked_generation(conn, community).await?;
+        if generation.is_none_or(|id| crate::rooms::community_room(community, id) != p.room) {
+            return retire_stale_generation(conn, &event.id, true, target, &p.room, reason).await;
+        }
         let mut rows = Vec::new();
         {
             let mut stream = sqlx::query_as::<_,(Option<String>,bool,String,chrono::NaiveDateTime,chrono::NaiveDateTime,Option<String>)>("SELECT CASE WHEN octet_length(address)+COALESCE(octet_length(sid),0)<=$2 THEN address END,is_moderator,status,joined_at,status_updated_at,CASE WHEN octet_length(sid)<=$2 THEN sid END FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address FOR UPDATE")
@@ -234,6 +279,13 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         if calls.len() == limit {
             return Err(ApiError::http(503, "Private call snapshot too large"));
         }
+        let current = private_generation_on(conn, target).await?;
+        if current
+            .is_some_and(|generation| crate::rooms::private_room(target, generation) != p.room)
+            || (current.is_none() && p.room.contains(':'))
+        {
+            return retire_stale_generation(conn, &event.id, false, target, &p.room, reason).await;
+        }
         plan.scopes = calls;
         plan.members = members_on(conn, false, &plan.scopes).await?;
         let (interrupted, initial) = state.voice_db.config().sql_cutoffs();
@@ -251,13 +303,20 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
                 ));
             }
             if old != target {
-                deletion_rooms.push(private_voice_chat_room_name(&old));
+                let generation = private_generation_on(conn, old).await?.flatten();
+                deletion_rooms.push(crate::rooms::private_room(old, generation));
             }
             plan.status = Some("connected".into());
             plan.scopes.retain(|id| *id == old || *id == target);
             plan.members.retain(|m| plan.scopes.contains(&m.scope));
         }
     } else {
+        if private_generation_on(conn, target)
+            .await?
+            .is_none_or(|generation| crate::rooms::private_room(target, generation) != p.room)
+        {
+            return retire_stale_generation(conn, &event.id, false, target, &p.room, reason).await;
+        }
         if reason == Some(DisconnectReason::RoomDeleted) {
             plan.delete_rows = true;
         } else {
@@ -284,7 +343,11 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
                 .bind(&room)
                 .fetch_optional(&mut *conn)
                 .await?;
+        let generation = room
+            .rsplit_once(':')
+            .and_then(|(_, id)| Uuid::parse_str(id).ok());
         plan.delete_rooms.push(Deletion {
+            generation,
             room,
             scope,
             revision,
@@ -294,6 +357,92 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         serde_json::to_value(plan).map_err(|_| ApiError::internal("voice plan encoding failed"))?;
     durable::put_effect(conn, &event.id, "voice_plan", &payload).await?;
     Ok(())
+}
+
+// The canonical parser already verified the full name. An old grant
+// can recreate an immutable physical room after the original delete. The
+// retry belongs to that name alone, independent of the replacement roster.
+async fn retire_stale_generation(
+    conn: &mut PgConnection,
+    event_id: &str,
+    community: bool,
+    scope: Uuid,
+    room: &str,
+    reason: Option<DisconnectReason>,
+) -> Result<(), ApiError> {
+    if reason != Some(DisconnectReason::RoomDeleted)
+        && let Some((_, suffix)) = room.rsplit_once(':')
+        && let Ok(generation) = Uuid::parse_str(suffix)
+    {
+        // A late acknowledgement from an already dispatched delete cannot
+        // cover a grant used after the provider performed that delete.
+        let revision: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO social.voice_room_cleanup AS pending (community,room_id,logical_scope)
+            VALUES ($1,$2,$3) ON CONFLICT (community,room_id) DO UPDATE
+            SET revision=EXCLUDED.revision, due_at=LEAST(pending.due_at,EXCLUDED.due_at)
+            WHERE pending.logical_scope=EXCLUDED.logical_scope RETURNING revision",
+        )
+        .bind(community)
+        .bind(generation)
+        .bind(scope)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(revision) = revision {
+            // The queue is the crash fallback. Reuse the reserved voice_plan
+            // checkpoint for a fast attempt during normal webhook processing.
+            let payload = serde_json::json!({"cleanup":{ "community":community,"generation":generation,"scope":scope,"revision":revision }});
+            durable::put_effect(conn, event_id, "voice_plan", &payload).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct StaleRoom {
+    community: bool,
+    generation: Uuid,
+    scope: Uuid,
+    revision: Uuid,
+}
+
+async fn apply_stale_room(
+    state: &CommsState,
+    receipt: &durable::Receipt,
+    room: StaleRoom,
+) -> Result<(), ApiError> {
+    // Release the receipt checkout before contacting LiveKit. If this
+    // process stops here or all slots are busy the durable queue stays due.
+    let mut tx = durable::begin(&state.pool).await?;
+    durable::ensure_owned_on(&mut tx, receipt).await?;
+    let updated=sqlx::query("UPDATE social.livekit_webhook_effects SET completed=true WHERE event_id=$1 AND effect='voice_plan' AND NOT completed")
+        .bind(&receipt.event.id).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    if updated == 1
+        && state.livekit.configured
+        && let Ok(_permit) = state.voice_db.deletes.try_acquire()
+    {
+        super::lifecycle::attempt_cleanup(
+            state,
+            room.community,
+            room.generation,
+            room.revision,
+            Some(room.scope),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn private_generation_on(
+    conn: &mut PgConnection,
+    target: Uuid,
+) -> sqlx::Result<Option<Option<Uuid>>> {
+    sqlx::query_scalar(
+        "SELECT room_generation FROM social.private_voice_chats WHERE id=$1 FOR UPDATE",
+    )
+    .bind(target)
+    .fetch_optional(conn)
+    .await
 }
 
 async fn plan_current_on(conn: &mut PgConnection, plan: &Plan) -> Result<bool, sqlx::Error> {
@@ -310,61 +459,98 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
     else {
         return Ok(());
     };
-    let plan: Plan =
+    if let Some(cleanup) = payload.get("cleanup") {
+        let stale = serde_json::from_value(cleanup.clone())
+            .map_err(|_| ApiError::internal("invalid stale voice cleanup"))?;
+        return apply_stale_room(state, receipt, stale).await;
+    }
+    let mut plan: Plan =
         serde_json::from_value(payload).map_err(|_| ApiError::internal("invalid voice plan"))?;
     let mut teardown_superseded = false;
     for deletion in &plan.delete_rooms {
         let effect = "voice_delete";
-        // Dispatch authorization and membership validation share the room lock.
-        let mut tx = durable::begin(&state.pool).await?;
-        let completed: Option<bool> = sqlx::query_scalar("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect=$2 AND completed")
-            .bind(&receipt.event.id).bind(effect).fetch_optional(&mut *tx).await?;
-        if let Some(superseded) = completed {
+        // Read the durable checkpoint before reserving provider capacity.
+        // A ranking or finalization retry has no more media work to do.
+        let recorded: Option<(bool,bool,bool)> = sqlx::query_as("SELECT completed,superseded,attempt IS NOT NULL FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect=$2")
+            .bind(&receipt.event.id).bind(effect).fetch_optional(&state.pool).await?;
+        if let Some((true, superseded, _)) = recorded {
             // Completion is a retained external fact. A later join can stop
             // another dispatch or SQL cleanup, never erase that fact's handoff.
-            tx.commit().await?;
             if superseded {
                 teardown_superseded = true;
                 break;
             }
             continue;
         }
-        let session = receipt
-            .session
-            .as_ref()
-            .ok_or_else(|| ApiError::internal("voice plan has no session"))?;
-        let mut rooms = vec![session.room.as_str(), deletion.room.as_str()];
-        rooms.sort();
-        rooms.dedup();
-        for room in rooms {
-            durable::lock_room(&mut tx, room).await?;
-        }
-        let current = session.is_current_on(&mut tx).await?;
-        let revision: Option<i64> =
-            sqlx::query_scalar("SELECT revision FROM social.livekit_webhook_rooms WHERE room=$1")
-                .bind(&deletion.room)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let snapshot_matches = members_match_on(
-            &mut tx,
-            plan.community,
-            &[deletion.scope],
-            &plan.members,
-            None,
-        )
-        .await?;
-        if !current
-            || revision != deletion.revision
-            || !snapshot_matches
-            || !plan_current_on(&mut tx, &plan).await?
-        {
-            durable::ensure_owned_on(&mut tx, receipt).await?;
-            durable::put_effect(&mut tx, &receipt.event.id, effect, &serde_json::json!({})).await?;
-            sqlx::query("UPDATE social.livekit_webhook_effects SET completed=true,superseded=true WHERE event_id=$1 AND effect=$2")
-                .bind(&receipt.event.id).bind(effect).execute(&mut *tx).await?;
-            tx.commit().await?;
-            teardown_superseded = true;
-            break;
+        let _permit = super::lifecycle::deletion_slot(state).await?;
+        // Dispatch authorization and membership validation share the room lock.
+        let mut tx = durable::begin(&state.pool).await?;
+        // The first authorization retires this exact immutable generation
+        // in the transaction that records its attempt. A retry must finish
+        // deleting it even if a replacement is already active.
+        let retired = deletion.generation.is_some() && matches!(recorded, Some((false, _, true)));
+        if !retired {
+            let session = receipt
+                .session
+                .as_ref()
+                .ok_or_else(|| ApiError::internal("voice plan has no session"))?;
+            let mut rooms = vec![session.room.as_str(), deletion.room.as_str()];
+            rooms.sort();
+            rooms.dedup();
+            for room in rooms {
+                durable::lock_room(&mut tx, room).await?;
+            }
+            let current = session.is_current_on(&mut tx).await?;
+            let revision: Option<i64> = sqlx::query_scalar(
+                "SELECT revision FROM social.livekit_webhook_rooms WHERE room=$1",
+            )
+            .bind(&deletion.room)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let snapshot_matches = members_match_on(
+                &mut tx,
+                plan.community,
+                &[deletion.scope],
+                &plan.members,
+                None,
+            )
+            .await?;
+            if !current
+                || revision != deletion.revision
+                || !snapshot_matches
+                || !plan_current_on(&mut tx, &plan).await?
+            {
+                durable::ensure_owned_on(&mut tx, receipt).await?;
+                durable::put_effect(&mut tx, &receipt.event.id, effect, &serde_json::json!({}))
+                    .await?;
+                // An in-flight attempt can finish while a successor waits
+                // for a slot. Never overwrite that successful handoff.
+                teardown_superseded = sqlx::query("UPDATE social.livekit_webhook_effects SET completed=true,superseded=true WHERE event_id=$1 AND effect=$2 AND NOT completed")
+                    .bind(&receipt.event.id).bind(effect).execute(&mut *tx).await?.rows_affected() == 1;
+                tx.commit().await?;
+                break;
+            }
+
+            if let Some(generation) = deletion.generation {
+                let sql = if plan.community {
+                    "DELETE FROM social.community_voice_chat_users WHERE community_id=$1 AND room_generation=$2"
+                } else {
+                    "DELETE FROM social.private_voice_chats WHERE id=$1 AND room_generation=$2"
+                };
+                if sqlx::query(sql)
+                    .bind(deletion.scope)
+                    .bind(generation)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                    == 0
+                {
+                    return Err(ApiError::http(
+                        503,
+                        "voice generation changed during teardown",
+                    ));
+                }
+            }
         }
         // Keep this same transaction through attempt recording. It ends before RPC.
         let attempt = durable::start_effect_on(&mut tx, receipt, effect).await?;
@@ -374,6 +560,18 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
             durable::finish_effect(&state.pool, &receipt.event.id, effect, attempt).await?;
         }
     }
+    let retired_scope = plan.delete_rooms.iter().find_map(|deletion| {
+        (!teardown_superseded && deletion.generation.is_some()).then_some(deletion.scope)
+    });
+    // A private switch deletes the previous call. Only the destination
+    // participant still needs its version and current-session check.
+    if let Some(old) = retired_scope
+        && old != plan.target
+    {
+        plan.scopes.retain(|scope| *scope != old);
+        plan.members.retain(|member| member.scope != old);
+    }
+    let retired_target = retired_scope == Some(plan.target);
     // Rankings use their captured timestamp/count and stable event key. They do
     // not authorize any membership mutation and can retry independently.
     if plan.community && plan.delete_rows && !plan.members.is_empty() && !teardown_superseded {
@@ -435,9 +633,9 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
     } else {
         false
     };
-    let applies = current && plan_current_on(&mut tx, &plan).await?;
+    let applies = retired_target || (current && plan_current_on(&mut tx, &plan).await?);
     durable::ensure_owned_on(&mut tx, receipt).await?;
-    if applies {
+    if applies && !retired_target {
         if plan.community {
             if plan.delete_rows {
                 sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id=$1 AND webhook_version=ANY($2)")
@@ -457,10 +655,7 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
         .bind(&receipt.event.id).bind(plan.id.to_string()).bind(!applies).execute(&mut *tx).await?;
     tx.commit().await?;
     if applies && plan.community && plan.delete_rows {
-        state
-            .social
-            .community_voice_room_closed(CommunityId::from_uuid(plan.target))
-            .await;
+        state.social.community_voice_rooms_closed().await;
     }
     Ok(())
 }

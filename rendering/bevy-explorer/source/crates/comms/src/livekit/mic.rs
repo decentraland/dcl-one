@@ -334,11 +334,7 @@ fn add_ping_systems(world: &mut World) {
                 |mic_state: Res<MicState>,
                  audio: Res<AudioSettings>,
                  last: Res<LastTransmission>| {
-                    !last.focus_paused
-                        && mic_off_pings(
-                            mic_state.scene_blocked() || !audio.hear_nearby_voice,
-                            last.call,
-                        )
+                    !last.focus_paused && mic_off_pings(mic_state.nearby_off(&audio), last.call)
                 },
             ),
         );
@@ -972,7 +968,7 @@ fn locate_foreign_streams(
             };
 
             let (volume, panning) =
-                pan.volume_and_panning(emitter_transform.translation(), render_layers);
+                pan.voice_volume_and_panning(emitter_transform.translation(), render_layers);
             let volume = if mic_state.scene_blocked() || mutes.is_muted(player.address) {
                 0.0
             } else {

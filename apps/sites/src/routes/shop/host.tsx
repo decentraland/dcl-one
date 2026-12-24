@@ -2,23 +2,43 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "react-router";
 
+import { ItemPreviewSession } from "@dcl/one-ui/apps/shop/preview";
 import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { ShopServicesProvider, useShopServices, type ShopServices } from "@/features/shop/checkout/services";
 import ShopChrome from "./frames/ShopChrome";
+import { ShopManaHeldProvider } from "@/features/shop/market/mana-held";
 import ShopCreditsChip from "./frames/ShopCreditsChip";
 import { ShopWalletProvider, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
 
 import { useAuth } from "@/data/lib/auth/index";
-import { browserProvider, currentWalletKind, inAppSessionFor, managedShopProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
+import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, web3Usable, type EthereumOfferSign, type EthereumSend, type ResaleAuthority } from "@/data/lib/auth/shop-wallet";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import SitesTopBar from "@/features/components/chrome/SitesTopBar";
 
 const noSubscription = () => () => {};
+
+// The web Shop's in-app wallet sends an email account's confirmed purchases on Ethereum; the code loads on the first send.
+const shopEthereumSend: EthereumSend = async (account, tx, intent, step, live) => {
+  const { defaultEthereumSend } = await import("@/features/shop/market/ethereum/defaultSender");
+  return defaultEthereumSend(account, tx, intent, step, live);
+};
+
+// It also signs the account's confirmed offers and listings on Ethereum, which its everyday check never takes.
+const shopEthereumOffer: EthereumOfferSign = async (account, typedData, intent, live) => {
+  const { defaultEthereumOffer } = await import("@/features/shop/market/ethereum/defaultSender");
+  return defaultEthereumOffer(account, typedData, intent, live);
+};
+
+// And it signs the steps of an email account's resale its screens reviewed (`dapps-shop-email-trading`); no other host does.
+const shopResale: ResaleAuthority = async (...args) => {
+  const { webShopResale } = await import("@/features/shop/seller/lib/resaleAuthority");
+  return webShopResale(...args);
+};
 
 /** The wallet host for the Shop from sites' auth; the return destination is the page the buyer is on. */
 export function useSitesShopHost(): ShopWalletHost {
@@ -37,11 +57,12 @@ export function useSitesShopHost(): ShopWalletHost {
     return {
       identity,
       walletKind,
+      // A managed login signs through its in-app signer: a thirdweb session or a Magic sign-in (as the in-world Shop's wallet).
       provider:
         walletKind === "web3"
           ? browserProvider
-          : identity && inAppSessionFor(identity.signer)
-            ? () => managedShopProvider(identity.signer)
+          : identity && managedSignerFor(identity.signer)
+            ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer, shopResale)
             : null,
       onSignIn: signIn,
       onConnectWallet: signIn,
@@ -64,19 +85,23 @@ export function ShopProviders({ host, services, children }: { host: ShopWalletHo
   return (
     <RemoteFlagsProvider reader={readDappsFlags}>
       <ShopWalletProvider host={host}>
-        <ShopServicesProvider value={value}>{children}</ShopServicesProvider>
+        <ShopServicesProvider value={value}>
+          <ShopManaHeldProvider>{children}</ShopManaHeldProvider>
+        </ShopServicesProvider>
       </ShopWalletProvider>
     </RemoteFlagsProvider>
   );
 }
 
-function ShopTopBar() {
+/** The web Shop's top bar, over the session and services the providers above it give. */
+export function ShopTopBar() {
   const { reader } = useShopServices();
   const wallet = useShopWallet();
   return (
     <SitesTopBar
       manaReader={reader}
       variant="sites"
+      shadeOnScroll
       active="shop"
       signedIn={wallet.session.kind !== "signedOut"}
       account={wallet.account ?? undefined}
@@ -86,13 +111,20 @@ function ShopTopBar() {
   );
 }
 
+function BrowseSession({ children }: { children: ReactNode }) {
+  const { account } = useShopWallet();
+  return <ItemPreviewSession account={account ?? null}>{children}</ItemPreviewSession>;
+}
+
 /** The web Shop frame and its document session. */
 export default function SitesShopFrame({ children }: { children: ReactNode }) {
   useState(installSitesShopClient);
   const host = useSitesShopHost();
   return (
     <ShopProviders host={host}>
-      <ShopChrome topbar={<ShopTopBar />}>{children}</ShopChrome>
+      <ShopChrome topbar={<ShopTopBar />}>
+        <BrowseSession>{children}</BrowseSession>
+      </ShopChrome>
     </ShopProviders>
   );
 }

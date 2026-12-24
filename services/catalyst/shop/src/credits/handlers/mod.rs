@@ -13,6 +13,7 @@ pub mod authorize;
 pub mod captcha;
 pub mod charge;
 pub mod history;
+pub mod iap;
 pub mod orders;
 pub mod packs;
 pub mod prices;
@@ -22,7 +23,6 @@ pub mod scene_rewards;
 pub mod stripe;
 pub mod studio_operators;
 pub mod studios;
-pub mod topup;
 pub mod users;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,8 +54,10 @@ pub async fn signer_from(
 }
 
 /// Refuses a route that starts or reopens a card payment while `dapps-shop-credits-card` is off
-/// (`market::features::CREDITS_CARD`). Its routes call it right after the signature, before the provider, the pack or
-/// the order is read, so a paused node answers the same 403 whatever else it lacks.
+/// (`market::features::CREDITS_CARD`). The intent and checkout routes call it right after the signature, before the
+/// provider or the pack is read, so a paused node answers them the same 403 whatever else they lack. Resume calls it
+/// only on the branch that hands out a payable URL: paused, it still answers what the order is (404 unknown, 409 paid
+/// or ended, 502 or 503 from the provider) and 403 only for a session still payable.
 pub(crate) fn require_card(state: &SharedState) -> Result<(), ApiError> {
     match state.card_purchases() {
         crate::market::features::CardAccess::Open => Ok(()),

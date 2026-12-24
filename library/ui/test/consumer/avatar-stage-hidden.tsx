@@ -7,9 +7,8 @@ const options = { urns: [], profile: 'default', type: 'avatar' as const, disable
 const stage = (id: string, hidden: boolean) => (
   <div id={id} style={{ position: 'relative', width: 200, height: 400 }}>
     <AvatarStage
-      device="lite"
+      device={{ webgl: true, full: false }}
       unityFlag={false}
-      bevyFlag={false}
       options={options}
       hiddenUntilDrawn={hidden}
     />

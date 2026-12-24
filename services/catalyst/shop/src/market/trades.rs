@@ -60,7 +60,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use futures::StreamExt;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::Row;
@@ -142,6 +142,10 @@ fn ts_field(v: &Value, key: &str) -> Result<DateTime<Utc>, String> {
 }
 
 pub fn parse_list_row(v: &Value) -> Result<UpstreamTradeHead, String> {
+    parse_head(v, v.get("checks").cloned())
+}
+
+fn parse_head(v: &Value, checks: Option<Value>) -> Result<UpstreamTradeHead, String> {
     let trade_type = str_field(v, "type")?;
     match trade_type.as_str() {
         "bid" | "public_nft_order" | "public_item_order" => {}
@@ -158,7 +162,7 @@ pub fn parse_list_row(v: &Value) -> Result<UpstreamTradeHead, String> {
         .map_err(|_| "chain_id out of range")?,
         signature: str_field(v, "signature")?.to_lowercase(),
         hashed_signature: str_field(v, "hashed_signature")?.to_lowercase(),
-        checks: v.get("checks").cloned().ok_or("missing checks")?,
+        checks: checks.ok_or("missing checks")?,
         signer: str_field(v, "signer")?.to_lowercase(),
         trade_type,
         expires_at: ts_field(v, "expires_at")?,
@@ -235,6 +239,33 @@ pub fn parse_detail_assets(detail: &Value) -> Result<Vec<UpstreamTradeAsset>, St
         return Err("trade detail carries no assets".into());
     }
     Ok(out)
+}
+
+/// Whether the mirror stores a trade of this type and chain with these
+/// assets: the price side is one asset in MANA (`listings::is_mana_price`),
+/// what a bid sends and an order receives, and a bid asks for one asset. An
+/// order may send several (a bundle).
+fn storable(head: &UpstreamTradeHead, assets: &[UpstreamTradeAsset]) -> Result<(), String> {
+    let side = |direction: &'static str| assets.iter().filter(move |a| a.direction == direction);
+    let is_bid = head.trade_type == "bid";
+    let mut price = side(if is_bid { "sent" } else { "received" });
+    let (Some(price), None) = (price.next(), price.next()) else {
+        return Err("the price is not one asset".into());
+    };
+    if !super::listings::is_mana_price(
+        price.asset_type.into(),
+        &price.contract_address,
+        head.chain_id.into(),
+    ) {
+        return Err(format!(
+            "the price asset {} is not the chain's MANA",
+            price.contract_address
+        ));
+    }
+    if is_bid && side("received").count() != 1 {
+        return Err("a bid receives exactly one asset".into());
+    }
+    Ok(())
 }
 
 pub async fn known_signatures_among(
@@ -330,6 +361,11 @@ pub async fn insert_trade(
     }
 
     tx.commit().await?;
+    super::land_listing::hint_map_trade(
+        pool,
+        i64::from(head.chain_id),
+        assets.iter().map(|a| a.contract_address.as_str()),
+    );
     Ok(true)
 }
 
@@ -760,6 +796,17 @@ pub(crate) async fn fetch_json(
     cap: usize,
     timeout: Duration,
 ) -> Result<(Value, usize), String> {
+    let bytes = fetch_bytes(state, url, cap, timeout).await?;
+    let body = serde_json::from_slice(&bytes).map_err(|e| format!("parse failed: {e}"))?;
+    Ok((body, bytes.len()))
+}
+
+async fn fetch_bytes(
+    state: &MarketplaceState,
+    url: &str,
+    cap: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     if !state.upstream_allowed(url) {
         return Err("upstream URL is not a publicly routable http(s) endpoint".to_string());
     }
@@ -803,9 +850,7 @@ pub(crate) async fn fetch_json(
             .map(|v| v.trim().to_ascii_lowercase());
         let bytes = read_body_capped(resp, cap).await?;
         let bytes = inflate_if_gzip(encoding.as_deref(), bytes, cap)?;
-        let body: Value =
-            serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("parse failed: {e}"))?;
-        Ok(RetryDecision::Done((body, bytes.len())))
+        Ok(RetryDecision::Done(bytes))
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -851,8 +896,62 @@ fn page_of<T: Clone>(all: &[T], skip: i64) -> Vec<T> {
 /// failed row by the page that reaches it).
 pub type ListRow = Result<UpstreamTradeHead, String>;
 
-fn parse_rows(rows: Vec<Value>) -> Vec<ListRow> {
-    rows.iter().map(parse_list_row).collect()
+// Decode one row at a time. Holding every JSON object alongside the parsed
+// heads doubles up on the most expensive part of a whole-list response.
+struct ParsedRow(ListRow);
+
+impl<'de> Deserialize<'de> for ParsedRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut row = Value::deserialize(d)?;
+        let checks = row.get_mut("checks").map(Value::take);
+        Ok(Self(parse_head(&row, checks)))
+    }
+}
+
+// Both layers of data must be objects. A derived struct would also accept
+// positional arrays, which could turn a malformed response into an empty pass.
+struct Data<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Data<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+            type Value = Data<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with a data field")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut data = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "data" {
+                        data = Some(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                data.map(Data)
+                    .ok_or_else(|| serde::de::Error::missing_field("data"))
+            }
+        }
+        d.deserialize_map(Object(std::marker::PhantomData))
+    }
+}
+
+fn decode_list(bytes: &[u8]) -> Result<Vec<ListRow>, String> {
+    let Data(Data(rows)) = serde_json::from_slice::<Data<Data<Vec<ParsedRow>>>>(bytes)
+        .map_err(|e| format!("parse failed: {e}"))?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+async fn fetch_list(state: &MarketplaceState, url: &str) -> Result<(Vec<ListRow>, usize), String> {
+    let bytes = fetch_bytes(state, url, LIST_BODY_CAP, LIST_TIMEOUT).await?;
+    Ok((decode_list(&bytes)?, bytes.len()))
 }
 
 /// The whole-list answer of an upstream that ignores paging, parsed once
@@ -863,7 +962,7 @@ fn parse_rows(rows: Vec<Value>) -> Vec<ListRow> {
 pub struct PassList {
     pass: i64,
     upstream: String,
-    rows: Vec<ListRow>,
+    rows: Box<[ListRow]>,
 }
 
 impl PassList {
@@ -914,7 +1013,8 @@ pub struct PageStats {
 }
 
 /// One upstream page: parse, drop the signatures we hold, fetch each new
-/// trade's assets (at most `budget`, `None` unbounded) and insert.
+/// trade's assets (at most `budget`, `None` unbounded) and insert those the
+/// node can serve ([`storable`]); the rest count as failed.
 async fn mirror_page(
     state: &MarketplaceState,
     upstream: &str,
@@ -976,6 +1076,11 @@ async fn mirror_page(
                 continue;
             }
         };
+        if let Err(e) = storable(&head, &assets) {
+            stats.failed += 1;
+            tracing::warn!(trade_id = %head.id, error = %e, "trades mirror: trade not stored");
+            continue;
+        }
         match insert_trade(pool, &head, &assets, mirrored_from).await {
             Ok(true) => stats.new += 1,
             Ok(false) => stats.skipped += 1,
@@ -1063,13 +1168,7 @@ pub async fn run_pass(
         let rows: Vec<ListRow> = match &whole {
             Some(all) => page_of(&all.rows, s.next_skip),
             None => {
-                let (mut body, bytes) = match fetch_json(
-                    state,
-                    &list_url(upstream, s.next_skip),
-                    LIST_BODY_CAP,
-                    LIST_TIMEOUT,
-                )
-                .await
+                let (rows, bytes) = match fetch_list(state, &list_url(upstream, s.next_skip)).await
                 {
                     Ok(b) => b,
                     Err(e) => {
@@ -1081,14 +1180,6 @@ pub async fn run_pass(
                 s.bytes_downloaded += crate::market::casts::len_i64(bytes);
                 s.list_downloads += 1;
                 page_requests += 1;
-                // Moved out, not cloned: the whole-list answer is 74,531 rows.
-                let rows = body
-                    .get_mut("data")
-                    .and_then(|d| d.get_mut("data"))
-                    .and_then(|d| d.as_array_mut())
-                    .map(std::mem::take)
-                    .ok_or_else(|| anyhow::anyhow!("upstream list missing data.data array"))?;
-                drop(body);
                 if crate::market::casts::len_i64(rows.len()) > PAGE_SIZE {
                     // The steady state against production: marketplace-server's
                     // getTradesHandler has no paging, so first/skip are sent for a
@@ -1102,14 +1193,14 @@ pub async fn run_pass(
                     let list = Arc::new(PassList {
                         pass: s.pass,
                         upstream: upstream.to_string(),
-                        rows: parse_rows(rows),
+                        rows: rows.into_boxed_slice(),
                     });
                     let page = page_of(&list.rows, s.next_skip);
                     hold_list(state, Some(list.clone()));
                     whole = Some(list);
                     page
                 } else {
-                    parse_rows(rows)
+                    rows
                 }
             }
         };
@@ -1957,6 +2048,27 @@ mod tests {
     }
 
     #[test]
+    fn list_decoding_keeps_row_errors_in_order_and_rejects_malformed_pages() {
+        let row = fixture_list_row();
+        let body = json!({"ok": true, "data": {"count": 3, "data": [row, null, row]}});
+        let rows = decode_list(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].as_ref().unwrap().id, row["id"]);
+        assert!(rows[1].is_err());
+        assert_eq!(rows[2].as_ref().unwrap().checks, row["checks"]);
+        assert!(decode_list(br#"{"data":{"data":[]}}"#).unwrap().is_empty());
+        for bad in [
+            r#"{"data":{}}"#,
+            r#"{"data":{"data":null}}"#,
+            "[[[]]]",
+            r#"{"data":[[]]}"#,
+            r#"{"data":{"data":[]}}!"#,
+        ] {
+            assert!(decode_list(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn list_row_maps_to_trades_columns() {
         let head = parse_list_row(&fixture_list_row()).unwrap();
         assert_eq!(head.id, "6aa4130b-42b1-4ee5-84c1-6bac9e6b63f5");
@@ -2032,6 +2144,13 @@ mod tests {
             }
         );
         assert_eq!(assets[0].asset_type, 4);
+        let mut padded = detail;
+        padded["sent"][0]["itemId"] = json!("007");
+        assert!(
+            parse_detail_assets(&padded)
+                .unwrap_err()
+                .contains("canonical decimal uint256")
+        );
     }
 
     #[test]
@@ -2042,6 +2161,62 @@ mod tests {
         assert!(parse_detail_assets(&detail).is_err());
         let detail = json!({ "sent": [], "received": [{"contractAddress": "0xaaa", "assetType": 1, "extra": ""}] });
         assert!(parse_detail_assets(&detail).is_err());
+    }
+
+    #[test]
+    fn mirror_drops_a_trade_priced_in_another_erc20() {
+        let head = parse_list_row(&fixture_list_row()).unwrap();
+        let assets = parse_detail_assets(&fixture_detail()).unwrap();
+        assert_eq!(storable(&head, &assets), Ok(()));
+        let mut foreign = assets.clone();
+        foreign[1].contract_address = super::super::listings::test_support::NOT_MANA.into();
+        assert!(storable(&head, &foreign).is_err());
+        let mut pegged = foreign.clone();
+        pegged[1].asset_type = 2;
+        assert_eq!(storable(&head, &pegged), Ok(()), "USD-pegged MANA");
+        let mut elsewhere = head.clone();
+        elsewhere.chain_id = 1;
+        assert!(
+            storable(&elsewhere, &assets).is_err(),
+            "another chain's MANA"
+        );
+        let mut twice = assets.clone();
+        twice.push(assets[1].clone());
+        assert!(storable(&head, &twice).is_err(), "two price assets");
+        assert!(storable(&head, &assets[..1]).is_err(), "no price asset");
+        let mut bundle = assets.clone();
+        let mut second = assets[0].clone();
+        second.value = AssetValue::Erc721 {
+            token_id: "451".into(),
+        };
+        bundle.insert(1, second);
+        assert_eq!(
+            storable(&head, &bundle),
+            Ok(()),
+            "an order that sends several assets"
+        );
+    }
+
+    #[test]
+    fn mirror_drops_multi_asset_bid() {
+        let mut head = parse_list_row(&fixture_list_row()).unwrap();
+        head.trade_type = "bid".into();
+        let order = parse_detail_assets(&fixture_detail()).unwrap();
+        let (mut price, mut token) = (order[1].clone(), order[0].clone());
+        price.direction = "sent";
+        token.direction = "received";
+        let bid = vec![price.clone(), token.clone()];
+        assert_eq!(storable(&head, &bid), Ok(()));
+        let mut second = token.clone();
+        second.value = AssetValue::Erc721 {
+            token_id: "451".into(),
+        };
+        assert!(storable(&head, &[price.clone(), token.clone(), second]).is_err());
+        assert!(storable(&head, &[price.clone(), price.clone(), token.clone()]).is_err());
+        assert!(storable(&head, std::slice::from_ref(&price)).is_err());
+        let mut foreign = price;
+        foreign.contract_address = super::super::listings::test_support::NOT_MANA.into();
+        assert!(storable(&head, &[foreign, token]).is_err());
     }
 
     #[test]

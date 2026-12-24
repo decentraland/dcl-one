@@ -3,7 +3,7 @@
 // the scene, or refuses.
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
-import { renderSession, enterAsGuest, type FakeDriver, type Harness } from '../harness'
+import { renderSession, enterAsGuest, FakeDriver, type Harness } from '../harness'
 import { openPopup, resetPopups, PopupHost } from '../../design'
 import { lockInput } from '@explorer-core/lib/inputLock'
 import { pending } from '@explorer-core/lib/analytics'
@@ -21,8 +21,8 @@ const NAMES: ShopRequestMessage = { kind: 'shopRequest', id: 4, section: 'names'
 
 const refusals = (driver: FakeDriver): unknown[] => driver.sent.filter((m) => m.kind === 'shopRequestRefused')
 
-async function world(): Promise<Harness> {
-  const h = renderSession({ userId: null })
+async function world(sessionHost?: Parameters<typeof renderSession>[2]): Promise<Harness> {
+  const h = sessionHost == null ? renderSession({ userId: null }) : renderSession({ userId: null }, new FakeDriver(), sessionHost)
   await enterAsGuest(h)
   return h
 }
@@ -31,6 +31,42 @@ afterEach(() => {
   host.inWorldShop = true
   resetPopups()
   document.body.innerHTML = ''
+})
+
+describe('a HUD surface opening the Shop on a section', () => {
+  it('opens the Shop on Names over the page it was asked from, with no answer to the engine and no entry surface recorded', async () => {
+    const h = await world()
+    const from = pending().length
+    h.driver.emit({ kind: 'systemAction', action: 'Places', pressed: true })
+    expect(h.session().places.open).toBe(true)
+    h.driver.clearSent()
+    act(() => h.session().shop.openSection?.('names'))
+    await waitFor(() => expect(h.driver.last('uiFocus')).toMatchObject({ kind: 'uiFocus', covered: true, menu: 'Shop' }))
+    expect(h.session().shop).toMatchObject({ open: true, request: { section: 'names' } })
+    expect(h.session().places.open).toBe(false)
+    expect(refusals(h.driver)).toEqual([])
+    expect(pending().slice(from).filter((entry) => entry.event === 'shop_section_opened')).toEqual([])
+  })
+
+  it('never closes a Shop that is open, and forgets the section when the Shop closes', async () => {
+    const h = await world()
+    act(() => h.session().shop.openSection?.('overview'))
+    expect(h.session().shop).toMatchObject({ open: true, request: { section: 'overview' } })
+    const first = h.session().shop.request
+    act(() => h.session().shop.openSection?.('overview'))
+    expect(h.session().shop.open).toBe(true)
+    // a new ask each time, so the Shop takes the same section again
+    expect(h.session().shop.request).not.toBe(first)
+    act(() => h.session().shop.toggle())
+    await waitFor(() => expect(h.session().shop.request).toBeNull())
+  })
+
+  it('is not offered where the host has no in-world Shop', async () => {
+    host.inWorldShop = false
+    const h = await world()
+    expect(h.session().shop.openSection).toBeUndefined()
+    expect(h.session().shop.openItem).toBeUndefined()
+  })
 })
 
 describe('shop request domain', () => {
@@ -137,7 +173,10 @@ describe('shop request domain', () => {
 
   it('refuses as busy while input is locked', async () => {
     const h = await world()
-    const unlock = lockInput()
+    let unlock!: () => void
+    act(() => {
+      unlock = lockInput()
+    })
     try {
       h.driver.emit(NAMES)
       expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
@@ -200,18 +239,18 @@ describe('shop opened on an item', () => {
 
   it('opens the Shop with the item asked for, and clears it on close', async () => {
     const h = await world()
-    act(() => h.session().shop.openItem?.(HAT))
+    act(() => h.session().shop.openItem?.(HAT, 'emote'))
     await waitFor(() => expect(h.driver.last('uiFocus')).toMatchObject({ kind: 'uiFocus', covered: true, menu: 'Shop' }))
-    expect(h.session().shop).toMatchObject({ open: true, item: { urn: HAT }, request: null })
+    expect(h.session().shop).toMatchObject({ open: true, item: { urn: HAT, kind: 'emote' }, request: null })
     act(() => h.session().shop.toggle())
     await waitFor(() => expect(h.session().shop).toMatchObject({ open: false, item: null }))
   })
 
   it('makes each ask a new one, the same item included', async () => {
     const h = await world()
-    act(() => h.session().shop.openItem?.(HAT))
+    act(() => h.session().shop.openItem?.(HAT, 'wearable'))
     const first = h.session().shop.item
-    act(() => h.session().shop.openItem?.(HAT))
+    act(() => h.session().shop.openItem?.(HAT, 'wearable'))
     expect(h.session().shop.item).toEqual(first)
     expect(h.session().shop.item).not.toBe(first)
     expect(h.session().shop.open).toBe(true)
@@ -221,5 +260,68 @@ describe('shop opened on an item', () => {
     host.inWorldShop = false
     const h = await world()
     expect(h.session().shop.openItem).toBeUndefined()
+    expect(h.session().shop.show).toBeUndefined()
+  })
+
+  it("opens the Shop on its first page for a surface's own Shop button, and never closes it", async () => {
+    const h = await world()
+    act(() => h.session().shop.show?.())
+    await waitFor(() => expect(h.session().shop).toMatchObject({ open: true, item: null }))
+    act(() => h.session().shop.show?.())
+    expect(h.session().shop.open).toBe(true)
+  })
+})
+
+// The passport's BUY: the host's purchase confirmation over the HUD for the item's collection line, the Shop left shut.
+describe('shop item bought over the HUD', () => {
+  const HAT = 'urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3'
+
+  it("opens the host's purchase for the item's collection line, how BUY was pressed, and leaves the Shop shut", async () => {
+    const openItemPurchase = vi.fn(async () => 'opened' as const)
+    const h = await world({ openItemPurchase })
+    const onBackpack = vi.fn()
+    const life = new AbortController()
+    let opening: unknown
+    await act(async () => {
+      opening = await h.session().shop.buyItem?.(HAT.replace('0x1111111111111111111111111111111111111111', '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), 'keyboard', onBackpack, life.signal)
+    })
+    expect(opening).toBe('opened')
+    // the surface's Go to backpack goes to the host with the purchase, for as long as the surface lasts
+    expect(openItemPurchase).toHaveBeenCalledWith({ contract: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', itemId: '3' }, 'keyboard', onBackpack, life.signal)
+    expect(h.session().shop).toMatchObject({ open: false, item: null })
+  })
+
+  it("answers the host's busy and unavailable as they are", async () => {
+    const openItemPurchase = vi.fn<() => Promise<'busy' | 'unavailable'>>().mockResolvedValueOnce('busy').mockResolvedValueOnce('unavailable')
+    const h = await world({ openItemPurchase })
+    expect(await h.session().shop.buyItem?.(HAT)).toBe('busy')
+    expect(await h.session().shop.buyItem?.(HAT)).toBe('unavailable')
+  })
+
+  it('answers unavailable for a urn the Shop does not sell, without asking the host', async () => {
+    const openItemPurchase = vi.fn(async () => 'opened' as const)
+    const h = await world({ openItemPurchase })
+    expect(await h.session().shop.buyItem?.('urn:decentraland:off-chain:base-avatars:eyebrows_00')).toBe('unavailable')
+    expect(openItemPurchase).not.toHaveBeenCalled()
+  })
+
+  it('answers unavailable when the host throws or rejects', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const openItemPurchase = vi
+      .fn<() => Promise<'opened'>>()
+      .mockImplementationOnce(() => {
+        throw new Error('no shell')
+      })
+      .mockRejectedValueOnce(new Error('gone'))
+    const h = await world({ openItemPurchase })
+    expect(await h.session().shop.buyItem?.(HAT)).toBe('unavailable')
+    expect(await h.session().shop.buyItem?.(HAT)).toBe('unavailable')
+    warn.mockRestore()
+  })
+
+  it('offers no BUY over the HUD where the host cannot buy there, or has no in-world Shop', async () => {
+    expect((await world()).session().shop.buyItem).toBeUndefined()
+    host.inWorldShop = false
+    expect((await world({ openItemPurchase: vi.fn(async () => 'opened' as const) })).session().shop.buyItem).toBeUndefined()
   })
 })

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -56,6 +57,12 @@ STORAGE_TOO_LARGE = {"error": "Payload Too Large",
 # budget (reads and trusted callers are not counted): each body is buffered in
 # the gateway's temp space before the service answers.
 STORAGE_UPLOADS_PER_ADDRESS = 10
+# File downloads in flight, on average per nginx worker: the workers share one count. Each
+# takes two of a worker's 1,024 connection slots, so while nginx spreads them evenly,
+# downloads waiting on a hung mount leave half of the slots to other requests.
+FILE_CONNECTIONS_PER_WORKER = 256
+# File downloads one address may have in flight. The Explorer asks for at most 64 at once.
+FILE_CONNECTIONS_PER_ADDRESS = 128
 # Uploads one address may have in flight on a deploy route: each holds a
 # connection to the app (content deploys stream through) or a body in the
 # gateway's temp space (worlds deploys are buffered). Above upstream
@@ -144,7 +151,8 @@ def site_prefixes(files):
         parts = stem.split(".")
         if parts[0].startswith(("$", "_")):
             continue
-        parts = parts[:2] if parts[0] == "api" else parts[:1]
+        # Route association files individually so other .well-known services keep their upstream.
+        parts = parts[:2] if parts[0].translate(RESTORE_LITERAL) in ("api", ".well-known") else parts[:1]
         # A "$" starts a parameter; a "_" at the end of a segment is a layout marker, inside it is part of the path.
         parts = [part.split("$")[0].removesuffix("_").translate(RESTORE_LITERAL) for part in parts]
         if all(parts):
@@ -186,15 +194,62 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     read_rate = count(env.get("GATEWAY_READ_RATE", "100"), "GATEWAY_READ_RATE")
     read_burst = count(env.get("GATEWAY_READ_BURST", "300"), "GATEWAY_READ_BURST")
     apis = [upstream(value) for value in words(env.get("GATEWAY_APIS_UPSTREAMS", "apis:5210"))]
-    # One process holds the state of the primary's routes; a second server would spread them.
+    # Cast sessions live on one process. The elected connector can move independently.
     primary = [upstream(value) for value in words(env.get("GATEWAY_PRIMARY_UPSTREAMS", ""))]
     if len(primary) > 1:
         raise ValueError("GATEWAY_PRIMARY_UPSTREAMS names one upstream")
+    connector = [upstream(value) for value in words(env.get("GATEWAY_CONNECTOR_UPSTREAMS", ""))]
+    if len(connector) > 2:
+        raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS names one service or two candidates")
+    if len(connector) == 2:
+        def endpoint(address):
+            host, port = address.rsplit(":", 1)
+            if host.startswith("["):
+                ipv6 = ipaddress.IPv6Address(host[1:-1])
+                host = str(ipv6.ipv4_mapped or ipv6)
+            elif re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
+                # Reject leading zeroes rather than letting nginx interpret aliases.
+                host = str(ipaddress.IPv4Address(host))
+            return host, port
+
+        if endpoint(connector[0]) == endpoint(connector[1]):
+            raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS requires distinct candidates")
+    dns_valid = count(env.get("GATEWAY_DNS_VALID_SECONDS", "10"), "GATEWAY_DNS_VALID_SECONDS")
     mode = env.get("GATEWAY_MODE", "").strip()
     if mode not in ("", SCENE_STORAGE_MODE):
         raise ValueError(f"GATEWAY_MODE must be unset or {SCENE_STORAGE_MODE}")
+    if connector and mode == SCENE_STORAGE_MODE:
+        raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS is unavailable in scene-storage mode")
+    if connector and not primary:
+        raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS requires GATEWAY_PRIMARY_UPSTREAMS for Cast")
+    active = env.get("GATEWAY_ACTIVE_READINESS", "false").strip().lower()
+    if active not in ("true", "false"):
+        raise ValueError("GATEWAY_ACTIVE_READINESS must be true or false")
+    headless = env.get("GATEWAY_HEADLESS_APIS", "false").strip().lower()
+    if headless not in ("true", "false"):
+        raise ValueError("GATEWAY_HEADLESS_APIS must be true or false")
+    if headless == "true":
+        if active != "true" or len(apis) != 1 or connector != apis:
+            raise ValueError("GATEWAY_HEADLESS_APIS requires active readiness and the same single "
+                             "headless service for API and connector upstreams")
+        if not primary or primary == apis:
+            raise ValueError("GATEWAY_HEADLESS_APIS requires a separate Cast primary")
+    if active == "true":
+        if mode == SCENE_STORAGE_MODE:
+            raise ValueError("GATEWAY_ACTIVE_READINESS requires the full gateway")
+        if len(set(apis + primary + connector)) > 32:
+            raise ValueError("Active readiness supports at most 32 distinct destinations")
+        if len(apis) > 1 and not primary:
+            raise ValueError("Set GATEWAY_PRIMARY_UPSTREAMS for Cast before enabling active readiness")
+        # Even a single API needs a separate Cast pool when its DNS answer expires.
+        primary = primary or apis
     return {
+        "active": active == "true",
+        "headless": headless == "true",
+        "worker_drain": count(env.get("GATEWAY_WORKER_DRAIN_SECONDS", "600"), "GATEWAY_WORKER_DRAIN_SECONDS"),
         "mode": mode,
+        "connector": connector, "dns_valid": dns_valid,
+        "cast_dns_grace": count(env.get("GATEWAY_CAST_DNS_GRACE_SECONDS", "60"), "GATEWAY_CAST_DNS_GRACE_SECONDS"),
         "domain": domain, "hosts": aliases, "resolvers": " ".join(resolvers),
         "read_rate": read_rate, "read_burst": read_burst,
         "apis": apis,
@@ -254,7 +309,7 @@ APEX_API_ROOTS = """
     livekit-webhook market media metrics mirrors notifications onboarding opensea outfits parcels
     peers ping places pointer-changes pois poster poster-vertical presence price profile-images
     profiles queries realm-provider-ea realms rental-listings rentals-index rentals-listings
-    report-user rpc satellite scene-admin scene-bans scene-participants scene-state scenes set-email
+    report-user rpc satellite satellite-maps scene-admin scene-bans scene-participants scene-state scenes set-email
     snapshot snapshots social-rpc stats status subscription translate twirp unsubscribe usage-index
     voice-calls wallet wallets world world-storage worlds writes ws
 """.split()
@@ -265,20 +320,25 @@ APEX_API_ROOTS = """
 # slow path could only be found by timing requests by hand. The scene storage server keeps the
 # same columns without the request headers and with the connection's own address, the only client
 # variables its configuration may name.
-def access_log(client, referer, agent):
+def access_log(client, referer, agent, *, active=False):
+    correlation = " request_id=$request_id" if active else ""
     return f"""    log_format timed '{client} - $remote_user [$time_local] "$request" $status $body_bytes_sent '
-                     '"{referer}" "{agent}" $request_time $upstream_response_time';
+                     '"{referer}" "{agent}" $request_time $upstream_response_time{correlation}';
     access_log /dev/stdout timed;
 """
 
 
-ACCESS_LOG = access_log("$remote_addr", "$http_referer", "$http_user_agent")
 STORAGE_ACCESS_LOG = access_log("$realip_remote_addr", "-", "-")
 
 
-def render(table, cfg, mime):
+RUNTIME = Path("/tmp/gateway")
+
+
+def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draining=False):
+    if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(folder)):
+        raise ValueError("Expected an absolute gateway directory with simple path components")
     if cfg.get("mode") == SCENE_STORAGE_MODE:
-        return render_scene_storage(cfg, mime)
+        return render_scene_storage(cfg, mime, folder)
     if not cfg["apis"] or not cfg["sites"]:
         raise ValueError("Both API and Sites upstreams are required")
     prefixes = site_prefixes(table["sites"])
@@ -314,27 +374,73 @@ def render(table, cfg, mime):
     storage_geo = " ".join(f"{net} 1;" for net in cfg["storage_trusted"])
     real_ip = "\n".join(f"set_real_ip_from {net};" for net in cfg["trusted"])
     blocked = "|".join(re.escape(path.lstrip("/")) for path in table["internal"])
+    active = cfg.get("active", False)
+    public_log = access_log("$remote_addr", "$http_referer", "$http_user_agent", active=active)
+    if members is None:
+        members = {"apis": [], "primary": [], "connector": []}
+
+    def servers(name):
+        if active and name in members:
+            # Pin each probe result to the exact address checked. An empty
+            # pool answers locally, including aliases and variable proxy_pass.
+            return ("\n".join(f"server {peer} max_fails=0;" for peer in members[name])
+                    or f"server unix:{folder}/status.sock;")
+        # nginx blames a process for what a request can cause, such as a response header over the
+        # buffer. With several Sites processes that would withdraw them all, one odd request each.
+        limits = "max_fails=0" if name == "sites" else "max_fails=2 fail_timeout=10s"
+        return "\n".join(f"server {host} resolve {limits};" for host in cfg[name])
+
     upstreams = ""
     for name in ("apis", "sites", "scene_insights", "primary"):
         if not cfg.get(name):
             continue
-        servers = "\n".join(f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg[name])
-        upstreams += f"upstream {name} {{ zone {name} 64k; {servers} keepalive 32; }}\n"
+        upstreams += f"upstream {name} {{ zone {name} 64k; {servers(name)} keepalive 32; }}\n"
 
     # The API replicas by client address, for routes whose state lives in one process: an
     # Engine.IO session, and the Social sockets' cap and subscription budget per account.
-    # Hash across resolved peers. Consistent hashing groups replicas sharing a DNS name.
-    # Changing the replica set can remap an active polling session during scaling or rollout.
-    socket_servers = "\n".join(
-        f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg["apis"])
-    upstreams += ("upstream apis_by_client { zone apis_by_client 64k; hash $binary_remote_addr; "
-                  + socket_servers + " }\n")
+    # Active readiness names each peer's address, so a consistent hash moves only the clients
+    # of a peer that joins or leaves. It would group replicas that share one DNS name.
+    client_hash = "hash $binary_remote_addr consistent;" if active else "hash $binary_remote_addr;"
+    upstreams += (f"upstream apis_by_client {{ zone apis_by_client 64k; {client_hash} "
+                  + servers("apis") + " }\n")
 
-    # The routes whose state one `serve` process holds for the node (the primary, the one
-    # with FLEET_JOBS_ENABLED): the connector sockets and the Cast presenter's sessions.
-    # Without GATEWAY_PRIMARY_UPSTREAMS they take the API upstream, which is right while
-    # the node runs one API process.
+    # Select only reviewed file-independent paths when every full API
+    # is unavailable. The private hop makes this decision again after
+    # buffering a request, including bodies received by draining workers.
+    api_target = "apis"
+    auth_socket = "apis_by_client"
+    if active and not members["apis"] and members.get("independent"):
+        api_target = "$api_target"
+        auth_socket = "independent_by_client"
+        upstreams += f"""
+    upstream independent {{ zone independent 64k; {servers("independent")} keepalive 32; }}
+    upstream independent_by_client {{ zone independent_by_client 64k; {client_hash}
+        {servers("independent")} }}
+    map "$request_method:$uri" $api_target {{
+        default apis;
+        ~^(GET|HEAD|OPTIONS):/(content/)?(status|deployments)/?$ independent;
+        ~^(GET|HEAD|OPTIONS):/places/api/(places(/[^/]+(/categories)?)?|categories|destinations|map(/places)?)/?$ independent;
+        ~^(POST|OPTIONS):/places/api/places(/status)?/?$ independent;
+        ~^(GET|HEAD|POST|OPTIONS):/auth-api/(v2/)?requests(/[-a-zA-Z0-9]+(/(outcome|resume|acknowledge|validation))?)?/?$ independent;
+        ~^POST:/comms-gatekeeper/(livekit-webhook|get-server-scene-adapter)$ independent;
+        ~^GET:/comms-gatekeeper/v1/scene-rooms(/[^/]+/[^/]+)?$ independent;
+    }}
+"""
     primary = "primary" if cfg.get("primary") else "apis"
+    connector = primary
+    socket_options = ""
+    if active or cfg.get("connector"):
+        # A standby answers 503 and may acquire the lease on the next poll.
+        # Keep both candidates eligible even after repeated refusals.
+        connector = "connector"
+        peers = (servers("connector") if active else
+                 " ".join(f"server {host} resolve max_fails=0;" for host in cfg["connector"]))
+        upstreams += f"upstream connector {{ zone connector 64k; {peers} }}\n"
+        # Only these locations retry 503. Nginx can replay idempotent requests
+        # (including PUT and DELETE), but not a POST already sent upstream.
+        if not active:
+            socket_options = ("proxy_next_upstream error timeout http_503;\n"
+                              "proxy_next_upstream_tries 2;")
 
     names = set()
 
@@ -347,10 +453,33 @@ def render(table, cfg, mime):
         names.add(name)
         return f"location {key} {{\n{body}\n}}\n"
 
-    def proxy(target, extra=""):
-        # Headers are inherited from http; never add a partial proxy_set_header
-        # list in a location, which would discard that trusted set.
-        return f"proxy_pass http://{target};\n{extra}"
+    # Select by route kind before adding any URI. Every Catalyst destination
+    # must opt into ordinary dispatch or name a pinned upstream.
+    api = "$api_dispatch" if active else "apis"
+    buffered = {"apis": api, "content_root": "$content_root"}
+    pinned = {"primary", "connector", "apis_by_client", "independent_by_client"}
+
+    def proxy(route, extra="", *, stream=False, suffix=""):
+        target = route
+        if route == "sites":
+            # A redirect can repeat the whole query.
+            extra = "proxy_buffer_size 16k; proxy_busy_buffers_size 16k;\n" + extra
+        if route in buffered and not stream:
+            target = buffered[route]
+            if active:
+                # Leave room for the private hop's additional response headers.
+                extra = "proxy_buffer_size 16k; proxy_busy_buffers_size 16k;\n" + extra
+        elif route not in pinned and route not in ("apis", "sites", "scene_insights/"):
+            raise ValueError(f"Unknown proxy route {route}")
+        # A buffered PUT or DELETE can have committed before a reset. With
+        # active membership let clients decide whether a request is safe to retry.
+        if active and (route in buffered or route in pinned):
+            extra = "proxy_next_upstream off;\nproxy_hide_header X-Gateway-Revision;\n" + extra
+        if stream:
+            extra += "\nproxy_request_buffering off;"
+        # Public locations inherit the complete trusted header set. Only the
+        # private dispatch server intentionally overrides it (see below).
+        return f"proxy_pass http://{target}{suffix};\n{extra}"
 
     def pair(path, target, final=False, extra=""):
         return (location("= " + path, proxy(target, extra))
@@ -360,6 +489,81 @@ def render(table, cfg, mime):
                         'add_header Referrer-Policy strict-origin-when-cross-origin always;\n'
                         'add_header Cross-Origin-Opener-Policy $coop_fallback always;')
     locations = location("= /_gateway/healthz", 'access_log off; return 200 "ok\\n";')
+    readiness = ""
+    if active:
+        # A gateway that reaches no process at all has neither pool.
+        status = 200 if members["apis"] or members.get("independent") else 503
+        readiness = location("= /_gateway/ready",
+                             f'access_log off; add_header Cache-Control no-store always; return {status} "{status}\\n";')
+        if cfg.get("headless"):
+            # The supervisor replaces these files. A release check must not wait
+            # for a reload, and a failed sample must not cause one.
+            for name in ("rollout", "rollout-status"):
+                readiness += location(f"= /_gateway/{name}", f"""
+                    access_log off; log_not_found off;
+                    alias {folder}/{name}.json; types {{ }} default_type application/json;
+                    etag off; if_modified_since off; max_ranges 0;
+                    add_header Cache-Control no-store always;
+                    error_page 403 404 500 = @rollout_unavailable;""")
+            readiness += location("@rollout_unavailable", "access_log off; default_type application/json; "
+                                  "add_header Cache-Control no-store always; return 503;")
+        locations += readiness
+        # A draining worker can spend minutes receiving a body. Open a fresh
+        # connection after buffering so a current worker selects the backend.
+        # Never pool connections to this socket across membership changes.
+        # The public hop has already checked limits, rewritten the path and
+        # replaced forwarded headers. A local proxy_set_header list here keeps
+        # the trusted values instead of deriving them again from a Unix peer.
+        upstreams += f"""
+    map $request_method $api_dispatch {{
+        default {api_target};
+        POST buffered_apis;
+        PUT buffered_apis;
+        PATCH buffered_apis;
+        DELETE buffered_apis;
+    }}
+    upstream buffered_apis {{ server unix:{folder}/dispatch.sock; }}
+    # Only the public hop can set the correlation header. A direct request
+    # gets no header, including when a client supplied its own value.
+    map $proxy_host $dispatch_id {{ default ""; buffered_apis $request_id; }}
+    log_format dispatch 'gateway dispatch $request_method $upstream_addr $status $upstream_response_time '
+                        'request_id=$http_x_gateway_dispatch_id';
+    server {{
+        listen unix:{folder}/dispatch.sock;
+        access_log /dev/stdout dispatch;
+        keepalive_timeout 0;
+        client_max_body_size 0;
+        large_client_header_buffers 8 16k;
+        # Apply public response headers only at the outer hop. It hides
+        # this internal revision and handles file redirects itself.
+        add_header X-Gateway-Revision {revision} always;
+        location / {{
+            proxy_pass http://{api_target};
+            proxy_next_upstream off;
+            proxy_request_buffering off;
+            proxy_buffer_size 8k;
+            proxy_set_header Host $gateway_host;
+            proxy_set_header X-Gateway-Dispatch-Id "";
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_keepalive;
+            proxy_ignore_headers X-Accel-Redirect;
+            proxy_pass_header X-Accel-Redirect;
+        }}
+    }}
+"""
+        # A new worker confirms its generation on this private listener. A
+        # failed reload must never leave a stale, apparently ready pool.
+        upstreams += f"""
+    server {{
+        listen unix:{folder}/status.sock;
+        access_log off;
+        client_max_body_size 0;
+        add_header X-Gateway-Revision {revision} always;
+        add_header Retry-After 1 always;
+        add_header Cache-Control no-store always;
+        return 503;
+    }}
+"""
     # The operator gate is applied in the server rewrite phase, before any
     # location or .data regex; a root alias rewrites with `break`, so the gate
     # lists alias prefixes (market, camera-reel) beside their targets.
@@ -398,7 +602,7 @@ def render(table, cfg, mime):
     # /content/ location and its looser limits.
     locations += location(f'~* "^({deploy})/*$"', proxy("apis",
         f"client_max_body_size {CONTENT_DEPLOY_CAP}; client_body_timeout 300s; "
-        f"proxy_request_buffering off; limit_req zone=deploy burst=200 nodelay; {uploads}"))
+        f"limit_req zone=deploy burst=200 nodelay; {uploads}", stream=True))
     # Upstream caps the POST /entities/active body at 10 MiB and answers its
     # own 413 (MAX_ACTIVE_ENTITIES_BODY_SIZE); the server-wide 1m would answer
     # nginx's HTML 413 first. The content server's case rewrite routes any
@@ -452,14 +656,15 @@ def render(table, cfg, mime):
     # nginx buffers it, so concurrent uploads are capped as on the deploy routes.
     locations += location('~ "^/cast-presenter-service/presentations/*$"', proxy(primary,
         f"client_max_body_size {CAST_PRESENTATION_CAP}; client_body_timeout 300s; {uploads}"))
-    # The rest of the Cast presenter (a session's state, its slide pictures) and the
-    # connector sockets, on the same process.
+    # Session state and slide pictures stay on the process that handled the upload.
     locations += pair("/cast-presenter-service", primary)
     # The connector socket also answers under the two connector hosts' prefixes; their
     # other routes read no socket and stay on every process.
-    locations += pair("/ws", primary)
+    # The packaged nginx then also gives up on a peer that acknowledges nothing for 30 s.
+    socket_options += "\nproxy_socket_keepalive on;"
+    locations += pair("/ws", connector, extra=socket_options)
     for socket_path in ("/archipelago-ea-ws-connector/ws", "/archipelago-ea-stats/ws"):
-        locations += pair(socket_path, primary, True)
+        locations += pair(socket_path, connector, True, socket_options)
     # The scene insights API, with its prefix stripped: it serves /v1/... and checks each
     # request's signature over that path, which is the path the CLI signs on either form.
     if cfg.get("scene_insights"):
@@ -492,10 +697,10 @@ def render(table, cfg, mime):
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/files/*$",
                           proxy("apis", f"client_max_body_size 21m; {uploads}"))
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/videos/*$", proxy("apis",
-        f"client_max_body_size {BUILDER_VIDEO_CAP}; proxy_request_buffering off; "
-        f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}"))
+        f"client_max_body_size {BUILDER_VIDEO_CAP}; "
+        f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}", stream=True))
     locations += location('~ "^/explorer/0x[0-9a-fA-F]{40}/(wearables|emotes)$"', proxy("apis"))
-    locations += pair("/auth-api/socket.io", "apis_by_client", True)
+    locations += pair("/auth-api/socket.io", auth_socket, True)
     # One client address reaches one API process for the Social sockets (the RPC socket and
     # /social-rpc/v1/stream), so that process's cap of sockets per account, its displacement
     # of the oldest and its subscription budget are that client's, as with one process.
@@ -505,7 +710,7 @@ def render(table, cfg, mime):
     for prefix in prefixes:
         if prefix in ("/admin", "/server"):
             continue
-        if prefix in SITES_EXACT_PAGES:
+        if prefix in SITES_EXACT_PAGES or prefix.startswith("/.well-known/"):
             locations += location("= " + prefix, proxy("sites"))
         else:
             locations += pair(prefix, "sites")
@@ -514,16 +719,23 @@ def render(table, cfg, mime):
         if prefix == "/cast":
             for page in ("/cast/s/", "/cast/w/"):
                 locations += location("^~ " + page, proxy("sites"))
-    for path in ("/", "/favicon.ico", "/docs/index.md", "/_root.data",
+    for path in ("/", "/favicon.ico", "/whitepaper.pdf", "/whitepaper2.pdf", "/docs/index.md", "/_root.data",
                  "/terms", "/privacy", "/content-policy", "/ethics", "/rewards", "/rewards-terms",
                  "/creator-fund-terms", "/referral", "/referral-terms", "/credits-terms", "/security",
                  "/brand"):
         locations += location("= " + path, proxy("sites"))
     # The Content Policy page on the apex host; on every other host (peer., worlds., content.)
     # /content stays the content server's.
-    locations += location("= /content", proxy("$content_root"))
-    for path in ("/assets/", "/fonts/", "/errors/"):
+    locations += location("= /content", proxy("content_root"))
+    for path in ("/fonts/", "/errors/"):
         locations += location("^~ " + path, proxy("sites"))
+    # During a rolling release a page can ask a process of the other build for its file. Ask
+    # the others before answering 404: two replicas and one surge pod are three processes.
+    locations += location("^~ /assets/", proxy("sites", """
+        if ($request_method !~ "^(GET|HEAD)$") { return 405; }
+        proxy_next_upstream error timeout http_404;
+        proxy_next_upstream_tries 3;
+        proxy_next_upstream_timeout 5s;"""))
     # The hosted component gallery: static files the Sites image carries (infra/packages/sites.nix),
     # with no route file to claim the prefix.
     locations += pair("/ui-gallery", "sites", True)
@@ -544,25 +756,61 @@ def render(table, cfg, mime):
     # /world-storage prefix ($storage_raw_uri), so an encoded `/` or `?` in a
     # key reaches the service; only the server rewrite reaches it.
     locations += location("= /__gateway_storage_raw",
-                          "internal;\n" + proxy("apis$storage_raw_uri", storage_limits))
+                          "internal;\n" + proxy("apis", storage_limits, suffix="$storage_raw_uri"))
     locations += location("@storage_too_large", json_error + f"return 413 '{json.dumps(STORAGE_TOO_LARGE, separators=(',', ':'))}';")
     storage = 'return 404;'
     if cfg["content_dir"]:
         # A host rewrite also marks a request internal in nginx. Require an
         # upstream response header as well; client headers cannot supply it.
-        # nginx keeps the app's Content-Type, Accept-Ranges and Cache-Control on
-        # the redirect and drops its other headers, so ETag, the expose list and
-        # the Content-Security-Policy are copied back. The app answers every
+        # nginx keeps Content-Type and Accept-Ranges on a redirect. Apply the
+        # API's cache policy only after a successful open. The app answers every
         # Range it supports itself; one it does not (multi-range, `bytes=-`)
         # gets the whole file, as upstream.
-        storage = (f'internal; alias {cfg["content_dir"]}/; sendfile on; etag off;\n'
-                   'max_ranges 0;\n'
+        # Keep the API's headers in variables. Asking the file server replaces $upstream_http_*.
+        storage = ('internal;\n'
                    'if ($upstream_http_x_accel_redirect = "") { return 404; }\n'
-                   'add_header ETag $upstream_http_etag always;\n'
-                   'add_header Access-Control-Expose-Headers $upstream_http_access_control_expose_headers always;\n'
+                   'set $storage_handoff 1;\n'
+                   'set $storage_cache_control $upstream_http_x_storage_cache_control;\n'
+                   'set $storage_etag $upstream_http_etag;\n'
+                   'set $storage_exposed $upstream_http_access_control_expose_headers;\n'
+                   'set $storage_policy $upstream_http_content_security_policy;\n'
+                   'add_header Cache-Control $storage_cache_control;\n'
+                   'add_header ETag $storage_etag always;\n'
+                   'add_header Access-Control-Expose-Headers $storage_exposed always;\n'
                    'add_header Access-Control-Allow-Origin "*" always;\n'
-                   'add_header Content-Security-Policy $upstream_http_content_security_policy always;\n'
-                   + security_headers)
+                   'add_header Content-Security-Policy $storage_policy always;\n'
+                   + security_headers + "\n")
+        if active:
+            # Workers of a separate nginx read the files, so a mount that hangs in open()
+            # or read() can't block the workers that serve every other request.
+            upstreams += (f"upstream files {{ zone files 64k; server unix:{folder}/files.sock "
+                          f"max_conns={FILE_CONNECTIONS_PER_WORKER * (os.cpu_count() or 1)}; }}\n")
+            storage += f"limit_conn downloads {FILE_CONNECTIONS_PER_ADDRESS}; limit_conn_status 503;\n"
+            storage += """proxy_pass http://files/;
+                proxy_pass_request_headers off; proxy_pass_request_body off;
+                proxy_set_header If-Modified-Since $http_if_modified_since;
+                proxy_set_header If-Unmodified-Since $http_if_unmodified_since;
+                proxy_set_header If-Match $http_if_match;
+                proxy_set_header If-None-Match $http_if_none_match;
+                proxy_hide_header Content-Type;
+                proxy_buffer_size 32k; proxy_buffers 4 32k; proxy_busy_buffers_size 32k;
+                proxy_read_timeout 30s;
+                proxy_next_upstream off;
+                proxy_intercept_errors on;
+                error_page 502 503 504 = @storage_unavailable;"""
+        else:
+            storage += read_files(cfg)
+        # Only a response authorized by the API can reach a mounted file.
+        # A missing file here means the gateway could not complete the handoff.
+        storage += "\nerror_page 403 404 500 = @storage_unavailable;"
+        locations += location("@storage_unavailable", """
+            uninitialized_variable_warn off;
+            if ($storage_handoff = "") { return 404; }
+            add_header Retry-After 5 always;
+            add_header Cache-Control no-store always;
+            add_header Access-Control-Allow-Origin "*" always;
+            return 503;
+        """ + security_headers)
     locations += location("= /__protected_storage", "return 404;")
     locations += location("^~ /__protected_storage/", storage)
     # Request the ordinary HTML representation only on the apex document catch-all.
@@ -577,20 +825,22 @@ def render(table, cfg, mime):
     api_roots = "|".join(re.escape(root) for root in sorted(reserved))
     # $uri is normalized by nginx (percent decoding, dot segments and repeated
     # slashes). Case-insensitive gates also cover React Router's matching rules.
-    return f"""
+    drain = f'worker_shutdown_timeout {cfg["worker_drain"]}s;' if active else ""
+    config = f"""
 worker_processes auto;
-pid /tmp/gateway/nginx.pid;
+{drain}
+pid {folder}/nginx.pid;
 error_log /dev/stderr warn;
 events {{ worker_connections 1024; }}
 http {{
     include {mime};
     server_tokens off;
-{ACCESS_LOG}    client_body_temp_path /tmp/gateway/client;
-    proxy_temp_path /tmp/gateway/proxy;
-    fastcgi_temp_path /tmp/gateway/fastcgi;
-    uwsgi_temp_path /tmp/gateway/uwsgi;
-    scgi_temp_path /tmp/gateway/scgi;
-    resolver {cfg["resolvers"]} valid=10s;
+{public_log}    client_body_temp_path {folder}/client;
+    proxy_temp_path {folder}/proxy;
+    fastcgi_temp_path {folder}/fastcgi;
+    uwsgi_temp_path {folder}/uwsgi;
+    scgi_temp_path {folder}/scgi;
+    resolver {cfg["resolvers"]} valid={cfg["dns_valid"]}s;
     resolver_timeout 5s;
     {upstreams}
     {real_ip}
@@ -604,6 +854,9 @@ http {{
     }}
     geo $admin_gate {{ default ""; {admin_geo} }}
     map $http_upgrade $connection_keepalive {{ default upgrade; "" ""; }}
+    # Keep the original host and port. HTTP/1.0 absolute-form requests
+    # without Host still need a host on the HTTP/1.1 dispatch connection.
+    map $http_host $gateway_host {{ default $http_host; "" $host; }}
     # The sign-in relay controls CORS on both the auth-api host and path.
     map "$uri|$upstream_status|$upstream_http_access_control_allow_origin" $cors_fallback {{
         "~^/auth-api(/|[|])" "";
@@ -635,7 +888,7 @@ http {{
         ":HEAD:navigate:document:1" 1;
     }}
     map $gateway_subdomain $content_root {{
-        default apis;
+        default {api};
         "" sites;
     }}
     map $gateway_subdomain $gateway_prefix {{
@@ -648,6 +901,7 @@ http {{
         default "";
         "~^[^:]*:/__protected_storage(/|$)" "";
         {" ".join(alias_moves)}
+        "~^(social|synapse):/profile-pictures/" "";
         "~^gateway:" "";
         {" ".join(settled)}
         "~^badges:/badges/({badges_mounts})(/|$)" "";
@@ -734,6 +988,7 @@ http {{
     limit_req_zone $binary_remote_addr zone=read:10m rate={read_rate}r/s;
     limit_req_zone $binary_remote_addr zone=webhook:10m rate={WEBHOOK_RATE}r/s;
     limit_req_zone $content_limit_key zone=content:10m rate=100r/s;
+    limit_conn_zone $content_limit_key zone=downloads:10m;
     limit_req_zone $storage_limit_key zone=storage:10m rate=100r/s;
     limit_req_zone $binary_remote_addr zone=deploy:10m rate=5r/s;
     limit_req_status 429;
@@ -744,10 +999,18 @@ http {{
     limit_conn_zone $storage_write_key zone=storage_uploads:10m;
     limit_conn_status 429;
     proxy_http_version 1.1;
+    # A vanished node drops connection attempts. This leaves time for one TCP retransmission.
+    proxy_connect_timeout 2s;
     proxy_read_timeout 600s;
     proxy_buffering off;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-Host $http_host;
+"""
+    # Retire public listeners on a final reload. Keep private dispatch
+    # available to workers that still have bodies or responses in flight.
+    if draining:
+        return config + "}\n"
+    return config + f"""
+    proxy_set_header Host {"$gateway_host" if active else "$http_host"};
+    proxy_set_header X-Forwarded-Host {"$gateway_host" if active else "$http_host"};
     proxy_set_header X-Forwarded-Proto $forwarded_scheme;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Real-IP $remote_addr;
@@ -755,6 +1018,8 @@ http {{
     proxy_set_header True-Client-IP "";
     proxy_set_header Forwarded "";
     proxy_set_header X-Catalyst-Admin-Gate $admin_gate;
+    {'proxy_set_header X-Gateway-Dispatch-Id $dispatch_id;' if active else ''}
+    proxy_set_header X-Storage-Cache-Handoff 1;
     proxy_set_header X-Dcl-Site-Error-Document $site_error_document;
     proxy_set_header x-original-path $original_path;
     proxy_set_header Upgrade $http_upgrade;
@@ -765,6 +1030,7 @@ http {{
         listen 8080 default_server;
         server_name _;
         location = /_gateway/healthz {{ access_log off; return 200 "ok\\n"; }}
+        {readiness}
         location / {{ return 404; }}
     }}
     server {{
@@ -784,7 +1050,7 @@ http {{
 """
 
 
-def render_scene_storage(cfg, mime):
+def render_scene_storage(cfg, mime, folder=RUNTIME):
     """Only scene storage on SCENE_STORAGE_PORT, and the health check on 8080.
 
     Independent of Host and of forwarded headers: every key and forwarded
@@ -796,18 +1062,18 @@ def render_scene_storage(cfg, mime):
     too_large = json.dumps(STORAGE_TOO_LARGE, separators=(",", ":"))
     return f"""
 worker_processes auto;
-pid /tmp/gateway/nginx.pid;
+pid {folder}/nginx.pid;
 error_log /dev/stderr warn;
 events {{ worker_connections 1024; }}
 http {{
     include {mime};
     server_tokens off;
-{STORAGE_ACCESS_LOG}    client_body_temp_path /tmp/gateway/client;
-    proxy_temp_path /tmp/gateway/proxy;
-    fastcgi_temp_path /tmp/gateway/fastcgi;
-    uwsgi_temp_path /tmp/gateway/uwsgi;
-    scgi_temp_path /tmp/gateway/scgi;
-    resolver {cfg["resolvers"]} valid=10s;
+{STORAGE_ACCESS_LOG}    client_body_temp_path {folder}/client;
+    proxy_temp_path {folder}/proxy;
+    fastcgi_temp_path {folder}/fastcgi;
+    uwsgi_temp_path {folder}/uwsgi;
+    scgi_temp_path {folder}/scgi;
+    resolver {cfg["resolvers"]} valid={cfg["dns_valid"]}s;
     resolver_timeout 5s;
     upstream apis {{ zone apis 64k; {servers} keepalive 32; }}
     # The scene SDK's storage paths, as sent: an encoded `/` or `?` in a key
@@ -849,6 +1115,8 @@ http {{
         keepalive_timeout 15s;
         send_timeout 10s;
         if ($scene_storage_path = "") {{ return 404; }}
+        # The API may have applied a PUT or DELETE before its connection broke.
+        if ($scene_storage_write_key) {{ rewrite ^ /write last; }}
         location / {{
             limit_req zone=scene_storage burst=400 nodelay;
             limit_req zone=scene_storage_write burst=60 nodelay;
@@ -868,11 +1136,16 @@ http {{
             proxy_set_header True-Client-IP "";
             proxy_set_header Forwarded "";
             proxy_set_header X-Catalyst-Admin-Gate "";
+            proxy_set_header X-Storage-Cache-Handoff "";
             proxy_set_header X-Dcl-Site-Error-Document "";
             proxy_set_header x-original-path $request_uri;
             proxy_set_header Upgrade "";
             proxy_set_header Connection "";
             proxy_pass http://apis/world-storage$scene_storage_path;
+            location = /write {{
+                proxy_next_upstream off;
+                proxy_pass http://apis/world-storage$scene_storage_path;
+            }}
         }}
         location @scene_storage_too_large {{
             default_type application/json;
@@ -890,6 +1163,36 @@ def check_table(table):
         raise ValueError(f"root-aliases.nix has no {CAMERA_REEL_ALIAS} alias")
 
 
+def read_files(cfg):
+    return f'alias {cfg["content_dir"]}/; sendfile on; etag off; max_ranges 0;'
+
+
+def render_files(cfg, *, folder=RUNTIME):
+    """The nginx that only reads the content tree, for the gateway beside it."""
+    return f"""
+worker_processes auto;
+pid {folder}/files.pid;
+error_log /dev/stderr warn;
+events {{ worker_connections 1024; }}
+http {{
+    access_log off;
+    server_tokens off;
+    client_body_temp_path {folder}/client;
+    proxy_temp_path {folder}/proxy;
+    fastcgi_temp_path {folder}/fastcgi;
+    uwsgi_temp_path {folder}/uwsgi;
+    scgi_temp_path {folder}/scgi;
+    # The gateway limits its slow clients. This side must not cut them first.
+    send_timeout 1h;
+    server {{
+        listen unix:{folder}/files.sock;
+        keepalive_timeout 0;
+        location / {{ {read_files(cfg)} }}
+    }}
+}}
+"""
+
+
 def primary_warning(cfg):
     """What to tell the operator when several API servers are named and no primary is.
 
@@ -903,7 +1206,7 @@ def primary_warning(cfg):
     return None
 
 
-def main():
+def main(folder=RUNTIME):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--table", required=True, type=Path)
     parser.add_argument("--nginx", required=True)
@@ -914,21 +1217,35 @@ def main():
         table = json.loads(args.table.read_text())
         check_table(table)
         cfg = settings(os.environ)
-        text = render(table, cfg, args.mime)
+        text = render(table, cfg, args.mime, folder=folder)
     except ValueError as error:
         parser.error(str(error))
     warning = primary_warning(cfg)
     if warning:
         print(warning, file=sys.stderr, flush=True)
-    folder = Path("/tmp/gateway")
     folder.mkdir(mode=0o700, exist_ok=True)
+    if cfg["active"]:
+        # Only the gateway user may access the trusted dispatch listener.
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            parser.error(f"active readiness requires a private gateway directory owned by this user: {folder}")
     conf = folder / "nginx.conf"
     conf.write_text(text)
     command = [args.nginx, "-p", str(folder), "-c", str(conf)]
     subprocess.run([*command, "-t"], check=True)
+    files = None
+    if cfg["active"] and cfg["content_dir"]:
+        files_conf = folder / "files.conf"
+        files_conf.write_text(render_files(cfg, folder=folder))
+        files = [args.nginx, "-p", str(folder), "-c", str(files_conf)]
+        subprocess.run([*files, "-t"], check=True)
     if not args.check:
+        if cfg["active"]:
+            from readiness import supervise
+            return supervise(cfg, command, conf, lambda peers, revision, draining:
+                             render(table, cfg, args.mime, peers, revision, folder=folder, draining=draining), files)
         os.execv(args.nginx, [*command, "-g", "daemon off;"])
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

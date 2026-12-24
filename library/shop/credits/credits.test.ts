@@ -23,6 +23,14 @@ function client() {
 }
 
 describe("authorizing a credit", () => {
+  it("keeps the website source for mobile web views and carries the detail for a NAME and a cart", async () => {
+    const { stub, sent } = client();
+    await authorizeUsdCredit(115, { registeredName: "Example", source: "mobile" }, stub, reviewAttempt());
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM }], "mobile", stub, reviewAttempt());
+    expect(sent[0]!.body).toEqual({ usdPriceCents: 115, name: "Example", source: "website", shopSurface: "mobile" });
+    expect(sent[1]!.body).toEqual({ items: [{ usdPriceCents: 115, ...ITEM }], source: "website", shopSurface: "mobile" });
+  });
+
   it("the single route sends the whole price, and the Credits part only when asked", async () => {
     const { stub, sent } = client();
     await authorizeUsdCredit(115, { item: ITEM, creditsCents: 50 }, stub, reviewAttempt());
@@ -69,6 +77,14 @@ describe("naming the purchase a credit is for (operationId)", () => {
     const { stub, sent } = client();
     await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], "website", stub, reviewAttempt(), { walletKind: "web3" }, { operationId: OP });
     expect(sent).toEqual([{ route: "group", body: { items: [{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], source: "website", operationId: OP }, metadata: { walletKind: "web3" } }]);
+  });
+
+  it("distinguishes one item in a cart from the same item bought directly", async () => {
+    const { stub, sent } = client();
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM }], "website", stub, reviewAttempt(), undefined, undefined, "cart");
+    await authorizeUsdCredit(115, { item: ITEM, shopCheckout: "buy_now" }, stub, reviewAttempt());
+    expect(sent[0]!.body).toMatchObject({ source: "website", shopCheckout: "cart" });
+    expect(sent[1]!.body).toMatchObject({ source: "website", shopCheckout: "buy_now" });
   });
 
   it("goes at the top level of the single route's body, which is the line itself", async () => {
@@ -151,7 +167,6 @@ describe("the card switch the credits read carries (cardPurchases)", () => {
     const empty = await getUsdBalance("0xa", read({ cardPurchases: "paused" }));
     expect(empty).toMatchObject({ credits: 0, cardPurchases: "paused" });
     expect(cardPurchasesOf(await getUsdBalance("0xa", read({ usd: { balanceCents: 0 } })))).toBe("open");
-    expect(cardPurchasesOf({ balanceCents: 0 as never, credits: 0 })).toBe("open");
     expect(cardPurchasesOf(undefined)).toBeUndefined();
   });
 

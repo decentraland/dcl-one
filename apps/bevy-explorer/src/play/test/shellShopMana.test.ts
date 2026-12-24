@@ -7,12 +7,15 @@ import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, 
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
 import { claimSplitHold, readSplitHold, readSplitHoldRecord, settleSplitHold, splitHoldKey, splitHoldLine, writeSplitHold } from '@dcl/one-ui/apps/shop/checkout/purchase/splitHold'
 import { ASSET_TYPE, buildStoreUseCreditsArgs, encodeStoreBuy, encodeUseCredits, type UseCreditsArgs } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
-import { encodeExecuteMetaTransaction } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
+import { encodeExecuteMetaTransaction, GaslessUnavailableError, SignatureDeclinedError } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
+import { TxPendingError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
+import { authorizeFailure } from '../shell/shop/manaFlow'
 import { manaFingerprint } from '../shell/shop/manaPurchase'
 import { createLedger } from '../shell/shop/ledger'
 import { sharedClaims } from './tabLocks'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
+import type { UsdBalance } from '@shop/credits/credits'
 import type { PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
 import { BOOK, ITEM, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
@@ -23,7 +26,7 @@ import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { createShellShop, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
-import type { ManaEvidence, ManaExecution } from '../shell/shop/manaEvidence'
+import type { ManaEvidence, ManaExecution } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
@@ -205,7 +208,7 @@ function page(
     trade?: () => ReturnType<typeof creatorTrade> | null
     storage?: Storage
     services?: Partial<ShellShopServices>
-    creditsBalance?: () => Promise<{ balanceCents: UsdCents; credits: number }>
+    creditsBalance?: () => Promise<UsdBalance>
     /** Another live tab holds every operation's lock. */
     foreign?: boolean
     /** The page's own flag reading (a host's `__SHOP_FLAGS__`, else the flags file), not a stub. */
@@ -237,7 +240,7 @@ function page(
       client: () => w.shop.client,
       fetchItem: async () => LISTING,
       offers: () => async (queries, session) => Object.fromEntries(queries.map((q) => [q.key, (opts.offer ?? storeMint)(session)])),
-      balance: opts.creditsBalance ?? (async () => ({ balanceCents: cents as UsdCents, credits: cents / 10 })),
+      balance: opts.creditsBalance ?? (async () => ({ balanceCents: cents as UsdCents, credits: cents / 10, cardPurchases: 'open' as const })),
       resolvers: () => ({ trade: async () => opts.trade?.() ?? null, store: async () => ({ priceWei: opts.priceWei?.() ?? PRICE, available: 10 }) }),
       reader: () => w.chain,
       primeFlags: async () => {},
@@ -297,7 +300,9 @@ describe('the in-world purchase with MANA', () => {
     it('omits credit sufficiency when checkout could not read the wallet balance', async () => {
       const p = page(world(), { creditsBalance: async () => { throw new Error('balance unavailable') } })
       await p.open(true)
-      await p.until('method')
+      const { view } = await p.until('method')
+      // The price is known, the balance not: the Credits can't be picked, and nothing says they fall short.
+      expect(view).toMatchObject({ credits: { price: 12, balance: null, pays: false }, mana: { pays: true } })
       expect(p.analytics.mock.calls).toEqual([
         [BUYER, 'Shop Started Checkout', { checkout_source: 'cart', cart_size: 1 }]
       ])
@@ -331,17 +336,33 @@ describe('the in-world purchase with MANA', () => {
     it('tells the HUD to show MANA by the same rule: a self-custody wallet with the flag on', async () => {
       const caps = async (opts: Parameters<typeof page>[1]) => (await page(world(), opts).shell.request('shop.capabilities', undefined)) as { mana?: boolean }
       expect(await caps({})).toMatchObject({ mana: true })
+      expect(await caps({})).not.toHaveProperty('manaWhenHeld')
+      // An in-app wallet is shown MANA while the header's MANA is above zero: `manaWhenHeld`, never `mana`.
       expect(await caps({ kind: 'managed' })).not.toHaveProperty('mana')
+      expect(await caps({ kind: 'managed' })).toMatchObject({ manaWhenHeld: true })
+      expect(await caps({ kind: 'managed', flag: false })).not.toHaveProperty('manaWhenHeld')
+      // nor with the relay off: it pays MANA only through the relay, so the HUD shows it none
+      const off = page(world({ gasless: false }), { kind: 'managed' })
+      expect(await off.shell.request('shop.capabilities', undefined)).not.toHaveProperty('manaWhenHeld')
       expect(await caps({ flag: false })).not.toHaveProperty('mana')
     })
 
-    it('names the MANA held to the header for a self-custody wallet, the flag off too, and none when it can’t be read', async () => {
+    it('names the MANA held to the header for a self-custody wallet, the flag off too, or an in-app one that may be shown MANA, and none when it can’t be read', async () => {
       const balance = async (opts: Parameters<typeof page>[1]) => (await page(world(), opts).shell.request('shop.balance', { mana: true })) as { mana?: string }
       expect(await balance({})).toMatchObject({ mana: (40n * WEI).toString() })
       expect(await balance({ manaBalance: 0n })).toMatchObject({ mana: '0' })
-      expect(await balance({ kind: 'managed' })).not.toHaveProperty('mana')
-      // The header shows a balance the buyer holds whether or not MANA pays here yet: the flag is the purchase's.
+      // An in-app wallet's too: what it holds decides whether it is shown MANA (capabilities' `manaWhenHeld`).
+      expect(await balance({ kind: 'managed' })).toMatchObject({ mana: (40n * WEI).toString() })
+      expect(await balance({ kind: 'managed', manaBalance: 0n })).toMatchObject({ mana: '0' })
+      // The header shows a balance a self-custody wallet holds whether or not MANA pays here yet: the flag is the purchase's.
       expect(await balance({ flag: false })).toMatchObject({ mana: (40n * WEI).toString() })
+      // An in-app wallet's is read only while it may be shown MANA: the flag on and the relay on.
+      const managedOff = page(world(), { kind: 'managed', flag: false })
+      expect(await managedOff.shell.request('shop.balance', { mana: true })).toEqual({ v: 1 })
+      expect(managedOff.manaReads).toEqual([])
+      const unrelayed = page(world({ gasless: false }), { kind: 'managed' })
+      expect(await unrelayed.shell.request('shop.balance', { mana: true })).toEqual({ v: 1 })
+      expect(unrelayed.manaReads).toEqual([])
       // A read that fails names none.
       expect(await balance({ manaBalance: 'fail' })).toEqual({ v: 1 })
     })
@@ -356,9 +377,9 @@ describe('the in-world purchase with MANA', () => {
       const named = await read()
       expect(named.answer).toMatchObject({ mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
       expect(named.chains).toContain(CHAIN.ETHEREUM)
-      // Not for an in-app wallet, and none when it can't be read in time.
+      // An in-app wallet: its MANA on the chain it pays on without gas, never Ethereum's; and none when it can't be read in time.
       const managed = await read({ kind: 'managed' })
-      expect(managed.answer).toEqual({ v: 1 })
+      expect(managed.answer).toEqual({ v: 1, mana: (40n * WEI).toString() })
       expect(managed.chains).not.toContain(CHAIN.ETHEREUM)
       const unread = await read({ manaBalance: 'fail' })
       expect(unread.answer).toEqual({ v: 1 })
@@ -371,7 +392,7 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it('reads the Credits once for a header refresh, and the MANA apart: neither waits on nor fails with the other', async () => {
-      const credits = vi.fn(async () => ({ balanceCents: 7000 as UsdCents, credits: 700 }))
+      const credits = vi.fn(async (): Promise<UsdBalance> => ({ balanceCents: 7000 as UsdCents, credits: 700, cardPurchases: 'open' }))
       const p = page(world(), { creditsBalance: credits })
       // The header asks for each on its own.
       expect(await p.shell.request('shop.balance', { mana: false })).toEqual({ v: 1, credits: 700 })
@@ -416,12 +437,32 @@ describe('the in-world purchase with MANA', () => {
       expect(await p.shell.request('shop.capabilities', undefined)).not.toHaveProperty('mana')
     })
 
-    it('isn’t offered for an in-app wallet', async () => {
+    it('is offered to an in-app wallet only while it holds MANA, read first, and not with the flag off', async () => {
+      const none = page(world(), { kind: 'managed', manaBalance: 0n })
+      await none.open()
+      await none.until('confirm')
+      expect(none.manaReads).toEqual([137])
+      const holds = page(world(), { kind: 'managed' })
+      await holds.open()
+      const { view } = await holds.until('method')
+      expect(view).toMatchObject({ mana: { price: BigInt(PRICE), pays: true } })
+      const off = page(world(), { kind: 'managed', flag: false })
+      await off.open()
+      await off.until('confirm')
+      expect(off.manaReads).toEqual([])
+    })
+
+    it('is offered to an in-app wallet holding MANA for a Polygon resale, which only MANA pays, as on the web', async () => {
       const w = world()
-      const p = page(w, { kind: 'managed' })
+      w.chain.allowances.set(`137:${BUYER}:${BOOK.marketplace.contract.toLowerCase()}`, maxUint256)
+      const listing = manaTrade()
+      // a resale on the Polygon marketplace: MANA only, which the in-app signer pays through the relay
+      const resale = (session: Session): PurchaseOffer =>
+        serverOffer({ asset: itemAsset(CHAIN.POLYGON, BOOK.collection, ITEM), kind: 'wearable', sale: 'secondary', price: { manaWei: storePrice('wearable') }, venues: { mana: BOOK.marketplace }, call: { kind: 'accept' }, available: 1 }, session)
+      const p = page(w, { kind: 'managed', offer: resale, trade: () => listing })
       await p.open()
-      await p.until('confirm')
-      expect(p.manaReads).toEqual([])
+      const { view } = await p.until('method')
+      expect(view).toMatchObject({ mana: { price: BigInt(PRICE), pays: true } })
     })
 
     it('is offered for a cart, as for one item', async () => {
@@ -477,6 +518,8 @@ describe('the in-world purchase with MANA', () => {
       await p.open()
       const { view, handlers } = await p.until('method')
       expect(view).toMatchObject({ credits: { price: null, pays: false }, mana: { pays: true } })
+      // Nothing to compare the MANA with: no rate.
+      expect((view as { mana: object }).mana).not.toHaveProperty('rate')
       handlers.onPay?.('mana')
       await p.until('success')
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
@@ -589,9 +632,15 @@ describe('the in-world purchase with MANA', () => {
       const cart = page(world(), { split: splitOn, creditsCents: 50 })
       await cart.open(true)
       expect((await cart.until('method')).view).not.toHaveProperty('split')
+      // An in-app wallet holding MANA pays it alone, never with Credits; holding none, it is short of Credits.
       const managed = page(world(), { split: splitOn, creditsCents: 50, kind: 'managed' })
       await managed.open()
-      await managed.until('insufficient')
+      const held = (await managed.until('method')).view
+      expect(held).toMatchObject({ mana: { pays: true } })
+      expect(held).not.toHaveProperty('split')
+      const empty = page(world(), { split: splitOn, creditsCents: 50, kind: 'managed', manaBalance: 0n })
+      await empty.open()
+      await empty.until('insufficient')
     })
 
     // The book's Polygon CreditsManager: the credit names it, and the rails encode for it alone.
@@ -669,7 +718,7 @@ describe('the in-world purchase with MANA', () => {
       w.chain.allowances.set(`137:${BUYER}:${MANAGER}`, maxUint256)
       // The balance read for the terms holds 50 cents; by the authorization it holds 20, and every read after says so.
       let cents = 50
-      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10 }), services: managed })
+      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10, cardPurchases: 'open' }), services: managed })
       w.shop = createFakeShop({
         authorizeCreditBatch: () => {
           cents = 20
@@ -767,7 +816,7 @@ describe('the in-world purchase with MANA', () => {
       w.chain.allowances.set(`137:${BUYER}:${MANAGER}`, maxUint256)
       // The balance read for the terms holds 50 cents; by the authorization it holds none, and every read after says so.
       let cents = 50
-      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10 }), services: managed })
+      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10, cardPurchases: 'open' }), services: managed })
       w.shop = createFakeShop({
         authorizeCreditBatch: () => {
           cents = 0
@@ -890,6 +939,12 @@ describe('the in-world purchase with MANA', () => {
       // Nothing it shows changed: it says only that the Credits weren't authorized, never that the balance changed.
       expect(p.shown.at(-1)!.view).toMatchObject({ notice: 'The Credits payment couldn’t be authorized. Please review your payment options.' })
       expect(w.relay.posts).toHaveLength(0)
+      // Read anew as a fresh purchase, which the first one's end names (followed there by the passport's BUY).
+      const firstOp = p.events[0].operation
+      const fresh = p.events.at(-1)
+      expect(fresh).toMatchObject({ state: 'reviewing' })
+      expect(fresh?.operation).not.toBe(firstOp)
+      expect(p.events.find((e) => e.operation === firstOp && e.state === 'cancelled')).toMatchObject({ restartedAs: fresh?.operation })
     })
 
     it('asks no authorization when the allowance already covers the gap', async () => {
@@ -1281,6 +1336,24 @@ describe('the in-world purchase with MANA', () => {
       p.shown.at(-1)!.handlers.onAuthorize?.()
       await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed', message: 'You declined the authorization in your wallet.' }))
       expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it.each([
+      ['a refusal it marked as not sent', { message: 'Transaction rejected by the relay' }, "The authorization didn't go through. Try again."],
+      ['a limit it reached', { error: 'quota_reached', quota: 30, message: 'Transaction rejected by the relay: quota reached' }, /^You've used all 30 fee-free transactions this account gets in 24 hours\./]
+    ] as const)('reads %s on a split’s exact approve as the relay’s, though its words say “rejected”', async (_what, refuseBody, says) => {
+      on()
+      const w = world()
+      splitShop(w)
+      Object.assign(w.relay.state, { mode: 'refuse', refuseStatus: 429, refuseBody })
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('split')
+      ;(await p.until('authorize')).handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed' }))
+      expect((p.shown.at(-1)!.view as { message: string }).message).toMatch(says)
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_sendTransaction')).toEqual([])
+      expect(relayedTo(w)).toEqual([MANA])
     })
 
     it('hands off no sale when another item\'s split started after the approval, checked again under the approval\'s lock', async () => {
@@ -2270,13 +2343,48 @@ describe('the in-world purchase with MANA', () => {
       expect(relayedTo(w)).toEqual([])
     })
 
-    it('never says to confirm in a wallet that signs without asking (an in-app one)', async () => {
+    it('never says to confirm in a wallet that signs without asking (an in-app one), paying Credits or the MANA it holds', async () => {
       const w = world({ allowance: maxUint256 })
-      const p = page(w, { kind: 'managed' })
+      const p = page(w, { kind: 'managed', manaBalance: 0n })
       await p.open()
       ;(await p.until('confirm')).handlers.onConfirm?.()
       await vi.waitFor(() => expect(p.shown.length).toBeGreaterThan(3))
       expect(p.shown.some((s) => s.view.step === 'wallet')).toBe(false)
+      // Paying MANA: its in-app signer signs once and the sale is relayed, still with no wallet step.
+      const m = world({ allowance: maxUint256 })
+      const q = page(m, { kind: 'managed' })
+      await q.payMana()
+      await q.until('success')
+      expect(q.shown.some((s) => s.view.step === 'wallet')).toBe(false)
+      expect(signatures(m)).toHaveLength(1)
+      expect(relayedTo(m)).toEqual([STORE])
+    })
+
+    it('takes an in-app wallet’s first MANA purchase through Authorize MANA: the approve, then the sale, both relayed', async () => {
+      // No allowance yet: the guard lets the approve go only from the buyer's AUTHORIZE, a managed wallet's too.
+      const w = world()
+      const p = page(w, { kind: 'managed' })
+      await p.payMana()
+      const auth = await p.until('authorize')
+      expect(auth.view).toMatchObject({ step: 'authorize', venue: 'the Collection Store', required: BigInt(PRICE) })
+      expect(relayedTo(w)).toEqual([])
+      auth.handlers.onAuthorize?.()
+      await p.until('success')
+      expect(relayedTo(w)).toEqual([MANA, STORE])
+      expect(w.wallet.sent).toHaveLength(0)
+      expect(p.shown.some((s) => s.view.step === 'wallet')).toBe(false)
+      expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
+    })
+
+    it('sends nothing for an in-app wallet that cancels Authorize MANA', async () => {
+      const w = world()
+      const p = page(w, { kind: 'managed' })
+      await p.payMana()
+      ;(await p.until('authorize')).handlers.onClose()
+      await vi.waitFor(() => expect(p.events.at(-1)).toMatchObject({ state: 'cancelled' }))
+      await new Promise((r) => setTimeout(r, 30))
+      expect(relayedTo(w)).toEqual([])
+      expect(signatures(w)).toHaveLength(0)
     })
 
     it('doesn’t ask again once the allowance stands: one signature, one relayed sale', async () => {
@@ -2370,6 +2478,177 @@ describe('the in-world purchase with MANA', () => {
       expect(approveSigned).toBe(false)
       expect(w.wallet.sent).toHaveLength(0)
       expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('never sends the approve from the wallet when the relay refuses it: it says so, and AUTHORIZE tries again', async () => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      w.relay.state.mode = 'refuse'
+      ;(await p.until('authorize')).handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed', message: "The authorization didn't go through. Try again." }))
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_sendTransaction')).toEqual([])
+      expect(relayedTo(w)).toEqual([MANA])
+      w.relay.state.mode = 'ok'
+      p.shown.at(-1)!.handlers.onAuthorize?.()
+      await p.until('success')
+      expect(relayedTo(w)).toEqual([MANA, MANA, STORE])
+      expect(w.wallet.sent).toHaveLength(0)
+    })
+
+    it('says an approve whose answer was lost couldn’t be confirmed; once it has landed, TRY AGAIN asks for no new signature', async () => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      // The relay sends the approve (it lands) and its answer is lost.
+      w.relay.state.mode = 'fail-after-send'
+      ;(await p.until('authorize')).handlers.onAuthorize?.()
+      await vi.waitFor(() =>
+        expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed', message: "We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again." })
+      )
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_sendTransaction')).toEqual([])
+      expect(signatures(w)).toHaveLength(1)
+      w.relay.state.mode = 'ok'
+      p.shown.at(-1)!.handlers.onAuthorize?.()
+      await p.until('success')
+      // The approve once, then the sale: no second approve signed or relayed.
+      expect(signatures(w)).toHaveLength(2)
+      expect(relayedTo(w)).toEqual([MANA, STORE])
+      expect(w.wallet.sent).toHaveLength(0)
+    })
+
+    // A relay's words are never the buyer's: a lost answer that says "cancelled" still may have landed, and a refusal
+    // that says "rejected" is the relay's, with its limit when it gives one.
+    it.each([
+      [
+        'the relay’s answer',
+        (w: World): void => {
+          Object.assign(w.relay.state, { mode: 'fail-after-send', failStatus: 504, failBody: { ok: false, error: 'unknown', message: 'Request cancelled' } })
+        }
+      ],
+      [
+        'the transport',
+        (w: World): void => {
+          const relay = w.relay.fetchImpl
+          let lost = true
+          w.relay.fetchImpl = (async (...args: Parameters<typeof relay>) => {
+            const res = await relay(...args)
+            if (!lost) return res
+            lost = false
+            throw new Error('The request was cancelled')
+          }) as typeof relay
+        }
+      ]
+    ] as const)('says an approve whose answer was lost couldn’t be confirmed when %s says “cancelled”, sends no sale, and TRY AGAIN finds it landed', async (_what, lose) => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      lose(w)
+      ;(await p.until('authorize')).handlers.onAuthorize?.()
+      await vi.waitFor(() =>
+        expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed', message: "We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again." })
+      )
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_sendTransaction')).toEqual([])
+      expect(relayedTo(w)).toEqual([MANA])
+      expect(signatures(w)).toHaveLength(1)
+      w.relay.state.mode = 'ok'
+      p.shown.at(-1)!.handlers.onAuthorize?.()
+      await p.until('success')
+      expect(signatures(w)).toHaveLength(2)
+      expect(relayedTo(w)).toEqual([MANA, STORE])
+      expect(w.wallet.sent).toHaveLength(0)
+    })
+
+    it.each([
+      ['a refusal it marked as not sent', { message: 'Transaction rejected by the relay' }, "The authorization didn't go through. Try again."],
+      ['a limit it reached', { error: 'quota_reached', quota: 30, message: 'Transaction rejected by the relay: quota reached' }, /^You've used all 30 fee-free transactions this account gets in 24 hours\./]
+    ] as const)('reads %s on an approve as the relay’s, though its words say “rejected”, and sends nothing from the wallet', async (_what, refuseBody, says) => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      Object.assign(w.relay.state, { mode: 'refuse', refuseStatus: 429, refuseBody })
+      ;(await p.until('authorize')).handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed' }))
+      expect((p.shown.at(-1)!.view as { message: string }).message).toMatch(says)
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_sendTransaction')).toEqual([])
+      expect(relayedTo(w)).toEqual([MANA])
+    })
+
+    it('says the relay is off by the time AUTHORIZE is pressed, offers only CLOSE, and asks for nothing: no signature, post or send', async () => {
+      const w = world()
+      // The rail names no setting of its own: the deployment's decides, on while the purchase is quoted.
+      const p = page(w, { services: { rail: () => ({ relayerUrl: 'https://node.test/transactions-api/v1', fetchImpl: w.relay.fetchImpl }) } })
+      await p.payMana()
+      const auth = await p.until('authorize')
+      ;(window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { gasless: false }
+      try {
+        auth.handlers.onAuthorize?.()
+        await vi.waitFor(() =>
+          expect(p.shown.at(-1)?.view).toMatchObject({
+            step: 'authorize',
+            state: 'failed',
+            retry: false,
+            message: "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+          })
+        )
+      } finally {
+        delete (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__
+      }
+      // Nothing to press again: a stray AUTHORIZE, the relay on again, asks for nothing and draws nothing new.
+      const drawn = p.shown.length
+      p.shown.at(-1)!.handlers.onAuthorize?.()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(p.shown).toHaveLength(drawn)
+      expect(signatures(w)).toHaveLength(0)
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_sendTransaction')).toEqual([])
+      expect(w.relay.posts).toHaveLength(0)
+      // CLOSE ends the purchase, unsent.
+      p.shown.at(-1)!.handlers.onClose()
+      await vi.waitFor(() => expect(p.events.at(-1)).toMatchObject({ state: 'cancelled' }))
+    })
+
+    it('goes through the relay its rail names on, the deployment’s off', async () => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      const auth = await p.until('authorize')
+      ;(window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { gasless: false }
+      try {
+        auth.handlers.onAuthorize?.()
+        await p.until('success')
+      } finally {
+        delete (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__
+      }
+      expect(relayedTo(w)).toEqual([MANA, STORE])
+      expect(w.wallet.sent).toHaveLength(0)
+    })
+
+    it('asks for no approve when one landed after the purchase asked for it: the sale goes', async () => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      const auth = await p.until('authorize')
+      // Another window's approve, in place before this AUTHORIZE.
+      w.chain.allowances.set(`137:${BUYER}:${STORE}`, maxUint256)
+      auth.handlers.onAuthorize?.()
+      await p.until('success')
+      expect(signatures(w)).toHaveLength(1)
+      expect(relayedTo(w)).toEqual([STORE])
+    })
+
+    it('says what an approve that isn’t in place leaves: declined, a relay limit, still confirming, unconfirmed, not sent, or the relay off', () => {
+      expect(authorizeFailure(Object.assign(new Error('User rejected the request.'), { code: 4001 }))).toBe('You declined the authorization in your wallet.')
+      expect(authorizeFailure(new GaslessUnavailableError('quota', 'relayer-rejected', { error: 'quota_reached', quota: 30 }))).toMatch(/^You've used all 30 fee-free transactions/)
+      expect(authorizeFailure(new TxPendingError('0x01', 'The authorization'))).toBe("Your authorization is still confirming, and your purchase hasn't been submitted. Try again in a moment.")
+      expect(authorizeFailure(new GaslessUnavailableError('lost', 'relayer-unreachable'))).toBe("We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again.")
+      expect(authorizeFailure(new GaslessUnavailableError('refused', 'relayer-rejected'))).toBe("The authorization didn't go through. Try again.")
+      // The relay off says so, and asks for nothing again: not a refusal to try once more.
+      expect(authorizeFailure(new GaslessUnavailableError('off', 'disabled'))).toBe("Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted.")
+      // The relay's words are never read as the buyer's decline.
+      expect(authorizeFailure(new GaslessUnavailableError('Request cancelled', 'relayer-unreachable'))).toBe("We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again.")
+      expect(authorizeFailure(new GaslessUnavailableError('Rejected by relay', 'relayer-rejected'))).toBe("The authorization didn't go through. Try again.")
+      expect(authorizeFailure(new GaslessUnavailableError('Rejected by relay', 'relayer-rejected', { error: 'quota_reached', quota: 30 }))).toMatch(/^You've used all 30 fee-free transactions/)
+      expect(authorizeFailure(new SignatureDeclinedError('Signature declined'))).toBe('You declined the authorization in your wallet.')
     })
 
     it('says a declined approval, and AUTHORIZE tries again', async () => {
@@ -2933,6 +3212,11 @@ describe('the in-world purchase with MANA', () => {
       p.shown.at(-1)!.handlers.onRetry?.()
       await p.until('method')
       expect(p.events.filter((e) => e.operation === op && (e.state === 'failed' || e.state === 'cancelled')).map((e) => e.state)).toEqual(['failed'])
+      // Its end names the fresh purchase that carries it on (followed there by the passport's BUY).
+      const fresh = p.events.at(-1)
+      expect(fresh).toMatchObject({ state: 'reviewing' })
+      expect(fresh?.operation).not.toBe(op)
+      expect(p.events.find((e) => e.operation === op && e.state === 'failed')).toMatchObject({ restartedAs: fresh?.operation })
     })
 
     it.each([

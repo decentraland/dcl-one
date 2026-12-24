@@ -179,13 +179,9 @@ impl IpfsType {
                     .and_then(|collection| collection.hash(file_path))
                     .map(|hash| format!("{base_url}{hash}"))
                     .or_else(|| {
-                        // On an authoritative server a content-map miss must NOT fall through to
-                        // fetching the file_path as a raw URL: that turns any asset load of a
-                        // missing entry into a scene-controlled outbound request (SSRF). Clients
-                        // keep the URL fallthrough.
-                        // TODO: check scene.json for allowed domains (include these in context like
-                        // baseUrls)
-                        if common::structs::server_mode() {
+                        // A server or an offline capture must never fetch a scene-supplied
+                        // URL on a miss. Ordinary clients use this for remote LOD meshes.
+                        if context.require_content_map || common::structs::server_mode() {
                             None
                         } else {
                             is_url(file_path).then_some(file_path.to_owned())
@@ -238,7 +234,8 @@ impl IpfsType {
                 .or_else(|| {
                     // not in the content map, or no content map registered: only a url can still
                     // be fetched (see `url_target`)
-                    is_url(file_path).then(|| Cow::Owned(digest_name(file_path)))
+                    (!context.require_content_map && is_url(file_path))
+                        .then(|| Cow::Owned(digest_name(file_path)))
                 }),
             IpfsType::UrlCached { hash, .. } => Some(Cow::Borrowed(hash)),
             IpfsType::Entity { hash, .. } => Some(Cow::Borrowed(hash)),
@@ -839,7 +836,7 @@ pub(crate) fn normalize_path(path: &str) -> String {
 /// windows drive prefix) would discard.
 ///
 /// Both `ContentFile` constructors funnel through here, so the invariant holds by construction.
-pub fn content_file_path(file_path: &str) -> Cow<'_, str> {
+pub(crate) fn content_file_path(file_path: &str) -> Cow<'_, str> {
     if is_http_url(file_path) {
         return Cow::Borrowed(file_path);
     }
@@ -886,7 +883,7 @@ pub(crate) fn is_http_url(file_path: &str) -> bool {
 
 /// True when a content-map miss can fall through to fetching `file_path` as a url. `url_target`
 /// and `hash` must agree, so a path with no url to fetch gets no hash either.
-fn is_url(file_path: &str) -> bool {
+pub(crate) fn is_url(file_path: &str) -> bool {
     url::Url::try_from(file_path).is_ok()
 }
 
@@ -1439,6 +1436,32 @@ mod tests {
         assert_eq!(hash("otherhash", "models/emotes/foo.glb"), None);
         // a url under a scene with no registered content map (a far LOD's mesh) still resolves
         assert!(hash("otherhash", "https://example.com/foo.glb").is_some());
+    }
+
+    #[test]
+    fn pinned_scene_files_cannot_fall_back_to_a_url_or_its_cached_bytes() {
+        let mut context = crate::IpfsContext::default();
+        context.entities.insert(
+            "scene".to_owned(),
+            crate::IpfsEntity {
+                collection: crate::ContentMap::new_single("ok.glb".to_owned(), "bafyok".to_owned()),
+                metadata: None,
+            },
+        );
+        let base = "https://peer/contents/";
+        let url = "https://unlisted.example/probe.glb";
+        let file = |scene: &str, path: &str| IpfsType::new_content_file(scene.into(), path.into());
+        assert_eq!(file("scene", url).url_target(&context, base).unwrap(), url);
+        context.require_content_map = true;
+        for owner in ["scene", "unregistered"] {
+            let item = file(owner, url);
+            assert!(item.url_target(&context, base).is_err());
+            assert!(item.hash(&context).is_none());
+        }
+        assert_eq!(
+            file("scene", "ok.glb").url_target(&context, base).unwrap(),
+            "https://peer/contents/bafyok"
+        );
     }
 
     #[test]

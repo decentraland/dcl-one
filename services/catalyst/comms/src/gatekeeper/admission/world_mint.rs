@@ -35,7 +35,7 @@ use crate::gatekeeper::livekit::{AccessToken, build_adapter_url, join_grants};
 use crate::rooms::{ResolveError, RoomRequest, WORLD_ROOM_PREFIX};
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::SignedPath;
-use crate::signed_fetch::{EXPLORER_METADATA_KEYS, map_auth_error_api, require_verified};
+use crate::signed_fetch::{EXPLORER_METADATA_KEYS, map_auth_error_api, require_verified_handshake};
 use crate::world_identity::{SceneId, WorldName};
 use crate::worlds_envelope::ApiError;
 
@@ -174,9 +174,28 @@ pub async fn sweep_secret_attempts(pool: &PgPool, now: NaiveDateTime) -> anyhow:
             .await?
             .rows_affected();
         if removed < SWEEP_BATCH as u64 || started.elapsed() >= SWEEP_BUDGET {
-            return Ok(());
+            break;
         }
     }
+    let cleanup = async {
+        loop {
+            let removed = sqlx::query("DELETE FROM social.pulse_world_password_admissions WHERE (world_name,wallet,session) IN (SELECT world_name,wallet,session FROM social.pulse_world_password_admissions WHERE expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)")
+                .bind(now.and_utc())
+                .bind(SWEEP_BATCH)
+                .execute(pool)
+                .await?
+                .rows_affected();
+            if removed < SWEEP_BATCH as u64 {
+                return Ok::<_, sqlx::Error>(());
+            }
+        }
+    };
+    match tokio::time::timeout(SWEEP_BUDGET, cleanup).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "expired World password admission cleanup failed"),
+        Err(_) => tracing::warn!("expired World password admission cleanup timed out"),
+    }
+    Ok(())
 }
 
 fn too_many_attempts() -> ApiError {
@@ -399,6 +418,10 @@ impl super::world_capacity::CapacityError {
             Self::PendingLimit => {
                 ApiError::too_many("Too many pending World admissions. Try again later.", 1)
             }
+            Self::Changed => {
+                tracing::warn!("World occupancy changed during admission");
+                ApiError::service_unavailable(unavailable_message)
+            }
             Self::Unavailable(error) => {
                 tracing::error!(%error, "world capacity unavailable");
                 ApiError::service_unavailable(unavailable_message)
@@ -510,7 +533,7 @@ async fn mint(
     headers: &HeaderMap,
     explorer_handshake: bool,
 ) -> Result<Json<CommsAdapterResponse>, ApiError> {
-    let auth = require_verified(
+    let auth = require_verified_handshake(
         headers,
         "post",
         path,
@@ -704,6 +727,23 @@ async fn mint(
         .map_err(|error| error.world_error(world_name))?;
     if by_secret {
         attempts.clear().await;
+        if let Some((session, expires_ms)) = auth.avatar_session
+            && let Some(expires) = chrono::DateTime::from_timestamp_millis(expires_ms)
+        {
+            let result =
+                super::functions::bounded(super::avatar_policy::record_password_admission(
+                    &state.pool,
+                    world,
+                    &identity,
+                    &session,
+                    started,
+                    expires,
+                ))
+                .await;
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not record Pulse password admission");
+            }
+        }
     }
     Ok(Json(CommsAdapterResponse {
         fixed_adapter: build_adapter_url(&state.livekit.client_url, &token),
@@ -1137,6 +1177,12 @@ mod throttle_tests {
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many pending World admissions. Try again later.",
                 None,
+            ),
+            (
+                || CapacityError::Changed,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "World access could not be decided; retry shortly.",
+                Some("World capacity unavailable"),
             ),
             (
                 unavailable,

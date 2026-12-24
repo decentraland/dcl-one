@@ -54,7 +54,7 @@ use super::trade_events::{self, AssetMeta};
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::collections::ITEM_HOLD_MAX_SECS;
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, format_mana, insert_notifications};
+use crate::shared::notifications::{NewNotification, format_mana, queue_shop_notifications};
 
 pub const KIND: &str = "bid_received";
 const PRODUCER: &str = notice_cursor::BID_RECEIVED;
@@ -219,30 +219,47 @@ pub async fn run_once(
     settings: &Settings,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Pass> {
-    if let Some(why) = start(pool, now).await? {
-        return Ok(Pass::Waiting(why));
+    if let Some(pass) = start(pool, now).await? {
+        return Ok(pass);
     }
     pages(pool, settings, now).await
 }
 
 /// Why the pass reads nothing, or `None` once both indexes are ready, and
 /// the first seed at the sales index's published block. Each page reads its
-/// own bound ([`rows_sql`]); these checks only report and seed.
-async fn start(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Option<&'static str>> {
-    let Some(published) =
-        chain_walk::published_block(pool, INDEXER_SALES, NET, NET.chain_id(), now).await?
-    else {
-        return Ok(Some("the matic sales index is not published"));
+/// own bound ([`rows_sql`]); a long unrelated tail can advance the cursor.
+async fn start(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Option<Pass>> {
+    // Read both publications in one snapshot. The seed still belongs to
+    // sales alone. The locked page takes the lower of the two heights.
+    let cursors: Vec<chain_walk::Cursor> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM shop.chain_cursor WHERE network = $1 AND indexer IN ($2, $3)",
+        chain_walk::CURSOR_COLUMNS
+    )))
+    .bind(NET.db_name())
+    .bind(INDEXER_SALES)
+    .bind(INDEXER_NFT)
+    .fetch_all(pool)
+    .await?;
+    let height = |indexer: &str| {
+        cursors
+            .iter()
+            .find(|c| c.indexer == indexer)
+            .and_then(|c| chain_walk::fresh_fold_on(c, NET.chain_id(), now))
     };
-    if chain_walk::published_block(pool, INDEXER_NFT, NET, NET.chain_id(), now)
-        .await?
-        .is_none()
-    {
-        return Ok(Some(
+    let Some(published) = height(INDEXER_SALES) else {
+        return Ok(Some(Pass::Waiting(
+            "the matic sales index is not published",
+        )));
+    };
+    if height(INDEXER_NFT).is_none() {
+        return Ok(Some(Pass::Waiting(
             "the matic nft index is not published (a bid's owner is unknown)",
-        ));
+        )));
     }
-    notice_cursor::seed(pool, PRODUCER, None, published, i32::MAX).await?;
+    if !notice_cursor::pending(pool, PRODUCER, published).await? {
+        notice_cursor::report_lag(PRODUCER, 0, 0);
+        return Ok(Some(Pass::Emitted(0)));
+    }
     Ok(None)
 }
 
@@ -264,7 +281,7 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
             .fetch_all(&mut *txn)
             .await?;
         if rows.is_empty() {
-            txn.rollback().await?;
+            notice_cursor::finish_empty(txn, PRODUCER, i64::MAX).await?;
             // Nothing left up to the bound.
             notice_cursor::report_lag(PRODUCER, 0, 0);
             break;
@@ -344,9 +361,13 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
                 notice(settings, r, asset)
             })
             .collect();
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         notice_cursor::advance(&mut txn, PRODUCER, None, done_block, done_log).await?;
         txn.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         // A page short of full read everything up to the bound.
         let drained = held.is_none() && rows.len() < crate::market::casts::page(PAGE_SIZE);
         notice_cursor::report_lag(
@@ -366,9 +387,13 @@ pub fn spawn(settings: Settings, sales_index_enabled: bool, pool: PgPool, jobs: 
         sales_index_enabled,
         "bid_received producer up: reads the published Polygon sales and nft indexes"
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "bid-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::SALES)
+            .with_wake(crate::shared::notifications::wake::NFT)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {

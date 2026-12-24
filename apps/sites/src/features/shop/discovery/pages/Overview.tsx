@@ -4,7 +4,7 @@
 
 import { useEffect } from "react";
 import { preload } from "react-dom";
-import { Link, useHref, useLinkClickHandler } from "react-router";
+import { useHref, useLinkClickHandler } from "react-router";
 
 import { Button, CreditsButton, ShopIndexNotice as IndexNotice, useShopQuery } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -105,7 +105,7 @@ export default function Overview() {
   useHomeTitle();
   const flags = useShopFlags();
   // Trending lists resales too only for a visitor who sees the Marketplace (market/access.tsx).
-  const listingType = listingTypeFor(useMarketplace());
+  const listingType = listingTypeFor(useMarketplace("mana"));
 
   const listings = useShopQuery(RAIL_KEYS.listings, (signal) => readListings(shopReads(signal)));
   // Widening to resales (a web3 visitor whose access resolves after hydration) keeps the primed rail until it lands.
@@ -113,6 +113,9 @@ export default function Overview() {
     keepPrevious: listingType === undefined,
   });
   const deals = useShopQuery(flags.creatorSales ? RAIL_KEYS.deals : null, (signal) => readDeals(shopReads(signal)));
+
+  const itemsHref = useHref(`${SHOP_BASE}/items`);
+  const openItems = useLinkClickHandler<HTMLAnchorElement>(`${SHOP_BASE}/items`);
 
   const items = listings.data?.items ?? [];
   const trendingItems = trending.data ?? [];
@@ -174,9 +177,9 @@ export default function Overview() {
         <div className="shop-overview__empty" data-testid="overview-empty">
           <h2>{t("overview.emptyTitle")}</h2>
           <p>{t("overview.emptyBody")}</p>
-          <Link className="shop-overview__cta" to={`${SHOP_BASE}/items`}>
+          <Button size="lg" href={itemsHref} onClick={openItems}>
             {t("notFound.cta")}
-          </Link>
+          </Button>
         </div>
       )}
 

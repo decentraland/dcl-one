@@ -1,14 +1,13 @@
 //! The explorer-api surface unity-explorer hits at boot, served in-process:
 //! the realm-provider about doc over this node's own sync status
 //! ([`realm_provider`]), the asset-bundle Registry gateway
-//! ([`registry`]), three mirrors with a local overlay and a persisted
-//! pass marker: dcl-lists ([`lists`]), the config denylist ([`denylist`])
-//! and the feature flags ([`feature_flags`]), and the tile grid behind the
-//! api.decentraland.org map routes, built from this node's own LAND and
+//! ([`registry`]), banned names and local POIs ([`lists`]), the config denylist
+//! ([`denylist`]), feature flags ([`feature_flags`]), and the
+//! tile grid behind the api.decentraland.org map routes, built from this node's own LAND and
 //! marketplace indexes ([`map`]), plus the
 //! asset-bundle CDN as a bounded read-through cache of upstream's
 //! ([`ab_cdn`]), and the explorer statics the old gateway served beside
-//! them: the satellite pyramid over mirrored region renders
+//! them: the satellite pyramid over stored region renders
 //! ([`satellite`]), the genesis `world-manifest.json` ([`world_manifest`]),
 //! the event poster bucket ([`posters`]) and the OpenSea metadata resolver
 //! (`explore::opensea`), each keyed into the ONE blob store or its own
@@ -17,6 +16,9 @@
 //! (`tests/fixtures/explorer-boot/corpus.json`): each
 //! service answers under its gateway prefix ([`router`]) or as its own
 //! vhost router ([`service_routers`]).
+//!
+//! The banned-name, config-denylist and feature-flag mirrors have a local
+//! overlay and a persisted pass marker. POIs come from stored rows and operator edits.
 //!
 //! Sources are explicit upstream endpoints ([`Sources`]); a private, local or
 //! self-referential source is refused at startup ([`Settings::validate`]),
@@ -28,6 +30,7 @@ mod ab_cdn_e2e;
 pub mod auth_api;
 pub mod denylist;
 pub mod feature_flags;
+pub mod flag_publisher;
 pub mod lists;
 pub mod map;
 pub mod mirror;
@@ -65,16 +68,17 @@ use crate::opensea;
 /// a trailing slash, except the two that name one document.
 #[derive(Clone, Debug)]
 pub struct Sources {
-    /// dcl-lists: `POST {lists}/pois`, `POST {lists}/banned-names`.
+    /// dcl-lists banned-name policy: `POST {lists}/banned-names`.
     pub lists: String,
     /// The denylist document itself.
     pub denylist: String,
     /// The feature-flags document itself (`.../explorer.json`).
     pub feature_flags: String,
-    /// Uncached Registry source reads (see [`registry`]): a loopback URL is the
-    /// local abgen runtime, any other a public Registry; empty serves `200 []`
-    /// to the boot reads.
+    /// Registry fallback for deployments with a single backend.
     pub registry: String,
+    /// An explicit blank selects local-only behavior for this operation.
+    pub registry_metadata: Option<String>,
+    pub registry_denylist: Option<String>,
     /// asset-bundle CDN: `GET {ab_cdn}/v{n}/{cid}_{platform}`, `/LOD/...`, `/manifest/...`;
     /// empty reads none.
     pub ab_cdn: String,
@@ -97,15 +101,23 @@ impl Sources {
             denylist: Self::DEFAULT_DENYLIST.into(),
             feature_flags: Self::DEFAULT_FEATURE_FLAGS.into(),
             registry: Self::DEFAULT_REGISTRY.into(),
+            registry_metadata: None,
+            registry_denylist: None,
             ab_cdn: Self::DEFAULT_AB_CDN.into(),
             satellite_maps: Self::DEFAULT_SATELLITE_MAPS.into(),
         }
     }
 
-    /// The six sources from [`Config`]; a blank one is none (the mirror
+    /// The sources from [`Config`]; a blank one is none (the mirror
     /// posture sets Decentraland's): its mirror does not run and its
     /// on-demand reader reads nothing.
     pub fn from_config(config: &Config) -> Self {
+        // A malformed nonblank source such as "/" must fail validation.
+        // Treating it as blank would silently drop external moderation.
+        let registry_source = |raw: &str| {
+            let raw = raw.trim();
+            value_or(raw, raw.to_owned())
+        };
         Self {
             lists: value_or(&config.explore.explorer_lists_source_url, String::new()),
             denylist: value_or(&config.explore.explorer_denylist_source_url, String::new()),
@@ -113,7 +125,17 @@ impl Sources {
                 &config.explore.explorer_feature_flags_source_url,
                 String::new(),
             ),
-            registry: value_or(&config.explore.explorer_registry_source_url, String::new()),
+            registry: registry_source(&config.explore.explorer_registry_source_url),
+            registry_metadata: config
+                .explore
+                .explorer_registry_metadata_source_url
+                .as_deref()
+                .map(registry_source),
+            registry_denylist: config
+                .explore
+                .explorer_registry_denylist_source_url
+                .as_deref()
+                .map(registry_source),
             ab_cdn: value_or(
                 config.ab_cdn.abgen_upstream_ab_cdn.as_deref().unwrap_or(""),
                 String::new(),
@@ -122,12 +144,38 @@ impl Sources {
         }
     }
 
-    pub fn all(&self) -> [(&'static str, &str); 6] {
+    fn metadata_source(&self) -> (&'static str, &str) {
+        match self.registry_metadata.as_deref() {
+            Some(url) => ("EXPLORER_REGISTRY_METADATA_SOURCE_URL", url),
+            None => ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+        }
+    }
+
+    fn moderation_source(&self) -> (&'static str, &str) {
+        match self.registry_denylist.as_deref() {
+            Some(url) => ("EXPLORER_REGISTRY_DENYLIST_SOURCE_URL", url),
+            None => ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+        }
+    }
+
+    fn moderation_warning(&self) -> Option<String> {
+        let (name, source) = self.moderation_source();
+        (source.is_empty() && !self.metadata_source().1.is_empty()).then(|| {
+            format!(
+                "{name} is blank while Registry metadata forwarding is enabled. \
+                 /asset-bundle-registry/denylist publishes only local rows. \
+                 Pollers may lift external denials."
+            )
+        })
+    }
+
+    pub fn all(&self) -> [(&'static str, &str); 7] {
         [
             ("EXPLORER_LISTS_SOURCE_URL", &self.lists),
             ("EXPLORER_DENYLIST_SOURCE_URL", &self.denylist),
             ("EXPLORER_FEATURE_FLAGS_SOURCE_URL", &self.feature_flags),
-            ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+            self.metadata_source(),
+            self.moderation_source(),
             ("ABGEN_UPSTREAM_AB_CDN", &self.ab_cdn),
             ("SATELLITE_MAPS_UPSTREAM_URL", &self.satellite_maps),
         ]
@@ -143,9 +191,10 @@ impl Sources {
 fn realm_comms_adapter(adapter: &str, fixed_adapter: Option<&str>) -> String {
     const OFFLINE: &str = "offline:offline";
     let adapter = value_or(adapter, OFFLINE.into());
-    let fixed = value_or(fixed_adapter.unwrap_or_default(), String::new());
-    let fixed = fixed.as_str();
-    if adapter != OFFLINE || fixed.is_empty() || fixed == OFFLINE {
+    let Some(fixed) = fixed_adapter else {
+        return adapter;
+    };
+    if adapter != OFFLINE || fixed == OFFLINE {
         adapter
     } else if fixed.starts_with("archipelago:") {
         format!("archipelago:{fixed}")
@@ -169,7 +218,7 @@ pub struct Settings {
     pub network_id: u64,
     /// `COMMS_ADAPTER` / `COMMS_FIXED_ADAPTER` for the realm doc's `comms` block.
     pub comms_adapter: String,
-    pub comms_fixed_adapter: String,
+    pub comms_fixed_adapter: Option<String>,
     /// `BFF_URL`, `/bff` by default.
     pub bff_url: String,
     /// The one app whose flags document is mirrored (`explorer`).
@@ -194,7 +243,7 @@ pub struct Settings {
     /// Every host this node answers at (`content::own_hosts`); a source on
     /// one of them is a mirror feeding itself.
     pub own_hosts: Vec<String>,
-    /// `EXPLORER_MIRRORS_ENABLED`: whether `spawn_jobs` starts the four
+    /// `EXPLORER_MIRRORS_ENABLED`: whether `spawn_jobs` starts the configured
     /// mirrors. The sources are validated either way (the Registry gateway
     /// uses its on demand).
     pub mirrors_enabled: bool,
@@ -221,6 +270,10 @@ pub struct Settings {
     /// `SATELLITE_MAPS_CACHE_MAX_BYTES`: the satellite map tiles' own file cache
     /// in `<ab_cdn_cache_dir>/satellite-maps` (2 GiB), apart from the bundles'.
     pub satellite_maps_cache_max_bytes: u64,
+    pub satellite_maps_published_dir: Option<std::path::PathBuf>,
+    /// `SATELLITE_MAPS_BASE_SOURCE_URL` and `_VERSION`: the base chunks this node reads itself, until the tile source
+    /// names a set of its own ([`satellite_maps::BaseSource`]).
+    pub satellite_maps_base: satellite_maps::BaseSource,
     /// `ASSET_BUNDLES_DIR`: the durable publications beside the cache;
     /// `None` keeps fetched objects in the cache alone.
     pub ab_cdn_publication_dir: Option<std::path::PathBuf>,
@@ -236,21 +289,10 @@ pub struct Settings {
     /// Off, the route only reads what is stored and streams the rest; the
     /// conversion job still publishes.
     pub ab_cdn_store_on_request: bool,
-    /// `SATELLITE_MIRROR_UPSTREAM_URL`: the directory serving `manifest.json`
-    /// and `<cx>/<cy>.png` region renders (unset: no satellite mirror);
-    /// `SATELLITE_MIRROR_INTERVAL_SECS`.
-    pub satellite_upstream: Option<String>,
-    pub satellite_interval: Duration,
-    /// `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM`: the render rig may be a
-    /// private (tailnet) address; the pass reads it unguarded.
-    pub satellite_allow_private: bool,
     /// `SATELLITE_SOURCE_BUDGET_MB` (decoded regions) and
     /// `SATELLITE_OUTPUT_ENTRIES` (encoded tiles), the old map service's caches.
     pub satellite_source_budget_bytes: usize,
     pub satellite_output_entries: usize,
-    /// `WORLD_MANIFEST_UPSTREAM_URL` / `WORLD_MANIFEST_MIRROR_INTERVAL_SECS`.
-    pub world_manifest_upstream: String,
-    pub world_manifest_interval: Duration,
     /// `world_manifest::native::MIN_PUBLISH_INTERVAL`; a field so tests can
     /// publish back to back.
     pub world_manifest_min_publish_interval: Duration,
@@ -263,9 +305,7 @@ pub struct Settings {
     /// peers when read. Without a sync its scenes are never all here, so no
     /// world manifest is computed from them.
     pub content_read_through: bool,
-    /// `EVENTS_POSTER_UPSTREAM_URL`, read through only while the events
-    /// catalogue is mirrored (`EVENTS_MIRROR_UPSTREAM`, the old
-    /// `upstream.mirrorEvents` gate); `None`: the poster index alone answers.
+    /// Optional poster fallback for historical event images.
     pub poster_upstream: Option<String>,
     pub opensea: opensea::Settings,
     pub(crate) magic_deletion: Option<auth_api::MagicDeletion>,
@@ -298,6 +338,7 @@ impl Settings {
             .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
         let land = crate::land_authz::Settings::for_network(&config.node.eth_network, None)
             .unwrap_or_else(crate::land_authz::Settings::for_tests);
+        let comms_fixed_adapter = Config::non_empty(&config.explore.comms_fixed_adapter);
         Self {
             sources,
             public_url: public_url.clone(),
@@ -312,12 +353,9 @@ impl Settings {
             network_id: network_id(&config.node.eth_network),
             comms_adapter: realm_comms_adapter(
                 &config.explore.comms_adapter,
-                config.explore.comms_fixed_adapter.as_deref(),
+                comms_fixed_adapter.as_deref(),
             ),
-            comms_fixed_adapter: value_or(
-                config.explore.comms_fixed_adapter.as_deref().unwrap_or(""),
-                "offline:offline".into(),
-            ),
+            comms_fixed_adapter,
             bff_url: value_or(&config.explore.bff_url, "/bff".into()),
             feature_flags_app: "explorer".into(),
             events_flags_url: value_or(&config.explore.events_feature_flags_url, String::new()),
@@ -344,6 +382,11 @@ impl Settings {
             ab_cdn_cache_dir: std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
             ab_cdn_cache_max_bytes: config.explore.ab_cdn_cache_max_bytes,
             satellite_maps_cache_max_bytes: config.explore.satellite_maps_cache_max_bytes,
+            satellite_maps_published_dir: config.explore.satellite_maps_published_dir.clone(),
+            satellite_maps_base: satellite_maps::BaseSource::new(
+                &config.ab_cdn.satellite_maps_base_source_url,
+                &config.ab_cdn.satellite_maps_base_source_version,
+            ),
             ab_cdn_publication_dir: config.explore.asset_bundles_dir.clone(),
             ab_cdn_results: value_or(
                 config.admin.abgen_result_cdn.as_deref().unwrap_or(""),
@@ -351,24 +394,17 @@ impl Settings {
             ),
             ab_cdn_store_on_request: config.explore.ab_cdn_store_on_request,
             ab_cdn_results_wait: ab_cdn::RESULT_ANSWER_WAIT,
-            satellite_upstream: None,
-            satellite_interval: satellite::DEFAULT_INTERVAL,
-            satellite_allow_private: false,
             satellite_source_budget_bytes: satellite::DEFAULT_SOURCE_BUDGET_BYTES,
             satellite_output_entries: satellite::DEFAULT_OUTPUT_ENTRIES,
-            world_manifest_upstream: config.explore.world_manifest_upstream().to_string(),
-            world_manifest_interval: Duration::from_secs(
-                config.explore.world_manifest_mirror_interval_secs.max(60),
-            ),
             world_manifest_min_publish_interval: world_manifest::native::MIN_PUBLISH_INTERVAL,
             world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
             content_sync_enabled: config.node.sync_enabled,
             content_read_through: config.content.read_through_enabled,
-            poster_upstream: config
-                .explore
-                .events_mirror_upstream
-                .then(|| value_or(&config.explore.events_poster_upstream_url, String::new()))
-                .filter(|u| !u.is_empty()),
+            poster_upstream: Some(value_or(
+                &config.explore.events_poster_upstream_url,
+                String::new(),
+            ))
+            .filter(|u| !u.is_empty()),
             opensea: {
                 let rpc_ethereum = opensea::Settings::pick_rpc(
                     config
@@ -416,15 +452,6 @@ impl Settings {
         }
     }
 
-    /// Whether the world manifest is the copy of `WORLD_MANIFEST_UPSTREAM_URL`.
-    /// A node that names an upstream keeps the copy, whatever the mirrors
-    /// switch says, and only compares the manifest it computes with it; a
-    /// node that names none writes and serves the computed one
-    /// ([`world_manifest::native`]).
-    pub fn world_manifest_copied(&self) -> bool {
-        !self.world_manifest_upstream.is_empty()
-    }
-
     pub fn for_tests(sources: Sources) -> Self {
         Self {
             sources,
@@ -432,7 +459,7 @@ impl Settings {
             realm_name: "main".into(),
             network_id: 1,
             comms_adapter: "offline:offline".into(),
-            comms_fixed_adapter: "offline:offline".into(),
+            comms_fixed_adapter: None,
             bff_url: "/bff".into(),
             feature_flags_app: "explorer".into(),
             events_flags_url: String::new(),
@@ -454,17 +481,14 @@ impl Settings {
                 .join(format!("catalyst-ab-cdn-tests-{}", std::process::id())),
             ab_cdn_cache_max_bytes: u64::MAX,
             satellite_maps_cache_max_bytes: u64::MAX,
+            satellite_maps_published_dir: None,
+            satellite_maps_base: satellite_maps::BaseSource::default(),
             ab_cdn_publication_dir: None,
             ab_cdn_results: String::new(),
             ab_cdn_store_on_request: true,
             ab_cdn_results_wait: ab_cdn::RESULT_ANSWER_WAIT,
-            satellite_upstream: None,
-            satellite_interval: satellite::DEFAULT_INTERVAL,
-            satellite_allow_private: false,
             satellite_source_budget_bytes: 64 << 20,
             satellite_output_entries: 256,
-            world_manifest_upstream: String::new(),
-            world_manifest_interval: world_manifest::DEFAULT_INTERVAL,
             world_manifest_min_publish_interval: Duration::ZERO,
             world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
             content_sync_enabled: false,
@@ -494,15 +518,27 @@ impl Settings {
             if source.is_empty() {
                 continue;
             }
-            if name == "EXPLORER_REGISTRY_SOURCE_URL"
-                && matches!(
+            if matches!(
+                name,
+                "EXPLORER_REGISTRY_SOURCE_URL"
+                    | "EXPLORER_REGISTRY_METADATA_SOURCE_URL"
+                    | "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"
+            ) {
+                // The gateway appends each route, so this would ask for
+                // `/denylist/denylist` and fail every poll.
+                anyhow::ensure!(
+                    !source.trim_end_matches('/').ends_with("/denylist"),
+                    "{} must be the Registry root, without /denylist",
+                    named(name, source)
+                );
+                if matches!(
                     registry::Backend::parse(source).with_context(|| named(name, source))?,
                     registry::Backend::Native(_)
-                )
-            {
-                // The local abgen runtime: loopback by construction, never an
-                // SSRF target; a public Registry takes the checks below.
-                continue;
+                ) {
+                    // The local abgen runtime: loopback by construction, never an
+                    // SSRF target; a public Registry takes the checks below.
+                    continue;
+                }
             }
             let parsed = self
                 .guarded_url(source)
@@ -521,49 +557,29 @@ impl Settings {
                 );
             }
         }
+        self.satellite_maps_base.check()?;
+        let base_sample = self.satellite_maps_base.sample_url();
         let statics = [
-            (
-                "SATELLITE_MIRROR_UPSTREAM_URL",
-                self.satellite_upstream.as_deref(),
-                self.satellite_allow_private,
-            ),
-            (
-                "WORLD_MANIFEST_UPSTREAM_URL",
-                Some(self.world_manifest_upstream.as_str()).filter(|u| !u.is_empty()),
-                false,
-            ),
+            (satellite_maps::BaseSource::URL_KEY, base_sample.as_deref()),
             (
                 "EVENTS_POSTER_UPSTREAM_URL",
                 self.poster_upstream.as_deref(),
-                false,
             ),
             (
                 "EVENTS_FEATURE_FLAGS_URL",
                 Some(self.events_flags_url.as_str()).filter(|u| !u.is_empty()),
-                false,
             ),
-            (
-                "OPENSEA_FALLBACK_URL",
-                self.opensea.fallback.as_deref(),
-                false,
-            ),
+            ("OPENSEA_FALLBACK_URL", self.opensea.fallback.as_deref()),
             (
                 "ABGEN_RESULT_CDN",
                 Some(self.ab_cdn_results.as_str()).filter(|u| !u.is_empty()),
-                false,
             ),
         ];
-        for (name, source, private_ok) in statics {
+        for (name, source) in statics {
             let Some(source) = source else { continue };
-            let parsed = if private_ok {
-                reqwest::Url::parse(source)
-                    .ok()
-                    .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
-                    .with_context(|| format!("{name} is not an http(s) URL"))?
-            } else {
-                self.guarded_url(source)
-                    .with_context(|| named(name, source))?
-            };
+            let parsed = self
+                .guarded_url(source)
+                .with_context(|| named(name, source))?;
             let host = parsed
                 .host_str()
                 .map(|h| h.to_ascii_lowercase())
@@ -696,6 +712,7 @@ pub struct State {
     /// per network and per replica.
     pub contract_checks: auth_api::ContractChecks,
     pub(crate) auth_sockets: auth_api::SocketBindings,
+    pub(crate) receipt_limits: auth_api::ReceiptLimits,
     /// The LAND index, attached after construction (`attach_land_authz`):
     /// the LAND and estates the tile grid is built from, and the Estate
     /// metadata of estates the grid no longer holds.
@@ -711,6 +728,11 @@ pub struct State {
 
 pub type Shared = Arc<State>;
 
+// Each new owner must make progress even when all lifetimes are shorter than an hour.
+fn opensea_expiry_schedule() -> PeriodicCfg {
+    PeriodicCfg::every(Duration::from_secs(3600))
+}
+
 impl State {
     /// Validates the sources, then loads what the mirrors last persisted so
     /// every route answers from the database before the first pass.
@@ -721,6 +743,9 @@ impl State {
         content: Arc<ContentState>,
     ) -> anyhow::Result<Shared> {
         settings.validate()?;
+        if let Some(warning) = settings.sources.moderation_warning() {
+            tracing::warn!("{warning}");
+        }
         let app = settings.feature_flags_app.clone();
         let settings_budget = (
             settings.satellite_source_budget_bytes,
@@ -764,6 +789,7 @@ impl State {
             eip1654: std::sync::OnceLock::new(),
             contract_checks: Default::default(),
             auth_sockets: Default::default(),
+            receipt_limits: Default::default(),
             land_authz: std::sync::OnceLock::new(),
             land_market: std::sync::OnceLock::new(),
             world_layouts: std::sync::OnceLock::new(),
@@ -796,28 +822,39 @@ impl State {
         Ok(state)
     }
 
-    /// The mirror loops, each a periodic job: a failed pass backs off
-    /// (doubling to an hour) and the next one starts over from the persisted
-    /// marker. Upstream mirrors require `EXPLORER_MIRRORS_ENABLED`; the tile
-    /// grid is built from this node's own database whatever that switch says
-    /// (`explorer-map-grid`, leased: a build when its inputs change, watched
-    /// every 5 s, a failed pass backing off to five minutes), and so is the
-    /// world manifest (`explorer-world-manifest`, leased: recomputed every
-    /// 15 s); local maintenance, the denylist snapshot reload and the tile
-    /// grid reload (`explorer-map-grid-reload`, every 10 s) run on every
-    /// process.
     fn spawn_projection_reload(self: &Arc<Self>, jobs: &Jobs, every: Duration) {
         projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
 
+    pub fn register_file_maintenance(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+    ) {
+        if self.settings.ab_cdn_enabled {
+            if let Some(store) = &self.ab_cdn.store {
+                store.register_maintenance(files, "ab-cdn-maintenance");
+            }
+            if let Some(store) = self.satellite_maps.supply.store() {
+                store.register_maintenance(files, "satellite-maps-maintenance");
+            }
+        }
+        // Conversion publishes even when the CDN route is disabled.
+        self.ab_cdn.register_cleanup(files);
+    }
+
+    /// `EXPLORER_MIRRORS_ENABLED` starts the configured upstream mirrors
+    /// in `explorer-mirrors`. Each keeps its own lease and pass marker.
+    /// Failed upstream requests back off up to an hour. Map and manifest
+    /// publishers use input hints and a one-minute recovery deadline when
+    /// idle. Each replica independently reloads its local projections.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        auth_api::spawn_identity_sweeper(self, jobs);
+        auth_api::register_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "opensea-cache-expiry",
-            PeriodicCfg::every(Duration::from_secs(3600)).after_first_interval(),
+            opensea_expiry_schedule(),
             move |ctx| {
                 let pool = pool.clone();
                 async move {
@@ -827,80 +864,34 @@ impl State {
                 }
             },
         );
+        use crate::shared::notifications::wake;
+        let inputs = |topics: &[&'static str]| jobs.fleet_jobs().then(|| jobs.lazy_signals(topics));
+        // Trade and rental publication signals include empty head advances.
+        let map_inputs = inputs(&[wake::LAND, wake::MAP_INPUTS]);
         let s = self.clone();
         jobs.spawn_leased(map::JOB, move |ctx| {
             let s = s.clone();
-            async move { map::watch(&s, &ctx).await }
+            let signal = map_inputs.clone();
+            async move { map::watch(&s, &ctx, signal.as_deref()).await }
         });
-        // Computed from this node's own rows, like the grid: above the
-        // mirrors gate, so a node with no upstream serves one.
         let s = self.clone();
+        let scenes = inputs(&[wake::SCENE]);
         jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
             let s = s.clone();
-            async move { world_manifest::native::watch(&s, &ctx).await }
+            let signal = scenes.clone();
+            async move { world_manifest::native::watch(&s, &ctx, signal.as_deref()).await }
         });
-        let s = self.clone();
-        jobs.spawn_periodic(
-            map::RELOAD_JOB,
-            PeriodicCfg::every(map::FOLLOW_INTERVAL)
-                .with_jitter(Duration::from_secs(10))
-                .after_first_interval(),
-            move |_ctx| {
-                let s = s.clone();
-                async move { map::follow(&s).await }
-            },
-        );
-        let stores = [
-            self.ab_cdn.store.clone(),
-            self.satellite_maps.supply.store().cloned(),
-        ];
-        if self.settings.ab_cdn_enabled && stores.iter().any(Option::is_some) {
-            jobs.spawn_periodic(
-                "ab-cdn-maintenance",
-                PeriodicCfg::every(ab_cdn::MAINTENANCE_INTERVAL).after_first_interval(),
-                move |_ctx| {
-                    let stores = stores.clone();
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            for store in stores.iter().flatten() {
-                                store.maintenance_pass();
-                            }
-                        })
-                        .await
-                        .context("ab-cdn cache maintenance")?;
-                        Ok(())
-                    }
-                },
-            );
-        }
-        // The conversion job publishes here too, so these run whatever `ab_cdn_enabled` says.
         ab_cdn::spawn_jobs(self, jobs);
-        // The Foundation names follow the flags service whatever the mirror switch says.
-        if !self.settings.events_flags_url.is_empty() {
-            let s = self.clone();
-            jobs.spawn_periodic_leased(
-                feature_flags::EVENTS_JOB,
-                PeriodicCfg::every(crate::events::foundation::REFRESH_INTERVAL)
-                    .with_jitter(Duration::from_secs(30)),
-                move |_ctx| {
-                    let s = s.clone();
-                    async move { feature_flags::refresh_events(&s).await }
-                },
-            );
-        } else if self.settings.mirrors_enabled && !self.settings.sources.feature_flags.is_empty() {
-            tracing::warn!(
-                "EXPLORER_MIRRORS_ENABLED=true with EXPLORER_FEATURE_FLAGS_SOURCE_URL set but EVENTS_FEATURE_FLAGS_URL \
-                 empty: the explorer flags mirror no longer reads events.json, so the Foundation event creators \
-                 stay at the last stored list; set EVENTS_FEATURE_FLAGS_URL"
-            );
-        }
         if !self.settings.mirrors_enabled {
             tracing::info!(
-                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; dcl-lists, the denylist, the feature \
-                 flags, the satellite regions and a copied world manifest stay at their last mirrored state"
+                "EXPLORER_MIRRORS_ENABLED=false: banned names, the denylist and explorer flags stay at their last mirrored state"
             );
             return;
         }
+        jobs.spawn_leased_group("explorer-mirrors", |group| self.register_mirrors(group));
+    }
+
+    fn register_mirrors(self: &Arc<Self>, group: &mut crate::jobs::PeriodicGroup<'_>) {
         let cfg = |secs: u64, jitter: u64| {
             PeriodicCfg::every(Duration::from_secs(secs))
                 .with_jitter(Duration::from_secs(jitter))
@@ -923,7 +914,7 @@ impl State {
             "explorer-lists-mirror",
         ) {
             let s = self.clone();
-            jobs.spawn_periodic_leased("explorer-lists-mirror", cfg(900, 60), move |ctx| {
+            group.register("explorer-lists-mirror", cfg(900, 60), move |ctx| {
                 let s = s.clone();
                 async move { lists::run_pass(&s, &ctx).await }
             });
@@ -934,52 +925,10 @@ impl State {
             "explorer-denylist-mirror",
         ) {
             let s = self.clone();
-            jobs.spawn_periodic_leased("explorer-denylist-mirror", cfg(300, 30), move |ctx| {
+            group.register("explorer-denylist-mirror", cfg(300, 30), move |ctx| {
                 let s = s.clone();
                 async move { denylist::run_pass(&s, &ctx).await }
             });
-        }
-        if named(
-            "EXPLORER_FEATURE_FLAGS_SOURCE_URL",
-            &sources.feature_flags,
-            "explorer-flags-mirror",
-        ) {
-            let s = self.clone();
-            jobs.spawn_periodic_leased("explorer-flags-mirror", cfg(300, 30), move |ctx| {
-                let s = s.clone();
-                async move { feature_flags::run_pass(&s, &ctx).await }
-            });
-        }
-        if self.settings.satellite_upstream.is_some() {
-            let s = self.clone();
-            jobs.spawn_periodic_leased(
-                "explorer-satellite-mirror",
-                cfg(self.settings.satellite_interval.as_secs().max(60), 60),
-                move |ctx| {
-                    let s = s.clone();
-                    async move { satellite::run_pass(&s, &ctx, chrono::Utc::now().naive_utc()).await }
-                },
-            );
-        } else {
-            tracing::info!(
-                "SATELLITE_MIRROR_UPSTREAM_URL unset: no satellite mirror; the satellite regions stay at \
-                 their last mirrored state"
-            );
-        }
-        if named(
-            "WORLD_MANIFEST_UPSTREAM_URL",
-            &self.settings.world_manifest_upstream,
-            "explorer-world-manifest-mirror",
-        ) {
-            let s = self.clone();
-            jobs.spawn_periodic_leased(
-                "explorer-world-manifest-mirror",
-                cfg(self.settings.world_manifest_interval.as_secs().max(60), 60),
-                move |ctx| {
-                    let s = s.clone();
-                    async move { world_manifest::run_pass(&s, &ctx).await }
-                },
-            );
         }
     }
 }
@@ -1134,7 +1083,7 @@ mod realm_comms_adapter_tests {
     fn the_realm_adapter_follows_the_fixed_adapter_when_only_that_is_set() {
         let derived = |adapter, fixed| realm_comms_adapter(adapter, fixed);
         assert_eq!(derived("offline:offline", None), "offline:offline");
-        assert_eq!(derived("", Some("  ")), "offline:offline");
+        assert_eq!(derived("", None), "offline:offline");
         assert_eq!(
             derived("offline:offline", Some("archipelago:wss://node.example/ws")),
             "archipelago:archipelago:wss://node.example/ws"

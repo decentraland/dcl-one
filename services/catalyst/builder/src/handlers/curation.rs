@@ -21,7 +21,7 @@ use crate::curation::rows::{
 };
 use crate::curation::transitions::Status;
 use crate::curation::writes;
-use crate::http::{ApiData, ApiError};
+use crate::http::{ApiData, ApiError, OwnRows};
 use crate::kept::Since;
 use crate::onchain::{self, CommitteeMemberOut, ReviewRowOut};
 
@@ -197,17 +197,19 @@ pub async fn patch_items_status_bulk(
 
 /// `GET /v1/curations` (`getCollectionCurations`): the committee reads the
 /// newest curation of every collection; anyone else the newest of the
-/// collections it creates, manages or mints and of its providers'.
+/// collections it creates, manages or mints and of its providers', the
+/// latter left out with `third_parties_unavailable` while the registry can't
+/// tell ([`OwnRows`]).
 pub async fn curations(
     State(state): State<SharedState>,
     Signed(signer): Signed,
     headers: HeaderMap,
-) -> Result<Json<ApiData<Vec<CollectionCurationOut>>>, ApiError> {
+) -> Result<Json<OwnRows<Vec<CollectionCurationOut>>>, ApiError> {
     let scope = access::curation_scope(&state, &signer).await?;
-    let rows = match scope {
+    let (rows, third_parties_unavailable) = match scope {
         CurationScope::Every(_) => {
             let mut conn = state.items.pool().acquire().await?;
-            rows::newest_of_every_collection(&mut conn).await?
+            (rows::newest_of_every_collection(&mut conn).await?, false)
         }
         CurationScope::Own(wallet) => {
             let (mut tx, _) = chain_state::read_catalogue(
@@ -219,11 +221,15 @@ pub async fn curations(
             let rows =
                 rows::newest_of_wallet(&mut tx, wallet.address(), &wallet.provider_ids()).await?;
             tx.commit().await?;
-            rows
+            (rows, wallet.third_parties_unavailable())
         }
     };
     crate::limits::charge_rows(&state, &headers, Some(signer.as_str()), rows.len());
-    Ok(Json(ApiData::ok(rows)))
+    Ok(Json(OwnRows {
+        ok: true,
+        data: rows,
+        third_parties_unavailable,
+    }))
 }
 
 /// `{ok: true}` with the row as `data`, or without `data` when there is none.

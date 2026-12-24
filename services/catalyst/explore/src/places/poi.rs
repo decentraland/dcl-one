@@ -11,19 +11,24 @@
 //! removes it. Each derive pass checks additions against the current merged list.
 //! Removal checks use previously tagged scene IDs after successful reconciliation.
 //! Unrestricted repair runs on lease acquisition, after failure and once a day
-//! ([`JOB_NAME`], first a day after boot).
+//! within the derive loop. The daily pass also takes [`JOB_NAME`] for mixed fleets.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::sync::Mutex;
 
 use crate::api::lists::POIS;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Leases;
 
-pub const JOB_NAME: &str = "places-poi-category";
-pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const JOB_NAME: &str = "places-poi-category";
+pub(super) const BUSY_RETRY: Duration = Duration::from_secs(60);
+pub(super) const ERROR_RETRY: Duration = Duration::from_secs(3600);
+pub(super) const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const REPAIR_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CATEGORY: &str = "poi";
 
 /// What one sync changed.
@@ -48,33 +53,32 @@ const REMOVE: &str = "UPDATE explore.place SET categories = array_remove(categor
       AND $2 = ANY(categories) AND (raw->'positions' @> ANY($1::jsonb[])) IS NOT TRUE";
 static REMOVE_DERIVED: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("{REMOVE} AND id = ANY($3::text[])"));
-const MIRRORED: &str = "SELECT EXISTS (SELECT 1 FROM explore_api.lists WHERE list = $1)";
-
-/// Adds `poi` to the owned rows whose parcels are listed and removes it from
-/// the owned rows whose parcels are not, in one transaction. Nothing is
-/// removed while the mirror holds no `pois` rows (no lists source, or a
-/// mirror that has not filled yet): the operator overlay alone is a few
-/// additions, not the whole list, and must not strip every other place.
-///
-/// Each statement reads its own snapshot, so the mirror check runs before the
-/// list is read: a first fill that commits between the two then leaves the
-/// check false over the whole list, which only skips this pass's removal. The
-/// other order would pair a true check with the overlay alone. Once filled,
-/// the mirror is replaced whole and never emptied (`lists::run_pass` refuses
-/// an empty upstream list), so a true check is followed by a whole list.
-pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
-    sync_after_derive(pool, None).await
-}
 
 pub(super) async fn sync_after_derive(
     pool: &PgPool,
     tagged: Option<&[String]>,
 ) -> Result<SyncSummary> {
+    sync_categories(pool, tagged, None).await
+}
+
+/// Adds `poi` to the owned rows whose parcels are listed and removes it from
+/// the owned rows whose parcels are absent, in one transaction. A successful
+/// empty read removes the category from owned rows. A failed read aborts the
+/// pass before either update.
+async fn sync_categories(
+    pool: &PgPool,
+    tagged: Option<&[String]>,
+    statement_timeout: Option<Duration>,
+) -> Result<SyncSummary> {
     let mut tx = pool.begin().await?;
-    let mirrored: bool = sqlx::query_scalar(MIRRORED)
-        .bind(POIS)
-        .fetch_one(&mut *tx)
-        .await?;
+    if let Some(limit) = statement_timeout {
+        // Dropping the client future cannot stop a statement already running
+        // on the server. Scope the limit to this transaction like SET LOCAL.
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(format!("{}ms", limit.as_millis()))
+            .execute(&mut *tx)
+            .await?;
+    }
     let pois = crate::api::lists::values(&mut *tx, POIS).await?;
     let probes: Vec<Value> = pois.iter().map(|p| json!([p])).collect();
     let added = sqlx::query(ADD)
@@ -83,10 +87,7 @@ pub(super) async fn sync_after_derive(
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    let removed = if !mirrored {
-        tracing::debug!("no mirrored points-of-interest list; the poi category is only added");
-        0
-    } else if let Some(ids) = tagged {
+    let removed = if let Some(ids) = tagged {
         if ids.is_empty() {
             0
         } else {
@@ -110,25 +111,53 @@ pub(super) async fn sync_after_derive(
     Ok(SyncSummary { added, removed })
 }
 
-/// Registers the daily sync (`places-poi-category`). Its first run waits a
-/// day: the derive job's first full pass already syncs at boot, and running
-/// beside that pass's upserts could deadlock one of them.
-pub fn spawn_job(jobs: &Jobs, pool: PgPool) {
-    let cfg = PeriodicCfg::every(INTERVAL)
-        .after_first_interval()
-        .with_jitter(Duration::from_secs(300))
-        .with_error_backoff(INTERVAL);
-    jobs.spawn_periodic_leased(JOB_NAME, cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let out = sync(&pool).await?;
-            ctx.progress(format!(
-                "poi category: {} added, {} removed",
-                out.added, out.removed
-            ));
-            Ok(())
-        }
-    });
+// Bound pool acquisition and all SQL while holding the shared POI writer.
+async fn sync(pool: &PgPool) -> Result<SyncSummary> {
+    tokio::time::timeout(
+        REPAIR_TIMEOUT,
+        sync_categories(pool, None, Some(REPAIR_TIMEOUT)),
+    )
+    .await?
+}
+
+// Keep lease acquisition and release outside the local critical section.
+async fn repair_with_writer(pool: &PgPool, writer: &Mutex<()>) -> Result<Option<SyncSummary>> {
+    let Ok(_writer) = writer.try_lock() else {
+        return Ok(None);
+    };
+    crate::jobs::measure_pass(JOB_NAME, sync(pool))
+        .await
+        .map(Some)
+}
+
+/// An older process may still be running the independent daily job. Keep
+/// its lease key until it drains. A busy lease leaves the repair due.
+pub(super) async fn daily_repair(
+    pool: &PgPool,
+    leases: Option<&Arc<Leases>>,
+    writer: &Mutex<()>,
+) -> Result<Option<SyncSummary>> {
+    let Some(leases) = leases else {
+        return repair_with_writer(pool, writer).await;
+    };
+    let Some(guard) = leases.try_acquire(JOB_NAME).await? else {
+        return Ok(None);
+    };
+    let result = repair_while_owned(pool, writer, guard.lost()).await;
+    guard.release().await;
+    result
+}
+
+async fn repair_while_owned(
+    pool: &PgPool,
+    writer: &Mutex<()>,
+    lost: &tokio_util::sync::CancellationToken,
+) -> Result<Option<SyncSummary>> {
+    tokio::select! {
+        biased;
+        _ = lost.cancelled() => Ok(None),
+        result = repair_with_writer(pool, writer) => result,
+    }
 }
 
 #[cfg(test)]
@@ -166,11 +195,183 @@ mod tests {
             .unwrap()
     }
 
-    async fn mirror(pool: &PgPool, values: &[&str]) {
+    async fn store_base(pool: &PgPool, values: &[&str]) {
         let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
         crate::api::lists::replace(pool, POIS, &values)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lease_acquisition_leaves_the_post_derive_writer_free() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let jobs =
+            crate::jobs::Jobs::with_leases(pool.clone(), crate::jobs::LeaseSettings::default());
+        let writer = Mutex::new(());
+        // The lease session needs a connection. Poll once while the pool is
+        // exhausted, then simulate a derive pass finishing first.
+        let connection = pool.acquire().await.unwrap();
+        let pending = daily_repair(&pool, jobs.leases(), &writer);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            result = &mut pending => panic!("expected lease acquisition to wait, got {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        let _derive = writer
+            .try_lock()
+            .expect("lease acquisition blocked derivation");
+        drop(connection);
+        assert!(pending.await.unwrap().is_none());
+        assert!(jobs.leases().unwrap().observations().is_empty());
+    }
+
+    async fn seed_addition_and_removal(pool: &PgPool) {
+        store_base(pool, &["11,11"]).await;
+        place(pool, "added", &["11,11"], json!({})).await;
+        place(pool, "stale", &["12,12"], json!({})).await;
+        sqlx::query("UPDATE explore.place SET categories = ARRAY['poi'] WHERE id = 'stale'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn losing_the_lease_mid_removal_rolls_back_before_the_connection_is_reused() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_addition_and_removal(&pool).await;
+        // Keep this connection checked out after unlocking the row so the
+        // next pool query must use the connection that ran the repair.
+        let mut connection = pool.acquire().await.unwrap();
+        let mut blocker = sqlx::Connection::begin(&mut *connection).await.unwrap();
+        sqlx::query("SELECT id FROM explore.place WHERE id = 'stale' FOR UPDATE")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let backend = || sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&pool);
+        let worker = backend().await.unwrap();
+        let lost = tokio_util::sync::CancellationToken::new();
+        let writer = Mutex::new(());
+        let revoke = async {
+            // The first UPDATE has already added the tag when the second
+            // UPDATE reaches the locked row. Cancel only at that point.
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+            )
+            .bind(worker)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            lost.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(repair_while_owned(&pool, &writer, &lost), revoke)
+        })
+        .await
+        .expect("the repair should stand down while its removal is blocked");
+        assert!(result.unwrap().is_none());
+        assert!(writer.try_lock().is_ok());
+        blocker.rollback().await.unwrap();
+
+        // Reusing the worker could flush a pending rollback. First check
+        // from the other session that the initial UPDATE released its lock
+        // without another query on the worker connection.
+        let tags = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_scalar::<_, Vec<String>>(
+                "SELECT categories FROM explore.place WHERE id = 'added' FOR UPDATE",
+            )
+            .fetch_one(&mut *connection),
+        )
+        .await
+        .expect("the idle repair connection retained the row lock")
+        .unwrap();
+        assert_eq!(tags, ["art"]);
+        assert_eq!(backend().await.unwrap(), worker);
+        assert_eq!(categories(&pool, "added").await, ["art"]);
+        assert_eq!(categories(&pool, "stale").await, ["poi"]);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_removal_times_out_on_the_server_and_rolls_back_additions() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_addition_and_removal(&pool).await;
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM explore.place WHERE id = 'stale' FOR UPDATE")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let setting = || sqlx::query_scalar::<_, String>("SHOW statement_timeout").fetch_one(&pool);
+        let previous = setting().await.unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            sync_categories(&pool, None, Some(Duration::from_millis(250))),
+        )
+        .await
+        .expect("PostgreSQL should cancel the blocked statement")
+        .unwrap_err();
+        let database = error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .unwrap();
+        assert_eq!(database.code().as_deref(), Some("57014"));
+        assert_eq!(setting().await.unwrap(), previous);
+        blocker.rollback().await.unwrap();
+
+        assert_eq!(categories(&pool, "added").await, ["art"]);
+        assert_eq!(categories(&pool, "stale").await, ["poi"]);
+        assert_eq!(
+            sync_after_derive(&pool, None).await.unwrap(),
+            SyncSummary {
+                added: 1,
+                removed: 1
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_repair_stands_down_and_an_unleased_server_still_repairs() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        store_base(&pool, &["11,11"]).await;
+        place(&pool, "derived", &["11,11"], json!({})).await;
+        let lost = tokio_util::sync::CancellationToken::new();
+        lost.cancel();
+        let writer = Mutex::new(());
+        assert!(
+            repair_while_owned(&pool, &writer, &lost)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(categories(&pool, "derived").await, ["art"]);
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        assert_eq!(
+            daily_repair(&pool, None, &writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .added,
+            1
+        );
+        assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
+        assert!(
+            handle.render().contains(
+                r#"dcl_job_runs_total{worker="places-poi-category",outcome="success"} 1"#
+            )
+        );
     }
 
     #[tokio::test]
@@ -194,9 +395,24 @@ mod tests {
         )
         .await;
 
+        // Operator-owned POIs work on a fresh stack with no base rows.
+        crate::api::lists::set_local(&pool, POIS, "10,11", true)
+            .await
+            .unwrap();
+        assert_eq!(sync(&pool).await.unwrap().added, 1);
+        assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
+        crate::api::lists::set_local(&pool, POIS, "10,11", false)
+            .await
+            .unwrap();
+        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        assert_eq!(categories(&pool, "derived").await, ["art"]);
+        crate::api::lists::clear_local(&pool, POIS, "10,11")
+            .await
+            .unwrap();
+
         // A listed parcel adds the category once, after the existing ones;
         // mirrored, disabled and world rows stay as they are.
-        mirror(&pool, &["10,11", "30,30", "40,40", "50,50"]).await;
+        store_base(&pool, &["10,11", "30,30", "40,40", "50,50"]).await;
         assert_eq!(
             sync(&pool).await.unwrap(),
             SyncSummary {
@@ -211,8 +427,8 @@ mod tests {
         assert_eq!(sync(&pool).await.unwrap(), SyncSummary::default());
         assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
 
-        // The mirror dropping the value removes the category; rows outside
-        // the sync's scope keep a poi they hold.
+        // Dropping the value from the base list removes the category.
+        // Rows outside the sync's scope keep their tags.
         for id in ["mirrored", "off", "world"] {
             sqlx::query("UPDATE explore.place SET categories = ARRAY['poi'] WHERE id = $1")
                 .bind(id)
@@ -220,7 +436,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        mirror(&pool, &["99,99"]).await;
+        store_base(&pool, &["99,99"]).await;
         assert_eq!(
             sync(&pool).await.unwrap(),
             SyncSummary {
@@ -233,13 +449,13 @@ mod tests {
             assert_eq!(categories(&pool, id).await, ["poi"], "{id}");
         }
 
-        // The operator overlay adds a parcel and hides a mirrored one.
+        // The operator overlay adds a parcel and hides one from the base list.
         crate::api::lists::set_local(&pool, POIS, "10,10", true)
             .await
             .unwrap();
         sync(&pool).await.unwrap();
         assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
-        mirror(&pool, &["99,99", "20,20"]).await;
+        store_base(&pool, &["99,99", "20,20"]).await;
         crate::api::lists::set_local(&pool, POIS, "10,10", false)
             .await
             .unwrap();
@@ -253,7 +469,7 @@ mod tests {
         assert_eq!(categories(&pool, "derived").await, ["art"]);
         assert_eq!(categories(&pool, "other").await, ["art", "poi"]);
 
-        // An empty list removes nothing.
+        // A complete empty read clears a stale derived tag.
         crate::api::lists::clear_local(&pool, POIS, "10,10")
             .await
             .unwrap();
@@ -261,8 +477,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(sync(&pool).await.unwrap(), SyncSummary::default());
-        assert_eq!(categories(&pool, "other").await, ["art", "poi"]);
+        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        assert_eq!(categories(&pool, "other").await, ["art"]);
     }
 
     #[tokio::test]
@@ -270,7 +486,7 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        mirror(&pool, &["99,99"]).await;
+        store_base(&pool, &["11,11"]).await;
         for (id, pos) in [("visited", "11,11"), ("outside", "12,12")] {
             place(&pool, id, &[pos], json!({})).await;
         }
@@ -280,12 +496,49 @@ mod tests {
             .unwrap();
         let ids = vec!["visited".to_string()];
         assert_eq!(
+            sync_after_derive(&pool, Some(&ids)).await.unwrap(),
+            SyncSummary::default()
+        );
+        assert_eq!(categories(&pool, "visited").await, ["poi"]);
+
+        // Hiding the only stored parcel leaves an empty effective list.
+        crate::api::lists::set_local(&pool, POIS, "11,11", false)
+            .await
+            .unwrap();
+        assert_eq!(
             sync_after_derive(&pool, Some(&ids)).await.unwrap().removed,
             1
         );
         assert!(categories(&pool, "visited").await.is_empty());
         assert_eq!(categories(&pool, "outside").await, ["poi"]);
-        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        let registry =
+            || crate::jobs::Jobs::with_leases(pool.clone(), crate::jobs::LeaseSettings::default());
+        let old = registry();
+        let new = registry();
+        let writer = Mutex::new(());
+        let held = old
+            .leases()
+            .unwrap()
+            .try_acquire(JOB_NAME)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            daily_repair(&pool, new.leases(), &writer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(categories(&pool, "outside").await, ["poi"]);
+        held.release().await;
+        assert_eq!(
+            daily_repair(&pool, new.leases(), &writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .removed,
+            1
+        );
         assert!(categories(&pool, "outside").await.is_empty());
 
         // The plan as on a node that derives every scene, where the targeted
@@ -330,7 +583,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_overlay_alone_adds_but_never_removes() {
+    async fn the_overlay_alone_adds_and_removes() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -341,11 +594,22 @@ mod tests {
             .await
             .unwrap();
 
-        // No mirrored list (no lists source, or a mirror not yet filled): one
-        // operator-added parcel gains the category, and no other place loses it.
+        // With no base rows, the overlay adds one tag and removes a stale tag.
         crate::api::lists::set_local(&pool, POIS, "10,10", true)
             .await
             .unwrap();
+        assert_eq!(
+            sync(&pool).await.unwrap(),
+            SyncSummary {
+                added: 1,
+                removed: 1
+            }
+        );
+        assert!(categories(&pool, "held").await.is_empty());
+        assert_eq!(categories(&pool, "added").await, ["art", "poi"]);
+
+        // Restoring a base row brings its tag back alongside the overlay.
+        store_base(&pool, &["20,20"]).await;
         assert_eq!(
             sync(&pool).await.unwrap(),
             SyncSummary {
@@ -354,18 +618,6 @@ mod tests {
             }
         );
         assert_eq!(categories(&pool, "held").await, ["poi"]);
-        assert_eq!(categories(&pool, "added").await, ["art", "poi"]);
-
-        // Once the mirror holds the list, the merged list decides removals.
-        mirror(&pool, &["30,30"]).await;
-        assert_eq!(
-            sync(&pool).await.unwrap(),
-            SyncSummary {
-                added: 0,
-                removed: 1
-            }
-        );
-        assert!(categories(&pool, "held").await.is_empty());
         assert_eq!(categories(&pool, "added").await, ["art", "poi"]);
     }
 
@@ -379,15 +631,23 @@ mod tests {
             "tags": ["game", "poi"]
         }});
         let derived = || {
-            super::super::derive::derive("0xauthor", &[], None, &meta, None, "/content", true)
-                .unwrap()
+            super::super::derive::derive(
+                "0xauthor",
+                &["60,60".to_string(), "60,61".to_string()],
+                None,
+                &meta,
+                None,
+                "/content",
+                true,
+            )
+            .unwrap()
         };
         let id = derived().id;
         super::super::derive::upsert_page(&pool, vec![derived()], None)
             .await
             .unwrap();
         assert_eq!(categories(&pool, &id).await, ["game"]);
-        mirror(&pool, &["60,61"]).await;
+        store_base(&pool, &["60,61"]).await;
         sync(&pool).await.unwrap();
         assert_eq!(categories(&pool, &id).await, ["game", "poi"]);
         super::super::derive::upsert_page(&pool, vec![derived()], None)

@@ -15,7 +15,10 @@ use std::{
 };
 
 use bevy::{log::error, platform::collections::HashMap};
-use common::structs::{GlobalCrdtStateUpdate, SceneJsFile};
+use common::{
+    structs::{GlobalCrdtStateUpdate, SceneJsFile},
+    sync::MutexExt,
+};
 use dcl_js::KillFlag;
 use dcl_types::{
     interface::{crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtStore},
@@ -25,6 +28,11 @@ use once_cell::sync::Lazy;
 use system_bridge::SystemApi;
 use tokio::sync::mpsc::UnboundedSender;
 
+/// Compile the packaged guest used by JavaScript scenes before starting their first tick.
+pub fn prewarm_interpreter() -> bool {
+    wasm_guest::interpreter().is_some()
+}
+
 /// The kill flag of each scene that has a thread: the only way out of running wasm.
 pub(crate) static KILL_FLAGS: Lazy<Mutex<HashMap<SceneId, KillFlag>>> = Lazy::new(Default::default);
 
@@ -32,7 +40,7 @@ pub(crate) static KILL_FLAGS: Lazy<Mutex<HashMap<SceneId, KillFlag>>> = Lazy::ne
 /// running guest is interrupted to check its flag. No-op if the scene thread has already
 /// exited.
 pub fn terminate_scene(scene_id: SceneId) {
-    if let Some(kill_flag) = KILL_FLAGS.lock().unwrap().get(&scene_id) {
+    if let Some(kill_flag) = KILL_FLAGS.lock_ignore_poison().get(&scene_id) {
         bevy::log::warn!("[{scene_id:?}] scene thread still running after kill; force-terminating");
         kill_flag.kill();
     }
@@ -64,10 +72,17 @@ pub fn spawn_scene(
                 let (code, (scene_js, rewritten)) = match scene_js.wasm_module() {
                     Some(wasm) => (wasm_guest::Code::Scene(wasm), (scene_js, false)),
                     None => match wasm_guest::interpreter() {
-                        Some(interpreter) => (
-                            wasm_guest::Code::Interpreter(interpreter),
-                            wasm_guest::for_the_interpreter(scene_js, &scene_context),
-                        ),
+                        Some(interpreter) => {
+                            let (scene_js, relined, unsupported) =
+                                wasm_guest::for_the_interpreter(scene_js, &scene_context);
+                            if let Some(why) = unsupported {
+                                let _ = renderer_sender.try_send(SceneResponse::Unsupported(why));
+                            }
+                            (
+                                wasm_guest::Code::Interpreter(interpreter),
+                                (scene_js, relined),
+                            )
+                        }
                         None => {
                             let message = "there is no interpreter guest to run a javascript scene";
                             error!("[{id:?}] {message}");
@@ -100,7 +115,7 @@ pub fn spawn_scene(
                 error!("[{id:?}] caught scene thread panic: {e:?}");
             }
 
-            KILL_FLAGS.lock().unwrap().remove(&id);
+            KILL_FLAGS.lock_ignore_poison().remove(&id);
         })?;
 
     Ok((main_sx, thread))
