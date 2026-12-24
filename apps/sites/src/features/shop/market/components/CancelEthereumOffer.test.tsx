@@ -127,6 +127,15 @@ describe("CancelEthereumOffer", () => {
     expect(s.seen.every((purchase) => purchase === null)).toBe(true);
   });
 
+  it("should not say that nothing was sent when the offer can't be read, and read it again on another try", async () => {
+    fetchTrade.mockRejectedValue(new Error("down"));
+    await mount();
+    expect(await screen.findByText("This offer couldn't be read. Try again in a moment.")).toBeInTheDocument();
+    fetchTrade.mockResolvedValue(TRADE);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("cancel-offer")).toBeInTheDocument();
+  });
+
   it("should say that the offer isn't open any more when it is gone, and have the pages read it again", async () => {
     fetchTrade.mockRejectedValue(new TradeNotFoundError("trade-1"));
     const { onClose, invalidated } = await mount();
