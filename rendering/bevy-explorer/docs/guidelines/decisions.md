@@ -2480,8 +2480,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
   previous realm. Here the 2 minutes restart whenever the loading moves forward (a scene model
   loaded, or the next stage began), so a slow connection that keeps loading never sees the
-  dialog, and any loading screen that stops, in-world teleports included, shows it. The loading
-  carries on behind it: a loading that moves again, or finishes, closes the dialog. Continue (the
+  dialog. A World password prompt or a platform ban blocking first entry stops the timer.
+  When the prompt closes or the ban lifts the player gets a fresh two minutes. A World trip
+  sent by welcome and refused by the ban retries on lift unless the player picked another
+  destination or signed out. Other stalls, including in-world teleports, show the dialog.
+  Loading continues behind it. Progress or completion closes the dialog. Continue (the
   web only) drops the place from the address and loads the page again, still signed in, so it
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without

@@ -516,7 +516,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // transient, so the last in-world value stands while one is open.
   useHudInsetReport(session.setInteractableArea, session.phase === 'world' && !session.menuOpen && !pageOpen)
   // the sign-in music, from the first screen until the player is first in the world
-  const loginMusic = useLoginMusic(useBeforeWorld(session.phase) && !HIDE_HUD)
+  const beforeWorld = useBeforeWorld(session.phase)
+  const loginMusic = useLoginMusic(beforeWorld && !HIDE_HUD)
 
   // Embedded mode: mount only the engine (+ the error surfaces so a crash isn't silently blank).
   // No sidebar / chat / pointer / panels / sign-in UI. PopupHost renders nothing while the stack is
@@ -642,7 +643,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       <ToastHost />
       <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
-      <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
+      <LoadingFailure
+        loading={loadingShown && !(beforeWorld && session.platformBan.notice != null)}
+        waitingForPassword={worldPasswordPrompt != null}
+        advances={session.loadingAdvances}
+        state={session.connectivity.state}
+      />
       {/* The toast shows over photo mode and the scene editor too, where its click must not take the player away. */}
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.photoMode.active || session.editor.mode !== 'off' ? undefined : session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} />
       <VoiceChatToasts />

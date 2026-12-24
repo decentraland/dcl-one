@@ -2,6 +2,7 @@ import { expectConsoleOutput } from '@explorer-core/test/console'
 import { act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
+import { PLATFORM_BANNED_REFUSAL } from '@explorer-core/engine/protocol'
 import { FakeDriver, renderSession, type Harness } from '../harness'
 
 // The web engine: launched by the page, which reads the terms state before it does.
@@ -152,6 +153,31 @@ describe('welcome page', () => {
     await waitFor(() => expect(h.session().phase).toBe('lobby'))
   })
 
+  it.each([
+    { terms: true, newProfile: false },
+    { terms: true, newProfile: true },
+    { terms: false, newProfile: false }
+  ])('keeps a held desktop link when the player is ready before welcome (terms $terms, new profile $newProfile)', async ({ terms, newProfile }) => {
+    const query = '/?realm=club.dcl.eth&position=4,-2' + (terms ? '' : '&realmHeld=1')
+    await withUrl(query, async () => {
+      const driver = Object.assign(manual(), { loginNew: async () => {} })
+      const h = renderSession({ userId: null }, driver)
+      await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+      await act(async () => h.session().login.startWithAccount())
+      // The native player can spawn before the deferred destination pick reads the link.
+      driver.emit({ kind: 'event', name: 'playerReady' })
+      await waitFor(() => expect(h.session().login.busy).toBe(false))
+      driver.emit({ kind: 'welcome', terms, newProfile })
+      if (newProfile) act(() => h.session().welcome.accept('NovaRiver'))
+      if (terms) driver.emit({ kind: 'welcomeAccepted', ok: true })
+      expect(driver.sentOf('teleport')).toHaveLength(1)
+      expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 })
+      expect(driver.sentOf('getWelcome')).toHaveLength(1)
+      expect(h.session().phase).toBe('entering')
+    })
+  })
+
   it('travels to a realm link held for the terms once they are accepted', async () => {
     await withUrl('/?realm=foo.dcl.eth&position=3,4', async () => {
       const h = renderSession({ userId: null }, manual())
@@ -205,8 +231,15 @@ describe('welcome page', () => {
 
   it('travels to a held realm itself when no welcome page will', async () => {
     await withUrl('/?hud=0&guest=1&realm=https%3A%2F%2Frealm.example&realmHeld=1', async () => {
-      const h = renderSession({ userId: null }, manual())
+      const driver = manual()
+      let finish!: () => void
+      driver.loginGuest = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+      const h = renderSession({ userId: null }, driver)
+      await waitFor(() => expect(driver.loginGuest).toHaveBeenCalledOnce())
+      expect(driver.sentOf('changeRealm')).toHaveLength(0)
+      finish()
       await waitFor(() => expect(h.driver.last('changeRealm')).toMatchObject({ realm: 'https://realm.example' }))
+      expect(driver.sentOf('changeRealm')).toHaveLength(1)
       expect(h.driver.sentOf('getWelcome')).toHaveLength(0)
     })
   })
@@ -227,6 +260,10 @@ describe('welcome page', () => {
       act(() => h.session().welcome.accept('NovaRiver'))
       h.driver.emit({ kind: 'welcomeAccepted', ok: true })
       await waitFor(() => expect(h.session().phase).toBe('entering'))
+      // A repeated welcome reply must never release a second trip home.
+      await waitFor(() => expect(h.session().login.busy).toBe(false))
+      h.driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      expect(h.driver.sentOf('teleport')).toHaveLength(1)
       expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 })
     })
   })
@@ -283,15 +320,54 @@ describe('welcome page', () => {
     })
   })
 
-  it("doesn't hold a web link in preview, which can't release it", async () => {
+  it('keeps an already launched World when a new profile needs a name but no terms', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=3,4&editor-features=experimental', async () => {
+      const driver = new LaunchRecordingDriver(true)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      expect(driver.hosts).toEqual([undefined])
+      driver.emit({ kind: 'welcome', terms: false, newProfile: true })
+      act(() => h.session().welcome.accept('NovaRiver'))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(h.session().login.busy).toBe(false))
+      expect(h.session().create.open).toBe(false)
+      expect(driver.positions).toEqual(['3,4'])
+      expect(driver.sentOf('changeRealm')).toHaveLength(0)
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+    })
+  })
+
+  it('keeps the terms and naming step for a new player when a hosted World disables preview', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=3,4&preview', async () => {
+      const driver = new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      expect(driver.hosts).toEqual([{ holdWorld: true }])
+      driver.emit({ kind: 'welcome', terms: true, newProfile: true })
+      await waitFor(() => expect(h.session().welcome.newProfile).toBe(true))
+      expect(h.session().welcome.terms).toBe(true)
+      expect(driver.sentOf('acceptWelcome')).toHaveLength(0)
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+      act(() => h.session().welcome.accept('NovaRiver'))
+      expect(driver.last('acceptWelcome')).toMatchObject({ name: 'NovaRiver' })
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 3, y: 4 }))
+      expect(driver.sentOf('teleport')).toHaveLength(1)
+    })
+  })
+
+  it("doesn't travel a second time when the engine runs a real preview", async () => {
     await withUrl('/?position=10,20&preview', async () => {
       const driver = new LaunchRecordingDriver(false)
       const h = renderSession({ userId: null }, driver)
       await signIn(h)
-      expect(driver.hosts).toEqual([undefined])
-      // the engine doesn't ask for the terms in preview
+      expect(driver.hosts).toEqual([{ holdWorld: true }])
+      // A real preview ignores the requested hold and asks for no terms.
       h.driver.emit({ kind: 'welcome', terms: false, newProfile: false })
-      await waitFor(() => expect(h.session().welcome.terms).toBe(false))
+      await waitFor(() => expect(h.session().phase).toBe('entering'))
+      expect(h.driver.sentOf('changeRealm')).toHaveLength(0)
       expect(h.driver.sentOf('teleport')).toHaveLength(0)
     })
   })
@@ -304,6 +380,175 @@ describe('welcome page', () => {
       await waitFor(() => expect(h.session().login.busy).toBe(false))
       expect(driver.hosts).toEqual([undefined])
       expect(h.driver.sentOf('getWelcome')).toHaveLength(0)
+    })
+  })
+
+  it.each([
+    { native: false, accepted: true },
+    { native: false, accepted: false },
+    { native: true, accepted: true },
+    { native: true, accepted: false }
+  ])('keeps an unentered World link through sign-out (native $native, terms accepted $accepted)', async ({ native, accepted }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(accepted)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: !accepted, newProfile: !accepted })
+      await waitFor(() => expect(h.session().phase).toBe(accepted ? 'entering' : 'welcome'))
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: !accepted, newProfile: false })
+      if (!accepted) {
+        await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+        driver.emit({ kind: 'welcomeAccepted', ok: true })
+      }
+      await waitFor(() => expect(h.session().phase).toBe('entering'))
+      // With the terms already accepted the engine retries the link itself.
+      if (driver instanceof LaunchRecordingDriver) expect(driver.hosts).toHaveLength(1)
+      expect(driver.sentOf('teleport')).toHaveLength(accepted ? 0 : 1)
+      if (!accepted) expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 })
+    })
+  })
+
+  it.each([
+    { native: false, preview: false },
+    { native: false, preview: true },
+    { native: true, preview: false }
+  ])('retries a released link after signing out before arrival (native $native, preview requested $preview)', async ({ native, preview }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2' + (preview ? '&preview' : ''), async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: false })
+      await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(1))
+      const first = driver.last('teleport')!
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      await waitFor(() => expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 }))
+      driver.emit({ kind: 'travelResult', travelId: first.travelId!, realm: first.realm!, ok: false, message: 'superseded' })
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      expect(driver.sentOf('teleport')).toHaveLength(1)
+      expect(h.session().travellingTo).toBe('club.dcl.eth')
+      expect(h.session().travelError).toBeNull()
+    })
+  })
+
+  it.each([
+    { native: false, liftedFirst: false },
+    { native: true, liftedFirst: false },
+    { native: false, liftedFirst: true },
+    { native: true, liftedFirst: true }
+  ])('retries a welcome World trip once when a platform ban lifts (native $native, lift before refusal $liftedFirst)', async ({ native, liftedFirst }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: false })
+      await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(1))
+      const trip = driver.last('teleport')!
+      const notice = (banned: boolean) => driver.emit({ kind: 'platformBan', ban: { banned, reason: '', customMessage: null, expiresAt: null } })
+      const refuse = (travelId: number) =>
+        driver.emit({ kind: 'travelResult', travelId, realm: trip.realm!, ok: false, message: PLATFORM_BANNED_REFUSAL })
+      notice(true)
+      // While the World is held, a ready player and a hidden scene loader need not mean arrival.
+      driver.emit({ kind: 'event', name: 'playerReady' })
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+      // The stream and the trip's answer can arrive in either order.
+      if (liftedFirst) notice(false)
+      refuse(trip.travelId!)
+      if (!liftedFirst) {
+        expect(h.session().phase).toBe('entering')
+        expect(driver.sentOf('teleport')).toHaveLength(1)
+        notice(false)
+      }
+      await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(2))
+      expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 })
+      expect(h.session().platformBan.travelRefused).toBe(false)
+      notice(false)
+      expect(driver.sentOf('teleport')).toHaveLength(2)
+      notice(true)
+      refuse(driver.last('teleport')!.travelId!)
+      act(() => h.session().map.changeRealm('other.dcl.eth'))
+      notice(false)
+      expect(driver.sentOf('teleport')).toHaveLength(2)
+      expect(h.session().travellingTo).toBe('other.dcl.eth')
+    })
+  })
+
+  it.each([false, true])('ignores a welcome acceptance after sign-out or before the next welcome (native %s)', async (native) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: false })
+      await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+      expect(h.session().welcome.pending).toBe(true)
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      await waitFor(() => expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 }))
+    })
+  })
+
+  it.each([
+    { native: false, outcome: 'refused' },
+    { native: true, outcome: 'refused' },
+    { native: false, outcome: 'replaced' },
+    { native: true, outcome: 'replaced' },
+    { native: false, outcome: 'direct link replaced' },
+    { native: true, outcome: 'direct link replaced' },
+    { native: false, outcome: 'arrived' },
+    { native: true, outcome: 'arrived' }
+  ])('returns to the lobby on the next login after a World link ends (native $native, $outcome)', async ({ native, outcome }) => {
+    const direct = outcome === 'arrived' || outcome === 'direct link replaced'
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(direct)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: !direct, newProfile: false })
+      if (!direct) {
+        await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+        driver.emit({ kind: 'welcomeAccepted', ok: true })
+        await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(1))
+      }
+      if (outcome === 'arrived') {
+        driver.emit({ kind: 'event', name: 'playerReady' })
+        driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+        await waitFor(() => expect(h.session().phase).toBe('world'))
+      } else if (outcome === 'refused') {
+        const go = driver.last('teleport')!
+        driver.emit({ kind: 'travelResult', travelId: go.travelId!, realm: go.realm!, ok: false, message: 'cancelled' })
+      } else {
+        act(() => h.session().map.changeRealm('other.dcl.eth'))
+        expect(h.session().travellingTo).toBe('other.dcl.eth')
+      }
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      await waitFor(() => expect(h.session().phase).toBe('lobby'))
+      expect(driver.sentOf('teleport')).toHaveLength(0)
     })
   })
 
