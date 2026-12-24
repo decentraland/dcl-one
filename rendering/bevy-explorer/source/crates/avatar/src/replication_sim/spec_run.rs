@@ -694,7 +694,8 @@ mod tests {
     /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
     /// the median before each hole (150 ms on these seeds, the live client's 154 ms; it falls below
     /// 140 ms with its receipts on its playback's clock or stamped at their arrival), and no hole
-    /// outlasts the stall (217 and 267 ms at the median and the 90th percentile).
+    /// outlasts the stall (217 and 267 ms at the median and the 90th percentile), read between two
+    /// frames that each stray up to 2 ms from their refresh.
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
         let (scenario, net) =
@@ -724,7 +725,7 @@ mod tests {
         margins.sort_by(f64::total_cmp);
         let margin = margins[margins.len() / 2];
         assert!(
-            longest < 301.0 && margin >= 140.0,
+            longest <= 304.0 && margin >= 140.0,
             "longest hole {longest:.0} ms, margin {margin:.0} ms at the median (live \
              {LIVE_MARGIN_MS} ms); holes (ms/margin ms): {report}"
         );

@@ -30,15 +30,69 @@ const TAIL: f64 = 1.0;
 /// How far a live client's frame clock strays either way from the display's refresh, seconds:
 /// its frames take 14 to 20 ms at 60 fps, so the 0.1 s sending pace waits for a seventh frame
 /// about as often as the sixth reaches it.
-const SENDER_CLOCK_JITTER: f64 = 0.002;
-/// The mix of the sender's frame clock stream ([`SeededDraws::mixed`]).
+const CLOCK_JITTER: f64 = 0.002;
+/// How far a live client's refresh period lies either way from the display's, at the most, as a
+/// share of it: recorded clients render at 59.66 to 59.91 fps where the server ticks at 20.0 Hz,
+/// so their frames slide over the tick's whole phase within a run.
+const REFRESH_SPREAD: f64 = 0.003;
+/// The mixes of the two clients' frame clock streams ([`SeededDraws::mixed`]).
 const SENDER_CLOCK_STREAM: u64 = 0xA24B_AED4_963E_E407;
+const OBSERVER_CLOCK_STREAM: u64 = 0x2C1B_3C6D_4A98_E7F5;
+/// The mix of the stream of the two clients' refresh periods and the observer's phase.
+const REFRESH_STREAM: u64 = 0x51ED_270B_9F3A_6C11;
 
 /// The Pulse server's first tick for `seed`, seconds: the ticks fall where they will against the
 /// source's frames, one of 50 phases. The seed is scrambled first, so neighbouring seeds land
 /// far apart in the tick.
 fn first_tick(seed: u64) -> f64 {
     TICK * ((seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) % 50) as f64 / 50.0
+}
+
+/// A client's display: every refresh it renders one frame. A live one refreshes at a period of its
+/// own and its frames stray around the refreshes; an exact one's do neither.
+struct Display {
+    /// When the refresh of the next frame falls, seconds.
+    refresh: f64,
+    /// Seconds between refreshes.
+    period: f64,
+    /// How far a frame strays from its refresh either way, seconds.
+    jitter: f64,
+    draws: SeededDraws,
+}
+
+impl Display {
+    /// The time of the frame after this one, `after` seconds from its refresh in place of a
+    /// period, if given.
+    fn next(&mut self, after: Option<f64>) -> f64 {
+        self.refresh += after.unwrap_or(self.period);
+        self.refresh + self.jitter * (2.0 * self.draws.draw() - 1.0)
+    }
+}
+
+/// The displays of the source's client and of the observer's in the run of `seed`: `live` ones, or
+/// exact ones a frame of `SOURCE_FRAME` and of `fps`. The source's first frame is at zero, the
+/// observer's within its first period.
+fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
+    let mut own = SeededDraws::mixed(seed, REFRESH_STREAM);
+    let mut period = |nominal: f64| {
+        if live {
+            nominal * (1.0 + REFRESH_SPREAD * (2.0 * own.draw() - 1.0))
+        } else {
+            nominal
+        }
+    };
+    let (source, observer) = (period(SOURCE_FRAME), period(1.0 / fps));
+    let phase = if live { own.draw() } else { 1.0 };
+    let display = |refresh, period, stream| Display {
+        refresh,
+        period,
+        jitter: if live { CLOCK_JITTER } else { 0.0 },
+        draws: SeededDraws::mixed(seed, stream),
+    };
+    (
+        display(0.0, source, SENDER_CLOCK_STREAM),
+        display(phase * observer, observer, OBSERVER_CLOCK_STREAM),
+    )
 }
 
 /// When the observer renders its frames.
@@ -157,6 +211,8 @@ fn play(
     lose_stops: bool,
     sample_times: bool,
 ) -> (Recording, Probes) {
+    let pressed = scenario.live_frame_clock.then(|| scenario.pressed(seed));
+    let scenario = pressed.as_ref().unwrap_or(scenario);
     let mut tick_t = first_tick(seed);
     let mut sender = Sender::new(
         SOURCE_WALLET,
@@ -166,16 +222,14 @@ fn play(
     .stepping(seed);
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
-    // on a live client's frame clock the source's frames stray around the display's refresh. The
+    // on live clients' frame clocks both sides' frames stray around refreshes that slide against
+    // the server's ticks, so a run meets every phase between them; on exact frames each run keeps
+    // the one phase its seed gives it, and with it one delay, all the way. The sender's
     // pace then spaces the sends six or seven frames apart, where on exact frames every send falls
     // on the sixth, and the player moves by each frame's own length, as a live client's does: with
     // its positions kept on the exact frames the observer jumps twice as often as a live one
-    let jitter = if scenario.live_frame_clock {
-        SENDER_CLOCK_JITTER
-    } else {
-        0.0
-    };
-    let mut sender_clock = SeededDraws::mixed(seed, SENDER_CLOCK_STREAM);
+    let (mut source_display, mut observer_display) =
+        displays(scenario.live_frame_clock, frames.fps, seed);
     // a step on a frame the weak sender does not render sounds on the next one it does
     let mut step = None;
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
@@ -193,7 +247,7 @@ fn play(
     let end = scenario.duration + TAIL;
     let mut source_i = 0usize;
     let mut source_t: f64 = 0.0;
-    let mut frame_t = 1.0 / frames.fps;
+    let mut frame_t = observer_display.refresh;
     loop {
         let now = source_t.min(tick_t).min(frame_t);
         if now > end {
@@ -201,7 +255,7 @@ fn play(
         }
         let now_ms = now * 1000.0;
         if now == source_t {
-            let mut rendered = scenario.rendered(source_i, source_t);
+            let mut rendered = scenario.rendered(source_t);
             step = rendered.step.or(step);
             if sender_frames.frame(now_ms) {
                 rendered.step = step.take();
@@ -226,7 +280,7 @@ fn play(
                 pair: None,
             });
             source_i += 1;
-            source_t = source_i as f64 * SOURCE_FRAME + jitter * (2.0 * sender_clock.draw() - 1.0);
+            source_t = source_display.next(None);
         } else if now == tick_t {
             loopback.tick(now_ms);
             tick_t += TICK;
@@ -260,15 +314,13 @@ fn play(
                     probes.push(now);
                 }
             }
-            frame_t = match frames.hiccup {
-                Some((every, long))
-                    if ((frame_t + 1.0 / frames.fps) / every).floor()
-                        > (frame_t / every).floor() =>
-                {
-                    frame_t + long
-                }
-                _ => frame_t + 1.0 / frames.fps,
-            };
+            let refresh = observer_display.refresh;
+            let hiccup = frames.hiccup.and_then(|(every, long)| {
+                let hit =
+                    ((refresh + 1.0 / frames.fps) / every).floor() > (refresh / every).floor();
+                hit.then_some(long)
+            });
+            frame_t = observer_display.next(hiccup);
         }
     }
     (
@@ -321,14 +373,14 @@ mod tests {
         );
         let exact = scenario.frames[120].pos;
         for late in [-0.002_f64, 0.0015] {
-            let frame = scenario.rendered(120, 120.0 * SOURCE_FRAME + late);
+            let frame = scenario.rendered(120.0 * SOURCE_FRAME + late);
             let ahead = exact.z - frame.pos.z;
             assert!((f64::from(ahead) - 8.0 * late).abs() < 1e-3, "{ahead} m");
         }
         // across its way it has not moved at all, on any frame
         for i in 1..=300_usize {
             for late in [-0.002, -0.0013, 0.0007, 0.0015] {
-                let frame = scenario.rendered(i, i as f64 * SOURCE_FRAME + late);
+                let frame = scenario.rendered(i as f64 * SOURCE_FRAME + late);
                 assert_eq!(frame.pos.x, exact.x, "frame {i}, {late} s off");
             }
         }
@@ -356,6 +408,112 @@ mod tests {
             .count();
         assert!(sent.len() > 30, "{sent:?}");
         assert!(off * 2 > sent.len(), "{off} of {}: {sent:?}", sent.len());
+    }
+
+    /// A script of one key held from half a second to two.
+    fn one_leg(walk: bool) -> Scenario {
+        use crate::replication_sim::source::{Held, Key};
+        let held = |from: f64, to: f64, keys: Vec<Key>| Held {
+            from,
+            to,
+            keys,
+            walk,
+        };
+        Scenario::keys(
+            "a leg",
+            vec![
+                held(0.0, 0.5, Vec::new()),
+                held(0.5, 2.0, vec![Key::Forward]),
+                held(2.0, 3.0, Vec::new()),
+            ],
+        )
+    }
+
+    /// Live clients' frames slide against the server's ticks and each other, so the source and the
+    /// observer meet each other at every phase of a frame within a run. On exact frames they keep
+    /// the one phase they start at.
+    #[test]
+    fn live_displays_slide_against_the_ticks() {
+        let phases = |live: bool, seed: u64| {
+            let (mut source, mut observer) = displays(live, 60.0, seed);
+            let mut met = [false; 4];
+            // two minutes of frames, without their jitter
+            for _ in 0..7200 {
+                source.next(None);
+                observer.next(None);
+                for refresh in [source.refresh, observer.refresh] {
+                    // to the middle of a quarter, so an exact frame's rounding stays in it
+                    let frames = refresh / SOURCE_FRAME + 0.125;
+                    met[(frames.rem_euclid(1.0) * 4.0) as usize] = true;
+                }
+            }
+            met.iter().filter(|met| **met).count()
+        };
+        for seed in 1..=20 {
+            assert_eq!(phases(false, seed), 1, "seed {seed}");
+            assert_eq!(phases(true, seed), 4, "seed {seed}");
+        }
+    }
+
+    /// A live player's keys change between the frames, so its runs rest on other points of the
+    /// 6.3 cm position grid, all over a step of it, where the scenario's own frames rest on one.
+    #[test]
+    fn each_run_rests_at_its_own_point_of_the_grid() {
+        let rests: Vec<f32> = (1..=20)
+            .map(|seed| {
+                run(
+                    &one_leg(false),
+                    &Net::CLEAN,
+                    Frames::at(60.0),
+                    seed,
+                    &mut crate::replication_sim::current::CurrentReceiver::of(
+                        SOURCE_WALLET,
+                        &one_leg(false),
+                    ),
+                )
+                .source
+                .last()
+                .unwrap()
+                .pos
+                .z
+            })
+            .collect();
+        let step = 16.0 / 255.0;
+        let mut quarters = [0; 4];
+        for rest in &rests {
+            quarters[((rest / step).rem_euclid(1.0) * 4.0) as usize] += 1;
+        }
+        assert!(quarters.iter().all(|n| *n >= 1), "{quarters:?}: {rests:?}");
+    }
+
+    /// The scene's clip comes a frame ahead of the velocity, as live clients send them: a start
+    /// sends twice, a frame apart, still and then moving, and a walk's stop sends once at the
+    /// velocity it had, where it rests, and its rest a pace of 0.1 s later.
+    #[test]
+    fn a_clip_is_sent_a_frame_ahead_of_its_velocity() {
+        let scenario = one_leg(true);
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+        let sent: Vec<(usize, f32, f32)> = (0..scenario.frames.len())
+            .filter_map(|i| {
+                let state = sender
+                    .frame(&scenario.rendered(i as f64 * SOURCE_FRAME))?
+                    .state?;
+                Some((
+                    i,
+                    state.velocity_z_dequantized(),
+                    state.position_z_dequantized(),
+                ))
+            })
+            .collect();
+        let first = sent.iter().position(|(_, v, _)| v.abs() > 0.1).unwrap();
+        assert_eq!(sent[first].0 - sent[first - 1].0, 1, "{sent:?}");
+        assert!(sent[first - 1].1.abs() < 0.1, "{sent:?}");
+        let last = sent.iter().rposition(|(_, v, _)| v.abs() > 0.1).unwrap();
+        assert_eq!(sent[last].2, sent[last + 1].2, "{sent:?}");
+        assert!(
+            (5..=7).contains(&(sent[last + 1].0 - sent[last].0)),
+            "{sent:?}"
+        );
     }
 
     /// A key script's player keeps changing its state after it stops, as the movement scene's
@@ -388,7 +546,6 @@ mod tests {
             .find(|f| f.t > 1.0 && f.vel == Vec3::ZERO)
             .unwrap()
             .t;
-        let rest = scenario.frames.last().unwrap().pos;
         for seed in 1..=5 {
             let (recording, probes) = run_losing_stops(
                 &scenario,
@@ -398,6 +555,8 @@ mod tests {
                 &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             assert_eq!(probes.stops_lost, 1, "seed {seed}");
+            // the keys change between the frames, so each run rests at a point of its own
+            let rest = recording.source.last().unwrap().pos;
             // the last frame the observer is off the stop
             let off = recording
                 .observer
