@@ -4,8 +4,8 @@ import { createEngineContext } from '../../data-layer/host/utils/engine';
 import { requireTransformParent } from '../../rpc/scene/entity-args';
 import { createOperations } from '../operations';
 import { ROOT } from '../tree';
-import { getLinks, getTransforms } from './parts';
 import { canHoldChildren, canRearrange, guardParts } from './switch';
+import { getLinks, getTransforms } from './links';
 
 describe('the parts of a copy', () => {
   let engine: IEngine;

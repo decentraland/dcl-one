@@ -1,8 +1,8 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 
 import type { Blueprint } from './blueprint';
-import type { Link } from './parts';
-import { getChildren, getLinks, getTransforms, getTree, toEntityMap } from './parts';
+import type { Link } from './links';
+import { getChildren, getLinks, getTransforms, getTree, toEntityMap } from './links';
 
 export type Copy = { top: Entity; link: Link };
 

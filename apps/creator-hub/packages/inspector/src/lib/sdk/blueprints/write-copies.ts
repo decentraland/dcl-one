@@ -15,19 +15,9 @@ import type { EntityValues, Tokens } from '../smart-item-updates/composite';
 import { createTokens } from '../smart-item-updates/composite';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Blueprint, Part } from './blueprint';
-import type { Link } from './parts';
-import {
-  getLinks,
-  getLwwComponent,
-  getNames,
-  getTransforms,
-  isSameName,
-  isValue,
-  NAME,
-  readPart,
-  toEntityMap,
-  TOP_PART,
-} from './parts';
+import type { Link } from './links';
+import { getLinks, getTransforms, toEntityMap } from './links';
+import { getLwwComponent, getNames, isSameName, isValue, NAME, readPart, TOP_PART } from './parts';
 import { getAt, setAt } from './paths';
 
 export type CopyToWrite = {

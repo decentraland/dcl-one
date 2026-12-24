@@ -15,10 +15,10 @@ import { ROOT } from '../tree';
 import type { Blueprint } from './blueprint';
 import type { Contents, Place } from './document';
 import { buildContents, openContents, writeContents } from './document';
-import { getTransforms } from './parts';
 import type { BlueprintSession } from './session';
 import { createBlueprintSession } from './session';
 import { deleteEntity } from './write-copies';
+import { getTransforms } from './links';
 
 /** How long after an edit the document is compared with what was saved. */
 const COMPARE_DELAY_MS = 200;

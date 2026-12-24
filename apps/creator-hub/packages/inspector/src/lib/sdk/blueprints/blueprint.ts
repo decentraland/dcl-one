@@ -22,7 +22,8 @@ import {
   parseBlueprintFile,
   writeBlueprintFile,
 } from './format';
-import { getChildren, getLinks, getNames, getTree, readPart, TOP_PART } from './parts';
+import { getChildren, getLinks, getTree } from './links';
+import { getNames, readPart, TOP_PART } from './parts';
 
 export type Part = {
   /** Null for the top. */

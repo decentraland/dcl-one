@@ -8,7 +8,8 @@ import type { Blueprint } from './blueprint';
 import { buildBlueprint, selectParts } from './create';
 import type { Place } from './document';
 import { buildContents, getPlace, openContents } from './document';
-import { getNames, getTransforms, TOP_PART } from './parts';
+import { getTransforms } from './links';
+import { getNames, TOP_PART } from './parts';
 
 const ID = { id: 'gate', path: 'assets/blueprints/gate/blueprint.json' };
 

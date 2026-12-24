@@ -7,18 +7,16 @@ import { isEqual } from '../smart-item-updates/merge';
 import type { Blueprint } from './blueprint';
 import type { Copy } from './copies';
 import { findCopy, getPart } from './copies';
-import type { Link } from './parts';
+import type { Link } from './links';
+import { getLinks, getTransforms, toEntityMap } from './links';
 import {
   findOverrides,
-  getLinks,
   getNames,
-  getTransforms,
   hasOtherInputs,
   isSameName,
   isValue,
   NAME,
   readPart,
-  toEntityMap,
   TOP_PART,
 } from './parts';
 import { getAt, isSamePath } from './paths';

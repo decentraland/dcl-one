@@ -15,16 +15,8 @@ import type { Blueprint } from './blueprint';
 import { saveBlueprint } from './blueprint';
 import { findCopy } from './copies';
 import { FIRST_PART } from './format';
-import {
-  findOverrides,
-  getChildren,
-  getLinks,
-  getNames,
-  getTransforms,
-  getTree,
-  readPart,
-  TOP_PART,
-} from './parts';
+import { getChildren, getLinks, getTransforms, getTree } from './links';
+import { findOverrides, getNames, readPart, TOP_PART } from './parts';
 import { createNamer, defineComponents, writeValues } from './write-copies';
 
 /** A new entity to hold the chosen ones, which stay where they are in the world. */

@@ -19,7 +19,8 @@ import { isSceneEntity, isStaged } from '../stage';
 import { ROOT } from '../tree';
 import type { DocumentEvent, Motion, Move } from './documents';
 import { createDocuments } from './documents';
-import { getNames, getTransforms } from './parts';
+import { getTransforms } from './links';
+import { getNames } from './parts';
 import { createBlueprintSession } from './session';
 
 const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));

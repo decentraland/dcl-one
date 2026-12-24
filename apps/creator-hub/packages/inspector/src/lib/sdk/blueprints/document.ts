@@ -5,7 +5,8 @@ import type { EditorComponents } from '../components';
 import { EditorComponentNames } from '../components';
 import type { Blueprint } from './blueprint';
 import { buildBlueprint } from './create';
-import { getChildren, getLinks, getNames, getTransforms, getTree, TOP_PART } from './parts';
+import { getChildren, getLinks, getTransforms, getTree } from './links';
+import { getNames, TOP_PART } from './parts';
 import { writeCopies } from './write-copies';
 
 /** The transforms from the root of a scene down to a copy, which is where its blueprint opens. */

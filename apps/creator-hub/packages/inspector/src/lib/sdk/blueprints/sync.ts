@@ -6,8 +6,8 @@ import type { Copy } from './copies';
 import { findCopies, isIntact } from './copies';
 import type { GetBlueprint } from './overrides';
 import { hasRoughOverrides, recordDifferences } from './overrides';
-import { getChildren, getLinks } from './parts';
 import { writeCopies } from './write-copies';
+import { getChildren, getLinks } from './links';
 
 export type Blueprints = ReadonlyMap<string, Blueprint>;
 

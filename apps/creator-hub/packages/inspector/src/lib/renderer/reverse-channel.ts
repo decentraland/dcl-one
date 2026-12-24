@@ -4,7 +4,8 @@ import { Quaternion, Vector3 } from '@dcl/ecs-math';
 
 import type { createOperations } from '../sdk/operations';
 import type { EditorComponents, SdkComponents } from '../sdk/components';
-import { areBlueprintsEnabled, findCopy } from '../sdk/blueprints';
+import { findCopy } from '../sdk/blueprints/copies';
+import { areBlueprintsEnabled } from '../sdk/blueprints/switch';
 import { isTop } from '../sdk/stage';
 import { getAncestors, getNodes, isAncestor, mapNodes } from '../sdk/nodes';
 import {

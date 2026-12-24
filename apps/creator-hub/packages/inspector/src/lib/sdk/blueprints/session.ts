@@ -24,16 +24,8 @@ import {
 import { BLUEPRINTS_DIR, getNewBlueprintPath, isBlueprintPath } from './format';
 import type { GetBlueprint, Override } from './overrides';
 import { getChanges, isSameOverride, recordChanges, recordDifferences } from './overrides';
-import {
-  getChildren,
-  getLinks,
-  getNames,
-  getTransforms,
-  getTree,
-  NAME,
-  readPart,
-  toEntityMap,
-} from './parts';
+import { getChildren, getLinks, getTransforms, getTree, toEntityMap } from './links';
+import { getNames, NAME, readPart } from './parts';
 import { getAt, setAt } from './paths';
 import { readInputs, refreshInputs } from './scripts';
 import type { Blueprints } from './sync';
