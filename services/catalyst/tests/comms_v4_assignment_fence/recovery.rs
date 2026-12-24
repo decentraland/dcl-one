@@ -1078,6 +1078,8 @@ async fn a_recovery_between_renewals_leaves_the_player_due_until_it_finishes() {
     let due = vec![(WALLET.to_string(), SESSION.to_string())];
     let stale = || IslandOccupant::Session(STALE_SESSION.into());
     assert_eq!(connect(stale()).await, (2, due), "the mint failed");
+    // A listed player is not listed again for 5 s, whatever its state.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert_eq!(connect(stale()).await, (3, vec![]), "assigned again");
     harness.subscriber.stop().await;
     drop(harness);
