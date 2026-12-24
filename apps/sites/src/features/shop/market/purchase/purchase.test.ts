@@ -348,7 +348,7 @@ describe("bids are MANA only", () => {
     expect([bidPrice, bidUsd, acceptablePrice].map((read) => read({ ...bid, priceInUsd: true }))).toEqual([null, 5n * 10n ** 18n, null]);
   });
 
-  it("leaves out a stored one priced in dollars, which can't be accepted", async () => {
+  it("leaves out a stored one priced in dollars, which this Shop doesn't accept", async () => {
     const wallet = fakeWallet().address.toLowerCase();
     const bids = [mine("a", 5, { priceInUsd: true })(wallet), mine("b", 7)(wallet)];
     const { setShopClient } = await import("@play/shop/api");

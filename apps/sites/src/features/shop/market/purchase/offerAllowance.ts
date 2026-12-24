@@ -103,7 +103,7 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
   // Cancelled on the chain, and the server doesn't know yet.
   if (isOfferCancelled(offerKey(bid))) return 0n;
-  // Priced in dollars: it can't be accepted, so it needs no allowance.
+  // Priced in dollars: this Shop doesn't accept it, so it asks for no allowance.
   if (bid.priceInUsd) return 0n;
   const price = parseManaWei(bid.price);
   if (price === null || price <= 0n) throw new Error("A bid without its price.");

@@ -316,7 +316,7 @@ pub(super) async fn trades_rows(
         let p = next(&mut binds, v.to_lowercase());
         extra.push_str(&format!(" AND lower(b.bidder) = {p}"));
     } else {
-        // A bid priced in dollars can't be accepted, so only its bidder reads it, to cancel it.
+        // This Shop accepts no bid priced in dollars, so only its bidder reads it, to cancel it.
         extra.push_str(" AND NOT b.price_in_usd");
     }
     if let Some(v) = &f.contract_address {
