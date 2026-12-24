@@ -61,13 +61,31 @@ The threshold includes the index's confirmation depth and publication
 allowance. Rules use the most recent valid lag from the last four minutes, so a single
 missing comparison preserves lag, stall and unpublished warning timers. A walk held at its configured stop block, or in quarantine, is
 excluded from both. A stationary block alerts while an active walk exceeds
-its lag threshold. A quarantine alerts even if the RPC is down. The published
-fold has its own height and age. Readers require a publication within
-30 minutes. A publication two hours old triggers the stale-publication
-warning. A full walk that stays near the head for
-30 minutes without a publication also alerts. The persisted full-history
-or replay flag determines whether a cursor can publish. Mirror age
-measures seconds since the last complete pass, using the freshness budget
+its lag threshold. A quarantine alerts even if the RPC is down. Publication warnings apply to full history outside a
+configured stop and quarantine. They describe the published state of each
+source and network. Check which consumers are enabled before inferring impact.
+
+- `CatalystIndexPublicationStale` warns for Shop at 25 minutes. Readers
+  requiring freshness can refuse the publication once it exceeds 30 minutes.
+  LAND warns after 330 seconds, the scene reward role limit. Public LAND
+  reads allow 10 minutes and general rights allow 30. A single warning stays
+  active across these limits until renewal or withdrawal. The evaluation
+  interval is one minute. Check the last successful fold and closing RPC
+  calls even if the cursor is current or the head comparison is unavailable.
+- `CatalystIndexPublicationLost` warns after two minutes without a previously
+  observed publication. Both its block and age must be present. Check for
+  a rewind, an expired backfill hold or missing metrics.
+  Each one-minute evaluation remembers whether the target has published
+  since it became eligible. This record survives changes in lag, loss of
+  the head comparison and missed scrapes for less than five minutes. An
+  explicit stop or quarantine clears it immediately. After a missed scrape
+  the two-minute timer starts again when the target returns. A new target
+  or a gap in evaluation history
+  can leave the prior publication unknown. In that case the first-load
+  rule, `CatalystIndexUnpublished`, warns after 30 minutes near the chain
+  head without a publication. Check lag and source alerts during catch-up.
+
+Mirror age measures seconds since the last complete pass, using the freshness budget
 of the mirror's readers.
 
 `CatalystIndexSalesReceiptsDeferred` warns when the ten-minute rate of

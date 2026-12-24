@@ -163,6 +163,18 @@ pub struct NodeConfig {
     #[arg(long, env = "PUBLIC_URL")]
     pub public_url: Option<String>,
 
+    /// The gateway's base domain, as the gateway is given it. With a public
+    /// `PUBLIC_URL`, scene requests signed for this host or a subdomain of it
+    /// are accepted beside those signed for the `PUBLIC_URL` host.
+    #[arg(long, env = "GATEWAY_DOMAIN")]
+    pub gateway_domain: Option<String>,
+
+    /// The gateway's extra apex hosts, as the gateway is given them (words
+    /// separated by spaces or commas). With a public `PUBLIC_URL`, scene
+    /// requests signed for one of these hosts are accepted too.
+    #[arg(long, env = "GATEWAY_HOST_ALIASES")]
+    pub gateway_host_aliases: Option<String>,
+
     #[arg(long, env = "CONTENT_URL")]
     pub content_url: Option<String>,
 
@@ -183,8 +195,8 @@ pub struct NodeConfig {
     #[arg(long, env = "STORAGE_X_ACCEL_BASE")]
     pub storage_x_accel_base: Option<String>,
 
-    /// The satellite tiles /about advertises (`<base>/{z}/{x}/{y}.jpg`); empty
-    /// is this node's own `<PUBLIC_URL>/satellite`.
+    /// The satellite view advertised by /about. Empty omits the view.
+    /// The local `/satellite/{z}/{x}/{y}` PNG pyramid uses a different tile scheme.
     #[arg(long, env = "MAP_SATELLITE_BASE_URL", default_value = "")]
     pub map_satellite_base_url: String,
 
@@ -293,6 +305,10 @@ pub struct NodeConfig {
     /// the lease closes existing sockets with 1012 and refuses new upgrades.
     #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
     pub connector_role_leased: bool,
+    /// Opaque rollout identity shared by connector candidates of one revision.
+    /// During a planned handoff, briefly prefer a different cohort. Blank disables it.
+    #[arg(long, env = "CONNECTOR_ROLLOUT_COHORT")]
+    pub connector_rollout_cohort: Option<String>,
 
     /// Allow this serve to take the durable Comms cleanup leases even when
     /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
@@ -316,9 +332,10 @@ pub struct NodeConfig {
     pub job_lease_namespace: String,
 
     /// How often the lease session is checked, in milliseconds (at least
-    /// 3000). A check that fails or takes longer loses every lease of this
-    /// process, so this bounds how long a process that lost its session keeps
-    /// believing it holds a lease. `catalyst pulse` reads the same variable
+    /// 3000). A check that fails or takes longer loses every lease on that
+    /// session, so this bounds how long a process that lost it keeps believing
+    /// it holds a lease. The connector role has a session of its own, checked
+    /// at the same pace. `catalyst pulse` reads the same variable
     /// for its generation lease.
     #[arg(long, env = "JOB_LEASE_KEEPALIVE_MS", default_value_t = 5000)]
     pub job_lease_keepalive_ms: u64,
@@ -341,9 +358,10 @@ pub struct NodeConfig {
 /// closes) and the lock session of one index build.
 pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
 
-/// Budget for one shared LISTEN session per serve process. This is an
-/// upper bound. An API-only process opens it only with a cache subscriber.
-const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 1;
+/// Budget for one shared LISTEN session and the connector's lease session per
+/// serve process. This is an upper bound. An API-only process opens the first
+/// only with a cache subscriber, and only a connector candidate the second.
+const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 2;
 
 impl NodeConfig {
     /// Whether this process contends for the fleet-wide jobs: the primary, and
@@ -766,10 +784,10 @@ mod tests {
             },
             ..primary.clone()
         };
-        assert_eq!(cli.node.serve_pg_connections(), 65);
-        assert_eq!(primary.serve_pg_connections(), 81);
+        assert_eq!(cli.node.serve_pg_connections(), 66);
+        assert_eq!(primary.serve_pg_connections(), 82);
         assert!(!replica.opens_sync_pool());
-        assert_eq!(replica.serve_pg_connections(), 65);
+        assert_eq!(replica.serve_pg_connections(), 66);
         // A fleet-jobs standby can hold the sync lease, so it opens the pool,
         // but it is never the connector primary.
         let standby = super::NodeConfig {
@@ -782,7 +800,7 @@ mod tests {
         assert!(standby.runs_fleet_jobs() && !standby.connector_primary());
         assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
         assert!(primary.runs_fleet_jobs() && primary.connector_primary());
-        assert_eq!(standby.serve_pg_connections(), 81);
+        assert_eq!(standby.serve_pg_connections(), 82);
         assert!(primary.hosts_cast());
         assert!(!standby.hosts_cast() && !replica.hosts_cast());
         let presenter = super::NodeConfig {
@@ -804,13 +822,13 @@ mod tests {
         // pool for a primary and three API-only replicas.
         let mut primary = primary;
         primary.fleet.api_processes = 4;
-        assert_eq!(primary.peak_serve_pg_connections(), 324);
-        assert!(primary.pg_budget_warning(276).is_some());
+        assert_eq!(primary.peak_serve_pg_connections(), 328);
+        assert!(primary.pg_budget_warning(280).is_some());
         primary.fleet.sync_processes = Some(1);
-        assert_eq!(primary.peak_serve_pg_connections(), 276);
-        assert_eq!(primary.pg_budget_warning(276), None);
+        assert_eq!(primary.peak_serve_pg_connections(), 280);
+        assert_eq!(primary.pg_budget_warning(280), None);
         let warning = primary.pg_budget_warning(97).unwrap();
-        assert!(warning.contains("can open 276") && warning.contains("admits 97"));
+        assert!(warning.contains("can open 280") && warning.contains("admits 97"));
         assert_eq!(cli.node.pg_budget_warning(97), None);
         assert_eq!(cli.node.job_lease_namespace, "catalyst");
         assert_eq!(cli.node.job_lease_keepalive_ms, 5000);

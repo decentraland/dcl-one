@@ -487,7 +487,7 @@ async fn phase_open(
             json!({ "enabled": true }),
         )
         .await;
-    assert_eq!(a.body["body"], json!({ "readOnly": true }));
+    assert_eq!(a.body["body"]["readOnly"], json!(true));
     let (a, _) = node.deploy(owner, &scene(neighbour, &[]), &[]).await;
     assert_eq!(
         (a.status, String::from_utf8_lossy(&a.bytes).to_string()),
@@ -506,7 +506,7 @@ async fn phase_open(
             json!({ "enabled": false }),
         )
         .await;
-    assert_eq!(a.body["body"], json!({ "acceptingUsers": false }));
+    assert_eq!(a.body["body"]["acceptingUsers"], json!(false));
     assert_eq!(
         node.get("/about").await.body["acceptingUsers"],
         json!(false)

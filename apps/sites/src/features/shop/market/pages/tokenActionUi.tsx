@@ -49,7 +49,13 @@ export function dateInputValue(ms: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+/** The last second of the day a date input names, where the user is: what they sign stays open through that whole day. */
 export function dateInputMs(value: string): number {
   const [y, m, d] = value.split("-").map(Number);
-  return new Date(y!, (m ?? 1) - 1, d ?? 1).getTime();
+  return new Date(y!, (m ?? 1) - 1, (d ?? 1) + 1).getTime() - 1000;
+}
+
+/** Whether the day a date input names comes after today, where the user is: the first one a form takes. */
+export function dateAfterToday(value: string, now: number): boolean {
+  return value > dateInputValue(now);
 }

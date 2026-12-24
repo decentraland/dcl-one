@@ -4,7 +4,8 @@
 // Not here: emotes (the engine plays them) and states that no parameter of the scene starts.
 import { AnimatorController, Condition, Transition, Tree } from './animator';
 
-// The engine reads jumps, the glide and the stun for its jump timing and network state from these exact file names
+// The engine reads jumps, the glide, the long fall, the slide and the stun for its jump timing and network state from
+// these exact file names, and plays the long fall, the slide and the hard landing on other players by them
 // (crates/common/src/movement_clip.rs), so a renamed clip is renamed there too.
 const ANIM = 'assets/animations/';
 export const LOCOMOTION = { idle: ANIM + 'Idle.glb', walk: ANIM + 'Walk.glb', jog: ANIM + 'Jog.glb', run: ANIM + 'Run.glb' };
@@ -45,7 +46,9 @@ const AIRBORNE: Condition = ['IsGrounded', 'ifNot'];
 const STUNNED: Condition = ['IsStunned', 'if'];
 const NOT_GLIDING: Condition = ['IsGliding', 'ifNot'];
 // The slide blend from which the slide leads a fall: Long Fall starts only below it, and a fall state starts on the
-// slide at it or above (animation-parameters.ts, fallClip).
+// slide at it or above (animation-parameters.ts, fallClip). The engine draws other players with copies of it
+// (crates/avatar/src/remote_timeline/legacy_animation.rs) and of the transition times into Long Fall, Hard Landing and
+// Hard Landing Loop (crates/avatar/src/animate/remote_stance.rs): a change here is made there too.
 export const SLIDE_LEADS = 0.5;
 const DEST = 'destination', SRC = 'source';
 

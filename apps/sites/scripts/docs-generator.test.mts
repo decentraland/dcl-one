@@ -20,12 +20,13 @@ const run = (check = false) => spawnSync(process.execPath, ["scripts/gen-docs-co
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 it("repairs upstream content, validates links and pinned media, and detects drift", () => {
-  write(source, "player/README.md", "# Welcome\n\n[Account](https://docs.decentraland.org/faqs/my-account)\n");
+  write(source, "player/README.md", "# Welcome\n\n[Account](https://docs.decentraland.org/faqs/my-account)\n[Original](https://decentraland.org/whitepaper.pdf) [Update](https://decentraland.org/whitepaper2.pdf#page=3)\n");
   write(source, "player/faqs/my-account.md", "# Account\n");
+  write(source, "creator/storage.md", "# Server data\n\n[Open Storage](https://decentraland.org/storage)\n");
   const revisedPage = "player/decentraland-in-world/overview.md";
   const originalOverview = "# Overview\r\n\r\nExplore Genesis City and it's archipelago of off-map Worlds.\r\n";
   write(source, revisedPage, originalOverview);
-  write(source, "creator/README.md", '# Creator\n\n![\x01](images/pic.webp)\n\n\\\x01src="../images/wearables-and-emotes/creating-wearables/19\\_skin\\_uv.png"width="600"/>\n\n![Revocations Committee](https://github.com/lordlikedao/documentation/blob/main/static/images/DAO%20Organizational%20Chart/Revocation.png?raw=true)\n');
+  write(source, "creator/README.md", '---\ndescription: >-\n  Build scenes,\n  wearables and emotes.\n---\n# Creator\n\n![\x01](images/pic.webp)\n\n\\\x01src="../images/wearables-and-emotes/creating-wearables/19\\_skin\\_uv.png"width="600"/>\n\n![Revocations Committee](https://github.com/lordlikedao/documentation/blob/main/static/images/DAO%20Organizational%20Chart/Revocation.png?raw=true)\n');
   write(source, "creator/images/pic.webp", "image");
   write(source, "player/images/favicon.ico", "icon");
   write(source, "player/images/DAO Organizational Chart/Revocation.webp", "chart");
@@ -36,11 +37,16 @@ it("repairs upstream content, validates links and pinned media, and detects drif
   const result = run();
   expect(result.status, result.stderr).toBe(0);
   const player = fs.readFileSync(path.join(output, "player/index.md"), "utf8");
+  expect(fs.readFileSync(path.join(output, "creator/storage/index.md"), "utf8")).toContain("[Open Storage](/storage)");
   const creator = fs.readFileSync(path.join(output, "creator/index.md"), "utf8");
   expect(player).toContain("/docs/player/faqs/my-account/");
+  expect(player).toContain("[Original](/whitepaper.pdf) [Update](/whitepaper2.pdf#page=3)");
   expect(creator).toContain(`![Avatar skin UV map](/docs/${fallback})`);
   expect(creator).toContain("/docs/player/images/DAO%20Organizational%20Chart/Revocation.webp");
   expect(creator).not.toContain("\x01");
+  expect(creator.startsWith("> Build scenes, wearables and emotes.\n")).toBe(true);
+  const index = JSON.parse(fs.readFileSync(path.join(output, "search-index.json"), "utf8")) as { url: string; description: string }[];
+  expect(index.find((entry) => entry.url === "/docs/creator/")?.description).toBe("Build scenes, wearables and emotes.");
   const overview = fs.readFileSync(path.join(output, "player/decentraland-in-world/overview/index.md"), "utf8");
   expect(overview).toContain("and its off-map Worlds");
   expect(run(true).status).toBe(0);

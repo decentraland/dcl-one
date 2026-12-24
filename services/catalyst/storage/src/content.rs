@@ -124,10 +124,27 @@ impl Storage {
         layout: StorageLayout,
         require_available: bool,
     ) -> Result<Self, StorageError> {
+        Self::open_with_probe_timeout(
+            layout,
+            require_available,
+            crate::availability::DEFAULT_TIMEOUT,
+        )
+        .await
+    }
+
+    /// Configure the total deadline for each guarded filesystem check.
+    pub async fn open_with_probe_timeout(
+        layout: StorageLayout,
+        require_available: bool,
+        timeout: std::time::Duration,
+    ) -> Result<Self, StorageError> {
         if require_available {
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                Self::open_trees(layout, Some(Arc::default())),
+                Self::open_trees(
+                    layout,
+                    Some(Arc::new(crate::availability::Availability::new(timeout))),
+                ),
             )
             .await
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "opening blob trees"))?
@@ -250,9 +267,42 @@ impl Storage {
         if let Some(guard) = &self.availability
             && !guard.available(self.layout.clone()).await
         {
-            return Err(std::io::Error::other("blob storage unavailable").into());
+            return Err(StorageError::Unavailable);
         }
         Ok(())
+    }
+
+    /// Start background sampling for the HTTP server. Mutations always use
+    /// the short-lived guard above, independently of the routing snapshot.
+    pub fn monitor_availability(&self) {
+        if let Some(guard) = &self.availability {
+            guard.monitor(self.layout.clone());
+        }
+    }
+
+    /// Unknown and expired samples cannot admit new traffic.
+    pub fn storage_ready(&self) -> bool {
+        self.availability
+            .as_ref()
+            .is_none_or(|guard| guard.recent_pass())
+    }
+
+    pub(crate) fn probe_failures(&self) -> Option<u64> {
+        self.availability.as_ref().map(|guard| guard.failures())
+    }
+
+    pub(crate) fn batch_valid(&self, failures: Option<u64>) -> bool {
+        match (&self.availability, failures) {
+            (Some(guard), Some(previous)) => guard.batch_valid(previous),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn forget_probe_success(&self) {
+        if let Some(guard) = &self.availability {
+            guard.forget_success();
+        }
     }
 
     /// This tree with `unlink` in place of `std::fs::remove_file`.
@@ -330,25 +380,23 @@ impl Storage {
     }
 
     /// Sweep due CID trees and wake at the earliest tree deadline, accounting
-    /// for time spent walking subsequent trees.
+    /// for time spent walking subsequent trees. Fails while a tree is unavailable.
     pub async fn sweep_due_staging(
         &self,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> std::time::Duration {
+    ) -> Result<std::time::Duration, StorageError> {
         let mut next = None;
         for tree in self.cid_trees() {
             if cancel.is_cancelled() {
                 break;
             }
-            if tree.require_available().await.is_err() {
-                return std::time::Duration::from_secs(5);
-            }
+            tree.require_available().await?;
             let (_, due) = super::sweep_tree(&tree.root, tree.kind, Some(cancel.clone())).await;
             next = Some(due.min(next.unwrap_or(due)));
         }
-        next.map_or(crate::STAGING_SWEEP_INTERVAL, |deadline| {
+        Ok(next.map_or(crate::STAGING_SWEEP_INTERVAL, |deadline| {
             deadline.saturating_duration_since(std::time::Instant::now())
-        })
+        }))
     }
 
     /// A staging path beside `final_path` that no other writer of this store uses, including
@@ -419,6 +467,8 @@ impl Storage {
         len: u64,
         replace: bool,
     ) -> Result<bool, StorageError> {
+        // The upload may have spent minutes copying and syncing staged bytes.
+        self.require_available().await?;
         let (hard_link, from, to) = (self.hard_link, staging.to_path_buf(), path.to_path_buf());
         let published =
             tokio::task::spawn_blocking(move || publish(hard_link, &from, &to, replace))
@@ -431,6 +481,7 @@ impl Storage {
             Published::Taken | Published::Unlinkable => match self.keep_stored(path, len).await? {
                 None => Ok(true),
                 Some(_) => {
+                    self.require_available().await?;
                     let (from, to) = (staging.to_path_buf(), path.to_path_buf());
                     tokio::task::spawn_blocking(move || std::fs::rename(from, to))
                         .await
@@ -469,16 +520,31 @@ impl Storage {
         data: Bytes,
         wrote: &mut bool,
     ) -> Result<(), StorageError> {
+        let result = self.store_with(hash, data.clone(), no_staging_hook()).await;
+        // A directory sync failure follows publication. Account for those
+        // bytes even though the referencing row must be rolled back.
+        *wrote |= result.is_ok() || matches!(result, Err(StorageError::PublicationSync(_)));
+        result?;
         if let Some(views) = &self.read_views {
-            self.store_with(hash, data.clone(), no_staging_hook())
-                .await?;
-            *wrote = true;
-            views.verify(&self.root, hash, Source::Bytes(data)).await
-        } else {
-            self.store_with(hash, data, no_staging_hook()).await?;
-            *wrote = true;
-            Ok(())
+            views.verify(&self.root, hash, Source::Bytes(data)).await?;
         }
+        Ok(())
+    }
+
+    async fn sync_parent(&self, path: &Path) -> Result<(), StorageError> {
+        let Some(parent) = path.parent() else {
+            return Ok(());
+        };
+        let sync = async {
+            let dir = tokio::fs::File::open(parent).await?;
+            dir.sync_all().await
+        }
+        .await;
+        // Windows file handles cannot flush a directory this way.
+        if cfg!(unix) && self.availability.is_some() {
+            sync.map_err(StorageError::PublicationSync)?;
+        }
+        Ok(())
     }
 
     /// [`store`](Self::store), running `after` at each [`StagingStep`].
@@ -517,11 +583,7 @@ impl Storage {
         // The owner file goes, and its lock with it, only once the bytes are published.
         drop(staging);
 
-        if let Some(parent) = path.parent()
-            && let Ok(dir) = tokio::fs::File::open(parent).await
-        {
-            let _ = dir.sync_all().await;
-        }
+        self.sync_parent(&path).await?;
 
         debug!(kind = self.kind, hash, bytes = data.len(), "stored");
         Ok(())
@@ -599,18 +661,11 @@ impl Storage {
         .map_err(|e| std::io::Error::other(e.to_string()))??;
         // Dropped on the blocking pool whatever happens, so a dropped caller leaks no staging file.
         let published = self.publish_at(staging.path(), &path, len, replace).await;
-        let sync_dir = path.parent().map(Path::to_path_buf);
-        tokio::task::spawn_blocking(move || {
-            drop(staging);
-            if let Some(parent) = sync_dir
-                && let Ok(dir) = std::fs::File::open(parent)
-            {
-                let _ = dir.sync_all();
-            }
-        })
-        .await
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        tokio::task::spawn_blocking(move || drop(staging))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         published?;
+        self.sync_parent(&path).await?;
         debug!(kind = self.kind, hash, "stored from file");
         Ok(())
     }

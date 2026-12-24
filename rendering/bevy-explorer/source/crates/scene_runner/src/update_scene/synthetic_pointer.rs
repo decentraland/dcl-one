@@ -116,6 +116,12 @@ pub fn anchor_point(
 
 /// The centre of the box around every local-space `Aabb`, each placed in the world by its transform
 fn world_bounds_centre(boxes: impl IntoIterator<Item = (Aabb, Affine3A)>) -> Option<Vec3> {
+    world_bounds(boxes).map(|(min, max)| Vec3::from((min + max) * 0.5))
+}
+
+pub(crate) fn world_bounds(
+    boxes: impl IntoIterator<Item = (Aabb, Affine3A)>,
+) -> Option<(Vec3A, Vec3A)> {
     let mut bounds: Option<(Vec3A, Vec3A)> = None;
     for (aabb, placement) in boxes {
         let centre = placement.transform_point3a(aabb.center);
@@ -132,7 +138,7 @@ fn world_bounds_centre(boxes: impl IntoIterator<Item = (Aabb, Affine3A)>) -> Opt
             None => (min, max),
         });
     }
-    bounds.map(|(min, max)| Vec3::from((min + max) * 0.5))
+    bounds
 }
 
 /// Whether the pointer target may be taken from the world: the cursor is over the 3D view (a UI

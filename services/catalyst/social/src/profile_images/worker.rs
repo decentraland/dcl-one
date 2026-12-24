@@ -538,7 +538,9 @@ impl Worker {
                 )
                 .await;
             }
-            Some(StorageError::Io(_)) if !self.storage_available().await => {
+            Some(
+                StorageError::Unavailable | StorageError::Io(_) | StorageError::PublicationSync(_),
+            ) if !self.storage_available().await => {
                 self.give_back(
                     ids,
                     claim,
@@ -1030,9 +1032,12 @@ impl Worker {
             tracing::debug!(entity, "a profile image job was taken by another worker");
         }
         tx.commit().await?;
-        self.cache.note_written(crate::shared::casts::len_u64(
-            pictures.body.len() + pictures.face.len(),
-        ));
+        // Reused pictures are blobs the budget counts already.
+        if closed != Closed::Reused {
+            self.cache.note_written(crate::shared::casts::len_u64(
+                pictures.body.len() + pictures.face.len(),
+            ));
+        }
         Ok(())
     }
 

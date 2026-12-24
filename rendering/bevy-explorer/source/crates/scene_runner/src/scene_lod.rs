@@ -20,24 +20,33 @@
 //!   colliders part filled.
 //!
 //! A far LOD has visuals only, under the far LOD count (`AppConfig::far_lods_cap`) by the same
-//! rule, and no colliders. It goes
-//! when the near one shows; any stand-in goes, all its parts with it, in the frame the live
+//! rule, and no colliders. When both sets are ready a renderer group selects between them.
+//! Either set can cover the scene alone. Both go in the frame the live
 //! scene's content is first on screen. The live scene's containers made before then name the
 //! same files and share the loaded glTFs.
 
 use bevy::{
     asset::{io::Reader, AssetLoader, LoadContext, LoadState},
     ecs::{component::HookContext, world::DeferredWorld},
+    math::FloatOrd,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::storage::ShaderStorageBuffer,
+    render::{primitives::Aabb, storage::ShaderStorageBuffer, view::ViewUserValue},
+    transform::helper::TransformHelper,
 };
 use bevy_console::ConsoleCommand;
 use common::{
     bounds_calc::scene_regions,
+    lod::{
+        projected_size, screen_height, Lod, LodGroup, LodHysteresis, LodSettings,
+        LodState as GroupState, DEFAULT_LOD_BIAS,
+    },
     partition::{LoadPriority, Tier},
-    sets::SceneSets,
-    structs::{AppConfig, PreviewMode, Rings, SceneMeta, FAR_LOD_MAX_TILE_LEVEL},
+    sets::{PostUpdateSets, SceneSets},
+    structs::{
+        AppConfig, PreviewMode, PrimaryCamera, Rings, SceneMeta, FAR_LOD_MAX_TILE_LEVEL,
+        PLAYER_CAMERA_FOV,
+    },
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -61,6 +70,7 @@ use crate::{
     },
     renderer_context::RendererSceneContext,
     scene_partition::Partition,
+    update_scene::synthetic_pointer::world_bounds,
     update_world::{
         gltf_container::{
             GltfDefinition, GltfPart, GltfProcessed, SceneResourceLookup, StandInBounds,
@@ -340,6 +350,7 @@ pub struct SceneLodPlugin;
 impl Plugin for SceneLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LodTint>()
+            .init_resource::<SceneLodHysteresis>()
             .init_resource::<ImposterTiling>()
             .init_asset::<Descriptor>()
             .register_asset_loader(DescriptorLoader)
@@ -358,7 +369,7 @@ impl Plugin for SceneLodPlugin {
                     ("Near LOD colliders", "near.colliders"),
                     ("Scenes awaiting visual handoff", "near.handoffs"),
                     ("Static meshes held for handoff", "near.handoff_draws"),
-                    ("Near LODs shown", "near.shown"),
+                    ("Near LODs ready to draw", "near.shown"),
                     ("Near LODs loading", "near.loading"),
                     (
                         "Near LODs not drawn (behind, out of range or over the limit)",
@@ -366,7 +377,7 @@ impl Plugin for SceneLodPlugin {
                     ),
                     ("Near LOD count (from the ring)", "near.max"),
                     ("Scenes without a near LOD", "near.none"),
-                    ("Far LODs shown", "far.shown"),
+                    ("Far LODs ready to draw", "far.shown"),
                     ("Far LODs loading", "far.loading"),
                     (
                         "Far LODs not drawn (behind, out of range or over the limit)",
@@ -379,14 +390,30 @@ impl Plugin for SceneLodPlugin {
                     ("Far LODs paused (seconds to the next try)", "far.paused_s"),
                 ],
                 actions: &[],
-                inputs: &[DebugInput {
-                    label: "Tint stand-ins (near LOD green, far LOD blue)",
-                    field: "tint",
-                    command: "/lod_tint {value}",
-                    kind: DebugInputKind::Toggle,
-                }],
+                inputs: &[
+                    DebugInput {
+                        label: "Tint stand-ins (near LOD green, far LOD blue)",
+                        field: "tint",
+                        command: "/lod_tint {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                    DebugInput {
+                        label: "Minimum hysteresis (% each side)",
+                        field: "hysteresis",
+                        command: "/scene_lod_state --hysteresis {value}",
+                        kind: DebugInputKind::Number {
+                            min: 0.,
+                            max: 99.,
+                            step: 1.,
+                        },
+                    },
+                ],
             });
         app.add_systems(Update, scene_lod_updates());
+        app.add_systems(
+            PostUpdate,
+            position_scene_lod_groups.in_set(PostUpdateSets::CameraFit),
+        );
     }
 }
 
@@ -397,6 +424,7 @@ fn scene_lod_updates() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system
         start_scene_lods,
         update_lod_visuals,
         show_scene_lods,
+        update_scene_lod_groups,
         tint_scene_lods.run_if(resource_changed::<LodTint>),
     )
         .chain()
@@ -480,23 +508,44 @@ fn set_lod_tint(mut input: ConsoleCommand<LodTintCommand>, mut tint: ResMut<LodT
     }
 }
 
+#[derive(Resource)]
+struct SceneLodHysteresis(f32);
+
+impl Default for SceneLodHysteresis {
+    fn default() -> Self {
+        Self(5.)
+    }
+}
+
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/scene_lod_state")]
-struct LodStateCommand;
+struct LodStateCommand {
+    /// Minimum percentage on each side of the switch. Zero also disables the orbit floor.
+    #[arg(long)]
+    hysteresis: Option<f32>,
+}
 
 /// The active rings and the stand-ins by state, for the Scene stand-ins debug section, with the
 /// far LODs' missing meshes and breaker (`IpfsIo::bevy_far_lod`): `paused_s` is null unless far LODs are paused.
 /// `colliders` counts near LODs whose colliders part has started.
 fn lod_state(
     mut input: ConsoleCommand<LodStateCommand>,
+    mut margin: ResMut<SceneLodHysteresis>,
     tint: Res<LodTint>,
     config: Res<AppConfig>,
     ipfs: Res<IpfsResource>,
     lods: Query<&SceneLod>,
     handoffs: Query<&Children, With<SceneHandoff>>,
 ) {
-    if input.take().is_none() {
+    let Some(Ok(command)) = input.take() else {
         return;
+    };
+    if let Some(percent) = command.hysteresis {
+        if !(0.0..=99.).contains(&percent) {
+            input.reply_failed("Use a hysteresis between 0 and 99 percent");
+            return;
+        }
+        margin.0 = percent;
     }
     // waiting, loading, shown, none, colliders; per level
     let mut counts = [[0u32; 5]; 2];
@@ -537,7 +586,10 @@ fn lod_state(
         "far_start": rings.far_start,
         "far": rings.far,
     });
-    input.reply_ok(json!({"tint": tint.0, "rings": rings, "near": near, "far": far}).to_string());
+    input.reply_ok(
+        json!({"tint": tint.0, "hysteresis": margin.0, "rings": rings, "near": near, "far": far})
+            .to_string(),
+    );
 }
 
 fn level_counts([waiting, loading, shown, none, _]: [u32; 5]) -> serde_json::Value {
@@ -571,7 +623,7 @@ pub struct SceneLod {
 }
 
 impl SceneLod {
-    /// Its visuals are drawn: they cover the scene's parcels.
+    /// Its visuals cover the scene's parcels, alone or as part of a group.
     pub fn shown(&self) -> bool {
         matches!(self.visuals, Visuals::Shown)
     }
@@ -814,11 +866,9 @@ impl ScenesInRange {
 /// within the start ring starts (`start_scene_lods`), and one between the two rings is kept, or
 /// waits. A far LOD while its scene is within the far ring, the realm listed its base parcel and
 /// its parcels within the scan ring fit the imposter tiles, whether or not a near LOD of the scene
-/// shows: its visuals stop while the near LOD's show, and before the far start ring they start
-/// only to stand in for a near LOD that is not drawn (`lod_visual_changes`). A stand-in goes when
-/// its scene's content is first shown, when the scene leaves its band, or when the realm's
-/// pointers no longer name it. A far LOD's parcels are those it was spawned with. The far LOD's
-/// edge follows the imposter tiles with no hysteresis: see `FAR_LOD_MAX_TILE_LEVEL`.
+/// shows. A stand-in goes when its scene's content is first shown, when the scene leaves its
+/// band, or when the realm's pointers no longer name it. A far LOD keeps its initial parcels.
+/// Its edge follows the imposter tiles with no hysteresis: see `FAR_LOD_MAX_TILE_LEVEL`.
 /// A scene that refuses the local player as banned (`bans`) has no stand-in, near or far: it is
 /// never live, so a stand-in would show the place, and block the player, for as long as the ban
 /// stands. One it has goes with the refusal and comes back with a fresh admission.
@@ -1004,15 +1054,12 @@ fn may_start(level: LodLevel, partition: Option<&Partition>, rings: &Rings) -> b
 }
 
 /// Whether a stand-in's visuals may start where its scene is, not wholly behind the camera: a
-/// near LOD's within the near start ring; a far LOD's from the far start ring, or nearer when its
-/// scene's near LOD is not drawn (`near_waiting`), which past the near start ring is whenever its
-/// visuals are not already shown: they cannot start there. `update_scene_lods` keeps far LODs
-/// within the far ring.
-fn in_draw_band(level: LodLevel, partition: &Partition, near_waiting: bool, rings: &Rings) -> bool {
+/// near LOD within its start ring, a far LOD in its own band, as a fallback or for a pair.
+fn in_draw_band(level: LodLevel, partition: &Partition, needs_far: bool, rings: &Rings) -> bool {
     !partition.0.is_behind
         && match level {
             LodLevel::Near => partition.0.parcel_distance <= rings.near_start,
-            LodLevel::Far => partition.0.parcel_distance >= rings.far_start || near_waiting,
+            LodLevel::Far => partition.0.parcel_distance >= rings.far_start || needs_far,
         }
 }
 
@@ -1035,29 +1082,39 @@ fn eviction_order(key: LoadPriority) -> (bool, std::cmp::Reverse<LoadPriority>) 
 /// started behind the camera makes way for each in view, then one in view at least two rings
 /// farther than the newcomer ([`IN_VIEW_MAKE_WAY_RINGS`]), the farthest first. Once the count is
 /// lowered, the farthest over it stop, those behind the camera first.
-/// Visuals with no partition yet are kept. At most `max_starts` start, and those of the scenes in
-/// `blocked` never do.
+/// A far partner for a scene in `covered` comes after any scene without near coverage.
+/// Apply the distance and facing rules within each class. Visuals with no partition yet
+/// are kept. At most `max_starts` start.
 fn visual_changes(
     lods: &[LodRow<'_>],
     level: LodLevel,
     max: usize,
-    near_waiting: &HashSet<&str>,
+    needs_far: &HashSet<&str>,
+    covered: &HashSet<&str>,
     rings: &Rings,
     max_starts: usize,
-    blocked: &HashSet<&str>,
 ) -> (Vec<Entity>, Vec<Entity>) {
-    // started visuals, those behind the camera first, then the farthest first
+    // Evict a redundant far level before sacrificing a scene's only coverage.
     let mut started = lods
         .iter()
         .filter(|(_, lod, _)| lod.level == level && lod.visuals.started())
-        .map(|(entity, _, partition)| {
+        .map(|(entity, lod, partition)| {
             let key = partition.map(|partition| partition.0.load_priority(Tier::Lod));
-            (key, *entity)
+            (covered.contains(lod.hash.as_str()), key, *entity)
         })
         .collect::<Vec<_>>();
     let mut count = started.len();
-    started.retain(|(key, _)| key.is_some());
-    started.sort_by_key(|(key, _)| key.map(eviction_order));
+    started.retain(|(_, key, _)| key.is_some());
+    started.sort_by_key(|(partner, key, _)| {
+        (
+            level == LodLevel::Far && !*partner,
+            key.is_some_and(|key| !key.is_behind),
+            std::cmp::Reverse(*key),
+            // A ready far mesh breaks ties only. It must not keep near detail
+            // from a closer scene or defeat the two-ring eviction margin.
+            !*partner,
+        )
+    });
     let mut evictable = started.into_iter().peekable();
 
     let mut candidates = lods
@@ -1066,7 +1123,6 @@ fn visual_changes(
             lod.level == level
                 && matches!(lod.state, LodState::Ready(_))
                 && matches!(lod.visuals, Visuals::Off)
-                && !blocked.contains(lod.hash.as_str())
         })
         .filter_map(|(entity, lod, partition)| {
             partition
@@ -1074,32 +1130,55 @@ fn visual_changes(
                     in_draw_band(
                         level,
                         partition,
-                        near_waiting.contains(lod.hash.as_str()),
+                        needs_far.contains(lod.hash.as_str()),
                         rings,
                     )
                 })
-                .map(|partition| (partition.0.load_priority(Tier::Lod), *entity))
+                .map(|partition| {
+                    (
+                        level == LodLevel::Far && covered.contains(lod.hash.as_str()),
+                        partition.0.load_priority(Tier::Lod),
+                        *entity,
+                    )
+                })
         })
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|(key, _)| *key);
+    candidates.sort_by_key(|(partner, key, _)| (*partner, *key));
+
+    // Both levels share the scene's download key. The queue would admit a
+    // nearby partner ahead of a distant scene's only mesh, even with spare
+    // visual slots. Wait for first coverage, including starts in this batch.
+    if let Some(first_partner) = candidates.iter().position(|(partner, ..)| *partner) {
+        if first_partner != 0
+            || lods.iter().any(|(_, lod, _)| {
+                lod.level == LodLevel::Far
+                    && matches!(lod.visuals, Visuals::Loading)
+                    && !covered.contains(lod.hash.as_str())
+            })
+        {
+            candidates.truncate(first_partner);
+        }
+    }
 
     let mut stop = Vec::new();
     while count > max {
-        let Some((_, entity)) = evictable.next() else {
+        let Some((_, _, entity)) = evictable.next() else {
             break;
         };
         stop.push(entity);
         count -= 1;
     }
     let mut start = Vec::new();
-    for (candidate_key, entity) in candidates.into_iter().take(max_starts) {
+    for (candidate_partner, candidate_key, entity) in candidates.into_iter().take(max_starts) {
         if count < max {
             start.push(entity);
             count += 1;
             continue;
         }
-        // full: one behind the camera makes way, then one in view far enough beyond the newcomer
-        match evictable.next_if(|(key, _)| {
+        match evictable.next_if(|(partner, key, _)| {
+            if level == LodLevel::Far && *partner != candidate_partner {
+                return *partner;
+            }
             key.is_some_and(|key| {
                 key.is_behind
                     || key.parcel_distance
@@ -1108,7 +1187,7 @@ fn visual_changes(
                             .saturating_add(IN_VIEW_MAKE_WAY_RINGS)
             })
         }) {
-            Some((_, made_way)) => {
+            Some((_, _, made_way)) => {
                 stop.push(made_way);
                 start.push(entity);
             }
@@ -1119,26 +1198,37 @@ fn visual_changes(
 }
 
 /// The visuals to start and to stop this frame: near LODs under the near LOD count, then far LODs
-/// under the far LOD count, at most `far_max_starts` of them starting. A scene in the near band whose near
-/// LOD is not drawn this frame (no free place, stopped, or nothing to show) may draw its far LOD
-/// instead; while its near LOD is shown, the scene's far visuals stop and none start.
+/// under the far LOD count, at most `far_max_starts` of them starting. A far LOD can stand in
+/// for missing near visuals or join a ready set outside the live ring. Only a near set
+/// that survives this frame can cover the scene if its far partner yields its place.
 fn lod_visual_changes(
     lods: &[LodRow<'_>],
     rings: &Rings,
     (near_cap, far_cap): (usize, usize),
     far_max_starts: usize,
 ) -> (Vec<Entity>, Vec<Entity>) {
-    let none = HashSet::new();
+    let far_shown = lods
+        .iter()
+        .filter(|(_, lod, _)| lod.level == LodLevel::Far && lod.shown())
+        .map(|(_, lod, _)| lod.hash.as_str())
+        .collect();
     let (mut start, mut stop) = visual_changes(
         lods,
         LodLevel::Near,
         near_cap,
-        &none,
+        &HashSet::new(),
+        &far_shown,
         rings,
         usize::MAX,
-        &none,
     );
-    let near_waiting: HashSet<&str> = lods
+    let covered: HashSet<_> = lods
+        .iter()
+        .filter(|(entity, lod, _)| {
+            lod.level == LodLevel::Near && lod.shown() && !stop.contains(entity)
+        })
+        .map(|(_, lod, _)| lod.hash.as_str())
+        .collect();
+    let needs_far: HashSet<&str> = lods
         .iter()
         .filter(|(entity, lod, partition)| {
             let Some(partition) =
@@ -1146,49 +1236,30 @@ fn lod_visual_changes(
             else {
                 return false;
             };
-            if in_draw_band(LodLevel::Near, partition, false, rings) {
-                match (&lod.state, &lod.visuals) {
-                    (LodState::Ready(_), Visuals::Off) => !start.contains(entity),
-                    (LodState::Ready(_), Visuals::Loading | Visuals::Shown) => {
-                        stop.contains(entity)
-                    }
-                    (LodState::Ready(_), Visuals::Nothing) | (LodState::Nothing, _) => true,
-                    _ => false,
+            if partition.0.parcel_distance > rings.near_start {
+                return partition.0.parcel_distance <= rings.near_keep;
+            }
+            match (&lod.state, &lod.visuals) {
+                (LodState::Ready(_), Visuals::Off) => !start.contains(entity),
+                (LodState::Ready(_), Visuals::Loading) => stop.contains(entity),
+                (LodState::Ready(_), Visuals::Shown) => {
+                    partition.0.parcel_distance > rings.live || stop.contains(entity)
                 }
-            } else {
-                // between the start and keep rings a near LOD's visuals cannot start: unless
-                // they already show, it is not drawn, so the far LOD may stand in there too
-                partition.0.parcel_distance <= rings.near_keep
-                    && !(lod.visuals.started() && !stop.contains(entity))
+                (LodState::Ready(_), Visuals::Nothing) | (LodState::Nothing, _) => true,
+                _ => false,
             }
         })
         .map(|(_, lod, _)| lod.hash.as_str())
         .collect();
-    let near_drawn: HashSet<&str> = lods
-        .iter()
-        .filter(|(entity, lod, _)| {
-            lod.level == LodLevel::Near && lod.shown() && !stop.contains(entity)
-        })
-        .map(|(_, lod, _)| lod.hash.as_str())
-        .collect();
-    let (far_start, mut far_stop) = visual_changes(
+    let (far_start, far_stop) = visual_changes(
         lods,
         LodLevel::Far,
         far_cap,
-        &near_waiting,
+        &needs_far,
+        &covered,
         rings,
         far_max_starts,
-        &near_drawn,
     );
-    for (entity, lod, _) in lods {
-        if lod.level == LodLevel::Far
-            && lod.visuals.started()
-            && near_drawn.contains(lod.hash.as_str())
-            && !far_stop.contains(entity)
-        {
-            far_stop.push(*entity);
-        }
-    }
     start.extend(far_start);
     stop.extend(far_stop);
     (start, stop)
@@ -1608,9 +1679,8 @@ fn scene_placement(definition: &EntityDefinition) -> Option<(IVec2, Vec<IVec2>)>
     Some((base, parcels))
 }
 
-/// Shows a stand-in's visuals in one frame once each of its visuals containers is processed:
-/// at least one loaded model must have a mesh with a scene material. Otherwise the
-/// parcels stay with the imposters and the colliders part stays.
+/// Show the visuals together once their containers finish and at least one mesh can draw.
+/// If none can, the imposters keep the parcels and the colliders stay.
 fn show_scene_lods(
     mut commands: Commands,
     mut lods: Query<(
@@ -1623,13 +1693,13 @@ fn show_scene_lods(
     children: Query<&Children>,
     meshes: Query<(), (With<Mesh3d>, With<MeshMaterial3d<SceneMaterial>>)>,
     handoffs: Query<(Entity, &SceneHandoff)>,
+    bounds: Query<(&Aabb, &GlobalTransform)>,
     parts: Query<&GltfPart>,
     tint: Res<LodTint>,
     base_materials: Res<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
 ) {
-    // scenes whose near LOD is drawn from this frame on
-    let mut near_shown: Vec<String> = Vec::new();
+    let mut ready = HashSet::new();
     let renderers = |root| {
         children
             .get(root)
@@ -1666,9 +1736,7 @@ fn show_scene_lods(
                 commands.entity(entity).try_despawn();
             }
             lod.visuals = Visuals::Shown;
-            if lod.level == LodLevel::Near {
-                near_shown.push(lod.hash.clone());
-            }
+            ready.insert(root);
             commands.entity(root).insert(Visibility::Inherited);
             if tint.0 {
                 apply_tint(true, lod.level, lookup, &base_materials, &mut materials);
@@ -1678,24 +1746,198 @@ fn show_scene_lods(
             despawn_visuals(&mut commands, Some(children), &parts);
         }
     }
-    // the far LOD of a scene whose near LOD just showed is hidden at once, not drawn under it
-    // until `update_lod_visuals` stops it next frame
-    if near_shown.is_empty() {
+    if ready.is_empty() {
         return;
     }
-    for (root, lod, ..) in lods.iter() {
-        if lod.level == LodLevel::Far
-            && matches!(lod.visuals, Visuals::Loading | Visuals::Shown)
-            && near_shown.contains(&lod.hash)
+
+    let near: HashMap<_, _> = lods
+        .iter()
+        .filter(|(_, lod, ..)| lod.level == LodLevel::Near && lod.shown())
+        .map(|(root, lod, ..)| (lod.hash.as_str(), root))
+        .collect();
+    for (far, lod, ..) in &lods {
+        if lod.level != LodLevel::Far || !lod.shown() {
+            continue;
+        }
+        let Some(&near) = near.get(lod.hash.as_str()) else {
+            continue;
+        };
+        // Start from the side already on screen. If both arrived this frame the
+        // camera can select the first draw without a transition.
+        let state = match (ready.contains(&near), ready.contains(&far)) {
+            (false, false) => continue,
+            (true, false) => GroupState::Showing(1),
+            (false, true) => GroupState::Showing(0),
+            (true, true) => GroupState::Inactive,
+        };
+        let coarse = renderers(far).collect::<Vec<_>>();
+        // Measure only the far mesh so load order cannot change the switch height.
+        let height = world_bounds(
+            bounds
+                .iter_many(&coarse)
+                .map(|(aabb, transform)| (*aabb, transform.affine())),
+        )
+        .map_or(PARCEL_SIZE, |(min, max)| max.y - min.y);
+        let fine = renderers(near).collect::<Vec<_>>();
+        debug!(
+            "{}: pairing {} near and {} far meshes, height {} m",
+            lod.hash,
+            fine.len(),
+            coarse.len(),
+            height
+        );
+        commands.spawn((
+            ChildOf(near),
+            SceneLodPair { far, height },
+            LodHysteresis::default(),
+            // The shortest switch distance is half a parcel. At the player's 60°
+            // field of view a reference this tall still fits within the screen there.
+            LodGroup {
+                reference_fov: None,
+                ..LodGroup::new(
+                    PARCEL_SIZE * 0.5,
+                    [Lod::new(1., fine), Lod::new(0., coarse)],
+                )
+            },
+            state,
+        ));
+    }
+}
+
+/// A child of the near root. The roots keep independent streaming lifetimes.
+#[derive(Component)]
+struct SceneLodPair {
+    far: Entity,
+    height: f32,
+}
+
+/// Use the screen height of the merged mesh, with a lower threshold for small
+/// scenes. Keep the switch inside the residency overlap at the normal FOV:
+/// even a flat road needs a near draw and a tower must yield before eviction.
+fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
+    let height = if height.is_finite() && height >= 0. {
+        height
+    } else {
+        PARCEL_SIZE
+    };
+    let projected = projected_size(height, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
+    let edge = f32::from(rings.far - 1) * PARCEL_SIZE + height * 0.5;
+    // Use 25% of the screen height above the cull threshold for one parcel,
+    // rising linearly to 50% for eleven or more.
+    let cull = (projected / edge).clamp(0.02, 0.999);
+    let fraction = 0.25 + 0.25 * (parcels.saturating_sub(1).min(10) as f32 / 10.);
+    let distance = projected / (cull + (1. - cull) * fraction);
+    let outer = f32::from(rings.near_start) * PARCEL_SIZE;
+    let inner = (f32::from(rings.live) + 0.5) * PARCEL_SIZE;
+    distance.clamp(inner.min(outer), outer)
+}
+
+fn update_scene_lod_groups(
+    mut commands: Commands,
+    config: Res<AppConfig>,
+    lods: Query<&SceneLod>,
+    mut groups: Query<(Entity, &ChildOf, &SceneLodPair, &mut LodGroup)>,
+) {
+    for (entity, parent, pair, mut group) in &mut groups {
+        let Ok([near, far]) = lods.get_many([parent.parent(), pair.far]) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        if !near.shown() || !far.shown() {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        // The far mesh is clipped to the parcels known when it spawned. Both roots
+        // suppress imposters, so switching to a partial footprint would leave holes.
+        if group.is_added() {
+            let covered: HashSet<_> = far.parcels.iter().copied().collect();
+            if !near.parcels.iter().all(|p| covered.contains(p)) {
+                group.forced_level = Some(0);
+            }
+        }
+        if group.forced_level.is_some() {
+            continue;
+        }
+        if group.is_added() || config.is_changed() {
+            let distance = switch_distance(pair.height, near.parcels.len(), &config.rings());
+            let threshold =
+                screen_height(group.size, distance, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
+            if group.levels[0].screen_relative_transition_height != threshold {
+                group.levels[0].screen_relative_transition_height = threshold;
+            }
+        }
+    }
+}
+
+/// Fit the reference to the camera's final pose before Bevy propagates both
+/// transforms. The camera's stored global still describes the previous pose here.
+fn position_scene_lod_groups(
+    camera: Query<(Entity, &Projection, Option<&ViewUserValue>), With<PrimaryCamera>>,
+    settings: Res<LodSettings>,
+    margin: Res<SceneLodHysteresis>,
+    lods: Query<(&SceneLod, &Transform), Without<SceneLodPair>>,
+    mut transforms: ParamSet<(
+        TransformHelper,
+        Query<(&ChildOf, &LodGroup, &mut LodHysteresis, &mut Transform), With<SceneLodPair>>,
+    )>,
+    mut previous: Local<Option<Vec2>>,
+) {
+    let Ok((view, projection, focus)) = camera.single() else {
+        *previous = None;
+        return;
+    };
+    let Ok(camera) = transforms.p0().compute_global_transform(view) else {
+        *previous = None;
+        return;
+    };
+    let position = camera.translation().xz();
+    let moved = previous.replace(position) != Some(position);
+    // The player camera publishes its world-space focus alongside the resolved pose.
+    // Yaw moves the eye on a horizontal circle, including pitch and shoulder offsets.
+    let orbit = focus
+        .filter(|f| f.0.w > 0.)
+        .map_or(0., |f| position.distance(f.0.xz()));
+    for (parent, group, mut band, mut transform) in &mut transforms.p1() {
+        if group.forced_level.is_some() {
+            continue;
+        }
+        let mut fraction = margin.0 / 100.;
+        if fraction > 0. && orbit > 0. {
+            if let Projection::Perspective(p) = projection {
+                let switch = projected_size(group.size, p.fov, settings.bias)
+                    / group.levels[0].screen_relative_transition_height;
+                // On short rings leave at least one metre inside the orbit floor.
+                fraction = fraction.max(orbit.min(switch - 1.) / switch);
+            }
+        }
+        band.set_if_neq(LodHysteresis(fraction));
+        if !moved && !transform.is_added() {
+            continue;
+        }
+        let Ok((near, root)) = lods.get(parent.parent()) else {
+            continue;
+        };
+        // Move only the reference so a long scene is equally close at either end.
+        let half = Vec2::splat(PARCEL_SIZE * 0.5);
+        if let Some(point) = near
+            .parcels
+            .iter()
+            .map(|&parcel| {
+                let center = crate::parcel_to_vec3(parcel).xz();
+                position.clamp(center - half, center + half)
+            })
+            .min_by_key(|point| FloatOrd(point.distance_squared(position)))
         {
-            commands.entity(root).insert(Visibility::Hidden);
+            transform.set_if_neq(Transform::from_translation(
+                Vec3::new(point.x, 0., point.y) - root.translation,
+            ));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{ecs::system::RunSystemOnce, math::Vec3A};
     use common::partition::PartitionData;
 
     use super::*;
@@ -1785,9 +2027,9 @@ mod tests {
             LodLevel::Near,
             max,
             &HashSet::new(),
+            &HashSet::new(),
             &rings,
             usize::MAX,
-            &HashSet::new(),
         )
     }
 
@@ -1948,8 +2190,7 @@ mod tests {
         );
     }
 
-    /// Between the near LOD's start and keep rings its visuals cannot start, so the far LOD stands
-    /// in there unless the near LOD already shows.
+    /// A far LOD can cover the keep ring alone or join an already shown near LOD.
     #[test]
     fn a_far_lod_stands_in_between_the_near_rings() {
         let mut world = World::new();
@@ -1978,14 +2219,14 @@ mod tests {
                 (vec![rows[1].0], vec![])
             );
         }
-        // one that already shows keeps the scene
+        // Leaving the near band starts the far mesh before the originals go.
         let rows = [
             near(&mut world, LodState::Ready(Vec::new()), Visuals::Shown),
             far(&mut world),
         ];
         assert_eq!(
             lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
-            (vec![], vec![])
+            (vec![rows[1].0], vec![])
         );
     }
 
@@ -2016,9 +2257,8 @@ mod tests {
         );
     }
 
-    /// A far LOD whose scene's near LOD is shown stops its visuals and does not start them.
     #[test]
-    fn a_far_lod_steps_aside_for_the_shown_near_lod() {
+    fn a_pair_keeps_both_places_and_releases_the_far_one_at_the_cap() {
         let mut world = World::new();
         let far = |world: &mut World, visuals| {
             let mut lod = lod(LodState::Ready(Vec::new()), visuals);
@@ -2036,16 +2276,138 @@ mod tests {
         let (rings, caps) = (AppConfig::default().rings(), (1, 5));
         assert_eq!(
             lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            (vec![], vec![])
+        );
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, (1, 0), usize::MAX),
             (vec![], vec![rows[1].0])
         );
-        // stopped, it is not started again while the near LOD shows
         let rows = [
             rows.into_iter().next().unwrap(),
             far(&mut world, Visuals::Off),
         ];
         assert_eq!(
             lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
-            (vec![], vec![])
+            (vec![rows[1].0], vec![])
+        );
+    }
+
+    #[test]
+    fn a_far_partner_never_displaces_another_scenes_only_level() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[(2, false, true), (2, false, false), (5, false, true)],
+        );
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.level = LodLevel::Far;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.hash = "other".into();
+        rows[2].1.visuals = Visuals::Shown;
+        let rings = AppConfig::default().rings();
+        let changes = |rows: &[_], cap| lod_visual_changes(&as_rows(rows), &rings, (1, cap), 1);
+        assert_eq!(changes(&rows, 1), (vec![], vec![]));
+
+        // A sole level has first claim on a free slot and can reclaim a partner's slot.
+        rows[2].1.visuals = Visuals::Off;
+        assert_eq!(changes(&rows, 1), (vec![rows[2].0], vec![]));
+        rows[1].1.visuals = Visuals::Shown;
+        assert_eq!(changes(&rows, 1), (vec![rows[2].0], vec![rows[1].0]));
+        rows[2].1.visuals = Visuals::Shown;
+        assert_eq!(changes(&rows, 1), (vec![], vec![rows[1].0]));
+    }
+
+    #[test]
+    fn a_far_partner_waits_for_the_only_mesh_of_another_scene() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[(2, false, true), (2, false, false), (8, false, false)],
+        );
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.level = LodLevel::Far;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.hash = "distant".into();
+        let rings = AppConfig::default().rings();
+        let changes = |rows: &[_]| lod_visual_changes(&as_rows(rows), &rings, (1, 2), usize::MAX);
+
+        // Two free slots. Enqueuing both would let the closer partner download first.
+        assert_eq!(changes(&rows), (vec![rows[2].0], vec![]));
+        rows[2].1.visuals = Visuals::Loading;
+        assert_eq!(changes(&rows), (vec![], vec![]));
+        for finished in [Visuals::Shown, Visuals::Nothing] {
+            rows[2].1.visuals = finished;
+            assert_eq!(changes(&rows), (vec![rows[1].0], vec![]));
+        }
+    }
+
+    #[test]
+    fn tied_near_evictions_prefer_a_scene_with_a_ready_far_mesh() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[
+                (3, false, true),
+                (3, false, true),
+                (3, false, true),
+                (1, false, false),
+            ],
+        );
+        // Two single parcels mirrored across the player's line of sight.
+        let origin = Vec3::new(8., 0., -8.);
+        let partition = |y| {
+            Partition(common::partition::scene_partition(
+                origin,
+                Some((origin, Vec3::X)),
+                [IVec2::new(3, y)],
+            ))
+        };
+        rows[0].2 = partition(1);
+        rows[1].2 = partition(-1);
+        assert_eq!(rows[0].2 .0.sqr_distance, 1664.);
+        assert_eq!(
+            rows[0].2 .0.load_priority(Tier::Lod),
+            rows[1].2 .0.load_priority(Tier::Lod)
+        );
+        rows[0].1.hash = "only".into();
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.visuals = Visuals::Shown;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.visuals = Visuals::Shown;
+        rows[3].1.hash = "incoming".into();
+        let rings = AppConfig::default().rings();
+        let expected = (vec![rows[3].0], vec![rows[1].0]);
+        for _ in 0..2 {
+            assert_eq!(
+                lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX),
+                expected
+            );
+            rows.swap(0, 1);
+        }
+        // One parcel farther sideways breaks the tie. Distance takes priority.
+        rows[0].2 = partition(2);
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX),
+            (vec![rows[3].0], vec![rows[0].0])
+        );
+    }
+
+    #[test]
+    fn losing_near_coverage_makes_its_far_level_essential_this_frame() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[(2, false, true), (2, false, true), (5, false, false)],
+        );
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.level = LodLevel::Far;
+        rows[1].1.visuals = Visuals::Shown;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.hash = "other".into();
+        let rings = AppConfig::default().rings();
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, (0, 1), usize::MAX),
+            (vec![], vec![rows[0].0])
         );
     }
 
@@ -2109,9 +2471,9 @@ mod tests {
             LodLevel::Far,
             max,
             &HashSet::new(),
+            &HashSet::new(),
             &rings,
             usize::MAX,
-            &HashSet::new(),
         )
     }
 
@@ -2319,6 +2681,556 @@ mod tests {
             vec![colliders]
         );
         assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn a_processed_scene_without_renderers_cannot_take_over() {
+        let mut world = World::new();
+        world.init_resource::<LodTint>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<SceneMaterial>>();
+        let root = world
+            .spawn((
+                lod(LodState::Ready(Vec::new()), Visuals::Loading),
+                Visibility::Hidden,
+                SceneResourceLookup::default(),
+            ))
+            .id();
+        container(
+            &mut world,
+            root,
+            Some(GltfProcessed {
+                instance_id: Some(SceneSpawner::default().spawn(Handle::default())),
+                ..default()
+            }),
+        );
+        world.run_system_once(show_scene_lods).unwrap();
+        assert!(matches!(
+            world.get::<SceneLod>(root).unwrap().visuals,
+            Visuals::Nothing
+        ));
+        assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn switch_fits_the_rings_for_flat_tall_and_multi_parcel_scenes() {
+        let rings = from_settings(1, 3, 20);
+        assert_eq!(switch_distance(0., 11, &rings), 24.);
+        assert_eq!(switch_distance(200., 1, &rings), 48.);
+        assert!(switch_distance(14., 1, &rings) > switch_distance(14., 11, &rings));
+        assert!(switch_distance(f32::INFINITY, 1, &from_settings(4, 1, 5)).is_finite());
+    }
+
+    fn group_app() -> App {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            scene_material::lod::LodPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            125,
+        )))
+        .init_resource::<AppConfig>()
+        .init_resource::<SceneLodHysteresis>()
+        .init_resource::<LodTint>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<SceneMaterial>>()
+        // The scene runner normally orders these sets in TransformAndParentPlugin.
+        .configure_sets(
+            PostUpdate,
+            (PostUpdateSets::CameraUpdate, PostUpdateSets::CameraFit)
+                .chain()
+                .before(bevy::transform::TransformSystem::TransformPropagate),
+        )
+        .add_systems(Update, (show_scene_lods, update_scene_lod_groups).chain())
+        .add_systems(
+            PostUpdate,
+            position_scene_lod_groups.in_set(PostUpdateSets::CameraFit),
+        );
+        app
+    }
+
+    fn spawn_visual(world: &mut World, level: LodLevel) -> (Entity, Entity, Entity) {
+        use bevy::render::mesh::MeshTag;
+        let mut stand_in = lod(LodState::Ready(vec![]), Visuals::Loading);
+        stand_in.level = level;
+        stand_in.parcels = vec![IVec2::ZERO, IVec2::new(9, 0)];
+        let root = world
+            .spawn((
+                stand_in,
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                SceneResourceLookup::default(),
+            ))
+            .id();
+        let model = container(world, root, None);
+        let draw = world
+            .spawn((
+                ChildOf(model),
+                Mesh3d::default(),
+                MeshTag(7),
+                MeshMaterial3d::<SceneMaterial>::default(),
+                Visibility::Inherited,
+            ))
+            .id();
+        (root, model, draw)
+    }
+
+    fn processed_model() -> GltfProcessed {
+        GltfProcessed {
+            instance_id: Some(SceneSpawner::default().spawn(Handle::default())),
+            ..default()
+        }
+    }
+
+    #[test]
+    fn a_camera_cut_uses_the_new_end_of_the_scene_on_the_first_draw() {
+        let mut app = group_app();
+        let rig = app.world_mut().spawn(Transform::from_xyz(8., 1., -8.)).id();
+        app.world_mut()
+            .spawn((ChildOf(rig), Camera3d::default(), PrimaryCamera::default()));
+        app.update();
+
+        // Both levels finish as the camera jumps 144 m along the same scene.
+        // It is still only one metre above the nearest parcel.
+        app.add_systems(
+            PostUpdate,
+            (move |mut transforms: Query<&mut Transform>| {
+                transforms.get_mut(rig).unwrap().translation.x = 152.;
+            })
+            .in_set(PostUpdateSets::CameraUpdate),
+        );
+        let world = app.world_mut();
+        let (near, near_model, fine) = spawn_visual(world, LodLevel::Near);
+        let (far, far_model, coarse) = spawn_visual(world, LodLevel::Far);
+        for root in [near, far] {
+            world.get_mut::<SceneLod>(root).unwrap().parcels =
+                (0..10).map(|x| IVec2::new(x, 0)).collect();
+        }
+        world.entity_mut(near_model).insert(processed_model());
+        world.entity_mut(far_model).insert(processed_model());
+        app.update();
+
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(coarse),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    #[test]
+    fn a_pair_created_without_a_camera_is_positioned_when_the_camera_returns() {
+        let mut app = group_app();
+        let view = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Transform::from_xyz(152., 1., -8.),
+            ))
+            .id();
+        app.update();
+        let world = app.world_mut();
+        world.entity_mut(view).remove::<PrimaryCamera>();
+        for level in [LodLevel::Near, LodLevel::Far] {
+            let (_, model, _) = spawn_visual(world, level);
+            world.entity_mut(model).insert(processed_model());
+        }
+        app.update();
+        app.world_mut()
+            .entity_mut(view)
+            .insert(PrimaryCamera::default());
+        app.update();
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
+    }
+
+    #[test]
+    fn a_low_scene_fades_to_a_late_far_mesh_at_the_minimum_ring() {
+        let mut app = group_app();
+        let world = app.world_mut();
+        world
+            .resource_mut::<AppConfig>()
+            .set_scene_ring(common::structs::SceneRing::Near, 1);
+        // The nearest parcel ends at x = 160. The switch for this road is 8 m.
+        let view = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: PLAYER_CAMERA_FOV,
+                    ..default()
+                }),
+                Transform::from_xyz(169., 0., -8.),
+            ))
+            .id();
+        let (_, near_model, fine) = spawn_visual(world, LodLevel::Near);
+        let (_, far_model, coarse) = spawn_visual(world, LodLevel::Far);
+        world.entity_mut(coarse).insert(Aabb {
+            center: Vec3A::ZERO,
+            half_extents: Vec3A::new(8., 0.5, 8.),
+        });
+        world.entity_mut(near_model).insert(processed_model());
+        app.update();
+        app.world_mut()
+            .entity_mut(far_model)
+            .insert(processed_model());
+        app.update();
+        assert_eq!(
+            group_state(&mut app),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 1.
+            }
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(coarse),
+            Some(&Visibility::Inherited)
+        );
+
+        app.world_mut()
+            .entity_mut(view)
+            .insert(Transform::from_xyz(167., 0., -8.));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(coarse),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    fn group_state(app: &mut App) -> GroupState {
+        let world = app.world_mut();
+        *world.query::<&GroupState>().single(world).unwrap()
+    }
+
+    fn orbit_scene(fov: f32) -> (App, Entity) {
+        let mut app = group_app();
+        let world = app.world_mut();
+        let view = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Projection::Perspective(PerspectiveProjection { fov, ..default() }),
+            ))
+            .id();
+        for level in [LodLevel::Near, LodLevel::Far] {
+            let (root, model, draw) = spawn_visual(world, level);
+            // A long edge at x = 160 and enough height for a 48 m switch at 60 degrees.
+            world.get_mut::<SceneLod>(root).unwrap().parcels =
+                (-3..=3).map(|y| IVec2::new(9, y)).collect();
+            world.entity_mut(draw).insert(Aabb {
+                center: Vec3A::ZERO,
+                half_extents: Vec3A::splat(40.),
+            });
+            world.entity_mut(model).insert(processed_model());
+        }
+        (app, view)
+    }
+
+    #[test]
+    fn a_full_player_camera_orbit_holds_either_level() {
+        // Third person, drone and pitched drone. The pitched camera travels
+        // farther horizontally than the nominal 12 m arm.
+        for (fov, offset, height, radius) in [
+            (60_f32, 47.92, 2.75, 4.5),
+            (70., 39.115, 5.75, 12.),
+            (70., 39.2898, 4.52878, 12.36734),
+        ] {
+            for initial in [0, 1] {
+                let (mut app, view) = orbit_scene(fov.to_radians());
+                let pivot = Vec3::new(160. + offset, 1.75, -8.);
+                app.world_mut()
+                    .entity_mut(view)
+                    .insert(ViewUserValue(pivot.extend(1.)));
+                for step in 0..=72 {
+                    let angle = ((step * 5) as f32).to_radians();
+                    let arm = if initial == 0 { -radius } else { radius };
+                    app.world_mut().entity_mut(view).insert(Transform::from_xyz(
+                        pivot.x + arm * angle.cos(),
+                        height,
+                        pivot.z + arm * angle.sin(),
+                    ));
+                    app.update();
+                    assert_eq!(
+                        group_state(&mut app),
+                        GroupState::Showing(initial),
+                        "radius {radius}, step {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_orbit_rechecks_a_stationary_view_without_rebinding() {
+        let (mut app, view) = orbit_scene(PLAYER_CAMERA_FOV);
+        let pose = |eye, radius| {
+            (
+                Transform::from_xyz(eye, 0., -8.),
+                ViewUserValue(Vec4::new(eye - radius, 1.75, -8., 1.)),
+            )
+        };
+        app.world_mut().entity_mut(view).insert(pose(200., 4.5));
+        app.update();
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
+        let world = app.world_mut();
+        let group = world
+            .query_filtered::<Entity, With<LodGroup>>()
+            .single(world)
+            .unwrap();
+        let bound = world
+            .entity(group)
+            .get_ref::<LodGroup>()
+            .unwrap()
+            .last_changed();
+        // Six metres beyond the nominal switch. A longer arm must keep the
+        // original target even though a fresh selection would choose level 1.
+        app.world_mut().entity_mut(view).insert(pose(214., 12.));
+        app.update();
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
+        assert_eq!(app.world().get::<LodHysteresis>(group).unwrap().0, 0.25);
+        // A reduced orbit must invalidate the previously safe travel distance.
+        app.world_mut().entity_mut(view).insert(pose(214., 4.5));
+        app.update();
+        assert!(matches!(group_state(&mut app), GroupState::Fading { .. }));
+        assert_eq!(
+            app.world()
+                .entity(group)
+                .get_ref::<LodGroup>()
+                .unwrap()
+                .last_changed(),
+            bound
+        );
+    }
+
+    #[test]
+    fn a_short_ring_keeps_a_positive_inner_edge_and_zero_disables_the_floor() {
+        let (mut app, view) = orbit_scene(70_f32.to_radians());
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .set_scene_ring(common::structs::SceneRing::Near, 1);
+        app.world_mut().resource_mut::<LodSettings>().bias = 0.75;
+        app.world_mut().entity_mut(view).insert((
+            Transform::from_xyz(168., 5., -8.),
+            ViewUserValue(Vec4::new(156., 1.75, -8., 1.)),
+        ));
+        app.update();
+        let world = app.world_mut();
+        let (group, margin) = world
+            .query::<(&LodGroup, &LodHysteresis)>()
+            .single(world)
+            .unwrap();
+        let switch = projected_size(group.size, 70_f32.to_radians(), 0.75)
+            / group.levels[0].screen_relative_transition_height;
+        assert!((switch * (1. - margin.0) - 1.).abs() < 1e-5);
+        world.resource_mut::<SceneLodHysteresis>().0 = 0.;
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&LodHysteresis>().single(world).unwrap().0, 0.);
+    }
+
+    #[test]
+    fn scene_hysteresis_holds_the_target_even_while_fading() {
+        let mut app = group_app();
+        let world = app.world_mut();
+        let view = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: PLAYER_CAMERA_FOV,
+                    ..default()
+                }),
+                Transform::from_xyz(170., 0., -8.),
+            ))
+            .id();
+        for level in [LodLevel::Near, LodLevel::Far] {
+            let (_, model, _) = spawn_visual(world, level);
+            world.entity_mut(model).insert(processed_model());
+        }
+        app.update();
+        let world = app.world_mut();
+        let group = world.query::<&LodGroup>().single(world).unwrap();
+        let distance = projected_size(group.size, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS)
+            / group.levels[0].screen_relative_transition_height;
+        // The nearest parcel ends at x = 160. Move around the measured switch.
+        let move_to = |app: &mut App, ratio: f32| {
+            app.world_mut()
+                .get_mut::<Transform>(view)
+                .unwrap()
+                .translation
+                .x = 160. + distance * ratio;
+            app.update();
+            group_state(app)
+        };
+        assert_eq!(move_to(&mut app, 1.01), GroupState::Showing(0));
+        assert_eq!(
+            move_to(&mut app, 1.06),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 1.
+            }
+        );
+        assert_eq!(
+            move_to(&mut app, 0.99),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 0.75
+            }
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(move_to(&mut app, 0.96), GroupState::Showing(1));
+        assert_eq!(
+            move_to(&mut app, 0.94),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 0.
+            }
+        );
+
+        for _ in 0..4 {
+            app.update();
+        }
+        app.world_mut().resource_mut::<SceneLodHysteresis>().0 = 10.;
+        assert_eq!(move_to(&mut app, 0.94), GroupState::Showing(0));
+        assert_eq!(move_to(&mut app, 1.06), GroupState::Showing(0));
+        // Disabling the margin re-evaluates even if the camera stays put.
+        app.world_mut().resource_mut::<SceneLodHysteresis>().0 = 0.;
+        assert!(matches!(move_to(&mut app, 1.06), GroupState::Fading { .. }));
+    }
+
+    #[test]
+    fn ready_models_fade_together_until_either_side_leaves() {
+        use bevy::render::mesh::MeshTag;
+
+        for (first, partial) in [
+            (Some(LodLevel::Far), false),
+            (Some(LodLevel::Near), false),
+            (None, false),
+            (None, true),
+        ] {
+            let mut app = group_app();
+            let world = app.world_mut();
+            let camera = world.spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Transform::from_xyz(170., 1., -8.),
+            ));
+            let view = camera.id();
+            let (near, fine_model, fine) = spawn_visual(world, LodLevel::Near);
+            let (far, coarse_model, coarse) = spawn_visual(world, LodLevel::Far);
+            if partial {
+                world.get_mut::<SceneLod>(far).unwrap().parcels.pop();
+            }
+            let late = match first {
+                Some(LodLevel::Near) => coarse_model,
+                _ => fine_model,
+            };
+            for model in [fine_model, coarse_model] {
+                if first.is_none() || model != late {
+                    world.entity_mut(model).insert(processed_model());
+                }
+            }
+            app.update();
+            if first.is_some() {
+                let world = app.world_mut();
+                assert!(world.query::<&LodGroup>().iter(world).next().is_none());
+                world.entity_mut(late).insert(processed_model());
+                app.update();
+            }
+
+            if first == Some(LodLevel::Far) {
+                assert_eq!(
+                    group_state(&mut app),
+                    GroupState::Fading {
+                        fine: 0,
+                        fine_weight: 0.
+                    }
+                );
+                for _ in 0..4 {
+                    app.update();
+                }
+            }
+            assert_eq!(group_state(&mut app), GroupState::Showing(0));
+            assert_eq!(
+                app.world().get::<Visibility>(coarse),
+                Some(&Visibility::Hidden)
+            );
+            let move_camera = |app: &mut App, x| {
+                app.world_mut()
+                    .get_mut::<Transform>(view)
+                    .unwrap()
+                    .translation
+                    .x = x;
+                app.update();
+            };
+            move_camera(&mut app, 230.);
+            app.update();
+            if partial {
+                assert_eq!(group_state(&mut app), GroupState::Showing(0));
+                assert_eq!(
+                    app.world().get::<Visibility>(coarse),
+                    Some(&Visibility::Hidden)
+                );
+                continue;
+            }
+            assert_eq!(
+                group_state(&mut app),
+                GroupState::Fading {
+                    fine: 0,
+                    fine_weight: 0.75
+                }
+            );
+            for draw in [fine, coarse] {
+                assert_ne!(app.world().get::<MeshTag>(draw).unwrap().0, 7);
+                assert_eq!(
+                    app.world().get::<Visibility>(draw),
+                    Some(&Visibility::Inherited)
+                );
+            }
+            move_camera(&mut app, 170.);
+            assert_eq!(group_state(&mut app), GroupState::Showing(0));
+            move_camera(&mut app, 230.);
+            app.update();
+            let survivor = if first == Some(LodLevel::Near) {
+                app.world_mut().entity_mut(near).despawn();
+                coarse
+            } else {
+                app.world_mut().get_mut::<SceneLod>(far).unwrap().visuals = Visuals::Off;
+                app.world_mut().entity_mut(coarse_model).despawn();
+                fine
+            };
+            app.update();
+            let world = app.world_mut();
+            assert!(world.query::<&LodGroup>().iter(world).next().is_none());
+            assert_eq!(
+                world.get::<Visibility>(survivor),
+                Some(&Visibility::Inherited)
+            );
+            assert_eq!(world.get::<MeshTag>(survivor).unwrap().0, 7);
+        }
     }
 
     /// The player standing in `parcel`.

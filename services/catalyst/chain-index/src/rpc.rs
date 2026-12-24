@@ -40,10 +40,17 @@ const INDEX_REFUSALS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily
     Some(dcl_metrics::Unit::Count),
     &["indexer", "network", "phase"],
 );
+const SHARED_TIMESTAMPS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_shared_timestamps_total",
+    "Timestamp batch coordination decisions while sharing is enabled.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "outcome"],
+);
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     SENDS.descriptor,
     REFUSALS.descriptor,
     INDEX_SENDS.descriptor,
+    SHARED_TIMESTAMPS.descriptor,
     INDEX_REFUSALS.descriptor,
     crate::observe::DROPS.descriptor,
 ];
@@ -226,8 +233,19 @@ pub struct RpcLog {
     pub transaction_hash: Option<String>,
 }
 
+// Keep zero padding for provider compatibility. Checking the first digit
+// prevents from_str_radix from accepting a leading sign.
+fn quantity_digits(s: &str) -> Option<&str> {
+    let digits = s.strip_prefix("0x")?;
+    digits
+        .as_bytes()
+        .first()?
+        .is_ascii_hexdigit()
+        .then_some(digits)
+}
+
 pub fn hex_to_i64(s: &str) -> Option<i64> {
-    i64::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+    i64::from_str_radix(quantity_digits(s)?, 16).ok()
 }
 
 /// The public RPC caps a filtered `eth_getLogs` at ten thousand rows but names
@@ -245,13 +263,42 @@ pub fn suggested_upper_bound(message: &str) -> Option<u64> {
 /// rpc.decentraland.org's second backend, 2026-09-25): "range 50000 exceeds
 /// limit of 10000" names the widest window it takes, not a block.
 pub fn suggested_range_limit(message: &str) -> Option<u64> {
-    let (_, tail) = message.split_once("exceeds limit of ")?;
-    let digits: String = tail
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse::<u64>().ok().filter(|n| *n > 0)
+    let (prefix, tail) = message.trim().split_once("exceeds limit of ")?;
+    let mut words = prefix.split_ascii_whitespace().rev();
+    let requested = match words.next() {
+        Some("range") => false,
+        Some(width)
+            if width.bytes().all(|b| b.is_ascii_digit()) && words.next() == Some("range") =>
+        {
+            true
+        }
+        None => true, // Bare gateway hint, valid only for the current retry.
+        _ => return None,
+    };
+    let tail = tail.strip_suffix(" (rate limit by plan)").unwrap_or(tail);
+    let mut fields = tail.split_ascii_whitespace();
+    let count = fields.next()?;
+    match fields.next() {
+        Some("block" | "blocks") if fields.next().is_none() => {}
+        None if requested => {}
+        _ => return None,
+    }
+    let mut groups = count.split(',');
+    let first = groups.next()?;
+    if first.is_empty()
+        || !first.bytes().all(|b| b.is_ascii_digit())
+        || (count.contains(',') && first.len() > 3)
+    {
+        return None;
+    }
+    let mut limit = first.parse::<u64>().ok()?;
+    for group in groups {
+        if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        limit = limit.checked_mul(1000)?.checked_add(group.parse().ok()?)?;
+    }
+    (limit > 0).then_some(limit)
 }
 
 /// A refusal no block range fixes: the filter names more addresses than
@@ -272,9 +319,10 @@ pub struct BlockHeader {
 }
 
 impl BlockHeader {
-    /// RPC decoding normalizes hashes to lowercase. Derived equality compares
-    /// the exact strings. Use this comparison for witnesses from other sources
-    /// that may preserve a provider's hex casing.
+    /// RPC decoding normalizes hashes to lowercase. The Shop schema enforces
+    /// lowercase cursor and checkpoint hashes, so exact equality is safe there.
+    /// This comparison defensively accepts witnesses from other sources that
+    /// preserve a provider's hex casing.
     pub fn same_block(&self, other: &Self) -> bool {
         self.number == other.number
             && self.timestamp == other.timestamp
@@ -292,6 +340,7 @@ pub struct Rpc<'a> {
     /// One read's own count, kept the same way beside `sent`.
     also: Option<&'a std::sync::atomic::AtomicUsize>,
     strict_status: bool,
+    timestamp_flights: Option<&'a crate::logs::TimestampFlights>,
     cooldowns: Option<&'a Cooldowns>,
     cost: Option<&'a RpcCost>,
 }
@@ -306,8 +355,31 @@ impl<'a> Rpc<'a> {
             sent: None,
             also: None,
             strict_status: false,
+            timestamp_flights: None,
             cooldowns: None,
             cost: None,
+        }
+    }
+
+    /// Opt in to overlapping timestamp reads within this network supervisor.
+    pub fn with_timestamp_flights(
+        mut self,
+        flights: Option<&'a crate::logs::TimestampFlights>,
+    ) -> Self {
+        self.timestamp_flights = flights;
+        self
+    }
+
+    pub(crate) fn timestamp_flights(&self) -> Option<&'a crate::logs::TimestampFlights> {
+        self.timestamp_flights
+    }
+
+    pub(crate) fn timestamp_outcome(&self, outcome: crate::logs::TimestampOutcome) {
+        if let Some(cost) = self.cost {
+            let [indexer, network, _] = cost.labels;
+            SHARED_TIMESTAMPS
+                .handle([indexer, network, outcome.label()])
+                .increment(1);
         }
     }
 
@@ -486,7 +558,8 @@ impl<'a> Rpc<'a> {
         let v = self.call("eth_blockNumber", json!([])).await?;
         v.get("result")
             .and_then(Value::as_str)
-            .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+            .and_then(quantity_digits)
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
             .ok_or_else(|| RpcError::Rpc(format!("eth_blockNumber returned {v}")))
     }
 
@@ -694,6 +767,21 @@ impl<'a> Rpc<'a> {
         topics: &Value,
         budget: usize,
     ) -> Result<(Vec<RpcLog>, u64, usize), RpcError> {
+        self.get_logs_with_cause(from, to, address, topics, budget)
+            .await
+            .map(|(logs, end, sends, _)| (logs, end, sends))
+    }
+
+    pub(crate) async fn get_logs_with_cause(
+        &self,
+        from: u64,
+        to: u64,
+        address: &Value,
+        topics: &Value,
+        budget: usize,
+    ) -> Result<(Vec<RpcLog>, u64, usize, crate::runtime::Shortening), RpcError> {
+        use crate::runtime::Shortening;
+        let mut cause = Shortening::Unknown;
         let deadline = Instant::now() + LOG_READ_TIMEOUT;
         let observation = crate::observe::begin(self, address, topics);
         let mut upper = to;
@@ -746,8 +834,9 @@ impl<'a> Rpc<'a> {
                     upper = next;
                     continue;
                 }
-                return Ok((logs, upper, requests));
+                return Ok((logs, upper, requests, cause));
             }
+            cause = Shortening::Unknown;
             let hint = match answer {
                 // Treat timeouts and body cap errors like opaque refusals.
                 // The transport has already counted this request's failure.
@@ -786,6 +875,13 @@ impl<'a> Rpc<'a> {
                     if upper <= from {
                         return Err(RpcError::Rpc(message));
                     }
+                    // A bare gateway hint can narrow this retry without
+                    // establishing a provider-wide block limit.
+                    if hint.is_some() && hint == width && lower.contains("range") {
+                        cause = Shortening::ExplicitLimit;
+                    } else if range && single.is_none() && opaque == 0 {
+                        cause = Shortening::Range;
+                    }
                     if !range {
                         opaque += 1;
                     }
@@ -797,7 +893,10 @@ impl<'a> Rpc<'a> {
             let next = hint.unwrap_or_else(|| from + (upper - from) / 2);
             if next == from || requests >= 64 || requests == budget {
                 if let Some(logs) = single {
-                    return Ok((logs, from, requests));
+                    return Ok((logs, from, requests, Shortening::Unknown));
+                }
+                if requests >= 64 {
+                    cause = Shortening::Unknown;
                 }
                 upper = if requests >= 64 { from } else { next };
             } else if opaque >= 3 && single.is_none() {
@@ -811,7 +910,7 @@ impl<'a> Rpc<'a> {
         }
         // A successful probe is still complete for its one block.
         match single {
-            Some(logs) => Ok((logs, from, requests)),
+            Some(logs) => Ok((logs, from, requests, Shortening::Unknown)),
             // A bounded pass can retain the narrower window across attempts.
             // Without that hint, slow refusals can consume every pass
             // rediscovering the same limit.
@@ -919,6 +1018,25 @@ mod tests {
     }
 
     #[test]
+    fn only_whole_block_counts_supply_a_range_limit() {
+        assert_eq!(
+            suggested_range_limit("range exceeds limit of 2,000 blocks"),
+            Some(2000)
+        );
+        for msg in [
+            "response exceeds limit of 1 mb",
+            "range 50000 exceeds limit of 1 mb",
+            "range 50000 exceeds limit of 1.5 blocks",
+            "range exceeds limit of 2,00 blocks",
+            "range exceeds limit of 0 blocks",
+            "range exceeds limit of 18,446,744,073,709,551,616 blocks",
+            "range 100 exceeds limit of 12 requests",
+        ] {
+            assert_eq!(suggested_range_limit(msg), None, "{msg}");
+        }
+    }
+
+    #[test]
     fn a_window_limit_and_an_address_limit_are_read_from_the_message() {
         assert_eq!(
             suggested_range_limit("range 50000 exceeds limit of 10000"),
@@ -929,6 +1047,17 @@ mod tests {
             "exceed max addresses or topics per search position"
         ));
         assert!(!is_address_limit("range 50000 exceeds limit of 10000"));
+    }
+
+    #[test]
+    fn rpc_quantities_match_lean() {
+        let cases = include_str!("quantity_cases.txt");
+        assert_eq!(cases.lines().count(), 21);
+        for line in cases.lines() {
+            let (input, answer) = line.split_once('\t').unwrap();
+            let expected = (answer != "reject").then(|| answer.parse::<i64>().unwrap());
+            assert_eq!(hex_to_i64(input), expected, "{input:?}");
+        }
     }
 
     #[test]

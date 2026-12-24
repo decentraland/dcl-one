@@ -1,12 +1,14 @@
-// /robots.txt, as decentraland/sites serves public/robots.txt: every crawler may fetch every path.
-// Its Sitemap line is left out: this site serves no /sitemap.xml.
-const ROBOTS_TXT = "User-agent: *\nAllow: /\n";
+import { discoveryDocument, discoveryMiddleware } from "../lib/discovery.server";
 
-export function loader() {
-  return new Response(ROBOTS_TXT, {
+export const middleware = [discoveryMiddleware];
+
+export function loader({ request }: { request: Request }) {
+  const { base, cacheControl } = discoveryDocument(request);
+  const index = `${base}/sitemap.xml`;
+  return new Response(`User-agent: *\nAllow: /\nSitemap: ${index}\n`, {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "public, max-age=3600",
+      "Cache-Control": cacheControl,
     },
   });
 }

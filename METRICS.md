@@ -63,6 +63,14 @@ Every statement a market read route runs is bounded at min(10 s, the time the re
 
 **Series.**
 
+- `catalyst_shop_catalog_v2_source_refusals_total{source}` counts V2 catalog
+  responses that carry a named source's unavailable envelope. The label
+  is the source name already in the response. The message, URL and item
+  filters stay out of the labels. To locate a burst of fast 503s across
+  replicas, use `sum by (source) (increase(catalyst_shop_catalog_v2_source_refusals_total[15m]))`.
+  Compare this with HTTP 503s and statement cancellations for the same
+  route and window. Untagged failures and responses produced outside the
+  handler can also contribute to the HTTP total.
 - `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
   - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
@@ -182,11 +190,37 @@ Shop uses `network="ethereum"` or `network="matic"`. LAND reports
 unknown registry). The same Ethereum endpoint can appear under two labels.
 To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
 
+`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a
+projection of the index process starts, once per member of a shared walk.
+`shared` had a companion. A solo walk counts its own reason first: `alone`
+owes a walk by itself, such as a backfill or the retry after a failed shared
+walk, and `unplaced` has no recorded position yet. Otherwise it counts the
+peer on its endpoint that came nearest to joining: `not_due` stood at the same
+block, `busy` was still walking or folding, `elsewhere` stood idle at another
+block, `unavailable` lacked its lease, was backing off or owed a solo walk.
+`no_peer` has no other projection on the endpoint. This query gives the share
+of each outcome:
+
+```promql
+sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
+/ on (network) group_left
+sum by (network) (increase(catalyst_index_walks_total[1d]))
+```
+
 Portal HTTP requests and database work are
 outside these counters. Only the sender counts an attempt when projections
 share a response. Each Shop follower increments
 `catalyst_index_shared_heads_total{indexer,network}` once per reused head
 observation. On Polygon this observation includes the finalized height.
+
+With timestamp sharing enabled,
+`catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
+one decision per batch. A `leader` starts a read, a `shared` follower reuses
+it, and a `bypass` lacks a complete key. A follower sends independently
+after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
+Group walks use `indexer="shared"`. Compare totals by network because the
+leader can vary across projections. Divide timeouts by all follower outcomes
+(`shared`, `timeout`, `closed`) to measure the share that exhaust the wait.
 
 Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
 in Grafana. Select a source scoped to one deployment using the dashboard's
@@ -3007,7 +3041,14 @@ sample. Cleanup continues independently of scrapes.
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
 These values exclude PostgreSQL table, index and WAL overhead and process memory.
 `comms_webhook_pending_receipts` counts all unfinished receipts, including active
-claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+claims, delayed retries and parked receipts.
+`comms_webhook_parked_receipts` counts the unfinished subset with at least 300
+claims and no live lease at sample time. A failed final attempt counts even
+during backoff. A crashed final attempt counts once its lease expires.
+Background recovery skips these receipts. See
+[LiveKit webhook recovery](DATABASE.md#livekit-webhook-authority-and-recovery-workload)
+for signed redelivery and operator retry instructions.
+`comms_webhook_oldest_pending_age_seconds` measures
 elapsed time since the oldest unfinished receipt was created. It reads zero
 when none are pending. Retries do not reset the age.
 
@@ -3022,6 +3063,23 @@ released by that process after committed cleanup. These process counters can be
 summed across replicas. Cleanup cannot release pending obligations or durable
 room, identity and ingress watermarks. Budget saturation rejects new receipts;
 backoff does not free the space held by an unavailable required receiver.
+
+## Wallets held by island cleanup
+
+An unfinished island removal keeps its wallet out of nearby chat and voice. Scraping `/metrics`
+samples these gauges from the shared database under the same five-second and 500 ms limits as the
+webhook budget. Every replica reports the same rows: aggregate with `max`, never `sum`.
+
+| Gauge | Meaning |
+| --- | --- |
+| `comms_island_superseded_takeover_wallets` | Wallets held by an unfinished takeover of a Pulse that a newer one replaced. The connector finishes these in a few minutes, so a count that stays above zero means it cannot. |
+| `comms_island_superseded_takeover_oldest_age_seconds` | Seconds since the oldest of those takeovers was recorded, zero when there are none. It counts from the takeover and not from the restart. |
+| `comms_island_uncertain_cleanup_wallets` | Wallets held by a removal sent over 30 seconds ago whose outcome was never learned. A takeover is sent again once its Pulse is replaced; nothing retries a ban removal. |
+| `comms_island_uncertain_cleanup_oldest_age_seconds` | Seconds since the oldest of those removals was sent, zero when there are none. |
+| `comms_island_cleanup_sample_ok` | One after a successful sample and zero after a failed one, which keeps the earlier values. |
+
+A wallet with an uncertain removal counts only as uncertain, except that a replaced Pulse's
+removal is sent again and counts as superseded.
 
 ## Category-filtered sales pages
 

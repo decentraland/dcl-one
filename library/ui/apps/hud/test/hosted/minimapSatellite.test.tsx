@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { DETAIL_BASE_LEVEL, levelFor, tileRect } from '@explorer-core/features/map/atlas'
+import { TILE_BASE_URL } from '@explorer-core/features/map/satellitePyramid'
 import type { DetailTile, DetailView } from '@explorer-core/features/map/satelliteTiles'
 import { DEFAULT_VISIBLE_METERS, MIN_VISIBLE_METERS, loadZoom, saveRotation, saveZoom } from '@explorer-core/features/minimap/minimapPrefs'
 import { notifyHudScaleSubscribers } from '@explorer-core/lib/hudScale'
@@ -28,9 +29,13 @@ const detail = vi.hoisted(() => {
   }
   return { state, store, publish }
 })
+// where the base chunks are read from: by default the community's, at once, as where no tile source names a set
+const chunkSource = vi.hoisted(() => ({ current: { ready: true, prefix: null as string | null } }))
 vi.mock('@explorer-core/features/map/satelliteTiles', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/satelliteTiles')>(),
-  satelliteDetailForHost: () => detail.store
+  satelliteDetailForHost: () => detail.store,
+  // no manifest read for the set a tile source may name
+  baseChunksForHost: () => ({ subscribe: () => () => undefined, getSnapshot: () => chunkSource.current })
 }))
 // the zooms the minimap commits
 const zooms = vi.hoisted(() => [] as number[])
@@ -41,6 +46,17 @@ vi.mock('@explorer-core/features/minimap/minimapPrefs', async (original) => {
     saveZoom: (meters: number): void => {
       zooms.push(meters)
       prefs.saveZoom(meters)
+    }
+  }
+})
+// the renders of the minimap itself, which reads its marker layers' data on each
+const renders = vi.hoisted(() => ({ count: 0 }))
+vi.mock('../../features/map/useMapLayerData', async (original) => {
+  const { useMapLayerData } = await original<typeof import('../../features/map/useMapLayerData')>()
+  return {
+    useMapLayerData: (...args: Parameters<typeof useMapLayerData>): ReturnType<typeof useMapLayerData> => {
+      renders.count++
+      return useMapLayerData(...args)
     }
   }
 })
@@ -73,6 +89,10 @@ async function renderMinimap(session = fakeSession()): Promise<ReturnType<typeof
   return renderSettled(<Minimap minimap={session.minimap} map={session.map} sceneTitle="Genesis Plaza" setEngineViewport={vi.fn()} />)
 }
 
+function installFrameClock(): void {
+  vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+}
+
 let pixelRatio: PropertyDescriptor | undefined
 beforeEach(() => {
   localStorage.clear()
@@ -80,6 +100,7 @@ beforeEach(() => {
   saveZoom(DEFAULT_VISIBLE_METERS)
   detail.state.views = []
   detail.state.tiles = []
+  chunkSource.current = { ready: true, prefix: null }
   // its 240 px at --ui-scale 1
   layOut(
     () => 240,
@@ -95,11 +116,46 @@ afterEach(() => {
   else delete (window as { devicePixelRatio?: number }).devicePixelRatio
 })
 
+describe('the minimap base chunks', () => {
+  const NODE_SET = 'https://node.test/satellite-maps/base/v1'
+  const baseImages = (container: HTMLElement): string[] =>
+    Array.from(container.querySelectorAll('img'))
+      .map((img) => img.getAttribute('src') ?? '')
+      .filter((src) => src.startsWith(TILE_BASE_URL) || src.startsWith(NODE_SET))
+
+  it("draws the community's chunks where no tile source names a set", async () => {
+    const { container } = await renderMinimap()
+    await waitFor(() => expect(baseImages(container).length).toBeGreaterThan(0))
+    expect(baseImages(container).every((src) => src.startsWith(TILE_BASE_URL))).toBe(true)
+  })
+
+  it("draws the chunks from the tile source's set once its manifest names one", async () => {
+    chunkSource.current = { ready: true, prefix: NODE_SET }
+    const { container } = await renderMinimap()
+    await waitFor(() => expect(baseImages(container).length).toBeGreaterThan(0))
+    expect(baseImages(container).every((src) => src.startsWith(`${NODE_SET}/`) && src.endsWith('.jpg'))).toBe(true)
+  })
+
+  it('draws no chunk before the manifest has said where they are', async () => {
+    chunkSource.current = { ready: false, prefix: null }
+    const { container } = await renderMinimap()
+    // the satellite map is showing: it has reported the view it wants tiles for
+    await waitFor(() => expect(lastView()).not.toBeNull())
+    expect(baseImages(container)).toEqual([])
+    // and the chunks come once the manifest has answered
+    chunkSource.current = { ready: true, prefix: null }
+    detail.publish([])
+    await waitFor(() => expect(baseImages(container).length).toBeGreaterThan(0))
+  })
+})
+
 describe('the minimap satellite detail', () => {
   it('asks for finer levels as it zooms in', async () => {
+    installFrameClock()
     await renderMinimap()
+    act(() => vi.advanceTimersByTime(100))
     // the default 256 m over 240 px: 15 px a parcel, the base level
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(15))
+    expect(lastView()?.pxPerParcel).toBe(15)
     expect(levelFor(lastView()!.pxPerParcel)).toBe(DETAIL_BASE_LEVEL)
     expect(width(lastView())).toBeCloseTo(reach(256), 6)
 
@@ -109,12 +165,13 @@ describe('the minimap satellite detail', () => {
     for (let steps = 0; !zoomIn.disabled && steps < 10; steps++) {
       const before = loadZoom()
       fireEvent.click(zoomIn)
-      await waitFor(() => expect(loadZoom()).not.toBe(before))
+      act(() => vi.advanceTimersByTime(300))
+      expect(loadZoom()).toBeLessThan(before)
       settled.push(loadZoom())
     }
     expect(zoomIn.disabled).toBe(true)
     // 64 m over 240 px is 60 px a parcel, two levels finer
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+    expect(lastView()?.pxPerParcel).toBe(60)
     expect(levelFor(60)).toBe(DETAIL_BASE_LEVEL + 2)
     expect(width(lastView())).toBeCloseTo(reach(64), 6)
     // an ease asks for nothing on its way: every view is one a step settled on
@@ -126,7 +183,7 @@ describe('the minimap satellite detail', () => {
 
   it('pressed again while it eases, commits one zoom and asks for no level on the way', async () => {
     // the frame clock is fake, so the second press lands at a known point of the first ease
-    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+    installFrameClock()
     // 150 m is 25.6 px a parcel, the base level
     saveZoom(150)
     await renderMinimap()
@@ -190,7 +247,7 @@ describe('the minimap satellite detail', () => {
   })
 
   it('mounted before it is laid out, asks for nothing until it is, then at the HUD scale', async () => {
-    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+    installFrameClock()
     // a hidden ancestor: no width yet
     let laidOut = 0
     layOut(
@@ -209,6 +266,24 @@ describe('the minimap satellite detail', () => {
     expect(lastView()?.pxPerParcel).toBe(30)
   })
 
+  it('re-renders its detail tiles alone as the player walks out of the view they were asked for', async () => {
+    installFrameClock()
+    saveZoom(MIN_VISIBLE_METERS)
+    const session = fakeSession()
+    await renderMinimap(session)
+    act(() => vi.advanceTimersByTime(100))
+    expect(centre(lastView()!).x).toBeCloseTo(-1, 9)
+    const reports = detail.state.views.length
+    renders.count = 0
+
+    // four parcels on: out of the last view, on the same base chunk
+    session.minimap.pose.current = { ...session.minimap.pose.current, x: 64 }
+    act(() => vi.advanceTimersByTime(100))
+    expect(detail.state.views).toHaveLength(reports + 1)
+    expect(centre(lastView()!).x).toBeCloseTo(3, 9)
+    expect(renders.count).toBe(0)
+  })
+
   it('switched to another style and back after a teleport, asks for no tiles around where it was', async () => {
     saveZoom(MIN_VISIBLE_METERS)
     const session = fakeSession()
@@ -223,6 +298,28 @@ describe('the minimap satellite detail', () => {
     const back = detail.state.views.length
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Satellite' }))
     await waitFor(() => expect(detail.state.views.slice(back).some((view) => view != null)).toBe(true))
+    for (const view of detail.state.views.slice(back)) {
+      if (view != null) expect(centre(view)).toEqual({ x: expect.closeTo(49, 9), y: expect.closeTo(49, 9) })
+    }
+  })
+
+  it('back in Genesis City from a world, asks for no tiles around where it was', async () => {
+    installFrameClock()
+    saveZoom(MIN_VISIBLE_METERS)
+    const session = fakeSession()
+    const at = (minimap: typeof session.minimap): React.JSX.Element => <Minimap minimap={minimap} map={session.map} sceneTitle="Genesis Plaza" setEngineViewport={vi.fn()} />
+    const { rerender } = await renderSettled(at(session.minimap))
+    act(() => vi.advanceTimersByTime(100))
+    expect(centre(lastView()!).x).toBeCloseTo(-1, 9)
+
+    rerender(at({ ...session.minimap, satelliteView: null }))
+    act(() => vi.advanceTimersByTime(100))
+    expect(lastView()).toBeNull()
+    session.minimap.pose.current = { ...session.minimap.pose.current, x: 800, z: 800 }
+    const back = detail.state.views.length
+    rerender(at(session.minimap))
+    act(() => vi.advanceTimersByTime(100))
+    expect(detail.state.views.slice(back).some((view) => view != null)).toBe(true)
     for (const view of detail.state.views.slice(back)) {
       if (view != null) expect(centre(view)).toEqual({ x: expect.closeTo(49, 9), y: expect.closeTo(49, 9) })
     }

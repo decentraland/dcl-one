@@ -631,8 +631,16 @@ mod tests {
             "tags": ["game", "poi"]
         }});
         let derived = || {
-            super::super::derive::derive("0xauthor", &[], None, &meta, None, "/content", true)
-                .unwrap()
+            super::super::derive::derive(
+                "0xauthor",
+                &["60,60".to_string(), "60,61".to_string()],
+                None,
+                &meta,
+                None,
+                "/content",
+                true,
+            )
+            .unwrap()
         };
         let id = derived().id;
         super::super::derive::upsert_page(&pool, vec![derived()], None)

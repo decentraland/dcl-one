@@ -114,11 +114,6 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         usage_chain_id: i64::try_from(config.economy.collections_chain_id)
             .context("the collections chain ID is out of range")?,
         usage_start_block: config.shop.credits_usage_start_block,
-        topup_start_block: config.shop.credits_topup_start_block,
-        topups_enabled: Config::non_empty(&config.economy.catalyrst_economy_admin_token).is_some()
-            && config.economy.meta_tx_broadcast_enabled
-            && Config::non_empty(&config.economy.relayer_private_key).is_some(),
-        topup_min_confirmations: config.shop.credits_topup_min_confirmations,
         usage_interval_secs: config.shop.credits_usage_index_interval_secs,
         usage_requests_per_pass: config.shop.credits_usage_index_requests_per_pass,
         usage_replay_from_block: config.shop.credits_usage_replay_from_block,
@@ -187,8 +182,11 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         commit_hash: config.node.commit_hash.clone(),
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
+        public_url: non_empty(&config.node.public_url),
+        gateway_domain: non_empty(&config.node.gateway_domain),
+        gateway_host_aliases: non_empty(&config.node.gateway_host_aliases),
     })
-    .context("LIVEKIT_* / COMMS_* configuration")?;
+    .context("LIVEKIT_* / COMMS_* / GATEWAY_* configuration")?;
     // A process that can hold the Comms cleanup leases without LiveKit would
     // delete expired voice rows and skip their rooms, and hold the ban-removal
     // lease while removing nobody.

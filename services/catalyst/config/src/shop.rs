@@ -279,9 +279,20 @@ pub struct MarketplaceConfig {
     pub marketplace_index_interval_secs: u64,
 
     /// Allow eligible projections to poll less often while both heads stall.
-    /// Currently only Committee participates, with a 15 second ceiling.
+    /// A solo Committee pass can extend the interval up to 15 seconds only
+    /// if its final hint says no further solo walk is needed.
+    /// This has no effect when MARKETPLACE_INDEX_INTERVAL_SECS is 15 or more,
+    /// including the mirror default of 30 seconds.
     #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_index_idle_backoff: bool,
+
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    #[arg(long, env = "MARKETPLACE_INDEX_ADAPTIVE_WINDOWS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_adaptive_windows: bool,
+
+    /// Share concurrent hash-pinned timestamp batches within a network supervisor.
+    #[arg(long, env = "MARKETPLACE_INDEX_SHARE_TIMESTAMPS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_share_timestamps: bool,
 
     /// Pause between two passes of the MANA executions tracker. A pass reads receipts only for
     /// the executions still open, so an idle one costs a database query and no RPC call.
@@ -791,7 +802,7 @@ pub struct ShopConfig {
     pub credits_name_route_rate_tolerance_bps: u32,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
-    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them), the MANA top-up routes refuse, and the node refuses to start with a card
+    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them). The node refuses to start with a card
     /// rail, a mock card, a relay fallback, an uncapped relay or no revoker. The relay's writes
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
@@ -957,14 +968,6 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_USAGE_START_BLOCK")]
     pub credits_usage_start_block: Option<u64>,
 
-    /// MANA top-ups mined before this block are refused; unset, any block.
-    #[arg(long, env = "CREDITS_TOPUP_START_BLOCK")]
-    pub credits_topup_start_block: Option<u64>,
-
-    /// Blocks a MANA top-up transfer needs on top of it before it is credited.
-    #[arg(long, env = "CREDITS_TOPUP_MIN_CONFIRMATIONS", default_value_t = 64)]
-    pub credits_topup_min_confirmations: u64,
-
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,
 
@@ -1098,6 +1101,8 @@ mod tests {
             "the chain indexes are opt-in"
         );
         assert!(!c.marketplace.marketplace_index_idle_backoff);
+        assert!(!c.marketplace.marketplace_index_adaptive_windows);
+        assert!(!c.marketplace.marketplace_index_share_timestamps);
         assert!(
             c.marketplace.marketplace_committee_index_enabled,
             "the committee index is on unless turned off: the builder reads the curation committee from it alone"

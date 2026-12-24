@@ -37,23 +37,36 @@ and any configured report evidence directory.
 Opening these trees has a five-second deadline. A missing directory stops
 startup. Writers can create shards but cannot recreate the tree root.
 
-With protection enabled each process shares a one-second check across readiness,
-blob mutations and collection. The check lists each root and creates,
+With protection enabled each process shares one check across readiness,
+blob mutations and collection. Set `STORAGE_PROBE_TIMEOUT_MS` to the total
+deadline across all roots (100–10000 ms, default 1000). The check lists each root and creates,
 writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
-Results are reused for 250 ms from completion. Collection probes before
-taking the exclusive lock for each unlink batch. The 250 ms hold budget
+The server samples immediately and again 2–2.499 seconds after each check.
+Readiness uses the last pass for at most 2.5 seconds plus the deadline.
+An error or timeout invalidates it immediately. The HTTP handlers never
+wait on a guarded filesystem probe.
+
+Mutations reuse results for at most 250 ms from completion. Reusing a blob
+for a new row and publishing a staged upload both require a check.
+On guarded Unix stores, a failed directory sync after publication can
+leave local bytes behind. Verify the outcome before retrying the write.
+Collection probes before taking the exclusive lock for each unlink batch.
+A failure revokes the batch even if storage recovers. A guarded collector
+stops on a file error. The 250 ms hold budget
 is checked between keys, so a stalled filesystem call can keep the
 fleet-wide lock held past that budget.
 History pruning also checks storage before committing each deletion batch.
 Worlds can release expired reservations that need no file removed while
 storage is unavailable. A failed storage check defers the rest of the run.
 `storage_probe_duration_seconds` records one observation per probe
-with outcome `ok`, `error` or `timeout`. Alert on `storage_available == 0`
+with outcome `ok`, `error` or `timeout`. Compare `storage_tree_probe_duration_seconds`
+by `tree` for completed checks, including late completions.
+Alert on `storage_available == 0`
 per replica for ongoing outages. The gauge appears after the first guarded
 probe and stays at zero after an error or timeout until a fresh probe passes.
 A blocked probe keeps its slot until the filesystem call returns, so it
 records only one timeout even during a long outage. A failure or timeout
-makes `/health/ready` return 503 and refuses new mutations and collection.
+makes `/health/storage` and `/health/ready` return 503 and refuses new mutations and collection.
 `/health` includes the required storage check in its one-second snapshot.
 Liveness stays independent. After storage recovers the next successful
 check restores admission automatically.
@@ -63,10 +76,11 @@ readiness. The connector lease holder can still accept sockets during a
 blob outage. That probe skips storage while retaining listener readiness,
 the other required checks and the connector term and broker checks.
 
-The node fails closed on the first failure. To tolerate a single latency
-spike, configure consecutive readiness failures at the load balancer.
-Writes still stop immediately on a failed probe.
-A shared outage can withdraw every guarded replica from the HTTP pool. The probe cannot
+The node fails closed on the first failure. If all full API peers are
+withdrawn, the [active gateway](../../../infra/gateway/README.md#rolling-pods-with-a-headless-service)
+can keep selected routes on peers that explicitly advertise them.
+See the [storage fault isolation decision](../../../docs/adr/2026-12-20-storage-fault-isolation.md).
+The probe cannot
 verify volume identity, prevent a failure after admission or cancel an
 in-flight filesystem call. Scratch spools have separate capacity and
 cleanup policies.
@@ -260,7 +274,8 @@ directory settings, as
 variables or as `--storage-root-folder`, `--storage-content-dir`,
 `--storage-item-files-dir`, `--storage-report-evidence-dir` and
 `--storage-scratch-dir`. The same commands accept `--fleet-api-processes`,
-`--fleet-jobs-standby` and `--storage-require-available`. Run maintenance
+`--fleet-jobs-standby`, `--storage-require-available` and
+`--storage-probe-timeout-ms`. Run maintenance
 with the environment `serve` uses, so it opens the same trees.
 
 ## Moving existing report attachments
@@ -331,6 +346,15 @@ catalogs. A private draft keeps its item-file copy; a public reference keeps
 its content copy; an evidence row keeps the copy in its recorded tree. Missing
 catalog columns refuse deletion. The periodic destination-staging sweep visits
 every bound CID tree.
+
+The collector validates active, retired and pending World scene content lists
+once per run. It holds the distinct hashes in memory and checks each chunk of
+aged content files against them. A dry run reports candidates based on this
+scan. Before locking for a batch of candidates, the collector checks scene
+rows written since the scan began. Each exclusive hold then checks rows
+written since that batch check began, including transactions already open
+at that point. A reference dropped during the walk can keep a file until
+the next run.
 
 The staging sweep removes only an abandoned staging file it can attribute: a
 `.tmp` whose name carries a writer's 32-hex token beside that writer's `.own`
