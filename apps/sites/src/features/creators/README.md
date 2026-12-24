@@ -32,11 +32,12 @@ The pages show in the language chosen in the site's footer (`SitesLocaleContext`
 - **When you change an English text, update its five translations too.** No check notices one left behind.
 - **Plurals** take the forms of each language: `one` and `other` in Spanish and French, only `other` in Chinese, Korean
   and Japanese.
-- **Numbers, prices and dates** take the locale from `useIntl()`.
+- **Numbers, prices and dates** take the locale from `useIntl()`. File sizes (`2.95 / 3.00 MB`) keep the dot, as the
+  wearable-validator writes them.
 - **The tabs and the page titles** have their copy in `components/SubNav/SubNav.tsx` and
   `src/core/lib/seo/creator-hub-meta.ts`: the server renders them.
 - **In English on purpose:** analytics values, logs, what is sent to a service or posted to the forum, the
-  wearable-validator's messages, and the names and messages a service returns.
+  wearable-validator's messages, the names and messages a service returns, and the site's own not-found page.
 
 ## Cross-cutting
 

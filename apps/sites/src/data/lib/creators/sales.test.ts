@@ -140,8 +140,11 @@ describe('price and date helpers', () => {
   })
 
   it('takes MANA amounts with up to two decimals, from 1 MANA up to the catalog ceiling', () => {
-    expect(sanitizeManaInput('1a.2.345')).toBe('1.23')
-    expect(sanitizeManaInput('.5')).toBe('.5')
+    expect(sanitizeManaInput('1a.2.345', 'en')).toBe('1.23')
+    expect(sanitizeManaInput('.5', 'en')).toBe('.5')
+    expect(sanitizeManaInput('1,250', 'en')).toBe('1250')
+    expect(sanitizeManaInput('12,50', 'es')).toBe('12.50')
+    expect(sanitizeManaInput('12.50', 'fr')).toBe('12.50')
     expect(parseManaAmount('1.5')).toBe(1_500_000_000_000_000_000n)
     expect(parseManaAmount('.5')).toBe(500_000_000_000_000_000n)
     expect(parseManaAmount('')).toBeNull()

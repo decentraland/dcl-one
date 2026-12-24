@@ -99,7 +99,7 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
   else usd = rate.data !== undefined && manaWei !== null ? `≈ ${formatManaAsUsd(manaWei, rate.data, locale)}` : ''
 
   function changeAmount(value: string) {
-    const next = currency === 'credits' ? value.replace(/\D/g, '') : sanitizeManaInput(value)
+    const next = currency === 'credits' ? value.replace(/\D/g, '') : sanitizeManaInput(value, locale)
     // Input past the ceiling is dropped whole (never truncated into a different price), so the field and
     // its USD equivalent never outgrow the box.
     const tooHigh =

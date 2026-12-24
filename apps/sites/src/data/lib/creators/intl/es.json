@@ -565,7 +565,7 @@
     "pending_changes": "Este ítem tiene cambios que aún no fueron aprobados. Los compradores recibirán la última versión aprobada hasta que el comité los apruebe."
   },
   "rarity_select": {
-    "units": "{count, plural, one {# ud.} other {# uds.}}",
+    "units": "{count, plural, one {# u.} other {# u.}}",
     "with_supply": "{label} ({count, number})"
   },
   "add_items_modal": {
@@ -604,7 +604,7 @@
     "variant_target_label": "{name} - {bodyShape}",
     "no_variant_targets": "Todavía no hay ítems {bodyShape} en esta colección para vincular. Agrega primero la versión {bodyShape} o responde No.",
     "category": "Categoría",
-    "select_category": "Selecciona una categoría",
+    "select_category": "Elige categoría",
     "facial_expressions": "Este wearable incluye expresiones faciales",
     "suggested_category": "Sugerida según tu modelo. Puedes cambiarla si no es correcta.",
     "rarity": "Rareza",
@@ -1058,10 +1058,10 @@
       }
     },
     "sort": {
-      "REQUESTED_AT_DESC": "Solicitudes recientes",
-      "REQUESTED_AT_ASC": "Solicitudes antiguas",
+      "REQUESTED_AT_DESC": "Más recientes",
+      "REQUESTED_AT_ASC": "Más antiguas",
       "MOST_RELEVANT": "Más relevantes",
-      "CREATED_AT_DESC": "Colecciones recientes",
+      "CREATED_AT_DESC": "Colecciones nuevas",
       "NAME_ASC": "Nombre A-Z",
       "NAME_DESC": "Nombre Z-A"
     },

@@ -191,7 +191,7 @@
     "body_type": {
       "male": "男性",
       "female": "女性",
-      "both": "ユニセックス"
+      "both": "男女共用"
     },
     "rarity": {
       "unique": "ユニーク",

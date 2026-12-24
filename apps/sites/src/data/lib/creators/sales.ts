@@ -59,8 +59,9 @@ export function isValidManaWei(wei: bigint): boolean {
 }
 
 /** Keeps a typed MANA amount to digits and one decimal point with at most two decimals. */
-export function sanitizeManaInput(value: string): string {
-  const cleaned = value.replace(/[^\d.]/g, '')
+export function sanitizeManaInput(value: string, locale: string): string {
+  const decimalComma = (1.5).toLocaleString(locale).includes(',')
+  const cleaned = (decimalComma ? value.replace(/,/g, '.') : value).replace(/[^\d.]/g, '')
   const dot = cleaned.indexOf('.')
   if (dot === -1) return cleaned
   const whole = cleaned.slice(0, dot)

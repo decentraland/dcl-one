@@ -1684,7 +1684,7 @@
       "item": "物品 URN 的最后一部分。物品发布后将无法更改。"
     },
     "label": "标识符",
-    "error_invalid": "标识符不能包含空格或“:”字符。",
+    "error_invalid": "标识符不能包含空格、“:”或“|”字符。",
     "submit": "保存"
   },
   "mapping_editor": {
