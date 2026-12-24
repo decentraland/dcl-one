@@ -235,7 +235,7 @@ function statusBody(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency
 
 /**
  * The dialog's one button, or its two, which stack on a phone: "View transaction details" doesn't fit beside another.
- * The main one keeps its key and its place when an order on its way completes, and so the keyboard focus.
+ * The main one keeps its key and its place when an order on its way ends, and so the keyboard focus.
  */
 function statusActions(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency: TransakCurrency, onClose: () => void) {
   const pair = (secondary: ReactNode, main: ReactNode) => ({ actions: [secondary, main], actionsLayout: 'stack-on-phone' }) as const
@@ -276,17 +276,16 @@ function statusActions(step: Extract<ShopBuyManaStep, { kind: 'status' }>, curre
         <Button key="done" size="lg" variant="secondary" onClick={onClose}>
           Done
         </Button>,
-        <Button key="retry" size="lg" onClick={step.onRetry}>
+        <Button key="main" size="lg" onClick={step.onRetry}>
           Try again
         </Button>
       )
-    : {
-        actions: (
-          <Button size="lg" onClick={onClose}>
-            Done
-          </Button>
-        )
-      }
+    : pair(
+        null,
+        <Button key="main" size="lg" onClick={onClose}>
+          Done
+        </Button>
+      )
 }
 
 /**
@@ -303,7 +302,7 @@ export function ShopBuyManaDialog({ currency = 'MANA', step, onClose, returnFocu
       onClose={onClose}
       returnFocusRef={returnFocusRef}
       returnFocusFallbackRef={returnFocusFallbackRef}
-      {...(step.kind === 'status' ? statusActions(step, currency, onClose) : undefined)}
+      {...(step.kind === 'status' ? statusActions(step, currency, onClose) : { actions: undefined })}
     >
       {step.kind === 'intro' ? (
         <Intro step={step} currency={currency} />

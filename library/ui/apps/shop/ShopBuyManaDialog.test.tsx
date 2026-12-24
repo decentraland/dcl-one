@@ -49,14 +49,16 @@ describe('ShopBuyManaDialog', () => {
     expect(actionsAt(true, status(over))).toEqual([...pair].reverse())
   })
 
-  it.each([
-    ['with its balance to see', { onViewBalance: vi.fn() }],
-    ['with no balance to see', {}]
-  ])('should keep the focus on the main action when the order completes, %s', (_what, over) => {
+  it.each<[string, Parameters<typeof status>[0], string]>([
+    ['completes, with its balance to see', { outcome: 'completed', onViewBalance: vi.fn() }, 'Continue shopping'],
+    ['completes, with no balance to see', { outcome: 'completed' }, 'Continue shopping'],
+    ['fails, with another try', { outcome: 'failed', onRetry: vi.fn() }, 'Try again'],
+    ['is cancelled, with no other try', { outcome: 'cancelled' }, 'Done']
+  ])('should keep the focus on the main action when the order %s', (_what, over, main) => {
     const { rerender } = render(<ShopBuyManaDialog step={status()} onClose={() => undefined} />)
     screen.getByRole('button', { name: 'Continue exploring' }).focus()
-    rerender(<ShopBuyManaDialog step={status({ outcome: 'completed', ...over })} onClose={() => undefined} />)
-    expect(screen.getByRole('button', { name: 'Continue shopping' })).toHaveFocus()
+    rerender(<ShopBuyManaDialog step={status(over)} onClose={() => undefined} />)
+    expect(screen.getByRole('button', { name: main })).toHaveFocus()
   })
 
   describe('when it introduces buying MANA (buy-mana/introduction)', () => {
