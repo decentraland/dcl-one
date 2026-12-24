@@ -2,8 +2,8 @@
 #
 # Bevy's inserts run through its default error handler, which panics when the entity is gone by the
 # time the command applies (on web a panic aborts the engine). `common::util::InsertOrWarnExt` logs
-# the call site instead; the `try_` forms skip silently, for an entity spawned in the same system or
-# one whose absence is expected.
+# the call site instead; the entity `try_` forms skip silently, for an entity spawned in the same
+# system or one whose absence is expected. The batch `try_` forms log Bevy's warning.
 disallowed-methods = [
   { path = "reqwest::Client::new", reason = "build HTTP clients from platform::http_client_builder" },
   { path = "reqwest::Client::builder", reason = "build HTTP clients from platform::http_client_builder" },
@@ -18,10 +18,11 @@ disallowed-methods = [
   { path = "bevy_ecs::system::EntityCommands::insert_if_new", reason = "panics if the entity is gone; use insert_if_new_or_warn or try_insert_if_new" },
   { path = "bevy_ecs::system::EntityCommands::insert_if_new_and", reason = "panics if the entity is gone; use try_insert_if_new_and" },
   { path = "bevy_ecs::system::EntityCommands::insert_by_id", reason = "panics if the entity is gone; use try_insert_by_id" },
+  { path = "bevy_ecs::system::EntityCommands::insert_recursive", reason = "panics if the entity is gone; use insert_or_warn on each entity" },
   { path = "bevy_ecs::system::EntityEntryCommands::or_insert", reason = "panics if the entity is gone; use or_try_insert" },
   { path = "bevy_ecs::system::EntityEntryCommands::or_insert_with", reason = "panics if the entity is gone; use or_try_insert_with" },
   { path = "bevy_ecs::system::EntityEntryCommands::or_default", reason = "panics if the entity is gone; use or_try_insert(Default::default())" },
-  { path = "bevy_ecs::system::EntityEntryCommands::or_from_world", reason = "panics if the entity is gone; use or_try_insert" },
+  { path = "bevy_ecs::system::EntityEntryCommands::or_from_world", reason = "panics if the entity is gone; use queue_silenced(entity_command::insert_from_world::<T>(InsertMode::Keep))" },
   { path = "bevy_ecs::system::Commands::insert_batch", reason = "panics if an entity is gone; use try_insert_batch" },
   { path = "bevy_ecs::system::Commands::insert_batch_if_new", reason = "panics if an entity is gone; use try_insert_batch_if_new" },
 ]

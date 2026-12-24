@@ -8,10 +8,12 @@ use bevy::{
     app::Update,
     asset::{AsAssetId, AssetServer, Assets, RenderAssetUsages, UntypedAssetId},
     ecs::{
+        bundle::InsertMode,
         component::{Component, Mutable},
         schedule::IntoScheduleConfigs,
         system::{
-            Commands, EntityCommand, EntityCommands, Query, ResMut, ScheduleSystem, SystemParam,
+            entity_command, Commands, EntityCommand, EntityCommands, Query, ResMut, ScheduleSystem,
+            SystemParam,
         },
         world::EntityWorldMut,
     },
@@ -738,33 +740,28 @@ pub trait InsertOrWarnExt {
 impl InsertOrWarnExt for EntityCommands<'_> {
     #[track_caller]
     fn insert_or_warn(&mut self, bundle: impl Bundle) -> &mut Self {
-        let entity = self.id();
-        let caller = Location::caller();
-        self.commands().queue(
-            move |world: &mut World| match world.get_entity_mut(entity) {
-                Ok(mut entity) => {
-                    entity.insert(bundle);
-                }
-                Err(e) => warn!("insert skipped: {e} @ {caller}"),
-            },
-        );
+        queue_insert_or_warn(self, bundle, InsertMode::Replace);
         self
     }
 
     #[track_caller]
     fn insert_if_new_or_warn(&mut self, bundle: impl Bundle) -> &mut Self {
-        let entity = self.id();
-        let caller = Location::caller();
-        self.commands().queue(
-            move |world: &mut World| match world.get_entity_mut(entity) {
-                Ok(mut entity) => {
-                    entity.insert_if_new(bundle);
-                }
-                Err(e) => warn!("insert skipped: {e} @ {caller}"),
-            },
-        );
+        queue_insert_or_warn(self, bundle, InsertMode::Keep);
         self
     }
+}
+
+#[track_caller]
+fn queue_insert_or_warn(commands: &mut EntityCommands, bundle: impl Bundle, mode: InsertMode) {
+    let entity = commands.id();
+    let caller = Location::caller();
+    let insert = entity_command::insert(bundle, mode);
+    commands.commands().queue(
+        move |world: &mut World| match world.get_entity_mut(entity) {
+            Ok(entity) => insert.apply(entity),
+            Err(e) => warn!("insert skipped: {e} @ {caller}"),
+        },
+    );
 }
 
 pub trait InvertedScaleExt {
@@ -1135,6 +1132,7 @@ mod tests {
         let mut world = World::new();
         let gone = world.spawn_empty().id();
         let kept = world.spawn(Held(1)).id();
+        let bare = world.spawn_empty().id();
 
         let mut commands = world.commands();
         commands.entity(gone).despawn();
@@ -1143,9 +1141,11 @@ mod tests {
             .insert_or_warn(Held(2))
             .insert_if_new_or_warn(Held(2));
         commands.entity(kept).insert_if_new_or_warn(Held(2));
+        commands.entity(bare).insert_if_new_or_warn(Held(2));
         world.flush();
         assert!(world.get_entity(gone).is_err());
         assert_eq!(world.get(kept), Some(&Held(1)));
+        assert_eq!(world.get(bare), Some(&Held(2)));
 
         world.commands().entity(kept).insert_or_warn(Held(3));
         world.flush();
