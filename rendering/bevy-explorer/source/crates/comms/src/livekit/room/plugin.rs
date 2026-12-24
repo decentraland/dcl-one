@@ -606,6 +606,7 @@ fn unsubscribe_to_voice(
     rooms: Query<(&LivekitRoom, Option<&HostingParticipants>)>,
     participants: Query<(&LivekitParticipant, &track::Publishing)>,
     tracks: Query<Entity, With<track::Microphone>>,
+    #[cfg(target_arch = "wasm32")] livekit_tracks: Query<&track::LivekitTrack>,
 ) {
     let Ok((room, maybe_hosting)) = rooms.get(room_entity) else {
         debug_panic!("{} is not an well formed room.", room_entity);
@@ -640,6 +641,16 @@ fn unsubscribe_to_voice(
     };
 
     if let Some(track_entity) = tracks.iter_many(publishing.collection()).next() {
+        // The page plays a track at the gain it was last given until the unsubscribe completes,
+        // and the voice placement stops writing it once the source is released: silence it now.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(remote) = livekit_tracks
+            .get(track_entity)
+            .ok()
+            .and_then(|livekit_track| livekit_track.track())
+        {
+            remote.pan_and_volume(0.5, 0.0);
+        }
         commands.trigger_targets(track::UnsubscribeToTrack, track_entity);
     } else {
         error!(

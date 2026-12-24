@@ -1105,7 +1105,7 @@ async fn confirm_email_answers_the_old_messages_and_rechecks_the_blacklist() {
     };
     let code = "c".repeat(32);
     let (ok, blocked) = (fresh_address(), fresh_address());
-    for (address, email) in [(&ok, "me@example.com"), (&blocked, "me@spam.com")] {
+    for (address, email) in [(&ok, "confirms@example.com"), (&blocked, "me@spam.com")] {
         sqlx::query("INSERT INTO social.unconfirmed_emails (address, email, code, source) VALUES ($1, $2, $3, 'account')")
             .bind(address)
             .bind(email)
@@ -1127,7 +1127,7 @@ async fn confirm_email_answers_the_old_messages_and_rechecks_the_blacklist() {
     let (status, _) = confirm(&ok, &code).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let sub = state.store.get_subscription(&ok).await.unwrap();
-    assert_eq!(sub.email, Some(Some("me@example.com".into())));
+    assert_eq!(sub.email, Some(Some("confirms@example.com".into())));
 
     // A disposable domain is refused at confirm time once the list holds it.
     let disposable = fresh_address();

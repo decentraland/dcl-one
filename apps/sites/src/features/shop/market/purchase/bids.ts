@@ -116,23 +116,30 @@ export class OfferMismatchError extends Error {
   }
 }
 
+/** What the bidder reads when their offer can't be confirmed as the one they signed. */
+export const OFFER_UNCONFIRMED_TEXT = "We couldn't confirm that this is the offer you signed. Refresh to check it again.";
+
 /**
  * The signed offer isn't the one its row shows any more (another amount, date, token or signature under the same id), or
- * can't be shown exactly: found while its cancellation is prepared, before anything is confirmed or asked of the wallet.
+ * can't be shown exactly or checked: found while its cancellation is prepared, before anything is confirmed or asked of the
+ * wallet. It doesn't say that nothing was sent: an earlier cancellation may have gone out before the page was reloaded.
  */
 export class OfferChangedError extends Error {
   override name = "OfferChangedError";
   constructor() {
-    super("This offer changed since this page loaded. Refresh to see it as it is now.");
+    super(OFFER_UNCONFIRMED_TEXT);
   }
 }
 
-/** The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. */
+/**
+ * The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. The message is
+ * for who cancels it: it doesn't say that nothing was sent, since an earlier cancellation may have closed it.
+ */
 export class OfferClosedError extends Error {
   override name = "OfferClosedError";
   /** `permissionAnswered`: the wallet signed or sent the Marketplace's permission in this attempt, before the offer ran out. */
   constructor(readonly permissionAnswered = false) {
-    super("This offer isn't open any more, so nothing was sent.");
+    super("This offer isn't open any more, so there's nothing left to cancel.");
   }
 }
 
@@ -538,19 +545,20 @@ export async function acceptPreparedOffer(opts: {
 
 /**
  * Whether `trade` is the signed offer `bid` shows: its bidder's, at the marketplace it names, paying the MANA it shows for that
- * one token or item on that chain, and nothing else. A row whose price can't be read can still be cancelled: its trade is then
+ * one token or item on that chain, and nothing else. A stored offer priced in dollars matches on that price. A row whose price can't be read can still be cancelled: its trade is then
  * matched on everything but the amount.
  */
 function isOffersTrade(trade: Trade, bid: Bid): boolean {
   const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
   const [paid, ...morePaid] = trade.sent;
   const [given, ...moreGiven] = trade.received;
-  const shown = bidPrice(bid);
+  const shown = signedPrice(bid);
   const pays =
     !!paid &&
     morePaid.length === 0 &&
-    paid.assetType === TRADE_ASSET.ERC20 &&
-    sameAddress(paid.contractAddress, manaToken(bid.chainId).address) &&
+    paid.assetType === priceAsset(bid) &&
+    // The marketplace charges a price in dollars in MANA whatever address it was signed with; a cancellation keeps it as signed.
+    (bid.priceInUsd || sameAddress(paid.contractAddress, manaToken(bid.chainId).address)) &&
     (shown === null || parseManaWei(paid.amount) === shown);
   const gets =
     !!given &&
@@ -570,17 +578,17 @@ function isOffersTrade(trade: Trade, bid: Bid): boolean {
 }
 
 /**
- * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder, on a Polygon chain: the one MANA amount the
- * row shows, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names, signed
- * by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is asked
- * again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
+ * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder: the one amount the row shows, in its
+ * currency, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names,
+ * signed by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is
+ * asked again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
  */
 async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<boolean> {
-  const shown = bidPrice(bid);
+  const shown = signedPrice(bid);
   const [paid, ...morePaid] = trade.sent;
   const [given, ...moreGiven] = trade.received;
-  if (!isPolygon(trade.chainId) || !isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
-  if (!paid || morePaid.length > 0 || paid.assetType !== TRADE_ASSET.ERC20 || parseManaWei(paid.amount) !== shown) return false;
+  if (!isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
+  if (!paid || morePaid.length > 0 || paid.assetType !== priceAsset(bid) || parseManaWei(paid.amount) !== shown) return false;
   if (!given || moreGiven.length > 0) return false;
   // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
   if (!Number.isSafeInteger(trade.checks.expiration) || wholeSeconds(trade.checks.expiration) !== wholeSeconds(bid.expiresAt)) return false;
@@ -593,7 +601,7 @@ async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<bo
 }
 
 /**
- * An email account's cancellation of its signed offer on Polygon, prepared as its dialog opens, before anything is
+ * An email account's cancellation of its signed offer, prepared as its dialog opens, before anything is
  * confirmed: the trade read and matched to exactly the row shown (`isExactOffer`), frozen. That trade is what the account
  * confirms, and the only one its in-app wallet then cancels. Throws `OfferClosedError` when the offer is gone,
  * `OfferChangedError` when it isn't the row's, and the read's own error when it can't be read.
@@ -663,13 +671,22 @@ export function checkFingerprint(bid: Pick<Bid, "fingerprint">, fingerprint: str
   return true;
 }
 
-/** The bid's MANA, exactly; null for a malformed row. */
-export function bidPrice(bid: Pick<Bid, "price">) {
-  return parseManaWei(bid.price);
+/** The bid's MANA, exactly; null for a malformed row, or one priced in dollars (`bidUsd`), which nobody can accept here. */
+export function bidPrice(bid: Pick<Bid, "price" | "priceInUsd">): ManaWei | null {
+  return bid.priceInUsd ? null : parseManaWei(bid.price);
 }
 
+/** The dollars of a stored bid priced in them, in wei; null for any other, or a malformed row. */
+export function bidUsd(bid: Pick<Bid, "price" | "priceInUsd">): bigint | null {
+  return bid.priceInUsd ? parseManaWei(bid.price) : null;
+}
+
+/** The amount its trade signs, in the asset `priceAsset` says. */
+const signedPrice = (bid: Bid): bigint | null => parseManaWei(bid.price);
+const priceAsset = (bid: Bid) => (bid.priceInUsd ? TRADE_ASSET.USD_PEGGED_MANA : TRADE_ASSET.ERC20);
+
 /** What its owner gets for accepting a bid: null for one whose price can't be read, or is nothing. It can't be accepted. */
-export function acceptablePrice(bid: Pick<Bid, "price">): ManaWei | null {
+export function acceptablePrice(bid: Pick<Bid, "price" | "priceInUsd">): ManaWei | null {
   const price = bidPrice(bid);
   return price !== null && price > 0n ? price : null;
 }

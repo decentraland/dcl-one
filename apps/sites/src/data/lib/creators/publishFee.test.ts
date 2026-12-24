@@ -72,9 +72,9 @@ describe('getPublicationFee', () => {
 
 describe('formatting', () => {
   it('formats MANA compactly and credits as whole numbers', () => {
-    expect(formatMana(3000n * ETHER)).toBe('3,000')
-    expect(formatMana(12n * ETHER + ETHER / 2n)).toBe('12.5')
-    expect(formatMana(ETHER / 3n)).toBe('0.33')
-    expect(formatCredits(1234)).toBe('1,234')
+    expect(formatMana(3000n * ETHER, 'en')).toBe('3,000')
+    expect(formatMana(12n * ETHER + ETHER / 2n, 'en')).toBe('12.5')
+    expect(formatMana(ETHER / 3n, 'en')).toBe('0.33')
+    expect(formatCredits(1234, 'en')).toBe('1,234')
   })
 })
