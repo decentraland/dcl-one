@@ -190,6 +190,10 @@ pub enum SyncError {
     #[error("Storage error: {0}")]
     Storage(String),
 
+    /// The database refused a value of the row, which no retry of the same batch changes.
+    #[error("Storage error: {0}")]
+    RefusedValue(String),
+
     #[error("Deployment rejected: {0}")]
     DeploymentRejected(String),
 

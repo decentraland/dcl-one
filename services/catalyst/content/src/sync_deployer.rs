@@ -282,6 +282,17 @@ async fn verify_peer_entity_chain(
         })
 }
 
+/// Whether a string or a key of `value` holds a NUL, which `jsonb` cannot store.
+fn holds_nul(value: &crate::OrderedJson) -> bool {
+    use crate::OrderedJson;
+    match value {
+        OrderedJson::String(s) => s.contains('\0'),
+        OrderedJson::Array(items) => items.iter().any(holds_nul),
+        OrderedJson::Object(fields) => fields.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+        _ => false,
+    }
+}
+
 /// A refused validation as the callers record it: undecided when any error is.
 fn validation_failure(entity_id: &str, errors: Vec<ValidationError>) -> SyncError {
     // A contract wallet this node could not check is undecided too, never a refusal.
@@ -549,7 +560,7 @@ fn spawn_flush(
         idle_notify,
         lost,
         entities,
-        |pool, storage, entities| Box::pin(flush_batch(pool, storage, entities)),
+        |pool, storage, entities| Box::pin(flush_entities(pool, storage, entities)),
     );
 }
 
@@ -604,7 +615,7 @@ fn spawn_flush_with<F>(
             Ok(dropped) => {
                 tracing::warn!(
                     count = dropped.len(),
-                    "Batch flush left out entities whose files left the store; recorded for retry"
+                    "Batch flush left out entities; recorded for retry"
                 );
                 Ok(dropped)
             }
@@ -940,6 +951,50 @@ async fn restore_missing_entities(
     }
 }
 
+/// [`flush_batch`]; when the database refuses a value, each entity on its own, so that only
+/// those it refuses are left out.
+async fn flush_entities(
+    pool: &PgPool,
+    storage: Option<&Storage>,
+    entities: &[ParsedEntity],
+) -> Flushed {
+    let flushed = flush_batch(pool, storage, entities).await;
+    let Err(SyncError::RefusedValue(reason)) = &flushed else {
+        return flushed;
+    };
+    tracing::warn!(
+        reason,
+        count = entities.len(),
+        "Batch flush refused a value; flushing one by one"
+    );
+    let mut dropped = HashMap::new();
+    for entity in entities.chunks(1) {
+        match flush_batch(pool, storage, entity).await {
+            Ok(left_out) => dropped.extend(left_out),
+            Err(SyncError::RefusedValue(reason)) => {
+                dropped.insert(entity[0].entity_id.clone(), reason);
+            }
+            // The next try skips the entities already stored.
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(dropped)
+}
+
+/// The database refuses a value with SQLSTATE class 22 (data), 23 (constraint) or 54 (limit).
+fn flush_error(e: sqlx::Error) -> SyncError {
+    let code = e.as_database_error().and_then(|e| e.code());
+    if code.is_some_and(|code| {
+        ["22", "23", "54"]
+            .iter()
+            .any(|class| code.starts_with(class))
+    }) {
+        SyncError::RefusedValue(e.to_string())
+    } else {
+        SyncError::Storage(e.to_string())
+    }
+}
+
 /// Writes a batch in one transaction. With views, restore missing entity files
 /// before the lock so an upload never compares bytes under it. Files lost
 /// between verification and commit send their entities to the retry worker.
@@ -1004,16 +1059,13 @@ async fn flush_batch(
     } else {
         Vec::new()
     };
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
+    let mut tx = pool.begin().await.map_err(flush_error)?;
 
     if let Some(storage) = storage {
         // Held until commit. An unlink either sees these rows or precedes the probe.
         crate::storage::gc::lock_store_shared(&mut tx)
             .await
-            .map_err(|e| SyncError::Storage(e.to_string()))?;
+            .map_err(flush_error)?;
         let mut stored = storage.present_on_views_multiple(&named).await?;
         if !storage.has_read_views() {
             restore_missing_entities(storage, &entities, &mut stored).await;
@@ -1052,7 +1104,7 @@ async fn flush_batch(
             .collect();
         lock_deployment_pointers(&mut tx, &all_pointers)
             .await
-            .map_err(|e| SyncError::Storage(e.to_string()))?;
+            .map_err(flush_error)?;
     }
 
     let mut deployer_addrs: Vec<String> = Vec::with_capacity(count);
@@ -1107,16 +1159,14 @@ async fn flush_batch(
     .bind(&auth_chains)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| SyncError::Storage(e.to_string()))?;
+    .map_err(flush_error)?;
 
     // Every entity of the batch is in content.deployments once this commits, so its failure
     // record goes in the same transaction: the retry worker never drops one earlier.
     crate::failed_deployments_store::remove_records(&mut *tx, &entity_ids).await?;
 
     if rows.is_empty() {
-        tx.commit()
-            .await
-            .map_err(|e| SyncError::Storage(e.to_string()))?;
+        tx.commit().await.map_err(flush_error)?;
         return Ok(dropped);
     }
 
@@ -1183,7 +1233,7 @@ async fn flush_batch(
         .bind(&cf_keys)
         .execute(&mut *tx)
         .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
+        .map_err(flush_error)?;
     }
 
     let mut ow_ids: Vec<i32> = Vec::with_capacity(rows.len());
@@ -1262,13 +1312,13 @@ async fn flush_batch(
     .bind(&ow_ptrs)
     .execute(&mut *tx)
     .await
-    .map_err(|e| SyncError::Storage(e.to_string()))?;
+    .map_err(flush_error)?;
 
     sqlx::query(RESOLVE_BATCH_DELETERS_SQL)
         .bind(&ow_ids)
         .execute(&mut *tx)
         .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
+        .map_err(flush_error)?;
 
     sqlx::query(
         r#"
@@ -1282,7 +1332,7 @@ async fn flush_batch(
     .bind(&ow_ids)
     .execute(&mut *tx)
     .await
-    .map_err(|e| SyncError::Storage(e.to_string()))?;
+    .map_err(flush_error)?;
 
     if !ap_pointers.is_empty() {
         sqlx::query(
@@ -1310,12 +1360,10 @@ async fn flush_batch(
         .bind(&ap_entity_types)
         .execute(&mut *tx)
         .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
+        .map_err(flush_error)?;
     }
 
-    tx.commit()
-        .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
+    tx.commit().await.map_err(flush_error)?;
     for e in entities
         .iter()
         .filter(|e| id_map.contains_key(e.entity_id.as_str()))
@@ -1378,6 +1426,12 @@ impl LiveSyncDeployer {
         files: Option<DownloadedFiles<'_>>,
     ) -> Result<(), SyncError> {
         let mut parsed = parse_entity_for_deploy(entity_data, entity_id, auth_chain)?;
+        if holds_nul(&parsed.entity_metadata) {
+            return Err(SyncError::DeploymentRejected(format!(
+                "{entity_id}: {}",
+                crate::write_deployer::UNSTORABLE_TEXT_MESSAGE
+            )));
+        }
         let verdict = self
             .verify_entity(entity_data, entity_id, auth_chain, SyncedContent::Fetched)
             .await?;
