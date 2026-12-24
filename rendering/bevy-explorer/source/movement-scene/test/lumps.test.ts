@@ -186,7 +186,7 @@ async function shown(burst: Burst, share: number, frame: number, dt = () => fram
 
 // A flight of three phases takes at least 5 frames, so a shorter life shows for 5 frames.
 test('a lump shows for as long as the life it draws, at 60 and at 30 fps', async () => {
-  const [min, max] = REFERENCE.dust.code.lifetime
+  const [min, max] = REFERENCE.dust.lifetime
   const random = seeded(6)
   for (const burst of [PUFF, RING]) {
     for (const [fps, mean] of [[60, 0.004], [30, 0.015]] as const) {

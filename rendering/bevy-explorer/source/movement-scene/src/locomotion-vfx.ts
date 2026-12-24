@@ -182,21 +182,21 @@ export class StepsAhead {
   private unheard: Taken[] = [];
   private takenAt = -Infinity;
 
-  // `heardTime` (s): when the foot of the `heard` step landed.
-  update(t: SoundTick, heard: Footstep | undefined, heardTime = t.time): Puff[] {
+  // `heard`: the step the sounds heard on this tick, with when its foot landed.
+  update(t: SoundTick, heard?: Taken): Puff[] {
     const steps: Puff[] = [];
     if (heard !== undefined) {
       // A taken step of the heard foot that lands within `near` of it is the same step, on any clip, because a clip
       // that changes before the foot lands moves the landing.
       const near = STEPS[t.gait].interval / 2;
-      const same = this.unheard.find((s) => s.foot === heard.foot && Math.abs(s.time - heardTime) < near);
+      const same = this.unheard.find((s) => s.foot === heard.foot && Math.abs(s.time - heard.time) < near);
       if (same === undefined && t.time - this.takenAt >= near) {
-        steps.push({ ...heard, landsIn: 0 });
+        steps.push({ src: heard.src, foot: heard.foot, landsIn: 0 });
         this.takenAt = t.time;
-        this.stepTime = Math.max(this.stepTime, heardTime);
+        this.stepTime = Math.max(this.stepTime, heard.time);
       }
       // steps that land before the heard one are never heard
-      const heardAt = same?.time ?? heardTime - near;
+      const heardAt = same?.time ?? heard.time - near;
       this.unheard = this.unheard.filter((s) => s.time > heardAt);
     }
     for (const { src, foot, time } of this.ahead(t)) {
@@ -229,7 +229,8 @@ export function soundsThenEffects(
   sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, controlled: boolean,
 ): string[] {
   const clips = sounds.update(t);
-  const taken = steps.update(t, sounds.heardStep, sounds.stepTime);
+  const heard = sounds.heardStep && { ...sounds.heardStep, time: sounds.stepTime };
+  const taken = steps.update(t, heard);
   const events = controlled ? { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding }
     : { jump: false, airJump: false, landing: false };
   vfx.update(t.time, events, controlled ? taken : []);

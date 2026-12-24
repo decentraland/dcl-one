@@ -6,7 +6,7 @@ import { Burst, LUMP_LIFE, LUMP_SCALE, LUMP_SPEED } from '../src/lumps'
 import { Key, REFERENCE } from './fixtures/reference-vfx'
 import { seeded } from './random'
 
-const EFFECTS = [['dust', PUFF, REFERENCE.dust.code], ['ring', RING, REFERENCE.airJumpRing.code]] as const
+const EFFECTS = [['dust', PUFF, REFERENCE.dust], ['ring', RING, REFERENCE.airJumpRing]] as const
 const near = (a: number, b: number, within: number, what: string) =>
   assert.ok(Math.abs(a - b) <= within, `${what}: ${a} against the reference's ${b}`)
 
@@ -41,7 +41,7 @@ test("a burst throws as many lumps as the reference's, as large, as fast and for
     assert.deepEqual([LUMP_SCALE.min, LUMP_SCALE.max], code.size)
     assert.equal(LUMP_SPEED, code.speed)
   }
-  assert.equal(DUST_INTERVAL, REFERENCE.dust.code.interval)
+  assert.equal(DUST_INTERVAL, REFERENCE.dust.interval)
 })
 
 test("a lump's phases end where the reference's curves have their keys, at the size and the way flown the curves give there", () => {
@@ -69,7 +69,7 @@ test("between its phases' ends a lump keeps close to the curves", () => {
 test("the lumps start and fly where the reference's do: the dust from a ball over an arc behind and to the right, the ring level all round", () => {
   const random = seeded(7)
   const draws = (burst: Burst) => Array.from({ length: 4000 }, () => ({ d: burst.direction(random), start: burst.start(random) }))
-  const { radius, arc } = REFERENCE.dust.code
+  const { radius, arc } = REFERENCE.dust
   const dust = draws(PUFF)
   for (const { d, start } of dust) {
     near(Vector3.length(d), 1, 1e-6, 'a unit vector')
@@ -86,7 +86,7 @@ test("the lumps start and fly where the reference's do: the dust from a ball ove
   for (const { d, start } of draws(RING)) {
     near(Vector3.length(d), 1, 1e-6, 'a unit vector')
     assert.equal(d.y, 0)
-    near(start, REFERENCE.airJumpRing.code.radius, 1e-6, "the ring's radius")
+    near(start, REFERENCE.airJumpRing.radius, 1e-6, "the ring's radius")
     quarters[(d.x > 0 ? 1 : 0) + (d.z > 0 ? 2 : 0)] += 1 / 4000
   }
   for (const share of quarters) near(share, 0.25, 0.03, 'all round')

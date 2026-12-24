@@ -19,6 +19,7 @@ import { initialVState } from '../src/vertical'
 import { DT, model, on, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
+import { movementTick } from './tracker'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
 const step = (src: string, foot: Foot = 'right'): Footstep => ({ src, foot })
@@ -349,7 +350,7 @@ test('a step taken ahead lands when its clip reaches the mark, one taken with it
   const [taken] = steps.update(soundTick(DT, walk, walk, left - 1.5 * DT), undefined)
   assert.equal(taken.foot, 'left')
   assert.ok(Math.abs(taken.landsIn - 1.5 * DT) < 1e-9, `${taken.landsIn}`)
-  assert.deepEqual(new StepsAhead().update(soundTick(1, walk, walk, 0.3), step(walk)), [puff(walk, 'right')])
+  assert.deepEqual(new StepsAhead().update(soundTick(1, walk, walk, 0.3), { ...step(walk), time: 1 }), [puff(walk, 'right')])
 })
 
 // The pose that the engine writes back to a foot's attached entity (Feet).
@@ -656,12 +657,8 @@ test('a frame of 100, 150 or 200 ms as the gait changes: a step taken ahead on t
 
 // A Movement tick that plays `src` at `time`, with the engine's last report of `played` at `at` s into it.
 function soundTick(time: number, src: string, played: string, at: number, start?: number): SoundTick {
-  return {
-    time, pose: { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false },
-    locomotion: { src, speed: 1, transitionSeconds: 0 }, fall: undefined, start,
-    played: { src: played, speed: 1, playbackTime: at, duration: CHARACTER_ANIMATOR.clips[played].length },
-    gait: src === LOCOMOTION.run ? 'run' : src === LOCOMOTION.jog ? 'jog' : 'walk', moveBlend: 2, jumpingOrFalling: false, newJump: false, height: 0, glideProp: GlideProp.CLOSED,
-  }
+  const clip = { src: played, speed: 1, playbackTime: at, duration: CHARACTER_ANIMATOR.clips[played].length }
+  return { ...movementTick(time, src, clip, start), gait: src === LOCOMOTION.run ? 'run' : src === LOCOMOTION.jog ? 'jog' : 'walk' }
 }
 
 test("a step taken on a clip the sounds leave unheard holds back no step of the clip after it on the same foot", () => {
@@ -686,7 +683,7 @@ test("a step taken on a clip the sounds leave unheard holds back no step of the 
   time += DT
   at += DT
   const heard = step(jog, 'right')
-  assert.deepEqual(steps.update(soundTick(time, jog, jog, at % CHARACTER_ANIMATOR.clips[jog].length), heard, time - (at - rightMark)),
+  assert.deepEqual(steps.update(soundTick(time, jog, jog, at % CHARACTER_ANIMATOR.clips[jog].length), { ...heard, time: time - (at - rightMark) }),
     [heard], 'the sounds hear it: it puffs with them')
 })
 
@@ -721,7 +718,7 @@ test("a step the sounds hear is not the other foot's step taken ahead, however n
   const heardTime = time - (at - rightMark)
   const near = STEPS.jog.interval / 2
   assert.ok(Math.abs(heardTime - leftMark) < near && time - takenAt >= near, 'the left step taken lands near the one heard')
-  assert.deepEqual(steps.update(soundTick(time, jog, jog, at % length), heard, heardTime), [heard], 'the right foot puffs with its sound')
+  assert.deepEqual(steps.update(soundTick(time, jog, jog, at % length), { ...heard, time: heardTime }), [heard], 'the right foot puffs with its sound')
 })
 
 test('a seeked clip the report names late counts its marks from its seek', () => {
@@ -801,7 +798,7 @@ test('a tick whose report reaches past two marks takes both, and takes neither a
   const tick = (frame: number, heard?: Footstep, since = 0) => {
     time += frame
     at += frame
-    puffs.push(steps.update(soundTick(time, run, run, at % length), heard, time - since))
+    puffs.push(steps.update(soundTick(time, run, run, at % length), heard && { ...heard, time: time - since }))
   }
   steps.update(soundTick(time, run, run, at), undefined)
   tick(DT)
@@ -880,7 +877,7 @@ test('a restart of the playing clip takes the steps the sounds hear, not those o
       const t = soundTick(time, walk, walk, at % length, start)
       sounds.update(t)
       if (sounds.heardStep !== undefined) heard.push(sounds.heardStep.foot)
-      puffed.push(...steps.update(t, sounds.heardStep, sounds.stepTime).map((s) => s.foot))
+      puffed.push(...steps.update(t, sounds.heardStep && { ...sounds.heardStep, time: sounds.stepTime }).map((s) => s.foot))
     }
     tick(late)
     tick(late + DT, start)
