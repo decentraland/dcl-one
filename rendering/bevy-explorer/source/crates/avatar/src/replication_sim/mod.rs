@@ -277,14 +277,14 @@ mod tests {
         let of = |urn: &str| Clip::of_urn(&EmoteUrn::new(urn).unwrap());
         assert_eq!(of("idle_male"), Some(Clip::Idle));
         assert_eq!(of("run"), Some(Clip::Run));
-        assert_eq!(
-            of(&format!(
+        for file in ["Jog", RUN] {
+            let urn = format!(
                 "urn:decentraland:off-chain:scene-emote:{}-{}-false",
                 content_hash("movement"),
-                content_hash("Jog")
-            )),
-            Some(Clip::Run)
-        );
+                content_hash(file)
+            );
+            assert_eq!(of(&urn), Some(Clip::Run), "{file}");
+        }
         assert_eq!(of("wave"), None);
     }
 }

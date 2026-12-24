@@ -231,7 +231,7 @@ fn play(
     let (mut source_display, mut observer_display) =
         displays(scenario.live_frame_clock, frames.fps, seed);
     // a step on a frame the weak sender does not render sounds on the next one it does
-    let mut step = None;
+    let (mut step, mut next_step) = (None, 0);
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if !sample_times {
         loopback = loopback.without_sample_times();
@@ -256,7 +256,7 @@ fn play(
         let now_ms = now * 1000.0;
         if now == source_t {
             let mut rendered = scenario.rendered(source_t);
-            step = rendered.step.or(step);
+            step = scenario.step_by(source_t, &mut next_step).or(step);
             if sender_frames.frame(now_ms) {
                 rendered.step = step.take();
                 if let Some(sent) = sender.frame(&rendered) {
@@ -452,6 +452,29 @@ mod tests {
         for seed in 1..=20 {
             assert_eq!(phases(false, seed), 1, "seed {seed}");
             assert_eq!(phases(true, seed), 4, "seed {seed}");
+        }
+    }
+
+    /// On the live frame clock, whose frames skip some of the script's exact ones and stand for
+    /// others twice, each foot that lands sounds once, through the tail too.
+    #[test]
+    fn each_step_sounds_once_on_the_live_clock() {
+        let held = crate::replication_sim::spec_run::timeline("s62")
+            .unwrap()
+            .held;
+        let scenario = Scenario::keys("s62", held);
+        for seed in 1..=20 {
+            let scenario = scenario.pressed(seed);
+            let landed: Vec<_> = scenario.frames.iter().filter_map(|f| f.step).collect();
+            let (mut display, _) = displays(true, 60.0, seed);
+            let (mut sounded, mut next, mut t) = (Vec::new(), 0, 0.0);
+            while t < scenario.duration + TAIL {
+                assert!(scenario.rendered(t).step.is_none());
+                sounded.extend(scenario.step_by(t, &mut next));
+                t = display.next(None);
+            }
+            assert!(landed.len() > 50, "seed {seed}: {}", landed.len());
+            assert_eq!(sounded, landed, "seed {seed}");
         }
     }
 

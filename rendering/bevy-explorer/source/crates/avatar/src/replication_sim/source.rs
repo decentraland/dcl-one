@@ -1224,16 +1224,14 @@ impl Scenario {
     /// The source's frame as its client renders it at `t`; past the script it stands as it ended.
     /// On a live client's frame clock the player moves by the frame's own length, so it stands on
     /// its path where `t` finds it, not where the exact frame would, and the movement scene's clip
-    /// comes a frame ahead of the velocity it goes with ([`Self::clip_ahead`]).
+    /// comes a frame ahead of the velocity it goes with ([`Self::clip_ahead`]). It carries no step:
+    /// the client takes each once ([`Self::step_by`]).
     pub fn rendered(&self, t: f64) -> SourceFrame {
         let last = self.frames.len() - 1;
-        let i = ((t / SOURCE_FRAME).round().max(0.0) as usize).min(last);
+        let i = self.frame_at(t);
         let mut frame = self.frames[i].clone();
         frame.t = t;
-        if i > last {
-            // a step sounds once, not on each frame the last one stands for
-            frame.step = None;
-        }
+        frame.step = None;
         if self.live_frame_clock {
             Self::clip_ahead(&mut frame, &self.frames[(i + 1).min(last)]);
             let f = (t / SOURCE_FRAME).clamp(0.0, last as f64);
@@ -1246,6 +1244,22 @@ impl Scenario {
             frame.terrain = from.terrain.lerp(to.terrain, share);
         }
         frame
+    }
+
+    /// The index of the exact frame the client's frame at `t` stands for, the last past the script.
+    fn frame_at(&self, t: f64) -> usize {
+        ((t / SOURCE_FRAME).round().max(0.0) as usize).min(self.frames.len() - 1)
+    }
+
+    /// The step the client's frame at `t` sounds, if a foot landed on the exact frames from `next`
+    /// up to the one it stands for; `next` then moves past them. A live client's frames slide over
+    /// the exact ones, so they skip some and stand for others twice, and past the script they all
+    /// stand for the last: each step still sounds once.
+    pub fn step_by(&self, t: f64, next: &mut usize) -> Option<Gait> {
+        let past = (self.frame_at(t) + 1).max(*next);
+        let landed = &self.frames[*next..past];
+        *next = past;
+        landed.iter().rev().find_map(|frame| frame.step)
     }
 
     /// Give `frame` what the movement scene asks of its avatar with `next`, the frame after it: a
