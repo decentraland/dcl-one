@@ -114,7 +114,6 @@ struct CaseRecord {
     /// Five seconds at rest on the steady path, before the script and its faults.
     idle_wire: Traffic,
     /// Frame intervals in the inserted rest must not raise the measured script frame rate.
-    #[serde(skip)]
     idle_span: (f64, f64),
     wire: Traffic,
     /// Client flows each link saw begin from the connection made for this case to its end.
@@ -557,9 +556,7 @@ impl Rig {
                 name: "sender",
                 frames: recordings.a.frames.len() as u64,
                 recorded: recordings.a.recorded,
-                fps: recordings
-                    .a
-                    .fps(|frame| in_none(frame, &idle) && in_none(frame, &slowed)),
+                fps: measured_fps(&recordings.a, &idle, &slowed),
                 slowed: !slowed.is_empty(),
                 dropped: recordings.a.dropped,
                 flows: flows(|pair| pair.a, Direction::Uplink),
@@ -569,7 +566,7 @@ impl Rig {
                 name: "observer",
                 frames: recordings.b.frames.len() as u64,
                 recorded: recordings.b.recorded,
-                fps: recordings.b.fps(|frame| in_none(frame, &idle)),
+                fps: measured_fps(&recordings.b, &idle, &[]),
                 slowed: false,
                 dropped: recordings.b.dropped,
                 flows: flows(|pair| pair.b, Direction::Downlink),
@@ -651,6 +648,10 @@ async fn while_draining(
             ended = &mut work => return ended.and(draining.await),
         }
     }
+}
+
+fn measured_fps(recording: &Recording, idle: &[(f64, f64)], slowed: &[(f64, f64)]) -> Option<f64> {
+    recording.fps(|frame| in_none(frame, idle) && in_none(frame, slowed))
 }
 
 /// Whether no part of `frame` was drawn in one of `spans`.
@@ -960,12 +961,7 @@ async fn play_case(
     tokio::time::sleep(Duration::from_secs(5)).await;
     let idle_wire = snapshots(links)?.bandwidth_since(idle_start)?;
     let idle_span = (resting, wall_ms());
-    // A long scripted hold can allow a reconnect, but the idle path never has a hold.
-    let after_idle = flows(links);
-    ensure!(
-        before_idle.a == after_idle.a && before_idle.b == after_idle.b,
-        "idle: client flows changed from {before_idle:?} to {after_idle:?}"
-    );
+    check_idle_flows(before_idle, flows(links))?;
     check_sessions(clients).await?;
     let (start, observer) = tokio::try_join!(position(a), position(b))?;
     let off = (start[0] - track.start[0]).hypot(start[2] - track.start[2]);
@@ -1036,6 +1032,15 @@ async fn play_case(
 
 fn session_fps(fps: f64) -> String {
     format!("/session_graphics fps {fps}")
+}
+
+// A long scripted hold can allow a reconnect, but the idle path never has a hold.
+fn check_idle_flows(before: Pair<u64>, after: Pair<u64>) -> Result<()> {
+    ensure!(
+        before.a == after.a && before.b == after.b,
+        "idle: client flows changed from {before:?} to {after:?}"
+    );
+    Ok(())
 }
 
 async fn check_sessions(clients: &Pair<impl Console>) -> Result<()> {
@@ -1415,6 +1420,7 @@ mod tests {
                 after: Duration::ZERO,
                 tap: Duration::ZERO,
             };
+            let start_flows = flows(&links);
             let record = play_case(
                 &played,
                 name,
@@ -1428,6 +1434,8 @@ mod tests {
             .unwrap();
             assert_eq!((record.flows.a, record.flows.b), (1, 1), "{name}");
             assert!(record.idle_span.1 > record.idle_span.0);
+            // Both clients authenticated again. A rest spanning that handshake must fail.
+            assert!(check_idle_flows(start_flows, flows(&links)).is_err());
             for idle in [record.idle_wire.a, record.idle_wire.b] {
                 assert!(idle.duration_seconds >= 5.0);
                 assert_eq!(idle.uplink.packets, 0, "the handshake preceded idle");
@@ -1566,7 +1574,11 @@ mod tests {
         };
         // the answer that ends the span comes inside the last slow frame
         let span = [(2001.0, 9990.0)];
-        let fps = recording.fps(|frame| in_none(frame, &span)).unwrap();
+        let idle = [(0.0, 1999.0), (10001.0, 12000.0)];
+        let fps = measured_fps(&recording, &[], &span).unwrap();
+        let script = measured_fps(&recording, &idle, &[]).unwrap();
+        assert!((script - 15.0).abs() < 1e-6);
+        assert_eq!(measured_fps(&recording, &idle, &span), None);
         assert!((fps - 60.0).abs() < 1e-6, "{fps}");
         // the marks begin later than the slow frames do
         let marked = recording.fps(|frame| in_none(frame, &[(7000.0, 9990.0)]));

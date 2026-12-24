@@ -73,15 +73,14 @@ pub struct Client {
     pub frames: u64,
     /// Frames the client says it recorded, from the footer.
     pub recorded: Option<u64>,
-    /// Frames drawn a second while nothing slowed the client down; `None` when that was less than
-    /// a second.
+    /// Frames per second outside idle samples and scripted slowdowns. At least a second must count.
     pub fps: Option<f64>,
     /// Whether a case slowed the client down.
     pub slowed: bool,
     /// Lines the recorder dropped because nobody drained them; absent, it wrote no footer.
     pub dropped: Option<u64>,
     pub flows: Vec<Flows>,
-    /// Its Pulse traffic in each case.
+    /// Its Pulse traffic during each idle interval and script.
     pub wire: Vec<(String, WireBandwidth)>,
 }
 

@@ -107,7 +107,8 @@ A load that fails is kept in `attempts/` and repeated, three times unless `--att
   `b.jsonl` is what the observer saw of the sender.
 - `meta.json`: the revisions of both clients and the server, the seed, every mark with its wall
   clock time, and for each case its networks, distance, how late the keys arrived and when each
-  direction key was down (`keys`), idle traffic (`idleWire`), script traffic (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
+  direction key was down (`keys`), idle traffic (`idleWire`), its start and end in wall-clock
+  milliseconds (`idleSpan`), script traffic (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
   60 s). A case runs from the mark `k=<case>` to `k=<case>:done`, repeats of a hold are
   `k=<case>#0` to `#2`, and `done` ends a whole load.
 - `clients-0/`: the logs of the clients.
