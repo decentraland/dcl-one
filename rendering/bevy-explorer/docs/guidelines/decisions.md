@@ -73,17 +73,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
-  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
-  reached, so Auto always means the same sky and never carries on from the hour picked.
+  override is kept for a scene. The realm's fixed time (`configurations.skybox.fixedHour` in
+  its `/about`, in seconds since midnight despite its name; a negative one means none) holds the
+  sky the same way where the scene sets no time: it locks the menu, and with the setting on a
+  time the player stops the clock at wins until the next landing on a realm that fixes one.
+  In the Unity client the realm's time cannot be overridden; here the setting covers it as it
+  covers a scene's, so that one rule says when the player may take the sky. The day cycle follows
+  UTC, a day every two hours from midnight, so that players see the same sky, in the Unity client
+  too. The clock reads it every frame instead of counting frames, which would fall behind
+  whenever a long one is cut short. A benchmark run (`--autopilot`) and the scene test runner
+  keep a cycle of their own from 10:00, so that runs compare under the same sun. The cycle keeps
+  its time while the clock is stopped or set elsewhere: turning Auto on (`/time --day-cycle`)
+  skips the sky to the time the cycle has reached, so Auto always means the same sky and never
+  carries on from the hour picked.
   `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
   Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
   scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
   sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
   exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
   that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
-  time comes after the scene's, wins only over a running clock and never locks the menu: a
-  portable follows the player everywhere, so the player's own stopped time beats it.
+  time comes after the scene's and the realm's, wins only over a running clock and never locks
+  the menu: a portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for

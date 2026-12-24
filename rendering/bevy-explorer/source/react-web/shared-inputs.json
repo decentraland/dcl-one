@@ -14662,7 +14662,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "070ba4841aefb60fb019dd9c482dbc29e860b2bcd8723f21c808c90dd5b06366"
+      "sha256": "84014612ae91834694b8f37ca22c5e403bbad23788167cef758c1adbcb3664e3"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -15063,7 +15063,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "463a4af97892f1706970ac84cf9498d7bd8524cca039da0f34346b51a7361fb2"
+      "sha256": "4f1d91471fb44eedd45093454b7dd229504493824d8655401611a47d94c8f219"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -15179,7 +15179,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/host/host.ts",
-      "sha256": "f441ab1993500977d5fc7f84c97555aa4c36a04c18a89d55f76b67cfd90d9e42"
+      "sha256": "1eba5e70c2ff5731108e86b091f3cc904afe891fb09861fdf8e99b55cc0b2722"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/sign.ts",
@@ -18615,7 +18615,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/SkyboxTime.tsx",
-      "sha256": "6a71f701ccad9e0efee4e45c2ae20acf7e131da53ec09a75f1886f1af4ebe8ee"
+      "sha256": "bc4f9681e49c8b9040f49c4ce0ce38c43ae7c7c8f06491e55d18f5cbeedef83c"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/icons.tsx",
@@ -18867,7 +18867,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "6c3e2cee8d1bbd7a098229559d7083c9624e29a5d4d117726aec3b1e1887bd27"
+      "sha256": "ba38d65e08bd6044d95d25c9e2084bab6173faf8080f7ccad9c1a2d42f56524f"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
