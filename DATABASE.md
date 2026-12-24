@@ -14335,6 +14335,24 @@ generation-backed tokens with `DELETE FROM social.voice_socket WHERE token
 IN (SELECT token FROM social.voice_socket_owner)` before leaving the fleet on old binaries. Leave the additive
 schema in place. Never clear live memberships to force cancellation.
 
+## Reported token check workload
+
+`shop::reported` refuses a new sale, offer or rental of a token reported as
+stolen. The tokens are a file of the crate, held in memory; an Estate is
+reported while it holds a reported parcel, which only the LAND index knows.
+
+- **Read:** one `EXISTS` over `land_authz.estate_land` by its primary key
+  (`land_token_id`, the 11 reported parcels) filtered by `estate_token_id`,
+  on the published snapshot (`ready_snapshot`), whose transaction ends with
+  the read. It runs only when a signed trade, a MANA quote, a rental
+  listing or a card purchase names an Ethereum Estate; any other token
+  reads nothing. It writes nothing.
+- **Invariants:** an index that can't answer (a stale or missing
+  publication, another registry, a failed read) is unknown and refuses the
+  Estate with a 503, never a pass. A database without a LAND cursor (a node
+  that doesn't run the index) has no parcels to read: only the list applies. A parcel that joined an Estate past the published block is
+  not seen until the next fold.
+
 ## Estate data documents workload
 
 `land_authz.estate_data_event` (`schemas/33_land_authz.sql`) holds the

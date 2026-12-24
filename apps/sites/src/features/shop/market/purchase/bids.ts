@@ -116,6 +116,9 @@ export class OfferMismatchError extends Error {
   }
 }
 
+/** What the bidder reads when their offer can't be confirmed as the one they signed. */
+export const OFFER_UNCONFIRMED_TEXT = "We couldn't confirm that this is the offer you signed. Refresh to check it again.";
+
 /**
  * The signed offer isn't the one its row shows any more (another amount, date, token or signature under the same id), or
  * can't be shown exactly or checked: found while its cancellation is prepared, before anything is confirmed or asked of the
@@ -124,7 +127,7 @@ export class OfferMismatchError extends Error {
 export class OfferChangedError extends Error {
   override name = "OfferChangedError";
   constructor() {
-    super("We couldn't confirm that this is the offer you signed. Refresh to check it again.");
+    super(OFFER_UNCONFIRMED_TEXT);
   }
 }
 

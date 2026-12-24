@@ -2055,6 +2055,53 @@ async fn a_signed_mainnet_listing_cannot_use_sepolia_registry_rights() {
     ));
 }
 
+/// An Estate holding a reported parcel can't be offered for rent, nor can the
+/// parcel itself; the Estate can once the parcel leaves it.
+#[tokio::test]
+async fn an_estate_holding_a_reported_parcel_is_not_listed_for_rent() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let parcel = crate::reported::a_reported_parcel();
+    let w = wallet();
+    publish_land(&pool).await;
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id) VALUES ('rentals','ethereum',0,100,100,timezone('UTC',now()),true,1)")
+        .execute(&pool).await.unwrap();
+    transfer(&pool, ESTATE, "7", &w.address, 1, 1_600_000_000).await;
+    sqlx::query("INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) VALUES ($1::text::numeric, 7, 2, 0), (5, 7, 2, 1)")
+        .bind(&parcel).execute(&pool).await.unwrap();
+    let state = state_over(pool.clone(), Some(market()), true);
+    let path = "/v1/rentals-listings";
+    let post = async |contract: &str, token: &str| {
+        let mut body = creation(token, "");
+        body.contract_address = contract.into();
+        body.signature = sign_listing(&w, &body).await;
+        send(
+            router(state.clone()),
+            "POST",
+            path,
+            signed_headers(&w, "post", path).await,
+            Some(creation_json(&body)),
+        )
+        .await
+    };
+    for (contract, token) in [(ESTATE, "7"), (LAND, parcel.as_str())] {
+        let (status, _, out) = post(contract, token).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+        assert_eq!(
+            out["message"],
+            crate::reported::Refusal::Reported.to_string()
+        );
+    }
+    sqlx::query("DELETE FROM land_authz.estate_land WHERE land_token_id = $1::text::numeric")
+        .bind(&parcel)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, out) = post(ESTATE, "7").await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+}
+
 #[tokio::test]
 async fn an_estate_reads_its_members_size_and_proximity() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
