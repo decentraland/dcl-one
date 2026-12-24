@@ -21,7 +21,8 @@ from the web Shop's pages.
 Only for a wearable or emote on Polygon (`emailTradingToken` in
 [`access-rule.ts`](../../library/shop/market/access-rule.ts)), of a collection a
 Decentraland factory deployed, and only over a listing the account signed on an
-off-chain Marketplace, in MANA. An offer is one signed on the chain's current
+off-chain Marketplace, in MANA. A listing priced in dollars can also be removed,
+but its price can't be changed. An offer is one signed on the chain's current
 Marketplace, for one use and with no conditions; an offer made on an older
 contract, or by a wallet whose signature can't be recovered (a contract wallet),
 stays with web3 wallets. A step the relay doesn't take is a failure,
@@ -121,7 +122,8 @@ operation, and one that comes back late is discarded. The screen says what
 happened:
 
 - Nothing sent yet: nothing was listed. A price change says the item is still
-  for sale at its current price, when this attempt read that listing on sale.
+  for sale at its current price, when this attempt read that listing on sale and
+  its own date is still ahead.
 - The permission went through: it stays on, and the same holds.
 - The old listing came down: it stays down, nothing new is listed, and the
   screen points to My items for any other listings.

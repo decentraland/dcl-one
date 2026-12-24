@@ -893,17 +893,35 @@ pub(super) fn nft_leg_backed_sql(now_p: &str, eth: i64, matic: i64, fresh: bool)
     )
 }
 
+#[derive(Clone, Copy)]
+enum RankedMints {
+    All,
+    ByCategory,
+}
+
 /// An item order of `t` (sending `sent_contract`'s item `item_num`) is
 /// signed by the item's creator and sold through one of the collection's
 /// minters, on the trade's chain (testnets: verified collections only).
-fn item_order_checks_sql(sent_contract: &str, item_num: &str, items_only: bool) -> String {
+fn item_order_checks_sql(
+    sent_contract: &str,
+    item_num: &str,
+    ranked: Option<RankedMints>,
+) -> String {
     use super::chain_walk::ChainNet;
     // The primary arm already filters on the order type. A redundant OR
     // prevents PostgreSQL from planning these EXISTS checks as semi-joins.
-    let guard = if items_only {
+    let guard = if ranked.is_some() {
         ""
     } else {
         "t.type <> 'public_item_order' OR "
+    };
+    // On broad pages a collection can back many mints. OFFSET 0 lets
+    // PostgreSQL hash the minter rows once instead of probing the collection
+    // index for every order. Keep indexed lookups available for narrow reads.
+    let collections = if matches!(ranked, Some(RankedMints::All)) {
+        "(SELECT network, contract_address, chain_id, testnet_verified, minters FROM shop.collections OFFSET 0)"
+    } else {
+        "shop.collections"
     };
     let mainnet = format!(
         "t.chain_id IN ({}, {})",
@@ -917,7 +935,7 @@ fn item_order_checks_sql(sent_contract: &str, item_num: &str, items_only: bool) 
                  AND ci.chain_id = t.chain_id AND ({mainnet} OR ci.testnet_verified) \
                  AND ci.item_id = {item_num} AND lower(ci.creator) = lower(t.signer))) \
          AND ({guard}EXISTS ( \
-               SELECT 1 FROM shop.collections mc \
+               SELECT 1 FROM {collections} mc \
                WHERE mc.network = lower(t.network) AND mc.contract_address = lower({sent_contract}) \
                  AND mc.chain_id = t.chain_id AND ({mainnet} OR mc.testnet_verified) \
                  AND lower(t.contract) = ANY(mc.minters)))"
@@ -1387,7 +1405,7 @@ struct TradeScope<'a> {
     /// holds, with its predicate verbatim ([`OFFER_ITEM_LEGS`]).
     accepted: bool,
     /// Only ranked sale pages opt into reordering the item checks.
-    ranked_page: bool,
+    ranked_mints: Option<RankedMints>,
 }
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
@@ -1489,12 +1507,13 @@ fn unified_trades_live_kind_sql(
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
-    let ranked_items =
-        sells.ranked_page && matches!(listing_type, Some(super::shop::ShopListingType::Primary));
+    let ranked_items = sells
+        .ranked_mints
+        .filter(|_| matches!(listing_type, Some(super::shop::ShopListingType::Primary)));
     // The ranked primary arm can visit every mint. OFFSET 0 keeps PostgreSQL
     // from inlining the same regex and cast into the validity check, creator
     // lookup and projected item key. A missing or invalid ID still yields NULL.
-    let (parse_item, item_num) = if ranked_items {
+    let (parse_item, item_num) = if ranked_items.is_some() {
         (
             format!("CROSS JOIN LATERAL (SELECT {item_num} AS item_num OFFSET 0) parsed "),
             "parsed.item_num",
@@ -1649,7 +1668,7 @@ fn unified_trades_legs_sql(
             "t.received_asset_id",
             "t.token_num, t.nft_present, t.nft_owner, t.nft_transferred_block"
         ),
-        item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num", false),
+        item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num", None),
         reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
 }
@@ -3057,7 +3076,11 @@ fn ranked_sale_trades(b: &mut Builder, f: &CatalogFilters, now: &str, since: &st
         now,
         since,
         TradeScope {
-            ranked_page: true,
+            ranked_mints: Some(if category.is_some() {
+                RankedMints::ByCategory
+            } else {
+                RankedMints::All
+            }),
             ..TradeScope::default()
         },
         &reads,
@@ -3776,14 +3799,45 @@ pub async fn on_sale_item(
     ]
     .map(|(key, value)| (key.to_string(), value));
     let filters = parse_catalog_filters(&pairs).map_err(IntoResponse::into_response)?;
+    Ok(sale_page(state, &filters)
+        .await?
+        .into_iter()
+        .next()
+        .filter(|item| !item.name.trim().is_empty()))
+}
+
+/// Those of the items `ids` (`<contract>-<itemId>`, at most
+/// [`MAX_PAGE_LIMIT`]) their creator sells now, minted by the store or
+/// through an open v3 order: what `/v2/catalog?isOnSale=true&onlyMinting=true`
+/// answers for them. A resale is not one. Fails as [`on_sale_item`] does.
+pub async fn items_sold_by_creator(
+    state: &MarketplaceState,
+    ids: Vec<String>,
+) -> Result<Vec<CatalogItem>, Response> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut filters = parse_catalog_filters(&[]).map_err(IntoResponse::into_response)?;
+    filters.first = Some(MAX_PAGE_LIMIT);
+    filters.is_on_sale = Some(true);
+    filters.only_minting = true;
+    filters.ids = ids;
+    sale_page(state, &filters).await
+}
+
+/// The v2 catalogue's page of `filters`, for a reader inside the node.
+async fn sale_page(
+    state: &MarketplaceState,
+    filters: &CatalogFilters,
+) -> Result<Vec<CatalogItem>, Response> {
     let mut read = catalogue::preflight(
         state,
         Purpose::Priced,
         &[Mirror::Items],
-        Some(network.graph()),
+        filters.network.map(Network::graph),
     )
     .await?;
-    let scope = catalog_scope(state, &mut read, &filters, true).await?;
+    let scope = catalog_scope(state, &mut read, filters, true).await?;
     let networks: Vec<_> = scope
         .nets
         .iter()
@@ -3796,21 +3850,19 @@ pub async fn on_sale_item(
             .await
             .map_err(|error| error.into_response(super::readers::index_read_error))?;
     }
-    // The filters are fixed, so a failed statement is the database's fault,
-    // never the request's: answered as an index read (503 or 500), not 400.
+    // The filters are the node's own, so a failed statement is the database's
+    // fault, never the request's: answered as an index read (503 or 500), not
+    // 400.
     let (items, _) = fetch_page_answering(
         state,
         &mut read,
-        &filters,
+        filters,
         true,
         Some(&scope),
         super::readers::index_read_error,
     )
     .await?;
-    Ok(items
-        .into_iter()
-        .next()
-        .filter(|item| !item.name.trim().is_empty()))
+    Ok(items)
 }
 
 async fn catalog_inner(
@@ -5220,6 +5272,16 @@ mod tests {
         assert!(items.contains("t.type = 'public_item_order'"));
         assert!(items.contains("lower(ci.creator) = lower(t.signer)"));
         assert!(items.contains("lower(t.contract) = ANY(mc.minters)"));
+        let minters = "FROM shop.collections OFFSET 0) mc";
+        assert!(items.contains(minters));
+        assert!(!nfts.contains(minters));
+        let filtered = CatalogFilters {
+            wearable_category: Some("hat".into()),
+            ..Default::default()
+        };
+        let filtered = ranked_sale_trades(&mut Builder::new(), &filtered, "$1", "$2");
+        assert!(!filtered.contains(minters));
+        assert!(filtered.contains("FROM shop.collections mc"));
         let parse = uint_or_null("sent_item.item_id");
         assert_eq!(items.matches(&parse).count(), 1);
         assert!(nfts.contains(&parse));
@@ -5231,6 +5293,7 @@ mod tests {
         let ordinary =
             unified_trades_cte_for_listing("$1", "$2", None, None, Some(&|_| "TRUE".into()));
         assert_eq!(ordinary.matches(guard).count(), 4);
+        assert!(!ordinary.contains(minters));
     }
 
     #[test]
@@ -5761,6 +5824,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(open_item_orders().await, None);
+        {
+            let _live = super::super::trade_listing::test_support::reads_on(false);
+            let mut read = catalogue::begin_unchecked(&state).await;
+            let (page, total) = fetch_page(&state, &mut read, &filters, true, Some(&scope))
+                .await
+                .unwrap();
+            assert!(page.is_empty());
+            assert_eq!(total, 0);
+        }
 
         for id in &ids {
             sqlx::query("DELETE FROM shop.trades WHERE id = $1::uuid")

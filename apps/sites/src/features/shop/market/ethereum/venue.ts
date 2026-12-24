@@ -8,10 +8,11 @@ import { keccak256, parseAbi, type Abi, type Hex } from "viem";
 import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
-import { ASSET_TYPE } from "@shop/market/lib/intentParts";
+import { RENTALS_ABI } from "@shop/land/rentalsAbi";
+import { ASSET_TYPE, ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
-import { actionCall, type EthereumAction } from "@shop/market/lib/ethereumActions";
+import { actionCall, type EthereumAction, type RentedAsset } from "@shop/market/lib/ethereumActions";
 import { OFFERS_CEILING, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
 import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
 import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
@@ -432,6 +433,7 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
       case "action":
         return await actionState(venue.action, {
           signed: (marketplace, trade) => venueState({ kind: "cancel", marketplace, trade }, account, chainId, block, sleep),
+          rented: (asset) => rentedAssetAt(asset, chainId, block, sleep),
           allowed: ({ owner, collection, marketplace }) => at({ address: collection, abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner, marketplace] }) as Promise<boolean>,
           offer: async ({ marketplace, token, price, trade }) => {
             const mana = (functionName: "balanceOf" | "allowance", args: readonly unknown[]) => at({ address: ethereumMana(chainId), abi: ERC20_ABI, functionName, args }) as Promise<bigint>;
@@ -452,6 +454,13 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
   } catch {
     return { kind: "unknown" };
   }
+}
+
+/** What the Rentals contract says of a LAND or an Estate at `block`: who rents it out, null for nobody, until when, and the index `lessor` signs its listings at. */
+export async function rentedAssetAt({ contract, tokenId, lessor }: Pick<RentedAsset, "contract" | "tokenId" | "lessor">, chainId: EthereumChainId, block: bigint, sleep: Sleep) {
+  const read = (functionName: string, args: readonly unknown[]) => onceBlockIsThere(() => callAt(chainId, block, { address: landNetwork(chainId).rentals, abi: RENTALS_ABI, functionName, args } as never), sleep);
+  const [held, index, time] = (await Promise.all([read("getRental", [contract, tokenId]), read("getAssetIndex", [contract, tokenId, lessor]), onceBlockIsThere(() => blockTime(chainId, block), sleep)])) as readonly [readonly [string, string, bigint], bigint, bigint];
+  return { lessor: held[0].toLowerCase() === ZERO_ADDRESS ? null : held[0].toLowerCase(), until: held[2], index, time };
 }
 
 /**

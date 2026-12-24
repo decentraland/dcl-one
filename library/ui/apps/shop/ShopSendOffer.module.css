@@ -15,9 +15,14 @@
   }
 
   .form {
+    outline: none;
     display: flex;
     flex-direction: column;
     gap: var(--dcl-space-16);
+  }
+
+  .form[hidden] {
+    display: none;
   }
 
   /* A field's error grows its column only: the other keeps its place at the top. The dark scheme draws the browser's
@@ -70,13 +75,81 @@
     color: var(--dcl-text-primary);
   }
 
-  .approval svg {
+  .approval strong svg {
     vertical-align: -0.2em;
   }
 
-  .approval a {
-    color: inherit;
-    text-decoration: underline;
+  /* An offer on its way, as the Ethereum send dialog draws one: what to do now under the spinner, then the steps in a
+     box. It takes the focus only to keep it in the dialog, so it draws no ring. */
+  .sending {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+    outline: none;
+  }
+
+  .now {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-8);
+    align-items: center;
+    text-align: center;
+  }
+
+  .nowLead {
+    composes: text68656164696e672f35 from '../../foundations/typography/text-styles.module.css';
+    margin: var(--dcl-space-8) 0 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .steps {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    margin: 0;
+    padding: var(--dcl-space-16);
+    border-radius: var(--dcl-radius-lg);
+    background: var(--dcl-transparencies-black-20);
+    list-style: none;
+  }
+
+  .step {
+    display: flex;
+    gap: var(--dcl-space-12);
+    align-items: flex-start;
+  }
+
+  .stepMark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    height: 24px;
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .step[data-state='done'] .stepMark {
+    color: var(--dcl-feedback-success);
+  }
+
+  .stepText {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .stepLabel {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .step[data-state='current'] .stepLabel {
+    color: var(--dcl-text-primary);
+    font-weight: 600;
+  }
+
+  .stepDetail {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
   }
 
   .price {
@@ -92,6 +165,7 @@
   }
 
   .sent {
+    outline: none;
     display: flex;
     flex-direction: column;
     gap: var(--dcl-space-16);

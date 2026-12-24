@@ -4,11 +4,11 @@
 // offers and Continue shopping, one under the other on a phone. Two differences from the design: Cancel beside Send
 // offer, as the Shop's other dialogs have it, and the amount on Send offer, since an email account signs without being
 // asked again; and what the page
-// it replaces also showed, a notice above the item (the network, an earlier offer), the write's progress, and a message
-// in place of the fields when the buyer can't offer. The caller owns the offer, the balance and the write; this only
+// it replaces also showed, a notice above the item (the network, an earlier offer), the steps of an offer being sent, and
+// a message in place of the fields when the buyer can't offer. The caller owns the offer, the balance and the write; this only
 // draws them.
 
-import { useId, type MouseEventHandler, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type MouseEventHandler, type ReactNode } from 'react'
 
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
@@ -18,6 +18,9 @@ import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { Modal } from '../../components/Modal/Modal'
 import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
+import { Spinner } from '../../components/Spinner/Spinner'
+import { GeneralCheck, GeneralTime } from '../../foundations/icons/general'
+import { ShopContractLink } from './ShopContractLink'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import illustrationSuccess from './assets/modal/illustration-success.png'
 import { fitsManaAction, ShopManaAction } from './ShopManaAction'
@@ -61,6 +64,23 @@ export type ShopSendOfferApproval = {
  */
 export type ShopSendOfferEthereum = { kind: 'covered' } | ({ kind: 'pays' } & Omit<ShopEthereumFundsCheckProps, 'feeOnly'>)
 
+/** One of the steps an offer takes: `current` is the one under way, or waiting for the buyer in their wallet. */
+export type ShopSendOfferSendStep = {
+  id: string
+  label: ReactNode
+  /** Under the label, such as the contract an approval is for. */
+  detail?: ReactNode
+  state: 'waiting' | 'current' | 'done'
+}
+
+/** An offer on its way. */
+export type ShopSendOfferSending = {
+  /** What happens now, or what the buyer has to do for it, such as "Sign the offer in your wallet." */
+  lead: string
+  /** Every step of it, in order; left out when it has only the one the lead says. */
+  steps?: readonly ShopSendOfferSendStep[]
+}
+
 export type ShopSendOfferStep =
   | {
       /** The price and the expiration date, then Send offer. */
@@ -82,10 +102,10 @@ export type ShopSendOfferStep =
       expiryNote?: string
       /** An email account's offer on Ethereum: what it needs, under the fields. */
       ethereum?: ShopSendOfferEthereum
-      /** The write's progress or failure, or what the form still waits for, under the fields. */
+      /** The write's failure, or what the form still waits for, under the fields. */
       status?: ReactNode
-      /** A write is running: the fields and the close button wait. */
-      busy?: boolean
+      /** The offer is being sent: this takes the fields' place, and the dialog can't be closed. */
+      sending?: ShopSendOfferSending
       /**
        * The MANA that Send offer sends, whole, such as "2,500"; left out while there is none. The button says it, or a line
        * over the buttons when it is too long to fit there.
@@ -120,11 +140,63 @@ export type ShopSendOfferProps = {
   onClose: () => void
 }
 
+const STEP_SAYS = { waiting: 'Not started', current: 'In progress', done: 'Done' } as const
+
+/** The offer on its way. It takes the focus from the field or button the offer was sent with, which are off meanwhile. */
+function Sending({ lead, steps }: ShopSendOfferSending) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => ref.current?.focus(), [])
+  return (
+    <div ref={ref} className={styles.sending} tabIndex={-1} role="group" aria-label="Sending your offer">
+      <div className={styles.now}>
+        <Spinner variant="thick" size={40} aria-hidden />
+        <p className={styles.nowLead} role="status">
+          {lead}
+        </p>
+        <p className={styles.note}>Keep this open until your offer is sent.</p>
+      </div>
+      {steps?.length ? (
+        <ol className={styles.steps}>
+          {steps.map(({ id, label, detail, state }) => (
+            <li key={id} className={styles.step} data-step={id} data-state={state} aria-current={state === 'current' ? 'step' : undefined}>
+              <span className={styles.stepMark} role="img" aria-label={STEP_SAYS[state]}>
+                {state === 'done' ? (
+                  <GeneralCheck size={20} aria-hidden="true" focusable="false" />
+                ) : state === 'current' ? (
+                  <Spinner variant="light" size={20} aria-hidden />
+                ) : (
+                  <GeneralTime size={20} aria-hidden="true" focusable="false" />
+                )}
+              </span>
+              <span className={styles.stepText}>
+                <span className={styles.stepLabel}>{label}</span>
+                {detail ? <span className={styles.stepDetail}>{detail}</span> : null}
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </div>
+  )
+}
+
 /** The offer dialog: `form` while the buyer sets it, `message` when they can't, `sent` once it is out. */
 export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSendOfferProps) {
   const formId = useId()
   const amountId = useId()
   const termsId = useId()
+  const isSending = step.kind === 'form' && !!step.sending
+  const wasSending = useRef(false)
+  const outcome = useRef<HTMLElement | null>(null)
+  const setOutcome = (element: HTMLElement | null) => {
+    outcome.current = element
+  }
+  // What was sent took the focus with it: unless the caller put it back, the form or the sent offer
+  // takes it.
+  useEffect(() => {
+    if (wasSending.current && !isSending && document.activeElement === document.body) outcome.current?.focus()
+    wasSending.current = isSending
+  }, [isSending])
   if (step.kind === 'sent')
     return (
       <Modal
@@ -141,19 +213,19 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           </Button>
         ]}
       >
-        <div className={styles.sent} role="status">
+        <div ref={setOutcome} tabIndex={-1} className={styles.sent} role="status">
           <img className={styles.illustration} src={illustrationSuccess} alt="" width={64} height={64} />
           <p className={styles.text}>Your offer has been sent successfully! You can find your bid in your offers.</p>
         </div>
       </Modal>
     )
-  const busy = step.kind === 'form' && !!step.busy
+  const sending = step.kind === 'form' ? step.sending : undefined
   const dialog = {
     layout: 'titled',
-    title: 'Make an offer',
+    title: sending ? 'Sending your offer' : 'Make an offer',
     subtitle: balance != null ? <>My MANA Balance: {balance}</> : undefined,
-    dismissible: !busy,
-    closeButton: !busy,
+    dismissible: !sending,
+    closeButton: !sending,
     closeOnBackdrop: false,
     onClose
   } as const
@@ -163,7 +235,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
   const mark = step.kind === 'form' ? <ShopManaMark network={step.network} size={16} tip={false} /> : null
   const body = (
     <div className={styles.body}>
-      <p className={styles.lead}>Set a price and expiration date for your bid on {item.name}.</p>
+      {sending ? null : <p className={styles.lead}>Set a price and expiration date for your bid on {item.name}.</p>}
       {notice}
       <CartItem
         art={<ItemThumb image={item.image} rarity={item.rarity} size={137} />}
@@ -188,14 +260,19 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           )
         }
       />
+      {sending ? <Sending {...sending} /> : null}
       {step.kind === 'form' ? (
+        // Kept, out of view, while the offer is sent: what it was sent with can take the focus back if it comes to that.
         <form
+          ref={setOutcome}
+          tabIndex={-1}
           id={formId}
+          hidden={!!sending}
           className={styles.form}
           aria-label={`Offer on ${item.name}`}
           onSubmit={(event) => {
             event.preventDefault()
-            if (step.canSend && !busy) step.onSend()
+            if (step.canSend && !sending) step.onSend()
           }}
         >
           <div className={styles.fields}>
@@ -207,7 +284,6 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
               leadingIcon={<ShopManaMark network={step.network} size={16} tip={false} />}
               error={step.priceError}
               suffix={step.priceInUsd}
-              disabled={busy}
               onChange={(event) => step.onPrice(event.target.value)}
             />
             <InputWebCreatorTools
@@ -216,7 +292,6 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
               value={step.expiresAt}
               min={step.minExpiresAt}
               error={step.expiresAtError}
-              disabled={busy}
               onChange={(event) => step.onExpiresAt(event.target.value)}
             />
           </div>
@@ -236,19 +311,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
               {terms.approval ? (
                 <p className={styles.approval}>
                   Sending it also lets{' '}
-                  {terms.approval.contract.href ? (
-                    <a
-                      href={terms.approval.contract.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`${terms.approval.contract.name} (opens in a new tab)`}
-                    >
-                      {terms.approval.contract.name}
-                    </a>
-                  ) : (
-                    terms.approval.contract.name
-                  )}{' '}
-                  take up to{' '}
+                  <ShopContractLink name={terms.approval.contract.name} href={terms.approval.contract.href} /> take up to{' '}
                   <strong>
                     {mark} {terms.approval.total} MANA
                   </strong>{' '}
@@ -292,19 +355,21 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
       {...dialog}
       actionsLayout="stack-on-phone"
       actions={[
-        <Button key="cancel" size="lg" viewport="responsive" variant="secondary" disabled={busy} onClick={onClose}>
-          Cancel
-        </Button>,
+        sending ? null : (
+          <Button key="cancel" size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+        ),
         <Button
           key="send"
           size="lg"
           viewport="responsive"
           type="submit"
           form={formId}
-          disabled={!step.canSend || busy}
-          aria-describedby={[spelledOut && amountId, terms && termsId].filter(Boolean).join(' ') || undefined}
+          disabled={!step.canSend || !!sending}
+          aria-describedby={sending ? undefined : [spelledOut && amountId, terms && termsId].filter(Boolean).join(' ') || undefined}
         >
-          {busy ? (
+          {sending ? (
             'Sending…'
           ) : step.amount && !spelledOut ? (
             <ShopManaAction action="Offer" amount={step.amount} network={step.network} />

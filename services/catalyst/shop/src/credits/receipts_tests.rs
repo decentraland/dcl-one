@@ -26,7 +26,7 @@ use super::tests::{
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::http::Outbound;
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::subscriptions::AvailabilityMailer;
 use crate::subscriptions::delivery::Outcome;
 
@@ -477,11 +477,11 @@ async fn the_receipt_goes_to_the_session_then_the_account() {
     assert_eq!(mailer.sent().len(), 3);
 }
 
-/// An unconfigured sender ends the row `skipped`, never a silent success; a
-/// transient failure backs off and fails after five attempts; a permanent
-/// one fails at once. Every terminal row drops its address.
+/// An unconfigured sender ends the row `skipped`, never a silent success; an
+/// outage or a refused key backs off until the receipt is sent; a refused
+/// message fails at once. Every terminal row drops its address.
 #[tokio::test]
-async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
+async fn an_unconfigured_sender_skips_and_only_a_refused_message_fails() {
     let Some(db) = OwnDatabase::create("receipt_fail").await else {
         return;
     };
@@ -518,14 +518,19 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
         ))
     );
 
-    let flaky = Recorder::failing(vec![
-        SendFailure::Transient("sendgrid 503".into());
-        receipts_max_attempts()
-    ]);
+    let outage = SendFailure::Transient("sendgrid 503".into());
+    let mut failures = vec![outage; 6];
+    failures.extend([SendFailure::KeyRefused, SendFailure::KeyRefused]);
+    let flaky = Recorder::failing(failures);
     let session = settle(app.clone(), state.clone(), buyer.clone()).await;
-    for attempt in 1..receipts_max_attempts() as i32 {
+    for attempt in 1..=8 {
+        let refused = attempt > 6;
         let summary = pass(&pool, &sender(flaky.clone()), &state).await;
-        assert_eq!(summary.retried, 1, "attempt {attempt}");
+        assert_eq!(
+            (summary.retried, summary.key_refused),
+            (usize::from(!refused), refused),
+            "attempt {attempt}"
+        );
         let (status, email, attempts, error, _) = receipt(&pool, &session).await.unwrap();
         assert_eq!(
             (
@@ -537,8 +542,8 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
             (
                 "pending",
                 Some("buyer@example.org"),
-                attempt,
-                Some("sendgrid 503")
+                attempt.min(6),
+                Some(if refused { KEY_REFUSED } else { "sendgrid 503" })
             )
         );
         let waits: bool = sqlx::query_scalar(
@@ -547,20 +552,13 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(waits, "a transient failure backs off");
+        assert!(waits, "a failure that can heal backs off");
         make_due(&pool).await;
     }
-    let summary = pass(&pool, &sender(flaky.clone()), &state).await;
-    assert_eq!(summary.failed, 1);
+    assert_eq!(pass(&pool, &sender(flaky.clone()), &state).await.sent, 1);
     assert_eq!(
         receipt(&pool, &session).await,
-        Some((
-            "failed".into(),
-            None,
-            5,
-            Some("sendgrid 503 (after 5 attempts)".into()),
-            None
-        ))
+        Some(("sent".into(), None, 7, None, Some("msg-1".into())))
     );
 
     let refused = Recorder::failing(vec![SendFailure::Permanent("sendgrid 400".into())]);
@@ -572,8 +570,140 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
     );
 }
 
-fn receipts_max_attempts() -> usize {
-    crate::subscriptions::delivery::MAX_ATTEMPTS as usize
+/// An email the provider never answered for may have arrived.
+#[tokio::test]
+async fn a_receipt_without_an_answer_is_sent_five_times_at_most() {
+    let Some(db) = OwnDatabase::create("receipt_unanswered").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let state = receipts_state(&pool, None, Recorder::configured());
+    let app = app(state.clone());
+    let buyer = scratch_wallet().address;
+    let (_, session) = session_order_fixture(&state, &buyer).await;
+    let paid = session_event(
+        "checkout.session.completed",
+        &session,
+        &unique("pi_receipt"),
+        true,
+        Some("buyer@example.org"),
+    );
+    assert_eq!(deliver(&app, &paid).await.1["detail"], "processed");
+    let silent = Recorder::failing(vec![
+        SendFailure::Unanswered(
+            "no answer to buyer@example.org".into()
+        );
+        6
+    ]);
+    for attempt in 1..=4 {
+        let summary = pass(&pool, &sender(silent.clone()), &state).await;
+        assert_eq!((summary.retried, summary.failed), (1, 0), "{attempt}");
+        make_due(&pool).await;
+    }
+    let summary = pass(&pool, &sender(silent.clone()), &state).await;
+    assert_eq!((summary.retried, summary.failed), (0, 1));
+    assert_eq!(
+        receipt(&pool, &session).await,
+        Some((
+            "failed".into(),
+            None,
+            5,
+            Some("no answer to <address>".into()),
+            None
+        ))
+    );
+    make_due(&pool).await;
+    assert_eq!(pass(&pool, &sender(silent), &state).await.claimed, 0);
+}
+
+/// Sends the receipt and loses its claim meanwhile.
+struct LosesTheClaim(sqlx::PgPool);
+
+#[async_trait::async_trait]
+impl AvailabilityMailer for LosesTheClaim {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    async fn send_html(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &Value,
+    ) -> Result<Option<String>, SendFailure> {
+        sqlx::query("UPDATE credits.purchase_receipts SET attempts = attempts + 1")
+            .execute(&self.0)
+            .await
+            .unwrap();
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn an_outcome_that_did_not_land_is_counted_as_lost() {
+    let Some(db) = OwnDatabase::create("receipt_lost").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let state = receipts_state(&pool, None, Recorder::configured());
+    let app = app(state.clone());
+    let buyer = scratch_wallet().address;
+    let (_, session) = session_order_fixture(&state, &buyer).await;
+    let paid = session_event(
+        "checkout.session.completed",
+        &session,
+        &unique("pi_receipt"),
+        true,
+        Some("buyer@example.org"),
+    );
+    assert_eq!(deliver(&app, &paid).await.1["detail"], "processed");
+    let loses = Sender {
+        mailer: Arc::new(LosesTheClaim(pool.clone())),
+        ..sender(Recorder::configured())
+    };
+    let summary = pass(&pool, &loses, &state).await;
+    assert_eq!((summary.claimed, summary.sent, summary.lost), (1, 0, 1));
+    assert_eq!(
+        receipt(&pool, &session).await.map(|r| (r.0, r.2)),
+        Some(("pending".into(), 2))
+    );
+}
+
+/// The receipt a refused key was tried on is held; neither spends an attempt.
+#[tokio::test]
+async fn a_refused_key_counts_no_receipt() {
+    let Some(db) = OwnDatabase::create("receipt_refused").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let state = receipts_state(&pool, None, Recorder::configured());
+    let app = app(state.clone());
+    for _ in 0..2 {
+        let buyer = scratch_wallet().address;
+        let (_, session) = session_order_fixture(&state, &buyer).await;
+        let paid = session_event(
+            "checkout.session.completed",
+            &session,
+            &unique("pi_receipt"),
+            true,
+            Some("buyer@example.org"),
+        );
+        assert_eq!(deliver(&app, &paid).await.1["detail"], "processed");
+    }
+    let refusing = Recorder::failing(vec![SendFailure::KeyRefused]);
+    let summary = pass(&pool, &sender(refusing), &state).await;
+    assert_eq!(
+        (summary.claimed, summary.retried, summary.key_refused),
+        (2, 0, true)
+    );
+    let attempts: Vec<i32> =
+        sqlx::query_scalar("SELECT attempts FROM credits.purchase_receipts ORDER BY attempts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, [0, 0]);
 }
 
 /// A purchase refunded before its receipt went out gets none: the email says

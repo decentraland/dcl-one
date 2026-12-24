@@ -85,8 +85,8 @@ use super::readers::{self, Ttl};
 use super::search::{self, CreatorProfile};
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
-    ApiError, ChainId, DataTotal, Network, Params, body_shapes_for_genders, emote_play_mode_clause,
-    network_and_chain, where_from,
+    ApiError, ChainId, DataTotal, NETWORK_VALUES, Network, Params, body_shapes_for_genders,
+    emote_play_mode_clause, network_and_chain, where_from,
 };
 use super::{MarketplaceState, SharedState};
 
@@ -261,6 +261,9 @@ pub struct ShopCatalogFilters {
     /// `emoteHasSound` / `emoteHasGeometry`: emotes with sound / with props.
     pub emote_has_sound: bool,
     pub emote_has_geometry: bool,
+    /// `network` (`ETHEREUM` | `MATIC`): that network's items alone. Only the
+    /// unified feed reads it ([`parse_unified_filters`]).
+    pub network: Option<Network>,
 }
 
 impl Default for ShopCatalogFilters {
@@ -286,6 +289,7 @@ impl Default for ShopCatalogFilters {
             emote_loop: None,
             emote_has_sound: false,
             emote_has_geometry: false,
+            network: None,
         }
     }
 }
@@ -457,6 +461,7 @@ pub fn parse_shop_filters(pairs: &[(String, String)]) -> ShopCatalogFilters {
         wearable_categories: csv(p.get_string("wearableCategory", None)),
         is_smart: p.get_boolean("isSmart"),
         wearable_genders: Vec::new(),
+        network: None,
         min_price_credits: p.get_number("minPriceCredits", None),
         max_price_credits: p.get_number("maxPriceCredits", None),
         search: p.get_string("search", None),
@@ -498,6 +503,10 @@ pub fn parse_unified_filters(pairs: &[(String, String)]) -> UnifiedCatalogFilter
     let p = Params::new(pairs);
     let mut base = parse_shop_filters(pairs);
     base.wearable_genders = parse_wearable_genders(&p);
+    base.network = p
+        .get_value("network", NETWORK_VALUES, None)
+        .as_deref()
+        .and_then(Network::parse);
     let contract_addresses = contract_address_list(&p);
     if contract_addresses.is_some() {
         base.contract_address = None;
@@ -2204,8 +2213,12 @@ mod tests {
             ("includeLegacySecondary", "true"),
             ("source", "legacy"),
             ("discounted", "false"),
+            ("network", "ETHEREUM"),
         ]));
         assert_eq!(f.base.wearable_genders, vec!["male", "female"]);
+        assert_eq!(f.base.network, Some(Network::Ethereum));
+        let unknown = parse_unified_filters(&pairs(&[("network", "SOLANA")]));
+        assert_eq!(unknown.base.network, None);
         assert_eq!(
             f.contract_addresses,
             Some(vec![

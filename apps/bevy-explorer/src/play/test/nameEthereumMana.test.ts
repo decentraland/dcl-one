@@ -11,7 +11,7 @@ import { createLiveNamePurchase, NAME_CREDITS_READ_MS } from '../shell/shop/name
 import { checkNameEvidence as nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
 import { nameManaJournal, nameSnapshot, nameState, NameSenderUnavailable, type NameRecord } from '../shell/shop/nameManaJournal'
 import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
-import { parseBuyNameRequest, parseOperationEvent, SHOP_EVENT } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { parseBuyNameRequest, parseOperationEvent, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 
 const buyer = '0x1111111111111111111111111111111111111111'
 const other = '0x2222222222222222222222222222222222222222'
@@ -296,7 +296,7 @@ describe('mainnet NAME registration', () => {
       slot.shown()!.handlers.onEndCheckout!()
       await vi.waitFor(async () => expect((await journal.read(buyer))[0].released).toMatchObject({ basis: kind, hash }))
     } else {
-      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining('Check now') }))
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining('Check again') }))
       expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
     }
     expect(provider.request).not.toHaveBeenCalled()
@@ -360,9 +360,29 @@ describe('mainnet NAME registration', () => {
       height++
       slot.shown()!.handlers.onCheckAgain!()
       await vi.waitFor(async () => expect((await journal.read(buyer))[0].ownership).toEqual({ height: toHex(height), blockHash, owner }))
-      expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining(owner === buyer ? 'registered to your address' : 'stays on hold') })
+      expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining(owner === buyer ? 'registered to your address' : 'you can’t start another checkout of this NAME here') })
       expect(nameSnapshot((await journal.read(buyer))[0])).toMatchObject({ state: 'pending', hold: 'label' })
+      // Buy on web only while the NAME is free: not once it is registered, to the buyer or to anyone else.
+      expect(slot.shown()!.handlers.onEndCheckout === undefined).toBe(owner !== null)
     }
+  })
+
+  it.each([['the buyer', buyer], ['another address', other]])('drops a web permission once a finalized read finds the NAME registered to %s, and refuses a new one', async (_who, owner) => {
+    const { ctx, terms, slot } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const original = await journal.handoff(input(), async () => 'register')
+    await journal.release(original, 'hashless', Date.now(), () => true)
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    await rail.buy({ ...request, name: original.label })
+    slot.shown()!.handlers.onEndCheckout!()
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(async () => expect(await rail.snapshot((await journal.read(buyer))[0])).toMatchObject({ retry: 'web' }))
+    const shown = (await journal.read(buyer))[0]
+    const observed = await journal.observe(shown, { height: toHex(2), blockHash, owner })
+    expect(journal.allowsWeb(observed)).toBe(false)
+    expect(await rail.snapshot(observed)).not.toHaveProperty('retry')
+    // A consent given from the record shown before that read is refused under the lock, against the stored one.
+    await expect(journal.allowWeb(shown, 'hashless', Date.now(), () => true)).rejects.toThrow(shopBusy().message)
   })
 
   it.each(['safe', 'bundler', 'generic'] as const)('refuses %s before an approval even with empty code, answering Credits', async kind => {
@@ -436,7 +456,7 @@ describe('mainnet NAME registration', () => {
     try {
       await act(async () => { await rail.buy(request); pay(slot) })
       expect(within(screen.getByRole('dialog')).queryByRole('link')).toBeNull()
-      expect(screen.getByRole('button', { name: 'Check now' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeVisible()
       await act(async () => bind(hash))
       expect(screen.getByRole('heading', { name: step === 'approve' ? 'Approving MANA' : 'Registering your NAME' })).toBeVisible()
       const label = /view on etherscan/i

@@ -214,7 +214,7 @@ describe("putting an Estate up again at another price", () => {
     const tomorrow = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
     const { wallet, dialog } = await review(PARCELS, "order");
     vi.mocked(readEstateAsShown).mockImplementation(async () => {
-      clock = late + 2 * 60_000;
+      clock = late + 864e5 + 2 * 60_000;
       return { fingerprint: FINGERPRINT, asShown: true } as never;
     });
     await sell(tomorrow);
