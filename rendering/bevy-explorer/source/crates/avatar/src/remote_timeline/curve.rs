@@ -58,6 +58,10 @@ const DRAWN_CATCH_UP: f64 = 1.3;
 /// shift a state. While an uplink queue drains, the server keeps the newest state of each of its
 /// ticks, so a pair one tick long can cover several of the sender's.
 const CHORD_PAIR_MIN_SECS: f64 = 0.06;
+/// An avatar ahead of its path halts only while the velocity its sender sent brings the path to it
+/// within this, seconds ([`reach_ahead`]): a paused uplink released at once takes less. An avatar
+/// that would wait longer, its legs walking on the spot, is drawn back to its path instead.
+const HALT_MAX_SECS: f64 = 0.5;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 /// The longest a frame settles the offsets, seconds: a longer one (a hidden tab, a dragged window)
@@ -682,6 +686,24 @@ fn path_course(points: &[Point], t: f64, reach: f64) -> Option<DVec3> {
     (way.length() >= least).then(|| way.as_dvec3().normalize())
 }
 
+/// How far along `course` the path, at `now` at the playhead `t`, gets within [`HALT_MAX_SECS`], m:
+/// to the next point, and on from there at the velocity the sender sent with it. It is the sent
+/// velocity because just after a released uplink the path still crawls across the pause. Past the
+/// newest point the time counts from that point: a run-on that has halted comes no nearer.
+fn reach_ahead(points: &[Point], now: Vec3, t: f64, course: DVec3) -> f64 {
+    let passed = points.partition_point(|p| p.s <= t);
+    let (state, to_state) = match points.get(passed) {
+        Some(next) => (next, (next.position - now).as_dvec3().dot(course)),
+        None => (&points[passed - 1], 0.0),
+    };
+    let left = HALT_MAX_SECS - (state.s - t).abs();
+    if left <= 0.0 {
+        return 0.0;
+    }
+    let sent = state.velocity.map_or(0.0, |v| v.as_dvec3().dot(course));
+    to_state.max(0.0) + sent.max(0.0) * left
+}
+
 /// Whether the path is on the ground at the playhead `t`: both points around `t` are, or past the
 /// newest point that one is.
 fn on_ground(points: &[Point], t: f64) -> bool {
@@ -817,6 +839,10 @@ pub(crate) struct RenderedPose {
 /// Past the newest point the path's run-on is drawn where its caller says the avatar's capsule
 /// gets to along it, through the scenes' colliders ([`RunOn`]). When samples come again the
 /// path's change is a correction like any other, closed at the cap, not snapped.
+///
+/// An avatar ahead of a path that moves toward it halts until the path reaches it, but only while
+/// that wait is short by the velocity the sender sent ([`HALT_MAX_SECS`]). Otherwise the correction
+/// draws it back to its path.
 pub(crate) struct PoseSampler {
     /// How the path is drawn and its corrections close, from the remote playback settings.
     shaping: Shaping,
@@ -1049,12 +1075,12 @@ impl PoseSampler {
             // the avatar walks on. In the air the cap leaves the height alone: a jump keeps its
             // arc, and a fall is faster than the walk it interrupts.
             //
-            // A correction does not draw the avatar back along its path either. An avatar ahead of
-            // its path (a run-on past the next state, a playhead set back) halts until the path
-            // reaches it, and the offset's velocity is held to no more than the path's own, so that
-            // it does not pull the avatar back. While the path stands, forward is toward it. A
-            // run-on with something in its way has no such direction, because the sweep may stop it
-            // or turn it along a wall or up a ramp.
+            // An avatar ahead of its path (a run-on past the next state, a playhead set back) halts
+            // while the path is to reach it shortly (`reach_ahead`), and the offset's velocity is
+            // held to no more than the path's own, so that it does not pull the avatar back. An
+            // avatar further ahead is drawn back by its correction. While the path stands, forward
+            // is toward it. A run-on with something in its way has no such direction, because the
+            // sweep may stop it or turn it along a wall or up a ramp.
             let whole = (now.position + self.offset.offset.as_vec3() - drawn).as_dvec3();
             let course = if blocked == Vec3::ZERO {
                 path_course(points, step.t_play, shaping.reach)
@@ -1064,7 +1090,10 @@ impl PoseSampler {
             };
             let path = now.velocity.as_dvec3().dot(course) * step.rate;
             let mut kept = whole;
-            if whole.dot(course) < 0.0 {
+            let ahead = self.offset.offset.dot(course);
+            if whole.dot(course) < 0.0
+                && ahead <= reach_ahead(points, now.position, step.t_play, course)
+            {
                 // The path's own travel over the frame. After a turn within the frame it runs
                 // against the new course, and the avatar goes with it.
                 let t_before = step.t_play - step.rate * dt_real;
@@ -4151,20 +4180,53 @@ mod tests {
     }
 
     #[test]
-    fn a_correction_never_runs_back_against_a_path_moving_forward() {
-        // A run at 6 m/s that slows to 1 m/s while its states from 1.1 to 1.5 s are lost: the
-        // run-on carries the avatar ahead of where the states coming again put the path, which
-        // still moves forward.
-        let arrivals = run_with_gap(6.0, 1.0, (1.0, 1.6));
-        let frames = play_behind(Shaping::default(), &arrivals, 4.0, 0.15);
-        let back = drawn_velocities(&frames)
-            .iter()
-            .filter(|(_, path)| path.x > 0.0)
-            .map(|(drawn, _)| drawn.x)
-            .fold(0.0, f32::min);
-        assert!(back >= -2e-3, "drawn back at {back} m/s");
-        let (now, last) = frames.last().unwrap();
-        assert!(last.offset.length() < 1e-2, "{now}: {} m off", last.offset);
+    fn an_avatar_its_path_reaches_late_does_not_wait_on_the_spot() {
+        // A run at 8 m/s that slows to a crawl or a walk, or turns back at a walk, while its states
+        // are lost for a second or two: the run-on carries the avatar ahead of where the states
+        // coming again put the path. The avatar stands while its path moves for about half a second
+        // at most: further ahead, it is drawn back.
+        for (after, back_at) in [(0.2, 2.0), (1.0, 2.0), (-1.5, 2.0), (-1.5, 3.0)] {
+            let arrivals = run_with_gap(8.0, after, (1.0, back_at));
+            let frames = play_behind(Shaping::default(), &arrivals, 4.1, 0.15);
+            let waited = drawn_velocities(&frames)
+                .iter()
+                .zip(&frames)
+                .filter(|((drawn, path), (now, _))| {
+                    *now > back_at && path.length() > 0.1 && drawn.length() < 0.5 * path.length()
+                })
+                .count() as f64
+                / 60.0;
+            assert!(
+                waited <= HALT_MAX_SECS + 0.1,
+                "{after} m/s after {back_at} s: stood for {waited} s"
+            );
+            let (now, last) = frames.last().unwrap();
+            assert!(
+                last.offset.length() < 0.05,
+                "{after} m/s after {back_at} s, {now}: {} m off",
+                last.offset
+            );
+        }
+    }
+
+    #[test]
+    fn an_avatar_ahead_of_a_run_on_that_halted_is_drawn_back_to_it() {
+        // The first state of a released uplink burst, with none after it: the avatar, 0.8 m ahead,
+        // waits for a run-on that halts before the sender's next state.
+        let arrivals: Vec<Arrival> = released_uplink(2.0, 0.0)
+            .into_iter()
+            .filter(|arrival| arrival.sample.server_secs < 2.05)
+            .map(|mut arrival| {
+                if arrival.sample.server_secs > 1.95 {
+                    // the sender braked during the pause, so its run-on ends short of the avatar
+                    arrival.sample.pose.velocity = Some(Vec3::X * 3.0);
+                }
+                arrival
+            })
+            .collect();
+        let frames = play_behind(Shaping::default(), &arrivals, 4.0, 0.2);
+        let (_, last) = frames.last().unwrap();
+        assert!(last.offset.length() < 0.01, "still {} m ahead", last.offset);
     }
 
     #[test]
@@ -4414,8 +4476,8 @@ mod tests {
     #[test]
     fn an_avatar_waiting_for_its_path_on_a_lift_rides_it() {
         // A run at 8 m/s across a lift, rising or falling, that slows to 1 m/s while its states
-        // from 1.1 to 1.5 s are lost: the avatar waits ahead of its path for over a second, and the
-        // lift carries it meanwhile.
+        // from 1.1 to 1.5 s are lost: the avatar is ahead of its path for a while, and the lift
+        // carries it meanwhile.
         for lift in [1.0f32, 3.0, -3.0] {
             let mut arrivals = run_with_gap(8.0, 1.0, (1.0, 1.6));
             for arrival in &mut arrivals {
@@ -4536,7 +4598,7 @@ mod tests {
             .collect();
         let frames = play_behind(Shaping::default(), &arrivals, 3.9, 0.15);
         let (_, down) = frames.iter().find(|(now, _)| *now >= 2.2).unwrap();
-        assert!(down.offset.x > 0.1, "still ahead: {down:?}");
+        assert!(down.offset.x > 0.05, "already back: {down:?}");
         assert!(down.position.y < 0.05, "still in the air: {down:?}");
     }
 
