@@ -970,9 +970,9 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.translate_requests` (source address) | 120 a minute | each `POST /translate` with a valid body |
 | `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
 | `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
-| `social.email_confirmations_wallet` (wallet) | 5 an hour | each `PUT /notifications/set-email` that sends a confirmation mail |
-| `social.email_confirmations_email` (SHA-256 of the lower-cased email) | 3 an hour | the same mail, after the wallet's spend; a refusal refunds the wallet |
-| `social.email_confirmations_email_daily` (same) | 10 a day | the same mail, after both; a refusal refunds both |
+| `social.email_confirmations_wallet` (wallet) | 5 an hour | each `PUT /notifications/set-email` that sends a confirmation mail; refunded when the mail was not sent |
+| `social.email_confirmations_email` (SHA-256 of the lower-cased email) | 3 an hour | the same mail, after the wallet's spend; a refusal refunds the wallet, and an unsent mail refunds both |
+| `social.email_confirmations_email_daily` (same) | 10 a day | the same mail, after both; a refusal refunds both, and an unsent mail all three |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
 | `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
@@ -1001,6 +1001,15 @@ takes a connection, reads only the process's own buckets. The owner and pair
 spends and their refunds run on the connection the claim checked out, before its
 transaction opens and after it ends, so a claim waits for no second connection;
 a claim whose statement failed releases the connection and refunds in a task.
+
+Every wallet that names an email address spends from that address's two
+confirmation budgets, so a wallet, the address's owner included, can get 429
+because of mails other wallets asked for, until the buckets refill (a mail
+every 20 minutes, and every 2.4 hours for the daily one). This is an accepted
+cost: a limit on what one address receives has to be shared by all who can
+write to it. A mail counts as unsent when the provider refused it, answered an
+error or was never reached, or when its code could not be stored. One without
+an answer may have been delivered and stays counted.
 
 A deployment holds its pointers with `fleet_limit::hold`, after the process's own
 windows admitted them. One statement reads which of the entity's rows are still

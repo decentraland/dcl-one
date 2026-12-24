@@ -18,7 +18,7 @@ use serde_json::{Value as JsonValue, json};
 use uuid::Uuid;
 
 use super::admin::RequireAdmin;
-use super::email::{self, CODE_LEN};
+use super::email::{self, CODE_LEN, SendFailure};
 use super::errors::{ApiError, NotificationsError, parse_json};
 use super::store::SetEmailOutcome;
 use super::types::{
@@ -235,15 +235,26 @@ pub async fn put_set_email(
         .await?
     {
         SetEmailOutcome::NoEmailSent => {}
-        SetEmailOutcome::SendConfirmation { source, code } => {
+        SetEmailOutcome::SendConfirmation {
+            source,
+            code,
+            spent,
+        } => {
             let user_name = crate::rpc::profiles::Profiles::new(Some(state.store.pool().clone()))
                 .get_profile(signer.as_str())
                 .await
                 .map(|p| p.name);
-            state
+            let sent = state
                 .email
                 .send_confirmation(source, email, signer.as_str(), &code, user_name.as_deref())
-                .await?;
+                .await;
+            if let Err(failure) = sent {
+                // An unanswered mail may be on its way, so it stays counted.
+                if !matches!(failure, SendFailure::Unanswered(_)) {
+                    spent.refund(state.store.pool()).await;
+                }
+                return Err(email::confirmation_error(failure).into());
+            }
             state.track(
                 "email_validation_started",
                 serde_json::json!({

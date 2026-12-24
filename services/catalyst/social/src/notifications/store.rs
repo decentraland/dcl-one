@@ -20,7 +20,7 @@ use super::errors::ApiError;
 use super::seen::SeenDebounce;
 use super::types::{NotificationItem, Subscription, normalize_details};
 use crate::identity::Address;
-use crate::shared::fleet_limit::FleetLimiter;
+use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
 pub(super) use crate::shared::notifications::{DELIVERY_ROWS_SQL, insert_event_notifications};
@@ -175,7 +175,24 @@ type ListRow = (
 #[derive(Debug)]
 pub enum SetEmailOutcome {
     NoEmailSent,
-    SendConfirmation { source: EmailSource, code: String },
+    SendConfirmation {
+        source: EmailSource,
+        code: String,
+        spent: SpentConfirmation,
+    },
+}
+
+/// What one confirmation mail took from its budgets. Dropping it keeps the mail counted.
+#[must_use = "refund it when the mail was not sent"]
+#[derive(Debug, Default)]
+pub struct SpentConfirmation(Vec<FleetReceipt<'static>>);
+
+impl SpentConfirmation {
+    pub async fn refund(self, pool: &PgPool) {
+        for receipt in self.0 {
+            receipt.refund(pool).await;
+        }
+    }
 }
 
 /// The confirmation mails a wallet may ask for, and an email address may be sent; the address
@@ -189,20 +206,22 @@ static CONFIRMATIONS_TO_EMAIL_DAILY: LazyLock<FleetLimiter> =
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// Spends one confirmation mail of `wallet` to `email` (lower-cased), or nothing.
-async fn spend_confirmation(pool: &PgPool, wallet: &Address, email: &str) -> Result<(), ApiError> {
+async fn spend_confirmation(
+    pool: &PgPool,
+    wallet: &Address,
+    email: &str,
+) -> Result<SpentConfirmation, ApiError> {
     let email = hex::encode(Sha256::digest(email));
-    let mut spent = Vec::new();
+    let mut spent = SpentConfirmation::default();
     for (limiter, key) in [
         (&CONFIRMATIONS_OF_WALLET, wallet.as_str()),
         (&CONFIRMATIONS_TO_EMAIL, &email),
         (&CONFIRMATIONS_TO_EMAIL_DAILY, &email),
     ] {
         match limiter.reserve(pool, key, 1).await {
-            Ok(receipt) => spent.push(receipt),
+            Ok(receipt) => spent.0.push(receipt),
             Err(_) => {
-                for receipt in spent {
-                    receipt.refund(pool).await;
-                }
+                spent.refund(pool).await;
                 return Err(ApiError::http(
                     429,
                     "Too many confirmation emails. Please try again later",
@@ -210,7 +229,7 @@ async fn spend_confirmation(pool: &PgPool, wallet: &Address, email: &str) -> Res
             }
         }
     }
-    Ok(())
+    Ok(spent)
 }
 
 #[derive(Clone)]
@@ -612,10 +631,10 @@ impl NotificationsStore {
             return Err(ApiError::bad_request(super::email::INVALID_EMAIL));
         }
 
-        spend_confirmation(&self.pool, address, &email_lc).await?;
+        let spent = spend_confirmation(&self.pool, address, &email_lc).await?;
         let source = EmailSource::from_credits_workflow(is_credits_workflow);
         let code = make_code();
-        sqlx::query(
+        let written = sqlx::query(
             r#"
             WITH pending AS (
                 INSERT INTO social.unconfirmed_emails (address, email, code, source, created_at)
@@ -640,9 +659,17 @@ impl NotificationsStore {
         .bind(is_credits_workflow)
         .bind(now)
         .execute(&self.pool)
-        .await?;
+        .await;
+        if let Err(error) = written {
+            spent.refund(&self.pool).await;
+            return Err(error.into());
+        }
 
-        Ok(SetEmailOutcome::SendConfirmation { source, code })
+        Ok(SetEmailOutcome::SendConfirmation {
+            source,
+            code,
+            spent,
+        })
     }
 
     /// The pending `(email, code)` of `address`.
@@ -1152,7 +1179,7 @@ mod pg_tests {
         let (a, b) = (fresh_address(), fresh_address());
         let unique = format!("Foo-{}@Example.com", Uuid::new_v4().simple());
 
-        let SetEmailOutcome::SendConfirmation { source, code } =
+        let SetEmailOutcome::SendConfirmation { source, code, .. } =
             c.set_email(&a, &unique, true, false).await.unwrap()
         else {
             panic!("a new email must send a confirmation")

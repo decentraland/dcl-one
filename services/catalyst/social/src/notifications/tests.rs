@@ -953,6 +953,83 @@ async fn set_email_and_confirm_email_refuse_a_cold_outage_before_turnstile() {
         .await;
 }
 
+/// Three mails an hour may go to one address; an attempt counts unless its mail was surely not sent.
+#[tokio::test]
+async fn a_confirmation_the_provider_did_not_take_is_not_counted() {
+    use tokio::io::AsyncReadExt;
+
+    let mailer = async |api_url: String| {
+        state(Settings {
+            email: super::EmailConfig {
+                api_url,
+                sendgrid_api_key: Some("test-only".into()),
+                from_email: Some("sender@example.org".into()),
+                notification_template_id: Some("generic".into()),
+                ..Settings::default().email
+            },
+            ..Settings::default()
+        })
+        .await
+    };
+    let set = "/notifications/set-email";
+    let ask = async |state: &SharedState, email: &str| {
+        let wallet = alloy::signers::local::PrivateKeySigner::random();
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signer = r#"{"signer":"dcl:explorer"}"#;
+        let headers = signed_headers_by(&wallet, "put", set, signer, true, &now).await;
+        let body = Some(json!({ "email": email }));
+        send(app(state.clone()), "PUT", set, headers, body).await.0
+    };
+    let email = || format!("new-{}@example.com", Uuid::new_v4().simple());
+
+    // The provider answers each of these in turn, then takes every mail.
+    let answers = Arc::new(parking_lot::Mutex::new(vec![400, 401, 429, 500, 503]));
+    let provider = Router::new().fallback(move || {
+        let status = answers.lock().pop().unwrap_or(202);
+        async move { StatusCode::from_u16(status).unwrap() }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, provider).await });
+    let Some(answering) = mailer(url).await else {
+        return;
+    };
+    let refused = email();
+    for _ in 0..5 {
+        let status = ask(&answering, &refused).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    for expected in [204, 204, 204, 429] {
+        assert_eq!(ask(&answering, &refused).await, expected);
+    }
+
+    // Nothing listens at the first address; the second reads the request and hangs up.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let unreachable = mailer(url).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket.read(&mut [0; 4096]).await;
+        }
+    });
+    let silent = mailer(url).await.unwrap();
+    let unanswered = email();
+    for (mailer, expected) in [
+        (&unreachable, 500),
+        (&unreachable, 500),
+        (&unreachable, 500),
+        (&silent, 500),
+        (&silent, 500),
+        (&silent, 500),
+        (&silent, 429),
+    ] {
+        assert_eq!(ask(mailer, &unanswered).await, expected);
+    }
+}
+
 #[tokio::test]
 async fn set_email_and_confirm_email_validate_before_touching_the_mailer() {
     let Some(state) = state(Settings {
