@@ -39,6 +39,8 @@ export type ShopEthereumNoticeProps = {
   forOffers?: boolean
   /** What couldn't start is a transfer of the token with this name: `history`, `waits` and `earlier-transfer` say so. */
   forTransfer?: string
+  /** What couldn't start is a rent: `history` and `waits` say so. */
+  forRent?: boolean
   /** Read it again: the page itself for an offer that changed or closed. Without it the notice only closes. */
   onRetry?: () => void
   /** `waits` and `earlier-transfer` only: the other purchase's transaction, on the block explorer. */
@@ -86,6 +88,12 @@ const forTransfer = (name: string): Partial<Record<ShopEthereumNoticeReason, { t
 
 const outdated = (reason: ShopEthereumNoticeReason) => reason === 'offer-changed' || reason === 'offer-closed'
 
+/** The two that stop a rent, in words that fit it. */
+const FOR_RENT: Partial<Record<ShopEthereumNoticeReason, { title: string; text: string }>> = {
+  history: FOR_OFFERS.history,
+  waits: { title: 'Another transaction is on its way', text: 'You can rent this once it ends. Nothing was sent for this one.' }
+}
+
 const titleOf = (reason: ShopEthereumNoticeReason) =>
   reason === 'waits'
     ? 'Another purchase is on its way'
@@ -96,8 +104,8 @@ const titleOf = (reason: ShopEthereumNoticeReason) =>
         : "Can't buy this here"
 
 /** A purchase on Ethereum that can't start, or can't go on. */
-export function ShopEthereumNotice({ reason, forOffers = false, forTransfer: name, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
-  const words = name !== undefined ? forTransfer(name)[reason] : forOffers ? FOR_OFFERS[reason] : undefined
+export function ShopEthereumNotice({ reason, forOffers = false, forTransfer: name, forRent = false, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
+  const words = name !== undefined ? forTransfer(name)[reason] : forRent ? FOR_RENT[reason] : forOffers ? FOR_OFFERS[reason] : undefined
   const waits = reason === 'waits' || reason === 'earlier-transfer'
   return (
     <Modal layout="titled" title={words?.title ?? titleOf(reason)} onClose={onClose} returnFocusRef={returnFocusRef}>

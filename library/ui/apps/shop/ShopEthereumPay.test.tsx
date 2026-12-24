@@ -30,6 +30,13 @@ describe('ShopEthereumChecks', () => {
     expect(onContinue).toHaveBeenCalledOnce()
   })
 
+  it('should name a rent for what it is', () => {
+    render(<ShopEthereumChecks purpose="rent" subject="This LAND" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(screen.getByRole('dialog', { name: 'Rent on Ethereum' })).toBeInTheDocument()
+    expect(screen.getByTestId('ethereum-checks')).toHaveTextContent('This LAND is rented on Ethereum. Your email account pays it directly')
+    expect(screen.getByTestId('ethereum-checks')).not.toHaveTextContent(/sold/)
+  })
+
   it('should offer Buy ETH on a short ETH row and keep Continue off', () => {
     const onBuyEth = vi.fn()
     render(
@@ -278,6 +285,21 @@ describe('ShopEthereumReview', () => {
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
     expect(box).toHaveTextContent('confirming here sends both from your email account.')
     expect(box).not.toHaveTextContent('≈')
+  })
+
+  it.each([
+    [['approve', 'rent'], 'Authorize and rent', 30],
+    [['rent'], 'Rent', 1]
+  ] as const)('should confirm a rent for its days with %j', (steps, action, days) => {
+    const onConfirm = vi.fn()
+    render(review({ purpose: 'rent', rentDays: days, spender: 'the Rentals contract', steps: [...steps], onConfirm }))
+    expect(screen.getByRole('dialog', { name: 'Confirm your rental' })).toBeInTheDocument()
+    const box = screen.getByTestId('ethereum-review')
+    expect(box).toHaveTextContent('LAND · rented on Ethereum')
+    expect(box).toHaveTextContent(`Price for ${days} ${days === 1 ? 'day' : 'days'}120 MANA`)
+    expect(box).not.toHaveTextContent(/purchase|sold/)
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    expect(onConfirm).toHaveBeenCalledOnce()
   })
 
   it('should show the price and the fee in USD beside them when the rates are given', () => {

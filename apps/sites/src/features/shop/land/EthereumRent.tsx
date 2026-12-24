@@ -1,0 +1,126 @@
+// An email account's rent of a LAND or an Estate on Ethereum, from its own address: the purchase store's `rent`
+// (market/ethereum), from the rent page's period. Its MANA and ETH are checked first, then the rent is confirmed with the
+// days it takes and its fee, then how it goes, on the Ethereum screens the account's purchases use. What was sent is the
+// store's: closing and opening the dialog again, or a reload, comes back to it.
+import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, type ShopEthereumItem } from "@dcl/one-ui";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { readEstateAsShown } from "@shop/land/estate";
+import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
+import type { RentalListing } from "@shop/land/rentalTerms";
+import { useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { readsAgainOnOpen } from "../detail/lib/ethereumPay";
+import { useEthereumFunding } from "../mana/useEthereumFunding";
+import { useEthereumPurchase, type EthereumPurchaseEnv } from "../market/ethereum/useEthereumPurchase";
+import type { EthereumPurchase } from "../market/ethereum/venue";
+import { useResource } from "./useResource";
+
+/** Failures the account saw with the dialog open: opening it again reviews the rent again. */
+const seenFailures = new WeakSet<object>();
+
+export type EthereumRentProps = {
+  /** The rent to review, or one this browser kept and only follows (`keptPurchase`). */
+  rent: { rental: RentalListing; index: number; estate: { parcels: readonly { x: number; y: number }[] } | null } | Extract<EthereumPurchase, { kind: "kept" }>;
+  item: ShopEthereumItem;
+  /** The rent went through: the page shows the LAND rented, with its transaction. */
+  onRented(txUrl: string | null): void;
+  onClose(): void;
+  env?: EthereumPurchaseEnv;
+};
+
+export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRentProps) {
+  const { account } = useShopWallet();
+  const kept = "kind" in rent ? rent : null;
+  const asked = "kind" in rent ? null : rent;
+  // An Estate is rented with the parcels the page shows: read again, with its fingerprint, before the review.
+  const estate = useResource(
+    asked?.estate ? (signal) => readEstateAsShown(rpcReader(asked.rental.chainId), asked.rental.contractAddress, asked.rental.tokenId, asked.estate!.parcels, signal) : null,
+    [asked?.rental.id, asked?.estate],
+  );
+  const purchase = useMemo<EthereumPurchase | null>(() => {
+    if (kept) return kept;
+    if (!asked) return null;
+    const period = asked.rental.periods[asked.index];
+    if (!period) return null;
+    const base = { kind: "rent" as const, rental: asked.rental, index: asked.index, days: period.maxDays, item };
+    if (!asked.estate) return base;
+    if (estate.status !== "ready" || !estate.data?.asShown) return null;
+    return { ...base, fingerprint: estate.data.fingerprint, parcels: asked.estate.parcels.length };
+  }, [kept, asked, item, estate.status, estate.data]);
+  const view = useEthereumPurchase(purchase, env);
+  useLeaveHold(view.mustStayOpen);
+  const [reviewing, setReviewing] = useState(false);
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (opened.current || purchase === null) return;
+    opened.current = true;
+    if (readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) void view.refresh();
+  }, [purchase, view]);
+  useEffect(() => {
+    if (view.send?.kind === "failed") seenFailures.add(view.send);
+  }, [view.send]);
+  const funding = useEthereumFunding({ account, free: view.send === null || view.send.kind === "fee-moved", refresh: () => void view.refresh() });
+  const close = () => {
+    if (!view.mustStayOpen) onClose();
+  };
+  const rented = view.done?.kind === "rented";
+  const told = useRef(false);
+  useLayoutEffect(() => {
+    if (!rented || told.current) return;
+    told.current = true;
+    onRented(view.txUrl);
+  }, [rented, onRented, view.txUrl]);
+
+  if (rented) return null;
+  if (asked?.estate && estate.status === "error") return <ShopEthereumNotice reason="estate-unread" onRetry={estate.reload} onClose={onClose} />;
+  if (asked?.estate && estate.status === "ready" && estate.data && !estate.data.asShown) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
+  const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
+  if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forRent onRetry={() => void view.refresh()} onClose={onClose} />;
+  if (view.waitsForAnother && nothingSent) return <ShopEthereumNotice reason="waits" forRent txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} onClose={onClose} />;
+  if (funding.dialog) return funding.dialog;
+  if (view.send)
+    return (
+      <ShopEthereumSend
+        purpose="rent"
+        state={view.send}
+        txUrl={view.txUrl}
+        usd={view.usd}
+        busy={view.busy}
+        onConfirmFee={() => void view.confirmFee()}
+        onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
+        ethOnItsWay={funding.onItsWay.eth}
+        onTryAgain={view.tryAgain ?? undefined}
+        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        onClose={close}
+      />
+    );
+  if (reviewing && view.review?.rent)
+    return (
+      <ShopEthereumReview
+        purpose="rent"
+        item={item}
+        {...view.review}
+        rentDays={view.review.rent.days}
+        usd={view.usd}
+        blocked={view.historyBlocked ? "history" : null}
+        busy={view.busy}
+        onConfirm={() => void view.confirm()}
+        onClose={close}
+      />
+    );
+  return (
+    <ShopEthereumChecks
+      purpose="rent"
+      subject={`This ${item.kind}`}
+      funds={purchase === null ? "checking" : view.funds}
+      address={account ?? undefined}
+      onBuyMana={funding.onBuyMana}
+      onBuyEth={funding.onBuyEth}
+      onItsWay={funding.onItsWay}
+      onContinue={() => setReviewing(true)}
+      onRetry={() => void view.refresh()}
+      onClose={onClose}
+    />
+  );
+}

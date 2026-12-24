@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+import "../test-setup";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const hook = vi.hoisted(() => ({ capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const readEstateAsShown = vi.hoisted(() => vi.fn());
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
+vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable, holdWallet: () => {}, ethereumWalletNow: () => null }));
+vi.mock("../market/ethereum/useEthereumPurchase", () => ({
+  useEthereumPurchase: (purchase: unknown) => {
+    hook.seen.push(purchase);
+    return hook.view;
+  },
+}));
+vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "off" }));
+
+import type { EthereumPurchaseEnv, EthereumPurchaseView } from "../market/ethereum/useEthereumPurchase";
+import { memoryRecords } from "../market/ethereum/testing";
+import type { EthereumPurchase } from "../market/ethereum/venue";
+import { purchaseKey } from "../market/ethereum/venue";
+import { estateResult, NET, parcelResult, rentalListing, sampleTiles, TENANT } from "./fixtures";
+import RentPage from "./RentPage";
+import { stubClient, type Answer } from "./testkit";
+import { ShopHarness } from "./testkit-react";
+
+const MANA = 10n ** 18n;
+const tiles = async () => ({ tiles: sampleTiles(), lastModified: null });
+const nfts = (results: unknown[]): Answer => ({ status: 200, body: { data: results, total: results.length } });
+const FUNDS = { mana: { needed: 30n * MANA, balance: 100n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
+const REVIEW = { spender: "the Rentals contract", price: 30n * MANA, approve: 30n * MANA, fee: { likely: 10n ** 15n, max: 3n * 10n ** 15n }, steps: ["approve", "rent"], allowanceLeft: null, rent: { operator: TENANT, days: 30, contract: false, onPolygon: false } };
+const acts = () => ({ refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) });
+let did: ReturnType<typeof acts>;
+const show = (over: Partial<EthereumPurchaseView> = {}) => {
+  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+};
+const lastPurchase = () => hook.seen.filter(Boolean).at(-1) as EthereumPurchase | undefined;
+
+function open(result = parcelResult({ rental: rentalListing() }), env?: EthereumPurchaseEnv) {
+  const client = stubClient({ "GET /shop-api/v1/nfts": nfts([result]) });
+  render(
+    <ShopHarness session="web2" account={TENANT} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/rent`} route="/shop/token/:contractAddress/:tokenId/rent">
+      <RentPage client={client} loadTiles={tiles} ethereumEnv={env} />
+    </ShopHarness>,
+  );
+}
+/** Picks 30 days and opens the email account's rent. */
+async function rent() {
+  fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
+  const pay = screen.getByRole("region", { name: "Pay with MANA" });
+  expect(pay).toHaveTextContent("Total30");
+  const button = within(pay).getByRole("button", { name: "Rent" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
+describe("an email account's rent on Ethereum", () => {
+  beforeEach(() => {
+    hook.capable = true;
+    hook.seen = [];
+    did = acts();
+    show();
+    readEstateAsShown.mockReset();
+  });
+  afterEach(cleanup);
+
+  it("should ask for no wallet, check the MANA and ETH, and rent the period from the account's own address", async () => {
+    open();
+    expect(await screen.findByRole("region", { name: "Pay with MANA" })).toBeInTheDocument();
+    expect(screen.queryByText(/web3 wallet/)).toBeNull();
+    await rent();
+    expect(lastPurchase()).toMatchObject({ kind: "rent", index: 1, days: 30, item: { kind: "LAND" } });
+    const checks = await screen.findByRole("dialog", { name: "Rent on Ethereum" });
+    expect(checks).toHaveTextContent("This LAND is rented on Ethereum. Your email account pays it directly");
+    fireEvent.click(within(checks).getByRole("button", { name: "Continue" }));
+    const review = await screen.findByRole("dialog", { name: "Confirm your rental" });
+    expect(review).toHaveTextContent("Price for 30 days");
+    expect(review).toHaveTextContent("LAND · rented on Ethereum");
+    fireEvent.click(within(review).getByRole("button", { name: "Authorize and rent" }));
+    expect(did.confirm).toHaveBeenCalledOnce();
+  });
+
+  it("should rent an Estate with the parcels the page shows, read again with its fingerprint", async () => {
+    const FINGERPRINT = `0x${"f0".repeat(32)}`;
+    readEstateAsShown.mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true });
+    const result = estateResult({ rental: rentalListing({ contractAddress: NET.estate, category: "estate", tokenId: "4213" }) });
+    open(result);
+    await rent();
+    await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "rent", fingerprint: FINGERPRINT, parcels: 3, item: { kind: "Estate" } }));
+    expect(readEstateAsShown).toHaveBeenCalledWith(expect.anything(), NET.estate, "4213", expect.arrayContaining([{ x: 10, y: 10 }]), expect.anything());
+  });
+
+  it("should say so, and rent nothing, when the Estate isn't the one the page shows", async () => {
+    readEstateAsShown.mockResolvedValue({ fingerprint: `0x${"f0".repeat(32)}`, asShown: false });
+    open(estateResult({ rental: rentalListing({ contractAddress: NET.estate, category: "estate", tokenId: "4213" }) }));
+    await rent();
+    expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
+    expect(hook.seen.filter(Boolean)).toEqual([]);
+  });
+
+  it("should keep the wallet's way when the capability is off", async () => {
+    hook.capable = false;
+    open();
+    fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
+    expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
+    expect(await screen.findByText(/web3 wallet/)).toBeInTheDocument();
+  });
+
+  it("should wait for another transaction of the account's, in a rent's words", async () => {
+    show({ review: null, waitsForAnother: { txUrl: null, earlierTransfer: false } });
+    open();
+    await rent();
+    expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toHaveTextContent("You can rent this once it ends. Nothing was sent for this one.");
+  });
+
+  it("should not say that nothing was sent once this try's approve went: the send screen says what went", async () => {
+    show({
+      review: null,
+      waitsForAnother: { txUrl: null, earlierTransfer: false },
+      send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 10n ** 14n }, { step: "rent", state: "waiting" }] },
+    });
+    open();
+    await rent();
+    expect(await screen.findByRole("dialog", { name: "The rental didn't go through" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+    expect(screen.queryByText(/Nothing was sent/)).toBeNull();
+  });
+
+  it("should say how a rent that went out stands", async () => {
+    show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "rent", state: "failed", fee: 1n }] } });
+    open();
+    await rent();
+    expect(await screen.findByRole("dialog", { name: "The rental didn't go through" })).toBeInTheDocument();
+  });
+
+  it("should show the LAND rented, with its transaction, once the rent went through", async () => {
+    show({ review: null, done: { kind: "rented", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
+    open();
+    await rent();
+    expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+  });
+
+  it("should not open on a rent the account put away, nor on one that ended", async () => {
+    const records = memoryRecords();
+    const rental = rentalListing();
+    const sent = { kind: "rent", rental, index: 1, days: 30, item: { name: "", kind: "" } } as const;
+    const record = { purchase: purchaseKey(sent, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() } as const;
+    records.write(TENANT, [{ ...record, dismissed: true }, { ...record, attempt: "b", hash: `0x${"cd".repeat(32)}`, outcome: "success", block: "9", settledAt: Date.now() }]);
+    open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
+    expect(await screen.findByRole("region", { name: "Pay with MANA" })).toBeInTheDocument();
+    expect(hook.seen.filter(Boolean)).toEqual([]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("should open on a rent this browser sent and hasn't seen end, after a reload", async () => {
+    const records = memoryRecords();
+    const rental = rentalListing();
+    const sent = { kind: "rent", rental, index: 1, days: 30, item: { name: "", kind: "" } } as const;
+    records.write(TENANT, [{ purchase: purchaseKey(sent, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() }]);
+    show({ review: null, send: { kind: "sending", steps: [{ step: "rent", state: "sent" }] }, mustStayOpen: true });
+    open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
+    await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "kept", key: purchaseKey(sent, 1), item: { name: "Parcel 12,-4", kind: "LAND" } }));
+    expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
+  });
+});

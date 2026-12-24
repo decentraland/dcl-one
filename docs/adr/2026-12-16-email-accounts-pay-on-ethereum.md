@@ -11,10 +11,10 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on Ethereum offers it, and only there: its purchase when
-it is on sale, an offer on it, and its transfer when the account holds it. What
-an owner does with a token there is under its own headings below. The cart,
-renting a LAND from its owner and the in-world Shop keep asking for a web3
-wallet.
+it is on sale, an offer on it, and its transfer when the account holds it. So
+does the rent page of a LAND or an Estate listed for rent, for its rent (below).
+What an owner does with a token there is under its own headings below. The
+cart and the in-world Shop keep asking for a web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -247,6 +247,25 @@ An account lists its LAND or Estate for rent from its manage page, behind
   handed to the node, once. After a lost answer the dialog offers no
   second one; a page opened again reads the listing from the node.
 - An open listing is removed before another is signed; its price isn't edited.
+
+## Renting a LAND
+
+The same store and sender rent a LAND or an Estate from its listing, from the
+account's own address.
+
+- The calls are MANA's `approve` to the Rentals contract, when the allowance is
+  short, then the Rentals contract's `acceptListing`. That call takes the listing
+  as its lessor signed it, the period and the days the page chose, the account
+  as the operator, and an Estate's fingerprint. The page rents a period for its
+  longest days, as it does for a wallet, and offers no other operator yet.
+- An Estate is rented with the parcels its page shows, read again with its
+  fingerprint. The gas sent for the rent stops at a cap that grows with the
+  Estate's size. One that needs more than that cap is refused (`too-large`).
+- What the rent relies on is read before it is sent: the listing still open and
+  as it was signed, and the LAND not rented already, by the account
+  (`already-rented`) or by somebody else (`sold`).
+- The records keep one rent per LAND or Estate, whatever its listing or period.
+  After a reload, the rent page opens on one that this browser hasn't seen end.
 
 ## Where its state lives
 

@@ -71,6 +71,16 @@ describe('ShopEthereumNotice', () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['waits', 'Another transaction is on its way', 'You can rent this once it ends. Nothing was sent for this one.'],
+    ['history', "Can't send this here", "This browser can't keep track of what you send"]
+  ] as const)('should say for a rent why it can\'t start (%s)', (reason, title, text) => {
+    render(<ShopEthereumNotice reason={reason} forRent onRetry={() => undefined} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog', { name: title })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(text)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/buy|purchase/i)
+  })
+
   it('should offer to try again when it can be read again', () => {
     const onRetry = vi.fn()
     render(<ShopEthereumNotice reason="listing-unread" onRetry={onRetry} onClose={() => undefined} />)

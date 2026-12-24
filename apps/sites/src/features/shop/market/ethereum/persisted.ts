@@ -3,7 +3,7 @@
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { pageRecords, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
-import { isOfToken, purchaseKey, transfersOf, type EthereumPurchase } from "./venue";
+import { isOfToken, purchaseKey, rentKey, transfersOf, type EthereumPurchase } from "./venue";
 
 /**
  * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
@@ -29,6 +29,20 @@ export function keptPurchase(
   const open = records.show(account).filter((r) => unresolved(r) && !r.dismissed && isOfToken(r, token.chainId as EthereumChainId, token.contractAddress, token.tokenId));
   const newest = open.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
   return newest && { kind: "kept", key: newest.purchase, item };
+}
+
+/**
+ * The account's rent of a LAND or an Estate that this browser hasn't seen end, from storage alone: the rent page opens its
+ * dialog on it, after a reload too. Null when there is none, and once the account dismissed it.
+ */
+export function keptRent(
+  account: string,
+  token: { chainId: number; contractAddress: string; tokenId: string },
+  item: EthereumPurchase["item"],
+  records: RecordStore = pageRecords,
+): Extract<EthereumPurchase, { kind: "kept" }> | null {
+  const key = rentKey(token.chainId, token.contractAddress, token.tokenId);
+  return recordsOf(records.show(account), key).some((r) => unresolved(r) && !r.dismissed) ? { kind: "kept", key, item } : null;
 }
 
 /**

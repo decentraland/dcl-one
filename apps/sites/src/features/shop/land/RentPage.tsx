@@ -20,7 +20,7 @@ import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
 import { optionStateText } from "@shop/payment/copy";
 import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from "../detail/components/LandBranch";
-import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
+import { fetchNftResult, indexOutage, landData, type NftResult } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
 import { erc20Abi, readContract, rpcReader, TxRevertedError, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
@@ -45,6 +45,10 @@ import { acceptRentalListing, lookAtRental, NOT_TAKEN, RentalUnavailableError, r
 import { fetchTiles, type TilesResult } from "./tiles";
 import { REVERTED, txOutcome, type TxOutcome } from "./txText";
 import { useLandWallet } from "./useLandWallet";
+import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
+import { keptRent } from "../market/ethereum/persisted";
+import type { EthereumPurchaseEnv } from "../market/ethereum/useEthereumPurchase";
+import { EthereumRent, type EthereumRentProps } from "./EthereumRent";
 import { useResource } from "./useResource";
 import "./land.css";
 
@@ -78,13 +82,16 @@ export type RentPageProps = {
   tokenId?: string;
   now?: () => number;
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number }; watchMs?: number };
+  /** The Ethereum store's records, chain and clock, for an email account's rent: the site's unless a test gives its own. */
+  ethereumEnv?: EthereumPurchaseEnv;
 };
 
 type Phase =
   | { kind: "select"; note?: string }
   | { kind: "confirm" }
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
-  | { kind: "done"; rental: RentalListing; txHash: string }
+  /** `txUrl`: an email account's rent, whose transaction the Ethereum store names by its link. */
+  | { kind: "done"; rental: RentalListing | null; txHash: string | null; txUrl?: string | null }
   /** Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing before it. */
   | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook>; error: unknown }
   | { kind: "outcome"; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
@@ -125,6 +132,17 @@ export default function RentPage(props: RentPageProps) {
     return Number.isInteger(n) && n >= 0 ? n : null;
   });
   const [phase, setPhase] = useState<Phase>({ kind: "select" });
+  // An email account that can send on Ethereum rents from its own address (`EthereumRent`), with no wallet to ask for.
+  const byEmail = useSendsOnEthereum(land ? { chainId: land.network.chainId, contractAddress } : null) && wallet.session.kind === "web2";
+  const [renting, setRenting] = useState<EthereumRentProps["rent"] | null>(null);
+  // A rent this browser sent and hasn't seen end: the page opens its dialog on it, once, with the LAND it has read.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || !byEmail || !wallet.account || !land || !asset.data) return;
+    resumed.current = true;
+    const kept = keptRent(wallet.account, { chainId: land.network.chainId, contractAddress, tokenId }, rentItem(asset.data), props.ethereumEnv?.records);
+    if (kept) setRenting(kept);
+  }, [byEmail, wallet.account, land, asset.data, contractAddress, tokenId, props.ethereumEnv]);
   const now = (props.now ?? Date.now)();
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
 
@@ -218,18 +236,20 @@ export default function RentPage(props: RentPageProps) {
   const back = <BackLink to={tokenHref} />;
 
   if (phase.kind === "done") {
-    const end = rentalEndDate(phase.rental) ?? new Date(now + (rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
+    const end = (phase.rental && rentalEndDate(phase.rental)) ?? new Date(now + (rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
     return (
       <div className="shop-landtoken shop-landtoken--rent">
         {back}
         <section className="shop-land-box" aria-labelledby="shop-rent-done">
           <h1 id="shop-rent-done">LAND rented</h1>
           <p>Awesome! You've just rented {result.nft.name} until {shortDateText(end.getTime())}.</p>
-          <p>
-            <a href={txHref(chainId, phase.txHash)} target="_blank" rel="noreferrer">
-              View transaction
-            </a>
-          </p>
+          {phase.txUrl || phase.txHash ? (
+            <p>
+              <a href={phase.txUrl ?? txHref(chainId, phase.txHash!)} target="_blank" rel="noreferrer">
+                View transaction
+              </a>
+            </p>
+          ) : null}
           <ul className="shop-land-cta-list">
             <li>
               <a href={CREATOR_HUB_HREF}>
@@ -342,8 +362,32 @@ export default function RentPage(props: RentPageProps) {
               ) : null}
             </section>
 
-            {open && !partOfEstate && !isOwner && !unavailable && view ? (
-              // The route lets only a web3 session in.
+            {open && !partOfEstate && !isOwner && !unavailable && view && byEmail ? (
+              <section className="shop-land-box" aria-labelledby="shop-rent-pay">
+                <h2 id="shop-rent-pay">Pay with MANA</h2>
+                {total !== null ? (
+                  <div className="shop-land-box__cols">
+                    <div className="shop-land-box__col">
+                      <span>Total</span>
+                      <Mana wei={total} />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="shop-land-page__sub">Select a period to see the total.</p>
+                )}
+                {total !== null && payable === null ? <p role="status">This LAND can&apos;t be rented: its price is too large.</p> : null}
+                <div className="shop-land-actions">
+                  <Button
+                    size="md"
+                    onClick={() => rental && periodIndex !== null && setRenting({ rental, index: periodIndex, estate: d.kind === "estate" ? { parcels: d.parcels } : null })}
+                    disabled={!rental || periodIndex === null || payable === null || revalidation === "checking"}
+                  >
+                    Rent
+                  </Button>
+                </div>
+              </section>
+            ) : open && !partOfEstate && !isOwner && !unavailable && view ? (
+              // Past an email account's box above, the route lets only a web3 session in.
               wallet.session.kind !== "web3" ? null : (
                 <section className="shop-land-box" aria-labelledby="shop-rent-pay">
                   <h2 id="shop-rent-pay">Pay with MANA</h2>
@@ -511,8 +555,26 @@ export default function RentPage(props: RentPageProps) {
           </div>
         </div>
       </div>
+      {renting ? (
+        <EthereumRent
+          rent={renting}
+          item={rentItem(result)}
+          onRented={(txUrl) => {
+            setRenting(null);
+            setPhase({ kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), txHash: null, txUrl });
+            asset.reload();
+          }}
+          onClose={() => setRenting(null)}
+          env={props.ethereumEnv}
+        />
+      ) : null}
     </div>
   );
+}
+
+/** The LAND or Estate an email account rents on Ethereum, as its rent's screens name it. */
+function rentItem(result: NftResult): EthereumRentProps["item"] {
+  return { name: result.nft.name, kind: landData(result).kind === "estate" ? "Estate" : "LAND", image: result.nft.image };
 }
 
 function ConfirmRent({
