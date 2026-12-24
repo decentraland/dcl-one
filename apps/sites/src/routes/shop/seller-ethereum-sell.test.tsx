@@ -137,6 +137,23 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(posted[0]!.checks.expiration).toBe(new Date(`${chosen}T23:59:59`).getTime());
   });
 
+  it.each([
+    ["the permission is asked for", false, "Allow", false],
+    ["it is reviewed", true, /8/, false],
+    ["it is reviewed, drawn again since", true, /8/, true],
+  ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
+    allowed = given;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    const step = within(await screen.findByTestId(given ? "shop-sell-confirm" : "shop-allow-confirm"));
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    if (drawnAgain) act(() => primeRemoteFlags({ ...ON }));
+    fireEvent.click(step.getByRole("button", { name: button }));
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
   it("should ask for the missing permission first, with its fee, and review the listing only once it is given", async () => {
     allowed = false;
     mount();
@@ -174,6 +191,20 @@ describe("when an email account sells its token on Ethereum", () => {
   ])("should pay for no permission when %s", async (_, change, text) => {
     await pressAllow(change);
     expect(await screen.findByText(new RegExp(text.replace(/[.']/g, ".")))).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should keep a permission given meanwhile when it goes back for a later date", async () => {
+    allowed = false;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    allowed = true;
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    fireEvent.click(allow);
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect(screen.queryByText(/You first allow the Marketplace to sell it/)).toBeNull();
     expect(confirm).not.toHaveBeenCalled();
   });
 

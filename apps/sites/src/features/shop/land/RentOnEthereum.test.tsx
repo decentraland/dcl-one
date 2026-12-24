@@ -152,6 +152,27 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(posted).toEqual([expect.objectContaining({ expiration: new Date(`${chosen}T23:59:59`).getTime() })]);
   });
 
+  it.each([
+    ["the permission is asked for", false, "Allow", false],
+    ["it is reviewed", true, "List for rent", false],
+    ["it is reviewed, drawn again since", true, "List for rent", true],
+  ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
+    s.allowed = given;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const step = within(await screen.findByTestId(given ? "shop-rent-out-confirm" : "shop-allow-confirm"));
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    if (drawnAgain) act(() => primeRemoteFlags({ ...ON }));
+    fireEvent.click(step.getByRole("button", { name: button }));
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
   it("should ask for the missing permission first, for the Rentals contract, with its fee", async () => {
     s.allowed = false;
     manage();
