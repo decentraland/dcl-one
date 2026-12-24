@@ -135,10 +135,10 @@ export class LocomotionVfx {
     const player = this.player();
     // every step taken puffs, where its foot lands: StepsAhead holds them apart
     for (const { foot, landsIn } of steps) {
-      this.lumps.throw(PUFF, Vector3.add(feetAt(player, landsIn), this.feet.sole(foot)), player.rotation);
+      this.lumps.throw(PUFF, Vector3.add(feetAt(player, landsIn), this.feet.sole(foot)), player.rotation, player.frame);
     }
     // the avatar jumps, lands and air jumps on the frame this tick's reply moves
-    const burst = (effect: Burst) => this.lumps.throw(effect, feetAt(player, player.frame), player.rotation) > 0;
+    const burst = (effect: Burst) => this.lumps.throw(effect, feetAt(player, player.frame), player.rotation, player.frame) > 0;
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && burst(PUFF)) this.lastJumpDust = now;
     if (events.landing && now - this.lastLandingDust >= DUST_INTERVAL && burst(PUFF)) this.lastLandingDust = now;
     if (events.airJump) burst(RING);

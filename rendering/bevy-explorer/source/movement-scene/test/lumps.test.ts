@@ -5,7 +5,8 @@ import { engine, Entity, GltfContainer, GltfNodeModifiers, Transform, Tween, Twe
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AIR_JUMP_COOLDOWN } from '../src/constants'
 import { DUST_INTERVAL, POOL_SIZE, POOL_TICK, PUFF, RING } from '../src/locomotion-vfx'
-import { Burst, burstsAtOnce, LUMP_LIFE, LUMP_MODEL, LUMP_SCALE, LUMP_SPEED, LumpPool } from '../src/lumps'
+import { Burst, burstsAtOnce, LUMP_LIFE, LUMP_MODEL, LUMP_SCALE, LUMP_SPEED, LumpPool, phaseTimes } from '../src/lumps'
+import { REFERENCE } from './fixtures/reference-vfx'
 import { LumpEngine } from './lump-engine'
 import { DT } from './player'
 import { seeded } from './random'
@@ -48,11 +49,13 @@ test("the pool's lumps exist from the start, drawing nothing: the lit mesh, with
 test('a lump grows, holds and shrinks to nothing along one line, each phase from where the last one ends', () => {
   for (const burst of [PUFF, RING]) {
     const lumps = pool(8 * burst.lumps)
-    for (let i = 0; i < 8; i++) assert.equal(lumps.throw(burst, AT, Quaternion.fromEulerDegrees(0, 45 * i, 0)), burst.lumps)
+    for (let i = 0; i < 8; i++) assert.equal(lumps.throw(burst, AT, Quaternion.fromEulerDegrees(0, 45 * i, 0), DT), burst.lumps)
     for (const lump of lumps.lumps) {
       const phases = phasesOf(lump)
       assert.equal(phases.length, 3)
-      const life = phases.reduce((sum, p) => sum + p.duration, 0) / 1000
+      const flown = Vector3.distance(phases[0].positionStart, phases[2].positionEnd)
+      const life = flown / (LUMP_SPEED * burst.phases[2].reach)
+      phaseTimes(burst.phases, life, DT).forEach((time, i) => assert.ok(Math.abs(phases[i].duration - time * 1000) < 0.01))
       assert.ok(life >= LUMP_LIFE.min - 1e-9 && life <= LUMP_LIFE.max + 1e-9, `${life} s`)
       const [grow, hold, shrink] = phases
       assert.equal(grow.scaleStart.x, 0)
@@ -65,8 +68,6 @@ test('a lump grows, holds and shrinks to nothing along one line, each phase from
         assert.deepEqual([p.scaleEnd.x, p.scaleEnd.x], [p.scaleEnd.y, p.scaleEnd.z])
         if (i > 0) assert.deepEqual([p.positionStart, p.scaleStart], [phases[i - 1].positionEnd, phases[i - 1].scaleEnd])
       })
-      const flown = Vector3.distance(grow.positionStart, shrink.positionEnd)
-      assert.ok(Math.abs(flown - LUMP_SPEED * life * burst.phases[2].reach) < 1e-6)
       // away from where it was thrown
       const out = Vector3.subtract(grow.positionStart, AT)
       const along = Vector3.subtract(shrink.positionEnd, AT)
@@ -100,7 +101,7 @@ test("the scene writes a lump's tween and its sequence once, as it is thrown, an
     const played = new Map(lumps.lumps.map((lump) => [lump, new Set<unknown>()]))
     await engineSide.frame(DT, scene(() => {
       lumps.tick()
-      assert.equal(lumps.throw(PUFF, AT, NORTH), PUFF.lumps)
+      assert.equal(lumps.throw(PUFF, AT, NORTH, DT), PUFF.lumps)
     }))
     assert.equal(writes, 2 * PUFF.lumps, 'a tween and a sequence for each lump')
     writes = 0
@@ -125,12 +126,12 @@ test('a burst takes waiting lumps only: a pool throws no more than it has, and t
   let thrown: number[] = []
   await engineSide.frame(DT, () => {
     lumps.tick()
-    thrown = [1, 2, 3].map(() => lumps.throw(PUFF, AT, NORTH))
+    thrown = [1, 2, 3].map(() => lumps.throw(PUFF, AT, NORTH, DT))
   })
   assert.deepEqual(thrown, [PUFF.lumps, 2, 0], 'a whole burst, the lumps left, and none')
   const entities = [...engine.getEntitiesWith(GltfContainer)].length
   for (let i = 0; i < 60; i++) await engineSide.frame(DT, () => lumps.tick())
-  assert.equal(lumps.throw(PUFF, AT, NORTH), PUFF.lumps, 'the same lumps again')
+  assert.equal(lumps.throw(PUFF, AT, NORTH, DT), PUFF.lumps, 'the same lumps again')
   assert.equal([...engine.getEntitiesWith(GltfContainer)].length, entities, 'no new entity')
 })
 
@@ -147,13 +148,52 @@ test('a long frame after a burst cuts no lump short', async () => {
         const inAir = i === 0 ? [] : lumps.lumps.filter((lump) => !engineSide.landed(lump))
         const flights = inAir.map((lump) => JSON.stringify(Tween.get(lump)))
         lumps.tick()
-        const thrown = lumps.throw(PUFF, AT, NORTH)
+        const thrown = lumps.throw(PUFF, AT, NORTH, DT)
         if (i > 0) again += thrown
         inAir.forEach((lump, k) => assert.equal(JSON.stringify(Tween.get(lump)), flights[k],
           `a ${long * 1000} ms frame ${at} after the burst: a lump thrown again on tick ${i} while it was in the air`))
       })
     }
     assert.ok(again > 0, 'the lumps are thrown again once they land')
+  }
+})
+
+// The time a lump shows, from the frame of its throw to the one it is gone on, on frames of `dt()` s, thrown for frames
+// of `frame` s. Its life is `share` of the way from the shortest to the longest.
+async function shown(burst: Burst, share: number, frame: number, dt = () => frame): Promise<number> {
+  const lumps = pool(1, () => share)
+  const engineSide = new LumpEngine(lumps.lumps)
+  await engineSide.frame(dt(), () => lumps.throw(burst, AT, NORTH, frame))
+  let time = 0
+  do {
+    const d = dt()
+    await engineSide.frame(d)
+    time += d
+  } while (engineSide.drawn(lumps.lumps[0]).scale > 0)
+  return time
+}
+
+// The phases' changes cost frames, which the tweens' times make up for: a lump shows for the life it draws, which is the
+// reference's, to half a frame. Only a life under the 5 frames a flight of three phases takes at least shows longer.
+test('a lump shows for as long as the life it draws, at 60 and at 30 fps', async () => {
+  const [min, max] = REFERENCE.dust.code.lifetime
+  const random = seeded(6)
+  for (const burst of [PUFF, RING]) {
+    for (const [fps, mean] of [[60, 0.004], [30, 0.015]] as const) {
+      const frame = 1 / fps
+      const over: number[] = []
+      for (let share = 0.01; share < 1; share += 0.02) {
+        const life = min + (max - min) * share
+        const time = await shown(burst, share, frame)
+        assert.ok(Math.abs(time - Math.max(life, 5 * frame)) <= frame / 2 + 1e-9, `${fps} fps: a life of ${life} s shows ${time} s`)
+        over.push(time - life)
+        // frames a fifth longer or shorter than the one it is thrown for
+        const uneven = await shown(burst, share, frame, () => frame * (0.8 + 0.4 * random()))
+        assert.ok(Math.abs(uneven - Math.max(life, 5 * frame)) <= 2 * frame, `${fps} fps, uneven: ${life} s shows ${uneven} s`)
+      }
+      const average = over.reduce((a, b) => a + b, 0) / over.length
+      assert.ok(Math.abs(average) < mean, `${fps} fps: ${average} s longer than the lives on average`)
+    }
   }
 })
 
@@ -173,7 +213,7 @@ async function shortOf(size: number, tick: () => number): Promise<number> {
       for (const stream of streams) {
         if (now < stream.next) continue
         stream.next = now + stream.interval
-        short += stream.burst.lumps - lumps.throw(stream.burst, AT, NORTH)
+        short += stream.burst.lumps - lumps.throw(stream.burst, AT, NORTH, dt)
       }
     })
     now += dt

@@ -118,7 +118,8 @@ shadow (`GltfNodeModifiers`) and has no collider. A lump is thrown with one `Twe
 scales it at once and a `TweenSequence` for the phases after it: it grows, holds as it starts to
 shrink, and shrinks to nothing; it does not fade. Both are written once, as it is thrown. The engine
 does not play a `TweenSequence` itself: the SDK's tween system in the scene starts each phase when
-the engine reports the last one done, a frame later. The lumps are all turned the same way and stay
+the engine reports the last one done, a frame later, and the tweens are shorter by the frames that
+costs, so a lump shows for the life it draws (`phaseTimes`). The lumps are all turned the same way and stay
 in the world where they were thrown, so a burst starts where the avatar has moved to by the frame
 that shows it: a step's where its foot lands, a jump's, a landing's and a ring's at the feet.
 

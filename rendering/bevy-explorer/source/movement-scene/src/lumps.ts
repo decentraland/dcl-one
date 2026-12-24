@@ -29,18 +29,38 @@ export type Burst = {
   start: (random: () => number) => number; // m, how far along it the lump starts
 };
 
-// A lump's flight from `at`, facing `facing`: its first tween and the ones after it.
-function flight(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion, random: () => number): PBTween[] {
+// The times (s) a flight's tweens take for its phases to end as near their shares of `life` as frames of `frame` s
+// allow. A tween stands at its start on the frame that starts it and ends on the first frame at or past its time, and
+// the next one starts a frame after that: a phase ends up to a frame late, and each change of phase adds a frame, so
+// phases as long as their shares would make a flight of three about 3.5 frames longer than its life. Here each phase
+// ends on a whole frame, the nearest to its share and at least one after its start, and its tween's time is half a frame
+// short of that, so frames up to half a frame off still end it there. A flight takes at least 2 frames a phase less one:
+// on long frames the shortest lives are longer than drawn.
+export function phaseTimes(phases: readonly Phase[], life: number, frame: number): number[] {
+  let start = 0;
+  return phases.map(({ until }) => {
+    const end = Math.max(start + 1, Math.round((until * life) / frame));
+    const time = (end - start - 0.5) * frame;
+    start = end + 1;
+    return time;
+  });
+}
+
+// A lump's flight from `at`, facing `facing`, on frames of `frame` s: its first tween and the ones after it.
+function flight(
+  burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion, frame: number, random: () => number,
+): PBTween[] {
   const between = ({ min, max }: { min: number; max: number }) => min + (max - min) * random();
   const direction = Vector3.rotate(burst.direction(random), facing);
   const start = burst.start(random);
   const life = between(LUMP_LIFE);
   const scale = between(LUMP_SCALE);
   const position = (reach: number) => Vector3.add(at, Vector3.scale(direction, start + LUMP_SPEED * life * reach));
+  const times = phaseTimes(burst.phases, life, frame);
   let from: Phase = { until: 0, size: 0, reach: 0 };
-  return burst.phases.map((phase) => {
+  return burst.phases.map((phase, i) => {
     const tween: PBTween = {
-      duration: (phase.until - from.until) * life * 1000,
+      duration: times[i] * 1000,
       easingFunction: 0, // EF_LINEAR
       mode: {
         $case: 'moveRotateScale',
@@ -89,11 +109,12 @@ export class LumpPool {
     for (const lump of this.flying) if (landed(lump)) this.flying.delete(lump);
   }
 
-  // Throws a burst from `at`, facing `facing`, as many of its lumps as wait. The lumps thrown.
-  throw(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion): number {
+  // Throws a burst from `at`, facing `facing`, as many of its lumps as wait, on frames of about `frame` s. The lumps
+  // thrown.
+  throw(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion, frame: number): number {
     const waiting = this.lumps.filter((lump) => !this.flying.has(lump)).slice(0, burst.lumps);
     for (const lump of waiting) {
-      const [first, ...sequence] = flight(burst, at, facing, this.random);
+      const [first, ...sequence] = flight(burst, at, facing, frame, this.random);
       Tween.createOrReplace(lump, first);
       TweenSequence.createOrReplace(lump, { sequence });
       this.flying.add(lump);

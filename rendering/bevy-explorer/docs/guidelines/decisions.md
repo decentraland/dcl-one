@@ -2097,8 +2097,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     closer and cost a frame each.
   - The engine does not play a tween sequence: the SDK starts each phase in the scene once the engine
     reports the last one done. A lump stands still for a frame at each of its two changes of phase,
-    and a phase lasts whole frames, so it lives longer than its 0.1 to 0.3 s: by about 60 ms on
-    average at 60 fps and 115 ms at 30 fps.
+    and a phase lasts whole frames, which would add about 3.5 frames to a life. The tweens are
+    shorter by that, so a lump shows for its 0.1 to 0.3 s to half a frame. A flight takes at least 5
+    frames: at 30 fps a life under 0.17 s shows for 0.17 s.
   - unity-explorer turns a lump from white to light blue over its life. A tween cannot change a
     colour, and writing the material each tick for each lump would cost more than it shows, so ours
     keep one colour: the gradient's at a third of the life, the mean age of the lump as it is drawn,
