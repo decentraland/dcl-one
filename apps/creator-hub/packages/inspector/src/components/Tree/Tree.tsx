@@ -84,6 +84,7 @@ export function Tree<T>() {
         getExtraContextMenu,
         className,
         contextMenuId,
+        hasOpenedContextMenu,
         value,
         level = getDefaultLevel(),
         getId,
@@ -131,7 +132,6 @@ export function Tree<T>() {
       const enableOpen = getChildren(value).length > 0;
       const enableDuplicate = canDuplicate ? canDuplicate(value) : true;
       const enableDrag = canDrag ? canDrag(value) : true;
-      const extraContextMenu = getExtraContextMenu ? getExtraContextMenu(value) : null;
       const [editMode, setEditMode] = useState(false);
       const [insertMode, setInsertMode] = useState(false);
       const [dropType, setDropType] = useState<DropType | EmptyString>('');
@@ -343,7 +343,6 @@ export function Tree<T>() {
         onEdit: handleToggleEdit,
         onRemove: handleRemove,
         onDuplicate: handleDuplicate,
-        extra: extraContextMenu,
       };
 
       const children = getChildren(value);
@@ -362,7 +361,12 @@ export function Tree<T>() {
             style={getLevelStyles(level)}
             className={cx({ selected, item: true, hidden, dimmed })}
           >
-            <ContextMenu {...controlsProps} />
+            {hasOpenedContextMenu && (
+              <RowMenu
+                {...controlsProps}
+                getExtra={() => getExtraContextMenu?.(value)}
+              />
+            )}
             <div
               ref={ref}
               style={getEditModeStyles(editMode)}
@@ -411,6 +415,21 @@ export function Tree<T>() {
         </div>
       );
     }),
+  );
+}
+
+/** What `getExtra` uses, hooks included, is only used for a menu that is there. */
+function RowMenu({
+  getExtra,
+  ...props
+}: Omit<React.ComponentProps<typeof ContextMenu>, 'extra'> & {
+  getExtra: () => JSX.Element | null | undefined;
+}) {
+  return (
+    <ContextMenu
+      {...props}
+      extra={getExtra()}
+    />
   );
 }
 
