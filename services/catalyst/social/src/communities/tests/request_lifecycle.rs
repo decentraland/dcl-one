@@ -321,3 +321,40 @@ async fn closed_communities_refuse_new_requests_and_auto_accept() {
         assert_eq!(rig.role_of(community, &joiner).await, None, "{closing}");
     }
 }
+
+/// A suspended community is in neither its members' lists nor the invites a
+/// host can send, and no total counts it.
+#[tokio::test]
+async fn a_suspended_community_leaves_the_member_and_invite_lists() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, invitee) = (wallet(), wallet());
+    let open = rig.community(&owner, false).await;
+    let suspended = rig.community(&owner, false).await;
+    sqlx::query(
+        "UPDATE social.communities SET suspended = TRUE, suspended_at = now(), suspended_by = 'op' WHERE id = $1",
+    )
+    .bind(suspended)
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+
+    let mine = format!("/v1/members/{}/communities", owner.address);
+    let (_, listed) = hit(&rig.app, Case::new("get", &mine).signed(&owner).await).await;
+    let past = format!("{mine}?limit=10&offset=10");
+    let (_, past) = hit(&rig.app, Case::new("get", &past).signed(&owner).await).await;
+    let invites = format!("/v1/members/{}/invites", invitee.address);
+    let (_, invites) = hit(&rig.app, Case::new("get", &invites).signed(&owner).await).await;
+    let ids = |rows: &serde_json::Value| -> Vec<String> {
+        let rows = rows.as_array().unwrap();
+        rows.iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&listed["data"]["results"]), [open.to_string()]);
+    assert_eq!(listed["data"]["total"], 1, "{listed}");
+    assert_eq!(past["data"]["total"], 1, "{past}");
+    assert_eq!(ids(&invites["data"]), [open.to_string()]);
+    rig.finish();
+}

@@ -538,3 +538,12 @@ its current reader and the shared reader. Compare checkpoints, persisted
 rows and consumer answers. LAND uses the shared reader and keeps its periodic
 job, authorization evidence and `Budget` independent of the network
 supervisor.
+
+## Checking persisted events
+
+The [read-only reconciliation tool](../../services/catalyst/docs/index-reconcile.md)
+compares a bounded range of published Polygon MANA transfers, or of LAND and
+Estate rights events, with an independent finalized RPC view. LAND publishes
+ahead of Ethereum finality, so its check ends at the index's checkpoint. The operator selects the endpoint and
+schedule. A mismatch is evidence to investigate. The tool never writes
+a cursor or triggers a replay. A matching sample covers only that range.

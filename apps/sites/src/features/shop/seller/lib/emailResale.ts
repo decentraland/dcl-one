@@ -33,8 +33,8 @@ const wholeSeconds = (ms: number) => Math.floor(ms / 1000);
 /**
  * `trade` as the listing `order`, a row of the account's list, that an email account may replace or take down: the same id,
  * on the row's marketplace (any deployed one) on `token`'s chain, Polygon or the Shop's Ethereum; signed by `account` there;
- * selling exactly that token, with no fingerprint on Polygon (an Estate's listing has one), for exactly the row's price in the chain's MANA paid to `account`, until the second the row
- * shows. Null for anything else, a legacy order included: nothing is confirmed or signed for it.
+ * selling exactly that token, with no fingerprint on Polygon (an Estate's listing has one), for exactly the row's price, in MANA or in dollars, paid in the chain's MANA to `account`, until the second the row
+ * shows. `reviewed.usdPegged` says which of the two the price is in. Null for anything else, a legacy order included: nothing is confirmed or signed for it.
  */
 export async function matchListing(trade: Trade, order: SellerOrder, token: ListedToken, account: string): Promise<PreparedListing | null> {
   const venue = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
@@ -46,7 +46,7 @@ export async function matchListing(trade: Trade, order: SellerOrder, token: List
   const [paid, ...morePaid] = trade.received;
   if (!sold || moreSold.length > 0 || sold.assetType !== TRADE_ASSET.ERC721) return null;
   if (!sameAddress(sold.contractAddress, token.contractAddress) || sold.tokenId !== token.tokenId || (onPolygon && (sold.extra || "0x") !== "0x")) return null;
-  if (!paid || morePaid.length > 0 || paid.assetType !== TRADE_ASSET.ERC20 || !sameAddress(paid.contractAddress, manaToken(trade.chainId).address)) return null;
+  if (!paid || morePaid.length > 0 || (paid.assetType !== TRADE_ASSET.ERC20 && paid.assetType !== TRADE_ASSET.USD_PEGGED_MANA) || !sameAddress(paid.contractAddress, manaToken(trade.chainId).address)) return null;
   // Paid to the account by name: one that names nobody is paid to its signer, which the in-app signer doesn't take on trust.
   const priceWei = parseManaWei(order.price);
   if (priceWei === null || !sameAddress(paid.beneficiary, account) || parseManaWei(paid.amount) !== priceWei) return null;
@@ -61,6 +61,7 @@ export async function matchListing(trade: Trade, order: SellerOrder, token: List
     reviewed: {
       venue: venue.address.toLowerCase(),
       priceWei,
+      usdPegged: paid.assetType === TRADE_ASSET.USD_PEGGED_MANA,
       expiration: onChain.checks.expiration,
       cancellation: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChain]] }),
     },

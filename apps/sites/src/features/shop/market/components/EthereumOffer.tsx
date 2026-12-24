@@ -14,10 +14,10 @@ import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { landCategoryOf } from "@shop/land/contracts";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceName } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { chainLabel } from "@shop/model/chain";
-import { formatMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
+import { formatMana, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
@@ -29,11 +29,12 @@ import { SendRefusedError } from "../ethereum/sender";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
-import { dateInputMs, dateInputValue } from "../pages/tokenActionUi";
-import { DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../pages/tokenActionUi";
+import { bidPrice, bidUsd, DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
 import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
 import { readOpenOffers } from "../purchase/offerAllowance";
 import { useCancelledOffers } from "../store/cancelledOffers";
+import { usdPrice } from "./AssetTile";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { useFeeUpdated } from "./feeUpdated";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
@@ -107,8 +108,9 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const rested = useRested(amount, restMs);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !(expiresAtMs > now());
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const existing = mine.data?.results[0] ?? null;
+  const existingUsd = existing && bidUsd(existing);
   // Cancelled on the chain, while the node still lists it: it takes no other offer on this until it knows.
   const gone = !!existing?.tradeId && cancelled.has(existing.tradeId);
 
@@ -309,7 +311,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 kind: "message",
                 message: (
                   <Alert tone="info" title="You already have an offer on this" control={again(() => setCancelling(existing), "Cancel it")}>
-                    {formatMana(parseManaWei(existing.price) ?? (0n as ManaWei), { group: true })} MANA, until {formatDate(existing.expiresAt)}. To make another one, cancel it first or let it expire.
+                    {existingUsd !== null ? usdPrice(existingUsd) : `${formatMana(bidPrice(existing) ?? (0n as ManaWei), { group: true })} MANA`}, until {formatDate(existing.expiresAt)}. To make another one, cancel it first or let it expire.
                   </Alert>
                 ),
               }
@@ -330,7 +332,6 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh() },
                 status: (
                   <>
-                    {busy ? <p role="status">{stage.text}</p> : null}
                     {stage.kind === "form" && stage.error ? <Alert tone="error">{stage.error}</Alert> : null}
                     {stage.kind === "form" && !stage.error ? updated.line : null}
                     {view.waitsForAnother ? (
@@ -351,7 +352,6 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                     ) : null}
                   </>
                 ),
-                busy,
                 // Every open offer can't be paid out of this balance: it can still go out, and says so.
                 beyondBalance:
                   settled && total !== null && funds !== "checking" && funds.mana.balance !== null && funds.mana.balance >= amount && total > funds.mana.balance
@@ -363,11 +363,12 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                     ? {
                         total: formatMana(total, { group: true }),
                         parts: openWei > 0n ? { offer: formatMana(amount, { group: true }), others: formatMana(openWei, { group: true }) } : undefined,
-                        contract: { name: latestOffChainMarketplace(chainId).name, href: explorerAddressUrl(chainId, spender) ?? undefined },
+                        contract: { name: marketplaceName({ contract: spender, chainId }), href: explorerAddressUrl(chainId, spender) ?? undefined },
                         chain: chainLabel(chainId),
                       }
                     : undefined,
-                canSend: ready && !busy,
+                canSend: ready,
+                sending: stage.kind === "busy" ? { lead: stage.text } : undefined,
                 onSend: () => send(covered ? null : (wallet) => latest.current.confirmWith(wallet, view.review, updated.onUpdated)),
               };
 

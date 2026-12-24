@@ -41,7 +41,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 
 use super::market::admin::require_admin;
 use super::market::catalogue::{self, Access, Purpose};
@@ -401,6 +401,7 @@ pub async fn upsert_campaign(
     let mut tags = body.tags.clone();
     tags.dedup();
     let mut tx = pool.begin().await?;
+    let previous = lock_campaign(&mut tx, id).await?;
     // No image row is ever deleted, so an image held here stays held.
     let refs = valid
         .banner
@@ -439,19 +440,69 @@ pub async fn upsert_campaign(
     .bind(actor)
     .execute(&mut *tx)
     .await?;
+    let detail = json!({ "previous": previous });
+    record_write(&mut tx, actor, "campaign.save", id, detail).await?;
     tx.commit().await?;
     get_campaign(pool, id)
         .await?
         .ok_or_else(|| ApiError::internal("the campaign vanished after its upsert"))
 }
 
-pub async fn delete_campaign(pool: &PgPool, id: &str) -> Result<bool, ApiError> {
-    Ok(sqlx::query("DELETE FROM shop.campaigns WHERE id = $1")
+/// The campaign's stored row, locked for this transaction's write. The advisory
+/// lock also orders the first saves of an id, which have no row to lock.
+async fn lock_campaign(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.campaigns:' || $1, 0))")
         .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected()
-        > 0)
+        .execute(&mut *conn)
+        .await?;
+    Ok(
+        sqlx::query_scalar("SELECT to_jsonb(c) FROM shop.campaigns c WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+/// The `ops.admin_audit` row of a campaign write, in the write's transaction:
+/// `detail` holds what the write replaced.
+async fn record_write(
+    conn: &mut PgConnection,
+    actor: &str,
+    action: &str,
+    target: &str,
+    detail: Value,
+) -> Result<(), ApiError> {
+    let entry = crate::shared::audit::Entry::new(actor, "market", action)
+        .target(Some(target))
+        .detail(detail);
+    crate::shared::audit::record(conn, &entry).await?;
+    Ok(())
+}
+
+pub async fn delete_campaign(pool: &PgPool, id: &str, actor: &str) -> Result<bool, ApiError> {
+    let mut tx = pool.begin().await?;
+    let Some(previous) = lock_campaign(&mut tx, id).await? else {
+        return Ok(false);
+    };
+    let items = clear_items(&mut tx, id).await?;
+    sqlx::query("DELETE FROM shop.campaigns WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let detail = json!({ "previous": previous, "items": items });
+    record_write(&mut tx, actor, "campaign.delete", id, detail).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Deletes the campaign's single items and answers them as `<contract>-<itemId>`.
+async fn clear_items(conn: &mut PgConnection, id: &str) -> Result<Vec<String>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "DELETE FROM shop.campaign_items WHERE campaign_id = $1 RETURNING contract_address || '-' || item_id",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -497,10 +548,12 @@ pub async fn set_tag_collections(
         )));
     }
     let (addresses, networks): (Vec<String>, Vec<String>) = approved.iter().cloned().unzip();
-    sqlx::query("DELETE FROM shop.campaign_collections WHERE tag = $1")
-        .bind(tag)
-        .execute(&mut *conn)
-        .await?;
+    let previous: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM shop.campaign_collections WHERE tag = $1 RETURNING contract_address",
+    )
+    .bind(tag)
+    .fetch_all(&mut *conn)
+    .await?;
     sqlx::query(
         "INSERT INTO shop.campaign_collections (tag, network, contract_address, added_by) \
          SELECT $1, n, a, $4 FROM UNNEST($2::text[], $3::text[]) AS s(a, n) ON CONFLICT DO NOTHING",
@@ -511,6 +564,8 @@ pub async fn set_tag_collections(
     .bind(actor)
     .execute(&mut *conn)
     .await?;
+    let detail = json!({ "previous": previous });
+    record_write(conn, actor, "campaign.collections", tag, detail).await?;
     Ok(approved
         .into_iter()
         .map(|(contract_address, network)| CampaignCollection {
@@ -640,10 +695,11 @@ pub async fn delete_campaign_route(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = admin(&state, &headers).await {
-        return r;
-    }
-    match delete_campaign(&state.pool, &id).await {
+    let actor = match admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match delete_campaign(&state.pool, &id, &actor).await {
         Ok(true) => ok(Value::Null),
         Ok(false) => ApiError::not_found("campaign not found").into_response(),
         Err(e) => e.into_response(),
@@ -759,10 +815,7 @@ pub async fn set_campaign_items(
             "{contract}-{id} is not an item of an approved collection in this node's mirror"
         )));
     }
-    sqlx::query("DELETE FROM shop.campaign_items WHERE campaign_id = $1")
-        .bind(campaign_id)
-        .execute(&mut *conn)
-        .await?;
+    let previous = clear_items(conn, campaign_id).await?;
     let (networks, (addresses, item_ids)): (Vec<String>, (Vec<String>, Vec<String>)) = found
         .iter()
         .map(|(n, a, i)| (n.clone(), (a.clone(), i.clone())))
@@ -778,6 +831,8 @@ pub async fn set_campaign_items(
     .bind(actor)
     .execute(&mut *conn)
     .await?;
+    let detail = json!({ "previous": previous });
+    record_write(conn, actor, "campaign.items", campaign_id, detail).await?;
     Ok(found
         .into_iter()
         .map(|(network, contract_address, item_id)| CampaignItem {

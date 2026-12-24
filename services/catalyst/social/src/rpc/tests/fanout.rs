@@ -510,13 +510,16 @@ async fn an_operator_disconnect_ends_the_sockets_of_every_replica() {
     .await
     .unwrap();
     let wallet = addr("kicked");
-    let socket = |id: u32, address: &str| {
+    let socket = |address: &str| {
         let socket = Arc::new(crate::shared::rpc::ws::SocketClose::default());
-        right.ctx.register_identity(id, address.to_owned());
-        right.ctx.register_kill_handle(id, socket.clone());
+        right.ctx.admission().claim(
+            address,
+            socket.clone(),
+            crate::rpc::limits::Protocol::Stream,
+        );
         socket
     };
-    let (kicked, kept) = (socket(1, &wallet), socket(2, &addr("kept")));
+    let (kicked, kept) = (socket(&wallet), socket(&addr("kept")));
     let mut headers = HeaderMap::new();
     headers.insert("authorization", "Bearer example-token".parse().unwrap());
     let body = serde_json::from_value(serde_json::json!({ "address": wallet })).unwrap();
