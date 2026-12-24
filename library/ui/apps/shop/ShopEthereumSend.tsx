@@ -328,9 +328,22 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'offer-ended': 'This offer is no longer available',
   'bidder-short': "The buyer can't pay this offer right now",
   reported: 'This item was reported as stolen',
-  'already-rented': 'You already rent this LAND',
+  'already-rented': "You're already renting this LAND",
   'too-large': 'This Estate has too many parcels to rent from here'
 }
+
+/** A rent's refusals, whole sentences, in the rent page's words where it has them; then what was or wasn't sent (`RENT_UNSENT`). */
+const FOR_RENT: Partial<Record<ShopEthereumRefusal, string>> = {
+  sold: 'Someone else rented it first.',
+  'listing-ended': "This listing isn't valid any more, so it can't be rented.",
+  'already-rented': "You're already renting this LAND.",
+  'estate-empty': 'This Estate has no parcels, so there is no land to rent.',
+  'estate-changed': "This Estate's parcels changed since you reviewed it.",
+  'too-large': 'This Estate has too many parcels to rent from here.'
+}
+
+/** `charged`: the MANA authorization went through, and stays for the next try. */
+const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent." } as const
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
@@ -361,6 +374,7 @@ function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, ch
   const why = failedBecause(state, charged, purpose)
   if (state.reason !== 'rejected') return why
   if (state.cause === 'too-many-tries') return `${why} ${TRIES_LEFT}`
+  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause]) return `${FOR_RENT[state.cause]} ${charged ? RENT_UNSENT.charged : RENT_UNSENT.free}`
   // The page's Estate is the one that changed: a new try from it would meet the same parcels.
   return state.cause === 'estate-changed' ? `${why} Reload the page to see it as it is now.` : why
 }

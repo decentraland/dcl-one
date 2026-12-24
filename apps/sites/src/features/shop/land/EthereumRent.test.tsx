@@ -143,6 +143,7 @@ describe("an email account's rent on Ethereum", () => {
     // The store's view is this one whatever is asked: the dialog leaves before its first step.
     await rent("stay");
     expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
+    expect(screen.getByText(/^You're renting this LAND until /)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
   });
 

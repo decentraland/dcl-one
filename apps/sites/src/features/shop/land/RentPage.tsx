@@ -242,7 +242,11 @@ export default function RentPage(props: RentPageProps) {
         {back}
         <section className="shop-land-box" aria-labelledby="shop-rent-done">
           <h1 id="shop-rent-done">LAND rented</h1>
-          <p>Awesome! You've just rented {result.nft.name} until {shortDateText(end.getTime())}.</p>
+          {phase.txUrl !== undefined ? (
+            <p>You&apos;re renting this LAND until {shortDateText(end.getTime())}.</p>
+          ) : (
+            <p>Awesome! You've just rented {result.nft.name} until {shortDateText(end.getTime())}.</p>
+          )}
           {phase.txUrl || phase.txHash ? (
             <p>
               <a href={phase.txUrl ?? txHref(chainId, phase.txHash!)} target="_blank" rel="noreferrer">
