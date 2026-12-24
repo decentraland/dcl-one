@@ -1,7 +1,7 @@
 use bevy::ecs::system::RunSystemOnce;
 use common::{
     profile::SerializedProfile,
-    structs::{CameraOverride, CameraZoomLevel, CinematicSettings, PlayerModifiers},
+    structs::{AudioSettings, CameraOverride, CameraZoomLevel, CinematicSettings, PlayerModifiers},
 };
 use comms::BlockedOrBanned;
 
@@ -152,6 +152,42 @@ fn the_voice_badge_follows_speech_mutes_and_the_microphone() {
     assert_eq!(voice_badge(call, false, false, true), Voice::Speaking);
 }
 
+#[test]
+fn hear_others_off_takes_nearby_badges_away_and_leaves_a_calls() {
+    let mut app = App::new();
+    app.init_resource::<MicState>()
+        .init_resource::<NearbyMutes>()
+        .init_resource::<AudioSettings>()
+        .add_systems(Update, resolve_voice);
+    let nearby = app
+        .world_mut()
+        .spawn((NametagVoice(Voice::Off), Speaking { in_call: false }))
+        .id();
+    let call = app
+        .world_mut()
+        .spawn((NametagVoice(Voice::Off), Speaking { in_call: true }))
+        .id();
+    let badge = |app: &App, player| app.world().get::<NametagVoice>(player).unwrap().0;
+
+    app.update();
+    assert_eq!(badge(&app, nearby), Voice::Speaking);
+    assert_eq!(badge(&app, call), Voice::Speaking);
+
+    app.world_mut()
+        .resource_mut::<AudioSettings>()
+        .hear_nearby_voice = false;
+    app.update();
+    assert_eq!(badge(&app, nearby), Voice::Off);
+    assert_eq!(badge(&app, call), Voice::Speaking);
+
+    app.world_mut()
+        .resource_mut::<AudioSettings>()
+        .hear_nearby_voice = true;
+    app.update();
+    assert_eq!(badge(&app, nearby), Voice::Speaking);
+    assert_eq!(badge(&app, call), Voice::Speaking);
+}
+
 fn shape(id: &str, name: Option<&str>) -> PbAvatarShape {
     PbAvatarShape {
         id: id.to_owned(),
@@ -207,6 +243,7 @@ fn scene_avatar_app() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<MicState>()
+        .init_resource::<AudioSettings>()
         .init_resource::<NearbyMutes>()
         .add_event::<SystemApi>()
         .add_systems(

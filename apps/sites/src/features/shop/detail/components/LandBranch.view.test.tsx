@@ -537,6 +537,21 @@ describe("the LAND page", () => {
     });
   });
 
+  // Built in the test: its clock isn't the one the file is read under.
+  it.each<[string, () => object, string]>([
+    ["when its rental ends once somebody rented it", () => ({ ...listing("executed", LESSOR), expiration: Date.now() - 86_400_000, startedAt: Date.now() - 86_400_000, rentedDays: 7 }), "in 6 days"],
+    ["when its listing ends while it is open", () => ({ ...listing("open", LESSOR), expiration: Date.now() + 3 * 86_400_000 }), "in 3 days"],
+  ])("says %s", (_, rental, text) => {
+    render(
+      <ShopHarness session="web3" client={catalogClient("ok", {})}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandTokenDetails result={parcel({ owner: RENTALS, rental: rental() }) as unknown as NftResult} />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+    expect(within(screen.getByTestId("land-details")).getByText("Rental expiration").parentElement).toHaveTextContent(text);
+  });
+
   it("names nobody for a parcel the Estate registry holds when it names no estate", async () => {
     renderLand({ nft: parcel({ owner: landNetwork(1).estate }) });
     await screen.findByRole("heading", { level: 1, name: "Corner Lot" });

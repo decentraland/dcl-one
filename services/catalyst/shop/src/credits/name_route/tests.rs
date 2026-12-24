@@ -22,8 +22,7 @@ use super::{Availability, NameHolders, NameRoutes, Settings as RouteSettings, TE
 use crate::credits::digest::{ExternalCallIdentity, parse_bytes32};
 use crate::credits::settlement::{FixedGate, IssuanceGate};
 use crate::credits::tests::{
-    FakeMarket, MockPayments, OwnDatabase, Wallet, app, call, scratch_wallet, seed_wallet, send,
-    signed_headers,
+    FakeMarket, OwnDatabase, Wallet, app, call, scratch_wallet, seed_wallet, send, signed_headers,
 };
 use crate::credits::{RawSettings, Settings, SharedState, State};
 use crate::guards::relay::guard_meta_transaction;
@@ -275,7 +274,6 @@ async fn lane(without: Without) -> Option<Lane> {
                 signer_key,
             ),
             Arc::new(FakeMarket::default().with_mana_usd(without.mana_usd.unwrap_or("0.05"))),
-            Arc::new(MockPayments::default()),
             Some(Arc::new(AnyContract)),
         )
         .with_gate(gate)

@@ -17,6 +17,7 @@ describe("when an owner confirms a listing price", () => {
       who: "web3",
       wallet,
       routes: [
+        { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [], total: 0 } }) },
         {
           method: "GET",
           path: /^\/v1\/nfts$/,

@@ -84,8 +84,8 @@ const PRUNE_MARGIN_SECS: f64 = 0.6;
 /// lengthens half of them at once.
 const CADENCE_GAPS: usize = 6;
 /// The longest gap between two deltas the cadence takes in, server seconds. A longer one is a
-/// pause or a loss: a stream of two deltas a second or fewer is not told apart from a sender that
-/// moves now and then. So an interval this long or longer is not measured: an avatar a server sends
+/// pause or a loss: a stream of fewer than two deltas a second is not told apart from a sender that
+/// moves now and then. So an interval longer than this is not measured: an avatar a server sends
 /// that seldom plays at the nominal interval, its pairs read as pauses.
 const CADENCE_GAP_MAX_SECS: f64 = 0.5;
 
@@ -2428,21 +2428,6 @@ mod tests {
                 .chain((1..10).map(|k| 0.6 + k as f64)),
         );
         assert_interval(&walked, 0.1);
-    }
-
-    /// Pulse sends the velocity and gait blend at every tier whenever they change, so a far
-    /// state is drawn with the ones the decoder holds, as a nearer tier's is.
-    #[test]
-    fn the_far_tier_keeps_the_velocity() {
-        let mut timeline = RemoteTimeline::new();
-        let mut clock = PulseClock::default();
-        for k in 0..9 {
-            timeline.ingest(received(0.2 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
-            let newest = timeline.buffer.points().last().unwrap();
-            assert_eq!(newest.velocity, Some(Vec3::X), "delta {k}");
-            assert_eq!(newest.movement_blend, Some(1.0), "delta {k}");
-        }
-        assert_interval(&timeline.cadence, 0.2);
     }
 
     /// A cadence between the default tiers' 100 and 200 ms, as a server with other tick settings

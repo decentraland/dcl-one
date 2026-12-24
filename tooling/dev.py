@@ -1008,7 +1008,8 @@ def project(config, postgres_only=False):
     # Pulse exits when it loses its generation lease (a PostgreSQL restart, a keepalive slower than its lease
     # after sleep or under load); a new start takes a fresh generation. Restarts are unlimited (0) because the
     # supervisor never resets the count; a Pulse that keeps failing still times out the wait, which names it.
-    pulse['availability'] = {'restart': 'on_failure', 'backoff_seconds': 2, 'max_restarts': 0}
+    # Always, not only on failure: a Pulse still waiting for PostgreSQL fails its probe, is stopped and exits 0.
+    pulse['availability'] = {'restart': 'always', 'backoff_seconds': 2, 'max_restarts': 0}
     valkey = process('valkey')
     valkey['readiness_probe'] = {'exec': {'command': command('valkey-ready')},
                                  'period_seconds': 1, 'timeout_seconds': 15, 'failure_threshold': 60}
@@ -1034,7 +1035,7 @@ def project(config, postgres_only=False):
     if message_router_bin(config):
         # The router exits when it cannot stay in the room (LiveKit or the API restarting); restart it as Pulse.
         router = process('message-router', {'livekit': 'process_healthy', 'api': 'process_healthy'})
-        router['availability'] = dict(pulse['availability'])
+        router['availability'] = {**pulse['availability'], 'restart': 'on_failure'}
         router['readiness_probe'] = {'http_get': {'host': '127.0.0.1', 'port': message_router_metrics_port(config),
                                                   'path': '/health/ready'}, 'period_seconds': 2, 'failure_threshold': 300}
         processes['message-router'] = router

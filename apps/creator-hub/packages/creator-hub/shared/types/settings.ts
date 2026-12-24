@@ -88,8 +88,8 @@ export type AppSettings = {
   // `/upload-assets` can be tested before merge. The toggle is shown and honored ONLY in
   // non-production builds (`!import.meta.env.PROD`); a production release ignores it entirely.
   useDevAssetCatalog?: boolean;
-  // Experimental: the scene editor's terrain tool. Off when absent; shown and honored only in
-  // non-production builds, like the rest of the Experimental tab.
+  // Experimental: the scene editor's terrain tool. Shown and honored in every build. Not in
+  // DEFAULT_CONFIG: absent reads as off.
   experimentalTerrain?: boolean;
   // Dev/QA only: open the Bevy web preview in dcl.dev/play instead of the client sdk-commands
   // opens (decentraland.org/bevy-web). Shown and honored only in non-production builds, like
