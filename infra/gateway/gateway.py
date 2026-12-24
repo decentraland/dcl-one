@@ -474,7 +474,9 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         # A buffered PUT or DELETE can have committed before a reset. With
         # active membership let clients decide whether a request is safe to retry.
         if active and (route in buffered or route in pinned):
-            extra = "proxy_next_upstream off;\nproxy_hide_header X-Gateway-Revision;\n" + extra
+            # Any proxy_hide_header here replaces the http-level one, so repeat it.
+            extra = ("proxy_next_upstream off;\nproxy_hide_header X-Gateway-Revision;\n"
+                     "proxy_hide_header Referrer-Policy;\n") + extra
         if stream:
             extra += "\nproxy_request_buffering off;"
         # Public locations inherit the complete trusted header set. Only the
@@ -548,6 +550,8 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
             proxy_set_header Connection $connection_keepalive;
             proxy_ignore_headers X-Accel-Redirect;
             proxy_pass_header X-Accel-Redirect;
+            # The public hop selects the policy from the API's own value.
+            proxy_pass_header Referrer-Policy;
         }}
     }}
 """
@@ -793,6 +797,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
                 proxy_set_header If-Match $http_if_match;
                 proxy_set_header If-None-Match $http_if_none_match;
                 proxy_hide_header Content-Type;
+                proxy_hide_header Referrer-Policy;
                 proxy_buffer_size 32k; proxy_buffers 4 32k; proxy_busy_buffers_size 32k;
                 proxy_read_timeout 30s;
                 proxy_next_upstream off;
@@ -869,12 +874,13 @@ http {{
     }}
     # A second policy would override the preview's no-referrer and expose its
     # token to same-origin requests. Emit one policy, allowing only known
-    # restrictive upstream values in place of the gateway default.
+    # restrictive upstream values in place of the gateway default. A location
+    # with a proxy_hide_header of its own must repeat this one.
     proxy_hide_header Referrer-Policy;
     # A gateway error has no upstream header. The preview URL still contains the token.
+    # A link in another case, or with a trailing slash, contains it whichever service answers.
     map $uri $gateway_referrer_policy {{
-        /blog/preview no-referrer;
-        /blog/preview/ no-referrer;
+        "~*^/blog/preview/?$" no-referrer;
         default $upstream_referrer_policy;
     }}
     map $upstream_http_referrer_policy $upstream_referrer_policy {{

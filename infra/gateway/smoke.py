@@ -42,6 +42,12 @@ class Upstream(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.server.product == "sites" and target.path == "/blog/unsafe-policy":
+            self.send_response(200)
+            self.send_header("Referrer-Policy", "unsafe-url")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.server.product == "connector":
             with self.attempts_lock:
                 first = self.attempts.setdefault(self.path, self.server.server_port)
@@ -332,6 +338,7 @@ def client(args):
         wait_ready(host)
 
     for path, expected, policy in [("/blog", 200, "strict-origin-when-cross-origin"),
+                                   ("/blog/unsafe-policy", 200, "strict-origin-when-cross-origin"),
                                    ("/blog/preview", 400, "no-referrer"),
                                    ("/blog/preview?token=fixture", 200, "no-referrer"),
                                    ("/blog/preview/?token=fixture", 503, "no-referrer")]:
@@ -735,6 +742,9 @@ if __name__ == "__main__":
     elif args.unresolved:
         wait_ready(args.unresolved)
         assert request(args.unresolved, "/about")[0] == 502
+        # Nginx makes this error itself: no upstream supplies the policy.
+        status, _, headers = request(args.unresolved, "/blog/preview?token=fixture", include_headers=True)
+        assert (status, headers.get("referrer-policy")) == (502, ["no-referrer"]), (status, headers)
     else:
         if not args.revision or not args.arch:
             parser.error("--revision and --arch are required")
