@@ -1,6 +1,6 @@
 //! The chain reads of one quote request, counted at a stub endpoint.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -17,7 +17,8 @@ const CREATOR: &str = "0x00000000000000000000000000000000000000c1";
 /// A JSON-RPC endpoint of one chain that keeps the method of every request.
 #[derive(Default)]
 struct Endpoint {
-    chain_id: u64,
+    /// The chain it says it serves.
+    chain_id: AtomicU64,
     asked: parking_lot::Mutex<Vec<String>>,
     /// Never answers `eth_chainId`.
     unnamed: AtomicBool,
@@ -51,7 +52,7 @@ async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -
         std::future::pending::<()>().await;
     }
     let result = match method.as_str() {
-        "eth_chainId" => format!("{:#x}", node.chain_id),
+        "eth_chainId" => format!("{:#x}", node.chain_id.load(Ordering::SeqCst)),
         "eth_gasPrice" => "0x3b9aca00".into(),
         "eth_estimateGas" => "0x30d40".into(),
         "eth_getBalance" => "0xde0b6b3a7640000".into(),
@@ -74,7 +75,7 @@ async fn node(chain_id: u64) -> Option<(SharedState, Arc<Endpoint>)> {
         sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&pool).await.unwrap();
     }
     let endpoint = Arc::new(Endpoint {
-        chain_id,
+        chain_id: chain_id.into(),
         ..Default::default()
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -111,6 +112,45 @@ async fn node(chain_id: u64) -> Option<(SharedState, Arc<Endpoint>)> {
 fn mint(item: usize) -> Value {
     json!({ "asset": { "chainId": 137, "contract": COLLECTION, "token": { "kind": "item", "itemId": item.to_string() } },
             "listing": { "acquisition": "store" } })
+}
+
+/// The line of an open resale of a LAND token on Ethereum, which only MANA pays.
+async fn land_resale(state: &SharedState) -> Value {
+    let venue = crate::market::listings::offchain_marketplace_v3(1).unwrap();
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    let mut trade: Value = serde_json::from_str(
+        &crate::market::listings::test_support::trade_json_on(CREATOR, "0x00", 1),
+    )
+    .unwrap();
+    trade["network"] = json!("ETHEREUM");
+    trade["sent"][0]["contractAddress"] = json!(land);
+    let id = crate::market::listings::insert_trade(
+        &state.pool,
+        &crate::market::listings::test_support::parse(&trade.to_string()),
+        "ETHEREUM",
+        venue.address,
+    )
+    .await
+    .unwrap();
+    json!({ "asset": { "chainId": 1, "contract": land, "token": { "kind": "token", "tokenId": "42" } },
+            "listing": { "tradeId": id } })
+}
+
+/// The answers of `lines` to a wallet, their chain reads ending at one deadline.
+async fn answers_in_time(state: &SharedState, lines: Vec<Value>) -> Vec<OfferAnswer> {
+    let lines: Vec<LineRequest> = lines
+        .into_iter()
+        .map(|line| serde_json::from_value(line).unwrap())
+        .collect();
+    let session = Session::Web3 {
+        wallet: EvmAddress::parse(CREATOR).unwrap(),
+    };
+    let rates = mana_usd_rates(&state.pool).await.unwrap();
+    let reads = Arc::new(Reads::until(Instant::now() + Duration::from_secs(2)));
+    let asked = Instant::now();
+    let answers = quote_lines(state, session, &lines, &rates, 0, &reads).await;
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    answers
 }
 
 /// The offers of `lines`, asked by a signed wallet over the route.
@@ -184,24 +224,7 @@ async fn a_line_that_is_not_offered_reads_no_chain() {
         return;
     };
     state.market.set_marketplace_features(false);
-    let venue = crate::market::listings::offchain_marketplace_v3(1).unwrap();
-    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
-    let mut trade: Value = serde_json::from_str(
-        &crate::market::listings::test_support::trade_json_on(CREATOR, "0x00", 1),
-    )
-    .unwrap();
-    trade["network"] = json!("ETHEREUM");
-    trade["sent"][0]["contractAddress"] = json!(land);
-    let id = crate::market::listings::insert_trade(
-        &state.pool,
-        &crate::market::listings::test_support::parse(&trade.to_string()),
-        "ETHEREUM",
-        venue.address,
-    )
-    .await
-    .unwrap();
-    let line = json!({ "asset": { "chainId": 1, "contract": land, "token": { "kind": "token", "tokenId": "42" } },
-                       "listing": { "tradeId": id } });
+    let line = land_resale(&state).await;
     let offers = offers(&state, vec![line]).await;
     assert_eq!(offers[0]["error"], "Forbidden", "{}", offers[0]);
     assert_eq!(*node.asked.lock(), Vec::<String>::new());
@@ -214,18 +237,8 @@ async fn an_endpoint_that_stops_answering_leaves_the_credits_quotes() {
     let Some((state, node)) = node(137).await else {
         return;
     };
-    let lines: Vec<LineRequest> = (0..10)
-        .map(|item| serde_json::from_value(mint(item)).unwrap())
-        .collect();
-    let session = Session::Web3 {
-        wallet: EvmAddress::parse(CREATOR).unwrap(),
-    };
-    let rates = mana_usd_rates(&state.pool).await.unwrap();
     let ask = async || {
-        let reads = Arc::new(Reads::until(Instant::now() + Duration::from_millis(400)));
-        let asked = Instant::now();
-        let answers = quote_lines(&state, session, &lines, &rates, 0, &reads).await;
-        assert!(asked.elapsed() < Duration::from_secs(5));
+        let answers = answers_in_time(&state, (0..10).map(mint).collect()).await;
         answers.into_iter().map(|answer| match answer {
             OfferAnswer::Offer(offer) => *offer,
             OfferAnswer::Error(e) => panic!("{e:?}"),
@@ -254,4 +267,39 @@ async fn an_endpoint_that_stops_answering_leaves_the_credits_quotes() {
         assert_eq!((mana.balances, mana.gas.source), (None, "static"));
         assert!(mana.gas.detail.unwrap().contains("unavailable"));
     }
+}
+
+/// The error of the only line, which has no offer.
+fn refusal(answers: &[OfferAnswer]) -> &LineError {
+    match answers {
+        [OfferAnswer::Error(e)] => e,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_endpoint_of_another_chain_refuses_a_line_that_credits_can_pay() {
+    let Some((state, node)) = node(137).await else {
+        return;
+    };
+    node.chain_id.store(1, Ordering::SeqCst);
+    let answers = answers_in_time(&state, vec![mint(0)]).await;
+    let refused = refusal(&answers);
+    assert_eq!(refused.error, "Service Unavailable");
+    assert!(refused.message.ends_with("serves chain 1"), "{refused:?}");
+}
+
+#[tokio::test]
+async fn an_endpoint_that_names_no_chain_refuses_a_line_that_only_mana_pays() {
+    let Some((state, node)) = node(1).await else {
+        return;
+    };
+    node.unnamed.store(true, Ordering::SeqCst);
+    let answers = answers_in_time(&state, vec![land_resale(&state).await]).await;
+    let refused = refusal(&answers);
+    assert_eq!(refused.error, "Service Unavailable");
+    assert!(
+        refused.message.contains("did not say which chain"),
+        "{refused:?}"
+    );
 }
