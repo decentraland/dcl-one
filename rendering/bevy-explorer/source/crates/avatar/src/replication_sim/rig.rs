@@ -31,10 +31,10 @@ const TAIL: f64 = 1.0;
 /// its frames take 14 to 20 ms at 60 fps, so the 0.1 s sending pace waits for a seventh frame
 /// about as often as the sixth reaches it.
 const CLOCK_JITTER: f64 = 0.002;
-/// How far a live client's refresh period lies either way from the display's, at the most, as a
-/// share of it: recorded clients render at 59.66 to 59.91 fps where the server ticks at 20.0 Hz,
-/// so their frames slide over the tick's whole phase within a run.
-const REFRESH_SPREAD: f64 = 0.003;
+/// The shortest and the longest refresh period of the recorded live clients, whose displays run at
+/// 60 Hz, seconds. The server ticks every 50.0 ms, so most clients' frames slide over a frame and
+/// more against its ticks within a run.
+const REFRESH_PERIODS: (f64, f64) = (0.016_640, 0.016_726);
 /// The mixes of the two clients' frame clock streams ([`SeededDraws::mixed`]).
 const SENDER_CLOCK_STREAM: u64 = 0xA24B_AED4_963E_E407;
 const OBSERVER_CLOCK_STREAM: u64 = 0x2C1B_3C6D_4A98_E7F5;
@@ -76,7 +76,8 @@ fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
     let mut own = SeededDraws::mixed(seed, REFRESH_STREAM);
     let mut period = |nominal: f64| {
         if live {
-            nominal * (1.0 + REFRESH_SPREAD * (2.0 * own.draw() - 1.0))
+            let (shortest, longest) = REFRESH_PERIODS;
+            nominal / SOURCE_FRAME * (shortest + (longest - shortest) * own.draw())
         } else {
             nominal
         }
@@ -222,7 +223,7 @@ fn play(
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     // on live clients' frame clocks both sides' frames stray around refreshes that slide against
-    // the server's ticks, so a run meets every phase between them; on exact frames each run keeps
+    // the server's ticks, so a run meets many phases between them; on exact frames each run keeps
     // the one phase its seed gives it, and with it one delay, all the way. The sender's
     // pace then spaces the sends six or seven frames apart, where on exact frames every send falls
     // on the sixth, and the player moves by each frame's own length, as a live client's does: with
@@ -260,13 +261,15 @@ fn play(
                     loopback.send(now_ms, sent.state, sent.anim);
                 }
             }
-            // the path itself, which the frames above all stand on, is recorded at the exact frames
+            // the path itself, which the frames above all stand on, is recorded at the exact frames,
+            // with the clip the client shows on each
             let frame = &scenario.frames[source_i.min(scenario.frames.len() - 1)];
+            let shown = scenario.rendered(source_i as f64 * SOURCE_FRAME);
             source.push(Sample {
                 t: source_i as f64 * SOURCE_FRAME,
                 pos: frame.pos,
                 yaw: frame.yaw,
-                selection: Some((frame.clip, frame.transition)),
+                selection: Some((shown.clip, shown.transition)),
                 t_play: None,
                 playback: None,
                 ground: frame.ground,
@@ -423,33 +426,37 @@ mod tests {
         )
     }
 
-    /// Live clients' frames slide against the server's ticks and each other, so the source and the
-    /// observer meet each other at every phase of a frame within a run. On exact frames they keep
-    /// the one phase they start at.
+    /// Over the length of `s62`, live clients' frames slide against the server's ticks: three in
+    /// four by a frame and more. Exact frames keep the phase they start at.
     #[test]
     fn live_displays_slide_against_the_ticks() {
-        let phases = |live: bool, seed: u64| {
-            let (mut source, mut observer) = displays(live, 60.0, seed);
-            let mut met = [false; 4];
-            // two minutes of frames, without their jitter
-            for _ in 0..7200 {
-                source.next(None);
-                observer.next(None);
-                for refresh in [source.refresh, observer.refresh] {
-                    // to the middle of a quarter, so an exact frame's rounding stays in it
-                    let frames = refresh / SOURCE_FRAME + 0.125;
-                    met[(frames.rem_euclid(1.0) * 4.0) as usize] = true;
-                }
-            }
-            met.iter().filter(|met| **met).count()
+        let frames = 3432_u32;
+        let slides = |live: bool| -> Vec<f64> {
+            (1..=20)
+                .flat_map(|seed| {
+                    let (source, observer) = displays(live, 60.0, seed);
+                    [source, observer].map(|mut display| {
+                        let start = display.refresh;
+                        for _ in 0..frames {
+                            display.next(None);
+                        }
+                        let exact = f64::from(frames) * SOURCE_FRAME;
+                        (display.refresh - start - exact).abs() / SOURCE_FRAME
+                    })
+                })
+                .collect()
         };
-        for seed in 1..=20 {
-            assert_eq!(phases(false, seed), 1, "seed {seed}");
-            assert_eq!(phases(true, seed), 4, "seed {seed}");
-        }
+        assert!(slides(false).iter().all(|slid| *slid < 1e-6));
+        let live = slides(true);
+        let far = live.iter().filter(|slid| **slid >= 1.0).count();
+        assert!(
+            far * 4 >= live.len() * 3,
+            "{far} of {}: {live:?}",
+            live.len()
+        );
     }
 
-    /// A live player's keys change between the frames, so its runs rest on other points of the
+    /// A live player sets out between the frames, so its runs rest on other points of the
     /// 6.3 cm position grid, all over a step of it, where the scenario's own frames rest on one.
     #[test]
     fn each_run_rests_at_its_own_point_of_the_grid() {
@@ -510,6 +517,76 @@ mod tests {
         );
     }
 
+    /// Only the first frame of a leg is a part of one: a key that flips as the player moves flips
+    /// on a whole frame, so it goes on at 8 m/s, as the movement scene moves it.
+    #[test]
+    fn a_flipped_key_keeps_the_whole_frame() {
+        use crate::replication_sim::source::{Held, Key};
+        let legs = [Key::Right, Key::Left, Key::Right, Key::Left];
+        let held = (0..4)
+            .map(|leg| Held {
+                from: f64::from(leg),
+                to: f64::from(leg + 1),
+                keys: vec![legs[leg as usize]],
+                walk: false,
+            })
+            .collect();
+        let scenario = Scenario::keys("a shuttle", held);
+        for seed in 1..=20 {
+            let scenario = scenario.pressed(seed);
+            for pair in scenario.frames.windows(2).skip(60) {
+                let moved = f64::from((pair[1].pos - pair[0].pos).length());
+                let whole = f64::from(pair[1].vel.length()) * SOURCE_FRAME;
+                assert!((moved - whole).abs() < 1e-3, "seed {seed}: {:?}", pair[1]);
+            }
+        }
+    }
+
+    /// The clips that follow a start end with its blend of 0.25 s, as the scene's `StartBlend`
+    /// gives them, and a player in the air keeps the clip of its frame up to the landing.
+    #[test]
+    fn a_start_blends_for_a_quarter_second_and_a_landing_lands_first() {
+        let leg = one_leg(false);
+        let at = |i: usize| leg.rendered(i as f64 * SOURCE_FRAME);
+        let idle = |i: usize| leg.frames[i].scene_clip.is_some_and(|(_, idle)| idle);
+        let start = (0..leg.frames.len())
+            .find(|i| idle(*i) && !idle(i + 1))
+            .unwrap();
+        for k in 0..15 {
+            let left = 0.25 - k as f32 / 60.0;
+            let blend = at(start + k).transition;
+            assert!(
+                (blend - left.max(0.1)).abs() < 1e-3,
+                "{k} frames on: {blend}"
+            );
+        }
+        assert!(at(start + 20).transition < 0.11);
+
+        use crate::replication_sim::source::{Held, Key};
+        let held = |from: f64, to: f64, keys: Vec<Key>| Held {
+            from,
+            to,
+            keys,
+            walk: false,
+        };
+        let jump = Scenario::keys(
+            "a jump",
+            vec![
+                held(0.0, 0.5, Vec::new()),
+                held(0.5, 0.6, vec![Key::Jump]),
+                held(0.6, 2.0, Vec::new()),
+            ],
+        );
+        let aloft: Vec<usize> = (0..jump.frames.len())
+            .filter(|i| !jump.frames[*i].grounded)
+            .collect();
+        assert!(aloft.len() > 20);
+        for i in aloft {
+            let shown = jump.rendered(i as f64 * SOURCE_FRAME);
+            assert_eq!(shown.scene_clip, jump.frames[i].scene_clip, "frame {i}");
+        }
+    }
+
     /// A key script's player keeps changing its state after it stops, as the movement scene's
     /// clip and its speed follow the falling movement blend: when the delta that stops it is lost
     /// on the observer's hop, the next delta shows the gap, the decoder asks for the full state
@@ -549,7 +626,7 @@ mod tests {
                 &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             assert_eq!(probes.stops_lost, 1, "seed {seed}");
-            // the keys change between the frames, so each run rests at a point of its own
+            // the player sets out between the frames, so each run rests at a point of its own
             let rest = recording.source.last().unwrap().pos;
             // the last frame the observer is off the stop
             let off = recording

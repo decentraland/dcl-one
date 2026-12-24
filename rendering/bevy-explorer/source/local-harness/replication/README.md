@@ -305,10 +305,9 @@ as_the_local_sessions_do`).
 A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's
 refresh, and its player moves by each frame's own length, as a live client's does. With the player kept on
 the exact frames and only the sends spaced by that clock, the observer jumps twice as often as a live one.
-Both clients refresh at a period of their own, up to 0.3 % off 60 a second, as recorded clients do at 59.66
-to 59.91 frames a second, so their frames slide against the server's 50 ms ticks and a run meets every phase
-between them. The script's keys change between frames, so the runs end their legs at different points of the
-6.3 cm position grid. The movement scene's clip goes out a frame ahead of the velocity it belongs to: a start
+Both clients refresh at a period of their own, 16.640 to 16.726 ms as the recorded clients' do, so their
+frames slide against the server's 50 ms ticks and a run meets many phases between them. The player sets out
+from standing between frames, so the runs end their legs at different points of the 6.3 cm position grid. The movement scene's clip goes out a frame ahead of the velocity it belongs to: a start
 sends two inputs a frame apart, and a walk's stop sends its last velocity from the place it rests at, then its
 rest a pace of 0.1 s later. The cells' own scenarios do none of this.
 
