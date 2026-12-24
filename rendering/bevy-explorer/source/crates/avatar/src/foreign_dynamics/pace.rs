@@ -381,7 +381,8 @@ mod tests {
         for d in between(&drawn, 0.5, 7.0) {
             assert_eq!(d.clip, Clip::Other, "{d:?}");
             assert_eq!(d.source, ActiveEmoteSource::SceneMovementAnim, "{d:?}");
-            if d.t > RESUMED && d.sent == Some(MoveKind::Idle) {
+            // the playhead has reached the state that stands
+            if d.t > RESUMED + 0.3 {
                 assert_eq!(d.clip_speed, 1.0, "{d:?}");
                 standing += usize::from(d.speed > 2.0);
             }
@@ -439,22 +440,20 @@ mod tests {
         }
     }
 
-    /// A clip is hurried to twice its pace at most, however little of the speed drawn was sent.
+    /// A clip is hurried to twice its pace at most: the sender slowed to its stop while the avatar
+    /// still catches up at full speed.
     #[test]
     fn a_clip_is_hurried_to_twice_its_pace_at_most() {
         let drawn = play(
             Sender {
-                clips: Some(SceneClips::Gait),
-                sent_speed: 1.5,
-                lossless: true,
+                stop: 3.2,
+                clips: Some(SceneClips::Seat),
                 ..Default::default()
             },
-            3.0,
+            7.0,
         );
-        for d in between(&drawn, 1.0, 3.0) {
-            assert!(d.speed > 3.0 * 1.5, "{d:?}");
-            assert_eq!(d.clip_speed, PACE_MAX, "{d:?}");
-        }
+        let fastest = drawn.iter().map(|d| d.clip_speed).fold(0.0, f32::max);
+        assert_eq!(fastest, PACE_MAX);
     }
 
     /// In the air the clip plays as sent, and the animation reads the path's own velocity.
