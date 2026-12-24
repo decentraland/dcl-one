@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::AuthorityNotEstablished;
 use crate::auth::request::RequestAuthError;
+use crate::shared::query_params::parse_int_js;
 
 pub const MAX_LIMIT: i64 = 100;
 pub const MAX_OFFSET: i64 = 100_000;
@@ -293,26 +294,6 @@ fn limit_or_max(requested: Option<i64>, max: i64) -> i64 {
     }
 }
 
-/// JavaScript `parseInt(value, 10)`, saturated after parsing the decimal
-/// prefix. Only comparisons with the small pagination limits need the value.
-fn decimal_prefix(raw: &str) -> Option<i64> {
-    let raw = raw.trim_start();
-    let (negative, digits) = match raw.as_bytes().first() {
-        Some(b'-') => (true, &raw[1..]),
-        Some(b'+') => (false, &raw[1..]),
-        _ => (false, raw),
-    };
-    let mut count = 0;
-    let mut number = 0_i64;
-    for digit in digits.bytes().take_while(u8::is_ascii_digit) {
-        number = number
-            .saturating_mul(10)
-            .saturating_add(i64::from(digit - b'0'));
-        count += 1;
-    }
-    (count > 0).then(|| if negative { -number } else { number })
-}
-
 /// The pinned http-commons parser: decimal prefixes, a positive limit up to
 /// 100 and a nonnegative offset capped at 100,000. `page` is not an input.
 pub fn get_pagination_params(pairs: &[(String, String)]) -> Pagination {
@@ -325,8 +306,8 @@ pub fn get_pagination_params(pairs: &[(String, String)]) -> Pagination {
             _ => {}
         }
     }
-    let limit = limit_or_max(limit_raw.and_then(decimal_prefix), MAX_LIMIT);
-    let offset = match offset_raw.and_then(decimal_prefix) {
+    let limit = limit_or_max(limit_raw.and_then(parse_int_js), MAX_LIMIT);
+    let offset = match offset_raw.and_then(parse_int_js) {
         Some(n) if n >= 0 => n,
         _ => 0,
     };
