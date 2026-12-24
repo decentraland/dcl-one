@@ -2953,10 +2953,16 @@ async fn migrate_in_one(
     //    A view that was there before waits for the end, or for the first new
     //    object that reads it, and then goes with those listed before it: it
     //    can read a column they gain.
+    // Install this empty child last. Its parent lock lasts until commit.
+    let mut grant_receipts = None;
     let mut views: Vec<(&str, &str)> = Vec::new();
     for p in &plan {
         match &p.step {
             Step::Create { object, .. } => {
+                if matches!(object, Object::Relation(name) if name == "credits.grant_receipts") {
+                    grant_receipts = Some((object, &p.sql));
+                    continue;
+                }
                 if let Object::Index(name) = object
                     && concurrent.contains(&name.as_str())
                     && index_table(&p.sql).is_some_and(|t| !made.contains(&Object::Relation(t)))
@@ -2999,6 +3005,15 @@ async fn migrate_in_one(
         update_view(&mut tx, view, sql, &mut done).await?;
     }
 
+    if let Some((object, sql)) = grant_receipts
+        && !exists(&mut tx, object).await?
+    {
+        // Never enqueue behind a ledger writer and thereby queue later writers.
+        sqlx::query("LOCK TABLE ONLY credits.ledger IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+            .execute(&mut *tx)
+            .await?;
+        create_missing(&mut tx, object, sql, &mut made, &mut done).await?;
+    }
     tx.commit().await?;
     if let Some(since) = done.exclusive_lock_since {
         let held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -4377,6 +4392,65 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn grant_receipts_never_queue_behind_ledger_writes() {
+        let Some(db) = crate::scratch::OwnedDatabase::new(
+            "grant-receipt-lock",
+            crate::scratch::Schema::Full,
+            4,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        sqlx::query("DROP TABLE credits.grant_receipts")
+            .execute(pool)
+            .await
+            .unwrap();
+        let writer = || async {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("LOCK TABLE credits.ledger IN ROW EXCLUSIVE MODE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx
+        };
+        let holder = writer().await;
+        let upgrade = || {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL),
+            )
+        };
+        let Err(MigrateError::Sqlx(sqlx::Error::Database(e))) = upgrade().await.unwrap() else {
+            panic!("a busy ledger should refuse the upgrade");
+        };
+        assert_eq!(e.code().as_deref(), Some("55P03"));
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT to_regclass('credits.grant_receipts') IS NOT NULL"
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
+        holder.rollback().await.unwrap();
+        upgrade().await.unwrap().unwrap();
+        let holder = writer().await;
+        upgrade().await.unwrap().unwrap();
+        let links: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_constraint
+            WHERE conrelid='credits.grant_receipts'::regclass
+              AND confrelid='credits.ledger'::regclass AND convalidated",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(links, 1);
+        holder.rollback().await.unwrap();
     }
 
     #[test]

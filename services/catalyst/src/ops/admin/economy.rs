@@ -96,8 +96,19 @@ pub async fn credits_grant(
         ))
     }
     .await;
-    // The issuer records the single authoritative audit in its money transaction.
-    super::console::envelope(grant.into_response()).await
+    // Successful retries share the issuer's original audit. Never copy a
+    // rejected request's untrusted target or free text to the audit.
+    let answer = grant.into_response();
+    if !answer.status().is_success() {
+        use crate::shared::audit;
+        let entry = audit::Entry::new(session.address(), "credits", "credits.grant")
+            .detail(json!({"status": answer.status().as_u16()}))
+            .result("error");
+        if audit::record(&state.pool, &entry).await.is_err() {
+            tracing::warn!("could not audit a refused console grant");
+        }
+    }
+    super::console::envelope(answer).await
 }
 
 /// `POST /admin/api/credits/revoke` `{address, amount, reason?}`.

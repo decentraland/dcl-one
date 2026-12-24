@@ -3,7 +3,7 @@
 //! service's admin route, done here as a call into the module that owns the
 //! route, in this process (the old `catalyrst-live`).
 //!
-//! Grant issuance takes its only audit in the grant transaction. Other
+//! Successful grants use the issuer audit. Grant refusals and other
 //! calls run the following four steps.
 //!
 //! 1. [`AdminSession`](super::auth::AdminSession) (the SIWE cookie, same

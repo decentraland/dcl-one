@@ -19,9 +19,16 @@ balance. Receiving a grant leaves enrollment and the rules governing
 spending unchanged. Purchases, studio budgets and scene rewards retain their own
 authority and accounting.
 
+### Delivery scope
+
+The operator console is the first caller. The signed HTTP contract below
+is a separate delivery. Until its handler and configuration are installed,
+the balance path accepts reads only. Signed issuance requires a separate
+activation even after installation.
+
 ### Authorize the confirmed operation
 
-The operator tool signs a POST to `/users/{address}/credits` with the current
+The signed client must sign a POST to `/users/{address}/credits` with the current
 signed-fetch format. Verify the one public route-local path, method, timestamp,
 delegation and root signer. Require a current write administrator and refuse
 self-grants. Verify the exact signed metadata bytes with the v6 policy. Accept
@@ -39,8 +46,12 @@ a reason and optional annotation. Apply the shared signed-fetch time window
 and check freshness again after lock waits. Refuse ambiguous inputs.
 Keep free text and identities out of application telemetry.
 
-The client retains the operation ID and a fingerprint before sending each
-row. A retry preserves the ID and exact inputs across timeouts and reloads.
+The console keeps the confirmed inputs and ID in tab session storage
+for the signed-in operator until the outcome is known. Reloading restores
+them without submitting. A pending operation cannot be replaced. Closing a tab or clearing its storage requires reconciliation if
+the result is uncertain. The signed client retains the operation ID and a
+fingerprint before sending each row. A retry preserves the ID and exact
+inputs across timeouts and reloads.
 A separately confirmed grant gets a new ID. Require reconciliation when the
 outcome is uncertain and the original intent cannot be recovered.
 
@@ -65,7 +76,9 @@ allowance.
 
 Commit the balance increment, paid ledger movement, daily spend, receipt,
 one operator audit through `shared::audit::record` and one player notification
-intent in the same transaction. A failed write aborts all effects. Return
+intent in the same transaction. A failed write aborts all grant effects.
+The console separately records a rejected submission after service admission
+with the session actor and status, without the recipient or free text. Return
 success only after commit acknowledgment. Deliver external notifications
 asynchronously with a stable event identity.
 
@@ -87,8 +100,8 @@ All operators share one receipt store and a single UTC daily budget.
 Configure `DAILY_GRANTER_LIMIT_CENTS` per environment. There is no default.
 Require a positive configured ceiling equal to the locked policy
 before any grant. An unset, invalid or mismatched ceiling refuses
-issuance. An audited opening records the
-reconciled spend once. A restart or retry cannot reset it.
+issuance. An audited opening records the reconciled spend once. A restart
+or retry cannot reset it.
 
 Purchases retain their own payment verification and store. Payment
 evidence determines the beneficiary and value of a purchase.
