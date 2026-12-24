@@ -256,6 +256,17 @@ pub struct Row {
 /// A fact [`PublishedStore::retire_unless`] reads under a key's hold.
 pub type KeptCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send>>;
 
+/// What a conditional retirement did ([`PublishedStore::retire_unless`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retirement {
+    /// The file was removed.
+    Removed,
+    /// No file was there; its row went.
+    Absent,
+    /// The check kept it: nothing changed.
+    Kept,
+}
+
 /// The authority over which bytes each immutable key holds.
 #[async_trait::async_trait]
 pub trait Ledger: Send + Sync + std::fmt::Debug {
@@ -1737,6 +1748,25 @@ impl PublishedStore {
         Ok((removed, bytes))
     }
 
+    /// Claims the next pass of the series `marker` names, a dot-prefixed file
+    /// under the root (so never a key) that every owner of the store shares:
+    /// `None` when a pass is due, else how long to wait. The pass is recorded
+    /// before it runs, so owners that take turns start one per `interval`. The
+    /// caller's lease keeps claims apart: of two at the same moment, both or
+    /// neither can be due. A store without the marker waits its first interval.
+    pub(crate) async fn claim_pass(
+        &self,
+        marker: &'static str,
+        interval: Duration,
+    ) -> Result<Option<Duration>> {
+        let path = self.root.join(marker);
+        tokio::task::spawn_blocking(move || {
+            claim_pass_at(&path, interval).with_context(|| format!("claiming {}", path.display()))
+        })
+        .await
+        .context("pass marker task")?
+    }
+
     /// Explicit retirement of the key `rel` by its publisher, in a task of
     /// its own: under the key's hold the file is removed, the directory
     /// synced and the row deleted, so no publication interleaves (one that
@@ -1747,18 +1777,18 @@ impl PublishedStore {
     /// hold older than [`HOLD_BUDGET`], or one whose session ended, removes
     /// nothing. Nothing calls this on a byte budget or pod eviction.
     pub async fn retire(&self, rel: &str) -> Result<bool> {
-        self.retire_with(rel, None).await
+        Ok(self.retire_with(rel, None).await? == Retirement::Removed)
     }
 
     /// [`Self::retire`] unless `kept`, asked under the key's hold, answers
-    /// true: then nothing is removed and the answer is `Ok(false)`. A writer
+    /// true: then nothing is removed ([`Retirement::Kept`]). A writer
     /// that holds the key's row `FOR SHARE` in the transaction of the fact
     /// `kept` reads is waited for, so `kept` sees that fact committed.
-    pub async fn retire_unless(&self, rel: &str, kept: KeptCheck) -> Result<bool> {
+    pub async fn retire_unless(&self, rel: &str, kept: KeptCheck) -> Result<Retirement> {
         self.retire_with(rel, Some(kept)).await
     }
 
-    async fn retire_with(&self, rel: &str, kept: Option<KeptCheck>) -> Result<bool> {
+    async fn retire_with(&self, rel: &str, kept: Option<KeptCheck>) -> Result<Retirement> {
         anyhow::ensure!(valid_key(rel), "invalid published key {rel:?}");
         let store = self.clone();
         let rel = rel.to_string();
@@ -1767,7 +1797,7 @@ impl PublishedStore {
             .context("retirement task")?
     }
 
-    async fn retire_held(&self, rel: &str, kept: Option<KeptCheck>) -> Result<bool> {
+    async fn retire_held(&self, rel: &str, kept: Option<KeptCheck>) -> Result<Retirement> {
         // A writer like a publication, permit before hold.
         let _permit = self
             .writers
@@ -1780,7 +1810,7 @@ impl PublishedStore {
                 Ok(false) => {}
                 Ok(true) => {
                     let_go(hold, rel).await;
-                    return Ok(false);
+                    return Ok(Retirement::Kept);
                 }
                 Err(e) => {
                     let_go(hold, rel).await;
@@ -1828,7 +1858,11 @@ impl PublishedStore {
                 } else {
                     let_go(hold, rel).await;
                 }
-                Ok(removed)
+                Ok(if removed {
+                    Retirement::Removed
+                } else {
+                    Retirement::Absent
+                })
             }
             Err(e) => {
                 let_go(hold, rel).await;
@@ -1966,6 +2000,38 @@ fn holds(target: &Path, expected: Record) -> bool {
         return false;
     }
     hash_reader(&mut file).is_ok_and(|found| found == expected)
+}
+
+/// [`PublishedStore::claim_pass`] on the empty file `marker`, whose
+/// modification time is when the last pass was claimed. Its age is taken
+/// against a file made now, so both times are the mount's, however far its
+/// clock is from this one's; one from the future starts a new interval.
+fn claim_pass_at(marker: &Path, interval: Duration) -> std::io::Result<Option<Duration>> {
+    use std::io::ErrorKind::NotFound;
+    // By open: a lookup on a network mount can answer from a stale cached entry.
+    let last = match open_no_follow(marker).and_then(|file| file.metadata()) {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Some(meta.modified()?),
+        Ok(_) => return Err(std::io::Error::other("not an empty regular file")),
+        Err(e) if e.kind() == NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let made = marker.with_extension("now");
+    match std::fs::remove_file(&made) {
+        Err(e) if e.kind() != NotFound => return Err(e),
+        _ => {}
+    }
+    let now = std::fs::File::create_new(&made)?.metadata()?.modified()?;
+    let age = last.and_then(|last| now.duration_since(last).ok());
+    let wait = match age {
+        Some(age) => interval.checked_sub(age).filter(|left| !left.is_zero()),
+        None => Some(interval),
+    };
+    if age.is_some() && wait.is_some() {
+        std::fs::remove_file(&made)?;
+    } else {
+        std::fs::rename(&made, marker)?;
+    }
+    Ok(wait)
 }
 
 fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {

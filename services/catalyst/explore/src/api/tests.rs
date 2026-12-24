@@ -6610,6 +6610,129 @@ async fn registers_a_file_sweep_instead_of_a_standalone_job() {
     );
 }
 
+/// Replicas take the holding sweep's lease in turn, each for a moment. A pass
+/// that is due runs at the takeover and is not repeated by the next holder; a
+/// store no pass has walked waits one interval.
+#[tokio::test]
+async fn a_due_holding_sweep_runs_whoever_takes_its_lease() {
+    use crate::publication::{ASSET_BUNDLES, PgLedger, PublishedStore};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let denied = |tag: &str| format!("bafk{tag}{}", "q".repeat(56 - tag.len()));
+    let (first, second) = (denied("first"), denied("second"));
+    sqlx::query(
+        "INSERT INTO content.deployments \
+           (id, deployer_address, version, entity_type, entity_id, entity_timestamp, \
+            entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+         VALUES (1, '0xaa', 'v3', 'scene', 'bafkheld', now(), ARRAY['0,0'], now(), '[]', NULL)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO content.denylist (id, added_by) SELECT unnest($1::text[]), 'test'")
+        .bind([&first, &second].map(String::as_str))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let tmp = crate::filecache::tests::tempdir("ab-cdn-sweep-owners");
+    let mount = tmp.0.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let store = PublishedStore::open(
+        mount.clone(),
+        ASSET_BUNDLES,
+        Arc::new(PgLedger::new(db.pool.clone())),
+    )
+    .unwrap();
+    let key = |entity: &str| format!("v49/{entity}/scene.json");
+    let publish = async |entity: &str| {
+        store
+            .publish(&key(entity), bytes::Bytes::from_static(b"scene"))
+            .await
+            .unwrap();
+    };
+    let sync = Arc::new(crate::content::SyncStatus::default());
+    sync.set_state(crate::content::SyncState::Syncing);
+
+    let owner = async |name: &str| {
+        let mut node =
+            node_on_pool(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+        let holdings = ab_cdn::NodeHoldings::new(db.pool.clone(), Arc::default());
+        Arc::get_mut(&mut node.state).unwrap().ab_cdn = Arc::new(
+            ab_cdn::Cache::new(
+                tmp.0.join(name),
+                0,
+                Some(mount.clone()),
+                Arc::new(PgLedger::new(db.pool.clone())),
+            )
+            .unwrap()
+            .with_holdings(Arc::new(holdings.with_sync(sync.clone()))),
+        );
+        let jobs = Jobs::with_leases(
+            db.pool.clone(),
+            crate::jobs::LeaseSettings {
+                namespace: format!("sweep-owners-{}", std::process::id()),
+                ..Default::default()
+            },
+        );
+        ab_cdn::spawn_jobs(&node.state, &jobs);
+        crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+        let passes = || {
+            jobs.file_maintenance_reports()
+                .into_iter()
+                .find(|report| report.name == ab_cdn::HOLDING_SWEEP_JOB)
+                .unwrap()
+                .passes
+        };
+        let ran = tokio::time::timeout(Duration::from_secs(5), async {
+            while passes() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        ran.is_ok()
+    };
+
+    publish(&first).await;
+    sync.set_state(crate::content::SyncState::Bootstrapping);
+    owner("syncing").await;
+    let marker = mount.join(".holding-sweep-v1");
+    assert!(!marker.exists(), "no interval starts while the sync runs");
+    sync.set_state(crate::content::SyncState::Syncing);
+
+    owner("a").await;
+    assert!(store.contains(&key(&first)), "the first interval is waited");
+
+    // Two hours of releases later.
+    let hours_ago = || {
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600))
+            .unwrap();
+        std::fs::metadata(&marker).unwrap().modified().unwrap()
+    };
+    let due = hours_ago();
+    sync.set_state(crate::content::SyncState::Bootstrapping);
+    owner("syncing-again").await;
+    assert_eq!(
+        std::fs::metadata(&marker).unwrap().modified().unwrap(),
+        due,
+        "a pass the catalogue can't decide doesn't use up the hour"
+    );
+    assert!(store.contains(&key(&first)));
+    sync.set_state(crate::content::SyncState::Syncing);
+    owner("b").await;
+    assert!(!store.contains(&key(&first)), "a due pass runs");
+
+    publish(&second).await;
+    assert!(owner("c").await, "the next holder asks the store");
+    assert!(store.contains(&key(&second)), "one pass per interval");
+    db.teardown().await;
+}
+
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     let mut settings = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));

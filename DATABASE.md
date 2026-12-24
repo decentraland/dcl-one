@@ -1457,17 +1457,30 @@ that cannot be published is served without being kept.
     key names no entity. Denial stops a shared bundle being stored, not
     served. An entity merely not held keeps its shared bundles.
   - *The holding sweep.* The leased `ab-cdn-holding-sweep` operation
-    in `file-maintenance` runs hourly
-    (up to 5 minutes of jitter, first pass after one interval) on one
-    replica and retires the stored keys of entities the node definitely does
+    in `file-maintenance` runs hourly on one replica, counted from when the
+    last pass started, which the empty `.holding-sweep-v1` file at the
+    store's root records (its modification time) before the pass removes
+    anything. A replica that takes the lease reads it, so a pass is on time
+    however often the lease moves, and the one holder of the lease starts at
+    most one an hour; a store without the file waits one interval first. The
+    file's age is taken against a file made at that moment, so both times are
+    the mount's clock; a time ahead of it starts a new interval. While the
+    catalogue cannot decide (below), no pass starts and the file is left as it
+    is: the replica asks again after 5 minutes.
+    `ab_cdn_not_held.sql` counts, read only, what the next passes would
+    retire. A pass retires the stored keys of entities the node definitely does
     not hold, and the stored files of entities its in-memory denylist names
-    (operator and remote lists). It first asks whether the catalogue can
+    (operator and remote lists). A file's holding is asked again under its
+    key's hold right before the removal. It first asks whether the catalogue can
     decide: the content
     sync state is `Syncing` on a node that is no unsynced copy of a peer
     (`SyncStatus::takes_deploys`) and `content.deployments` holds a live row
     (`EXISTS (SELECT 1 FROM content.deployments WHERE deleter_deployment IS
     NULL)`); otherwise the pass retires nothing and logs a warning, so a
-    wiped, restoring or bootstrapping catalogue removes no publication. The
+    wiped or bootstrapping catalogue removes no publication. A node that
+    serves unsynced as its own authority is always `Syncing`: a restore that
+    leaves its catalogue partly filled passes this guard, so stop such a node
+    while its database is restored. The
     worlds leg has a guard of its own, asked before the pass and written into
     both statements: absent from the worlds catalogue counts as not held only
     while `worlds.world_scenes` holds a row and, on a node that mirrors
