@@ -554,8 +554,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
   camera, as in unity-explorer; all three fields apply while it plays. Without it the sound is the
   same everywhere in the scene. Where the two clients differ:
-  - Unsetting `spatial` turns it off. unity-explorer turns it off only when it is written as
-    false.
+  - Unsetting `spatial` turns it off. unity-explorer keeps a player spatial when that is the
+    only change.
   - A spatial player on an entity without a Transform is heard from its place in the scene, the
     scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
   - A stereo sound pans as a balance: each side keeps its own channel, and the farther one fades.
