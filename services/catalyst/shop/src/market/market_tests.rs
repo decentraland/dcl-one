@@ -6850,6 +6850,38 @@ async fn an_item_listing_requires_creator_and_minter_rows_on_its_chain() {
     pool.close().await;
 }
 
+/// The waitlist's watcher reads a creator's sale as the item page does: an
+/// open v3 order puts an item the store never sold on sale, another item of
+/// the contract or a resale does not.
+#[tokio::test]
+async fn the_waitlist_sees_an_item_its_creator_lists_by_a_trade() {
+    use crate::subscriptions::delivery::catalogue_sales;
+    let up = FakeGraph::new();
+    let Some((pool, state, contract)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    seed_item_row(&pool, &contract, "1234", CREATOR).await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = true, search_is_store_minter = false WHERE contract_address = $1")
+        .bind(&contract)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let keys: Vec<(String, String)> = ["0", "1234"]
+        .map(|item| (contract.clone(), item.to_string()))
+        .into();
+    let on_sale = async || {
+        let sales = catalogue_sales(state.clone(), keys.clone()).await.unwrap();
+        let mut items: Vec<String> = sales.into_keys().map(|(_, item)| item).collect();
+        items.sort();
+        items
+    };
+    backed_resale(&pool, "matic", 137, &contract, "1").await;
+    assert_eq!(on_sale().await, Vec::<String>::new(), "a resale of item 0");
+    item_listing(&pool, "MATIC", 137, &contract, "0", "1000000000000000000").await;
+    assert_eq!(on_sale().await, ["0"]);
+    pool.close().await;
+}
+
 /// Repeat the exact same reads while their trade and ownership publications
 /// change independently of the catalogue. Every leg uses the new proof.
 #[tokio::test]

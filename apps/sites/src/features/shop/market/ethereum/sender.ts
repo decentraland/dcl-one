@@ -4,7 +4,8 @@
 //  1. checks that the confirmation is still live (the account didn't sign out or change) and that the account's wallet here
 //     is still the one the purchase was confirmed with, on the same sign-in (`walletHeld`, with the switches): waiting
 //     for the lock can take a while;
-//  2. checks the step against the intent again, on this build's chain, with a trade's dates held against the chain's clock;
+//  2. checks the step against the intent again, on this build's chain, with a trade's dates held against the chain's clock,
+//     and that an offer to cancel carries the account's own signature for that marketplace;
 //  3. reads the account's records. Under this confirmation, each step needs the one before it mined first (the reset, the
 //     approve) and is sent once; a purchase confirmed again starts its steps anew. A step of the same purchase still on
 //     its way, from any confirmation, is refused; one the network never got may be replaced, only at its own nonce, so at
@@ -23,14 +24,15 @@
 //     is watched by hash and nonce.
 // Every refusal is a `SendRefusedError` with a typed reason, and a cause only on positive evidence; a confirmation that
 // ended is a `ReviewEndedError`. Records that can't be read or kept refuse the step: they are what keeps it sent once.
-import { keccak256, parseTransaction, recoverTransactionAddress, type Hex } from "viem";
+import { keccak256, parseTransaction, recoverTransactionAddress, recoverTypedDataAddress, type Hex } from "viem";
 
 import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { chainTime, checkSendIntent, handsRecord, stepCall, stepsOf, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
-import { ERC20_ABI } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, ERC20_ABI } from "@shop/market/lib/contracts";
+import { signedTradeTypedData } from "@shop/market/lib/resaleIntent";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
 import { SendLockUnavailableError, type SendLock } from "./lock";
@@ -124,6 +126,19 @@ export async function signedExactly(raw: Hex, tx: { chainId: number; nonce: numb
   }
 }
 
+/** Whether the trade a cancel names carries `account`'s own signature for the marketplace the cancel goes to. */
+async function signedByAccount(venue: Extract<EthereumPurchaseIntent["venue"], { kind: "cancel" }>, account: string, chainId: EthereumChainId): Promise<boolean> {
+  const market = deployedOffChainMarketplaces(chainId).find((m) => m.address.toLowerCase() === venue.marketplace.toLowerCase());
+  if (!market) return false;
+  try {
+    const typed = signedTradeTypedData(venue.trade, market);
+    const signer = await recoverTypedDataAddress({ ...typed, signature: venue.trade.signature } as Parameters<typeof recoverTypedDataAddress>[0]);
+    return signer.toLowerCase() === account;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Sends `step` of the confirmed `intent` for `account`; answers its hash once it may be on its way. `live` is the
  * confirmation: false once the account signed out or changed.
@@ -150,6 +165,7 @@ export function createEthereumSender(deps: SenderDeps) {
         }
       };
       stillAllowed();
+      if (intent.venue.kind === "cancel" && !(await signedByAccount(intent.venue, self, chainId))) throw new SendRefusedError("intent");
 
       const purchase = intentPurchaseKey(intent);
       const attempt = attemptOf(intent);

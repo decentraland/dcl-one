@@ -39,9 +39,11 @@
   padding: 18px;
   margin: 0 -18px;
   scroll-padding-inline: 18px;
-  /* The 18px gutter bleeds out on both sides so the cards span the row, as in shop-carousel. It is 2px wider
-     than the gap, so trim those 2px: otherwise a sliver of the neighbouring page's card shows at each edge. */
-  clip-path: inset(0 2px);
+  /* The 18px gutter bleeds out on both sides so the cards span the row, as in shop-carousel. It is wider than the gap,
+     so it is trimmed to 4px short of it: otherwise a sliver of the neighbouring page's card, whose edge rounds to a
+     fraction of a pixel and whose ring is drawn around it, shows at each edge. */
+  --rail-gap: 16px;
+  clip-path: inset(0 calc(18px - var(--rail-gap) + 4px));
 }
 .shop-rail__track::-webkit-scrollbar {
   display: none;
@@ -71,6 +73,7 @@
   .shop-rail__track {
     grid-auto-columns: calc((100% - 12px) / 2);
     gap: var(--dcl-space-12);
+    --rail-gap: 12px;
   }
 }
 /* The design system's nav-arrow (NavArrow, desktop): shop-carousel/desktop puts it 20px outside the cards (64px sides,

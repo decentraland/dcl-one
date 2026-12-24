@@ -18,10 +18,11 @@
 //!
 //! Readiness, the stage-5 rule (`check_ready`), on the caller's clock (the
 //! map build passes its snapshot's transaction clock, the one every
-//! comparison of the build uses): the grid's chain must be
-//! Ethereum mainnet (the nft index walks only it), the nft index published
-//! on Ethereum (it folds the orders and the names; `chain_walk::ready_sql`,
-//! the cursor bound to chain 1) and `shop.trades` readable
+//! comparison of the build uses): the grid's chain must be the Ethereum
+//! chain this node serves (`catalog::served_chains`, mainnet or Sepolia: the
+//! one its nft index walks), the nft index published on Ethereum (it folds
+//! the orders and the names; `chain_walk::ready_sql_on`, the cursor bound to
+//! that chain) and `shop.trades` readable
 //! ([`super::trades::readiness_on`]), and the trade-events index current on
 //! Ethereum (`trade_events::stale_networks_on`); otherwise
 //! [`LandMarketError::Unready`] names the source and the grid is not built.
@@ -136,6 +137,34 @@ impl From<std::sync::Arc<sqlx::Error>> for LandMarketError {
             Err(e) => Self::Failed(e.into()),
         }
     }
+}
+
+/// The Ethereum chain the nft index walks on this node (the served pair's),
+/// the only one whose LAND index these reads answer for.
+fn served_ethereum() -> i64 {
+    super::catalog::served_chains().0
+}
+
+/// Refuses a LAND index of another chain than [`served_ethereum`]: the nft
+/// index's orders and names are not that chain's.
+fn check_chain(chain_id: i64) -> Result<(), LandMarketError> {
+    let served = served_ethereum();
+    if chain_id == served {
+        return Ok(());
+    }
+    Err(LandMarketError::Unready(
+        Source::NftIndex,
+        format!(
+            "the nft index walks Ethereum chain {served}, and this node's LAND index is on chain {chain_id}"
+        ),
+    ))
+}
+
+/// The nft cursor `alias` is published at `now_p` on the chains this node
+/// serves ([`chain_walk::ready_sql_on`]).
+fn nft_ready_sql(alias: &str, now_p: &str) -> String {
+    let (ethereum, matic) = super::catalog::served_chains();
+    chain_walk::ready_sql_on(alias, now_p, ethereum, matic)
 }
 
 /// The `shop.nft_order` rows (as `alias`) the build reads: the legacy orders
@@ -430,7 +459,7 @@ fn marks_sql(offers: bool) -> String {
              r.digest) AS marks, EXISTS ({pegged}) AS pegged, {quiet} AS can_idle \
            FROM map_orders o CROSS JOIN (SELECT {digest} AS digest, min(x.expiration) AS expiration \
                 FROM ({rentals}) x) r",
-        nft_ready = chain_walk::ready_sql("c", "$1"),
+        nft_ready = nft_ready_sql("c", "$1"),
         next_expiry = next_expiry("$3", "$2"),
         orders = newest_position("shop.nft_order", &orders_filter("t", "= a.addr"), "$3"),
         data = newest_position("shop.land_data", &data_filter("t", "= a.addr"), "$3"),
@@ -468,7 +497,8 @@ fn trade_marks_sql(offers: bool) -> (String, String) {
 }
 
 /// The marks of what [`land_market`] would read for `land` and `estate` on
-/// chain `chain_id` at `now`, on `conn`: one read-only statement, cheap
+/// chain `chain_id` at `now`, on `conn` (never ready for another chain than
+/// the served one): one read-only statement, cheap
 /// enough to run every few seconds, so the map rebuilds when Shop's side of
 /// its inputs changes rather than on a timer. A build supplies the price
 /// mark captured while pricing its trades, even when the quote was missing.
@@ -482,8 +512,10 @@ pub async fn land_market_marks(
     now: DateTime<Utc>,
     snapshot_price: Option<&str>,
 ) -> Result<LandMarketMarks, LandMarketError> {
-    let mainnet = ChainNet::Ethereum.chain_id();
-    let (Some(mana), true) = (super::listings::mana_token(chain_id), chain_id == mainnet) else {
+    let (Some(mana), true) = (
+        super::listings::mana_token(chain_id),
+        chain_id == served_ethereum(),
+    ) else {
         return Ok(LandMarketMarks {
             can_idle: false,
             ready: false,
@@ -692,15 +724,7 @@ pub async fn parcel_data(
     token_id: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<ParcelData>, LandMarketError> {
-    let mainnet = ChainNet::Ethereum.chain_id();
-    if chain_id != mainnet {
-        return Err(LandMarketError::Unready(
-            Source::NftIndex,
-            format!(
-                "the nft index walks Ethereum mainnet (chain {mainnet}) only, not chain {chain_id}"
-            ),
-        ));
-    }
+    check_chain(chain_id)?;
     let (published, has_data, name, description): (bool, bool, Option<String>, Option<String>) =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM shop.chain_cursor c \
@@ -708,7 +732,7 @@ pub async fn parcel_data(
                     d.token_id IS NOT NULL, d.name, d.description \
              FROM (SELECT 1) one \
              LEFT JOIN shop.land_data d ON d.token_address = $3 AND d.token_id = $4::numeric",
-            chain_walk::ready_sql("c", "$1")
+            nft_ready_sql("c", "$1")
         )))
         .bind(now.naive_utc())
         .bind(INDEXER_NFT)
@@ -732,19 +756,11 @@ async fn check_ready(
     chain_id: i64,
     now: DateTime<Utc>,
 ) -> Result<(), LandMarketError> {
-    let mainnet = ChainNet::Ethereum.chain_id();
-    if chain_id != mainnet {
-        return Err(LandMarketError::Unready(
-            Source::NftIndex,
-            format!(
-                "the nft index walks Ethereum mainnet (chain {mainnet}) only, and this node's LAND index is on chain {chain_id}"
-            ),
-        ));
-    }
+    check_chain(chain_id)?;
     let published: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM shop.chain_cursor c \
          WHERE c.indexer = $2 AND c.network = 'ethereum' AND {})",
-        chain_walk::ready_sql("c", "$1")
+        nft_ready_sql("c", "$1")
     )))
     .bind(now.naive_utc())
     .bind(INDEXER_NFT)
@@ -1185,6 +1201,7 @@ mod tests {
     )]
 
     use super::*;
+    use crate::land_authz::LAND_SEPOLIA;
     use crate::market::Settings;
     use crate::market::tests::support::OwnDb;
 
@@ -1302,7 +1319,8 @@ mod tests {
     }
 
     /// [`trade`] received as `(asset type, token contract)`: (1, the chain's
-    /// MANA) supplies MANA wei. Type 2 needs a current display rate.
+    /// MANA) supplies MANA wei. Type 2 needs a current display rate. The
+    /// trade is on Sepolia when `contract` is one of its registries.
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per seeded trade field"
@@ -1317,15 +1335,19 @@ mod tests {
         expires_in: &str,
         (received, received_token): (i16, &str),
     ) {
+        let on_sepolia =
+            [LAND_SEPOLIA.land_registry, LAND_SEPOLIA.estate_registry].contains(&contract);
+        let chain = if on_sepolia { SEPOLIA } else { 1 };
         let id: uuid::Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, effective_since, contract) \
-             VALUES ('ETHEREUM', 1, $1, $2, '{{\"uses\": 1}}', $3, 'public_nft_order', \
+             VALUES ('ETHEREUM', $5, $1, $2, '{{\"uses\": 1}}', $3, 'public_nft_order', \
                      timezone('UTC', now()) + interval '{expires_in}', timezone('UTC', now()) - interval '1 day', $4) RETURNING id"
         )))
         .bind(format!("sig-{tag}"))
         .bind(format!("hash-{tag}"))
         .bind(signer)
-        .bind(super::super::trade_events::marketplaces(super::super::chain_walk::ChainNet::Ethereum)[0].0)
+        .bind(super::super::trade_events::deployments(chain)[0].0)
+        .bind(i32::try_from(chain).unwrap())
         .fetch_one(pool)
         .await
         .unwrap();
@@ -1360,7 +1382,7 @@ mod tests {
             .await
             .unwrap();
         crate::test_db::open_trade_verdict(pool, &id.to_string()).await;
-        if [LAND, ESTATE].contains(&contract) {
+        if on_sepolia || [LAND, ESTATE].contains(&contract) {
             crate::test_db::publish_land_owner(pool, contract, token, signer).await;
         }
     }
@@ -1497,8 +1519,8 @@ mod tests {
         // The nft index has not published: no answer.
         assert_eq!(unready(market(&state, 1).await), Source::NftIndex);
 
-        // Published on mainnet; a LAND index of another chain is refused
-        // rather than read against it.
+        // Published on mainnet, the served chain; a LAND index of another
+        // chain is refused rather than read against it.
         publish_nft(&db.pool).await;
         assert_eq!(unready(market(&state, SEPOLIA).await), Source::NftIndex);
 
@@ -1754,6 +1776,216 @@ mod tests {
         db.drop().await;
     }
 
+    /// A node of the Sepolia/Amoy pair reads its LAND market as a mainnet
+    /// node reads its own: its registries, MANA, off-chain marketplaces and
+    /// Rentals contract, once its cursors publish on Sepolia. A mainnet LAND
+    /// index is refused there, and so is a cursor bound to mainnet.
+    #[tokio::test]
+    async fn a_sepolia_node_reads_its_own_land_market() {
+        // The served chain pair is process-wide. Install the testnet pair in
+        // an isolated test process so concurrent mainnet tests keep theirs.
+        const CHILD: &str = "CATALYST_SEPOLIA_LAND_MARKET_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(module_path!(), "::a_sepolia_node_reads_its_own_land_market")
+                        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let Some(db) = OwnDb::create("land_map_sepolia").await else {
+            return;
+        };
+        let mut settings = local_trades();
+        settings.eth_network = "sepolia".into();
+        settings.market.indexes.chain_id_ethereum = SEPOLIA;
+        settings.market.indexes.chain_id_matic = ChainNet::Matic.testnet_chain_id();
+        super::super::catalog::install_served_chains(&settings.market.indexes);
+        let state = state_over(&db.pool, settings);
+        let (land, estate) = (LAND_SEPOLIA.land_registry, LAND_SEPOLIA.estate_registry);
+        let read = || async {
+            let mut tx = snapshot(&state.pool).await;
+            land_market(&state, &mut tx, SEPOLIA, land, estate, Utc::now()).await
+        };
+        let marks = |chain_id: i64| {
+            let state = &state;
+            async move {
+                let mut tx = snapshot(&state.pool).await;
+                land_market_marks(state, &mut tx, chain_id, land, estate, Utc::now(), None)
+                    .await
+                    .unwrap()
+            }
+        };
+        let parcel = |chain_id: i64| {
+            let pool = &state.pool;
+            async move {
+                let mut conn = pool.acquire().await.unwrap();
+                parcel_data(&mut conn, chain_id, land, "5", Utc::now()).await
+            }
+        };
+        let cursor_chain = |indexer: &'static str, chain: i64| {
+            let pool = &state.pool;
+            async move {
+                sqlx::query("UPDATE shop.chain_cursor SET chain_id = $2 WHERE indexer = $1")
+                    .bind(indexer)
+                    .bind(chain)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        // Nothing published, then the nft cursor bound to mainnet.
+        assert_eq!(unready(read().await), Source::NftIndex);
+        publish_nft(&db.pool).await;
+        assert_eq!(unready(read().await), Source::NftIndex);
+        assert!(matches!(
+            parcel(SEPOLIA).await,
+            Err(LandMarketError::Unready(Source::NftIndex, _))
+        ));
+        cursor_chain("nft", SEPOLIA).await;
+        assert_eq!(parcel(SEPOLIA).await.unwrap(), None);
+        // The trade verdicts: absent, then a cursor of mainnet's.
+        assert_eq!(unready(read().await), Source::TradeEventsIndex);
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id, sepolia_trade_v1) \
+             VALUES ('trade_events', 'ethereum', 1, 10, 10, 10, timezone('UTC', now()), true, 1, true)",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(unready(read().await), Source::TradeEventsIndex);
+        assert!(!marks(SEPOLIA).await.ready);
+        cursor_chain("trade_events", SEPOLIA).await;
+        let empty = marks(SEPOLIA).await;
+        assert!(empty.ready, "{empty:?}");
+        assert!(read().await.unwrap().orders.is_empty());
+
+        // The pair is published, and still another chain's LAND is refused.
+        assert_eq!(unready(market(&state, 1).await), Source::NftIndex);
+        assert!(!marks(1).await.ready);
+        assert!(matches!(
+            parcel(1).await,
+            Err(LandMarketError::Unready(Source::NftIndex, _))
+        ));
+
+        sqlx::query(
+            "INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) VALUES \
+             ('ethereum', $1, 7, '0x01', $3, 'open', $4, 1500000000000000000000, 4102444800000, 1700000100, 1700000100, 50, 0), \
+             ('ethereum', $2, 7, '0x02', $3, 'open', $4, 1, 4102444800000, 1700000100, 1700000100, 51, 0)",
+        )
+        .bind(estate)
+        .bind(ESTATE)
+        .bind(addr('7'))
+        .bind(addr('b'))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) VALUES \
+             ($1, 5, 'Corner', 'By the plaza', 60, 3)",
+        )
+        .bind(land)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mana = super::super::listings::mana_token(SEPOLIA).unwrap();
+        let mainnet_mana = super::super::listings::mana_token(1).unwrap();
+        for (tag, token, mana_token) in [("own", "5", mana), ("mainnet-mana", "6", mainnet_mana)] {
+            let signer = addr('a');
+            priced_trade(
+                &db.pool,
+                tag,
+                land,
+                token,
+                &signer,
+                42,
+                "1 day",
+                (1, mana_token),
+            )
+            .await;
+        }
+        let venue = rentals_contract(SEPOLIA as u64).unwrap();
+        let mainnet_venue = rentals_contract(1).unwrap();
+        rental(&db.pool, estate, 7, SEPOLIA as i32, venue, "1 day").await;
+        rental(&db.pool, land, 8, SEPOLIA as i32, mainnet_venue, "1 day").await;
+        rental(&db.pool, land, 9, 1, venue, "1 day").await;
+
+        let m = read().await.unwrap();
+        let tokens = |rows: Vec<(&String, &String)>| -> Vec<(String, String)> {
+            rows.into_iter()
+                .map(|(c, t)| (c.clone(), t.clone()))
+                .collect()
+        };
+        let (own_land, own_estate) = (
+            vec![(land.to_string(), "5".to_string())],
+            vec![(estate.to_string(), "7".to_string())],
+        );
+        let orders = m.orders.iter().map(|o| (&o.contract_address, &o.token_id));
+        assert_eq!(tokens(orders.collect()), own_estate);
+        let trades = m.trades.iter().map(|t| (&t.contract_address, &t.token_id));
+        assert_eq!(
+            tokens(trades.collect()),
+            own_land,
+            "priced in Sepolia's MANA"
+        );
+        assert_eq!(m.trades[0].price, "42000000000000000000");
+        let rentals = m.rentals.iter().map(|r| (&r.contract_address, &r.token_id));
+        assert_eq!(
+            tokens(rentals.collect()),
+            own_estate,
+            "signed for Sepolia and its Rentals contract"
+        );
+        let data = m.data.iter().map(|d| (&d.contract_address, &d.token_id));
+        assert_eq!(tokens(data.collect()), own_land);
+        assert_eq!(
+            parcel(SEPOLIA).await.unwrap(),
+            Some(ParcelData {
+                name: Some("Corner".into()),
+                description: Some("By the plaza".into()),
+            })
+        );
+        let listed = marks(SEPOLIA).await;
+        assert!(listed.ready);
+        assert_ne!(listed.marks, empty.marks);
+
+        // A signed trade wakes the map for the served chain's registries only.
+        use crate::shared::notifications::wake::MAP_INPUTS;
+        let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        let hint = super::super::land_listing::hint_map_trade;
+        hint(&db.pool, 1, [LAND].into_iter());
+        hint(&db.pool, SEPOLIA, [LAND].into_iter());
+        crate::jobs::assert_no_hint(&db.pool, &mut listener, MAP_INPUTS).await;
+        hint(&db.pool, SEPOLIA, [estate].into_iter());
+        let woken = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv());
+        let woken = woken.await.expect("expected a map wake").unwrap();
+        assert_eq!(woken.payload(), MAP_INPUTS);
+        drop(listener);
+
+        // Without a recent fold the source is not ready again.
+        sqlx::query("UPDATE shop.chain_cursor SET folded_at = folded_at - interval '31 minutes' WHERE indexer = 'nft'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(unready(read().await), Source::NftIndex);
+        assert!(!marks(SEPOLIA).await.ready);
+        db.drop().await;
+    }
+
     async fn marks_at(state: &MarketplaceState, now: DateTime<Utc>) -> LandMarketMarks {
         let mut tx = snapshot(&state.pool).await;
         land_market_marks(state, &mut tx, 1, LAND, ESTATE, now, None)
@@ -1778,7 +2010,7 @@ mod tests {
         let sepolia = land_market_marks(&state, &mut tx, SEPOLIA, LAND, ESTATE, now, None)
             .await
             .unwrap();
-        assert!(!sepolia.ready, "only mainnet is read");
+        assert!(!sepolia.ready, "this node serves mainnet");
         drop(tx);
 
         publish_nft(&db.pool).await;

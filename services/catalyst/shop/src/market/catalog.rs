@@ -3957,14 +3957,45 @@ pub async fn on_sale_item(
     ]
     .map(|(key, value)| (key.to_string(), value));
     let filters = parse_catalog_filters(&pairs).map_err(IntoResponse::into_response)?;
+    Ok(sale_page(state, &filters)
+        .await?
+        .into_iter()
+        .next()
+        .filter(|item| !item.name.trim().is_empty()))
+}
+
+/// Those of the items `ids` (`<contract>-<itemId>`, at most
+/// [`MAX_PAGE_LIMIT`]) their creator sells now, minted by the store or
+/// through an open v3 order: what `/v2/catalog?isOnSale=true&onlyMinting=true`
+/// answers for them. A resale is not one. Fails as [`on_sale_item`] does.
+pub async fn items_sold_by_creator(
+    state: &MarketplaceState,
+    ids: Vec<String>,
+) -> Result<Vec<CatalogItem>, Response> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut filters = parse_catalog_filters(&[]).map_err(IntoResponse::into_response)?;
+    filters.first = Some(MAX_PAGE_LIMIT);
+    filters.is_on_sale = Some(true);
+    filters.only_minting = true;
+    filters.ids = ids;
+    sale_page(state, &filters).await
+}
+
+/// The v2 catalogue's page of `filters`, for a reader inside the node.
+async fn sale_page(
+    state: &MarketplaceState,
+    filters: &CatalogFilters,
+) -> Result<Vec<CatalogItem>, Response> {
     let mut read = catalogue::preflight(
         state,
         Purpose::Priced,
         &[Mirror::Items],
-        Some(network.graph()),
+        filters.network.map(Network::graph),
     )
     .await?;
-    let scope = catalog_scope(state, &mut read, &filters, true).await?;
+    let scope = catalog_scope(state, &mut read, filters, true).await?;
     let networks: Vec<_> = scope
         .nets
         .iter()
@@ -3977,21 +4008,19 @@ pub async fn on_sale_item(
             .await
             .map_err(|error| error.into_response(super::readers::index_read_error))?;
     }
-    // The filters are fixed, so a failed statement is the database's fault,
-    // never the request's: answered as an index read (503 or 500), not 400.
+    // The filters are the node's own, so a failed statement is the database's
+    // fault, never the request's: answered as an index read (503 or 500), not
+    // 400.
     let (items, _) = fetch_page_answering(
         state,
         &mut read,
-        &filters,
+        filters,
         true,
         Some(&scope),
         super::readers::index_read_error,
     )
     .await?;
-    Ok(items
-        .into_iter()
-        .next()
-        .filter(|item| !item.name.trim().is_empty()))
+    Ok(items)
 }
 
 async fn catalog_inner(
