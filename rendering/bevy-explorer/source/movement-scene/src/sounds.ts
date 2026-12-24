@@ -19,7 +19,9 @@ export const GLIDER_OPEN_SOUND = `${GLIDER_SOUNDS}Glider_Open.mp3`;
 export const GLIDER_CLOSE_SOUND = `${GLIDER_SOUNDS}Glider_Close.mp3`;
 
 // The times (s into each locomotion clip, 60 fps) at which a foot lands: the right foot, then the left. Each lies inside
-// its clip, so a looping clip steps evenly.
+// its clip, so a looping clip steps evenly. The footstep dust starts at the reach each clip has on its marks
+// (LANDING_REACH, locomotion-vfx.ts), so a change of a mark or of its clip measures that again, and the swings its test
+// lists.
 const frames = (n: number) => n / 60;
 export const STEP_MARKS: Record<string, number[]> = {
   [LOCOMOTION.walk]: [frames(1), frames(31)],

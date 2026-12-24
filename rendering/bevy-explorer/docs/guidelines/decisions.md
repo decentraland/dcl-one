@@ -2157,8 +2157,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the avatar's speed takes it by then, or at the sole of a foot that is down already;
     unity-explorer's starts at the ground a cast finds under the animated foot. The foot's reported
     pose is still in its swing, up to 0.15 m a frame ahead of where a run's foot lands and above the
-    ground, which would also hide less of each lump and make the puff look larger. On stairs the
-    puff of a foot that lands on another step starts at the player's height, not at that step's.
+    ground, which would also hide less of each lump and make the puff look larger. On stairs and
+    slopes the puff of a foot still in its swing starts at the player's height, not at that of the step
+    or the slope where the foot lands: going up it starts below the surface, going down above it. On a
+    30 degree slope a run's puff is up to about 0.2 m off.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
