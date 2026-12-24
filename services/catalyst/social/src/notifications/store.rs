@@ -22,6 +22,10 @@ use crate::identity::Address;
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
 pub(super) use crate::shared::notifications::{DELIVERY_ROWS_SQL, insert_event_notifications};
+
+const EMAIL_TAKEN: &str =
+    "Email already registered to another account. Please use a different email to proceed";
+
 /// A pool write commits before the best-effort wake. Transactions must
 /// signal after their outer commit, never from a savepoint.
 pub async fn insert_and_notify(pool: &PgPool, batch: &[NewNotification]) -> sqlx::Result<u64> {
@@ -560,9 +564,7 @@ impl NotificationsStore {
         .await?;
 
         if taken_by_other {
-            return Err(ApiError::bad_request(
-                "Email already registered to another account. Please use a different email to proceed",
-            ));
+            return Err(ApiError::bad_request(EMAIL_TAKEN));
         }
         if current_email.as_deref() == Some(email) {
             sqlx::query("DELETE FROM social.unconfirmed_emails WHERE address = $1")
@@ -620,13 +622,41 @@ impl NotificationsStore {
         )
     }
 
-    /// Promotes the pending email when the code matches, in one statement;
-    /// a wrong code consumes nothing.
+    /// Promotes the pending email when the code matches; a wrong code, or an
+    /// address another wallet confirmed first, consumes nothing.
     pub async fn confirm_email(
         &self,
         address: &Address,
         code: &str,
     ) -> Result<Option<EmailSource>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let pending: Option<String> = sqlx::query_scalar(
+            "SELECT lower(email) FROM social.unconfirmed_emails WHERE address = $1 AND code = $2",
+        )
+        .bind(address)
+        .bind(code)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(email) = pending else {
+            return Ok(None);
+        };
+        // Two wallets can wait on one address; their confirmations take turns.
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('social.subscription_email:' || $1, 0))",
+        )
+        .bind(&email)
+        .execute(&mut *tx)
+        .await?;
+        let taken_by_other: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM social.subscriptions WHERE lower(email) = $1 AND address <> $2)",
+        )
+        .bind(&email)
+        .bind(address)
+        .fetch_one(&mut *tx)
+        .await?;
+        if taken_by_other {
+            return Err(ApiError::bad_request(EMAIL_TAKEN));
+        }
         let row: Option<(String,)> = sqlx::query_as(
             r#"
             WITH claimed AS (
@@ -646,8 +676,9 @@ impl NotificationsStore {
         .bind(address)
         .bind(code)
         .bind(now_utc())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(row.map(|(source,)| EmailSource::parse(&source)))
     }
 
@@ -1007,6 +1038,47 @@ mod pg_tests {
                 .await
                 .unwrap();
         assert!(read && read_at.is_some());
+    }
+
+    /// Two wallets can wait on the same address; the first to confirm keeps it.
+    #[tokio::test]
+    async fn an_address_is_confirmed_by_one_wallet_only() {
+        let Some(c) = store().await else { return };
+        let pool = c.pool().clone();
+        let email = format!("{}@Example.com", uuid::Uuid::new_v4().simple());
+        let wallets: Vec<_> = (0..4).map(|_| fresh_address()).collect();
+        for (n, wallet) in wallets.iter().enumerate() {
+            let email = if n % 2 == 0 {
+                email.clone()
+            } else {
+                email.to_lowercase()
+            };
+            sqlx::query("INSERT INTO social.unconfirmed_emails (address, email, code, source) VALUES ($1, $2, 'right-code', 'credits')")
+                .bind(wallet)
+                .bind(email)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let answers = futures::future::join_all(
+            wallets
+                .iter()
+                .map(|wallet| c.confirm_email(wallet, "right-code")),
+        )
+        .await;
+        let (kept, refused): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
+        assert_eq!((kept.len(), refused.len()), (1, 3));
+        for refusal in refused {
+            assert_eq!(refusal.unwrap_err().wire().0, 400);
+        }
+        let confirmed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.subscriptions WHERE lower(email) = lower($1)",
+        )
+        .bind(&email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(confirmed, 1);
     }
 
     #[tokio::test]

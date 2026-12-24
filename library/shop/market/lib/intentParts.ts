@@ -52,6 +52,18 @@ export class IntentMismatchError extends Error {
 }
 
 export const ASSET_TYPE = { ERC20: 1n, USD_PEGGED_MANA: 2n, ERC721: 3n, COLLECTION_ITEM: 4n } as const;
+/** Half the order of secp256k1: a signature's `s` past it has a twin below it, and the marketplace takes only that one. */
+const HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
+
+/**
+ * Whether the marketplace can read `signature` as a wallet's: 65 bytes, its last one 27 or 28 and its `s` in the lower half.
+ * Others recover the same signer off chain, and the contract refuses them.
+ */
+export function isContractSignature(signature: string): boolean {
+  const s = /^0x[0-9a-f]{64}([0-9a-f]{64})(?:1b|1c)$/i.exec(signature)?.[1];
+  return s !== undefined && BigInt(`0x${s}`) <= HALF_ORDER;
+}
+
 export const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 export const ZERO_WORD = `0x${"0".repeat(64)}`;
 

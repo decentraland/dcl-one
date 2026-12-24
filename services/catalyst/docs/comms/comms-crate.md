@@ -188,7 +188,14 @@ activation remains absent. Public native packets and protobuf shapes are unchang
 
 `catalyst pulse` requires `DATABASE_URL` and an explicit audience matching serve's
 `ARCHIPELAGO_CONTROL_V4_AUDIENCE`; Pulse also accepts `PULSE_V4_AUDIENCE`, with
-conflicting values rejected. Apply the schema first. The dev launcher supplies the
+conflicting values rejected. It checks its whole environment first and exits on a wrong
+setting. Then it waits, retrying about every three seconds, while the database cannot
+be reached or another process holds the lease. It logs the reason when it changes and
+once a minute. Until it holds the lease and has committed its generation it binds
+neither `/metrics` nor a player port. A refused login, a missing database or table and
+a certificate error end the process, and so does losing the lease later. It reads its
+WebTransport certificate again after the wait. Apply the
+schema first. The dev launcher supplies the
 same local database/audience and waits for the schema-ready API. Stop admissions
 and upgrade all incompatible writers together: older binaries lack generation guards.
 Restore with writers stopped and admissions closed, then acquire a fresh UUID/epoch
@@ -230,7 +237,8 @@ completed the handshake hold at most `WS_MAX_PENDING_HANDSHAKES` of it (default 
 A full pending share makes room for an otherwise admissible socket by closing the oldest
 pending handshake without a close frame, as at the handshake deadline. The Bevy Explorer
 treats an eviction or an HTTP 429 or 503 on upgrade as transient. It reconnects after 1, 2, 4,
-then 5 s and ignores `Retry-After` on `/ws`.
+then 5 s, each scaled by 0.8 to 1.2. On desktop a longer `Retry-After` on `/ws` replaces that wait,
+up to a minute; a browser doesn't show it to the page.
 `comms_ws_pending_evictions_total` counts evictions (a steady rate under normal load means the
 share is too small for the join rate) and `comms_ws_pending_handshakes` the sockets in the
 handshake. Each client source, counted like the per-source socket cap, holds at most
@@ -290,7 +298,8 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
 - The gateway's subdomain-prefix mapping sends `archipelago-ea-stats.<domain>` to `/archipelago-ea-stats/*` and `archipelago-ea-ws-connector.<domain>` to `/archipelago-ea-ws-connector/*`. Route both connector hosts and WebSockets to the primary. Additional host aliases require explicit proxy mappings. The complete standalone mounts sit outside shared path normalization and CORS; root content `/status` remains unchanged. Existing `/ws` and `/archipelago-ea-stats/ws` entrypoints remain, with `/archipelago-ea-ws-connector/ws` available at the connector mount. No public Pulse listener is added. Shared-root `/stats/*` aliases, including `/stats/health`, remain available at the root and are excluded from the standalone Stats mount. Optional WebSocket subprotocol names are echoed in offered order; they never select authentication or enable extended control fields.
 - Key separation: only the gatekeeper holds the LiveKit secret (the message router asks it for a token); the dormant relay implementation requires a room-authority answer and has no production activation; the multiplayer controller holds the authoritative key and no LiveKit secret; scene pods hold no key, only their pod identity token in the supervisor container.
 - Configured legacy ownership uses `ARCHIPELAGO_CONTROL_V4_AUDIENCE`. Pulse accepts that audience or `PULSE_V4_AUDIENCE` for its shared NATS control-position bridge; conflicting values fail startup. Neither setting enables public V4 authentication.
-- `DENY_LIST_URL` (or upstream's name `DENYLIST_JSON_URL`) is required in production; `NODE_POSTURE=mirror` defaults it to `https://config.decentraland.org/denylist.json`. Unset, the node warns at start and runs with the list off.
+- `DENY_LIST_URL` (or upstream's name `DENYLIST_JSON_URL`) is required in production; `NODE_POSTURE=mirror` defaults it to `https://config.decentraland.org/denylist.json`. Unset, the node warns at start and runs with only the operator's entries.
+- The operator's own entries on the wallet deny list win over the fetched one: an added wallet is denied and a removed one admitted. Removing a wallet that only the operator added deletes that entry; removing any other exempts it, until it is added again. Explore keeps them (`explore_api.denylist_users_local`) and reloads its in-memory copy on every serving replica; `serve` hands it to the gatekeeper through `interfaces::DenyListEntries`.
 - Wallet checks share an immutable deny set cached for five minutes. Concurrent readers share one refresh. A failed refresh keeps the previous set, if any, and delays retries for another five minutes.
 - After a platform ban, an operator block or a connection write recording a banned device, the writer sends a post-commit hint. The connector reads both authorities in batches for all connected wallets, including v4 and idle sockets. It rechecks candidates through admission with up to 20 concurrent checks. A kick still requests LiveKit removal. Pulse continues to read its own address list through `GET /bans`.
 - `BAN_SWEEP_INTERVAL_MS` (CLI `--ban-sweep-interval-ms`, default 30,000 ms) sets the recovery delay after a check finishes. Recovery covers missed hints, older writers, direct SQL changes and sockets registered during a check. A device ban committed during a connection upsert can also escape both immediate checks. Startup and listener reconnection trigger checks. The jobs panel reports progress and errors under `comms-connected-bans`. A failed batch lookup still lets candidates from the other authority proceed to admission. `JOBS_FIRST_PASS_NOW` has no effect on this observer. A burst leaves one extra pass pending, with at least one second before an early restart. Shutdown drains the active pass within the shared job deadline.
@@ -863,6 +872,10 @@ SQL transaction ends. Short transactions lock wallet before assignment/intent ro
 there is no NATS or SFU await while SQL locks are held. The primary's island subscriber
 dispatches Pulse takeover cleanup. The holder of the `comms-livekit-ban-removal` lease
 processes queued moderation removals, including those enqueued by connected-wallet ban checks.
+One claim of a removal reads rooms for about two seconds (four when its cause names them) and
+saves its place. A platform ban or
+operator block keeps the rooms it could not read for a retry and goes on with the others. An
+operator block is stored in the same transaction as its removal.
 Every island removal, including connector and moderation enforcement, uses this same
 wallet safety with real operation/intent provenance; enforcement never fabricates a Pulse
 operation or completion. Lift/delete/claim expiry and room closure do not delete hazards.

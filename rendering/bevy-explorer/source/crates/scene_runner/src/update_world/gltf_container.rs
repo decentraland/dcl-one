@@ -22,7 +22,7 @@ use bevy::{
     },
     prelude::*,
     render::{
-        mesh::{skinning::SkinnedMesh, Indices, VertexAttributeValues},
+        mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, Indices, VertexAttributeValues},
         render_asset::RenderAssetUsages,
         view::NoFrustumCulling,
     },
@@ -50,6 +50,7 @@ use crate::{
             ShadowCasterOverride,
         },
         mesh_collider::{ColliderType, CtCollider},
+        mesh_renderer::{set_mesh, MeshDefinition},
         trigger_area::CtTrigger,
     },
     ContainerEntity, ContainingScene, OutOfWorld, SceneEntity, SceneSets,
@@ -276,6 +277,10 @@ impl Plugin for GltfDefinitionPlugin {
                 .in_set(GltfLinkSet)
                 .after(anim_last_system!())
                 .before(TransformSystem::TransformPropagate),
+        );
+        app.add_systems(
+            PostUpdate,
+            update_gltf_linked_morph_weights.after(bevy::render::mesh::inherit_weights),
         );
         app.add_systems(Update, debug_modifiers);
 
@@ -895,10 +900,20 @@ impl SharedMeshes {
         source: &Handle<Mesh>,
         lookup: &mut SceneResourceLookup,
         meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
         asset_server: &AssetServer,
     ) -> Option<Handle<Mesh>> {
-        self.get_or_convert(source, false, true, lookup, true, meshes, asset_server)
-            .map(|(mesh, ..)| mesh.0)
+        self.get_or_convert(
+            source,
+            false,
+            true,
+            lookup,
+            true,
+            meshes,
+            images,
+            asset_server,
+        )
+        .map(|(mesh, ..)| mesh.0)
     }
 
     /// The mesh to draw for `source`: a cached mesh with the same data, converted for a part
@@ -913,6 +928,7 @@ impl SharedMeshes {
         lookup: &mut SceneResourceLookup,
         record: bool,
         meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
         asset_server: &AssetServer,
     ) -> Option<(ProcessedMesh, CachedMeshData, bool)> {
         let source_data = meshes.get(source)?;
@@ -948,7 +964,7 @@ impl SharedMeshes {
         let (mesh, data, converted) = match cached {
             Some((mesh, data)) => (mesh, data, false),
             None => {
-                let mesh = convert_mesh(meshes, source, visuals, is_skinned)?;
+                let mesh = convert_mesh(meshes, images, source, visuals, is_skinned)?;
                 let data = CachedMeshData {
                     mesh: SharedMesh::Processed(ProcessedMesh(mesh.0.clone_weak())),
                     is_skinned,
@@ -999,6 +1015,7 @@ fn maintain_shared_meshes(
     mut events: EventReader<AssetEvent<Mesh>>,
     mut shared: ResMut<SharedMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     for event in events.read() {
         match *event {
@@ -1048,7 +1065,8 @@ fn maintain_shared_meshes(
                     }
                     let source = Handle::Weak(id);
                     data.mesh = SharedMesh::Unprocessed(source.clone());
-                    if let Some(mesh) = convert_mesh(&mut meshes, &source, visuals, data.is_skinned)
+                    if let Some(mesh) =
+                        convert_mesh(&mut meshes, &mut images, &source, visuals, data.is_skinned)
                     {
                         data.mesh = SharedMesh::Processed(mesh);
                     }
@@ -1059,20 +1077,20 @@ fn maintain_shared_meshes(
     }
 }
 
-/// Converts a loaded glTF mesh in place: joint weights normalized, joints and weights removed
-/// from an unskinned mesh (bevy crashes if an unskinned mesh has them, or a skinned one lacks
-/// them), and uploaded when drawn. A colliders part's meshes never reach the gpu.
-/// `None` when the mesh is not loaded.
+/// Converts a loaded glTF mesh in place: joints and weights removed from an unskinned mesh (bevy
+/// crashes if an unskinned mesh has them, or a skinned one lacks them), and when drawn, uploaded
+/// with its joint weights normalized and its morph targets. A colliders part's meshes never reach
+/// the gpu. `None` when the mesh is not loaded.
 fn convert_mesh(
     meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
     mesh: &Handle<Mesh>,
     visuals: bool,
     is_skinned: bool,
 ) -> Option<ProcessedMesh> {
     let mesh_data = meshes.get_mut(mesh)?;
-    mesh_data.normalize_joint_weights();
     if visuals {
-        mesh_data.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+        common::util::upload_mesh(mesh_data, images);
     }
     if !is_skinned {
         mesh_data.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
@@ -1200,6 +1218,7 @@ type GltfNode = (
     Option<&'static DirectionalLight>,
     Option<&'static PointLight>,
     Option<&'static SpotLight>,
+    Has<MeshMorphWeights>,
 );
 
 /// What processing a node reads and writes, besides its model's progress and its scene's
@@ -1208,9 +1227,9 @@ type GltfNode = (
 pub(crate) struct NodeProcessing<'w, 's> {
     nodes: Query<'w, 's, GltfNode>,
     base_mats: Res<'w, Assets<StandardMaterial>>,
-    images: Res<'w, Assets<Image>>,
     bound_mats: ResMut<'w, Assets<SceneMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
     shared_meshes: ResMut<'w, SharedMeshes>,
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
@@ -1396,6 +1415,7 @@ impl NodeProcessing<'_, '_> {
             maybe_directional,
             maybe_point,
             maybe_spot,
+            has_morph_weights,
         )) = gltf_spawned_entities.get(spawned_ent)
         {
             // remove directional lights
@@ -1490,6 +1510,11 @@ impl NodeProcessing<'_, '_> {
                 return Ok(());
             }
 
+            if has_morph_weights && !read_only_mesh_data.has_morph_targets() {
+                // the loader gives weights even when it could not read the mesh's targets
+                commands.entity(spawned_ent).remove::<MeshMorphWeights>();
+            }
+
             let Some((mesh, data, converted)) = shared_meshes.get_or_convert(
                 &h_gltf_mesh.0,
                 maybe_skin.is_some(),
@@ -1497,6 +1522,7 @@ impl NodeProcessing<'_, '_> {
                 resource_lookup,
                 true,
                 meshes,
+                images,
                 asset_server,
             ) else {
                 error!("gltf contained mesh not loaded?!");
@@ -2346,9 +2372,44 @@ pub struct SceneNodeLink {
     gltf_entity: Entity,
     gltf_parent: Entity,
     scene_parent: (Entity, SceneEntityId),
+    /// The `MeshRenderer` the link gave the scene for the node's mesh, if it has one.
+    mesh_definition: Option<MeshDefinition>,
 }
 #[derive(Component)]
 pub struct RendererNodeLink(Entity);
+
+/// The meshes that scene entities linked to glTF nodes (`GltfNode`) take from their nodes.
+#[derive(SystemParam)]
+pub(crate) struct LinkedMeshes<'w, 's> {
+    links: Query<'w, 's, &'static SceneNodeLink>,
+    nodes: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            Option<&'static SkinnedMesh>,
+            Option<&'static MeshMorphWeights>,
+        ),
+        With<RendererNodeLink>,
+    >,
+}
+
+impl LinkedMeshes<'_, '_> {
+    /// The mesh of `entity`'s node, with its skin and current morph weights, when `definition` is
+    /// the `MeshRenderer` that the entity's link gave the scene.
+    pub(crate) fn get(
+        &self,
+        entity: Entity,
+        definition: &MeshDefinition,
+    ) -> Option<(Mesh3d, Option<SkinnedMesh>, Option<MeshMorphWeights>)> {
+        let link = self.links.get(entity).ok()?;
+        if link.mesh_definition.as_ref() != Some(definition) {
+            return None;
+        }
+        let (mesh, skin, morph_weights) = self.nodes.get(link.gltf_entity).ok()?;
+        Some((mesh.clone(), skin.cloned(), morph_weights.cloned()))
+    }
+}
 
 #[derive(Debug)]
 pub enum GltfLinkState<'a> {
@@ -2398,6 +2459,7 @@ fn expose_gltfs(
         Option<&MeshMaterial3d<SceneMaterial>>,
         Option<&GltfMaterialName>,
         Option<&Mesh3d>,
+        Option<&MeshMorphWeights>,
         Option<&SkinnedMesh>,
         Option<&MeshCollider<CtCollider>>,
         Option<&MeshCollider<CtTrigger>>,
@@ -2564,6 +2626,7 @@ fn expose_gltfs(
                     maybe_material,
                     maybe_mat_name,
                     maybe_mesh,
+                    maybe_morph_weights,
                     maybe_skin,
                     maybe_collider,
                     maybe_trigger,
@@ -2572,27 +2635,31 @@ fn expose_gltfs(
                     maybe_spot,
                 ) = node_data.get(gltf_entity).unwrap_or_default();
 
+                let mut mesh_definition = None;
                 if let Some(mesh) = maybe_mesh {
                     debug!("link mesh");
-                    commands.entity(ent).try_insert(mesh.clone());
+                    set_mesh(
+                        &mut commands.entity(ent),
+                        mesh.clone(),
+                        maybe_skin.cloned(),
+                        maybe_morph_weights.cloned(),
+                    );
                     // write to scene
+                    let mesh_renderer = PbMeshRenderer {
+                        mesh: Some(pb_mesh_renderer::Mesh::Gltf(pb_mesh_renderer::GltfMesh {
+                            gltf_src: src.to_owned(),
+                            name: maybe_name
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "???".to_owned()),
+                        })),
+                    };
                     scene.update_crdt(
                         SceneComponentId::MESH_RENDERER,
                         CrdtType::LWW_ANY,
                         scene_ent.id,
-                        &PbMeshRenderer {
-                            mesh: Some(pb_mesh_renderer::Mesh::Gltf(pb_mesh_renderer::GltfMesh {
-                                gltf_src: src.to_owned(),
-                                name: maybe_name
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| "???".to_owned()),
-                            })),
-                        },
+                        &mesh_renderer,
                     );
-                }
-                if let Some(skin) = maybe_skin {
-                    debug!("link skin");
-                    commands.entity(ent).try_insert(skin.clone());
+                    mesh_definition = Some(mesh_renderer.into());
                 }
                 if let Some(collider) = maybe_collider {
                     debug!("link collider");
@@ -2762,8 +2829,29 @@ fn expose_gltfs(
                     gltf_entity,
                     gltf_parent,
                     scene_parent,
+                    mesh_definition,
                 });
             }
+        }
+    }
+}
+
+/// The weights an animation gives a linked node's mesh, while the scene entity draws it: the
+/// entity may since be linked to another node, or have a mesh of its own.
+fn update_gltf_linked_morph_weights(
+    mut commands: Commands,
+    nodes: Query<
+        (Entity, &RendererNodeLink, &Mesh3d, &MeshMorphWeights),
+        Changed<MeshMorphWeights>,
+    >,
+    linked: Query<(&SceneNodeLink, &Mesh3d)>,
+) {
+    for (node, link, mesh, weights) in &nodes {
+        if linked
+            .get(link.0)
+            .is_ok_and(|(scene_link, drawn)| scene_link.gltf_entity == node && drawn == mesh)
+        {
+            commands.entity(link.0).try_insert(weights.clone());
         }
     }
 }

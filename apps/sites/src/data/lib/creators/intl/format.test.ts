@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { formatParts } from './format'
+import { createFormatter, type FormatValue } from './format'
 
-const text = (message: string, values?: Parameters<typeof formatParts>[1]) => formatParts(message, values).join('')
+const formatParts = createFormatter('en')
+const text = (message: string, values?: Record<string, FormatValue>, format = formatParts) =>
+  format(message, values).join('')
 
 describe('formatParts', () => {
   it('fills in named values', () => {
@@ -12,6 +14,14 @@ describe('formatParts', () => {
     const message = '{count, plural, one {# item} other {# items}}'
     expect(text(message, { count: 1 })).toBe('1 item')
     expect(text(message, { count: 1200 })).toBe('1,200 items')
+  })
+
+  it('picks the plural arm and writes the count as the language does', () => {
+    const message = '{count, plural, one {# objet} other {# objets}}'
+    const french = createFormatter('fr')
+    expect(text(message, { count: 0 }, french)).toBe('0 objet')
+    expect(text(message, { count: 1200 }, french)).toBe('1\u202f200 objets')
+    expect(text('{count, plural, other {#개}}', { count: 1 }, createFormatter('ko'))).toBe('1개')
   })
 
   it('prefers an exact plural arm', () => {

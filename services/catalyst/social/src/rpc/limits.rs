@@ -322,6 +322,18 @@ impl Admission {
         true
     }
 
+    /// Ends every socket of `address`, of both protocols; returns how many.
+    pub fn end_all(&self, address: &str, code: u16, reason: &'static str) -> usize {
+        let inner = self.inner.lock();
+        let Some(state) = inner.connected.get(&address.to_lowercase()) else {
+            return 0;
+        };
+        for (socket, _) in &state.sockets {
+            socket.end(code, reason);
+        }
+        state.sockets.len()
+    }
+
     /// Whether the socket still holds its slot (a displaced one does not).
     pub fn holds(&self, address: &str, handle: &Arc<SocketClose>) -> bool {
         self.inner

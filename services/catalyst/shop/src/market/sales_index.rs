@@ -50,6 +50,8 @@ pub const KIND_BID_CANCELLED: &str = "bid_cancelled";
 
 /// The CollectionStore on Polygon: an Issue it called is a primary sale.
 pub const STORE_MATIC: &str = "0x214ffc0f0103735728dc66b61a22e4f163e275ae";
+/// The CollectionStore on Amoy.
+pub const STORE_AMOY: &str = "0xe36abc9ec616c83caaa386541380829106149d68";
 /// ERC721BidV2 on Polygon and the block the pinned subgraph starts it from.
 pub const BID_V2_MATIC: &str = "0xb96697fa4a3361ba35b774a42c58daccaad1b8e1";
 pub const BID_V2_MATIC_START_BLOCK: u64 = 22_514_900;
@@ -86,7 +88,7 @@ pub const AMOY: SalesIndex = SalesIndex {
     chain: 80_002,
     check_catalogue: false,
     polygon: Some(CollectionVenues {
-        store: "0xe36abc9ec616c83caaa386541380829106149d68",
+        store: STORE_AMOY,
         market_v2: "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0",
     }),
     bid: "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d",

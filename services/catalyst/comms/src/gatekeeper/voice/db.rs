@@ -884,7 +884,7 @@ impl VoiceDb {
                (community_id, address, is_moderator, status, sid, joined_at, status_updated_at, created_at, room_generation) \
              VALUES ($1, $2, $3, $4, NULL, $5, $5, $5, $6) \
              ON CONFLICT (community_id, address) DO UPDATE SET \
-               status = $4, status_updated_at = $5, is_moderator = $3, sid = NULL",
+               status = $4, joined_at = $5, status_updated_at = $5, is_moderator = $3, sid = NULL",
         )
         .bind(community_id)
         .bind(address)

@@ -615,22 +615,22 @@ export function CreatorSaleModal({
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
                           <CurrencyIcon currency="mana" size={14} />
-                          {formatMana(i.manaWei)}
+                          {formatMana(i.manaWei, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
                           <CurrencyIcon currency="mana" size={16} />
-                          {formatMana(discountedManaWei(i.manaWei, pct))}
+                          {formatMana(discountedManaWei(i.manaWei, pct), intl.locale)}
                         </span>
                       </span>
                     ) : (
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
                           <CurrencyIcon size={14} />
-                          {formatCredits(i.priceCredits as number)}
+                          {formatCredits(i.priceCredits as number, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
                           <CurrencyIcon size={16} />
-                          {formatCredits(discountedPriceCredits(i, pct, current.manaRate) as number)}
+                          {formatCredits(discountedPriceCredits(i, pct, current.manaRate) as number, intl.locale)}
                         </span>
                       </span>
                     )}
@@ -1029,11 +1029,11 @@ export function CreatorSaleModal({
                       <span className={styles.previewPrices}>
                         <span className={styles.previewNow} data-testid="creator-sale-preview-now">
                           <CurrencyIcon size={14} inline />
-                          {formatCredits(sale)}
+                          {formatCredits(sale, intl.locale)}
                         </span>
                         {sale < price ? (
                           <span className={styles.previewWas} data-testid="creator-sale-preview-was">
-                            {formatCredits(price)}
+                            {formatCredits(price, intl.locale)}
                           </span>
                         ) : null}
                       </span>

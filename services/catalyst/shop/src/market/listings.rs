@@ -10,18 +10,18 @@
 //! stale index is not a reason to accept a listing), and a duplicate
 //! signature is a 409. As marketplace-server ae872a4a
 //! (`src/ports/trades/utils.ts`) does, each side carries exactly one asset,
-//! the price is the chain's MANA or USD-pegged MANA, an Estate asset carries
-//! the registry's current fingerprint (`getFingerprintV2`), and a second open
-//! order for one NFT or item, or a second open bid by one bidder on one
-//! asset, is a 409; every amount, token id and item id is canonical decimal
-//! before it is stored. The RPC calls go through the ONE outbound client
-//! and its SSRF guard. A V3 trade stores its cancellation digest, the
-//! EIP-712 signing hash the signature was verified over (`trade_digest`, as
-//! marketplace-server stores it); the `trade_events` fold verifies it and
-//! keys the trade's V3 cancellation on it (`trade_chain_state.digest`); `GET
-//! /v1/trades/{hash}/accept` is served there. `GET /v1/activity` (a
-//! wallet's sales, bids and orders across the squid tables) answers the
-//! envelope.
+//! the price is the chain's MANA (a creator's item order may ask USD-pegged
+//! MANA instead), an Estate asset carries the registry's current fingerprint
+//! (`getFingerprintV2`), and a second open order for one NFT or item, or a
+//! second open bid by one bidder on one asset, is a 409; every amount, token
+//! id and item id is canonical decimal before it is stored. The RPC calls go
+//! through the ONE outbound client and its SSRF guard. A V3 trade stores its
+//! cancellation digest, the EIP-712 signing hash the signature was verified
+//! over (`trade_digest`, as marketplace-server stores it); the `trade_events`
+//! fold verifies it and keys the trade's V3 cancellation on it
+//! (`trade_chain_state.digest`); `GET /v1/trades/{hash}/accept` is served
+//! there. `GET /v1/activity` (a wallet's sales, bids and orders across the
+//! squid tables) answers the envelope.
 
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_sol_types::SolCall;
@@ -325,6 +325,24 @@ pub(crate) fn is_mana_price(asset_type: i32, contract_address: &str, chain_id: i
             .is_some_and(|mana| mana.eq_ignore_ascii_case(contract_address.trim())),
         _ => false,
     }
+}
+
+/// [`is_mana_price`] in SQL, over the `shop.trade_assets` row `asset` of a
+/// trade on `chain_id` (a column).
+pub(crate) fn mana_price_sql(asset: &str, chain_id: &str) -> String {
+    let tokens: String = [
+        ETHEREUM_MAINNET,
+        ETHEREUM_SEPOLIA,
+        MATIC_MAINNET,
+        MATIC_AMOY,
+    ]
+    .into_iter()
+    .filter_map(|chain| Some(format!(" WHEN {chain} THEN '{}'", mana_token(chain)?)))
+    .collect();
+    format!(
+        "({asset}.asset_type = {ASSET_TYPE_USD_PEGGED_MANA} OR ({asset}.asset_type = {ASSET_TYPE_ERC20} \
+          AND lower({asset}.contract_address) = CASE {chain_id}{tokens} END))"
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -736,6 +754,9 @@ pub enum TradeCreationError {
     OwnershipUnverifiable(i64),
     OwnershipLookupFailed(String),
     OrderLookupUnavailable,
+    /// The trade names a token reported as stolen, or an Estate that can't be
+    /// checked for one.
+    Reported(crate::reported::Refusal),
     LegacyOrderOpen {
         marketplace: Address,
         id: B256,
@@ -758,6 +779,9 @@ pub enum TradeCreationError {
     NotTheCreator,
     /// The price is not the chain's MANA (nor USD-pegged MANA).
     InvalidPriceAsset,
+    /// A resale or a bid priced in USD-pegged MANA: only a creator's item
+    /// order may set its price in dollars.
+    DollarPrice,
     /// An Estate asset whose `extra` is not the registry's current fingerprint.
     InvalidEstateTrade,
     /// The same signature is already stored.
@@ -771,6 +795,7 @@ pub enum TradeCreationError {
 impl std::fmt::Display for TradeCreationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Reported(refusal) => write!(f, "{refusal}"),
             Self::Expired => write!(f, "the trade has already expired"),
             Self::EffectiveAfterExpiration => {
                 write!(f, "the trade becomes effective after it expires")
@@ -816,6 +841,10 @@ impl std::fmt::Display for TradeCreationError {
                 write!(f, "only the item's creator may sell it as a primary sale")
             }
             Self::InvalidPriceAsset => write!(f, "The price of a trade must be paid in MANA"),
+            Self::DollarPrice => write!(
+                f,
+                "A resale or a bid must be priced in MANA, not in US dollars"
+            ),
             Self::InvalidEstateTrade => write!(
                 f,
                 "The Estate trade is invalid, check for the fingerprint to see if it matches the Estate's one"
@@ -884,7 +913,9 @@ async fn verify_item_creator(
 /// The shape marketplace-server ae872a4a `validateTradeByType` requires:
 /// exactly one asset on each side, the right kinds for the type, a price
 /// in the chain's MANA, and (here, before anything is stored) every
-/// amount, token id and item id in canonical decimal.
+/// amount, token id and item id in canonical decimal. Narrower than
+/// upstream: a price in USD-pegged MANA is taken only on a creator's item
+/// order. A resale or bid already stored with one is still read and cancelled.
 fn validate_structure(trade: &TradeCreation) -> Result<(), TradeCreationError> {
     let invalid = |why: &str| Err(TradeCreationError::InvalidStructure(why.to_string()));
     let (sent, received) = match (trade.sent.as_slice(), trade.received.as_slice()) {
@@ -937,6 +968,11 @@ fn validate_structure(trade: &TradeCreation) -> Result<(), TradeCreationError> {
     }
     if !is_mana_price(price.asset_type, &price.contract_address, trade.chain_id) {
         return Err(TradeCreationError::InvalidPriceAsset);
+    }
+    if price.asset_type == ASSET_TYPE_USD_PEGGED_MANA
+        && trade.trade_type != TRADE_TYPE_PUBLIC_ITEM_ORDER
+    {
+        return Err(TradeCreationError::DollarPrice);
     }
     Ok(())
 }
@@ -1354,6 +1390,20 @@ pub async fn create_trade(
     }
     verify_sent_ownership(state, now_ms, trade).await?;
     verify_estate_fingerprint(state, trade).await?;
+    let chain = trade.chain_id.unsigned_abs();
+    crate::reported::refuse(
+        pool,
+        trade.sent.iter().chain(&trade.received).filter_map(|a| {
+            crate::reported::Token::of_asset(
+                chain,
+                i64::from(a.asset_type),
+                &a.contract_address,
+                a.token_id.as_deref(),
+            )
+        }),
+    )
+    .await
+    .map_err(TradeCreationError::Reported)?;
     if trade.trade_type == TRADE_TYPE_PUBLIC_ITEM_ORDER {
         verify_item_creator(pool, network, trade).await?;
     }
@@ -1544,6 +1594,16 @@ fn creation_error_to_api(e: TradeCreationError) -> Response {
             Json(json!({"ok": false, "code": "order_lookup_unavailable", "message": message})),
         )
             .into_response(),
+        Reported(crate::reported::Refusal::Reported) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "code": "token_reported", "message": message})),
+        )
+            .into_response(),
+        Reported(crate::reported::Refusal::Unchecked) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ok": false, "code": "reported_check_unavailable", "message": message})),
+        )
+            .into_response(),
         SignerMismatch | InvalidSignature(_) => ApiError::http(401, message).into_response(),
         NotTheOwner { .. } | NotTheCreator => ApiError::http(403, message).into_response(),
         OwnershipUnverifiable(_)
@@ -1556,7 +1616,10 @@ fn creation_error_to_api(e: TradeCreationError) -> Response {
     };
     if matches!(
         e,
-        ItemUnknown | CatalogueUnavailable(_) | OrderLookupUnavailable
+        ItemUnknown
+            | CatalogueUnavailable(_)
+            | OrderLookupUnavailable
+            | Reported(crate::reported::Refusal::Unchecked)
     ) {
         response.headers_mut().insert(
             axum::http::header::RETRY_AFTER,
@@ -2071,6 +2134,72 @@ mod tests {
         }
     }
 
+    /// A bid on a reported token is refused; the
+    /// same bid on another token goes on to the database.
+    #[tokio::test]
+    async fn a_trade_naming_a_reported_token_is_refused() {
+        let state = crate::market::tests::support::state_without_db();
+        let marketplace = offchain_marketplace_v3(MATIC_MAINNET).unwrap();
+        let bid = |token_id: &str| {
+            let mut trade = signed_trade();
+            std::mem::swap(&mut trade.sent, &mut trade.received);
+            trade.trade_type = TRADE_TYPE_BID.into();
+            trade.received[0].contract_address =
+                "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd".into();
+            trade.received[0].token_id = Some(token_id.into());
+            trade.received[0].beneficiary = Some(trade.signer.clone());
+            sign(&mut trade, &marketplace);
+            trade
+        };
+        for (token_id, reported) in [("359", true), ("358", false)] {
+            let trade = bid(token_id);
+            let err = create_trade(&state.pool, None, &trade, &trade.signer.clone(), 1_000)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(
+                    err,
+                    TradeCreationError::Reported(crate::reported::Refusal::Reported)
+                ),
+                reported,
+                "{token_id}: {err}"
+            );
+            if !reported {
+                assert!(matches!(err, TradeCreationError::Db(_)), "{err}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reported_token_and_an_unread_estate_answer_with_their_own_codes() {
+        use crate::reported::Refusal::{Reported, Unchecked};
+        for (refusal, status, code, retry) in [
+            (Reported, StatusCode::FORBIDDEN, "token_reported", None),
+            (
+                Unchecked,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "reported_check_unavailable",
+                Some("60"),
+            ),
+        ] {
+            let response = creation_error_to_api(TradeCreationError::Reported(refusal));
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(axum::http::header::RETRY_AFTER)
+                    .map(|v| v.to_str().unwrap()),
+                retry
+            );
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], code);
+            assert_eq!(body["message"], refusal.to_string());
+        }
+    }
+
     #[tokio::test]
     async fn the_policy_refuses_before_any_signature_or_database_work() {
         let state = crate::market::tests::support::state_without_db();
@@ -2230,23 +2359,81 @@ mod tests {
             assert_eq!(creation_error_to_api(err).status(), StatusCode::BAD_REQUEST);
         }
 
-        // The chain's MANA in any case and USD-pegged MANA from any address pass
-        // the shape and reach the ownership check.
+        // On every chain with a marketplace, a resale or a bid priced in USD-pegged MANA is
+        // refused, whatever address it names; one in the chain's MANA reaches the signature.
+        for chain in [
+            ETHEREUM_MAINNET,
+            ETHEREUM_SEPOLIA,
+            MATIC_MAINNET,
+            MATIC_AMOY,
+        ] {
+            let on_chain = |mut trade: TradeCreation| {
+                trade.chain_id = chain;
+                trade.network = network_for_chain(chain).unwrap().into();
+                trade
+            };
+            let mana = mana_token(chain).unwrap();
+            let mut resale = on_chain(order());
+            resale.received[0].contract_address = mana.into();
+            let mut bid = on_chain(bid_on("1"));
+            bid.sent[0].contract_address = mana.into();
+            for (why, trade) in [("a resale in MANA", resale), ("a bid in MANA", bid)] {
+                let err = create_trade(pool, None, &trade, &address, 1_000)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(err, TradeCreationError::InvalidSignature(_)),
+                    "{why} on {chain}: {err}"
+                );
+            }
+            for contract in [mana, NOT_MANA] {
+                let mut resale = on_chain(order());
+                resale.received[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
+                resale.received[0].contract_address = contract.into();
+                let mut bid = on_chain(bid_on("1"));
+                bid.sent[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
+                bid.sent[0].contract_address = contract.into();
+                for (why, trade) in [("a resale in dollars", resale), ("a bid in dollars", bid)] {
+                    let err = create_trade(pool, None, &trade, &address, 1_000)
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        matches!(err, TradeCreationError::DollarPrice),
+                        "{why} on {chain}: {err}"
+                    );
+                    assert_eq!(
+                        err.to_string(),
+                        "A resale or a bid must be priced in MANA, not in US dollars"
+                    );
+                    assert_eq!(creation_error_to_api(err).status(), StatusCode::BAD_REQUEST);
+                }
+            }
+        }
+
+        // The chain's MANA in any case passes the shape and reaches the ownership check.
         let mut checksummed = order();
         checksummed.received[0].contract_address =
             "0xA1c57f48F0Deb89f569dFbE6E2B7f46D33606fD4".into();
-        let mut pegged = order();
-        pegged.received[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
-        pegged.received[0].contract_address = NOT_MANA.into();
-        for mut trade in [checksummed, pegged] {
-            sign(&mut trade, &offchain_marketplace_v3(MATIC_MAINNET).unwrap());
-            assert!(matches!(
-                create_trade(pool, None, &trade, &address, 1_000)
-                    .await
-                    .unwrap_err(),
-                TradeCreationError::OwnershipUnverifiable(MATIC_MAINNET)
-            ));
-        }
+        sign(
+            &mut checksummed,
+            &offchain_marketplace_v3(MATIC_MAINNET).unwrap(),
+        );
+        assert!(matches!(
+            create_trade(pool, None, &checksummed, &address, 1_000)
+                .await
+                .unwrap_err(),
+            TradeCreationError::OwnershipUnverifiable(MATIC_MAINNET)
+        ));
+
+        // A creator's item order keeps its price in USD-pegged MANA, from any address.
+        let mut primary = order();
+        primary.trade_type = TRADE_TYPE_PUBLIC_ITEM_ORDER.into();
+        primary.sent[0].asset_type = ASSET_TYPE_COLLECTION_ITEM;
+        primary.sent[0].token_id = None;
+        primary.sent[0].item_id = Some("0".into());
+        primary.received[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
+        primary.received[0].contract_address = NOT_MANA.into();
+        validate_structure(&primary).unwrap();
     }
 
     #[test]
@@ -2605,12 +2792,13 @@ mod tests {
             );
             assert_eq!(creation_error_to_api(err).status(), StatusCode::BAD_REQUEST);
         }
-        // The current fingerprint passes, in any case, on to the database.
+        // The current fingerprint passes, in any case, on to the parcels'
+        // read, which this database can't answer.
         assert!(matches!(
             create(estate_bid(&CURRENT.to_uppercase().replace("0X", "0x")))
                 .await
                 .unwrap_err(),
-            TradeCreationError::Db(_)
+            TradeCreationError::Reported(crate::reported::Refusal::Unchecked)
         ));
         // Without an endpoint the fingerprint cannot be read: fail closed.
         let err = create_trade(&state.pool, None, &estate_bid(CURRENT), &address, 1_000)

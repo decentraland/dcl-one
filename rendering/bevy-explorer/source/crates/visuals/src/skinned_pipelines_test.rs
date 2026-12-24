@@ -37,8 +37,10 @@ fn spawn_joints(world: &mut World, count: usize) -> Vec<Entity> {
 
 /// The skin matrices compute pipeline and every pipeline that draws a skinned mesh compile on this
 /// machine's adapter, and frames draw with them without a device error, in a renderer with no
-/// window: a skinned cube and a cube that is both morphed and skinned, in front of a camera with
-/// the depth, normal and motion vector prepasses and a shadowing light. A second wave of skins
+/// window: a skinned cube, a cube that is both morphed and skinned, and a morphed cube whose
+/// weights are empty (the rest pose, which gives its entity the morph bind group its pipeline is
+/// built for), in front of a camera with the depth, normal and motion vector prepasses and a
+/// shadowing light. A second wave of skins
 /// then outgrows the skin buffers, so the frames after it bind the new buffers of the current and
 /// the previous frame. Needs a GPU, so `#[ignore]`d:
 ///
@@ -77,10 +79,13 @@ fn skinned_meshes_draw_with_computed_skin_matrices() {
     .unwrap();
     let morph_targets = world.resource_mut::<Assets<Image>>().add(morph_targets.0);
     let mut morphed_skinned = skinned.clone();
-    morphed_skinned.set_morph_targets(morph_targets);
+    morphed_skinned.set_morph_targets(morph_targets.clone());
+    let mut morphed = cube.clone();
+    morphed.set_morph_targets(morph_targets);
 
     let mut meshes = world.resource_mut::<Assets<Mesh>>();
     let (skinned, morphed_skinned) = (meshes.add(skinned), meshes.add(morphed_skinned));
+    let morphed = meshes.add(morphed);
     let material = world
         .resource_mut::<Assets<StandardMaterial>>()
         .add(StandardMaterial::default());
@@ -130,6 +135,12 @@ fn skinned_meshes_draw_with_computed_skin_matrices() {
         },
         MeshMorphWeights::new(vec![0.5]).unwrap(),
         Transform::from_xyz(1.0, 0.0, 0.0),
+    ));
+    world.spawn((
+        Mesh3d(morphed),
+        MeshMaterial3d(material.clone()),
+        MeshMorphWeights::default(),
+        Transform::from_xyz(0.0, -1.0, 0.0),
     ));
 
     // A joint that moves every frame, so the previous frame's matrices differ from the current.

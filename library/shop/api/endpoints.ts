@@ -120,11 +120,6 @@ export const ENDPOINTS = {
   creditAuthorizationCharge: e("GET", "/v1/credit-authorizations/{salt}", "/credits/credits/authorize/{salt}", "signed"),
   authorizePublication: e("POST", "/v1/credit-authorizations/publication", "/credits/credits/authorize-publication", "signed"),
 
-  manaTopup: e("POST", "/v1/credit-topups/mana", "/credits/topup/mana", "signed"),
-  manaTopupQuote: e("GET", "/v1/credit-topups/mana/quote", "/credits/topup/mana/quote"),
-  manaTopupConfig: e("GET", "/v1/credit-topups/mana/config", "/transactions-api/v1/payments/config"),
-  manaTopupNonce: e("GET", "/v1/credit-topups/mana/nonce/{address}", "/transactions-api/v1/payments/nonce/{address}"),
-  manaTopupBalance: e("GET", "/v1/credit-topups/mana/balance/{address}", "/transactions-api/v1/payments/balance/{address}"),
 
   iapQuote: e("POST", "/v1/iap/quote", "/credits/credits/iap/quote", "signed"),
   iapRegister: e("POST", "/v1/iap/register", "/credits/credits/iap/register", "signed"),

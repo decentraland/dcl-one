@@ -194,16 +194,23 @@ AND Timestamp >= fromUnixTimestamp64Nano({{from_ns:Int64}}) AND Timestamp <= fro
         entry_columns(),
         q.entity_condition()
     );
-    q.bind("max_chars", max_chars);
-    q.bind("from_s", range.from_ms.div_euclid(1000));
-    q.bind("to_s", range.to_ms.div_euclid(1000));
-    q.bind("from_ns", range.from_ns());
-    q.bind("to_ns", range.to_ns());
-    push_filters(&mut q, &mut sql, filters);
+    let (mut from_ns, mut to_ns) = (range.from_ns(), range.to_ns());
     let (op, dir) = match order {
         Order::Asc => (">", "ASC"),
         Order::Desc => ("<", "DESC"),
     };
+    // The key holds the time alone, so the range moves to the cursor to skip the pages before it.
+    match (cursor, order) {
+        (Some(c), Order::Asc) => from_ns = from_ns.max(c.ts_ns),
+        (Some(c), Order::Desc) => to_ns = to_ns.min(c.ts_ns),
+        (None, _) => {}
+    }
+    q.bind("max_chars", max_chars);
+    q.bind("from_s", from_ns.div_euclid(1_000_000_000));
+    q.bind("to_s", to_ns.div_euclid(1_000_000_000));
+    q.bind("from_ns", from_ns);
+    q.bind("to_ns", to_ns);
+    push_filters(&mut q, &mut sql, filters);
     if let Some(c) = cursor {
         sql.push_str(&format!(
             " AND (toUnixTimestamp64Nano(Timestamp), Seq, EventId) {op} ({{c_ts:Int64}}, {{c_seq:UInt64}}, {{c_id:UUID}})"
@@ -693,6 +700,36 @@ SETTINGS read_in_order_use_buffering = 0"
             desc.param("c_id"),
             Some("00000000-0000-0000-0000-000000000001")
         );
+    }
+
+    /// The primary key skips what earlier pages read only when the time range starts at the cursor.
+    #[test]
+    fn a_later_page_reads_from_its_cursor_on() {
+        let page = |order, ts_ns| {
+            let cursor = SearchCursor {
+                ts_ns,
+                seq: 6,
+                event_id: Uuid::from_u128(1),
+            };
+            let filters = LogFilters::default();
+            let page = search_logs(
+                Scope::all(KEY),
+                range(),
+                &filters,
+                order,
+                Some(cursor),
+                9,
+                1,
+            );
+            ["from_s", "from_ns", "to_s", "to_ns"].map(|name| page.param(name).unwrap().to_string())
+        };
+        let (from, to) = ("1000000000", "2000000000");
+        let cursor = 1_500_000_007;
+        assert_eq!(page(Order::Asc, cursor), ["1", "1500000007", "2", to]);
+        assert_eq!(page(Order::Desc, cursor), ["1", from, "1", "1500000007"]);
+        // A cursor of another range never widens this one.
+        assert_eq!(page(Order::Asc, 5), ["1", from, "2", to]);
+        assert_eq!(page(Order::Desc, 3_000_000_000), ["1", from, "2", to]);
     }
 
     /// Pages and the replay read a line stored twice once, by the cursor's own tuple and before

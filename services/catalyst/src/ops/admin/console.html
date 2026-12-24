@@ -254,6 +254,22 @@
       if(inp.name && inp.type!=='submit' && inp.type!=='button') put(inp.name,inp.value); }); }
     return data;
   }
+  // The key made for an action whose idempotency key input is blank. Its next call
+  // carries the same key until that action succeeds, or until every call sent with
+  // the key was refused: `open` counts those that may still have been applied.
+  var madeKeys={};
+  function madeKey(el,action){
+    var form=el.closest('form'), only=el.getAttribute('data-fields');
+    if(only!==null && only.split(',').indexOf('idempotencyKey')<0) return null;
+    var inp=form&&form.querySelector('[name="idempotencyKey"]');
+    if(!inp || inp.value.trim()) return null;
+    if(!madeKeys[action]) madeKeys[action]={ open:0,
+      key:Array.from(crypto.getRandomValues(new Uint8Array(16)),function(b){ return b.toString(16).padStart(2,'0'); }).join('') };
+    return madeKeys[action];
+  }
+  function openNote(made){
+    return made&&made.open ? ' (a call without an answer may have been applied: send the same values again to find out, or type a new idempotency key for another call)' : '';
+  }
   // Where to render the result: an explicit data-result selector, else the
   // nearest .ctl-result inside the same form/card.
   function resultEl(el){
@@ -268,7 +284,9 @@
     var confirmMsg=el.getAttribute('data-confirm');
     if(confirmMsg && !window.confirm(confirmMsg)) return;
     var out=resultEl(el);
+    var made=madeKey(el,action);
     var body=gather(el);
+    if(made){ body.idempotencyKey=made.key; made.open++; }
     if(out){ out.classList.remove('ok-t','bad-t'); out.textContent='&#x2026;'; }
     try{
       var r=await fetch(action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -276,9 +294,12 @@
       // Proxy envelope is {ok,status,body}; content-local is {ok,...}. Treat the
       // HTTP status and the envelope's ok together.
       var ok=r.ok && (j?(j.ok!==false):true);
+      // A 5xx may have been applied, so it stays open.
+      if(made && r.status<500) made.open--;
+      if(made && (ok || !made.open) && madeKeys[action]===made) delete madeKeys[action];
       var rendered = j ? (j.body!==undefined?pretty(j.body):pretty(j)) : ('HTTP '+r.status);
-      if(out) flash(out,ok,(ok?'&#x2713; ':'&#x2717; ')+(j&&j.status?('['+j.status+'] '):'')+rendered);
-    }catch(e){ if(out) flash(out,false,'&#x2717; request failed: '+(e&&e.message||e)); }
+      if(out) flash(out,ok,(ok?'&#x2713; ':'&#x2717; ')+(j&&j.status?('['+j.status+'] '):'')+rendered+(ok?'':openNote(made)));
+    }catch(e){ if(out) flash(out,false,'&#x2717; request failed: '+(e&&e.message||e)+openNote(made)); }
   }
   // Wire every action element. Submit buttons fire via the form's submit event;
   // standalone buttons fire on click.
