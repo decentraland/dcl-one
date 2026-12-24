@@ -13,6 +13,7 @@ use collectibles::{
     CollectibleError, CollectibleManager,
 };
 use common::structs::PrimaryUser;
+use common::util::InsertOrWarnExt;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use serde_json::json;
 
@@ -172,7 +173,7 @@ fn wear_command(
         match forced.as_mut() {
             Some(forced) => forced.forced.clone_from(&current),
             None => {
-                commands.entity(entity).insert(ForcedWearables {
+                commands.entity(entity).insert_or_warn(ForcedWearables {
                     forced: current.clone(),
                     ..default()
                 });

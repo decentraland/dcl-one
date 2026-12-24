@@ -7,7 +7,7 @@ use bevy::{
 };
 use common::{
     debug_panic,
-    util::{AsH160, ReportErr},
+    util::{AsH160, InsertOrWarnExt, ReportErr},
 };
 use dcl_component::proto_components::kernel::comms::rfc4;
 #[cfg(not(target_arch = "wasm32"))]
@@ -268,7 +268,7 @@ fn admit_member<M: RoomMember>(
     let key = ParticipantIndex::key(&member.member_identity());
     let mut cmd = commands.spawn((member, <HostedBy as Relationship>::from(room)));
     if local {
-        cmd.insert(Local);
+        cmd.try_insert(Local);
     }
     let entity = cmd.id();
     if let Ok(mut index) = indexes.get_mut(room) {
@@ -595,7 +595,7 @@ fn is_now_speaking(
                         .entity(*published)
                         .try_remove::<ActiveSpeakerGracePeriod>();
                 } else {
-                    commands.entity(*published).insert(ActiveVideoCast);
+                    commands.entity(*published).insert_or_warn(ActiveVideoCast);
                 }
             }
         }

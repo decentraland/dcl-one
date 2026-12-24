@@ -44,6 +44,7 @@ use cef_offscreen::prelude::{
 };
 use common::rpc::{RpcResultReceiver, RpcResultSender, RpcStreamSender};
 use common::structs::{OutOfWorld, PrimaryUser};
+use common::util::InsertOrWarnExt;
 use input_manager::{InputPriorities, MouseInteractionComponent};
 use scene_runner::update_scene::synthetic_pointer::SyntheticPointer;
 use std::collections::BTreeMap;
@@ -484,7 +485,7 @@ fn route_mouse(
             if over {
                 commands
                     .entity(node)
-                    .insert((Interaction::default(), FocusPolicy::Block));
+                    .insert_or_warn((Interaction::default(), FocusPolicy::Block));
             } else {
                 // FocusPolicy must flip with Interaction: ui_focus_system stops at the first
                 // Block node in the stack whether or not it has an Interaction, and this node
@@ -493,7 +494,7 @@ fn route_mouse(
                 commands
                     .entity(node)
                     .remove::<Interaction>()
-                    .insert(FocusPolicy::Pass);
+                    .insert_or_warn(FocusPolicy::Pass);
             }
         }
     }

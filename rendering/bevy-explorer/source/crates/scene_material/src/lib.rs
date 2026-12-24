@@ -19,7 +19,7 @@ use boimp::bake::{
 use common::{
     sky_preset::{ambient_trilight, LIGHT_UNIT_LUX},
     structs::{PreviewMode, ShowOutOfBounds},
-    util::InvertedScaleExt,
+    util::{InsertOrWarnExt, InvertedScaleExt},
 };
 use highlight::HighlightPlugin;
 
@@ -713,7 +713,9 @@ pub struct InvertedMaterials {
 pub struct AddedSceneMaterial;
 
 fn new_material(trigger: Trigger<OnInsert, MeshMaterial3d<SceneMaterial>>, mut commands: Commands) {
-    commands.entity(trigger.target()).insert(AddedSceneMaterial);
+    commands
+        .entity(trigger.target())
+        .insert_or_warn(AddedSceneMaterial);
 }
 
 fn new_materials(

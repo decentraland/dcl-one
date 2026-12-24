@@ -39,6 +39,7 @@ use common::{
         AppConfig, CurrentRealm, PermissionType, PermissionValue, PrimaryCameraRes,
         SceneDrivenAnimationFeedback, GROUND_RENDERLAYER,
     },
+    util::InsertOrWarnExt,
 };
 use dcl_component::SceneEntityId;
 use image::codecs::jpeg::JpegEncoder;
@@ -374,7 +375,7 @@ fn setup(
     mut live: ResMut<LiveScenes>,
     mut load: EventWriter<LoadSceneEvent>,
 ) {
-    commands.entity(player.0).insert(Visibility::Hidden);
+    commands.entity(player.0).insert_or_warn(Visibility::Hidden);
     pointers.set_realm(MIN, MAX);
     for scene in &job.scenes {
         for p in &scene.parcels {
@@ -628,7 +629,7 @@ fn drive_capture(
         if capture.index == 0 {
             commands
                 .entity(player.0)
-                .insert(Transform::from_translation(job.focus()));
+                .insert_or_warn(Transform::from_translation(job.focus()));
         }
         let side = TILE_PIXELS;
         let mut image = Image::new_fill(
@@ -645,7 +646,7 @@ fn drive_capture(
         image.texture_descriptor.usage |=
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
         let target = images.add(image);
-        commands.entity(camera.0).insert((
+        commands.entity(camera.0).insert_or_warn((
             Camera3d::default(),
             Camera {
                 target: RenderTarget::Image(target.clone().into()),

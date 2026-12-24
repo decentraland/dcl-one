@@ -44,7 +44,7 @@ use common::{
     inputs::{Action, CommonInputAction, POINTER_SET},
     rpc::RpcStreamSender,
     structs::{CursorLocks, DebugInfo, MonotonicTimestamp, PointerTargetType, PrimaryCamera},
-    util::DespawnWith,
+    util::{DespawnWith, InsertOrWarnExt},
 };
 use dcl_component::{
     proto_components::{
@@ -352,7 +352,7 @@ impl Plugin for AvatarColliderSetsPlugin {
             |trigger: Trigger<OnAdd, GlobalCrdtState>, mut commands: Commands| {
                 commands
                     .entity(trigger.target())
-                    .insert_if_new(AvatarColliderSet::default());
+                    .insert_if_new_or_warn(AvatarColliderSet::default());
             },
         );
         let world = app.world_mut();

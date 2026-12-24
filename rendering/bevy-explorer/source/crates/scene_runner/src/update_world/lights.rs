@@ -20,7 +20,7 @@ use common::{
         AppConfig, PrimaryUser, SceneGlobalLight, TimeOfDay, PRIMARY_AVATAR_LIGHT_LAYER,
         SPOT_SHADOW_MAX_DISTANCE,
     },
-    util::TryPushChildrenEx,
+    util::{InsertOrWarnExt, TryPushChildrenEx},
 };
 use dcl_component::{
     proto_components::{
@@ -679,7 +679,7 @@ fn update_point_lights(
         let mut light_cmds = match previous_light_entity {
             Some(prev) => {
                 let mut cmds = commands.entity(prev);
-                cmds.insert((
+                cmds.insert_or_warn((
                     LightEntity {
                         scene: container.root,
                         enabled: light.enabled,

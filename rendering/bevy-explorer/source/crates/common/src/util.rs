@@ -17,7 +17,7 @@ use bevy::{
         },
         world::EntityWorldMut,
     },
-    log::error,
+    log::{error, warn},
     math::Vec3,
     pbr::{MeshMaterial3d, StandardMaterial},
     prelude::{Bundle, Command, Entity, GlobalTransform, Plugin, Res, With, World},
@@ -727,6 +727,45 @@ impl<T, E: std::fmt::Debug> ReportErr for Result<T, E> {
             let caller = Location::caller();
             error!("Unexpected application error : {e:?} @ {caller}")
         }
+    }
+}
+
+/// Inserts that warn, with the caller's location, when the entity is gone by the time the
+/// command applies. Bevy's `insert` panics there and `try_insert` drops the bundle silently.
+pub trait InsertOrWarnExt {
+    fn insert_or_warn(&mut self, bundle: impl Bundle) -> &mut Self;
+    fn insert_if_new_or_warn(&mut self, bundle: impl Bundle) -> &mut Self;
+}
+
+impl InsertOrWarnExt for EntityCommands<'_> {
+    #[track_caller]
+    fn insert_or_warn(&mut self, bundle: impl Bundle) -> &mut Self {
+        let entity = self.id();
+        let caller = Location::caller();
+        self.commands().queue(
+            move |world: &mut World| match world.get_entity_mut(entity) {
+                Ok(mut entity) => {
+                    entity.insert(bundle);
+                }
+                Err(e) => warn!("insert skipped: {e} @ {caller}"),
+            },
+        );
+        self
+    }
+
+    #[track_caller]
+    fn insert_if_new_or_warn(&mut self, bundle: impl Bundle) -> &mut Self {
+        let entity = self.id();
+        let caller = Location::caller();
+        self.commands().queue(
+            move |world: &mut World| match world.get_entity_mut(entity) {
+                Ok(mut entity) => {
+                    entity.insert_if_new(bundle);
+                }
+                Err(e) => warn!("insert skipped: {e} @ {caller}"),
+            },
+        );
+        self
     }
 }
 

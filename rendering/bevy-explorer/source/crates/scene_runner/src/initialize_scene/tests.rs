@@ -1,5 +1,7 @@
 use bevy::ecs::system::RunSystemOnce;
-use common::{runtime_analytics::LoadingEvent, structs::ServerConfiguration};
+use common::{
+    runtime_analytics::LoadingEvent, structs::ServerConfiguration, util::InsertOrWarnExt,
+};
 use comms::SetCurrentScene;
 
 use super::*;
@@ -808,7 +810,9 @@ fn the_player_parcel_of_a_teleport_is_reported_out_of_world() {
         mut player: Single<(Entity, &mut Transform), With<PrimaryUser>>,
     ) {
         player.1.translation = Vec3::new(24.0, 0.0, -8.0);
-        commands.entity(player.0).insert(OutOfWorld::default());
+        commands
+            .entity(player.0)
+            .insert_or_warn(OutOfWorld::default());
         commands.remove_resource::<Teleport>();
     }
     let mut app = parcel_report_app();
