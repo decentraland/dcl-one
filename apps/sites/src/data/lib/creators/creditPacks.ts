@@ -89,6 +89,6 @@ export function selectionTotals(packs: CreditPack[], selection: PackSelection | 
   }
 }
 
-export function formatUsd(usd: number): string {
-  return usd.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+export function formatUsd(usd: number, locale: string): string {
+  return usd.toLocaleString(locale, { style: 'currency', currency: 'USD' })
 }
