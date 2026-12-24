@@ -204,7 +204,8 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<BidFilters, InvalidPa
 /// Mirror bids with their status at `$1` (now); the received asset is the
 /// nft or item bid on, the sent erc20 the price. A bid is read only as the
 /// shape its creation requires (`listings::validate_structure`): those two
-/// assets and no other, priced in MANA (`MANA_PRICE`).
+/// assets and no other, priced in MANA (`MANA_PRICE`, which also reads a
+/// stored bid in USD-pegged MANA, a price a new bid can't have).
 const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_contract_address, t.signer AS bidder, \
         (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM t.expires_at) * 1000)::bigint AS expires_at, \
         upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, recv_erc721.token_id, \
