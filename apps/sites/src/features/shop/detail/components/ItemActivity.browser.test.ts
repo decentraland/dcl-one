@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The item page's activity block (Figma pdp-activity) and latest sales (pdp-sales-table) in a browser: each measured
 // against Figma's frame at 1200 and 390 wide, with nine listings, seven owners, no offers and nine sales
-// (itemActivity.browser.tsx). Two more blocks, a listing with no figure and an offer, are read for their price marks.
+// (itemActivity.browser.tsx). One more draws Owners alone, as a visitor who can't trade sees it. Two more blocks, a listing with no figure and an offer, are read for their price marks.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "../../../test-utils/browser/harness";
 
@@ -14,7 +14,7 @@ type Geometry = { height: number; tab: number; row: number | null; buy: number |
 async function measure(width: number): Promise<Record<string, Geometry>> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 2400, deviceScaleFactor: 1, mobile: false });
   await page.load();
-  await page.until(`document.querySelectorAll(':is(#frame-listings, #frame-owners, #frame-offers) [data-testid="item-activity"]').length === 3 && document.fonts.status === "loaded" && !!document.querySelector('#frame-offers [data-testid="activity-make-offer"]') && document.querySelectorAll('[data-testid="activity-owner"]').length === 5`);
+  await page.until(`document.querySelectorAll(':is(#frame-listings, #frame-owners, #frame-offers) [data-testid="item-activity"]').length === 3 && document.fonts.status === "loaded" && !!document.querySelector('#frame-offers [data-testid="activity-make-offer"]') && document.querySelectorAll('[data-testid="activity-owner"]').length === 10`);
   return page.evaluate<Record<string, Geometry>>(`(() => {
     const out = {};
     for (const tab of ["listings", "owners", "offers"]) {
@@ -117,7 +117,7 @@ type Look = {
 async function look(width: number): Promise<Look> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
   await page.load();
-  await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 5 && document.querySelectorAll('#frame-unpriced [data-testid="activity-listing"]').length === 1 && document.querySelectorAll('#frame-offer [data-testid="activity-offer"]').length === 1`);
+  await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10 && document.querySelectorAll('#frame-unpriced [data-testid="activity-listing"]').length === 1 && document.querySelectorAll('#frame-offer [data-testid="activity-offer"]').length === 1`);
   return page.evaluate<Look>(`(() => {
     const probe = (property, token) => {
       const e = document.createElement('span');
@@ -180,13 +180,76 @@ describe("when the activity's tabs, prices and pagination are drawn", () => {
   }, 120_000);
 });
 
+type Columns = Record<string, { headers: number[]; cells: number[][] }>;
+
+/** Where each column title starts, and where that column's content starts in every row. */
+async function columns(): Promise<Columns> {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 3200, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10 && document.querySelectorAll('#frame-offer [data-testid="activity-offer"]').length === 1`);
+  return page.evaluate<Columns>(`(() => {
+    const out = {};
+    const start = (e) => {
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      return Math.round(range.getBoundingClientRect().left);
+    };
+    for (const id of ["listings", "owners", "owners-alone", "offer", "sales"]) {
+      const table = document.querySelector('#frame-' + id + ' [role="table"]');
+      const headers = [...table.querySelectorAll('[role="columnheader"]')].map(start);
+      const rows = [...table.querySelectorAll('li[role="row"]')];
+      out[id] = { headers, cells: rows.map((row) => [...row.querySelectorAll('[role="cell"]')].filter((c) => c.getBoundingClientRect().width > 0).slice(0, headers.length).map(start)) };
+    }
+    return out;
+  })()`);
+}
+
+describe("when the tables' columns are drawn on desktop", () => {
+  it("should start every column title where its column's content starts", async () => {
+    for (const [table, { headers, cells }] of Object.entries(await columns())) {
+      expect(cells.length, table).toBeGreaterThan(0);
+      // A pixel of rounding: the MANA mark sits off the whole pixel.
+      const off = cells.flatMap((row) => row.map((left, i) => Math.abs(left - headers[i]!)));
+      expect({ table, aligned: off.every((px) => px <= 1), off }).toMatchObject({ table, aligned: true });
+    }
+  }, 90_000);
+});
+
+describe("when the visitor sees Owners alone, over the latest sales", () => {
+  it("should title both blocks alike and keep the activity's height", async () => {
+    for (const [width, height] of [[1280, 547], [390, null]] as const) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
+      await page.load();
+      await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10`);
+      const [owners, sales] = await page.evaluate<{ look: string[]; height: number }[]>(`['owners-alone', 'sales'].map((id) => {
+        const block = document.querySelector('#frame-' + id + ' section');
+        const title = block.querySelector('h2');
+        const s = getComputedStyle(title);
+        return { look: [s.fontSize, s.fontWeight, s.lineHeight, s.color, s.textTransform, String(Math.round(title.getBoundingClientRect().left - block.getBoundingClientRect().left))], height: Math.round(block.getBoundingClientRect().height) };
+      })`);
+      expect(owners.look).toEqual(sales.look);
+      if (height) expect(owners.height).toBe(height);
+    }
+  }, 120_000);
+});
+
+describe("when the latest sales have prices with many decimals", () => {
+  it("should show two at most, on desktop and on a phone", async () => {
+    for (const width of [1280, 390]) {
+      await measureSales(width);
+      const shown = await page.evaluate<string[]>(`[...document.querySelectorAll('#frame-sales .shop-price__mana')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.innerText.match(/[\\d.,]+/)[0])`);
+      expect({ width, shown }).toEqual({ width, shown: Array(5).fill("64.09") });
+    }
+  }, 120_000);
+});
+
 describe("when the activity and the latest sales are drawn at either width", () => {
   // Where scrollbars take room (Linux, Windows), a scroller overflowing by a pixel adds a 15px scrollbar to the block.
   it("should leave no horizontal scroller overflowing, the pager's included", async () => {
     for (const width of [1280, 390]) {
       await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
       await page.load();
-      await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 5`);
+      await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10`);
       const overflowing = await page.evaluate<string[]>(
         `[...document.querySelectorAll('[id^="frame-"] *')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth).map((e) => e.tagName + ' ' + e.scrollWidth + '>' + e.clientWidth)`,
       );
