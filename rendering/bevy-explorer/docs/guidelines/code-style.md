@@ -114,6 +114,11 @@ takes `#![expect(dead_code, reason = …)]` with the reason that
 - An HTTP client starts from `platform::http_client_builder`. Clippy rejects
   `reqwest::Client::new`, `Client::builder` and their blocking forms elsewhere (`clippy.toml`);
   tests and dev-only tools allow the lint.
+- An entity may be despawned between queueing a command and applying it. Bevy's
+  `EntityCommands::insert` family panics then, which aborts the engine on web, so clippy rejects
+  it (`clippy.toml`). Use `common::util::InsertOrWarnExt` (`insert_or_warn`,
+  `insert_if_new_or_warn`), which logs the call site and skips the insert, or `try_insert`
+  where the entity was spawned in the same system or its absence is expected.
 - `anyhow` at boundaries (ops, loaders, fetches). A named error enum where a caller branches
   on the kind.
 - When one variant of a `match` is filtered by a flag, the guard goes inside that arm, not in

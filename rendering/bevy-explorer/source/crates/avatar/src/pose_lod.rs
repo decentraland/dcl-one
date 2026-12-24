@@ -286,7 +286,10 @@ mod tests {
         animation::{animated_field, AnimationTargetId},
         time::TimeUpdateStrategy,
     };
-    use common::structs::{AppConfig, CameraOverride, CinematicSettings};
+    use common::{
+        structs::{AppConfig, CameraOverride, CinematicSettings},
+        util::InsertOrWarnExt,
+    };
     use std::time::Duration;
 
     #[test]
@@ -598,7 +601,7 @@ mod tests {
         );
         for frame in 0..5 {
             clip.add_event_fn(0.005 + frame as f32 * 0.01, |commands, root, _, _| {
-                commands.entity(root).insert(Fired);
+                commands.entity(root).insert_or_warn(Fired);
             });
         }
         let (mut graph, node) =

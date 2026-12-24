@@ -1127,6 +1127,31 @@ pub fn upload_mesh(mesh: &mut Mesh, images: &mut Assets<Image>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_insert_on_a_despawned_entity_is_skipped() {
+        #[derive(Component, Debug, PartialEq)]
+        struct Held(u32);
+
+        let mut world = World::new();
+        let gone = world.spawn_empty().id();
+        let kept = world.spawn(Held(1)).id();
+
+        let mut commands = world.commands();
+        commands.entity(gone).despawn();
+        commands
+            .entity(gone)
+            .insert_or_warn(Held(2))
+            .insert_if_new_or_warn(Held(2));
+        commands.entity(kept).insert_if_new_or_warn(Held(2));
+        world.flush();
+        assert!(world.get_entity(gone).is_err());
+        assert_eq!(world.get(kept), Some(&Held(1)));
+
+        world.commands().entity(kept).insert_or_warn(Held(3));
+        world.flush();
+        assert_eq!(world.get(kept), Some(&Held(3)));
+    }
+
     /// The mixers fade an emitter on its own rolloff: 5.27 m (the default third-person camera's
     /// distance to the avatar's feet) gives `1 / d` for a movement sound and `(1 - d / 75)²` for
     /// a scene sound; a global sound plays at gain 1 wherever it is.
