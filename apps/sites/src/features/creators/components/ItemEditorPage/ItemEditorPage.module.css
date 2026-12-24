@@ -252,10 +252,6 @@
   &:disabled {
     opacity: 0.6;
   }
-
-  &[data-invalid] {
-    border-color: var(--dcl-system-red);
-  }
 }
 
 .errorText {

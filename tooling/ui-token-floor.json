@@ -233,7 +233,7 @@
   },
   "apps/sites/src/features/creators/components/ItemEditorPage/ItemEditorPage.module.css": {
     "primitives": 0,
-    "tokens": 30
+    "tokens": 29
   },
   "apps/sites/src/features/creators/components/ItemEditorPage/ItemsSidebar/ItemsSidebar.module.css": {
     "primitives": 0,

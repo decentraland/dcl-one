@@ -147,7 +147,7 @@ export function TransferCard({
           <Button
             variant="outline"
             size="sm"
-            startIcon={<AddIcon />}
+            startIcon={<AddIcon fontSize="small" />}
             disabled={showInput}
             data-testid={`${testId}-add-recipient`}
             onClick={() => setAdding(true)}
@@ -159,7 +159,7 @@ export function TransferCard({
           <Button
             variant="outline"
             size="sm"
-            startIcon={<CloseIcon />}
+            startIcon={<CloseIcon fontSize="small" />}
             data-testid={`${testId}-clear-recipients`}
             onClick={() => {
               setRecipients([])

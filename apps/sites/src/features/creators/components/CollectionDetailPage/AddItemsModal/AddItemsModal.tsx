@@ -567,7 +567,7 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
                   <Button
                     variant="dark"
                     size="md"
-                    startIcon={<ChevronLeftIcon />}
+                    startIcon={<ChevronLeftIcon fontSize="small" />}
                     data-testid="add-items-previous"
                     disabled={isUploading || selectedIndex <= 0}
                     onClick={() => {
@@ -584,7 +584,7 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
                     data-testid="add-items-finish"
                     disabled={!isSelectedComplete || !canUpload}
                     loading={isUploading}
-                    endIcon={isSingle ? undefined : <CheckIcon />}
+                    endIcon={isSingle ? undefined : <CheckIcon fontSize="small" />}
                     onClick={handleFinish}
                   >
                     {isSingle ? t('add_items_modal.save') : t('add_items_modal.finish')}
@@ -592,7 +592,7 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
                 ) : (
                   <Button
                     size="md"
-                    endIcon={<ChevronRightIcon />}
+                    endIcon={<ChevronRightIcon fontSize="small" />}
                     data-testid="add-items-save-next"
                     disabled={!isSelectedComplete || isUploading}
                     onClick={() => selected && dispatch({ type: 'draftChecked', id: selected.id })}
