@@ -256,7 +256,9 @@ fn whole(signer: &Wallet) -> Batch<'_> {
 async fn stored_files_are_checked_in_batches() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = owned(&f).await;
-    let [whole_scene, partial_scene] = [upload(&world, 100), upload(&world, 100)];
+    // Apart, because of two scenes made in one millisecond either may be the newer.
+    let [whole_scene, partial_scene] =
+        ["0,0", "1,0"].map(|parcel| upload_of(&world, &[parcel], 100, 64));
     for (hash, bytes) in whole_scene.files.iter().chain(&partial_scene.files) {
         f.storage.store(hash, bytes.clone().into()).await.unwrap();
     }
