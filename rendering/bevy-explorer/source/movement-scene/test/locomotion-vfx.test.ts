@@ -11,6 +11,7 @@ import { Burst } from '../src/lumps'
 import {
   AIR_JUMP_SOUND, AvatarSounds, Foot, Footstep, LEAD_FRAME, SoundTick, STEP_MARKS, stepAllowed, STEPS,
 } from '../src/sounds'
+import { beginTick, previousFrame } from '../src/clock'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
@@ -401,6 +402,44 @@ test("a step's puff starts on the ground where the foot lands, not ahead of the 
         assert.ok(Math.abs(puff.y - STILL.position.y) < 1e-6, `${at}: ${(puff.y - STILL.position.y).toFixed(3)} m above the ground`)
         const drawn = STILL.position.x + speed * frame + swung(SWING[gait].reach, reported + frame)
         assert.ok(puff.x - drawn < 0.03, `${at}: ${(puff.x - drawn).toFixed(3)} m ahead of the foot on the frame that shows it`)
+      }
+    }
+  }
+})
+
+// The scene may miss a frame of the engine's, and its next tick then covers two or more. The poses are still one frame
+// later than the clip's report, the last one.
+test("a step's puff starts where the foot lands on a tick that covers several frames", () => {
+  const feet = new Feet()
+  feet.init()
+  const facing = Quaternion.fromEulerDegrees(0, 90, 0) // east
+  for (const [gait, speed] of [['walk', 1.5], ['jog', 8], ['run', 10]] as const) {
+    const src = LOCOMOTION[gait]
+    const mark = STEP_MARKS[src][1]
+    // the frames the tick covers, in 60ths of a second, the previous tick's first
+    for (const frames of [[1], [1, 1], [1, 1, 1], [2, 2], [2, 1], [1, 1.4]].map((all) => all.map((n) => n / 60))) {
+      const last = frames[frames.length - 1]
+      const tick = frames.reduce((a, b) => a + b)
+      // the clip's report: how many of the last frames before the mark it stands when the step is taken
+      for (const before of [1.25, 1.75, 2.5, 3.5]) {
+        // a tick takes the marks up to STEP_LEAD ticks after the report
+        if (before * last > STEP_LEAD * tick) continue
+        beginTick(frames[0], frames[0])
+        beginTick(tick, last)
+        const recorder = new Recorder()
+        const player = { ...STILL, rotation: facing, velocity: Vector3.create(speed, 0, 0), frame: last, last: previousFrame }
+        const vfx = new LocomotionVfx(recorder, feet, () => player)
+        const reported = (1 - before) * last
+        writeBack(feet.feet[0], Vector3.create(swung(SWING[gait].reach, reported), swung(SWING[gait].height, reported), 0.08))
+        const steps = new StepsAhead()
+        steps.update(soundTick(0, src, src, mark - before * last - tick), undefined)
+        vfx.update(tick, NONE, steps.update(soundTick(tick, src, src, mark - before * last), undefined))
+        const at = `${gait}, a tick of ${frames.map((f) => (f * 1000).toFixed(1)).join(' + ')} ms, ${before} frames before the mark`
+        assert.equal(recorder.thrown.length, 1, at)
+        const [{ at: puff }] = recorder.thrown
+        const lands = STILL.position.x - speed * reported + swung(SWING[gait].reach, 0)
+        assert.ok(Math.abs(puff.x - lands) < 0.005, `${at}: ${(puff.x - lands).toFixed(3)} m ahead of where the foot lands`)
+        assert.ok(Math.abs(puff.y - STILL.position.y) < 1e-6, `${at}: ${(puff.y - STILL.position.y).toFixed(3)} m above the ground`)
       }
     }
   }

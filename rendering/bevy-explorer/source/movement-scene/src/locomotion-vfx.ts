@@ -85,8 +85,8 @@ export const POOL_SIZE =
 // ---------------------------------------------------------------- where they play
 
 // The player as the engine last reported it, and how it moves: its feet, its facing, its velocity (m/s) and the frame
-// (s) this tick's reply moves it for. `last`: the frame (s) before the tick, by which this report is later than the
-// report of the clip that plays (SoundTick.time).
+// (s) this tick's reply moves it for. `last`: the engine's last frame (s) before the tick, by which this report is later
+// than the report of the clip that plays (SoundTick.time), however many frames the tick covers.
 export type PlayerMotion = {
   position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion; velocity: Vector3.ReadonlyVector3;
   frame: number; last: number;
