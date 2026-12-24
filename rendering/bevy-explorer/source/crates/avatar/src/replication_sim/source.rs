@@ -306,6 +306,12 @@ const START_PAST_FEET_PASS: f32 = 0.107;
 /// A step sounds only above this movement blend (`movement-scene/src/sounds.ts`).
 const STEP_MOVE_BLEND: f32 = 0.1;
 
+/// How many frames after a foot lands the scene sounds its step. It hears the foot in the engine's
+/// report of the playback, which a tick reads a frame old, from before the frame the engine then
+/// drew (`movement-scene/src/sounds.ts`). In 30 jogs of live sessions, timed by the inputs that
+/// carry the steps, they sound 33 ms later than they would with none.
+const STEP_HEARD_FRAMES: usize = 2;
+
 /// The rig's clip for each of the scene's locomotion clips: it has one for the jog and the run.
 const LOCOMOTION_CLIPS: [Clip; 4] = [Clip::Idle, Clip::Walk, Clip::Run, Clip::Run];
 
@@ -326,6 +332,8 @@ struct Locomotion {
     /// How far through its cycle the gait clip is, as Walk has it: the gaits share it, and it moves
     /// on at Idle's rate while Idle plays.
     phase: f32,
+    /// The feet that landed on the frames the scene has not heard of yet, the oldest first.
+    landed: [bool; STEP_HEARD_FRAMES],
     /// Seconds since the last step sounded; `None` before the first.
     since_step: Option<f32>,
 }
@@ -418,6 +426,7 @@ impl Locomotion {
         if before == idle && self.clip != idle {
             let pass = FEET_PASS.into_iter().find(|pass| *pass >= self.phase);
             self.phase = (pass.unwrap_or(FEET_PASS[0]) + START_PAST_FEET_PASS).fract();
+            self.landed = Default::default();
             return None;
         }
         let from = self.phase;
@@ -439,10 +448,14 @@ impl Locomotion {
                 mark > from && mark <= to
             }
         };
+        let lands = marks.iter().any(|mark| crossed(*mark));
+        let heard = self.landed[0];
+        self.landed.rotate_left(1);
+        self.landed[STEP_HEARD_FRAMES - 1] = lands;
         let (_, _, interval) = gait.steps();
         let sounds = grounded
             && self.blend > STEP_MOVE_BLEND
-            && marks.iter().any(|mark| crossed(*mark))
+            && heard
             && self.since_step.is_none_or(|since| since >= interval);
         sounds.then(|| {
             self.since_step = Some(0.0);
@@ -2059,6 +2072,38 @@ mod tests {
             LOCOMOTION_LENGTHS.map(|secs| (secs * 60.0).round()),
             [120.0, 60.0, 40.0, 32.0]
         );
+    }
+
+    /// A step sounds as the scene hears of it, two frames after the jog puts the foot down.
+    #[test]
+    fn a_step_sounds_two_frames_after_the_foot_lands() {
+        let (mut legs, dt) = (Locomotion::default(), SOURCE_FRAME as f32);
+        let marks = STEP_MARKS[Gait::Jog.index() - 1]
+            .map(|frame| frame / 60.0 / LOCOMOTION_LENGTHS[Gait::Jog.index()]);
+        let (mut landed, mut sounded) = (Vec::new(), Vec::new());
+        for i in 0..300 {
+            let (before, clip) = (legs.phase, legs.clip);
+            let step = legs.step(Gait::Jog, JOG_CLIP_SPEED, dt, true).step;
+            let jogs = clip == Gait::Jog.index() && legs.clip == clip;
+            if jogs
+                && marks.iter().any(|m| {
+                    (legs.phase - m).rem_euclid(1.0) < (legs.phase - before).rem_euclid(1.0)
+                })
+            {
+                landed.push(i);
+            }
+            sounded.extend(step.map(|_| i));
+        }
+        let steady = |frames: &[i32]| -> Vec<i32> {
+            frames
+                .iter()
+                .copied()
+                .filter(|i| (100..280).contains(i))
+                .collect()
+        };
+        let heard: Vec<i32> = landed.iter().map(|i| i + 2).collect();
+        assert!(steady(&heard).len() > 6, "{landed:?}");
+        assert_eq!(steady(&sounded), steady(&heard));
     }
 
     /// the engine has no air jump: without the movement scene a second press in the air does
