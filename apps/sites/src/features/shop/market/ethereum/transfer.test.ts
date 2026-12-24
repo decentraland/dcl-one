@@ -399,6 +399,34 @@ describe("a transfer on Ethereum", () => {
       expect(raws).toHaveLength(1);
     });
 
+    it("should follow it after a reload when a read is asked for while its records are read, never putting a review over it", async () => {
+      fate = "kept";
+      const first = store(transfer(ANA));
+      await first.refresh();
+      void first.confirm();
+      await until(() => raws.length === 1);
+      const hash = first.snapshot().send?.kind === "sending" ? first.snapshot().txUrlHash : null;
+      first.end();
+      const again = store(transfer(ANA));
+      again.start();
+      // An order of ETH that ends meanwhile reads the funds again: it waits for the records, and is their read.
+      const asked = again.refresh();
+      expect(await asked).toBe(false);
+      expect(again.snapshot()).toMatchObject({ send: { kind: "sending" }, review: null, txUrlHash: hash });
+      mine(raws[0]!);
+      await until(() => again.snapshot().done !== null);
+      expect(again.snapshot().done).toMatchObject({ kind: "transferred" });
+      expect(raws).toHaveLength(1);
+    });
+
+    it("should review it once when a read is asked for while it starts with nothing to follow", async () => {
+      const s = store(transfer(ANA));
+      s.start();
+      expect(await s.refresh()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: null, done: null });
+      expect(s.snapshot().review).not.toBeNull();
+    });
+
     it("should still be done once its recipient passed it on", async () => {
       const s = store(transfer(ANA));
       await s.refresh();

@@ -263,12 +263,29 @@ export class EthereumPurchaseStore {
     return () => turn === this.turn;
   }
 
-  /** Starts once: from the records when the purchase has some, else a fresh review. */
+  /**
+   * Starts once: from the records when the purchase has some, else a fresh review. A read asked for meanwhile (an order of
+   * ETH that ends, a Retry) waits for this one and is this one: made over it, it would put a review where a purchase on
+   * its way is about to come back.
+   */
   start(): void {
     if (this.started) return;
     this.started = true;
     const mine = this.take();
-    void this.fromRecords(mine).then((recovered) => (recovered || !mine() ? undefined : this.refresh()));
+    const release = () => {
+      if (this.reading === recovering) this.reading = null;
+    };
+    const recovering: Promise<boolean> = this.fromRecords(mine).then(
+      (recovered) => {
+        release();
+        return recovered || !mine() ? this.view.done !== null : this.refresh();
+      },
+      (error: unknown) => {
+        release();
+        throw error;
+      },
+    );
+    this.reading = recovering;
   }
 
   /**
