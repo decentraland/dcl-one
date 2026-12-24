@@ -206,7 +206,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
 
   async function list() {
     const listed = terms.listed;
-    if (stage.kind === "review" && invalidDate) return setStage({ kind: "form" });
+    if (stage.kind === "review" && !dateAfterToday(expiresAt, now())) return setStage({ kind: "form" });
     if (!provider || !lessor || !ready || !listed || busy || block) return;
     // Held to its date and to the switch from here to when it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());

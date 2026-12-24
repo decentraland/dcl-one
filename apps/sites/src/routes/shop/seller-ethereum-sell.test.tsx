@@ -147,7 +147,6 @@ describe("when an email account sells its token on Ethereum", () => {
     await fill();
     const step = within(await screen.findByTestId(given ? "shop-sell-confirm" : "shop-allow-confirm"));
     vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
-    act(() => primeRemoteFlags({ ...ON }));
     fireEvent.click(step.getByRole("button", { name: button }));
     expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
@@ -190,6 +189,20 @@ describe("when an email account sells its token on Ethereum", () => {
   ])("should pay for no permission when %s", async (_, change, text) => {
     await pressAllow(change);
     expect(await screen.findByText(new RegExp(text.replace(/[.']/g, ".")))).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should keep a permission given meanwhile when it goes back for a later date", async () => {
+    allowed = false;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    allowed = true;
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    fireEvent.click(allow);
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect(screen.queryByText(/You first allow the Marketplace to sell it/)).toBeNull();
     expect(confirm).not.toHaveBeenCalled();
   });
 

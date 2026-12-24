@@ -166,7 +166,6 @@ describe("when an email account puts its LAND up for rent", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     const step = within(await screen.findByTestId(given ? "shop-rent-out-confirm" : "shop-allow-confirm"));
     vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
-    act(() => primeRemoteFlags({ ...ON }));
     fireEvent.click(step.getByRole("button", { name: button }));
     expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);

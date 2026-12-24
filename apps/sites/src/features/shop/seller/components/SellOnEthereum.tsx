@@ -181,13 +181,13 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     try {
       const mayMove = await standing(seller!);
       if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
+      if (mayMove) qc.setQueryData(approvalKey, true);
       // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
       if (!dateAfterToday(expiresAt, now())) {
         setStage({ kind: "form" });
         return false;
       }
       if (!mayMove) return true;
-      qc.setQueryData(approvalKey, true);
       setStage({ kind: "review" });
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });
@@ -207,7 +207,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   }
 
   async function list() {
-    if (stage.kind === "review" && invalidDate) return setStage({ kind: "form" });
+    if (stage.kind === "review" && !dateAfterToday(expiresAt, now())) return setStage({ kind: "form" });
     if (!provider || !seller || !ready || amount === null || busy || block) return;
     // Held to its date and to the switch from here to each time it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());
