@@ -1381,18 +1381,11 @@ export interface SceneBanMessage {
   ban: SceneBanNotice
 }
 
-/** A builder collection the self-preview session could not load, and why. */
-export interface SelfPreviewFailure {
-  collectionId: string
-  reason: 'no-access' | 'not-found' | 'unavailable'
-}
-
 /** The self-preview session (scene → page), on `hello` and on `getSelfPreview`. While `active`,
  *  nothing the player changes in their profile, look or outfits is saved. */
 export interface SelfPreviewMessage {
   kind: 'selfPreview'
   active: boolean
-  failures: SelfPreviewFailure[]
 }
 
 export interface GetSelfPreviewRequest {

@@ -104,7 +104,7 @@ describe('self-preview wearables', () => {
     expect(result.items.map((w) => w.urn)).toEqual(['urn:a'])
   })
 
-  it('keeps the randomizer on the owned and base catalogs', async () => {
+  it('keeps an owned-only read on the owned and base catalogs', async () => {
     const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a'] })
     getJson.mockResolvedValue({ elements: [], totalAmount: 0 })
     await wearables.fetchWearablesPage('0xme', { ...page, ownedOnly: true, collectionTypes: ['base-wearable'] })
@@ -236,8 +236,8 @@ describe('self-preview session message', () => {
     await ask('hello')
     await ask('getSelfPreview')
     expect(sent).toEqual([
-      { kind: 'selfPreview', active: true, failures: [] },
-      { kind: 'selfPreview', active: true, failures: [] }
+      { kind: 'selfPreview', active: true },
+      { kind: 'selfPreview', active: true }
     ])
   })
 
@@ -245,7 +245,7 @@ describe('self-preview session message', () => {
     const { selfPreview } = await load({ ...NONE, active: true, skipped: ['x', 'urn:decentraland:nowhere'] })
     const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    expect(sent).toEqual([{ kind: 'selfPreview', active: true, failures: [] }])
+    expect(sent).toEqual([{ kind: 'selfPreview', active: true }])
   })
 
   it('asks again after a failed read instead of keeping the session inactive', async () => {
@@ -261,7 +261,7 @@ describe('self-preview session message', () => {
     await expect(ask('getSelfPreview')).rejects.toThrow('engine busy')
     expect(sent).toEqual([])
     await ask('getSelfPreview')
-    expect(sent).toEqual([{ kind: 'selfPreview', active: true, failures: [] }])
+    expect(sent).toEqual([{ kind: 'selfPreview', active: true }])
     expect(calls).toBe(2)
   })
 
@@ -269,6 +269,6 @@ describe('self-preview session message', () => {
     const { selfPreview } = await load(undefined)
     const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    expect(sent).toEqual([{ kind: 'selfPreview', active: false, failures: [] }])
+    expect(sent).toEqual([{ kind: 'selfPreview', active: false }])
   })
 })

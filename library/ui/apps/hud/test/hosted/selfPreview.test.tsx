@@ -8,7 +8,7 @@ import { ToastHost, dismissToast } from '../../design'
 import { enterAsGuest, fakeProfileState, fakeSession, renderSession, type Harness } from '../harness'
 
 function previewing(h: Harness, active: boolean): void {
-  act(() => h.driver.emit({ kind: 'selfPreview', active, failures: [] }))
+  act(() => h.driver.emit({ kind: 'selfPreview', active }))
 }
 function loading(h: Harness, visible: boolean): void {
   act(() => h.driver.emit({ kind: 'sceneLoading', state: { visible, realmConnected: true, title: '', pendingAssets: null } }))
@@ -32,6 +32,16 @@ describe('self preview domain', () => {
     loading(h, true)
     loading(h, false)
     previewing(h, true)
+    expect(screen.queryByText(SELF_PREVIEW_NOTICE)).toBeNull()
+  })
+
+  it('takes the notice down when a sign-out leaves the world', async () => {
+    const h = renderSession()
+    render(<ToastHost />)
+    previewing(h, true)
+    await enterAsGuest(h)
+    expect(screen.getByText(SELF_PREVIEW_NOTICE)).toBeInTheDocument()
+    await act(async () => h.session().logout())
     expect(screen.queryByText(SELF_PREVIEW_NOTICE)).toBeNull()
   })
 
@@ -97,7 +107,7 @@ describe('self preview domain', () => {
 describe('the Backpack in a self-preview session', () => {
   function renderBackpack(active: boolean): void {
     const s = fakeSession()
-    const backpack = { ...s.backpack, open: true, selfPreview: { active, failures: [] } }
+    const backpack = { ...s.backpack, open: true, selfPreview: { active } }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
   }
 

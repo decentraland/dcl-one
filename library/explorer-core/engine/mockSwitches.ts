@@ -29,7 +29,7 @@ export const MOCK_SWITCHES = [
   // the Gallery's camera reel: every fifth delete refused, and its size
   'mockreel',
   'mockphotos',
-  // a self-preview session (`on`), and one with a builder collection it could not load (`failed`)
+  // a self-preview session (`on`)
   'mockSelfPreview',
   'mocknoname',
   // every World's access answer: password, denied or invited

@@ -345,14 +345,9 @@ const mockColors: { skin?: Color3; hair?: Color3; eyes?: Color3 } = {
   eyes: { r: 32 / 255, g: 179 / 255, b: 246 / 255 }
 }
 
-// ?mockSelfPreview=on: a self-preview session; =failed adds a builder collection it could not load.
+// ?mockSelfPreview=on: a self-preview session.
 function mockSelfPreview(): SelfPreviewMessage {
-  const mode = new URLSearchParams(location.search).get('mockSelfPreview')
-  return {
-    kind: 'selfPreview',
-    active: mode === 'on' || mode === 'failed',
-    failures: mode === 'failed' ? [{ collectionId: '00000000-0000-4000-8000-000000000001', reason: 'no-access' }] : []
-  }
+  return { kind: 'selfPreview', active: new URLSearchParams(location.search).get('mockSelfPreview') === 'on' }
 }
 
 const mockWearables: Wearable[] = BASE.map((b, i) => {

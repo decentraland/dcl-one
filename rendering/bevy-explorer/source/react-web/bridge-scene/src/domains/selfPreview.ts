@@ -40,7 +40,7 @@ export function registerSelfPreview(ctx: Ctx): void {
   const send = async (): Promise<void> => {
     // an unanswered read rejects, so the page is told its request failed and can ask again
     const { active } = await selfPreview()
-    ctx.send({ kind: 'selfPreview', active, failures: [] })
+    ctx.send({ kind: 'selfPreview', active })
   }
   ctx.on('hello', send)
   ctx.on('getSelfPreview', send)
