@@ -4931,6 +4931,24 @@ async fn a_role_two_admins_gave_stays_while_either_manages_the_scene() {
     assert_eq!(stays, [true, true, false]);
 }
 
+/// Returns once a connection waits for a lock that `tx` holds.
+async fn somebody_waits_for(pool: &PgPool, tx: &mut sqlx::PgConnection) {
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(tx)
+        .await
+        .unwrap();
+    let waits =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))";
+    while !sqlx::query_scalar::<_, bool>(waits)
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// An admin's edit that waits for the room while their grant ends is refused as
 /// one that comes after: it neither gives nor takes a role.
 #[tokio::test]
@@ -4957,21 +4975,12 @@ async fn an_edit_that_waits_while_its_signers_grant_ends_is_refused() {
         // The room is held from here until the grant and its role have ended.
         let mut tx = pool.begin().await.unwrap();
         durable::lock_room(&mut tx, room).await.unwrap();
-        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
         let path = path(who);
         let edit = h.signed(admin, method, &path, &signed, None);
         tokio::pin!(edit);
         tokio::select! {
             early = &mut edit => panic!("{method} did not wait for the room: {early:?}"),
-            () = async {
-                let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))";
-                while !sqlx::query_scalar::<_, bool>(waits).bind(pid).fetch_one(&pool).await.unwrap() {
-                    tokio::task::yield_now().await;
-                }
-            } => {}
+            () = somebody_waits_for(&pool, &mut tx) => {}
         }
         let wallet = Address::parse(&address_of(admin)).unwrap();
         sqlx::query("UPDATE social.scene_admins SET active=false,removed_at=timezone('UTC',now()) WHERE place_id=$1 AND admin_address=$2")
@@ -4982,7 +4991,7 @@ async fn an_edit_that_waits_while_its_signers_grant_ends_is_refused() {
             .unwrap();
         let role = metadata::AdminRole {
             room,
-            kept_by: None,
+            lapsed: Vec::new(),
         };
         metadata::end_admin_role_on(&mut tx, &role, &wallet)
             .await
@@ -5000,6 +5009,81 @@ async fn an_edit_that_waits_while_its_signers_grant_ends_is_refused() {
             ("DELETE", refused, true)
         ]
     );
+}
+
+/// A role that a manager gives while the removal waits for the room stays, also
+/// when somebody who left the scene gave it before. One without a granter ends,
+/// and so does an admission that started before the removal.
+#[tokio::test]
+async fn a_role_given_while_the_removal_waits_for_the_room_stays() {
+    use crate::gatekeeper::{room_metadata as metadata, webhook::durable};
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
+    let room = &scene.room;
+    let manager = Address::parse(&address_of(KEY)).unwrap();
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let [gone, invited, regiven, itself, demoted] = std::array::from_fn(|_| random_key());
+    for admin in [&gone, &invited, &regiven, &itself, &demoted] {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+    }
+    let path = format!("/cast/presenters/{}", address_of(&regiven));
+    let (status, body) = h.signed(&gone, "PUT", &path, &signed, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    scene_admin(&h, KEY, "DELETE", &signed, &gone).await;
+
+    let edit = "INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled,manual_revision,granted_by) VALUES($1,'RM_cast',$2,$3,1,$4) \
+                ON CONFLICT(room_name,room_sid,identity) DO UPDATE SET enabled=$3,manual_revision=room_presenters.manual_revision+1,granted_by=$4";
+    let mut stays = Vec::new();
+    for (admin, by) in [
+        (&invited, Some(&manager)),
+        (&regiven, Some(&manager)),
+        (&itself, None),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        durable::lock_room(&mut tx, room).await.unwrap();
+        let body = json!({"admin": address_of(admin)});
+        let removal = h.signed(KEY, "DELETE", "/scene-admin", &signed, Some(body));
+        tokio::pin!(removal);
+        tokio::select! {
+            early = &mut removal => panic!("the removal did not wait for the room: {early:?}"),
+            () = somebody_waits_for(&pool, &mut tx) => {}
+        }
+        sqlx::query(edit)
+            .bind(room)
+            .bind(address_of(admin))
+            .bind(true)
+            .bind(by)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (status, body) = removal.await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        stays.push(presents(&h, room, admin).await);
+    }
+    assert_eq!(stays, [true, true, false]);
+
+    // A role that ended may still name its granter.
+    let ended = address_of(&demoted);
+    sqlx::query(edit)
+        .bind(room)
+        .bind(&ended)
+        .bind(false)
+        .bind(&manager)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let capture = metadata::admission_revision(&h.state, room, &ended)
+        .await
+        .unwrap()
+        .unwrap();
+    scene_admin(&h, KEY, "DELETE", &signed, &demoted).await;
+    metadata::finish_admission(&h.state, room, &ended, &capture)
+        .await
+        .unwrap();
+    assert!(!presents(&h, room, &demoted).await);
 }
 
 /// LiveKit answers a delete only when the ingress worker stopped the push,

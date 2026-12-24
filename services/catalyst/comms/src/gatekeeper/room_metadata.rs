@@ -476,29 +476,27 @@ pub(super) async fn finish_admission(
     Ok(())
 }
 
-/// The other wallets that gave `wallet` the role it has in `room` now, one for
-/// each spelling at most; `None` when it does not present.
+/// The other wallets that gave `wallet` the role it has in `room` now, the last
+/// one for each spelling; `None` when it does not present.
 pub(super) async fn presenter_granters(
     pool: &PgPool,
     room: &str,
     wallet: &Address,
 ) -> Result<Option<Vec<Address>>, ApiError> {
-    let granters: Vec<Option<String>> = sqlx::query_scalar("SELECT DISTINCT p.granted_by FROM social.room_presenters p JOIN social.room_metadata_projection r USING(room_name,room_sid) WHERE room_name=$1 AND lower(p.identity)=$2 AND p.enabled ORDER BY p.granted_by")
+    let granters: Vec<Option<Address>> = sqlx::query_scalar("SELECT DISTINCT p.granted_by FROM social.room_presenters p JOIN social.room_metadata_projection r USING(room_name,room_sid) WHERE room_name=$1 AND lower(p.identity)=$2 AND p.enabled ORDER BY p.granted_by")
         .bind(room).bind(wallet).fetch_all(pool).await?;
     if granters.is_empty() {
         return Ok(None);
     }
-    let granters = granters.into_iter().flatten();
-    Ok(Some(
-        granters.filter_map(|by| Address::parse(&by).ok()).collect(),
-    ))
+    Ok(Some(granters.into_iter().flatten().collect()))
 }
 
 /// The presenter role that a scene admin's grant carries.
 pub struct AdminRole<'a> {
     pub room: &'a str,
-    /// A manager of the scene who gave the role by hand: it stays.
-    pub kept_by: Option<Address>,
+    /// Granters found not to manage the scene. A role that anyone else gave by
+    /// hand stays, also one given since that check.
+    pub lapsed: Vec<Address>,
 }
 
 /// Ends `admin`'s role in the transaction that ends the grant. The new edit
@@ -516,8 +514,8 @@ pub(super) async fn end_admin_role_on(
     .fetch_optional(&mut *conn)
     .await?;
     let Some(sid) = sid else { return Ok(()) };
-    sqlx::query("UPDATE social.room_presenters SET enabled=false,granted_by=NULL,manual_revision=manual_revision+1 WHERE room_name=$1 AND room_sid=$2 AND lower(identity)=$3 AND ($4::text IS NULL OR granted_by IS DISTINCT FROM $4)")
-        .bind(role.room).bind(&sid).bind(admin).bind(&role.kept_by).execute(&mut *conn).await?;
+    sqlx::query("UPDATE social.room_presenters SET enabled=false,granted_by=NULL,manual_revision=manual_revision+1 WHERE room_name=$1 AND room_sid=$2 AND lower(identity)=$3 AND (NOT enabled OR granted_by IS NULL OR granted_by=ANY($4))")
+        .bind(role.room).bind(&sid).bind(admin).bind(&role.lapsed).execute(&mut *conn).await?;
     sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,manual_revision) VALUES($1,$2,$3,1) ON CONFLICT DO NOTHING")
         .bind(role.room).bind(&sid).bind(admin).execute(&mut *conn).await?;
     dirty(conn, role.room, &sid).await

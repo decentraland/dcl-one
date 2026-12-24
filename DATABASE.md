@@ -18255,7 +18255,7 @@ identity or a bounded streamer set, and periodic complete projection/readback.
 `room_presenters` keeps original identity spelling, insertion order, enabled
 state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts, the
 participant SID observed for a webhook grant and `granted_by`, the other wallet that last gave the role by hand
-(NULL for an automatic or a self-given role). Its primary key identifies the
+under that spelling (an earlier one is not kept; NULL for an automatic or a self-given role). Its primary key identifies the
 room, SID and identity; the partial expression index serves case-insensitive
 command membership for enabled facts. A manual demotion of a wallet ends its
 role in every spelling and leaves the tombstone under the lowercase one, which
@@ -18269,13 +18269,17 @@ writes a tombstone when there is none, so an admission that read the grant befor
 cannot restore the role. The role stays when the wallet still manages the scene
 without the grant (a LAND owner, a lease holder), or when a `granted_by` of one
 of its spellings still manages it; both are read before the transaction, and an
-unreadable authority, the lease document included, refuses the removal. This is
+unreadable authority, the lease document included, refuses the removal. Under the
+lock, rows without a granter and rows whose granter was found not to manage the
+scene end; a role that a manager gives while the removal waits stays. This is
 one read of the wallet's rows and at most two writes for each removal, and for a
 wallet that presents one authority decision for itself and one for each distinct
 `granted_by` until one manages the scene. Step
 `0147_room_presenter_granter` adds `granted_by`, nullable and without a backfill:
-a role given by hand before it, or by an older binary during a rollout, has no
-granter and ends with the grant. A manager can give it again.
+a role given by hand before it has no granter and ends with the grant. A manager
+can give it again. A binary from before the step neither writes nor clears the
+column: while its replicas drain, a role that one of them ends and gives again on
+admission keeps the granter it had.
 
 A manual edit reads its signer's grant (`social.scene_admins`, one primary-key
 read) before the authority decision and again under the room lock, and is refused

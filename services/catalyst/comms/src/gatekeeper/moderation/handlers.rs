@@ -244,7 +244,7 @@ async fn role_of_grant<'a>(
     let room = context.room.as_str();
     let mut role = AdminRole {
         room,
-        kept_by: None,
+        lapsed: Vec::new(),
     };
     let Some(granters) = room_metadata::presenter_granters(&state.pool, room, admin).await? else {
         return Ok(Some(role));
@@ -260,9 +260,9 @@ async fn role_of_grant<'a>(
     }
     for granter in granters {
         if manages(state, &context.place, &granter).await? {
-            role.kept_by = Some(granter);
             break;
         }
+        role.lapsed.push(granter);
     }
     Ok(Some(role))
 }

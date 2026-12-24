@@ -160,10 +160,12 @@ Removing a scene admin ends their presenter role in the scene's current room. Th
 grant and the role end in one transaction under the room lock, and the raised
 edit revision refuses an admission that read the grant before it ended. The role
 stays for a wallet that manages the scene without the grant, and for one whose
-role was given by hand by another wallet that still manages the scene. Each role
-records that wallet, for each spelling it was given in; one without a recorded
-granter ends with the grant. An authority that cannot be read, a lease document
-included, refuses the removal.
+role was last given by hand by another wallet that still manages the scene. Each
+role records that last wallet, for each spelling it was given in; one without a
+recorded granter ends with the grant. An authority that cannot be read, a lease
+document included, refuses the removal. The authorities are read before the room
+lock. Under it only roles without a granter and those of the granters found not to
+manage the scene end, so one that a manager gives while the removal waits stays.
 
 A manual edit signed under a scene admin's grant reads that grant again under the
 room lock and is refused when it ended meanwhile. An edit that waited for the

@@ -2995,7 +2995,7 @@ CREATE TABLE social.room_presenters (
     suppressed_sid text,
     observed_suppressed_sid text,
     participant_sid text,
-    -- The other wallet that gave this role by hand; NULL when none did.
+    -- The other wallet that last gave this role by hand; NULL when none did.
     granted_by text,
     PRIMARY KEY (room_name, room_sid, identity)
 );
