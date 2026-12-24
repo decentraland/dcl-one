@@ -136,7 +136,7 @@ use common::runtime_analytics::AvatarLoadStage;
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
     structs::{AppConfig, AttachPoints, Clips, EmoteCommand, EmoteMask, PrimaryUser},
-    util::{SceneSpawnerPlus, TryPushChildrenEx},
+    util::{drop_orphaned_morph_weights, SceneSpawnerPlus, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
 use common::{
@@ -2088,7 +2088,8 @@ fn process_avatar(
             };
 
             if has_weights {
-                drop_orphaned_morph_weights(&mut commands, scene_ent, &meshes, maybe_h_mesh);
+                let mesh = maybe_h_mesh.and_then(|handle| meshes.get(handle));
+                drop_orphaned_morph_weights(&mut commands, scene_ent, mesh);
             }
             if maybe_player.is_some() {
                 commands.entity(scene_ent).remove::<AnimationPlayer>();
@@ -2441,7 +2442,8 @@ fn process_avatar(
                 };
 
                 if has_weights {
-                    drop_orphaned_morph_weights(&mut commands, scene_ent, &meshes, maybe_h_mesh);
+                    let mesh = maybe_h_mesh.and_then(|handle| meshes.get(handle));
+                    drop_orphaned_morph_weights(&mut commands, scene_ent, mesh);
                 }
                 if maybe_player.is_some() {
                     commands.entity(scene_ent).remove::<AnimationPlayer>();
@@ -3113,22 +3115,6 @@ fn remove_attach_points_from_avatar_shape(
         commands.entity(entity).try_remove::<AttachPoints>();
         #[cfg(feature = "explorer")]
         commands.entity(entity).try_remove::<NametagHeadOffset>();
-    }
-}
-
-/// The glTF loader can leave weights on a primitive whose targets it couldn't read.
-/// Those weights select a morph bind group the mesh doesn't have.
-fn drop_orphaned_morph_weights(
-    commands: &mut Commands,
-    entity: Entity,
-    meshes: &Assets<Mesh>,
-    mesh: Option<&Mesh3d>,
-) {
-    if mesh
-        .and_then(|handle| meshes.get(handle))
-        .is_some_and(|mesh| !mesh.has_morph_targets())
-    {
-        commands.entity(entity).try_remove::<MeshMorphWeights>();
     }
 }
 

@@ -48,7 +48,7 @@ use common::{
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
         EMOTE_TRANSITION_SECONDS, PRIMARY_AVATAR_LIGHT_LAYER, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
-    util::TryPushChildrenEx,
+    util::{drop_orphaned_morph_weights, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
 use comms::{broadcast, profile::CurrentUserProfile, BroadcastTarget, Transport};
@@ -1949,12 +1949,7 @@ fn show_prop(
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
         if let Ok((mesh, material, skinned, has_weights)) = params.prop_meshes.get(spawned_ent) {
             if has_weights {
-                crate::drop_orphaned_morph_weights(
-                    commands,
-                    spawned_ent,
-                    &params.meshes,
-                    Some(mesh),
-                );
+                drop_orphaned_morph_weights(commands, spawned_ent, params.meshes.get(mesh));
             }
             let mesh_id = mesh.id();
             upload_cpu_mesh(&mut params.meshes, &mut params.images, mesh_id);
