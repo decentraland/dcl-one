@@ -36,6 +36,8 @@ impl NameAuthority for Unanswered {
         _: &[String],
         _: Purpose,
     ) -> Result<Answer<std::collections::HashMap<String, Option<String>>>, NamesError> {
+        // Leave one poll for an overlapping pass to subscribe to the lookup.
+        tokio::task::yield_now().await;
         self.error()
     }
 
@@ -210,4 +212,54 @@ async fn a_grantee_whose_owner_lookup_changes_is_refused_as_the_check_is() {
         assert!(deployed_entity_ids(&f.pool, &world).await.is_empty());
         assert_eq!(stored_owner(&f.pool, &world).await, before);
     }
+}
+
+#[tokio::test]
+async fn owner_reconcile_shares_errors_and_records_unresolved_names() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let f = fixture_with_names(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+        Some(Arc::new(Unanswered(NamesError::Transient))),
+    )
+    .await;
+    let world = world_name();
+    let candidates = [(world.clone(), None)];
+    let mut leader = Box::pin(crate::core::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut leader).is_pending());
+    let mut follower = Box::pin(crate::core::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut follower).is_pending());
+    assert_eq!(
+        f.state.owner_lookups.lock().values().next().unwrap().len(),
+        1
+    );
+    let answer = leader.await;
+    assert!(answer[world.key()].is_err());
+    assert_eq!(follower.await[world.key()], answer[world.key()]);
+    assert!(f.state.owner_lookups.lock().is_empty());
+
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES($1)")
+        .bind(world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size)
+                 VALUES($1,$1,'[]','{}','deployer',ARRAY['0,0'],1)")
+        .bind(world.key()).execute(&f.pool).await.unwrap();
+    let report = crate::core::owners::reconcile_owners(&f.state)
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.dcl.checked, report.updated, report.dcl.unresolved),
+        (1, 0, 1)
+    );
+    assert!(
+        report.check_outcome().is_err(),
+        "a pass no authority answered is repeated"
+    );
 }

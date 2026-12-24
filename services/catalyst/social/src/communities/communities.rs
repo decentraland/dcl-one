@@ -39,10 +39,10 @@ use crate::notifications::community::{Audience, CommunityEvent, notify};
 /// otherwise 500.
 fn thumbnail_failed(e: &StoreThumbnailError) -> Response {
     if e.busy() {
-        return err_json(
+        return crate::storage::retry_later(err_json(
             StatusCode::SERVICE_UNAVAILABLE,
-            "the content store is being collected; retry shortly",
-        );
+            "the content store is busy, retry shortly",
+        ));
     }
     tracing::error!(error = %e, "failed to store community thumbnail");
     err_json(

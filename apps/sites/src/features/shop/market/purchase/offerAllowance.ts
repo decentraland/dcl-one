@@ -16,7 +16,7 @@ import { typedDataSnapshot } from "@shop/market/lib/intentProvider";
 import { ADDRESS, isRecord, lower } from "@shop/market/lib/intentParts";
 import { readManaAllowance } from "../lib/mana";
 import { bounded, chainSalt, READ_TIMEOUT_MS } from "../lib/tx";
-import { isOfferCancelled } from "../store/cancelledOffers";
+import { isOfferCancelled, offerKey } from "../store/cancelledOffers";
 
 const MAX_UINT256 = (1n << 256n) - 1n;
 
@@ -89,7 +89,7 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 
 /**
  * What one of `account`'s open bids takes from `spender`'s allowance: nothing for a legacy bid (another contract holds its
- * own) or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
+ * own), a stored one priced in dollars, or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
  * one that isn't an open bid of the account, that is neither a trade nor a legacy bid, or whose terms can't be told. The
  * server's clock says which are open: a bid this device's clock has past its date still counts.
  */
@@ -102,7 +102,9 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
   if (typeof bid.tradeId !== "string" || bid.tradeId.trim() === "" || !isAddress(bid.tradeContractAddress) || bid.bidAddress !== undefined) throw new Error("Not a trade.");
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
   // Cancelled on the chain, and the server doesn't know yet.
-  if (isOfferCancelled(bid.tradeId)) return 0n;
+  if (isOfferCancelled(offerKey(bid))) return 0n;
+  // Priced in dollars: this Shop doesn't accept it, so it asks for no allowance.
+  if (bid.priceInUsd) return 0n;
   const price = parseManaWei(bid.price);
   if (price === null || price <= 0n) throw new Error("A bid without its price.");
   if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= 0 || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid without its date.");

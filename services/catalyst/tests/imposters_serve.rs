@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use catalyst::db::scratch::{OwnedDatabase, Schema};
+use crate::serve::FleetDb;
 use catalyst::explore::imposters::key::ImposterKey;
 use catalyst::explore::imposters::zips;
 use reqwest::StatusCode;
@@ -97,7 +97,7 @@ fn tail(log: &Path) -> String {
 
 /// A serve process over `shared`, its own state under `root/name`.
 async fn start(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     shared: &Path,
@@ -106,6 +106,7 @@ async fn start(
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
     let port = free_port();
+    crate::serve::provision_store(&home.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
@@ -119,7 +120,8 @@ async fn start(
         .env("ENCRYPTION_KEY", "07".repeat(32))
         .env("SESSION_SECRET", uuid::Uuid::new_v4().simple().to_string())
         .env("SERVE_UNSYNCED", "true")
-        .env("SERVE_STANDALONE", "true")
+        .env("NATS_URL", &db.nats_url)
+        .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
         .env("FLEET_API_PROCESSES", "2")
         .env("JOB_LEASE_NAMESPACE", db.name())
         .env("AB_CDN_CACHE_DIR", home.join("cdn"))
@@ -208,7 +210,7 @@ async fn seeded_tiles_are_served_by_every_process_to_every_realm() {
     let Some(root) = fixture("imposters-serve-seed") else {
         return;
     };
-    let Some(db) = OwnedDatabase::new("imposters_serve_seed", Schema::Full, 2).await else {
+    let Some(db) = FleetDb::new("imposters_serve_seed", 2).await else {
         return;
     };
     let shared = root.join("shared");
@@ -319,7 +321,7 @@ async fn a_tile_one_process_bakes_another_serves() {
     let Some(root) = fixture("imposters-serve-bake") else {
         return;
     };
-    let Some(db) = OwnedDatabase::new("imposters_serve_bake", Schema::Full, 2).await else {
+    let Some(db) = FleetDb::new("imposters_serve_bake", 2).await else {
         return;
     };
     let shared = root.join("shared");

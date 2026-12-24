@@ -8,7 +8,10 @@
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
-type EngineWindow = Window & {
+/** What the engine's page modules (boot.js, engine.js) and the HUD's host publish on the window. The
+ *  host and the start-up tests take the names from here; the modules are plain JavaScript, so those
+ *  tests, which run them, are what notices one renamed on their side. */
+export interface EngineGlobals {
   engine_console_command?: (line: string) => Promise<string>
   __bevyReadyToLaunch?: boolean
   __bevyLaunch?: (realm?: string, position?: string, host?: LaunchHostOptions) => void
@@ -16,9 +19,16 @@ type EngineWindow = Window & {
   __bevyTermsAccepted?: () => boolean | null
   __bevyLoadProgress?: number
   __bevyLoadStep?: string | null
+  __bevyLoadReports?: number
   __bevyPanic?: { message: string }
+  __bevyBootFailure?: { message: string }
+  /** False from boot.js's first statement, true from its last. */
+  __bevyBootRan?: boolean
+  __engineFirstFrame?: boolean
   __rearmCrashWatchdog?: () => void
 }
+
+type EngineWindow = Window & EngineGlobals
 
 export class EngineRpc {
   private win: EngineWindow | null = null
@@ -37,6 +47,12 @@ export class EngineRpc {
     return this.win?.__bevyLoadProgress ?? 0
   }
 
+  /** How many times the engine loader has reported: it moves with every chunk of the download, where
+   *  the rounded progress may not. */
+  loadReports(): number {
+    return this.win?.__bevyLoadReports ?? 0
+  }
+
   /** Current boot step id ('download'|'compile'|'init'|'workers'|'gpu') or null. */
   loadStep(): string | null {
     return this.win?.__bevyLoadStep ?? null
@@ -46,6 +62,18 @@ export class EngineRpc {
    *  that reaches us is only a generic "unreachable" trap; the readable message is stashed here. */
   enginePanic(): { message: string } | null {
     return this.win?.__bevyPanic ?? null
+  }
+
+  /** A start-up failure the page saw: the boot module not loading (EngineHost), or the engine's
+   *  initialisation, its GPU set-up or its launched run failing to start (boot.js). Null while none. */
+  bootFailure(): string | null {
+    return this.win?.__bevyBootFailure?.message ?? null
+  }
+
+  /** Whether the launched engine drew its first frame (boot.js, on its first heartbeat). Undefined
+   *  until boot.js ran, and for good with one that does not tell: the browser may hold an older copy. */
+  engineFirstFrame(): boolean | undefined {
+    return this.win?.__engineFirstFrame
   }
 
   /** Drop the stashed panic once consumed — it's set on every "panicked at" log and never cleared by

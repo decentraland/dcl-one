@@ -8,22 +8,46 @@
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
 import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
+import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { ChainId } from "@shop/model/chain";
-import { primaryListingUses, randomSalt, usdCentsToUsdWei } from "../../market/lib/trades";
+import { liveWhile, ReviewEndedError } from "@shop/model/review";
+import { signedInAs } from "@/data/lib/auth/typed-data";
+import { relayLimitText } from "@shop/checkout/lib/errors";
+import { relayRefused } from "../../market/purchase/outcome";
+import { GaslessCancelFailedError, onChainTrade, primaryListingUses, randomSalt, usdCentsToUsdWei, type Trade } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
+import { LoadFailure, Loading, useRelaysOnly, useShopAccountKind, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
-import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
-import { cancellationMayBeSent, cancellationNotSent, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
+import {
+  countConfirmations,
+  importListing,
+  IMPORTED_LISTING_TERM_MS,
+  OLD_LISTING_CHANGED_MESSAGE,
+  OldListingChangedError,
+  prepareImportRow,
+  RELIST_FAILED_MESSAGE,
+  RelistFailedError,
+  type ImportItem,
+  type ImportPhase,
+} from "../lib/import";
+import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, seenDown, settleMoving, useMovingListings, watchDown, type MovingListing } from "../lib/movingListings";
+import { reportShopFailure } from "../../market/lib/failureReport";
 import styles from "./SellerForms.module.css";
+
+/** An email account is asked nothing: its in-app signer signs each step as it comes. */
+const IN_APP_TEXT: Partial<Record<ImportPhase["step"], string>> = {
+  cancelling: "Taking the old listing down",
+  signing: "Signing the new listing",
+};
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
   cancelling: "Taking the old listing down: confirm in your wallet",
@@ -36,18 +60,87 @@ const PHASE_TEXT: Record<ImportPhase["step"], string> = {
 
 type Outcome = { state: "done" } | { state: "failed"; message: string } | { state: "working"; phase: string };
 
+/** An email account's old listing for a row, as read when the dialog opened (`prepareImportRow`). */
+type PreparedRow = { kind: "reading" } | { kind: "ready"; trade: Trade } | { kind: "unread" } | { kind: "changed" };
+
+const UNREAD_ROW = "We couldn't check this listing.";
+/** An email account's row whose old listing's cancellation may have gone out, in this dialog or an earlier one. */
+const UNSURE_ROW = "We couldn't confirm whether its old listing was removed. If it's still for sale, remove it from sale in Create, then put it on sale in My Store.";
+/** A row whose old listing came down in another attempt (another tab's, or one this dialog doesn't know): nothing is sent for it. */
+const DOWN_ELSEWHERE_ROW = "Its old listing was already removed. If it isn't in the Shop yet, put it on sale in My Store.";
+
+const HOLD_TEXT: Record<string, string> = { down: DOWN_ELSEWHERE_ROW, unsure: UNSURE_ROW };
+/** The relay took nothing, for no limit it names: the old listing is as it was. */
+const UNSENT_ROW = "We couldn't remove its old listing right now, so nothing changed. Try again in a moment.";
+
+/** The sign-in was replaced while the rows went one by one. */
+const ENDED_ROW = "Your sign-in changed before this listing was moved, so nothing changed. Try again.";
+
+/** What a row says of a failure with its old listing still up. An email account has no wallet to check. */
+function rowFailureText(e: unknown, inApp: boolean, mayBeSent: boolean): string {
+  const cause = e instanceof GaslessCancelFailedError ? e.original : e;
+  if (inApp && mayBeSent) return UNSURE_ROW;
+  if (cause instanceof ReviewEndedError) return ENDED_ROW;
+  if (inApp && relayRefused(cause)) return relayLimitText(cause) ?? UNSENT_ROW;
+  return writeFailureText(cause);
+}
+
+/**
+ * An email account's old listings, each read and matched to its row as the dialog opens, before anything is confirmed:
+ * its in-app signer cancels only those. The sign-in is taken before the reads, and an answer read under another one is
+ * read again; `again` reads them all again. Null for a browser wallet, whose wallet shows its user what it signs.
+ */
+function usePreparedRows(on: boolean, creations: readonly ImportItem[], account: string | null | undefined, again: number) {
+  const [state, setState] = useState<{ rows: Record<string, PreparedRow>; signedIn: () => boolean } | null>(null);
+  const [reread, setReread] = useState(0);
+  useEffect(() => {
+    if (!on || !account) {
+      setState(null);
+      return;
+    }
+    let current = true;
+    const signedIn = signedInAs(account);
+    setState({ rows: Object.fromEntries(creations.map((c) => [c.oldTradeId, { kind: "reading" } as PreparedRow])), signedIn });
+    for (const item of creations) {
+      void prepareImportRow(item, account)
+        .then(
+          (trade): PreparedRow => ({ kind: "ready", trade }),
+          (e: unknown): PreparedRow => ({ kind: e instanceof OldListingChangedError ? "changed" : "unread" }),
+        )
+        .then((row) => {
+          if (!current) return;
+          if (!signedIn()) {
+            current = false;
+            setReread((n) => n + 1);
+            return;
+          }
+          setState((s) => (s?.signedIn === signedIn ? { ...s, rows: { ...s.rows, [item.oldTradeId]: row } } : s));
+        });
+    }
+    return () => {
+      current = false;
+    };
+  }, [on, account, creations, again, reread]);
+  return on ? state : null;
+}
+
 /**
  * The import dialog, the Shop's purchase modal: the creations to price in its body, Cancel and List in its actions, and
  * the owned resales that stay in MANA under them.
  */
-export function ImportListingsView({ creations, owned, onClose }: { creations: ImportItem[]; owned: ImportItem[]; onClose: () => void }) {
+export function ImportListingsView({ creations, owned, onClose }: { creations: ImportItem[]; owned: ImportItem[]; onClose: (reread?: boolean) => void }) {
   // Resales (tokens the account owns) are the Marketplace's (market/access.tsx): their panel and its "Change price"
   // only for a seller, a web3 wallet; a creator's own listings are the Shop's and always shown.
   const marketplace = useMarketplace("web3");
   const qc = useQueryClient();
   const { account } = useShopWallet();
-  const provider = useShopProvider();
-  const block = useWalletBlock("Moving listings into the Shop");
+  // Gasless on Polygon (a relayed cancellation and approval, a signed listing): an email account's in-app signer moves its
+  // own listings too.
+  const provider = useShopProvider({ managed: true });
+  const block = useWalletBlock("Moving listings into the Shop", { managed: true });
+  const inApp = useSignsInApp();
+  const relayOnly = useRelaysOnly();
+  const phaseText = (step: ImportPhase["step"]) => (inApp ? IN_APP_TEXT[step] : undefined) ?? PHASE_TEXT[step];
   const [selected, setSelected] = useState<Record<string, boolean>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits !== null])));
   const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits ? String(c.suggestedCredits) : ""])));
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
@@ -57,9 +150,53 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const [running, setRunning] = useState(false);
   // The seller's confirmation of this run (`@shop/model/review`), ended when the screen goes.
   const attempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   const [confirmations, setConfirmations] = useState<{ total: number } | null>(null);
+  // An email account's rows whose old listing's cancellation may have gone out with no word of how it ended: nothing
+  // more is sent for them. This dialog's own, and every attempt's this browser keeps for the account (`cancellationPending`),
+  // from an earlier dialog or another tab, whatever its message says: dismissing it holds them still.
+  const [unsure, setUnsure] = useState<Record<string, boolean>>({});
+  const moving = useMovingListings(account ?? null);
+  const pending = useMemo(() => new Set(inApp ? moving.filter((m) => m.state === "sent").map((m) => m.id) : []), [inApp, moving]);
+  // Old listings seen to come down by an attempt this dialog didn't make: the launcher no longer offers them, and an open
+  // dialog neither cancels nor lists them. Only this dialog's own failed relists (`removed`) list again, with no cancellation.
+  // Remembered for the dialog's life, as seen here or in another tab: a cleanup of those records (`forgetSettled`, in any
+  // tab) never makes one actionable again. The run reads the ref at each row's turn; the view, its copy.
+  const observedDown = useRef(new Set<string>());
+  const [observed, setObserved] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (!account) return;
+    return watchDown(account, (ids) => {
+      const fresh = ids.filter((id) => !observedDown.current.has(id));
+      if (fresh.length === 0) return;
+      for (const id of fresh) observedDown.current.add(id);
+      setObserved(new Set(observedDown.current));
+    });
+  }, [account]);
+  const down = useMemo(() => new Set([...observed, ...moving.filter((m) => m.state === "removed").map((m) => m.id)]), [observed, moving]);
+  // Why nothing more is sent for a row, for its checkbox, its words and what the run takes: its old listing came down in
+  // another attempt, or its cancellation may have gone out.
+  const holds = useMemo(() => {
+    const hold = ({ oldTradeId: id }: ImportItem): "down" | "unsure" | null => {
+      const state = outcomes[id]?.state;
+      if (down.has(id) && !removed[id] && state !== "done" && state !== "working") return "down";
+      return unsure[id] || pending.has(id) ? "unsure" : null;
+    };
+    return new Map(creations.map((c) => [c.oldTradeId, hold(c)]));
+  }, [creations, outcomes, down, removed, unsure, pending]);
+  const held = (c: ImportItem) => !!holds.get(c.oldTradeId);
+  const [again, setAgain] = useState(0);
+  const prepared = usePreparedRows(inApp, creations, account, again);
 
-  const chosen = useMemo(() => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done"), [creations, selected, outcomes]);
+  const chosen = useMemo(
+    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !holds.get(c.oldTradeId)),
+    [creations, selected, outcomes, holds],
+  );
+  // An email account lists only rows whose old listing was read and matched (or is known to be down already).
+  const preparedRow = (c: ImportItem) => (removed[c.oldTradeId] ? null : (prepared?.rows[c.oldTradeId] ?? null));
+  // A row read as changed asks to close and open the dialog again: closing reads the list again, so it opens as it is now.
+  const close = () => onClose(creations.some((c) => preparedRow(c)?.kind === "changed"));
+  const unprepared = inApp && (!prepared || chosen.some((c) => !removed[c.oldTradeId] && preparedRow(c)?.kind !== "ready"));
   const priceOf = (c: ImportItem) => {
     const v = Number(prices[c.oldTradeId]);
     return /^\d+$/.test(prices[c.oldTradeId] ?? "") && v >= 1 ? v : null;
@@ -77,13 +214,33 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   }, [account, chosen]);
 
   async function run() {
-    const review = attempts.begin();
+    const attempt = attempts.begin();
     if (!provider || !account) return;
+    // An email account's run takes the sign-in its rows were read under: once it ends, nothing more is signed or sent.
+    if (inApp && (!prepared || unprepared)) return;
+    if (prepared && !prepared.signedIn()) {
+      setAgain((n) => n + 1);
+      return;
+    }
+    const review = prepared ? liveWhile(attempt, prepared.signedIn) : attempt;
+    const signer = account.toLowerCase();
     setRunning(true);
     for (const item of chosen) {
+      // Read again as each row's turn comes: another tab may have left its cancellation unsure, or taken it down.
+      if (inApp && cancellationPending(account, item.oldTradeId)) {
+        setUnsure((u) => ({ ...u, [item.oldTradeId]: true }));
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: UNSURE_ROW } }));
+        continue;
+      }
+      if (!removed[item.oldTradeId] && (observedDown.current.has(item.oldTradeId) || seenDown(account, item.oldTradeId))) {
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: DOWN_ELSEWHERE_ROW } }));
+        continue;
+      }
       const price = priceOf(item)!;
       const moving = { id: item.oldTradeId, name: item.name, contractAddress: item.contractAddress, itemId: item.itemId ?? "" };
       const attempt = randomSalt();
+      // Whether this row's cancellation may have gone out with no word of how it ended.
+      let mayBeSent = false;
       setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: "Starting" } }));
       try {
         // One listing per item, as confirmed here: every unit left, at this price, paid to this account.
@@ -98,18 +255,38 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           uses: primaryListingUses(item.available),
           expiresAtMs,
         });
+        // An email account's old listing is cancelled as read, under a binding of its own; the new listing under another.
+        const old = preparedRow(item);
+        const venue = old?.kind === "ready" ? marketplaceForTrade({ contract: old.trade.contract, chainId: old.trade.chainId }) : undefined;
+        const cancel =
+          old?.kind === "ready" && venue
+            ? {
+                trade: old.trade,
+                provider: intentProvider(
+                  provider,
+                  confirmIntent({ kind: "tradeCancel", account: signer, chainId: item.chainId as ChainId, venue: venue.address, trade: onChainTrade(old.trade, signer) as unknown as OnChainTrade }),
+                  () => review.live(),
+                ),
+              }
+            : undefined;
+        // An email account's old listing is cancelled only as read: never read again in its place.
+        if (inApp && !removed[item.oldTradeId] && !cancel) throw new OldListingChangedError();
         await importListing(item, price, {
           provider: intentProvider(provider, confirmed, () => review.live()),
+          prepared: cancel,
+          wallet: inApp ? undefined : provider,
           review,
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],
+          relayOnly,
           // Kept from the moment it may be sent until the item is listed: the run may not be there to say how it ended.
           onCancellation: (step) => {
+            mayBeSent = step === "may-be-sent";
             if (step === "may-be-sent") cancellationMayBeSent(account, attempt, moving);
             else if (step === "not-sent") cancellationNotSent(account, attempt, moving.id);
             else oldListingDown(account, moving);
           },
-          onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : PHASE_TEXT[p.step] } })),
+          onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : phaseText(p.step) } })),
         });
         // For sale again. The old one is down, though the list may hold it a little longer.
         oldListingDown(account, moving, true);
@@ -117,11 +294,15 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
       } catch (e) {
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
         if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
-        const message = gone ? RELIST_FAILED_MESSAGE : writeFailureText(e);
+        else if (inApp && mayBeSent) setUnsure((u) => ({ ...u, [item.oldTradeId]: true }));
+        const message = gone ? RELIST_FAILED_MESSAGE : rowFailureText(e, inApp, mayBeSent);
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
+        void reportShopFailure({ flow: "import_listings", error: e, chainId: item.chainId, account: accountKind });
       }
     }
     setRunning(false);
+    // What was read before this run is not read for the next one.
+    if (inApp) setAgain((n) => n + 1);
     await qc.invalidateQueries({ queryKey: ["importable"] });
     await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
   }
@@ -134,7 +315,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const actions =
     creations.length === 0 ? (
       <>
-        <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
+        <Button size="lg" viewport="responsive" variant="secondary" onClick={close}>
           Close
         </Button>
         <Button size="lg" viewport="responsive" href={shopPath("myItems")}>
@@ -142,22 +323,22 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         </Button>
       </>
     ) : allListed ? (
-      <Button size="lg" viewport="responsive" onClick={onClose}>
+      <Button size="lg" viewport="responsive" onClick={close}>
         Close
       </Button>
     ) : (
       <>
-        <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={onClose}>
+        <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={close}>
           Cancel
         </Button>
-        <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
+        <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid || unprepared} onClick={() => void run()}>
           {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
         </Button>
       </>
     );
 
   return (
-    <Modal layout="purchase" title="Bring your listings into the Shop" subtitle={subtitle} actions={actions} dismissible={!running} closeButton={!running} closeOnBackdrop={false} onClose={onClose}>
+    <Modal layout="purchase" title="Bring your listings into the Shop" subtitle={subtitle} actions={actions} dismissible={!running} closeButton={!running} closeOnBackdrop={false} onClose={close}>
       <div className={styles.body} data-testid="shop-import">
         {creations.length === 0 && resales.length === 0 ? (
           <EmptyState appearance="shop" titleAs="h2" variant="inline" title="You are all set!" subtitle="Nothing of yours is listed in MANA only." data-testid="shop-import-empty" />
@@ -174,8 +355,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                   <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
                     <label className={styles.importItem}>
                       <Checkbox
-                        checked={!!selected[c.oldTradeId]}
-                        disabled={running || outcome?.state === "done"}
+                        // A held row is left out, whatever was chosen for it.
+                        checked={!!selected[c.oldTradeId] && !held(c)}
+                        disabled={running || outcome?.state === "done" || held(c)}
                         onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
                         aria-label={`Include ${c.name}`}
                       />
@@ -190,19 +372,50 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                       inputMode="numeric"
                       value={prices[c.oldTradeId] ?? ""}
                       onChange={(e) => setPrices((p) => ({ ...p, [c.oldTradeId]: e.target.value }))}
-                      disabled={running || outcome?.state === "done"}
+                      disabled={running || outcome?.state === "done" || held(c)}
                       placeholder="Credits"
                     />
-                    <p className={styles.importStatus} role={outcome?.state === "failed" ? "alert" : "status"}>
-                      {outcome?.state === "done" ? "Listed in the Shop" : outcome?.state === "working" ? outcome.phase : outcome?.state === "failed" ? outcome.message : c.suggestedCredits === null ? "Set a price" : ""}
-                    </p>
+                    {(() => {
+                      // An email account's row says first what its old listing's read found, unless the row is listed or moving.
+                      const row = outcome?.state === "done" || outcome?.state === "working" || held(c) ? null : preparedRow(c);
+                      if (row?.kind === "unread")
+                        return (
+                          <div className={styles.importRetry}>
+                            <p className={styles.importStatus} role="alert">
+                              {UNREAD_ROW}
+                            </p>
+                            <Button size="sm" variant="secondary" disabled={running} onClick={() => setAgain((n) => n + 1)}>
+                              Try again
+                            </Button>
+                          </div>
+                        );
+                      if (row?.kind === "changed")
+                        return (
+                          <p className={styles.importStatus} role="alert">
+                            {OLD_LISTING_CHANGED_MESSAGE}
+                          </p>
+                        );
+                      return (
+                        <p className={styles.importStatus} role={outcome?.state === "failed" || (held(c) && outcome?.state !== "working") ? "alert" : "status"}>
+                          {outcome?.state === "done"
+                            ? "Listed in the Shop"
+                            : outcome?.state === "working"
+                              ? outcome.phase
+                              : row?.kind === "reading"
+                                ? "Checking your listing…"
+                                : outcome?.state === "failed"
+                                  ? outcome.message
+                                  : (HOLD_TEXT[holds.get(c.oldTradeId) ?? ""] ?? (c.suggestedCredits === null ? "Set a price" : ""))}
+                        </p>
+                      );
+                    })()}
                   </li>
                 );
               })}
             </ul>
             <p className={styles.note}>
               {chosen.length} {chosen.length === 1 ? "item" : "items"} selected · {formatUsd(usdCents(totalCents))}
-              {confirmations ? ` · ${confirmations.total} wallet confirmations` : ""}
+              {confirmations && !inApp ? ` · ${confirmations.total} wallet confirmations` : ""}
             </p>
           </>
         ) : null}
@@ -263,7 +476,17 @@ export default function ImportListings() {
     setSession(null);
   }
   const open = session && session.account === current ? session : null;
-  const dialog = open ? <ImportListingsView creations={open.creations} owned={open.owned} onClose={() => setSession(null)} /> : null;
+  const qc = useQueryClient();
+  // A dialog closed over a row read as changed reads the list again: until that read ends, the launcher opens nothing, so
+  // the next dialog opens with the list as it is now. A failed read shows its own retry.
+  const [rereading, setRereading] = useState(false);
+  const close = (reread = false) => {
+    setSession(null);
+    if (!reread) return;
+    setRereading(true);
+    void qc.invalidateQueries({ queryKey: ["importable"] }).finally(() => setRereading(false));
+  };
+  const dialog = open ? <ImportListingsView creations={open.creations} owned={open.owned} onClose={close} /> : null;
   const moving = useMovingListings(account);
   // An old listing seen to come down is not there to import again, whatever the list still says.
   const removed = useMemo(() => new Set(moving.filter((m) => m.state === "removed").map((m) => m.id)), [moving]);
@@ -277,7 +500,7 @@ export default function ImportListings() {
   return (
     <>
       {dialog ? null : <LeftUnlisted account={account} moving={moving.filter((m) => !m.told)} query={query} />}
-      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
+      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} rereading={rereading} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
       {dialog}
     </>
   );
@@ -330,6 +553,7 @@ function ImportPanel({
   removed,
   marketplace,
   hidden,
+  rereading,
   onOpen,
 }: {
   query: ReturnType<typeof useImportable>;
@@ -338,9 +562,11 @@ function ImportPanel({
   marketplace: boolean;
   /** A dialog open over the panel: a first read in flight shows no spinner under it. */
   hidden: boolean;
+  /** The list is being read again after a dialog closed over a changed row: nothing opens from the list read before. */
+  rereading: boolean;
   onOpen: (creations: ImportItem[], owned: ImportItem[]) => void;
 }) {
-  if (query.isPending) return hidden ? null : <Loading label="Looking for listings to move…" />;
+  if (query.isPending || rereading) return hidden ? null : <Loading label="Looking for listings to move…" />;
   if (query.isError) return <LoadFailure error={query.error} what="Your listings" onRetry={() => void query.refetch()} />;
   const { owned } = query.data;
   const creations = query.data.creations.filter((c) => !removed.has(c.oldTradeId));

@@ -2,7 +2,7 @@
 // help. Blocking before the world (no way past it but signing out); dismissible after a refused
 // in-world travel.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isNativeHud, siteUrl } from '@hud-host'
 import type { PlatformBanNotice } from '@explorer-core/engine/generated'
 import { track } from '@explorer-core/lib/analytics'
@@ -118,6 +118,9 @@ export function usePlatformBanNotices(input: {
   openExternalUrl: (url: string) => Promise<boolean>
 }): void {
   const { phase, notice, travelRefused, confirmed = false } = input
+  // the notice stays open while the player goes from the lobby to the world, and how to sign out changes with it
+  const signOut = useRef(input.signOut)
+  signOut.current = input.signOut
   // the native HUD opens the help page through `openExternalUrl`
   const openSupport = isNativeHud() ? () => void input.openExternalUrl(helpUrl()) : undefined
   // tells an in-world travel's `entering` from the first entry since sign-in
@@ -136,7 +139,7 @@ export function usePlatformBanNotices(input: {
   const blockingKey = blocking ? JSON.stringify(notice) : null
   useEffect(() => {
     if (blockingKey == null || notice == null) return
-    return openPlatformBanDialog(notice, { signOut: input.signOut, openSupport })
+    return openPlatformBanDialog(notice, { signOut: () => signOut.current(), openSupport })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-open only when the notice changes
   }, [blockingKey])
 

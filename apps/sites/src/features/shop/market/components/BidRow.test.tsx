@@ -9,10 +9,11 @@ import { landNetwork } from "@shop/land/contracts";
 import type { BidAsset } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { LEGACY_BID_ROW, MADE_BIDS } from "../fixtures";
-import { markOfferCancelled, offerKey, resetCancelledOffersForTests } from "../store/cancelledOffers";
+import { markOfferCancelled, offerKey, reserveOfferCancel, resetCancelledOffersForTests } from "../store/cancelledOffers";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
-const s = vi.hoisted(() => ({ capable: true, kind: "web2" }));
+const s = vi.hoisted(() => ({ capable: true, kind: "web2", trades: false }));
+vi.mock("../emailTrading", () => ({ useEmailTrading: () => "off", useTradesOnEthereum: () => s.trades }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.capable }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: s.kind, account: ACCOUNT } }) }));
 vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid, item }: { bid: { tradeId: string }; item: { name: string } }) => <><p>cancelling {bid.tradeId}</p><p>item: {item.name}</p></> }));
@@ -20,17 +21,43 @@ vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid, item }: {
 const { default: BidRow } = await import("./BidRow");
 
 const ON_ETHEREUM = { ...MADE_BIDS[0]!, bidder: ACCOUNT, chainId: 1 as const, network: "ETHEREUM", tradeContractAddress: latestOffChainMarketplace(1).address, contractAddress: landNetwork(1).land };
-const mount = (over: object = {}, asset?: BidAsset | null) =>
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter>
-        <ul>
-          <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} asset={asset} viewer={ACCOUNT} />
-        </ul>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+const client = new QueryClient();
+/** The row of the bid `over` makes of the Ethereum one, as My items draws it. */
+const row = (over: object = {}, asset?: BidAsset | null) => (
+  <QueryClientProvider client={client}>
+    <MemoryRouter>
+      <ul>
+        <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} asset={asset} viewer={ACCOUNT} />
+      </ul>
+    </MemoryRouter>
+  </QueryClientProvider>
+);
+const mount = (over: object = {}, asset?: BidAsset | null) => render(row(over, asset));
 const cancel = () => screen.getByRole("button", { name: "Cancel bid" });
+
+describe("BidRow, for an offer an email account got on Ethereum", () => {
+  const got = { bidder: `0x${"b2".repeat(20)}`, seller: ACCOUNT };
+  const review = () => screen.queryByRole("link", { name: /review/i });
+
+  beforeEach(() => {
+    Object.assign(s, { capable: true, kind: "web2", trades: true });
+    onTestFinished(() => void (s.trades = false));
+  });
+
+  it("should lead to where it is accepted while the account may sell there", () => {
+    mount(got);
+    expect(review()).toHaveAttribute("href", expect.stringContaining(`/token/${ON_ETHEREUM.contractAddress}/${ON_ETHEREUM.tokenId}/bids`));
+    cleanup();
+    s.trades = false;
+    mount(got);
+    expect(review()).toBeNull();
+  });
+
+  it("should not for one of the older kind, which another contract takes", () => {
+    mount({ ...got, tradeId: undefined, tradeContractAddress: undefined, bidAddress: `0x${"b9".repeat(20)}` });
+    expect(review()).toBeNull();
+  });
+});
 
 describe("BidRow, for an email account's offer on Ethereum", () => {
   beforeEach(() => {
@@ -61,6 +88,13 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
     expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
   });
 
+  it("should show a stored offer in dollars as dollars, and let it be cancelled", () => {
+    mount({ price: (100n * 10n ** 18n).toString(), priceInUsd: true, chainId: 137, network: "MATIC" });
+    expect(screen.getByText("$100.00")).not.toHaveAttribute("title");
+    expect(screen.queryByText("100")).toBeNull();
+    expect(cancel()).toBeInTheDocument();
+  });
+
   it("should keep a classic bid placed after a cancelled one open, though its row id is the same", () => {
     onTestFinished(resetCancelledOffersForTests);
     s.kind = "web3";
@@ -80,6 +114,31 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
     mount();
     expect(screen.getByText("Cancelled")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel bid" })).not.toBeInTheDocument();
+  });
+
+  it("should say that its cancellation is pending, and offer no second one, while how it ended isn't known", () => {
+    onTestFinished(resetCancelledOffersForTests);
+    reserveOfferCancel(offerKey(ON_ETHEREUM))!.sent();
+    mount();
+    expect(screen.getByText("Cancel pending")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).not.toBeInTheDocument();
+  });
+
+  it("should keep cancelling the bid it opened with when a refresh puts another one in its row", () => {
+    onTestFinished(resetCancelledOffersForTests);
+    // The next bid of the same bidder on the same token: My items keys its row by the same id.
+    const next = { tradeId: "t-next" };
+    const { rerender } = mount();
+    fireEvent.click(cancel());
+    rerender(row(next));
+    expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
+    expect(screen.queryByText("cancelling t-next")).not.toBeInTheDocument();
+    // The first one ends cancelled while the row shows the next, which stays open.
+    markOfferCancelled(offerKey(ON_ETHEREUM));
+    rerender(row(next));
+    expect(screen.queryByText("Cancelled")).not.toBeInTheDocument();
+    expect(cancel()).toBeEnabled();
+    expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
   });
 
   it.each([

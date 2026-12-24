@@ -14,11 +14,12 @@ import {
   Photo,
   PrivatePhotosNotice,
   GeneralGallery,
-  GeneralImage,
   GeneralLock,
   GeneralPublic,
   Button,
   JumpInCTA,
+  useProfileCopy,
+  type ProfileCopy,
 } from "@dcl/one-ui";
 
 
@@ -40,24 +41,20 @@ const PHOTO_PARAM = "photo";
 
 type Visibility = "all" | "public" | "private";
 
-const VISIBILITIES: readonly CategoryOption<Visibility>[] = [
-  { value: "all", label: "All", icon: <GeneralGallery size={20} aria-hidden="true" /> },
-  { value: "public", label: "Public", icon: <GeneralPublic size={20} aria-hidden="true" /> },
-  { value: "private", label: "Private", icon: <GeneralLock size={20} aria-hidden="true" /> },
-];
+/** The visibility tabs, named in the site's language. */
+function visibilities(copy: ProfileCopy["screens"]): readonly CategoryOption<Visibility>[] {
+  return [
+    { value: "all", label: copy.photosAll, icon: <GeneralGallery size={20} aria-hidden="true" /> },
+    { value: "public", label: copy.photosPublic, icon: <GeneralPublic size={20} aria-hidden="true" /> },
+    { value: "private", label: copy.photosPrivate, icon: <GeneralLock size={20} aria-hidden="true" /> },
+  ];
+}
 
 export type ProfilePhotosScreenProps = {
   profile: ProfileVM;
   own: boolean;
 };
 
-function photoCount(n: number): string {
-  return n === 1 ? "1 photo" : `${n} photos`;
-}
-
-function countLabel(shown: number, total: number): string {
-  return total > shown ? `Showing ${shown} of ${photoCount(total)}` : photoCount(shown);
-}
 
 /** The open photo with its neighbours in the grid, and the people in it with their faces. */
 function OpenPhoto({
@@ -75,16 +72,18 @@ function OpenPhoto({
   const people = photo.people.flatMap((person) => (canReadProfile(person.address) ? [person.address] : []));
   const faces = usePlaceOwners(people);
   const root = useRouteLoaderData("root") as { publicPageBase?: string } | undefined;
-  const actions = usePhotoActions(photo, false, root?.publicPageBase);
+  const copy = useProfileCopy();
+  const actions = usePhotoActions(photo, false, copy.photos, root?.publicPageBase);
   const previous = photos[index - 1];
   const next = photos[index + 1];
   return (
     <PhotoViewer
+      copy={copy.photoViewer}
       imageUrl={photo.url}
       alt={photo.scene.name}
       // Counted against the photos loaded, the ones Previous and Next can reach.
-      label={`${photoLabel(photo)}, ${index + 1} of ${photos.length}`}
-      details={photoDetails(photo, faces.data ?? {})}
+      label={copy.screens.photoPosition(photoLabel(photo, copy.photos), index + 1, photos.length)}
+      details={photoDetails(photo, faces.data ?? {}, copy.photos)}
       variant="dialog"
       actions={photo.isPublic ? actions : undefined}
       download={{ href: photo.url, fileName: downloadName(photo, "image/jpeg") }}
@@ -99,6 +98,8 @@ function OpenPhoto({
 /** The profile's Photos tab: a member's snapshots, a page at a time, and a viewer for each. */
 export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) {
   const { identity } = useAuth();
+  const text = useProfileCopy();
+  const copy = text.screens;
   const ownerIdentity = own ? identity : null;
   const query = useProfilePhotos(profile.address, ownerIdentity);
   const ownerSigned = signsFor(ownerIdentity, profile.address);
@@ -170,7 +171,7 @@ export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stale]);
 
-  const visibilityTabs = useCategoryTabs("Photos shown", VISIBILITIES, visibility, setVisibility);
+  const visibilityTabs = useCategoryTabs(copy.photosShown, visibilities(copy), visibility, setVisibility);
 
   const signedFailed = fallback ? <PrivatePhotosNotice onRetry={() => void query.refetch()} /> : null;
 
@@ -178,7 +179,7 @@ export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) 
   if (query.isError && !data) {
     state = {
       kind: "error",
-      message: "Photos are unavailable right now.",
+      message: copy.photosUnavailable,
       action: (
         <Button
           variant="secondary"
@@ -188,55 +189,57 @@ export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) 
             void query.refetch();
           }}
         >
-          Try again
+          {text.tryAgain}
         </Button>
       ),
     };
   } else if (!data || (rows.length === 0 && awaitingSigned)) {
-    state = { kind: "loading", label: "Loading photos" };
+    state = { kind: "loading", label: copy.loadingPhotos, cards: 12, layout: "photos" };
   } else if (rows.length === 0 && (fallback || !query.hasNextPage)) {
     state = own
       ? {
           kind: "empty",
-          label: "No photos yet",
+          label: copy.noPhotosTitle,
           children: (
             <EmptyState
               size="lg"
               iconWash
-              icon={<GeneralImage size={48} />}
-              title="No photos yet"
+              icon={<GeneralGallery size={48} />}
+              title={copy.noPhotosTitle}
               titleAnnouncedSeparately
-              subtitle="Jump in and start collecting memories! Press 'C' to open the Camera and 'Space bar' to snap a photo."
-              actions={<JumpInCTA href={playUrl()} size="lg" />}
+              subtitle={copy.noPhotosSubtitle}
+              actions={<JumpInCTA href={playUrl()} size="lg" label={text.placeJump} />}
             />
           ),
         }
-      : { kind: "empty-note", message: "This member has not taken any photos yet." };
+      : { kind: "empty-note", message: copy.memberNoPhotos };
   } else if (shown.length === 0) {
     state = {
       kind: "empty-note",
-      message: filtered ? "No photos match this filter." : "None of the photos loaded so far can be shown.",
-      more: fallback ? undefined : loadMore(query, "photos", () => focus.expectRowsFrom(0)),
+      message: filtered ? copy.noPhotoMatch : copy.noLoadedPhotos,
+      more: fallback ? undefined : loadMore(query, copy.photosNoun, () => focus.expectRowsFrom(0)),
     };
   } else {
     state = {
       kind: "list",
       layout: "photos",
       // A filter counts the photos loaded so far; the gallery's total counts every visibility.
-      count: filtered ? photoCount(shown.length) : countLabel(shown.length, catalogueTotal(data)),
+      count: filtered
+        ? copy.photoCount(shown.length, shown.length)
+        : copy.photoCount(shown.length, catalogueTotal(data)),
       children: shown.map((photo) => (
         <CollectiblesItem key={photo.id}>
           <Photo
             src={photo.thumbnailUrl}
-            label={photoLabel(photo)}
+            label={photoLabel(photo, text.photos)}
             loading="lazy"
-            privateLabel={signed && !photo.isPublic ? "private" : undefined}
+            privateLabel={signed && !photo.isPublic ? copy.privateMark : undefined}
             onOpen={() => setOpen(photo.id, { push: true })}
           />
         </CollectiblesItem>
       )),
       listRef: focus.listRef,
-      more: fallback ? undefined : loadMore(query, "photos", () => focus.expectRowsFrom(shown.length)),
+      more: fallback ? undefined : loadMore(query, copy.photosNoun, () => focus.expectRowsFrom(shown.length)),
     };
   }
 

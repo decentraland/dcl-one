@@ -119,13 +119,14 @@ async fn mode_and_shape(
     conn: &mut PgConnection,
     instant: DateTime<Utc>,
 ) -> sqlx::Result<(Mode, Option<i32>)> {
+    // The count below must match NETWORKS. A missing network forces exact reads.
     let row = sqlx::query(
         "SELECT s.built, s.serving, s.held, s.epoch, s.rows_version, s.registrar, s.land_registry, s.estate_registry,
                 s.land_backed, s.eth_chain, s.matic_chain,
                 (SELECT coalesce(array_agg(format('%s|%s|%s|%s|%s', v.network, v.chain_id, v.address, v.requires_digest::text, v.bit)
                                  ORDER BY v.bit), '{}') FROM shop.account_listing_venue v) AS venues,
                 (SELECT p.before FROM shop.account_listing_pruned p WHERE p.singleton) AS pruned_before,
-                (SELECT coalesce(bool_or(n.dirty > n.clean), false) FROM shop.account_listing_network n) AS dirty
+                (SELECT count(*) <> 2 OR bool_or(n.dirty > n.clean) FROM shop.account_listing_network n) AS dirty
          FROM shop.account_listing_state s WHERE s.singleton",
     )
     .fetch_optional(&mut *conn)
@@ -150,7 +151,7 @@ async fn mode_and_shape(
     }
     // A source transaction past the commit phase's bounds left a network's
     // rows stale until the recompute job's pass ends. The page merges both
-    // networks, so either one sends it to the exact reader.
+    // networks, so either a dirty or a missing network requires exact reads.
     if row.get::<bool, _>("dirty") {
         return exact("network_recompute");
     }
@@ -1121,15 +1122,67 @@ pub async fn install(pool: &PgPool) -> Result<(usize, usize)> {
 /// writers' identities. Returns the build's epoch. Interrupted, the next
 /// build starts over; this one's pages and finalizer are then refused.
 pub async fn build(pool: &PgPool) -> Result<i64> {
-    // Detach the lock-owning connection so a cancelled build drops its
-    // session lock before another can start.
+    let Some(epoch) = with_build_lock(pool, || build_locked(pool)).await? else {
+        bail!("another Account listing build is already running");
+    };
+    Ok(epoch)
+}
+
+/// How long freeing the build lock may take once its work has ended. Past it,
+/// its connection is dropped, which frees the lock once the server sees the
+/// close.
+const BUILD_LOCK_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `work`, run while this process holds the build lock, which it then frees;
+/// `None`, running nothing, while another holds it. The lock's connection is
+/// detached, so a cancelled run drops it, and the server frees the lock once
+/// it sees the close. Once `work` ends, failed or not, the lock is freed
+/// explicitly, so the next build or reshape doesn't race that close. If the
+/// unlock fails, the close still frees it; if freeing takes longer than
+/// `BUILD_LOCK_RELEASE_TIMEOUT`, the connection is dropped instead.
+async fn with_build_lock<T, F: std::future::Future<Output = Result<T>>>(
+    pool: &PgPool,
+    work: impl FnOnce() -> F,
+) -> Result<Option<T>> {
     let mut lock = pool.acquire().await?.detach();
     let locked: bool = sqlx::query_scalar(
         "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
     )
     .fetch_one(&mut lock)
     .await?;
-    ensure!(locked, "another Account listing build is already running");
+    if !locked {
+        return Ok(None);
+    }
+    let done = work().await;
+    let release = async move {
+        let unlocked: sqlx::Result<bool> = sqlx::query_scalar(
+            "SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))",
+        )
+        .fetch_one(&mut lock)
+        .await;
+        let _ = sqlx::Connection::close(lock).await;
+        unlocked
+    };
+    match tokio::time::timeout(BUILD_LOCK_RELEASE_TIMEOUT, release).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            tracing::warn!(
+                "Account listings: the build lock was no longer held when its work ended"
+            );
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Account listings: freeing the build lock failed; its connection was closed");
+        }
+        Err(_) => tracing::warn!(
+            timeout = ?BUILD_LOCK_RELEASE_TIMEOUT,
+            "Account listings: freeing the build lock timed out; its connection was dropped"
+        ),
+    }
+    done.map(Some)
+}
+
+/// `build`'s work, while it holds the build lock.
+async fn build_locked(pool: &PgPool) -> Result<i64> {
     // Capture must not start while a source lacks its trigger.
     let mut missing = usize::MAX;
     for round in 0..INSTALL_ROUNDS {
@@ -1321,14 +1374,19 @@ where
 /// The recompute job's pass over every dirty network: a settle after its
 /// `dirty`, one enumeration, the pages, then `clean` moves to that `dirty`
 /// unless another pass or overflow came in (the next run starts over).
-/// Nothing runs while capture is off or nothing is built. Exports the
-/// networks' gauges before the passes and after them, failed or not, so a
-/// network whose passes keep failing shows its dirty age rising.
+/// Every tick samples the network gauges once. Only a dirty network with
+/// capture and a build needs work. After an attempted pass, sample again
+/// even on failure so a stalled network keeps showing its rising dirty age.
 pub async fn recompute(pool: &PgPool) -> Result<()> {
-    export_network_gauges(pool).await?;
+    // A clean snapshot may skip this tick. A later commit still forces exact
+    // reads. On a dirty hint, recompute_dirty rechecks the state, and
+    // pass_finish checks whether the work is still current.
+    if !export_network_gauges(pool).await? {
+        return Ok(());
+    }
     let passes = recompute_dirty(pool).await;
     let exported = export_network_gauges(pool).await;
-    passes.and(exported)
+    passes.and(exported.map(drop))
 }
 
 async fn recompute_dirty(pool: &PgPool) -> Result<()> {
@@ -1423,18 +1481,22 @@ pub async fn pass(pool: &PgPool, net: &str) -> Result<bool> {
 /// The networks' gauges: how long each has been dirty (0 when clean), and
 /// its cumulative overflows by reason. Gauges, not counters: the values are
 /// the cluster's, read from the database by whichever replica holds the
-/// recompute job's lease.
-async fn export_network_gauges(pool: &PgPool) -> Result<()> {
-    let rows: Vec<(String, f64, f64, f64)> = sqlx::query_as(
-        "SELECT network::text,
-                CASE WHEN dirty > clean THEN coalesce(extract(epoch FROM clock_timestamp() - dirty_since), 0)::float8
+/// recompute job's lease. Return whether either network needs work.
+async fn export_network_gauges(pool: &PgPool) -> Result<bool> {
+    let rows: Vec<(String, bool, f64, f64, f64)> = sqlx::query_as(
+        "SELECT n.network::text, s.capturing AND s.built AND n.dirty > n.clean,
+                CASE WHEN n.dirty > n.clean THEN coalesce(extract(epoch FROM clock_timestamp() - n.dirty_since), 0)::float8
                      ELSE 0 END,
-                overflow_captures::float8, overflow_collections::float8
-         FROM shop.account_listing_network ORDER BY network",
+                n.overflow_captures::float8, n.overflow_collections::float8
+         FROM shop.account_listing_network n CROSS JOIN shop.account_listing_state s
+         WHERE s.singleton ORDER BY n.network",
     )
     .fetch_all(pool)
     .await?;
-    for (network, age, captures, collections) in rows {
+    let complete = rows.iter().map(|r| r.0.as_str()).eq(NETWORKS);
+    let mut owed = false;
+    for (network, dirty, age, captures, collections) in rows {
+        owed |= dirty;
         dcl_metrics::gauge!("catalyst_account_listing_dirty_age_seconds", "network" => network.clone())
             .set(age);
         dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network.clone(), "reason" => "captures")
@@ -1442,7 +1504,11 @@ async fn export_network_gauges(pool: &PgPool) -> Result<()> {
         dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network, "reason" => "collections")
             .set(collections);
     }
-    Ok(())
+    ensure!(
+        complete,
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    Ok(owed)
 }
 
 /// One pass of the index role's job. Under [`Switch::Off`], stop capture and
@@ -1516,8 +1582,9 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
     };
     // While a network is dirty the reader falls back anyway, and the rows may
     // differ from the exact reader until the recompute job's pass ends.
+    // As in mode_and_shape, the count must match NETWORKS before activation.
     let dirty: bool = sqlx::query_scalar(
-        "SELECT coalesce(bool_or(dirty > clean), false) FROM shop.account_listing_network",
+        "SELECT count(*) <> 2 OR bool_or(dirty > clean) FROM shop.account_listing_network",
     )
     .fetch_one(pool)
     .await?;
@@ -1597,20 +1664,18 @@ async fn reshape(pool: &PgPool, epoch: i64) -> Result<Option<u64>> {
     if shape.is_some_and(|shape| shape >= ROWS_VERSION) {
         return Ok(None);
     }
-    // Detached, as in `build`: a cancelled reshape drops its session lock.
-    let mut lock = pool.acquire().await?.detach();
-    let locked: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
-    )
-    .fetch_one(&mut lock)
-    .await?;
-    if !locked {
+    let Some(reshaped) = with_build_lock(pool, || reshape_locked(pool, epoch, shape)).await? else {
         tracing::info!(
             epoch,
             "Account listings: reshape skipped, a build is running"
         );
         return Ok(None);
-    }
+    };
+    Ok(reshaped)
+}
+
+/// `reshape`'s work, while it holds the build lock.
+async fn reshape_locked(pool: &PgPool, epoch: i64, shape: Option<i32>) -> Result<Option<u64>> {
     settle(pool, "reshape").await?;
     let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
         .bind(epoch)
@@ -1795,9 +1860,9 @@ async fn seller_parity(
 /// The index role's jobs on a mainnet catalogue (the Account page reads the
 /// rows there only): [`ensure`] every [`BUILD_INTERVAL`], and [`recompute`]
 /// every [`RECOMPUTE_INTERVAL`].
-pub(super) fn spawn_build(
+pub(super) fn register_build(
     state: &std::sync::Arc<super::MarketplaceState>,
-    jobs: &crate::jobs::Jobs,
+    group: &mut crate::jobs::PeriodicGroup<'_>,
 ) {
     if state.settings.catalogue() != super::nft_index::Catalogue::Mainnet {
         return;
@@ -1805,7 +1870,7 @@ pub(super) fn spawn_build(
     let switch = state.settings.market.indexes.account_listings;
     let pool = state.pool.clone();
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-build",
         crate::jobs::PeriodicCfg::every(BUILD_INTERVAL)
             .with_jitter(Duration::from_secs(60))
@@ -1815,7 +1880,7 @@ pub(super) fn spawn_build(
             async move { ensure(&state, switch).await }
         },
     );
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-recompute",
         crate::jobs::PeriodicCfg::every(RECOMPUTE_INTERVAL)
             .with_error_backoff(Duration::from_secs(60)),

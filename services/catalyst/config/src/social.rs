@@ -513,6 +513,14 @@ pub struct SocialConfig {
     #[arg(long, env = "LIVEKIT_ALLOW_DEV_CREDS", default_value_t = false, action = clap::ArgAction::Set)]
     pub livekit_allow_dev_creds: bool,
 
+    /// Executable used to forward public Cast media into separate audience rooms.
+    #[arg(long, env = "CAST_RELAY_BIN")]
+    pub cast_relay_bin: Option<String>,
+
+    /// Maximum number of simultaneous Cast media relays on this node.
+    #[arg(long, env = "CAST_MAX_RELAYS", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
+    pub cast_max_relays: u32,
+
     /// The `cast-bot` binary each Cast presentation runs (services/catalyst/cast-bot);
     /// unset answers 503 on `/cast-presenter-service/presentations`.
     #[arg(long, env = "CAST_BOT_BIN")]
@@ -777,8 +785,9 @@ pub struct SocialConfig {
         default_value_t = 0
     )]
     pub notifications_broadcast_horizon_days: u64,
-    /// Pending notification emails idle this long end skipped as expired (default 7 days;
+    /// Notification emails still pending this long after their notice end skipped as expired (default 7 days;
     /// `0` never expires while SIGNING_KEY is set, other values below an hour are raised to an hour).
+    /// Event reminders end after 30 minutes whatever this says.
     #[arg(
         long,
         env = "NOTIFICATION_DELIVERY_MAX_AGE_SECS",
@@ -996,6 +1005,15 @@ pub struct SocialConfig {
     /// worker runs one renderer at a time; more capacity is more workers.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_BATCH", default_value_t = 8)]
     pub profile_images_render_batch: u64,
+
+    /// How many consecutive jobs a Bevy process can draw with a batch of one.
+    /// Zero and one start a fresh process for every job. Values above eight use eight.
+    #[arg(
+        long,
+        env = "PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS",
+        default_value_t = 1
+    )]
+    pub profile_images_render_jobs_per_process: u64,
 
     /// Empty = `<cache dir>/.render-tmp`.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_WORKDIR", default_value = "")]
@@ -1220,6 +1238,21 @@ mod tests {
             let set = social(&[("CAST_PRESENTER_PUBLIC_URL", blank)]).unwrap();
             assert_eq!(Config::non_empty(&set.cast_presenter_public_url), None);
         }
+    }
+
+    #[test]
+    fn cast_relay_capacity_is_bounded_per_node() {
+        let defaults = social(&[]).unwrap();
+        assert_eq!(defaults.cast_max_relays, 8);
+        assert!(defaults.cast_relay_bin.is_none());
+        let custom = social(&[
+            ("CAST_MAX_RELAYS", "3"),
+            ("CAST_RELAY_BIN", "/bin/cast-relay"),
+        ])
+        .unwrap();
+        assert_eq!(custom.cast_max_relays, 3);
+        assert_eq!(custom.cast_relay_bin.as_deref(), Some("/bin/cast-relay"));
+        assert!(social(&[("CAST_MAX_RELAYS", "0")]).is_err());
     }
 
     #[test]

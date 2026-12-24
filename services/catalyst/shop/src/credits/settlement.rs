@@ -27,7 +27,10 @@
 //!   or expired, one consumed near its MANA cap, and one its wallet cannot
 //!   cover each queue an alert (`alerts.rs`): the first two in the
 //!   settlement's transaction, the last once that rolled back.
-//! - **Revocation** ([`Revoker`], the `credits-settlement` job): the outbox
+//! - **Reporting** (`credits-settlement-report` in expiry dispatch): one
+//!   leased writer publishes the settlement gauges and checks daily for
+//!   stale processing orders, even when no revoker is configured.
+//! - **Revocation** ([`Revoker`], `credits-settlement` in `transaction-reconciliation`): the outbox
 //!   `credits.revocations` is drained with `revokeCredits(bytes32[])` from
 //!   the `CREDITS_REVOKER_KEY_FILE` signer when one is configured. Each
 //!   transaction is signed and recorded (`pending` to `sent`, with its hash
@@ -36,7 +39,9 @@
 //!   receipt re-sends its recorded bytes; one that can never mine (two dead
 //!   looks ten minutes apart) returns to `pending` and is signed again.
 //!   Every later write is fenced on the status and hash the pass read, so a
-//!   stale pass cannot move a row backwards or overwrite its outcome.
+//!   stale pass cannot move a row backwards or overwrite its outcome. A
+//!   `pending` row is retried until its credit expires, then closed `failed`
+//!   ([`close_expired`]): an expired credit can no longer be spent.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -57,7 +62,7 @@ use super::store::{Credits, now};
 use crate::evm::chain::ChainComponent;
 use crate::evm::errors::ApiError as SendError;
 use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
-use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{JobContext, Jobs, PeriodicCfg, PeriodicGroup};
 use crate::policy_entry::EXECUTOR_EXECUTE_SELECTOR;
 use crate::shared::cache::TtlMap;
 use crate::shared::writes::{PassGate, WRITES_DISABLED_MESSAGE};
@@ -69,6 +74,7 @@ pub const GATE_TTL: Duration = Duration::from_secs(60);
 pub const JOB_NAME: &str = "credits-settlement";
 /// Revocations one pass drives at most.
 const REVOCATIONS_PER_PASS: i64 = 20;
+/// Failures after which a `sent` row leaves the sweep. A `pending` one stays until its credit expires.
 const REVOCATION_MAX_ATTEMPTS: i32 = 10;
 const REVOCATION_GAS_CAP: u64 = 300_000;
 /// How far apart two dead looks at a recorded revocation must be before the
@@ -1267,6 +1273,19 @@ pub struct RevocationOutcome {
     pub errors: usize,
     /// Recorded sends that can never mine, returned to `pending` to be signed again.
     pub released: usize,
+    /// Rows with nothing to do yet: a send waiting for its receipt.
+    pub waiting: usize,
+    /// `pending` rows closed because their credit expired after they were queued.
+    pub expired: usize,
+}
+
+impl RevocationOutcome {
+    /// Every row the pass drove failed, as while the RPC is down. A recorded send the node
+    /// refuses to take again (a revoker without funds) counts as waiting, not as failed.
+    pub(super) fn all_failed(&self) -> bool {
+        self.errors > 0
+            && self.sent + self.confirmed + self.failed + self.released + self.waiting == 0
+    }
 }
 
 /// One unfinished `credits.revocations` row as a pass read it.
@@ -1345,6 +1364,15 @@ impl Revoker {
     /// `sent` row; every chain call runs with no transaction open.
     pub async fn run_pass(&self, ctx: Option<&JobContext>) -> Result<RevocationOutcome, ApiError> {
         let mut outcome = RevocationOutcome::default();
+        // Upkeep: its failure must not hold back the revocations that still count.
+        match close_expired(&self.credits.pool, self.chain_id).await {
+            Ok(closed) => {
+                outcome.expired = closed;
+                // Counted now: the pass can still fail, and these rows are not closed again.
+                metrics::revocations_expired(closed);
+            }
+            Err(e) => tracing::warn!(error = %e, "closing expired credit revocations failed"),
+        }
         let rows = revocation_batch(&self.credits.pool, self.chain_id).await?;
         for r in rows {
             if ctx.is_some_and(|c| c.is_cancelled()) {
@@ -1356,13 +1384,18 @@ impl Revoker {
                 RevocationStep::Failed => outcome.failed += 1,
                 RevocationStep::Error => outcome.errors += 1,
                 RevocationStep::Released => outcome.released += 1,
-                RevocationStep::Nothing => {}
+                RevocationStep::Nothing => outcome.waiting += 1,
             }
         }
         if let Some(ctx) = ctx {
             ctx.progress(format!(
-                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released",
-                outcome.sent, outcome.confirmed, outcome.failed, outcome.errors, outcome.released
+                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released, {} expired",
+                outcome.sent,
+                outcome.confirmed,
+                outcome.failed,
+                outcome.errors,
+                outcome.released,
+                outcome.expired
             ));
         }
         Ok(outcome)
@@ -1582,8 +1615,7 @@ impl Revoker {
     /// Notes a failure before anything was recorded, on a row still `pending`.
     async fn note_pending_error(&self, credit_hash: &str, error: &str) -> Result<(), ApiError> {
         sqlx::query(
-            "UPDATE credits.revocations SET last_error = $2, attempts = attempts + 1, \
-                 updated_at = timezone('UTC', now()) \
+            "UPDATE credits.revocations SET last_error = $2, updated_at = timezone('UTC', now()) \
              WHERE credit_hash = $1 AND status = 'pending'",
         )
         .bind(credit_hash)
@@ -1617,9 +1649,26 @@ impl Revoker {
     }
 }
 
+/// Closes as `failed` every `pending` row whose credit has expired: nothing is left to revoke.
+/// Answers how many were queued while their credit could still be spent.
+async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
+    let in_time: Vec<bool> = sqlx::query_scalar(
+        "UPDATE credits.revocations r SET status = 'failed', updated_at = timezone('UTC', now()), \
+             last_error = concat_ws(': ', 'the credit expired before it was revoked', r.last_error) \
+         FROM credits.authorizations a \
+         WHERE r.status = 'pending' AND r.chain_id = $1 AND a.id = r.authorization_id \
+           AND a.expires_at <= timezone('UTC', now()) \
+         RETURNING r.created_at < a.expires_at",
+    )
+    .bind(chain)
+    .fetch_all(pool)
+    .await?;
+    Ok(in_time.into_iter().filter(|in_time| *in_time).count())
+}
+
 /// The record step of a revocation's broadcast: `pending` to `sent` with the
-/// signed transaction, before it is sent. `false` when the row is no longer
-/// `pending`, and then nothing may be sent.
+/// signed transaction, before it is sent, with every attempt ahead of it.
+/// `false` when the row is no longer `pending`, and then nothing may be sent.
 pub(super) async fn record_revocation_send(
     pool: &sqlx::PgPool,
     credit_hash: &str,
@@ -1628,7 +1677,7 @@ pub(super) async fn record_revocation_send(
     let res = sqlx::query(
         "UPDATE credits.revocations SET status = 'sent', tx_hash = $2, signed_tx = $3, \
              sent_at = timezone('UTC', now()), dead_seen_at = NULL, last_error = NULL, \
-             updated_at = timezone('UTC', now()) \
+             attempts = 0, updated_at = timezone('UTC', now()) \
          WHERE credit_hash = $1 AND status = 'pending'",
     )
     .bind(credit_hash)
@@ -1656,7 +1705,7 @@ pub(super) async fn release_dead_revocation(
     )
     .bind(credit_hash)
     .bind(tx_hash)
-    .bind(format!("recorded transaction {tx_hash} can never mine; signed again"))
+    .bind(format!("recorded transaction {tx_hash} can never mine"))
     .bind(f64::from(REVOCATION_DEAD_CONFIRM_SECS))
     .execute(pool)
     .await?;
@@ -1714,83 +1763,100 @@ impl StaleProcessingReport {
     }
 }
 
-/// The `credits-settlement` job runs the revocation pass every `interval`
-/// when a revoker is configured. It writes local authority, so it runs only
-/// while `OPS_WRITES_ENABLED` is on. Each pass
-/// also reports, daily, the processing orders nothing moved
-/// ([`settlement_job_pass`]).
-pub fn spawn_settlement_job(
+fn schedule(interval: Duration) -> PeriodicCfg {
+    PeriodicCfg::every(interval)
+        .with_jitter(Duration::from_secs(5))
+        .with_error_backoff(Duration::from_secs(300))
+}
+
+/// Every writer can report, including fleets that queue revocations
+/// without a sender. The report stays on the expiry dispatcher.
+pub(super) fn register_report(
     jobs: &Jobs,
     credits: Credits,
-    revoker: Option<Arc<Revoker>>,
     writes_enabled: bool,
     interval: Duration,
 ) {
     if !writes_enabled {
         tracing::info!(
-            "OPS_WRITES_ENABLED=false: the credits settlement job (revocations, processing report) is not running"
+            "OPS_WRITES_ENABLED=false: skipping credit revocations and the processing report"
         );
         return;
     }
-    if revoker.is_none() {
-        tracing::info!(
-            "CREDITS_REVOKER_KEY_FILE unset: credit revocations queue in credits.revocations and are not sent"
-        );
-    }
-    let gate = Arc::new(PassGate::new(JOB_NAME));
+    const REPORT_JOB: &str = "credits-settlement-report";
     let report = Arc::new(StaleProcessingReport::default());
-    // The pass's gauges are cleared when the lease they were set under ends.
+    let gate = Arc::new(PassGate::new(REPORT_JOB));
     let gauges = Arc::new(metrics::LeaseGauges::settlement());
-    jobs.spawn_periodic_leased(
-        JOB_NAME,
-        PeriodicCfg::every(interval)
-            .with_jitter(Duration::from_secs(5))
-            .with_error_backoff(Duration::from_secs(300)),
-        move |ctx| {
-            let credits = credits.clone();
-            let revoker = revoker.clone();
-            let gate = gate.clone();
-            let report = report.clone();
-            gauges.arm(&ctx.cancel);
-            async move {
-                settlement_job_pass(
-                    &credits,
-                    revoker.as_deref(),
-                    &gate,
-                    writes_enabled,
-                    Some(&ctx),
-                    &report,
-                )
+    let shutdown = jobs.root_token();
+    // Both reads share the dispatcher's 60 s deadline. A timeout leaves
+    // an unfinished daily count due for the next report pass.
+    jobs.register_expiry(REPORT_JOB, schedule(interval), move |ctx| {
+        let credits = credits.clone();
+        let report = report.clone();
+        let gate = gate.clone();
+        // The dispatcher cancels the child token after every pass. A
+        // snapshot belongs to the whole lease (or the unleased process).
+        gauges.arm(
+            ctx.lease()
+                .map_or(&shutdown, crate::jobs::LeaseControl::lost),
+        );
+        async move {
+            settlement_job_pass(&credits, &gate, writes_enabled, Some(&ctx), &report)
                 .await
                 .map(|_| ())
-            }
-        },
-    );
+        }
+    });
 }
 
-/// One pass of the settlement job: [`settlement_pass`], then the daily
-/// report. The report only reads, so a pass whose revocations failed still runs it: an order stuck processing is not silenced by
-/// another failure. A pass with the switch off skips it, as it skips every
-/// write: this node does not speak for the ledger yet.
+/// Only writers with the revocation signer compete for this lease.
+pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super::State) {
+    if !state.settings.writes_enabled {
+        return;
+    }
+    let Some(revoker) = state.revoker.clone() else {
+        tracing::info!(
+            "No credits revoker configured on this replica. Revocations remain available to configured senders."
+        );
+        return;
+    };
+    // A live credit stays spendable until its revocation lands: retry within a minute.
+    let cfg = schedule(state.settings.checkout_worker_interval)
+        .with_error_backoff(Duration::from_secs(60));
+    group.register(JOB_NAME, cfg, move |ctx| {
+        let revoker = revoker.clone();
+        async move {
+            let outcome = revoker
+                .run_pass(Some(&ctx))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            metrics::revocations(&outcome);
+            anyhow::ensure!(
+                !outcome.all_failed(),
+                "all {} revocations failed; see credits.revocations.last_error",
+                outcome.errors
+            );
+            Ok(())
+        }
+    });
+}
+
+/// Keep the daily report independent of provider or gauge read failures.
 pub(super) async fn settlement_job_pass(
     credits: &Credits,
-    revoker: Option<&Revoker>,
     gate: &PassGate,
     writes_enabled: bool,
     ctx: Option<&JobContext>,
     report: &StaleProcessingReport,
 ) -> anyhow::Result<bool> {
-    let ran = settlement_pass(credits, revoker, gate, writes_enabled, ctx).await;
+    let ran = settlement_pass(credits, gate, writes_enabled, ctx).await;
     if !matches!(ran, Ok(false)) {
         report.run(credits, REPORT_STALE_PROCESSING_EVERY).await;
     }
     ran
 }
 
-/// One settlement pass; `false` when the switch is off and nothing was written.
 pub(super) async fn settlement_pass(
     credits: &Credits,
-    revoker: Option<&Revoker>,
     gate: &PassGate,
     writes_enabled: bool,
     ctx: Option<&JobContext>,
@@ -1801,24 +1867,12 @@ pub(super) async fn settlement_pass(
         }
         return Ok(false);
     }
-    let revoked = match revoker {
-        Some(revoker) => Some(revoker.run_pass(ctx).await),
-        None => None,
-    };
-    if let Some(Ok(outcome)) = &revoked {
-        metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
-    }
-    // The settlement gauges, from one read per pass, taken whatever the
-    // revoker did (an RPC outage is when pending revocations matter); a
-    // failed read leaves them as they were and never fails the pass.
     match metrics::Snapshot::read(credits).await {
-        Ok(snapshot) => snapshot.record(),
+        Ok(snapshot) if !ctx.is_some_and(JobContext::is_cancelled) => snapshot.record(),
+        Ok(_) => return Ok(false),
         Err(e) => {
             tracing::warn!(error = %e, "credits metrics snapshot failed; gauges keep their last values")
         }
-    }
-    if let Some(Err(e)) = revoked {
-        return Err(anyhow::anyhow!("{e}"));
     }
     Ok(true)
 }
@@ -2075,6 +2129,11 @@ async fn revocation_batch(
     pool: &sqlx::PgPool,
     chain: i64,
 ) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2))"
+    ).bind(chain).bind(REVOCATION_MAX_ATTEMPTS).fetch_one(pool).await? {
+        return Ok(Vec::new());
+    }
     let mut sweep = crate::worker_progress::Sweep::begin(pool, "credit_revocations", chain).await?;
     let mut rows = Vec::new();
     for _ in 0..2 {
@@ -2083,11 +2142,11 @@ async fn revocation_batch(
             sweep.started_at = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
                 .fetch_one(&mut *sweep.tx)
                 .await?;
-            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND created_at <= $3")
+            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND created_at <= $3")
                 .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(sweep.started_at).fetch_one(&mut *sweep.tx).await?;
             sweep.key_ceiling = vec![upper.unwrap_or_default()];
         }
-        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
+        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
             .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(&sweep.key_position[0]).bind(&sweep.key_ceiling[0]).bind(REVOCATIONS_PER_PASS).bind(sweep.started_at)
             .fetch_all(&mut *sweep.tx).await?;
         if let Some(last) = rows.last() {
@@ -2110,6 +2169,9 @@ mod progress_tests {
             return;
         };
         sqlx::query("INSERT INTO credits.revocations (credit_hash, authorization_id, chain_id, contract, reason, status, tx_hash) SELECT '0x' || lpad(to_hex(n * 100), 64, '0'), n::text, 137, '0x0000000000000000000000000000000000000001', 'test', 'sent', CASE WHEN n = 21 THEN 'ready' ELSE 'pending' END FROM generate_series(1, 21) n").execute(&db.pool).await.unwrap();
+        assert!(revocation_batch(&db.pool, 1).await.unwrap().is_empty());
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM shop.worker_progress WHERE worker='credit_revocations' AND scope=1)")
+            .fetch_one(&db.pool).await.unwrap());
         let first = revocation_batch(&db.pool, 137).await.unwrap();
         assert_eq!(first.len(), 20);
         assert!(

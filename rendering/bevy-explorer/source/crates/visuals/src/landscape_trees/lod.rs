@@ -16,7 +16,10 @@
 use bevy::{
     pbr::NotShadowCaster, platform::collections::HashMap, prelude::*, render::view::VisibilityRange,
 };
-use common::structs::{PrimaryCamera, PLAYER_CAMERA_FOV};
+use common::{
+    lod::{self, DEFAULT_LOD_BIAS},
+    structs::{PrimaryCamera, PLAYER_CAMERA_FOV},
+};
 use scene_material::imposter_light::LitImposter;
 
 use super::{
@@ -33,10 +36,6 @@ pub(crate) enum Lod {
     /// The model and its impostor, around the model's switch.
     Both,
 }
-
-/// The reference's quality bias at its middle preset (its three are 0.75, 1 and 1.25): the screen
-/// heights apply as they are.
-pub(crate) const LOD_BIAS: f32 = 1.0;
 
 /// How far the camera moves, in metres, before the classes are worked out again. At the nearest
 /// switch (a small bush, about 30 m out) a step moves the switch by about 3%.
@@ -173,29 +172,33 @@ pub(crate) fn impostor_height(prototype: usize) -> Option<f32> {
 
 /// The class of a prototype's instance that covers `screen_height` of the view.
 pub(crate) fn lod_for(prototype: usize, screen_height: f32) -> Lod {
-    if screen_height >= PROTOTYPES[prototype].lod.mesh {
-        Lod::Mesh
-    } else if impostor_height(prototype).is_some_and(|impostor| screen_height >= impostor) {
-        Lod::Impostor
-    } else {
-        Lod::Culled
+    let thresholds =
+        std::iter::once(PROTOTYPES[prototype].lod.mesh).chain(impostor_height(prototype));
+    match lod::level_index(screen_height, thresholds) {
+        0 => Lod::Mesh,
+        1 if impostor_height(prototype).is_some() => Lod::Impostor,
+        _ => Lod::Culled,
     }
 }
 
-/// The vertical field of view screen heights are measured under, whatever the camera's zoom: the
-/// reference scales its bias by the zoom so that it cancels out.
-pub(crate) const REFERENCE_FOV: f32 = PLAYER_CAMERA_FOV;
-
-/// The share of the view's height that a prototype's group covers at `scale`, `distance` metres
-/// from the camera, as the reference measures it.
+/// Fraction of view height covered by this scaled prototype at a distance in metres.
+/// Use the player reference FOV so zoom leaves switches fixed (see decisions.md).
 pub(crate) fn screen_height(prototype: usize, scale: f32, distance: f32) -> f32 {
-    let size = PROTOTYPES[prototype].lod.size * scale;
-    size * 0.5 / (distance.max(1e-3) * (REFERENCE_FOV * 0.5).tan()) * LOD_BIAS
+    lod::screen_height(
+        PROTOTYPES[prototype].lod.size * scale,
+        distance,
+        PLAYER_CAMERA_FOV,
+        DEFAULT_LOD_BIAS,
+    )
 }
 
-/// The distance at which a prototype at scale 1 covers `height` of the view.
+/// Distance in metres at which a scale-1 prototype covers this fraction of the view.
 pub(crate) fn switch_distance(prototype: usize, height: f32) -> f32 {
-    PROTOTYPES[prototype].lod.size * 0.5 * LOD_BIAS / (height * (REFERENCE_FOV * 0.5).tan())
+    lod::projected_size(
+        PROTOTYPES[prototype].lod.size,
+        PLAYER_CAMERA_FOV,
+        DEFAULT_LOD_BIAS,
+    ) / height
 }
 
 /// The impostor scale nearest to `scale`.

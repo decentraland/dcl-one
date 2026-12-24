@@ -9,7 +9,8 @@ use axum::http::{HeaderMap, Method};
 use sqlx::Row;
 
 use super::rows::{
-    INTERACTIONS_JOIN, place_columns, row_to_place, viewer_columns, world_thumbnail_key,
+    INTERACTIONS_JOIN, VISITS_JOIN, place_columns, row_to_place, viewer_columns,
+    world_thumbnail_key,
 };
 use super::{PlaceRow, PlacesComponent};
 use crate::SharedState;
@@ -87,6 +88,8 @@ impl PlacesComponent {
         let binding = super::scene_identity::BOUND_WORLD_SCENE_FROM;
         let local = super::scene_identity::LOCAL_WORLD_SCENE;
         let valid_parcels = VALID_PARCELS;
+        let title_chars = super::derive::MAX_TITLE_CHARS;
+        let description_chars = super::derive::MAX_DESCRIPTION_CHARS;
         let parent_visibility = PARENT_VISIBILITY;
         let copied_world_parent = self.copied_world_parent_sql();
         let content_parameter = format!("${content_index}");
@@ -94,8 +97,8 @@ impl PlacesComponent {
             r#"
     SELECT p.identity::text AS id, p.identity AS place_identity,
            COALESCE(s.entity #>> '{{metadata,scene,base}}', '') AS base_position,
-           COALESCE(NULLIF(btrim(s.entity #>> '{{metadata,display,title}}'), ''), w.title) AS title,
-           COALESCE(s.entity #>> '{{metadata,display,description}}', w.description) AS description,
+           left(COALESCE(NULLIF(btrim(s.entity #>> '{{metadata,display,title}}'), ''), w.title), {title_chars}) AS title,
+           left(COALESCE(s.entity #>> '{{metadata,display,description}}', w.description), {description_chars}) AS description,
            w.owner AS creator_address,
            COALESCE(m.content_rating, wm.content_rating, w.content_rating) AS content_rating,
            COALESCE(w.categories, '{{}}') AS categories,
@@ -262,7 +265,7 @@ impl PlacesComponent {
             .collect();
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = ANY($1){}",
+            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} {VISITS_JOIN} WHERE place_identity = ANY($1){}",
             place_columns(),
             viewer_columns(2),
             if local_only { " AND local" } else { "" }
@@ -292,7 +295,7 @@ impl PlacesComponent {
         // so a concurrent retirement cannot cause a fallback to upstream.
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = $1) \
+            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} {VISITS_JOIN} WHERE place_identity = $1) \
              SELECT scene.*, p.identity::text AS canonical_id FROM explore.world_scene_place p \
              LEFT JOIN scene ON scene.id = p.identity::text WHERE p.identity = $1",
             place_columns(),
@@ -336,7 +339,7 @@ impl PlacesComponent {
         self.require_discoverable_world(&world).await?;
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE world_name = $1{}), \
+            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} {VISITS_JOIN} WHERE world_name = $1{}), \
              page AS (SELECT * FROM visible ORDER BY deployed_at DESC NULLS LAST, id LIMIT $4 OFFSET $5) \
              SELECT page.*, totals.total FROM (SELECT count(*)::bigint AS total FROM visible) totals \
              LEFT JOIN page ON true ORDER BY deployed_at DESC NULLS LAST, id",
@@ -493,6 +496,40 @@ mod tests {
             .await
             .unwrap();
         (admin, pool, database)
+    }
+
+    #[tokio::test]
+    async fn a_scene_listing_keeps_the_start_of_overlong_text() {
+        let Ok(url) = std::env::var("CATALYST_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (admin, pool, database) = fixture(&url).await;
+        let world = format!("places-{}.dcl.eth", uuid::Uuid::new_v4().simple());
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+            .bind(&world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        deploy(&pool, &world, &"t".repeat(600), &["0,0"]).await;
+        sqlx::query("UPDATE worlds.world_scenes SET entity = jsonb_set(entity::jsonb, '{metadata,display,description}', to_jsonb(repeat('d', 5000)))")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let app = crate::router(Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        )));
+        let (status, page) = get(&app, &format!("/api/worlds/{world}/scenes")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let length = |field: &str| page["data"][0][field].as_str().unwrap().len();
+        assert_eq!((length("title"), length("description")), (512, 4096));
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
     }
 
     #[tokio::test]

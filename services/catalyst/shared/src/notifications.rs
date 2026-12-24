@@ -19,8 +19,12 @@ use crate::now_utc;
 pub mod wake {
     // Preserve wire spellings across mixed-version rollouts.
     pub const DEPLOYMENT: &str = "new_deployment";
+    pub const SCENE: &str = "scene_deployment";
+    pub const MAP_INPUTS: &str = "explorer-map-inputs";
     pub const PROFILE: &str = "profile_deployment";
     pub const MODERATION: &str = "moderation_hook";
+    /// A static hint only. No approval payload or request ID crosses the channel.
+    pub const AUTH_OUTCOMES: &str = "auth-api-socket-push";
     pub const PHOTO_GOALS: &str = "photo_taken";
     pub const ROOM_EVENT: &str = "credits-room-event";
     pub const RECEIPTS: &str = "credits-receipts";
@@ -103,11 +107,24 @@ pub enum SendFailure {
     NotConfigured,
     /// No `SIGNING_KEY` for the unsubscribe links: held until one is set.
     NoSigningKey,
-    /// Transport or 5xx/429: retry later.
+    /// The provider refused the key or its sender (401/403): every send fails
+    /// alike until an operator fixes it, so a pass stops and its rows wait.
+    KeyRefused,
+    /// Not accepted (no connection, 429, 5xx): retry later.
     Transient(String),
-    /// The provider refused the message (4xx): retrying cannot help.
+    /// The message went out and no answer came back: it may have been accepted, so it ends its
+    /// row once the row has [`MAX_UNANSWERED_ATTEMPTS`] attempts.
+    Unanswered(String),
+    /// The provider refused the message (any other 4xx): retrying cannot help.
     Permanent(String),
 }
+
+/// From this attempt on, a send without an answer ends its row. Every attempt counts, also one
+/// the provider did not accept: an outage that mixes both can end a row on its first such send.
+pub const MAX_UNANSWERED_ATTEMPTS: i32 = 5;
+
+/// What [`SendFailure::KeyRefused`] reads as in a row, a job error or a response.
+pub const KEY_REFUSED: &str = "the email provider refused the key";
 
 macro_rules! emailable_consts {
     ($first:literal $(, $rest:literal)* $(,)?) => {

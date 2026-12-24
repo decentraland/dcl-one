@@ -30,9 +30,10 @@ pub(crate) const GROUND_SPLAT_METRES: u32 = 1024;
 
 /// The splat size and the ground array's layers, for the pipeline of every shader that imports
 /// `landscape_ground.wgsl`.
-pub(crate) fn ground_shader_defs() -> [ShaderDefVal; 4] {
+pub(crate) fn ground_shader_defs() -> [ShaderDefVal; 5] {
     [
         ShaderDefVal::UInt("GROUND_SPLAT_METRES".to_owned(), GROUND_SPLAT_METRES),
+        ShaderDefVal::UInt("GROUND_LAYER_SIZE".to_owned(), LAYER_SIZE.x),
         layer_def("GROUND_LAYER_SPLAT", &GROUND, SPLAT),
         layer_def("GROUND_LAYER_GROUND", &GROUND, GROUND_COLOUR),
         layer_def("GROUND_LAYER_SAND", &GROUND, SAND_COLOUR),

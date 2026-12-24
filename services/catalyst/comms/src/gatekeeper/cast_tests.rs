@@ -462,6 +462,7 @@ async fn harness_tuned(
     let livekit = Arc::new(LiveKitFixture::default());
     let (url, server) = livekit.serve().await;
     let mut settings = Settings::for_tests();
+    settings.cast_relay_bin = Some("/test/cast-relay".into());
     settings.cast2_url = "https://cast.example".into();
     let mut state = comms_state(pool.clone(), settings);
     if let Some(bans) = bans {
@@ -602,6 +603,22 @@ fn viewer_metadata() -> Value {
 
 fn claims(token: &Value) -> Value {
     crate::gatekeeper::livekit::decode_jwt_payload(token.as_str().unwrap())
+}
+
+fn audience_room(body: &Value, source: &str) -> String {
+    let room = body["roomId"].as_str().unwrap();
+    assert_ne!(room, source);
+    Uuid::parse_str(room.strip_prefix("cast-view:").unwrap()).unwrap();
+    assert_eq!(body["isolated"], true);
+    let claims = claims(&body["token"]);
+    assert_eq!(claims["video"]["room"], room);
+    assert_eq!(claims["video"]["canPublish"], false);
+    assert_eq!(claims["video"]["canPublishData"], false);
+    assert_eq!(claims["video"]["canUpdateOwnMetadata"], false);
+    assert_eq!(claims["video"]["hidden"], true);
+    assert_eq!(claims["video"]["canSubscribe"], true);
+    assert!(claims["attributes"]["dcl.worldAuthorization"].is_null());
+    room.to_string()
 }
 
 // ── pure behaviours ──
@@ -1169,26 +1186,7 @@ async fn a_world_scene_admin_gets_a_link_watchers_open_by_world_name() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["roomId"], room.room);
-    // The world authorization proof a scene join carries, for this watcher and
-    // room: the world access sweep keeps it past any earlier access edit.
-    let claims = claims(&body["token"]);
-    let proof = claims["attributes"]["dcl.worldAuthorization"]
-        .as_str()
-        .expect("a world watcher's token carries the authorization proof");
-    let authorized_after = |cutoff: chrono::NaiveDateTime| {
-        crate::gatekeeper::admission::world_mint::authorized_after(
-            &h.state.livekit.api_secret,
-            &world,
-            body["identity"].as_str().unwrap(),
-            &room.room,
-            Some(proof),
-            cutoff,
-        )
-    };
-    let now = chrono::Utc::now().naive_utc();
-    assert!(authorized_after(now - chrono::Duration::hours(1)));
-    assert!(!authorized_after(now + chrono::Duration::hours(1)));
+    audience_room(&body, &room.room);
 }
 
 #[tokio::test]
@@ -1437,10 +1435,39 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["roomId"], scene.room);
+    let audience = audience_room(&body, &scene.room);
+    assert_eq!(
+        crate::gatekeeper::streaming::cast::audience_rooms(
+            &pool,
+            std::slice::from_ref(&scene.room)
+        )
+        .await
+        .unwrap(),
+        std::slice::from_ref(&audience)
+    );
     assert_eq!(body["placeName"], "Cast Plaza");
     let identity = body["identity"].as_str().unwrap();
-    assert!(identity.starts_with(&format!("watch:{}:", scene.room)));
+    assert!(identity.starts_with(&format!("watch:{audience}:")));
+    let suffix = identity.rsplit(':').next().unwrap();
+    assert!(Uuid::parse_str(suffix).is_ok());
+    // The display name and repeated requests cannot create extra live sessions.
+    let other = random_key();
+    for signer in [&key, &other] {
+        let (status, next) = h
+            .signed(
+                signer,
+                "POST",
+                "/cast/watcher-token",
+                &viewer_metadata(),
+                Some(json!({"location": scene.parcel, "identity": "Another name"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{next}");
+        assert_eq!(
+            next["identity"] == identity,
+            address_of(signer) == address_of(&key)
+        );
+    }
     let claims = claims(&body["token"]);
     assert_eq!(claims["sub"], identity);
     assert_eq!(claims["name"], "Viewer #1");
@@ -1451,13 +1478,13 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
         // JSON.stringify's insertion order.
         format!(
             r#"{{"role":"watcher","displayName":"Viewer #1","roomId":"{}"}}"#,
-            scene.room
+            audience
         )
     );
     assert_eq!(claims["video"]["canPublish"], false);
     assert_eq!(claims["video"]["canSubscribe"], true);
     assert_eq!(claims["video"]["canUpdateOwnMetadata"], false);
-    assert_eq!(claims["video"]["canPublishSources"], json!(["microphone"]));
+    assert!(claims["video"]["canPublishSources"].is_null());
 
     // A world by name; a place without a title answers the world name.
     seed_access(
@@ -1477,8 +1504,12 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["roomId"], world_room.room);
+    audience_room(&body, &world_room.room);
     assert_eq!(body["placeName"], world.display());
+    assert_ne!(
+        body["identity"].as_str().unwrap().rsplit(':').next(),
+        Some(suffix)
+    );
 
     // Banned from the scene the stream runs in, on its place.
     h.state
@@ -1639,12 +1670,12 @@ async fn a_multi_scene_world_needs_the_parcel_to_watch_a_scene() {
         match count {
             1 => {
                 assert_eq!(status, StatusCode::OK, "the world's only scene: {body}");
-                assert_eq!(body["roomId"], room.room);
+                audience_room(&body, &room.room);
             }
             _ => {
                 // An old `/w/<world>` link reads the world's only keyed room.
                 assert_eq!(status, StatusCode::OK, "the only keyed room: {body}");
-                assert_eq!(body["roomId"], room.room);
+                audience_room(&body, &room.room);
                 // With a second keyed scene room, the parcel decides.
                 let other = crate::rooms::worlds_service_scene_room(
                     &world,
@@ -1673,7 +1704,7 @@ async fn a_multi_scene_world_needs_the_parcel_to_watch_a_scene() {
         }
         let (status, body) = watcher(Some("3,4")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["roomId"], room.room);
+        audience_room(&body, &room.room);
         let (status, body) = watcher(Some("9,9")).await;
         assert_eq!(
             status,
@@ -2157,6 +2188,35 @@ async fn a_stream_link_reuses_then_replaces_a_world_key_minted_before_per_scene_
 }
 
 #[tokio::test]
+async fn an_unresolvable_genesis_room_has_no_active_stream() {
+    let Some(pool) = scratch().await else { return };
+    let scene = genesis_scene();
+    seed_genesis_place(&pool, &scene, None).await;
+    seed_access(
+        &pool,
+        &scene.place_id,
+        Some("unresolvable-room"),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let h = harness(pool, None, PermissionDecision::Allowed, None).await;
+    let (status, body) = h
+        .signed(
+            &random_key(),
+            "POST",
+            "/cast/watcher-token",
+            &viewer_metadata(),
+            Some(json!({"location": scene.parcel, "identity": "viewer"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body,
+        json!({"error": format!("No active stream found for {}", scene.parcel)})
+    );
+}
+
+#[tokio::test]
 async fn an_expired_stream_asks_the_viewer_for_a_new_link() {
     let Some(pool) = scratch().await else { return };
     let scene = genesis_scene();
@@ -2427,10 +2487,9 @@ async fn scene_admins_list_promote_and_demote_presenters() {
     );
 }
 
-/// A world's access policy holds for watchers as for every other join of its
-/// scene room: a wallet the world does not admit gets no watcher token.
+/// Cast requires a public World even when the signer can enter privately.
 #[tokio::test]
-async fn a_private_worlds_cast_refuses_watchers_the_world_does_not_admit() {
+async fn only_public_worlds_admit_cast_watchers() {
     let Some(pool) = scratch().await else { return };
     let world = WorldName::parse(&format!("castprivate{}.dcl.eth", tag())).unwrap();
     seed_world(&pool, &world).await;
@@ -2452,6 +2511,57 @@ async fn a_private_worlds_cast_refuses_watchers_the_world_does_not_admit() {
     )
     .await;
     let body = json!({"location": world.display(), "identity": "viewer"});
+
+    use crate::access::{Access, AccessGrant, AccessType, WorldAdmission};
+    for admission in [
+        WorldAdmission::Unknown,
+        WorldAdmission::Blocked,
+        WorldAdmission::Open(AccessType::SharedSecret),
+        WorldAdmission::Open(AccessType::AllowList),
+        WorldAdmission::Open(AccessType::NftOwnership),
+    ] {
+        let private = harness_with(
+            pool.clone(),
+            Some(room.clone()),
+            StubPolicy {
+                admission: Some(admission),
+                access: Ok(Access::Allowed(AccessGrant::Owner)),
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+        let (status, refused) = private
+            .signed(
+                &random_key(),
+                "POST",
+                "/cast/watcher-token",
+                &viewer_metadata(),
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{admission:?}: {refused}");
+    }
+    let disabled = harness_tuned(
+        pool.clone(),
+        Some(room.clone()),
+        StubPolicy::default(),
+        None,
+        |state| {
+            state.settings.cast_relay_bin = None;
+        },
+    )
+    .await;
+    let (status, unavailable) = disabled
+        .signed(
+            &random_key(),
+            "POST",
+            "/cast/watcher-token",
+            &viewer_metadata(),
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{unavailable}");
 
     let closed = harness_with(
         pool.clone(),
@@ -2495,7 +2605,34 @@ async fn a_private_worlds_cast_refuses_watchers_the_world_does_not_admit() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{admitted}");
-    assert_eq!(admitted["roomId"], room.room);
+    let audience = audience_room(&admitted, &room.room);
+    let identity = admitted["identity"].as_str().unwrap();
+    let attrs = claims(&admitted["token"])["attributes"].clone();
+    // A still-valid token must lose admission after the World changes its policy.
+    let private = harness_with(
+        pool.clone(),
+        Some(room),
+        StubPolicy {
+            admission: Some(WorldAdmission::Open(AccessType::AllowList)),
+            access: Ok(Access::Allowed(AccessGrant::Owner)),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    for harness in [&open, &private] {
+        harness
+            .livekit
+            .rooms
+            .lock()
+            .insert(audience.clone(), "{}".into());
+    }
+    assert!(!crate::gatekeeper::streaming::cast::retires(&open.state, &audience).await);
+    assert!(crate::gatekeeper::streaming::cast::retires(&private.state, &audience).await);
+    assert_eq!(
+        participant_joins(&private, &audience, identity, attrs, "PA_private").await,
+        (StatusCode::OK, false)
+    );
 }
 
 /// A revoked or replaced streaming key stops the WebRTC publishers it admitted,
@@ -3674,6 +3811,78 @@ async fn stripped_world_realms_reach(path: &str) {
     assert_eq!(status, StatusCode::NO_CONTENT, "{metadata} {body}");
 }
 
+/// On a node with a public host, a revocation signed for a realm host the
+/// node does not serve answers 400 and keeps the key, in a world and in
+/// Genesis City, as the other verbs do; one signed for a served host revokes.
+#[tokio::test]
+async fn a_revocation_checks_the_signed_realm_host() {
+    let Some(pool) = scratch().await else { return };
+    let (world_room, world_metadata) = seeded_world_scene(&pool).await;
+    let name = world_room.realm.world().unwrap().display().to_string();
+    let (_, genesis_room, genesis_metadata) = seeded_scene(&pool).await;
+    let cases = [
+        (
+            world_room,
+            world_metadata,
+            [
+                "worlds-content-server.node.example".to_owned(),
+                format!("alias.example/world/{name}"),
+            ],
+            [
+                "worlds-content-server.example".to_owned(),
+                format!("other.example/world/{name}"),
+            ],
+        ),
+        (
+            genesis_room,
+            genesis_metadata,
+            ["node.example".to_owned(), "alias.example".to_owned()],
+            [
+                "peer.example".to_owned(),
+                "node.example.other.test".to_owned(),
+            ],
+        ),
+    ];
+    for (room, mut metadata, served, elsewhere) in cases {
+        let policy = actor_policy(&pool, &[]);
+        let tune = |state: &mut CommsState| {
+            state.policy = Arc::new(policy);
+            state.settings.realm_hosts = crate::gatekeeper::moderation::context::realm_hosts(
+                Some("https://node.example"),
+                None,
+                Some("alias.example"),
+            )
+            .unwrap();
+        };
+        let h = harness_tuned(pool.clone(), Some(room), StubPolicy::default(), None, tune).await;
+        for served in served {
+            metadata["realm"]["hostname"] = json!(served);
+            let key = stream_link(&h, KEY, &metadata).await;
+            for elsewhere in &elsewhere {
+                let mut foreign = metadata.clone();
+                foreign["realm"]["hostname"] = json!(elsewhere);
+                for method in ["DELETE", "GET", "POST", "PUT"] {
+                    let (status, body) = h
+                        .signed(KEY, method, "/scene-stream-access", &foreign, None)
+                        .await;
+                    assert_eq!(
+                        status,
+                        StatusCode::BAD_REQUEST,
+                        "{method} {foreign}: {body}"
+                    );
+                    assert_eq!(body["error"], "Signed realm is not served by this node");
+                }
+                assert!(key_is_active(&pool, &key).await, "{foreign}");
+            }
+            let (status, body) = h
+                .signed(KEY, "DELETE", "/scene-stream-access", &metadata, None)
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{metadata} {body}");
+            assert!(!key_is_active(&pool, &key).await, "{metadata}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_stream_link_takes_the_stripped_world_realm_of_unity_and_the_web() {
     stripped_world_realms_reach("/cast/generate-stream-link").await
@@ -4604,7 +4813,58 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
 
 // ── stale keys by notification ──
 
-use crate::gatekeeper::streaming::cast::{listen, recheck_notified};
+#[tokio::test]
+async fn a_failed_second_page_retains_the_full_check_without_a_new_lease() {
+    let Some(pool) = own_db().await else { return };
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let owner: crate::access::LandOperators =
+        serde_json::from_value(json!({"owner": address_of(OUTSIDER_KEY)})).unwrap();
+    let policy = StubPolicy {
+        land: Ok(Some(Arc::new(Some(owner)))),
+        ..Default::default()
+    };
+    let h = harness_with(pool.clone(), Some(room), policy, None).await;
+    let mut keys = Vec::new();
+    for place in 1..=21 {
+        keys.push(
+            seed_access(
+                &pool,
+                &format!("page-{place:02}"),
+                Some(&scene.room),
+                chrono::Duration::days(1),
+            )
+            .await,
+        );
+    }
+    // A decoding fault on the last row makes only the second page unreadable.
+    sqlx::query("ALTER TABLE social.scene_stream_access ALTER COLUMN generated_by DROP NOT NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.scene_stream_access SET generated_by=NULL WHERE place_id='page-21'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    h.state.authority_changed("");
+    assert!(h.state.recheck_authority_hints(false).await.is_err());
+    assert!(!key_is_active(&pool, &keys[19]).await, "the first page ran");
+    assert!(key_is_active(&pool, &keys[20]).await);
+
+    sqlx::query("UPDATE social.scene_stream_access SET generated_by=$1 WHERE place_id='page-21'")
+        .bind(address_of(KEY))
+        .execute(&pool)
+        .await
+        .unwrap();
+    h.state.recheck_authority_hints(false).await.unwrap();
+    assert!(
+        !key_is_active(&pool, &keys[20]).await,
+        "recovered without another hint"
+    );
+}
+
+use crate::gatekeeper::streaming::cast::{
+    AUTHORITY_CHANNELS, observe_authority_changes, recheck_notified,
+};
 
 /// A database of this test alone: a listener reads every notification of its
 /// database.
@@ -4614,13 +4874,13 @@ async fn own_db() -> Option<PgPool> {
 
 /// A running listener: the payloads it has checked, in order.
 struct Listening {
-    checked: tokio::sync::mpsc::UnboundedReceiver<String>,
-    task: tokio::task::JoinHandle<()>,
+    checked: tokio::sync::mpsc::UnboundedReceiver<sqlx::Result<String>>,
+    jobs: crate::jobs::Jobs,
 }
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        self.task.abort();
+        self.jobs.root_token().cancel();
     }
 }
 
@@ -4629,18 +4889,21 @@ impl Listening {
     /// subscription: the gatekeeper's check with the state of `h`, or none.
     async fn start(pool: &PgPool, h: Option<&Harness>) -> Self {
         let (tx, checked) = tokio::sync::mpsc::unbounded_channel();
-        let (pool, state) = (pool.clone(), h.map(|h| h.state.clone()));
-        let task = tokio::spawn(async move {
-            let (state, tx) = (&state, &tx);
-            let check = |wake: String| async move {
-                if let Some(state) = state {
-                    recheck_notified(state, &wake).await;
-                }
-                let _ = tx.send(wake);
-            };
-            listen(&pool, check).await
+        let state = h.map(|h| h.state.clone());
+        let jobs = crate::jobs::Jobs::new()
+            .with_wake_pool(pool.clone())
+            .with_hint_channels(AUTHORITY_CHANNELS);
+        observe_authority_changes(&jobs, move |wake| {
+            let (state, tx) = (state.clone(), tx.clone());
+            async move {
+                let result = match state {
+                    Some(state) => recheck_notified(&state, &wake).await,
+                    None => Ok(()),
+                };
+                let _ = tx.send(result.map(|()| wake));
+            }
         });
-        let mut listening = Self { checked, task };
+        let mut listening = Self { checked, jobs };
         assert_eq!(listening.next().await, "", "the pass of the subscription");
         listening
     }
@@ -4648,7 +4911,10 @@ impl Listening {
     /// The next payload checked: a write is checked within this bound.
     async fn next(&mut self) -> String {
         let next = tokio::time::timeout(std::time::Duration::from_secs(3), self.checked.recv());
-        next.await.expect("no check within 3 s").unwrap()
+        next.await
+            .expect("no check within 3 s")
+            .expect("listener closed")
+            .expect("stream key recheck failed")
     }
 }
 
@@ -4834,8 +5100,23 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let wallet = Address::parse(&address_of(&key)).unwrap();
-        watchers.push((wallet, body["identity"].as_str().unwrap().to_owned()));
+        watchers.push((
+            wallet,
+            body["identity"].as_str().unwrap().to_owned(),
+            audience_room(&body, &room),
+        ));
     }
+    let audience = &watchers[0].2;
+    assert_eq!(
+        participant_joins(&h, audience, "stream:cast-relay", json!({}), "PA_relay").await,
+        (StatusCode::OK, true)
+    );
+    let legacy = format!("watch:{room}:{}", Uuid::new_v4());
+    let attributes = json!({"dcl.castWatcher": watchers[0].0.as_str()});
+    assert_eq!(
+        participant_joins(&h, &room, &legacy, attributes, "PA_legacy").await,
+        (StatusCode::OK, false)
+    );
     let moderation = &h.state.moderation;
     moderation
         .create_ban(CreateBan {
@@ -4852,12 +5133,12 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
         .scene_ban(&scene.id, &watchers[2].0, &wallet(), &[], "Scene", None)
         .await
         .unwrap();
-    for ((wallet, identity), stays) in watchers.iter().zip([true, false, false]) {
+    for ((wallet, identity, audience), stays) in watchers.iter().zip([true, false, false]) {
         // Each SID is a new physical session, despite the equal emission second.
         for sid in ["PA_b", "PA_a"] {
             let attributes = json!({"dcl.castWatcher": wallet.as_str()});
             assert_eq!(
-                participant_joins(&h, &room, identity, attributes, sid).await,
+                participant_joins(&h, audience, identity, attributes, sid).await,
                 (StatusCode::OK, stays),
                 "{identity} {sid}"
             );
@@ -5503,6 +5784,124 @@ async fn legacy_join_requires_established_binding_and_leave_keeps_exact_binding(
 }
 
 #[tokio::test]
+async fn room_recovery_on_readers_registers_each_handler_once_with_and_without_leases() {
+    use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, standby_cleanup_jobs};
+    use crate::jobs::{Jobs, LeaseSettings};
+    use std::time::Duration;
+
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    for livekit in [false, true] {
+        let h = harness_tuned(pool.clone(), None, projection_policy(), None, |state| {
+            state.livekit.configured = livekit;
+        })
+        .await;
+        for leased in [false, true] {
+            let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+            let _local = dcl_metrics::set_default_local_recorder(&recorder);
+            let jobs = if leased {
+                let settings =
+                    LeaseSettings::from_millis(Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+                Jobs::with_leases(pool.clone(), settings)
+            } else {
+                Jobs::new()
+            }
+            .with_fleet_jobs(false)
+            .with_standby_jobs(standby_cleanup_jobs(false))
+            .with_first_pass_now(true);
+            h.state.spawn_presence_recovery(&jobs);
+            jobs.start_expiry_dispatcher();
+
+            let tasks = || {
+                jobs.report()
+                    .into_iter()
+                    .filter(|job| job.name != "job-leases")
+            };
+            let mut expected = [
+                "comms-occupancy-recovery",
+                if livekit {
+                    "comms-room-recovery"
+                } else {
+                    "comms-webhook-recovery"
+                },
+                if leased {
+                    "expiry-dispatch"
+                } else {
+                    WEBHOOK_COMPACTION_JOB
+                },
+            ];
+            let mut names = tasks().map(|job| job.name).collect::<Vec<_>>();
+            names.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(names, expected);
+            assert!(tasks().all(|job| !job.fleet_wide));
+            let mut handlers = jobs.group_reports();
+            if livekit {
+                handlers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                assert_eq!(
+                    handlers
+                        .iter()
+                        .map(|job| job.name.as_str())
+                        .collect::<Vec<_>>(),
+                    [
+                        "comms-room-inventory",
+                        "comms-room-metadata",
+                        "comms-webhook-recovery"
+                    ]
+                );
+                assert!(handlers.iter().all(|job| !job.fleet_wide));
+            } else {
+                assert!(handlers.is_empty());
+            }
+            if leased {
+                assert_eq!(jobs.expiry_names(), [WEBHOOK_COMPACTION_JOB]);
+                assert!(jobs.expiry_reports().iter().all(|op| op.fleet_wide));
+            } else {
+                assert!(jobs.expiry_names().is_empty());
+            }
+
+            let reports = || {
+                tasks()
+                    .chain(jobs.group_reports())
+                    .chain(jobs.expiry_reports())
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while reports().any(|op| op.passes == 0) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let metrics = recorder.handle().render();
+            assert!(!metrics.contains("comms_webhook_receipts"));
+            assert!(!metrics.contains("comms_webhook_budget_sample_ok"));
+            for op in reports() {
+                assert!(op.progress.is_some(), "{op:?}");
+                assert!(op.last_error.is_none(), "{op:?}");
+                // Dispatchers and the occupancy loop have no periodic worker metric.
+                let worker = format!("worker=\"{}\"", op.name);
+                assert_eq!(
+                    metrics.contains(&worker),
+                    !matches!(
+                        op.name.as_str(),
+                        "comms-occupancy-recovery" | "comms-room-recovery" | "expiry-dispatch"
+                    ),
+                    "{op:?}"
+                );
+            }
+            // Occupancy lists rooms before and after the roster scan. Only
+            // configured replicas also run the room metadata inventory.
+            assert_eq!(
+                h.livekit.full_inventory_calls.swap(0, Ordering::SeqCst),
+                2 + usize::from(livekit)
+            );
+            assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_rpc() {
     use crate::gatekeeper::room_metadata as metadata;
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -5600,12 +5999,6 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
         .with_first_pass_now(true);
     let began = std::time::Instant::now();
     metadata::spawn_recovery(&h.state, &jobs);
-    let tasks = jobs.report();
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].name, "comms-room-recovery");
-    assert!(!tasks[0].fleet_wide);
-    assert_eq!(jobs.local_group_reports().len(), 2);
-    assert!(jobs.local_group_reports().iter().all(|op| !op.fleet_wide));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while h.livekit.metadata(&scene.room) != desired {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -7048,18 +7441,29 @@ async fn complete_inventory_absence_parks_then_rediscovery_repairs_but_errors_ne
     let jobs = crate::jobs::Jobs::new()
         .with_fleet_jobs(false)
         .with_first_pass_now(true);
+    crate::gatekeeper::webhook::register_compaction(pool.clone(), &jobs);
     metadata::spawn_recovery(&h.state, &jobs);
+    let operations = || {
+        jobs.local_group_reports().into_iter().chain(
+            jobs.report()
+                .into_iter()
+                .filter(|job| job.name == crate::gatekeeper::WEBHOOK_COMPACTION_JOB),
+        )
+    };
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !jobs
-            .local_group_reports()
-            .iter()
-            .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
-        {
+        while operations().any(|job| job.passes == 0) {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
+    for job in operations() {
+        assert_eq!(
+            job.last_error.is_some(),
+            job.name == "comms-room-inventory",
+            "{job:?}"
+        );
+    }
     let pending: bool = sqlx::query_scalar("SELECT next_attempt_at<>'infinity'::timestamptz AND next_attempt_at>now() FROM social.room_metadata_projection WHERE room_name=$1").bind(&room).fetch_one(&pool).await.unwrap();
     assert!(pending);
     assert_eq!(

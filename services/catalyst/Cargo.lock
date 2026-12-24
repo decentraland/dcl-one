@@ -1761,6 +1761,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "web-transport-quinn",
+ "zeroize",
 ]
 
 [[package]]
@@ -1849,6 +1850,7 @@ dependencies = [
  "chrono",
  "dcl-http",
  "dcl-metrics",
+ "futures",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -1856,6 +1858,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "url",
 ]
@@ -1907,6 +1910,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.5",
  "roxmltree",
+ "rustix 1.1.6",
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
@@ -1931,6 +1935,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "web-transport-quinn",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -2116,6 +2121,8 @@ name = "catalyst-fed"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "catalyst-jobs",
+ "chrono",
  "dcl-auth",
  "hex",
  "rand 0.10.4",
@@ -2124,6 +2131,7 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -2184,6 +2192,7 @@ dependencies = [
  "dcl-metrics",
  "getrandom 0.4.4",
  "livekit",
+ "livekit-signaling",
  "prost",
  "prost-build",
  "protox",

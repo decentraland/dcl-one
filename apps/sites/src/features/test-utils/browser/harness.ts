@@ -91,6 +91,9 @@ export function browserPage(
         root,
         appType: "custom",
         logLevel: "error",
+        // Shared libraries also need the host's scoped Noble resolver. Global
+        // dedupe would override the versions used by third-party dependencies.
+        plugins: host?.config.plugins?.filter(plugin => plugin && "name" in plugin && plugin.name === "library-noble"),
         resolve: { alias: host?.config.resolve?.alias, dedupe: ["react", "react-dom", ...dedupe] },
         optimizeDeps: { noDiscovery: true, include: ["react", "react-dom", "react-dom/client", "react/jsx-dev-runtime", ...prebundle] },
         server: {

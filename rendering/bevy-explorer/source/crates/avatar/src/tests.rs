@@ -77,7 +77,7 @@ fn a_removed_selection_releases_the_avatars_downloads() {
 }
 
 /// The resources `file_emote_downloads` reads, with no emote pointer resolved.
-fn app_with_emote_downloads() -> App {
+pub(crate) fn app_with_emote_downloads() -> App {
     emote_downloads_app(App::new())
 }
 
@@ -85,7 +85,9 @@ fn emote_downloads_app(app: App) -> App {
     let mut app = render_avatar_app(app);
     app.init_asset::<Collectible<Emote>>()
         .init_asset::<CollectibleData<Emote>>()
-        .init_resource::<Collectibles<Emote>>();
+        .init_resource::<Collectibles<Emote>>()
+        // `file_emote_downloads` reads the graphs' asset events
+        .init_asset::<AnimationGraph>();
     app
 }
 
@@ -149,7 +151,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = collectibles::BASE_MALE_BODY_SHAPE;
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.
@@ -1292,6 +1294,7 @@ fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
         .init_asset::<SceneMaterial>()
         .init_asset::<MaskMaterial>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<SkinnedMeshInverseBindposes>()
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
@@ -2598,7 +2601,7 @@ fn playing_props(world: &mut World, body: Entity) -> Vec<Entity> {
 }
 
 /// Whether the body runs `urn`'s clip as its main animation.
-fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
+pub(crate) fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
     let node = world
         .get::<common::structs::Clips>(body)
         .and_then(|clips| clips.named.get(urn.as_str()))

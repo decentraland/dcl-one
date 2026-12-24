@@ -160,8 +160,9 @@ if the room still shows the speaker muted. A later mute or a demotion takes effe
 - The Creator Hub Admin Toolkit (Cast, live stream, scene admins and bans) calls the realm's own
   deployment: under a non-Decentraland realm's origin, `<origin>/comms-gatekeeper/...` and
   `<origin>/cast-presenter-service/presentations`; on a `decentraland.org`, `.zone` or `.today`
-  realm, upstream's per-service hosts (`serviceUrl` in
-  `apps/creator-hub/packages/asset-packs/src/admin-toolkit-ui/fetch-utils.ts`).
+  realm, upstream's per-service hosts. Cast and live stream use `serviceUrl` in
+  `library/js-sdk-toolchain/packages/@dcl/sdk/src/cast/machine.ts`. Scene admins and bans use
+  `serviceUrl` in `apps/creator-hub/packages/asset-packs/src/admin-toolkit-ui/fetch-utils.ts`.
 
 ## Backlog
 
@@ -217,6 +218,7 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - PDFs render with hayro, not pdfjs: pixels differ, and annotation appearance streams are not drawn.
    - `ws://` LiveKit URLs are accepted on loopback hosts.
    - The SSRF resolver reads the hosts file.
+   - `GET /status` answers `{"active": bool}`: whether a bot holds a slot. Upstream has no such route.
    - A composing session keeps the `presentation` track, which upstream drops, for the clients that
      show it ([ADR](../../../../../../docs/adr/2026-11-20-cast-client-composition.md)), and encodes
      a slide's picture before it pushes the frame.

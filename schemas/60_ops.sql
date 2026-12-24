@@ -43,6 +43,15 @@ CREATE TABLE ops.process_jobs (
 );
 CREATE INDEX process_jobs_sampled_at_idx ON ops.process_jobs (sampled_at);
 
+-- The methods the EVM relay forwards (`ops::rpc`). NULL: the build's own list.
+CREATE TABLE ops.rpc_methods (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    methods text[] CHECK (cardinality(methods) <= 256),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO ops.rpc_methods (singleton) VALUES (true);
+
 -- The fencing generation of each fleet job lease (`catalyst-jobs`, `Leases`).
 -- The process that takes a lease raises `generation` on the session holding
 -- the lease's advisory lock; a transaction of a pass run under that lease
@@ -462,8 +471,8 @@ CREATE TABLE credits.stripe_events (
 
 -- One row per pack purchase or Credits order: a PaymentIntent (`method` =
 -- 'card', the intent flow), a Checkout Session (`order_id` +
--- `stripe_checkout_session`, the explorer's order flow) or a MANA top-up
--- (`method` = 'mana', no Stripe columns). `credits` and `amount_cents` are
+-- `stripe_checkout_session`, the explorer's order flow) or a historical
+-- payment in MANA (`method` = 'mana'). `credits` and `amount_cents` are
 -- captured at creation and the webhook grants from THIS row, never from the
 -- event's metadata. `refunded_cents` is the cumulative fiat clawed back
 -- (charge.refunded carries a cumulative figure; each event refunds the
@@ -1368,10 +1377,10 @@ CREATE TABLE ops.abgen_conversion (
     CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
 );
 
--- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER
--- BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) and the open
--- rows' count and oldest age: only the open rows are indexed, so the index is
--- the size of the backlog while sent rows accumulate.
+-- The initial check compares the earliest queued or sending deadline to
+-- the current time. The claim takes the first eligible row
+-- in index order with FOR UPDATE SKIP LOCKED. The open count and oldest age
+-- use the same index, which stays proportional to the backlog as sent rows accumulate.
 CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
     WHERE status IN ('queued', 'sending');
 -- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY

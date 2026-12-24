@@ -277,6 +277,15 @@ pub fn parse_retry_after(value: &str, now: std::time::SystemTime) -> Option<Dura
     )
 }
 
+/// [`parse_retry_after`] from now, [`MAX_RETRY_AFTER`] at most.
+pub fn capped_retry_after(value: &str) -> Option<Duration> {
+    let since_epoch = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .ok()?;
+    parse_retry_after(value, std::time::UNIX_EPOCH + since_epoch)
+        .map(|wait| wait.min(MAX_RETRY_AFTER))
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[allow(clippy::disallowed_methods)]
 mod admission_tests {
@@ -498,5 +507,20 @@ mod admission_tests {
             bounded_delay("Mon, 12 Jan 1970 13:47:10 GMT", now),
             Some(Duration::from_secs(30))
         );
+    }
+
+    #[test]
+    fn a_long_retry_after_is_capped() {
+        assert_eq!(capped_retry_after("7"), Some(Duration::from_secs(7)));
+        assert_eq!(capped_retry_after("3600"), Some(MAX_RETRY_AFTER));
+        assert_eq!(
+            capped_retry_after("Fri, 31 Dec 9999 23:59:59 GMT"),
+            Some(MAX_RETRY_AFTER)
+        );
+        assert_eq!(
+            capped_retry_after("Thu, 01 Jan 1970 00:00:00 GMT"),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(capped_retry_after("soon"), None);
     }
 }

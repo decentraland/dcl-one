@@ -27,7 +27,7 @@ let
     src = depsSrc;
     sourceRoot = depsSourceRoot;
     fetcherVersion = 4;
-    hash = "sha256-VlxmfB29gWU9NZffzOWBoZz+Q3WG0V2ulyrVJYO9g6Y=";
+    hash = "sha256-j713X+O0G3lZa7ECbcCbrAwIETsn2OHdt3sZYOjIl0A=";
   };
   pnpmDepsKey = builtins.substring 0 12
     (builtins.hashString "sha256" (fetchPnpmDeps (pnpmDepsArgs // { pname = "foundation-sites"; })).drvPath);
@@ -113,7 +113,7 @@ let
       runHook preBuild
       chmod -R u+w ..
       ln -s "$PWD/node_modules" ../node_modules
-      if grep -rIl '^version https://git-lfs.github.com/spec/v1$' ../../library/ui/apps/sites/assets ../../library/ui/assets ../../library/ui/foundations/typography/fonts; then
+      if grep -rIl '^version https://git-lfs.github.com/spec/v1$' public/whitepaper.pdf public/whitepaper2.pdf ../../library/ui/apps/sites/assets ../../library/ui/assets ../../library/ui/foundations/typography/fonts; then
         echo "Sites media or shared fonts contain Git LFS pointers. Run git lfs pull and build git+file:.?lfs=1#image-sites." >&2
         exit 1
       else

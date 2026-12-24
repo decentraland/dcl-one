@@ -334,8 +334,11 @@ deadlines and reports. A slow mount delays only its own next pass.
   their original lease names. A rolling upgrade can hand off each one
   independently between a dedicated loop and the dispatcher. The operator
   console shows each operation and its latest result alongside the parent.
+  After three failures in a row an operation gives its lease to another pod,
+  whose mount may be healthy.
   - `storage-staging-sweep` checks the last successful walk of each CID
-    tree on acquisition and schedules the earliest next walk.
+    tree on acquisition and schedules the earliest next walk. It fails while
+    a tree is unavailable, and retries after 5 seconds to 5 minutes.
   - `content-partial-uploads-cleanup` reclaims expired uploads on nodes
     taking writes, using the configured cleanup interval.
   - `worlds-partial-upload-cleanup` reclaims expired Worlds uploads at
@@ -906,7 +909,7 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | A refusal outlives a change of lease holder | `a_refused_tile_stays_refused_after_a_lease_takeover` |
 | Bake row sweep: deletes rows past their use, requeues an abandoned `baking` row | `the_sweep_deletes_only_rows_past_their_use`, `the_memory_sweep_queues_an_abandoned_bake_again` |
 | The ledger refuses a digest without a size and a size without a digest | `the_ledger_refuses_a_digest_or_a_size_alone` |
-| The bake queue arrives through the object pass, and its archive columns and primary key through step 0142 | `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_fresh_database_already_has_the_bake_queue`, `a_queue_of_the_earlier_keys_gains_the_archive_columns` |
+| The bake queue arrives through the object pass, and its archive columns and primary key through step 0145 | `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_fresh_database_already_has_the_bake_queue`, `a_queue_of_the_earlier_keys_gains_the_archive_columns` |
 | A miss on a replica without a baker is baked by the lease holder | `a_replica_miss_is_baked_by_the_leased_baker`, `a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by_both`, `a_tile_one_process_bakes_another_serves` |
 | The harvest follows no link and refuses special and oversized files without blocking; the valid siblings are published | `a_harvest_refuses_links_special_files_and_oversized_archives` |
 | Strict confinement keeps the renderer's writes in its job | `a_confined_bake_writes_only_inside_its_job` (runs only with `GENERATOR_WORK_TEST_PROTECTED_DIR` set), `strict_bake_refuses_implicit_work_or_display_wrapper` |

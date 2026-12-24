@@ -84,7 +84,7 @@ class SceneStorageModeTest(unittest.TestCase):
         server = storage_server(scene_storage())
         self.assertIn("server_name _;", server)
         names = re.findall(r"^\s*location (.+?) \{$", server, re.M)
-        self.assertEqual(names, ["/", "@scene_storage_too_large"])
+        self.assertEqual(names, ["/", "= /write", "@scene_storage_too_large"])
         self.assertNotIn("healthz", server)
 
     def test_unknown_modes_are_refused(self):
@@ -166,7 +166,8 @@ class SceneStorageClientAddressTest(unittest.TestCase):
             "Host": "$proxy_host", "X-Forwarded-Host": '""', "X-Forwarded-Proto": "http",
             "X-Forwarded-For": "$realip_remote_addr", "X-Real-IP": "$realip_remote_addr",
             "CF-Connecting-IP": "$realip_remote_addr", "True-Client-IP": '""', "Forwarded": '""',
-            "X-Catalyst-Admin-Gate": '""', "X-Dcl-Site-Error-Document": '""', "x-original-path": "$request_uri", "Upgrade": '""',
+            "X-Catalyst-Admin-Gate": '""', "X-Storage-Cache-Handoff": '""',
+            "X-Dcl-Site-Error-Document": '""', "x-original-path": "$request_uri", "Upgrade": '""',
             "Connection": '""'})
         # The full gateway sets no other header the API reads.
         public = set(re.findall(r"proxy_set_header (\S+) ", render()))

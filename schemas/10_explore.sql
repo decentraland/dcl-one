@@ -140,10 +140,8 @@ CREATE INDEX place_local_upstream_idx ON explore.place (id)
     WHERE raw->>'local' = 'true' AND origin = 'upstream';
 CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops);
 
--- No index on base_position: the destinations feed probes road_positions by
--- it (rp.position = base_position, served by road_positions_pkey), the ranking
--- CASE base_position WHEN is not sargable and PARCEL_ALIAS_SQL reads the leg;
--- the old place_base_position_idx served no statement (metrics/schema-review.md).
+-- Resolve current ownership for the requested place's pointers.
+CREATE INDEX place_visit_base_idx ON explore.place(base_position) WHERE world IS FALSE AND disabled IS FALSE;
 
 -- The default order of /api/places, /api/worlds, the map and the destinations
 -- (PlaceOrderBy::LikeScore) sorts on the recount-merged score (query.rs
@@ -417,17 +415,8 @@ CREATE TABLE explore.place_interaction_counts (
     CONSTRAINT place_interaction_counts_nonnegative CHECK (favorites >= 0 AND likes >= 0 AND dislikes >= 0)
 );
 
--- The distinct wallets this node's presence archive saw in each Genesis place
--- over the last 30 days (presence.scene_occupancy, mapped to the enabled
--- non-world place whose base position is the occupancy pointer, else to one
--- whose positions hold it). Derived: the leased `place-visits` job
--- (src/explore/places/visits.rs) recomputes the whole table hourly in one
--- statement, so a place no longer seen, deleted or disabled drops out on the
--- next pass. A row exists only for a place with at least one visitor. The read
--- column `user_visits` (src/explore/places/rows.rs place_columns) answers the
--- mirrored `user_visits`, else this count (one PK probe per row without a
--- mirrored figure), else 0. No FK to explore.place: the mirror's sweep deletes
--- places without touching this table.
+-- Kept for legacy readers and writers during rollout. New readers use
+-- explore.place_visit_totals with an exact fallback after expiry.
 CREATE TABLE explore.place_visits (
     place_id    text PRIMARY KEY,
     visits_30d  integer NOT NULL,
@@ -1269,21 +1258,15 @@ INSERT INTO explore.road_positions (position) VALUES
 
 -- ── explorer statics: satellite renders, the world manifest, event posters ─
 
--- Each row below is a keyed index into the ONE blob store
--- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>, hash-addressed and
--- immutable once landed): it names the upstream object the bytes came from,
--- when they landed (fetched_at) and when the upstream last confirmed them
--- (checked_at). No blob is ever unlinked by these writers (the store is
--- shared); a store-wide sweep must count blob_cid here as a reference.
+-- Each row below references immutable bytes in the shared blob store
+-- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>). A store-wide sweep
+-- must count every blob_cid here as a reference. Source validators and
+-- check times describe the last writer of each object.
 
--- The satellite region renders (src/explore/api/satellite.rs): one row per
--- region centre (the 17x17-parcel top-down PNG at <cx>/<cy>.png) and variant
--- ('full', or 'thumb': <cy>.t.png, sampled at zoom <= 4). Mirrored from
--- SATELLITE_MIRROR_UPSTREAM_URL/manifest.json by the `satellite` pass
--- (explore_api.mirror_passes): a row whose checked_at is at or after the
--- in-flight pass's started_at was done by that pass (the resume cursor); a
--- complete pass deletes the regions its manifest no longer lists. The PK
--- serves the per-region upsert/restamp and the whole-table index load.
+-- The satellite renderer loads the index of local PNGs at startup and when
+-- the projection revision changes. Each 17x17-parcel region is keyed by its
+-- centre and variant ('full' or 'thumb', preferred at zoom <= 4). The source
+-- validators and timestamps describe the stored copy. No job refreshes it.
 CREATE TABLE explore.satellite_region (
     cx             integer NOT NULL,
     cy             integer NOT NULL,
@@ -1302,15 +1285,10 @@ CREATE TABLE explore.satellite_region (
     CONSTRAINT satellite_region_sized CHECK (byte_size > 0 AND width > 0 AND height > 0)
 );
 
--- The genesis WorldManifest.json served at /world-manifest.json
--- (explore/src/api/world_manifest.rs). One row and one writer: with
--- WORLD_MANIFEST_UPSTREAM_URL the `world-manifest` pass copies it verbatim
--- (etag and last_modified are that upstream's validators), without it the
--- `explorer-world-manifest` job computes it from content.active_pointers and
--- explore.road_positions (no validators). A body that is not an object of
--- occupied/roads/empty arrays with at least one occupied parcel never
--- replaces it (the old timer's jq gate), and a node with no occupied parcel
--- holds no row.
+-- GET /world-manifest.json serves the publication of explorer-world-manifest.
+-- The job derives occupied, roads and empty from content.active_pointers and
+-- explore.road_positions. Each new publication clears etag and last_modified,
+-- retained for compatibility with existing rows. No row means unavailable.
 CREATE TABLE explore.world_manifest (
     id              smallint PRIMARY KEY,
     blob_cid        text NOT NULL,

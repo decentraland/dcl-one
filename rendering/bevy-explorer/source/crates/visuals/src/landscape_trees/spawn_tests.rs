@@ -428,7 +428,7 @@ fn bush01_has_no_solid() {
 }
 
 /// A stone collides with its own mesh, so the player stands on the rock rather than on a capsule
-/// around it; the trees and bushes keep their capsules.
+/// around it; the trees and bushes keep their capsules, and the trees their leaves.
 #[test]
 fn stones_collide_with_their_mesh() {
     let mesh = Handle::<Mesh>::default();
@@ -440,8 +440,15 @@ fn stones_collide_with_their_mesh() {
                 assert_eq!(handle, mesh);
             }
             Some(Solid::Capsules(capsules)) => {
-                assert!(!stone, "{prototype}");
+                assert!(kind.asset.starts_with("bush"), "{prototype}");
                 assert!(!capsules.is_empty());
+            }
+            Some(Solid::Tree {
+                capsules, leaves, ..
+            }) => {
+                assert!(kind.asset.starts_with("tree"), "{prototype}");
+                assert!(!capsules.is_empty());
+                assert_eq!(leaves, mesh);
             }
             None => assert_eq!(prototype, 0),
         }

@@ -14,7 +14,7 @@ import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensureManaAllowance } from "../lib/mana";
-import { acceptTrade, TRADE_ASSET, type Trade } from "../lib/trades";
+import { acceptTrade, ListingMismatchError, plainListing, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 
 /** `clearing`: an earlier MANA allowance that falls short goes to zero first, on Ethereum alone. */
@@ -29,8 +29,8 @@ const APPROVAL_PHASE = { clear: "clearing", approve: "approving" } as const;
  * settlement, so the allowance must not fall short of a small move).
  */
 export function manaAllowanceFor(trade: Trade, quote: ManaWei | null, headroomPct = 105): bigint {
-  const leg = trade.received.find((a) => a.assetType === TRADE_ASSET.ERC20 || a.assetType === TRADE_ASSET.USD_PEGGED_MANA);
-  if (!leg || !("amount" in leg)) throw new Error("This listing has no MANA price.");
+  const leg = plainListing(trade)?.price;
+  if (!leg) throw new Error("This listing has no MANA price.");
   if (leg.assetType === TRADE_ASSET.ERC20) return BigInt(leg.amount);
   if (quote === null) throw new Error("The MANA price is unavailable right now. Try again in a moment.");
   const capped = withCapHeadroom(quote, headroomPct);
@@ -64,12 +64,16 @@ export async function buyTradeWithMana(opts: {
   trade: Trade;
   /** The server's current MANA quote for a USD-pegged listing (a PurchaseOffer's MANA quote). */
   manaQuote?: ManaWei | null;
+  /** The token its page shows: the listing has to sell that one. */
+  token?: { contractAddress: string; tokenId: string };
   onPhase?: (phase: OrderPhase) => void;
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
   const marketplace = marketplaceForTrade({ contract: opts.trade.contract, chainId: opts.trade.chainId });
   if (!marketplace) throw new Error("This listing names a contract that is not a marketplace.");
+  // Before the allowance: the marketplace takes every leg the trade names, and only one MANA price was shown.
+  if (!plainListing(opts.trade, opts.token)) throw new ListingMismatchError();
   const buyer = await buyerOf(opts.provider, opts.wait);
   opts.onPhase?.("approving");
   const approval = await ensureManaAllowance({
@@ -152,7 +156,8 @@ export async function cancelLegacyOrder(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
-  order: Pick<Order, "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
+  order: Pick<Order, "owner" | "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
+  onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
   const chainId = opts.order.chainId as ChainId;
@@ -160,10 +165,12 @@ export async function cancelLegacyOrder(opts: {
   if (!venue || !opts.order.tokenId) throw new Error("This order cannot be cancelled from the Shop.");
   const hash = await sendCall(opts.provider, { review: opts.review,
     chainId,
+    account: opts.order.owner,
     to: venue,
     abi: LEGACY_MARKETPLACE_ABI,
     functionName: "cancelOrder",
     args: [opts.order.contractAddress, BigInt(opts.order.tokenId)],
   });
+  opts.onSubmitted?.(hash);
   return waitForReceipt(chainId, hash, "The cancellation", opts.wait);
 }

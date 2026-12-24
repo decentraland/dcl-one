@@ -106,6 +106,9 @@ pub use upload_limits::UploadLimits;
 /// Rows per multi-row access-log INSERT; the drain takes whatever is queued up to this.
 const ACCESS_LOG_BATCH: usize = 256;
 
+/// The longest wait before a failed owner or quota pass is repeated.
+const MAINTENANCE_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// `WORLDS_OWNER_RECONCILE_INTERVAL_SECS`' default: 12 h, as the upstream's job.
 pub const DEFAULT_OWNER_RECONCILE_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(12 * 3600);
@@ -328,6 +331,7 @@ pub struct CoreState {
     pub presence: Arc<Presence>,
     /// The name deny list, the same instance as `policy`'s ([`Policy::names`]).
     pub names: Arc<names::NameDenyList>,
+    owner_lookups: owners::InFlight,
     access_log_tx: mpsc::UnboundedSender<store::AccessLogEntry>,
     /// Taken by `spawn_jobs`; `flush_access_log` drains it in process until then.
     access_log_rx: Mutex<Option<mpsc::UnboundedReceiver<store::AccessLogEntry>>>,
@@ -371,6 +375,7 @@ impl CoreState {
             presence: Arc::new(Presence::new()),
             names,
             access_log_tx,
+            owner_lookups: owners::InFlight::default(),
             access_log_rx: Mutex::new(Some(access_log_rx)),
             revocation_sinks: parking_lot::RwLock::new(Vec::new()),
             allowance: Arc::new(quota::Unlimited),
@@ -534,35 +539,49 @@ impl CoreState {
             })
     }
 
-    /// The `worlds-access-log` job: drains the queue into `world_access_log`
-    /// in batches until shutdown, flushing what is left on cancel; the
-    /// fleet-wide hourly `worlds-scene-eviction` of expired retired scenes;
-    /// the fleet-wide `worlds-owner-reconcile` ([`owners`]) on replicas with
-    /// an ENS resolver or authorizing NAME reader, and the
-    /// fleet-wide `worlds-partial-upload-cleanup` registered before file maintenance starts.
+    /// `worlds-maintenance` schedules `worlds-quota` and, with an ENS
+    /// resolver or authorizing NAME reader, `worlds-owner-reconcile`
+    /// ([`owners`]). Each keeps its own fleet lease and repeats a failed
+    /// pass after [`MAINTENANCE_RETRY`]. `worlds-access-log`
+    /// drains the queue in batches and flushes on shutdown.
+    /// `worlds-scene-eviction` runs hourly and `worlds-partial-upload-cleanup`
+    /// registers before file maintenance starts.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        if self.policy.can_reconcile_owners() {
+        jobs.spawn_leased_group("worlds-maintenance", |group| {
+            if self.policy.can_reconcile_owners() {
+                let state = self.clone();
+                group.register(
+                    "worlds-owner-reconcile",
+                    crate::jobs::PeriodicCfg::every(self.settings.owner_reconcile_interval)
+                        .with_jitter(std::time::Duration::from_secs(60))
+                        .with_error_backoff(MAINTENANCE_RETRY),
+                    move |_ctx| {
+                        let state = state.clone();
+                        async move {
+                            let report = owners::reconcile_owners(&state)
+                                .await
+                                .map_err(|e| anyhow::anyhow!("reconciling world owners: {e:?}"))?;
+                            tracing::info!(?report, "world owners reconciled");
+                            report.check_outcome()
+                        }
+                    },
+                );
+            } else if jobs.fleet_jobs() {
+                tracing::warn!(
+                    "worlds-owner-reconcile skipped because neither an ENS resolver nor a NAME authority is configured"
+                );
+            }
             let state = self.clone();
-            jobs.spawn_periodic_leased(
-                "worlds-owner-reconcile",
-                crate::jobs::PeriodicCfg::every(self.settings.owner_reconcile_interval)
-                    .with_jitter(std::time::Duration::from_secs(60)),
+            group.register(
+                "worlds-quota",
+                crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL)
+                    .with_error_backoff(MAINTENANCE_RETRY),
                 move |_ctx| {
                     let state = state.clone();
-                    async move {
-                        let report = owners::reconcile_owners(&state)
-                            .await
-                            .map_err(|e| anyhow::anyhow!("reconciling world owners: {e:?}"))?;
-                        tracing::info!(?report, "world owners reconciled");
-                        Ok(())
-                    }
+                    async move { state.quota_pass().await }
                 },
             );
-        } else if jobs.fleet_jobs() {
-            tracing::warn!(
-                "worlds-owner-reconcile skipped because neither an ENS resolver nor a NAME authority is configured"
-            );
-        }
+        });
         let state = self.clone();
         jobs.register_file_sweep(
             "worlds-partial-upload-cleanup",
@@ -595,15 +614,6 @@ impl CoreState {
                         .await
                         .map(|batch| pace.after(batch))
                 }
-            },
-        );
-        let state = self.clone();
-        jobs.spawn_periodic_leased(
-            "worlds-quota",
-            crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL),
-            move |_ctx| {
-                let state = state.clone();
-                async move { state.quota_pass().await }
             },
         );
         let limits = &self.settings.upload_limits;

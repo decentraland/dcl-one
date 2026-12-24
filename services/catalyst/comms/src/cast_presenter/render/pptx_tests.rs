@@ -101,6 +101,10 @@ fn pptx_uses_slide_order_and_scales_images_text_and_video_boxes() {
     assert!(loaded.render(2).is_err());
 }
 
+pub(crate) fn oversized_xml() -> Vec<u8> {
+    zip(&[("ppt/presentation.xml", &vec![b' '; 4 * 1024 * 1024 + 1])])
+}
+
 #[test]
 fn rejects_invalid_packages_and_large_xml_before_rendering() {
     for invalid in [
@@ -112,7 +116,7 @@ fn rejects_invalid_packages_and_large_xml_before_rendering() {
             "ppt/presentation.xml",
             br#"<presentation><sldIdLst/><sldSz cx="0" cy="1"/></presentation>"#,
         )]),
-        zip(&[("ppt/presentation.xml", &vec![b' '; 4 * 1024 * 1024 + 1])]),
+        oversized_xml(),
         zip(&[("ppt/media/../../bad", b"bad")]),
     ] {
         assert!(PdfDocument::load(invalid).is_err());

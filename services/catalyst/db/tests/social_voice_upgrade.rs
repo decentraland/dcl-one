@@ -784,7 +784,25 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
         .bind(call).bind(owner).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.community_voice_chat_users(community_id,address,is_moderator,status,sid) VALUES($1,$2,true,'connected','PA_existing')")
         .bind(id).bind(owner).execute(pool).await.unwrap();
-    let voice_facts_sql = "SELECT jsonb_agg(fact ORDER BY fact::text)::text FROM (SELECT to_jsonb(p)-'webhook_version' AS fact FROM social.private_voice_chat_participants p UNION ALL SELECT to_jsonb(c)-'webhook_version' FROM social.community_voice_chat_users c) facts";
+    // A node that already runs maintenance may have an outstanding legacy deletion.
+    sqlx::raw_sql(
+        "CREATE TABLE social.voice_room_cleanup (
+            community boolean NOT NULL, room_id uuid NOT NULL,
+            revision uuid NOT NULL DEFAULT gen_random_uuid(),
+            due_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+            PRIMARY KEY (community, room_id))",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let pending: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO social.voice_room_cleanup (community, room_id)
+         VALUES (false, gen_random_uuid()) RETURNING revision",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let voice_facts_sql = "SELECT jsonb_agg(fact ORDER BY fact::text)::text FROM (SELECT to_jsonb(p)-'webhook_version' AS fact FROM social.private_voice_chat_participants p UNION ALL SELECT to_jsonb(c)-'webhook_version'-'room_generation' FROM social.community_voice_chat_users c) facts";
     let voice_facts: String = sqlx::query_scalar(voice_facts_sql)
         .fetch_one(pool)
         .await
@@ -910,7 +928,10 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0139_credits_spent_elsewhere",
             "0140_builder_item_sent_files",
             "0141_shop_land_listing_map_usd",
-            "0142_imposter_bake_archives",
+            "0142_voice_room_generations",
+            "0143_auth_outcome_receipts",
+            "0144_builder_approval_history",
+            "0145_imposter_bake_archives",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
@@ -930,6 +951,19 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
         voice_facts,
         "membership values survive the additive stamp migration"
     );
+    let legacy: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM social.private_voice_chats WHERE id=$1 AND room_generation IS NULL)
+            AND EXISTS (SELECT 1 FROM social.community_voice_chat_users WHERE community_id=$2 AND room_generation IS NULL)
+            AND EXISTS (SELECT 1 FROM social.voice_room_cleanup WHERE revision=$3 AND logical_scope IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM social.voice_room_generation_mode)",
+    )
+    .bind(call)
+    .bind(id)
+    .bind(pending)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(legacy, "upgrades must preserve legacy room identities");
     let old_private:uuid::Uuid=sqlx::query_scalar("SELECT webhook_version FROM social.private_voice_chat_participants WHERE call_id=$1 AND address=$2")
         .bind(call).bind(owner).fetch_one(pool).await.unwrap();
     let old_community:uuid::Uuid=sqlx::query_scalar("SELECT webhook_version FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2")
@@ -1053,7 +1087,7 @@ async fn real_main_v2_release_rolls_back_at_each_boundary_then_migrates_without_
         let pool = &db.pool;
         sqlx::raw_sql("INSERT INTO social.communities(id,name,owner_address) VALUES ('a1111111-b111-4111-8111-e11111111111','main community','owner'); INSERT INTO social.community_members(community_id,member_address,role) VALUES ('a1111111-b111-4111-8111-e11111111111','owner','owner'); INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES ('11111111-1111-4111-8111-111111111111','pending-caller','pending-callee'),('22222222-2222-4222-8222-222222222222','media-caller','media-callee'); INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES ('22222222-2222-4222-8222-222222222222','media-caller','connection_interrupted'),('22222222-2222-4222-8222-222222222222','media-callee','not_connected')")
             .execute(pool).await.unwrap();
-        let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY community_id,member_address) FROM social.community_members m))::text";
+        let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c)-'room_generation' ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY community_id,member_address) FROM social.community_members m))::text";
         let before: String = sqlx::query_scalar(snapshot).fetch_one(pool).await.unwrap();
         let ledger_sql =
             "SELECT step,sha256,created_fresh,applied_at FROM meta.schema_steps ORDER BY step";
@@ -1479,4 +1513,22 @@ async fn the_release_guard_counts_sessions_of_roles_it_cannot_inspect() {
             .unwrap();
     }
     db.close().await;
+}
+
+#[test]
+fn generated_admission_trigger_matches_fresh_schema() {
+    fn definition(sql: &str) -> &str {
+        sql.split_once("FUNCTION social.lock_voice_admission()")
+            .unwrap()
+            .1
+            .split_once("$$;")
+            .unwrap()
+            .0
+    }
+    assert_eq!(
+        definition(include_str!("../../../../schemas/99_voice_admission.sql")),
+        definition(include_str!(
+            "../../../../schemas/migrations/0142_voice_room_generations.sql"
+        )),
+    );
 }

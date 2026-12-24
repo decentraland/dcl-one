@@ -51,7 +51,7 @@ use sqlx::PgExecutor;
 use super::ContentState;
 use super::entity::{Entity, is_ipfs_v1, is_ipfs_v2};
 use crate::http::Outbound;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{Jobs, PeriodicCfg, PeriodicGroup};
 
 /// How long an edit made outside this process can take to reach the reads.
 pub const RELOAD_INTERVAL: Duration = Duration::from_secs(5);
@@ -745,39 +745,14 @@ impl ContentState {
         (self.denylist.remote_len(), errors)
     }
 
-    /// The remote lists' jobs; nothing without URLs. One process of the
-    /// node fetches and stores them (`content-denylist-remote`, leased: as
-    /// it takes the lease and every [`REMOTE_RELOAD_INTERVAL`] after), and
-    /// every process checks the revision every
-    /// [`REMOTE_STORED_RELOAD_INTERVAL`] (`content-denylist-remote-reload`).
-    pub fn spawn_remote_denylist(
+    /// Every process with configured URLs follows the stored revision.
+    pub(super) fn watch_remote_denylist(
         self: &Arc<Self>,
         jobs: &Jobs,
-        client: Outbound,
-        urls: Vec<String>,
-    ) {
-        self.spawn_remote_denylist_every(
-            jobs,
-            client,
-            urls,
-            REMOTE_RELOAD_INTERVAL,
-            REMOTE_STORED_RELOAD_INTERVAL,
-        );
-    }
-
-    /// [`Self::spawn_remote_denylist`] at the given cadences.
-    pub fn spawn_remote_denylist_every(
-        self: &Arc<Self>,
-        jobs: &Jobs,
-        client: Outbound,
-        urls: Vec<String>,
-        fetch: Duration,
+        stored: Vec<String>,
         reload: Duration,
     ) {
-        if urls.is_empty() {
-            return;
-        }
-        let (state, stored) = (self.clone(), urls.clone());
+        let state = self.clone();
         // Read the revision before the data. A concurrent commit may cause
         // an extra reload, but can never tag old rows with a newer revision.
         use std::sync::atomic::{AtomicI64, Ordering};
@@ -819,8 +794,18 @@ impl ContentState {
                 }
             },
         );
+    }
+
+    /// Only the lease holder fetches and stores the configured lists.
+    pub(super) fn register_remote_denylist(
+        self: &Arc<Self>,
+        group: &mut PeriodicGroup<'_>,
+        client: Outbound,
+        urls: Vec<String>,
+        fetch: Duration,
+    ) {
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        group.register(
             "content-denylist-remote",
             PeriodicCfg::every(fetch),
             move |ctx| {
@@ -1258,13 +1243,9 @@ mod tests {
             .unwrap();
         // No wake pool or fetch lease. Only the shared probe can update this reader.
         let jobs = Jobs::new().with_fleet_jobs(false);
-        reader.state.spawn_remote_denylist_every(
-            &jobs,
-            Outbound::for_tests(),
-            vec![url.to_owned()],
-            Duration::from_secs(120),
-            Duration::from_millis(50),
-        );
+        reader
+            .state
+            .watch_remote_denylist(&jobs, vec![url.to_owned()], Duration::from_millis(50));
         let passes = || {
             jobs.cache_reports()
                 .into_iter()
@@ -1396,6 +1377,191 @@ mod tests {
         assert_eq!(left, 0);
     }
 
+    fn prune_options(enabled: bool) -> crate::history_prune::PruneOptions {
+        let mut config = crate::config::Config::parse_for_tests(&[
+            "catalyst",
+            "--database-url",
+            "postgres:///catalyst",
+        ])
+        .unwrap();
+        config.content.content_history_prune_enabled = enabled;
+        crate::history_prune::PruneOptions::from_config(&config)
+    }
+
+    #[tokio::test]
+    async fn maintenance_keeps_every_combination_of_gates_and_local_reload() {
+        use crate::jobs::JobState;
+        use crate::snapshot_gen::{Settings, SnapshotGenerator};
+
+        let node = crate::tests::support::TestNode::without_db("maintenance-gates").await;
+        let client = Outbound::for_tests();
+        let mut prune = prune_options(false);
+        for fleet in [false, true] {
+            for mask in 0..8 {
+                let jobs = Jobs::new().with_fleet_jobs(fleet);
+                let snapshots = Settings::from_hours(mask & 1)
+                    .map(|settings| SnapshotGenerator::new(node.state.clone(), true, settings));
+                let remote = mask & 2 != 0;
+                let urls = remote
+                    .then(|| "https://example.org/list".to_owned())
+                    .into_iter()
+                    .collect();
+                prune.enabled = mask & 4 != 0;
+                node.state.spawn_maintenance(
+                    &jobs,
+                    snapshots.as_ref(),
+                    client.clone(),
+                    urls,
+                    prune.clone(),
+                );
+                let expected = [
+                    (mask & 1 != 0, "content-snapshots"),
+                    (remote, "content-denylist-remote"),
+                    (prune.enabled, "content-history-prune"),
+                ];
+                let reports = jobs.group_reports();
+                assert_eq!(reports.len(), mask.count_ones() as usize);
+                for (active, name) in expected {
+                    assert_eq!(reports.iter().any(|r| r.name == name), active);
+                }
+                assert!(reports.iter().all(|r| r.fleet_wide
+                    && r.state
+                        == if fleet {
+                            JobState::Running
+                        } else {
+                            JobState::StoodDown
+                        }));
+                assert_eq!(
+                    jobs.report()
+                        .iter()
+                        .filter(|r| r.name == "content-maintenance")
+                        .count(),
+                    usize::from(fleet && mask != 0)
+                );
+                assert_eq!(
+                    jobs.cache_reports()
+                        .iter()
+                        .any(|r| r.name == "content-denylist-remote-reload"),
+                    remote
+                );
+                assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn maintenance_takes_over_a_standalone_fetch_and_processes_requests_while_prune_waits() {
+        use crate::jobs::{JobState, LeaseSettings};
+        use crate::operator_control::{read_snapshot, request_snapshot};
+        use crate::shared::test_wait::until;
+        use crate::snapshot_gen::{Settings, SnapshotGenerator};
+        use std::sync::atomic::Ordering;
+
+        require_test_db!(Some((pool, [node, _])) = two_nodes("maintenance-takeover").await);
+        let leases = LeaseSettings {
+            namespace: format!("test-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(100),
+            ..Default::default()
+        };
+        let old = Jobs::with_leases(pool.clone(), leases.clone());
+        old.spawn_periodic_leased(
+            "content-denylist-remote",
+            PeriodicCfg::every(REMOTE_RELOAD_INTERVAL),
+            |_| async { Ok(()) },
+        );
+        assert!(
+            until(async || old
+                .report()
+                .iter()
+                .any(|r| r.name == "content-denylist-remote" && r.passes > 0))
+            .await
+        );
+
+        // Only the prune's candidate query needs this table.
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id,
+                 entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain)
+             VALUES ('0x0', 'v3', 'profile', 'prune-profile', '{}', now() - interval '1 day',
+                     ARRAY['0x0'], now(), '[]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let (url, requests) = counted_list(Arc::new(parking_lot::Mutex::new((
+            200,
+            ABR_BODY.to_owned(),
+        ))))
+        .await;
+        let jobs = Jobs::with_leases(pool.clone(), leases).with_first_pass_now(true);
+        let generator = SnapshotGenerator::new(
+            node.state.clone(),
+            false,
+            Settings {
+                interval: Duration::from_secs(3600),
+                tick: Duration::from_millis(50),
+            },
+        );
+        node.state.spawn_maintenance(
+            &jobs,
+            Some(&generator),
+            Outbound::for_tests(),
+            vec![url],
+            prune_options(true),
+        );
+        jobs.verify_lease_names().await.unwrap();
+        assert!(until(async || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'content.active_pointers'::regclass
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND NOT granted)",
+        ).fetch_one(&pool).await.unwrap()).await);
+        assert!(until(async || generator.report().last_summary.is_some()).await);
+        assert!(
+            jobs.group_reports()
+                .iter()
+                .any(|r| r.name == "content-denylist-remote" && r.state == JobState::Standby)
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        let request = request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert!(old.shutdown(Duration::from_secs(3)).await.is_empty());
+        assert!(
+            until(
+                async || read_snapshot(&pool).await.unwrap().completed_generation
+                    == request.requested_generation
+                    && node.state.denylist.contains(ABR_FIRST)
+            )
+            .await
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let reports = jobs.group_reports();
+        assert!(reports.iter().all(|r| r.last_error.is_none()));
+        assert!(
+            reports
+                .iter()
+                .any(|r| r.name == "content-history-prune" && r.passes == 0)
+        );
+
+        let leases = jobs.leases().unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(leases.backend_pid().await.unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        leases.keepalive_once().await;
+        lock.rollback().await.unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        assert!(
+            jobs.group_reports()
+                .iter()
+                .all(|r| r.state == JobState::Finished)
+        );
+    }
+
     /// Two processes with the jobs running: the leased fetch runs in one of
     /// them, so the URL gets one request per interval, and both hide its ids.
     #[tokio::test]
@@ -1416,13 +1582,19 @@ mod tests {
             .iter()
             .map(|node| {
                 let jobs = Jobs::with_leases(pool.clone(), leases.clone());
-                node.state.spawn_remote_denylist_every(
+                node.state.watch_remote_denylist(
                     &jobs,
-                    Outbound::for_tests(),
                     vec![url.clone()],
-                    FETCH_EVERY,
                     Duration::from_secs(120),
                 );
+                jobs.spawn_leased_group("content-maintenance", |group| {
+                    node.state.register_remote_denylist(
+                        group,
+                        Outbound::for_tests(),
+                        vec![url.clone()],
+                        FETCH_EVERY,
+                    );
+                });
                 jobs
             })
             .collect();
@@ -1449,7 +1621,7 @@ mod tests {
         let standing_by = registries
             .iter()
             .filter(|jobs| {
-                jobs.report().iter().any(|job| {
+                jobs.group_reports().iter().any(|job| {
                     job.name == "content-denylist-remote" && job.state == JobState::Standby
                 })
             })

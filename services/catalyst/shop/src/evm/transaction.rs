@@ -24,12 +24,14 @@ use super::meta_tx::{
     MetaTxStruct, audited_domain_for, build_domain_separator, meta_tx_digest,
     recover_meta_tx_signer,
 };
+use super::recovery::Checkpoint;
 use super::relayer::Relayer;
+use super::replay::SignedCall;
 use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
-use crate::shared::auth_relays::recovery::{ClaimRef, Pending, Providers};
+use crate::shared::auth_relays::recovery::{Pending, Providers};
 use crate::types::is_hex_address;
 
 #[derive(Debug, Clone)]
@@ -258,15 +260,9 @@ pub enum ReservationDisposition {
 /// `signer::send_failure` reads it), `HighCongestion`, `RelayerUnavailable`, and validation.
 /// Indeterminate sends and terminal failures with a hash keep the slot and omit `not_sent`.
 ///
-/// The evidence is about this request, not about the signed meta-transaction. If the same signed
-/// body reached the relay twice and the first copy landed, the second fails before any send (the
-/// meta-transaction nonce is spent, so validation or gas estimation reverts) and is answered as not
-/// sent. The client then reads the purchase as refused while the first copy bought it. A credit is
-/// consumed once, so nothing can spend the same credit again, a web3 wallet's fallback included.
-/// But a retry that takes a new credit (the group failed, then tried again) can buy a second
-/// time, and so can a relayed MANA purchase that falls back to a web3 wallet. The shop client
-/// never resends a POST whose answer it lost (it reads that as in flight), so this takes something
-/// between the buyer and the relay resending it. That risk is accepted here, not handled.
+/// A refusal describes this attempt. Before reporting one to an unnamed
+/// caller the handler also checks for the same signed execution on another
+/// replica. A durable reservation prevents a second send for one day.
 pub fn reservation_disposition(err: &ApiError) -> ReservationDisposition {
     if is_pre_broadcast(err) {
         ReservationDisposition::Release
@@ -481,6 +477,7 @@ impl TransactionComponent {
     /// `now()`) and the reservation insert when under the cap; the lock
     /// stays its own statement so the count runs on a snapshot taken after
     /// it is held.
+    #[cfg(test)]
     pub async fn reserve_quota(
         &self,
         max_transactions_per_day: i64,
@@ -498,6 +495,7 @@ impl TransactionComponent {
             chain_id,
             contract_address,
             now,
+            None,
         )
         .await
     }
@@ -532,6 +530,7 @@ impl TransactionComponent {
         clippy::too_many_arguments,
         reason = "one argument per budget and call field"
     )]
+    #[cfg(test)]
     pub async fn reserve_free_call(
         &self,
         max_transactions_per_day: i64,
@@ -550,6 +549,7 @@ impl TransactionComponent {
             chain_id,
             contract_address,
             now,
+            None,
         )
         .await
     }
@@ -558,7 +558,7 @@ impl TransactionComponent {
         clippy::too_many_arguments,
         reason = "one argument per budget and call field"
     )]
-    async fn reserve(
+    pub(super) async fn reserve(
         &self,
         max_transactions_per_day: i64,
         free_budget: Option<i64>,
@@ -567,6 +567,7 @@ impl TransactionComponent {
         chain_id: u64,
         contract_address: &str,
         now: NaiveDateTime,
+        replay: Option<&SignedCall>,
     ) -> Result<(), ApiError> {
         let user_address = sender.as_str();
         if !is_hex_address(user_address) || !is_session_id(session_id) {
@@ -616,7 +617,7 @@ impl TransactionComponent {
                WHERE used.n < $7 \
                RETURNING id\
              ) \
-             SELECT used.n AS n, EXISTS (SELECT 1 FROM ins) AS reserved FROM used",
+             SELECT used.n AS n, (SELECT id FROM ins) AS reservation_id FROM used",
         )
         .bind(user_address)
         .bind(session_id)
@@ -628,10 +629,9 @@ impl TransactionComponent {
         .bind(free_budget.is_some())
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
         let count: i64 = row.try_get("n")?;
-        let reserved: bool = row.try_get("reserved")?;
-        if !reserved {
+        let Some(id): Option<i64> = row.try_get("reservation_id")? else {
+            tx.rollback().await?;
             let retry_at = retry_at(
                 &self.pool,
                 Some(user_address),
@@ -644,7 +644,16 @@ impl TransactionComponent {
                 quota: max_transactions_per_day,
                 retry_at,
             });
+        };
+        if let Some(call) = replay
+            && !call.reserve(&mut tx, id).await?
+        {
+            tx.rollback().await?;
+            return Err(ApiError::RelayUnknown(
+                "A matching signed call was already reserved.".into(),
+            ));
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -652,17 +661,27 @@ impl TransactionComponent {
         &self,
         session_id: &str,
         tx_hash: &str,
+        accepted: bool,
     ) -> Result<(), ApiError> {
-        confirm_reservation_with(&self.pool, session_id, tx_hash).await?;
+        confirm_reservation_with(&self.pool, session_id, tx_hash, accepted).await?;
         Ok(())
     }
 
-    pub async fn release_reservation(&self, session_id: &str) -> Result<(), ApiError> {
-        sqlx::query("DELETE FROM economy.transactions WHERE session_id = $1")
-            .bind(session_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Only a first attempt still within its hold proves nothing went out.
+    /// A retry can be refunded without erasing a previous ambiguous send.
+    pub async fn release_reservation(&self, session_id: &str) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar(
+            "WITH released AS (
+                DELETE FROM economy.transactions WHERE session_id=$1 RETURNING id
+             )
+             SELECT EXISTS (
+                SELECT FROM economy.relay_requests r JOIN released ON r.transaction_id=released.id
+                WHERE NOT r.retry AND COALESCE(r.retry_after,r.expires_at) > timezone('UTC',clock_timestamp())
+             )",
+        )
+        .bind(session_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn get_by_user_address(
@@ -679,18 +698,23 @@ impl TransactionComponent {
         Ok(rows)
     }
 
-    /// Checks a relay request; its sender, and what its signature was verified against (`None`
-    /// on a node that forwards to an upstream without a chain, which leaves the check to it).
-    pub async fn check_data(
+    /// Reject invalid envelopes before looking up an earlier signed call.
+    pub(super) fn check_envelope(&self, tx: &TransactionData) -> Result<MetaTxSender, ApiError> {
+        self.check_function_selector(tx)
+            .inspect_err(|_| super::metrics::validation("selector"))?;
+        check_nested_meta_tx(tx).inspect_err(|_| super::metrics::validation("nested"))?;
+        MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])
+    }
+
+    /// Verifies the call against current state after the replay check. A
+    /// forwarding relay without a chain delegates signature verification.
+    pub(super) async fn check_data(
         &self,
         settings: &Settings,
         contracts: &ContractsComponent,
         tx: &TransactionData,
-    ) -> Result<(MetaTxSender, Option<VerifiedSignature>), ApiError> {
-        self.check_function_selector(tx)
-            .inspect_err(|_| super::metrics::validation("selector"))?;
-        check_nested_meta_tx(tx).inspect_err(|_| super::metrics::validation("nested"))?;
-        let sender = MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])?;
+        sender: &MetaTxSender,
+    ) -> Result<Option<VerifiedSignature>, ApiError> {
         // A trial's relayer pays gas for the trial's buyers only (unless it relays for every
         // wallet, CREDITS_TRIAL_RELAY_ALL_WALLETS), judged on the userAddress the meta-transaction
         // is signed for (its signature is checked below): any other wallet is refused before the
@@ -704,18 +728,18 @@ impl TransactionComponent {
         }
         check_refused_method(settings, tx)
             .inspect_err(|_| super::metrics::validation("refused_method"))?;
-        self.check_self_relay(&sender)
+        self.check_self_relay(sender)
             .await
             .inspect_err(|_| super::metrics::validation("self_relay"))?;
         self.check_contract_address(contracts, tx).await?;
         check_sale_price(settings, tx)?;
         let verified = self.check_meta_tx_signature(tx).await?;
-        self.check_user_quota(settings.max_transactions_per_day, &sender)
+        self.check_user_quota(settings.max_transactions_per_day, sender)
             .await?;
         if self.chain.is_some() && !is_creator_setup(settings, contracts, tx).await {
             self.check_gas_price(settings).await?;
         }
-        Ok((sender, verified))
+        Ok(verified)
     }
 
     /// Refuses a meta-transaction whose `userAddress` is one of this node's relayer accounts,
@@ -742,12 +766,11 @@ impl TransactionComponent {
         Ok(())
     }
 
-    /// One pass of the background read of the OZ relayer's accounts ([`Relayer::refresh_accounts`]);
-    /// nothing to do without an OZ relayer.
-    pub async fn refresh_relayer_accounts(&self) -> Result<(), String> {
+    /// Refresh the OZ account list and return the delay until the next pass.
+    pub async fn refresh_relayer_accounts(&self) -> Result<std::time::Duration, String> {
         match self.relayer.as_ref() {
             Some(relayer) => relayer.refresh_accounts().await,
-            None => Ok(()),
+            None => Ok(super::relayer::ACCOUNTS_RETRY),
         }
     }
 
@@ -1063,7 +1086,7 @@ impl AuthorizedRelay<'_> {
     pub(crate) async fn send(
         self,
         tx: &TransactionData,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let provider = match self.provider {
             Provider::Oz(_) => "oz",
@@ -1145,13 +1168,20 @@ fn check_refused_method(settings: &Settings, tx: &TransactionData) -> Result<(),
 
 /// The minimum sale price, on every registered sale target of the relay's
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
+/// Accepted trades of a shape it cannot price are refused whatever the floor
+/// (`abi::SalePrice::Unpriceable`).
 fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
     let Some((kind, full_data)) = sale_target_call(settings, tx) else {
         return Ok(());
     };
-    let Some(sale_price) = abi::get_sale_price(&full_data, settings.collections_chain_id, kind)
-    else {
-        return Ok(());
+    let sale_price = match abi::sale_price(&full_data, settings.collections_chain_id, kind) {
+        abi::SalePrice::NotASale => return Ok(()),
+        abi::SalePrice::Unpriceable(reason) => {
+            return Err(ApiError::InvalidTransaction(format!(
+                "The meta-transaction accepts trades this service cannot price: {reason}."
+            )));
+        }
+        abi::SalePrice::Priced(price) => price,
     };
     let min = U256::from_str_radix(&settings.min_sale_value_in_wei, 10)
         .map_err(|e| ApiError::Internal(format!("bad MIN_SALE_VALUE_IN_WEI: {e}")))?;
@@ -1185,7 +1215,10 @@ pub fn is_paid_call(settings: &Settings, tx: &TransactionData) -> bool {
     let Some(kind) = abi::sale_target(settings.collections_chain_id, contract) else {
         return false;
     };
-    abi::get_sale_price(&full_data, settings.collections_chain_id, kind).is_some()
+    matches!(
+        abi::sale_price(&full_data, settings.collections_chain_id, kind),
+        abi::SalePrice::Priced(_)
+    )
 }
 
 fn is_hex_data(s: &str) -> bool {
@@ -1209,15 +1242,24 @@ pub(crate) async fn confirm_reservation_with<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     session_id: &str,
     tx_hash: &str,
+    accepted: bool,
 ) -> sqlx::Result<bool> {
-    sqlx::query(
-        "UPDATE economy.transactions SET tx_hash = $1, session_id = NULL WHERE session_id = $2",
+    sqlx::query_scalar(
+        "WITH settled AS (
+            UPDATE economy.transactions SET tx_hash=$1, session_id=NULL
+            WHERE session_id=$2 RETURNING id
+        ), cleared AS (
+            DELETE FROM economy.relay_recovery WHERE transaction_id IN (SELECT id FROM settled)
+        ), acknowledged AS (
+            UPDATE economy.relay_requests SET accepted=$3
+            WHERE transaction_id IN (SELECT id FROM settled)
+        ) SELECT EXISTS (SELECT FROM settled)",
     )
     .bind(tx_hash)
     .bind(session_id)
-    .execute(executor)
+    .bind(accepted)
+    .fetch_one(executor)
     .await
-    .map(|result| result.rows_affected() == 1)
 }
 
 /// What a meta-transaction's signature was verified against: the account's nonce on the target
@@ -1706,6 +1748,93 @@ mod tests {
             Err(ApiError::InvalidTransaction(m)) => assert!(m.contains("0x0c53c51c"), "{m}"),
             other => panic!("expected InvalidTransaction, got {other:?}"),
         }
+    }
+
+    /// Polygon's off-chain marketplace.
+    const POLYGON_OFF_CHAIN_MARKETPLACE: &str = "0x540fb08edb56aae562864b390542c97f562825ba";
+
+    fn bid_accept_tx(calldata: String) -> TransactionData {
+        TransactionData {
+            from: FROM.into(),
+            params: vec![POLYGON_OFF_CHAIN_MARKETPLACE.into(), calldata],
+        }
+    }
+
+    #[test]
+    fn an_acceptance_the_relay_cannot_price_is_refused_whatever_the_floor() {
+        use abi::trade_fixtures::{accept_of, coupon_accept_of, leg, trade_of};
+        let other = Address::repeat_byte(0x77);
+        let token = Address::repeat_byte(0xd1);
+        let five_mana = U256::from(5_000_000_000_000_000_000u64);
+        // Each amount clears any floor, read as MANA: a bid paying another ERC-20 for a token whose id
+        // does too, and a token listed for another ERC-20.
+        let bid = trade_of(
+            vec![leg(1, other, five_mana)],
+            vec![leg(3, token, U256::from(u64::MAX))],
+        );
+        let listing = trade_of(
+            vec![leg(3, token, U256::ONE)],
+            vec![leg(1, other, five_mana)],
+        );
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        let accept = |trades| hex_of(accept_of(trades));
+        let coupon_accept = |trades| hex_of(coupon_accept_of(trades));
+        for (what, calldata) in [
+            ("a bid paying another ERC-20", accept(vec![bid.clone()])),
+            (
+                "a token listed for another ERC-20",
+                accept(vec![listing.clone()]),
+            ),
+            ("both in one batch", accept(vec![listing.clone(), bid])),
+            (
+                "a listing for another ERC-20 under a coupon",
+                coupon_accept(vec![listing]),
+            ),
+        ] {
+            let tx = bid_accept_tx(calldata);
+            for floor in ["1000000000000000000", "0"] {
+                let mut settings = Settings::for_tests();
+                settings.min_sale_value_in_wei = floor.into();
+                assert!(
+                    matches!(
+                        check_sale_price(&settings, &tx),
+                        Err(ApiError::InvalidTransaction(_))
+                    ),
+                    "{what}, floor {floor}"
+                );
+                assert!(!is_paid_call(&settings, &tx), "{what}, floor {floor}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_priced_acceptance_is_a_paid_call_and_its_cancelled_signature_is_not() {
+        use abi::trade_fixtures::{accept_of, leg, trade_of, wrap_combined};
+        let polygon_mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+            .parse()
+            .unwrap();
+        // A bid paying 2 MANA for a token: a sale, so it spends no free call.
+        let bid = trade_of(
+            vec![leg(
+                1,
+                polygon_mana,
+                U256::from(2_000_000_000_000_000_000u64),
+            )],
+            vec![leg(3, Address::repeat_byte(0xd1), U256::from(7u64))],
+        );
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        let mut settings = Settings::for_tests();
+        settings.min_sale_value_in_wei = "1000000000000000000".into();
+        let accept = bid_accept_tx(hex_of(accept_of(vec![bid.clone()])));
+        assert!(check_sale_price(&settings, &accept).is_ok());
+        assert!(is_paid_call(&settings, &accept));
+        // Cancelling the same signature sells nothing: a free call.
+        let cancel = alloy_sol_types::SolCall::abi_encode(&abi::offchain::cancelSignatureCall {
+            _trades: vec![bid],
+        });
+        let cancel = bid_accept_tx(hex_of(wrap_combined(cancel)));
+        assert!(check_sale_price(&settings, &cancel).is_ok());
+        assert!(!is_paid_call(&settings, &cancel));
     }
 
     #[test]
