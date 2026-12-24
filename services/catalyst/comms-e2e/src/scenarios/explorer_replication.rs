@@ -229,17 +229,20 @@ impl WirePair {
     }
 }
 
-fn validate_traffic(flows: [u64; 2], moving: &Phase) -> Result<()> {
-    for (name, flows, traffic) in [
-        ("sender", flows[0], moving.sender),
-        ("observer", flows[1], moving.observer),
-    ] {
-        // The links count every new UDP flow cumulatively, so this also detects an unexpected
-        // client on a front or a reconnect which opens another flow during the capture.
+// An extra flow can add handshake traffic or leave packets from a previous session in flight.
+fn validate_flows(flows: [u64; 2]) -> Result<()> {
+    for (name, flows) in ["sender", "observer"].into_iter().zip(flows) {
         ensure!(
             flows == 1,
             "{name} Pulse front saw {flows} client flows, expected exactly one"
         );
+    }
+    Ok(())
+}
+
+fn validate_traffic(flows: [u64; 2], moving: &Phase) -> Result<()> {
+    validate_flows(flows)?;
+    for (name, traffic) in [("sender", moving.sender), ("observer", moving.observer)] {
         for (direction, packets) in [
             ("uplink", traffic.uplink.packets),
             ("downlink", traffic.downlink.packets),
@@ -354,6 +357,10 @@ async fn measure(
     )
     .await?;
 
+    validate_flows([
+        sender_pulse.counters().flows,
+        observer_pulse.counters().flows,
+    ])?;
     let idle_start = WirePair::read(sender_pulse, observer_pulse)?;
     holds_for_async(
         ctx,

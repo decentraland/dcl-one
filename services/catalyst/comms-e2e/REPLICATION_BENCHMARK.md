@@ -120,6 +120,11 @@ Each repeat provides a `replication` note in `results[].notes[]`. Within the not
   Compare `sender_velocity_change_m_s` across runs. Repeat runs with unusually high sender
   jitter before attributing observer jitter to the network. The `console_trace` file contains redacted raw timed console responses and is retained before metric validation.
 
+Compare these percentiles only across runs of this runner. Explorer's replication tools use
+the observer's playback time for each frame. This runner fits one lag to the whole trace, so
+the same recording can produce different velocity-change percentiles. If either client opens
+a second UDP flow during startup or measurement, repeat the run with fresh clients.
+
 The link counts actual UDP datagrams received from the client before an uplink fault and
 successfully sent to the client after a downlink fault. Every datagram contributes its actual UDP
 payload length, including ENet control and framing bytes. The IP byte count adds the UDP and base
