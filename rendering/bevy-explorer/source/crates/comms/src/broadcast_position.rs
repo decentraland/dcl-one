@@ -226,6 +226,10 @@ impl PositionSender {
         {
             last_anim.landing_until = f64::INFINITY;
         }
+        // A fall held again, as where a bump broke a slide off a steep face, has not landed.
+        if fall_held {
+            last_anim.landing_until = 0.0;
+        }
         last_anim.fall_held = fall_held;
         let landing = time < last_anim.landing_until;
         let grounded = landing || (touched_down && !fall_held);
@@ -831,6 +835,27 @@ pub(crate) mod tests {
                 !sent.is_grounded && sent.jump_count > 0,
                 "{frame}: {sent:?}"
             );
+        }
+    }
+
+    /// A bump breaks the contact with a steep face for a few frames, and the slide goes on: the
+    /// landing begun in between is over, so no state is sent on the ground and sliding.
+    #[test]
+    fn a_slide_taken_up_again_ends_the_landing() {
+        for bump in 1..6 {
+            let sent = sent_over(60, "bafyscene", |frame| {
+                let clip = if (0..bump).contains(&frame) {
+                    "Jump_Fall_Loop"
+                } else {
+                    "Slide"
+                };
+                (0.17, -5.0, clip)
+            });
+            let after: Vec<_> = sent.iter().filter(|(frame, _)| *frame >= bump).collect();
+            assert!(!after.is_empty(), "{bump}");
+            for (frame, sliding) in after {
+                assert!(!sliding.is_grounded, "{bump} at {frame}: {sliding:?}");
+            }
         }
     }
 

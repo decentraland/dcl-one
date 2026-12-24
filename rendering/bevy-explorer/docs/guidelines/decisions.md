@@ -2075,9 +2075,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mixing the two clips.
   - The Pulse server sends the slide blend only at its nearest tier, within 30 m by default. A
     slide that starts farther away shows as a fall. One that starts nearer and ends farther away
-    shows until the player lands, since its end is not sent. The landing ends it at every distance:
-    a unity-explorer player who gets stuck in mid-slide is sent on the ground, and the rest of
-    that slide shows as a fall.
+    shows until a state arrives that has the player on the ground or rising faster than 1 m/s,
+    since its end is not sent. The rise is for a jump off a landing that fell between two updates.
+    Either ends the slide at every distance: a unity-explorer player who gets stuck in mid-slide
+    is sent on the ground, and the rest of that slide shows as a fall. So does a slide down a face
+    that itself carries the player up faster than 1 m/s.
   - unity-explorer reads no sliding state from Pulse and resets a remote player's slide blend
     without one, so it shows a slide sent to it as a fall.
   - The long jump is sent for a counted jump that rises faster than 9 m/s, unity-explorer's

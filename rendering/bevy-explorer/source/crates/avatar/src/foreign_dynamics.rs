@@ -2838,38 +2838,44 @@ mod tests {
     }
 
     /// The server sends the slide blend at its nearest tier alone, so the end of a slide that
-    /// leaves that tier never arrives: the landing ends it, and the next fall shows as itself.
+    /// leaves that tier never arrives: the landing ends it, or the jump off that landing when it
+    /// falls between two updates, and the next fall shows as itself.
     #[test]
     fn a_slide_that_ends_far_away_does_not_show_in_the_next_fall() {
-        let mut sent = vec![fallen(20.0, 0.0); 3];
-        for (k, blend) in [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0].into_iter().enumerate() {
-            sent.push(rfc4::Movement {
-                slide_blend_value: blend,
-                ..fallen(19.5 - 0.5 * k as f32, 5.0)
-            });
+        let landing = vec![fallen(16.0, 0.0); 5];
+        let jump = [6.0, 4.0, 2.0].map(|rise| fallen(17.5 - 0.25 * rise, -rise));
+        for (case, end) in [("a landing", landing), ("a jump", jump.to_vec())] {
+            let mut sent = vec![fallen(20.0, 0.0); 3];
+            for (k, blend) in [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0].into_iter().enumerate() {
+                sent.push(rfc4::Movement {
+                    slide_blend_value: blend,
+                    ..fallen(19.5 - 0.5 * k as f32, 5.0)
+                });
+            }
+            let far = 8;
+            assert_eq!(sent[far - 1].slide_blend_value, 1.0);
+            assert_eq!(sent[far].slide_blend_value, 0.0);
+            sent.extend(end);
+            sent.extend(fall_to(4.0, 12.0, 10));
+            sent.extend(vec![
+                rfc4::Movement {
+                    is_stunned: true,
+                    ..fallen(4.0, 0.0)
+                };
+                4
+            ]);
+            let mut played = clips_played_far_from(&sent, far);
+            played.retain(|clip| clip.starts_with("bafyown/"));
+            assert_eq!(
+                played,
+                [
+                    "bafyown/slide",
+                    "bafyown/longfallloop",
+                    "bafyown/hardlandingenter"
+                ],
+                "{case}"
+            );
         }
-        let far = 8;
-        assert_eq!(sent[far - 1].slide_blend_value, 1.0);
-        assert_eq!(sent[far].slide_blend_value, 0.0);
-        sent.extend(vec![fallen(16.0, 0.0); 5]);
-        sent.extend(fall_to(4.0, 12.0, 10));
-        sent.extend(vec![
-            rfc4::Movement {
-                is_stunned: true,
-                ..fallen(4.0, 0.0)
-            };
-            4
-        ]);
-        let mut played = clips_played_far_from(&sent, far);
-        played.retain(|clip| clip.starts_with("bafyown/"));
-        assert_eq!(
-            played,
-            [
-                "bafyown/slide",
-                "bafyown/longfallloop",
-                "bafyown/hardlandingenter"
-            ]
-        );
     }
 
     /// The sender keeps its jump count at 2 until it lands: the fall after a slide does not play
