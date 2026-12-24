@@ -4,6 +4,7 @@ export enum CommsMessage {
   CRDT = 7,
   REQ_CRDT_STATE = 8,
   RES_CRDT_STATE = 9,
+  SERVER_CLOSING = 10,
   CRDT_SERVER = 4,
   CRDT_AUTHORITATIVE = 5,
   CUSTOM_EVENT = 6
