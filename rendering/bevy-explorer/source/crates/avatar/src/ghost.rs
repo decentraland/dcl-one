@@ -309,6 +309,7 @@ fn dress_ghosts(
     mut bodies: Query<(Entity, &ChildOf, &mut GhostDressing)>,
     animators: Query<(), crate::AvatarAnimatorFilter>,
     nodes: Query<(&Name, &ChildOf)>,
+    transforms: Query<&Transform>,
     mesh_nodes: Query<(&Mesh3d, Has<SkinnedMesh>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
@@ -334,8 +335,10 @@ fn dress_ghosts(
             }
             continue;
         };
+        let owner = parent.parent();
+        let needs_animator = !animators.contains(owner);
         if !scene_spawner.instance_is_ready(scene)
-            || !asset_server.is_loaded_with_dependencies(&body.idle)
+            || (needs_animator && !asset_server.is_loaded_with_dependencies(&body.idle))
         {
             continue;
         }
@@ -364,8 +367,7 @@ fn dress_ghosts(
         }
 
         if let Some(armature) = armature {
-            let owner = parent.parent();
-            let new_graph = (!animators.contains(owner)).then(|| {
+            let new_graph = needs_animator.then(|| {
                 crate::start_avatar_animator(
                     &mut commands,
                     &mut graphs,
@@ -379,6 +381,7 @@ fn dress_ghosts(
                 &nodes,
                 owner,
                 armature,
+                transforms.get(armature).ok(),
                 collectibles::BASE_MALE_BODY_SHAPE,
                 bones.iter().map(|(bone, name)| (name.as_str(), *bone)),
                 new_graph.as_ref().and_then(|graph| graphs.get_mut(graph)),
@@ -721,6 +724,10 @@ mod tests {
                     .chain()
                     .after(process_avatar)
                     .in_set(SceneSets::PostLoop),
+            )
+            .add_systems(
+                PostUpdate,
+                crate::restore_armature_rest.before(bevy::app::Animation),
             );
         });
         // Asset loading uses wall time. Finish it before advancing the reveal's fixed clock.
@@ -830,6 +837,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_ghost_finishes_landing_while_a_triggered_emote_waits_for_the_outfit() {
+        use crate::{animate::URN_JUMP, tests::gltf_with_scene};
+        use common::structs::{Clips, EmoteCommand, EmoteMask};
+
+        let (mut app, owner) = dressed_ghost();
+        let world = app.world_mut();
+        let mut clip = AnimationClip::default();
+        clip.set_duration(1.0);
+        let clip = world.resource_mut::<Assets<AnimationClip>>().add(clip);
+        let mut gltf = gltf_with_scene(None);
+        gltf.named_animations.insert("_Avatar".into(), clip);
+        let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+        let wave = collectibles::EmoteUrn::new("wave").unwrap();
+        register_test_emote_gltf(world, URN_JUMP.as_str(), gltf.clone());
+        register_test_emote_gltf(world, wave.as_str(), gltf);
+        world.entity_mut(owner).insert(EmoteCommand {
+            urn: wave.as_str().to_owned(),
+            timestamp: 1,
+            r#loop: true,
+            mask: EmoteMask::FullBody,
+        });
+        world
+            .get_mut::<AvatarDynamicState>(owner)
+            .unwrap()
+            .ground_height = 1.0;
+        app.update();
+        assert!(body_plays(app.world(), owner, &URN_JUMP));
+
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(owner)
+            .unwrap()
+            .ground_height = 0.0;
+        app.update();
+        let world = app.world();
+        assert!(body_plays(world, owner, &URN_JUMP));
+        let jump = world.get::<Clips>(owner).unwrap().named[URN_JUMP.as_str()].0;
+        let player = world.get::<AnimationPlayer>(owner).unwrap();
+        assert_eq!(player.animation(jump).unwrap().speed(), 1.5);
+
+        for _ in 0..24 {
+            app.update();
+        }
+        assert!(body_plays(app.world(), owner, &URN_IDLE));
+        add_outfit(app.world_mut(), owner);
+        let started = Instant::now();
+        while !body_plays(app.world(), owner, &wave) {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            app.update();
+        }
+    }
+
     fn bone(world: &mut World, root: Entity, name: &str) -> Entity {
         world
             .query::<&Children>()
@@ -843,8 +902,11 @@ mod tests {
     fn a_late_ghost_joins_a_walk_in_progress() {
         let (mut app, owner) = loading_player();
         let world = app.world_mut();
-        // Keep the ghost waiting for its initial pose until the outfit is walking.
-        let idle = std::mem::take(&mut world.resource_mut::<GhostBody>().idle);
+        // Keep the ghost body from spawning until the outfit is walking. Its idle clip is still
+        // unavailable when the body arrives and joins the outfit's animator.
+        let mut body = world.resource_mut::<GhostBody>();
+        let gltf = std::mem::take(&mut body.gltf);
+        let _idle = std::mem::take(&mut body.idle);
         let build = add_outfit(world, owner);
         world.get_mut::<AvatarDynamicState>(owner).unwrap().velocity = Vec3::NEG_Z * 1.5;
         let started = Instant::now();
@@ -856,8 +918,11 @@ mod tests {
         assert!(world.get::<AvatarProcessed>(build).is_some());
         let ghost = world.get::<AvatarGhost>(owner).unwrap().body;
         assert!(world.get::<GhostDressing>(ghost).is_some());
-        world.resource_mut::<GhostBody>().idle = idle;
-        app.update();
+        world.resource_mut::<GhostBody>().gltf = gltf;
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(app.world().get::<GhostDressing>(ghost).is_none());
         let ghost_leg = bone(app.world_mut(), ghost, "Avatar_LeftLeg");
         let outfit_leg = bone(app.world_mut(), build, "Avatar_LeftLeg");
         let legs = |app: &App| {
@@ -872,6 +937,116 @@ mod tests {
             app.update();
         }
         assert!(before.angle_between(legs(&app)) > 0.01);
+    }
+
+    #[test]
+    fn ghost_and_outfit_restore_their_armatures_when_walk_replaces_an_emote() {
+        use bevy::{
+            animation::{animated_field, animation_curves::AnimatableCurve},
+            gltf::GltfNode,
+            math::curve::{ConstantCurve, Interval},
+        };
+        use common::structs::{SceneDrivenAnim, SceneDrivenAnimationRequest};
+
+        let (mut app, owner) = dressed_ghost();
+        let world = app.world_mut();
+        let ghost = world.get::<AvatarGhost>(owner).unwrap().body;
+        let ghost_armature = bone(world, ghost, "Armature");
+        let rest_transform = |world: &World, gltf: &Gltf| {
+            world
+                .resource::<Assets<GltfNode>>()
+                .get(&gltf.named_nodes["Armature"])
+                .unwrap()
+                .transform
+        };
+        let ghost_rest = rest_transform(
+            world,
+            world
+                .resource::<Assets<Gltf>>()
+                .get(&world.resource::<GhostBody>().gltf)
+                .unwrap(),
+        );
+        let tilt = ghost_rest.rotation * Quat::from_rotation_x(30_f32.to_radians());
+        let armature_target = AnimationTargetId::from_name(&Name::new("Armature"));
+        let mut clip = AnimationClip::default();
+        clip.add_curve_to_target(
+            armature_target,
+            AnimatableCurve::new(
+                animated_field!(Transform::rotation),
+                ConstantCurve::new(Interval::UNIT, tilt),
+            ),
+        );
+        let clip = world.resource_mut::<Assets<AnimationClip>>().add(clip);
+        let mut gltf = crate::tests::gltf_with_scene(None);
+        gltf.named_animations.insert("_Avatar".into(), clip);
+        let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+        let emote = collectibles::EmoteUrn::new("tilt").unwrap();
+        register_test_emote_gltf(world, emote.as_str(), gltf);
+
+        let play = |app: &mut App, urn: &collectibles::EmoteUrn| {
+            app.world_mut().entity_mut(owner).insert(SceneDrivenAnim {
+                active: Some(SceneDrivenAnimationRequest {
+                    urn: urn.as_str().to_owned(),
+                    r#loop: true,
+                    speed: 1.0,
+                    transition_seconds: 0.1,
+                    ..default()
+                }),
+            });
+            let started = Instant::now();
+            while !body_plays(app.world(), owner, urn) {
+                assert!(started.elapsed() < Duration::from_secs(60), "{urn}");
+                app.update();
+            }
+        };
+        let transform = |app: &App, entity| *app.world().get::<Transform>(entity).unwrap();
+        let finish_transition = |app: &mut App| {
+            for _ in 0..4 {
+                app.update();
+            }
+        };
+
+        play(&mut app, &emote);
+        assert!(transform(&app, ghost_armature)
+            .rotation
+            .abs_diff_eq(tilt, 1e-5));
+        play(&mut app, &URN_WALK);
+        finish_transition(&mut app);
+        assert_eq!(transform(&app, ghost_armature), ghost_rest);
+
+        let world = app.world_mut();
+        let build = add_outfit(world, owner);
+        let outfit = world.get::<crate::AvatarDefinition>(build).unwrap();
+        let walk = world
+            .resource::<Assets<Gltf>>()
+            .get(&outfit.render.body.model.as_ref().unwrap().gltf)
+            .unwrap();
+        let outfit_rest = rest_transform(world, walk);
+        let walk_clip = world
+            .resource::<Assets<AnimationClip>>()
+            .get(&walk.named_animations["Walk"])
+            .unwrap();
+        assert!(!walk_clip.curves().contains_key(&armature_target));
+
+        let started = Instant::now();
+        while app.world().get::<AvatarProcessed>(build).is_none() {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            app.update();
+        }
+        let outfit_armature = bone(app.world_mut(), build, "Armature");
+        assert!(body_plays(app.world(), owner, &URN_WALK));
+        assert_eq!(transform(&app, ghost_armature), ghost_rest);
+        assert_eq!(transform(&app, outfit_armature), outfit_rest);
+
+        // During the handover the same emote can turn both skeletons.
+        play(&mut app, &emote);
+        for armature in [ghost_armature, outfit_armature] {
+            assert!(transform(&app, armature).rotation.abs_diff_eq(tilt, 1e-5));
+        }
+        play(&mut app, &URN_WALK);
+        finish_transition(&mut app);
+        assert_eq!(transform(&app, ghost_armature), ghost_rest);
+        assert_eq!(transform(&app, outfit_armature), outfit_rest);
     }
 
     #[test]

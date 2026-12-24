@@ -1203,6 +1203,16 @@ pub fn animate(
         // Precompute the velocity-based selection up-front so we can use it both as the
         // fallback for scene-driven anims (in case the URN fails to resolve) and as the
         // final default when nothing else claims the avatar.
+        let previous_emote = match active_emote.fallback.as_deref() {
+            Some(fallback) if active_emote.source == ActiveEmoteSource::TriggeredEmote => {
+                // A ghost's queued emote is still waiting for the outfit. `play_slot`
+                // stamps the stand-in's duration once the stand-in has played.
+                fallback.duration_ms.map(|_| &fallback.playback)
+            }
+            _ => Some(&active_emote.playback),
+        };
+        let was_mid_jump =
+            previous_emote.is_some_and(|emote| emote.urn == *URN_JUMP && !emote.finished);
         let time_to_peak = (jump_height * -gravity * 2.0).sqrt() / -gravity;
         let just_jumped = dynamic_state.jump_time
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
@@ -1264,7 +1274,7 @@ pub fn animate(
                     },
                     move_kind,
                 )
-            } else if active_emote.urn == *URN_JUMP && !active_emote.finished {
+            } else if was_mid_jump {
                 (
                     ActiveEmote {
                         playback: EmotePlayback {

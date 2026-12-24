@@ -238,6 +238,10 @@ impl Plugin for AvatarRenderPlugin {
                 retag_avatars_on_style_change,
             ),
         );
+        app.add_systems(
+            PostUpdate,
+            restore_armature_rest.before(bevy::app::Animation),
+        );
 
         app.add_observer(add_attach_points_to_avatar_shape);
         app.add_observer(remove_attach_points_from_avatar_shape);
@@ -1833,6 +1837,20 @@ fn avatar_emission(factor: f32) -> f32 {
 /// worst point of its capsule, so all of it shows the floor. Higher than text's for that reason.
 const AVATAR_DITHER_BASE_OPACITY: f32 = 0.5;
 
+/// The local rest transform of one skeleton's armature.
+#[derive(Component)]
+struct ArmatureRest(Transform);
+
+/// Restore the armature before Bevy evaluates animation. A clip with an armature curve can
+/// then move it. A paused skeleton has no `AnimationTarget` and keeps its pose.
+fn restore_armature_rest(
+    mut armatures: Query<(&ArmatureRest, &mut Transform), With<AnimationTarget>>,
+) {
+    for (rest, mut transform) in armatures.iter_mut() {
+        transform.set_if_neq(rest.0);
+    }
+}
+
 type AvatarAnimatorFilter = (
     With<AvatarAnimPlayer>,
     With<AnimationPlayer>,
@@ -1881,6 +1899,7 @@ fn bind_avatar_bones<'a>(
     nodes: &Query<(&Name, &ChildOf)>,
     player: Entity,
     armature: Entity,
+    armature_transform: Option<&Transform>,
     body_shape: &str,
     bones: impl IntoIterator<Item = (&'a str, Entity)>,
     mut new_graph: Option<&mut AnimationGraph>,
@@ -1913,6 +1932,11 @@ fn bind_avatar_bones<'a>(
         id: AnimationTargetId::from_name(&Name::new("Armature")),
         player,
     });
+    if let Some(transform) = armature_transform {
+        commands
+            .entity(armature)
+            .try_insert_if_new(ArmatureRest(*transform));
+    }
 }
 
 // update materials and hide base parts
@@ -2336,6 +2360,10 @@ fn process_avatar(
                 &name_and_parent,
                 root_player_entity.parent(),
                 armature_node,
+                local_transforms
+                    .get(armature_node)
+                    .ok()
+                    .map(|(transform, _)| transform),
                 &def.body_shape,
                 target_armature_entities
                     .iter()
