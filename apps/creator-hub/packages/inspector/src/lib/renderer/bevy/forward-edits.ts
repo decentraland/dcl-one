@@ -3,10 +3,11 @@ import { CrdtMessageType } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 
 import type { EngineWindow } from './console';
-import { consoleCommand } from './console';
+import { consoleCommand, quoteWord } from './console';
 import type { BevySceneContext } from './BevySceneContext';
 import { isStaged, PARKED } from '../../sdk/stage';
 import { createBatch } from '../../utils/batch';
+import { createLimit } from '../../utils/limit';
 import type { EngineSceneState, EngineTransform } from './engine-scene-state';
 import { lowerStage } from './lower-stage';
 import type { SceneFiles } from './scene-files';
@@ -218,10 +219,15 @@ const SCENE_SETTLED_POLL_MS = 250;
  */
 const SCENE_SETTLED_LIMIT_MS = 60_000;
 
-/** How long an open blueprint may take to show its models before it is on screen without the rest. */
-const MODELS_LIMIT_MS = 5000;
+/** How long a blueprint may take to be drawn whole before it is on screen without the rest. */
+const STAGE_LIMIT_MS = 5000;
 /** The engine refuses more than 64 questions about models at once, and editor tools ask too. */
-const MODELS_AT_ONCE = 32;
+const MODELS_AT_ONCE = 48;
+/**
+ * New entities the engine is told about at once. Its scene has room for 1000 answers of any kind
+ * and drops the others, and what waits for one that was dropped would never go on.
+ */
+const NEW_ENTITIES_AT_ONCE = 250;
 
 /** What the editor puts on an entity that has none of its own: see where each is forwarded. */
 const EDITOR_ADDED_COMPONENTS = ['MeshCollider', 'VisibilityComponent'];
@@ -695,7 +701,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       parent: 0,
     };
     try {
-      await send('new_entity', newEntityArgs(PARKED, { value: 'Out of view' }));
+      const args = newEntityArgs(PARKED, { value: 'Out of view' });
+      await createInEngine(() => send('new_entity', args));
     } catch (error) {
       if (!isIdCollision(error)) onError(`new_entity ${PARKED}`, error);
     }
@@ -728,49 +735,52 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     const parent = context.Transform.getOrNull(entity)?.parent;
     return parent ? getRoot(parent) : entity;
   };
-  /** Resolves once the engine shows the models under `root`, or has had long enough for that. */
-  const waitForModels = async (root: Entity) => {
-    const deadline = Date.now() + MODELS_LIMIT_MS;
+  const askAboutModel = createLimit(MODELS_AT_ONCE);
+  /** Resolves once the engine shows the models under `root`, until `deadline`. */
+  const waitForModels = async (root: Entity, deadline: number) => {
     const isOver = () => disposed || stageRoot !== root || Date.now() >= deadline;
     const gltf = context.getForwardableComponent(GLTF_CONTAINER);
-    const models = gltf
-      ? Array.from(context.engine.getEntitiesWith(gltf), ([entity]) => entity)
+    const entities = gltf
+      ? [...context.engine.getEntitiesWith(gltf)].map(([entity]) => entity)
       : [];
-    const waiting = models.filter(entity => getRoot(entity) === root);
-    if (!waiting.length) return;
+    const models = entities.filter(entity => getRoot(entity) === root);
+    if (!models.length) return;
     // One whose file is missing does not come.
     const files = await getSceneFiles().catch(() => null);
-    const waitForNext = async () => {
-      for (let entity = waiting.pop(); entity !== undefined && !isOver(); entity = waiting.pop()) {
-        const { src } = (read(entity, GLTF_CONTAINER) ?? {}) as { src?: string };
-        if (!src || !files?.has(src.toLowerCase())) continue;
-        await queues.get(entity);
-        const setArgs = sentGltf.get(entity);
-        if (!setArgs || isOver()) continue;
-        const left = String(Math.max(deadline - Date.now(), 0));
-        // It also answers with an error when the model can't be loaded.
-        await send('model_ready', [String(entity), sentSrc(setArgs) ?? src, left]).catch(() => {});
-      }
+    const waitFor = async (entity: Entity) => {
+      const { src } = (read(entity, GLTF_CONTAINER) ?? {}) as { src?: string };
+      if (isOver() || !src || !files?.has(src.toLowerCase())) return;
+      await queues.get(entity);
+      const setArgs = sentGltf.get(entity);
+      if (!setArgs || isOver()) return;
+      const model = quoteWord(sentSrc(setArgs) ?? src);
+      const left = String(Math.max(deadline - Date.now(), 0));
+      // It also answers with an error when the model can't be loaded.
+      await send('model_ready', [String(entity), model, left]).catch(() => {});
     };
-    await Promise.race([
-      Promise.all(Array.from({ length: MODELS_AT_ONCE }, waitForNext)),
-      new Promise(resolve => setTimeout(resolve, MODELS_LIMIT_MS)),
-    ]);
+    await Promise.all(models.map(entity => askAboutModel(() => waitFor(entity))));
   };
 
-  /** Resolves once the engine has it, and the models of a blueprint are shown. */
+  /** Resolves once the engine has it and shows the models of a blueprint, or takes too long. */
   const showStage = async (root: Entity | null) => {
     if (root === stageRoot) return;
     const tops = [...getTops()];
     const before = new Set(tops.filter(top => isOutOfView(...top)).map(([entity]) => entity));
     stageRoot = root;
     const changed = tops.filter(top => isOutOfView(...top) !== before.has(top[0]));
-    // What comes into view first, so nothing is empty in between.
-    await Promise.all([
-      forwardTops(changed.filter(([entity]) => before.has(entity))),
-      forwardTops(changed.filter(([entity]) => !before.has(entity))),
-    ]);
-    if (root !== null) await waitForModels(root);
+    const deadline = Date.now() + STAGE_LIMIT_MS;
+    const draw = async () => {
+      // What comes into view first, so nothing is empty in between.
+      await Promise.all([
+        forwardTops(changed.filter(([entity]) => before.has(entity))),
+        forwardTops(changed.filter(([entity]) => !before.has(entity))),
+      ]);
+      if (root !== null) await waitForModels(root, deadline);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>(resolve => (timer = setTimeout(resolve, STAGE_LIMIT_MS)));
+    await Promise.race([draw(), limit]);
+    clearTimeout(timer);
   };
   /** After a reload, the engine has what the scene has, where the scene has it. */
   const restoreStage = () => {
@@ -952,6 +962,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   const isIdCollision = (error: unknown): boolean =>
     /\bCollision\b/.test(error instanceof Error ? error.message : String(error));
 
+  const createInEngine = createLimit(NEW_ENTITIES_AT_ONCE);
   const newEntityArgs = (entity: Entity, name: unknown): string[] => [
     String(context.Name.componentId),
     encodeName(name),
@@ -972,7 +983,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     if (name == null) return 'failed'; // no Name yet — can't anchor; a later Name PUT will
     instantiated.add(entity);
     try {
-      await send('new_entity', newEntityArgs(entity, name));
+      await createInEngine(() => send('new_entity', newEntityArgs(entity, name)));
       reportedInstantiationFailures.delete(entity);
       return 'created';
     } catch (error) {

@@ -112,6 +112,24 @@ describe('what is new to the engine', () => {
     expect(getSets(entity).map(({ name }) => name)).toEqual(['Transform']);
   });
 
+  it('should not be more at once than the engine can answer', async () => {
+    let waiting = 0;
+    let most = 0;
+    const { engine, Name, sent, update } = openEditor(async cmd => {
+      if (cmd !== 'new_entity') return '';
+      most = Math.max(most, ++waiting);
+      await settle(1);
+      waiting--;
+      return '';
+    });
+    for (let i = 0; i < 1200; i++) Name.create(engine.addEntity(), { value: `Crate ${i}` });
+    await update();
+    await vi.waitFor(() =>
+      expect(sent.filter(({ cmd }) => cmd === 'new_entity')).toHaveLength(1200),
+    );
+    expect(most).toBeLessThanOrEqual(250);
+  });
+
   it('should be sent as it is without a name, as the player is', async () => {
     const { engine, Transform, getSets, sent, update } = openEditor();
     Transform.createOrReplace(engine.PlayerEntity, { position: { x: 1, y: 0, z: 0 } });
@@ -197,11 +215,13 @@ describe('a model whose file is written while another waits for the list of file
 });
 
 describe('opening a blueprint with models', () => {
-  const FILES = JSON.stringify(['a.glb', 'other.glb']);
+  const FILES = JSON.stringify(['a.glb', 'other.glb', 'bar 2 3m.glb']);
 
   /** An editor with a blueprint of `count` models, and what `/model_ready` answers. */
   function openBlueprint(count: number, modelReady: Reply, src = 'a.glb') {
+    let silent: string | undefined;
     const editor = openEditor((cmd, args) => {
+      if (cmd === silent) return new Promise(() => {});
       if (cmd === 'scene_content') return FILES;
       return cmd === 'model_ready' ? modelReady(cmd, args) : '';
     });
@@ -226,7 +246,15 @@ describe('opening a blueprint with models', () => {
     };
     const getAsked = () =>
       sent.filter(({ cmd }) => cmd === 'model_ready').map(({ args }) => Number(args[0]));
-    return { ...editor, add, parts, isShown, show, getAsked };
+    return {
+      ...editor,
+      add,
+      parts,
+      isShown,
+      show,
+      getAsked,
+      silence: (cmd: string) => void (silent = cmd),
+    };
   }
 
   it('should take until the engine shows them all', async () => {
@@ -258,7 +286,7 @@ describe('opening a blueprint with models', () => {
     await show();
     expect(isShown).toHaveBeenCalled();
     expect(getAsked()).toHaveLength(100);
-    expect(most).toBeLessThanOrEqual(32);
+    expect(most).toBeLessThanOrEqual(48);
   });
 
   it('should not wait for one that can’t be loaded', async () => {
@@ -285,17 +313,28 @@ describe('opening a blueprint with models', () => {
     expect(getAsked()).toEqual(parts);
   });
 
-  it('should not take longer than its limit', async () => {
-    const { isShown, show } = openBlueprint(1, () => new Promise(() => {}));
-    vi.useFakeTimers();
-    try {
-      void show();
-      await vi.advanceTimersByTimeAsync(4900);
-      expect(isShown).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(200);
-      expect(isShown).toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+  it('should ask for a file whose name has spaces as one word', async () => {
+    const { sent, show } = openBlueprint(1, () => '', 'Bar 2 3M.glb');
+    await show();
+    const [asked] = sent.filter(({ cmd }) => cmd === 'model_ready');
+    expect(asked.args[1]).toBe('"Bar 2 3M.glb"');
   });
+
+  it.each(['model_ready', 'set_component'])(
+    'should not take longer than its limit when the engine never answers %s',
+    async silent => {
+      const { isShown, show, silence } = openBlueprint(1, () => '');
+      silence(silent);
+      vi.useFakeTimers();
+      try {
+        void show();
+        await vi.advanceTimersByTimeAsync(4900);
+        expect(isShown).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(isShown).toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
