@@ -90,6 +90,7 @@ import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
+import { REPORTED_LINE, useReportedToken } from "./reportedToken";
 import "./itemdetail.css";
 
 // The purchase dialogs and the LAND page carry the checkout and LAND code: a visitor needs them only after a buy click
@@ -396,6 +397,8 @@ export default function ItemDetail() {
   // Ethereum collections-v1 token ID doesn't, so without its row's item its sales aren't read under the one it would shift
   // to. With no token row (the read settled empty), the decoded item, whose resales count only on Polygon (below).
   const tokenIsLand = !!token && (token.category === "parcel" || token.category === "estate");
+  // The LAND page asks for its own.
+  const reported = useReportedToken(isTokenRoute && token && !tokenIsLand ? { chainId: token.chainId, contractAddress, tokenId: token.tokenId } : null);
   const saleItemId = isTokenRoute
     ? token
       ? (token.itemId ?? (isPolygon(token.chainId) || tokenIsLand ? pageItemId : null))
@@ -521,7 +524,7 @@ export default function ItemDetail() {
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
   // An Ethereum resale stays on sale for whoever sees resales: an email account that can't pay it there is shown the
   // price, and Buy says what it takes (PaymentPanel's buy guide).
-  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified;
+  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified && !reported;
   const queries: OfferQuery[] = useMemo(
     () => (asset && forSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
     [asset, forSale, listingRef],
@@ -829,11 +832,11 @@ export default function ItemDetail() {
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
   // editing and taking a listing down are a web3 wallet's, and an email account's where it may trade (`emailTrades`).
   const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
-  const canReprice = marketplaceWeb3 || emailTrades;
+  const canReprice = !reported && (marketplaceWeb3 || emailTrades);
   // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
-  const canSell = canReprice || tradesOnEthereum;
+  const canSell = !reported && (canReprice || tradesOnEthereum);
   // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
-  const canRemove = canReprice || (sendsOnEthereum && !!listingRef.tradeId);
+  const canRemove = marketplaceWeb3 || emailTrades || (sendsOnEthereum && !!listingRef.tradeId);
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || canSell;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -890,7 +893,7 @@ export default function ItemDetail() {
   // the way to a copy's page, where its offer is made.
   const picksCopy = !offerOn && network === "ethereum";
   const makeOffer =
-    showActivity && marketplace && !owns && (offerOn || picksCopy) ? (
+    showActivity && marketplace && !owns && !reported && (offerOn || picksCopy) ? (
       <div className="shop-pdp__make-offer">
         <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : setOffering(true))} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
@@ -898,6 +901,11 @@ export default function ItemDetail() {
         {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
       </div>
     ) : null;
+  const reportedNotice = reported ? (
+    <p role="status" data-testid="token-reported">
+      {REPORTED_LINE}
+    </p>
+  ) : null;
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];
   const sibling = detailItemId ? siblings.find((s) => s.itemId === detailItemId && s.chainId === current.chainId) : undefined;
@@ -1094,6 +1102,7 @@ export default function ItemDetail() {
                 // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
                 // its price, edit it or take it off sale). Its offers are reviewed from the Offers tab.
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
+                  {reportedNotice}
                   {ownerActions ? (
                     ownedQ.data?.isOnSale ? (
                       <>
@@ -1208,6 +1217,7 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
+                  {reportedNotice}
                   {onEthereum.underWay ? (
                     // Nothing is on sale any more, and what this account sent for it hasn't ended.
                     <Button size="lg" onClick={onEthereum.open} data-testid="cta-view-purchase">
@@ -1300,14 +1310,14 @@ export default function ItemDetail() {
           viewer={account}
           bidHref={bidHref}
           reviewHref={owns && canSell ? shopPath("tokenBids", params2) : undefined}
-          onMakeOffer={offerOn && marketplace ? () => setOffering(true) : undefined}
+          onMakeOffer={offerOn && marketplace && !reported ? () => setOffering(true) : undefined}
           tab={activityTab}
           onTab={setActivityTab}
           trades={marketplace}
         />
       ) : null}
 
-      {offering && offerOn ? <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} sendsOnEthereum={sendsOnEthereum} onClose={() => setOffering(false)} /> : null}
+      {offering && offerOn && !reported ? <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} sendsOnEthereum={sendsOnEthereum} onClose={() => setOffering(false)} /> : null}
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}

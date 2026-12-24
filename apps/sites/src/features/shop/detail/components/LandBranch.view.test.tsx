@@ -354,6 +354,14 @@ describe("the LAND page", () => {
     expect(await screen.findByRole("link", { name: "Manage in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
   });
 
+  it("a LAND reported as stolen says so and takes no offers", async () => {
+    const line = "This item was reported as stolen. It can't be bought, sold or rented here.";
+    renderLand({ answers: { ...NO_ACTIVITY, [`/v1/reported-tokens/1/${BOOK.land}/77`]: { ok: true, data: { reported: true } } } });
+    await waitFor(() => expect(screen.getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true"));
+    expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(line);
+    expect(screen.queryByText("LAND can only be purchased with MANA on Ethereum.")).toBeNull();
+  });
+
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
     renderLand({ nft: parcel({ owner: RENTALS }) });
     const offer = await screen.findByTestId("make-offer");

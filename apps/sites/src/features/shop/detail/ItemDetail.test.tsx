@@ -1173,6 +1173,32 @@ describe("the token route (one existing copy)", () => {
     expect(screen.queryByTestId("cta-make-offer")).toBeNull();
   });
 
+  describe("a copy reported as stolen", () => {
+    const REPORT = `/v1/reported-tokens/137/${COLLECTION}/${TOKEN_ID}`;
+    const answer = (reported: boolean | null) => ({ [REPORT]: { ok: true, data: { reported } } });
+
+    it("says so, and offers no way to buy it or make an offer", async () => {
+      tokenPage({ overrides: answer(true) });
+      expect(await screen.findByTestId("token-reported")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+    });
+
+    it("its owner may still take it off sale, but not reprice it", async () => {
+      tokenPage({ host: fixtureHost("web3", RESELLER), overrides: answer(true) });
+      const manage = await screen.findByTestId("manage-actions");
+      await within(manage).findByTestId("token-reported");
+      expect(within(manage).getByTestId("owner-remove")).toBeInTheDocument();
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+    });
+
+    it("shows no warning while the node can't tell", async () => {
+      tokenPage({ overrides: answer(null) });
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByTestId("token-reported")).toBeNull();
+    });
+  });
+
   it("names who holds the copy, linked to their account (Figma pdp-info, DesktopToken)", async () => {
     tokenPage();
     const link = await within(await screen.findByTestId("detail-meta")).findByRole("link", { name: /^Owner / });
