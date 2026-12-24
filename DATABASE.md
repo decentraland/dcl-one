@@ -10586,7 +10586,11 @@ runs on mainnet.
 
 On Amoy the sales projection reads BidV2 and prices CollectionStore mints
 against Bought logs from the same store and transaction. Its venue check
-seeds missing Amoy fees on an upgraded database. Step
+seeds missing Amoy fees on an upgraded database. The collections index
+folds `search_is_store_minter` and the store's mints against the
+CollectionStore of the chain it walks. A testnet publication asks for a
+rebuild while a stored row lists that store among its minters and is not
+marked as sold there. Step
 `0071_shop_testnet_sale_and_trade_venues` withdraws
 the old Sepolia trade publication once. Its worker rebuilds from the V1
 deployment at block 6,770,056. V2 and V3 trade verdicts share the same

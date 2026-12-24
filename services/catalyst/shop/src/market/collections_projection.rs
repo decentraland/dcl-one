@@ -23,8 +23,9 @@
 //! with a matching stamp writes only changed rows. A stamp change, replay
 //! or rebuild writes all folded rows. A rewind clears `projected_through`,
 //! and the next publication rebuilds the network from the full log in one
-//! transaction. So does one that finds a testnet's rows named as another
-//! chain's ([`misnamed`]). Readers see either the previous rows or the rebuilt rows.
+//! transaction. So does one that finds a testnet's rows written for
+//! another chain ([`written_for_another_chain`]). Readers see either the
+//! previous rows or the rebuilt rows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -44,7 +45,6 @@ use super::collections_index::{
     KIND_SET_APPROVED, KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER,
     KIND_SET_ITEM_MANAGER, KIND_SET_ITEM_MINTER, KIND_UPDATE_ITEM_DATA, Seed,
 };
-use super::sales_index::STORE_MATIC;
 use crate::shared::now_utc;
 
 /// The first key of the catalogue's advisory lock (`pg_advisory_xact_lock`
@@ -206,7 +206,8 @@ pub async fn project_in(
                 .with_context(|| format!("collections matic: no factories on chain {chain}"))?;
             match through {
                 Some(through)
-                    if through <= upto && !misnamed(&mut *conn, net, factories).await? =>
+                    if through <= upto
+                        && !written_for_another_chain(&mut *conn, net, factories).await? =>
                 {
                     // The walk rolls back a waiting publication. A direct projection
                     // can persist pending work that needs a seed even on an empty window.
@@ -315,12 +316,13 @@ pub async fn invalidate(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<
     Ok(())
 }
 
-/// Whether a stored collection of a testnet carries another chain's URN. A
-/// resume writes only the collections its events touch, so such rows need a
+/// Whether a stored row of a testnet was written for another chain: under its
+/// URN, or without this chain's store among those that sell it. A resume
+/// writes only the collections its events touch, so such rows need a
 /// rebuild. Checked on every publication rather than by clearing
 /// `projected_through` once: readers refuse a catalogue without it, and an
 /// older binary still indexing could write the rows again.
-async fn misnamed(
+async fn written_for_another_chain(
     conn: &mut PgConnection,
     net: ChainNet,
     factories: Factories,
@@ -329,10 +331,13 @@ async fn misnamed(
         return Ok(false);
     }
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.collections WHERE network = $1 AND NOT starts_with(urn, $2))",
+        "SELECT EXISTS (SELECT 1 FROM shop.collections WHERE network = $1 \
+              AND (NOT starts_with(urn, $2) OR (NOT search_is_store_minter AND $3 = ANY(minters)))) \
+           OR EXISTS (SELECT 1 FROM shop.items WHERE network = $1 AND NOT search_is_store_minter AND $3 = ANY(minters))",
     )
     .bind(net.db_name())
     .bind(factories.urn_prefix())
+    .bind(factories.store)
     .fetch_one(conn)
     .await
 }
@@ -458,7 +463,7 @@ async fn replay(
     .bind(upto)
     .bind(since)
     .bind(all)
-    .bind(STORE_MATIC)
+    .bind(factories.store)
     .bind(&scope)
     .fetch_all(&mut *conn)
     .await?;
@@ -997,6 +1002,7 @@ mod tests {
     use crate::market::collections_index::{self, CollectionsIndex};
     use crate::market::graph::Network;
     use crate::market::mirrors;
+    use crate::market::sales_index::STORE_MATIC;
 
     const CREATED: &str = "0x5f255679f7192bae8440746311757c4a5f752107";
     const MIRRORED_ONLY: &str = "0x00000000000000000000000000000000000000ee";
@@ -1370,6 +1376,55 @@ mod tests {
         let next = project(&pool, &owner, NET, amoy, 97_895_002).await.unwrap();
         assert!(!next.rebuilt);
         assert_eq!(catalogue(&pool).await, expected);
+    }
+
+    /// Amoy's rows follow Amoy's own store: an item it may mint is on sale
+    /// there, and its mint dates the sale. Rows folded without it are rebuilt
+    /// by the next publication, and the one after resumes.
+    #[tokio::test]
+    async fn an_amoy_projection_follows_amoys_store() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        let amoy = NET.testnet_chain_id();
+        let by_store = |block: i64, kind: &'static str, amount: String| CollectionEvent {
+            account: Some("0xe36abc9ec616c83caaa386541380829106149d68".into()),
+            amount: Some(amount),
+            ..item_event(block, kind)
+        };
+        let events = [
+            by_store(97_800_000, KIND_SET_ITEM_MINTER, U256::MAX.to_string()),
+            by_store(97_800_001, KIND_ISSUE, "900".into()),
+        ];
+        let mut conn = pool.acquire().await.unwrap();
+        collections_index::insert_events(&mut conn, NET, &events)
+            .await
+            .unwrap();
+        drop(conn);
+        let sale = async || -> (bool, Option<i64>, i64) {
+            sqlx::query_as(
+                "SELECT search_is_store_minter, first_listed_at, sold_at FROM shop.items \
+                 WHERE network = 'matic' AND item_id = 0",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        project(&pool, &owner, NET, amoy, 97_895_000).await.unwrap();
+        let expected = (true, Some(events[0].block_time), events[1].block_time);
+        assert_eq!(sale().await, expected);
+        sqlx::query(
+            "UPDATE shop.items SET search_is_store_minter = false, first_listed_at = NULL, sold_at = 0 \
+             WHERE network = 'matic'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let again = project(&pool, &owner, NET, amoy, 97_895_001).await.unwrap();
+        assert!(again.rebuilt);
+        assert_eq!(sale().await, expected);
+        let next = project(&pool, &owner, NET, amoy, 97_895_002).await.unwrap();
+        assert!(!next.rebuilt);
     }
 
     /// Mainnet's rows keep their URNs, and its projection never rebuilds
