@@ -86,6 +86,7 @@ fn emote_downloads_app(app: App) -> App {
     app.init_asset::<Collectible<Emote>>()
         .init_asset::<CollectibleData<Emote>>()
         .init_resource::<Collectibles<Emote>>()
+        .add_event::<CollectibleReplaced<Emote>>()
         // `file_emote_downloads` reads the graphs' asset events
         .init_asset::<AnimationGraph>();
     app
@@ -3304,4 +3305,76 @@ fn a_switch_to_another_prop_while_a_prop_waits_keeps_the_prop_shown_before() {
 #[test]
 fn a_switch_to_a_clip_without_a_prop_while_a_prop_waits_keeps_the_prop_shown_before() {
     switch_while_a_prop_waits(false);
+}
+
+/// an emote registered again while it plays (an edited builder draft) restarts on its new clip
+/// once the new version's sound is in, and its old prop stays up until the new one shows
+#[test]
+fn a_playing_emote_registered_again_restarts_on_its_new_version() {
+    let (mut app, player, body) = app_with_emote_player();
+    let wave = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:2").unwrap();
+    let world = app.world_mut();
+    let gltf = prop_emote_gltf(world, "Wave_Avatar");
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    register_test_emote_gltf(world, wave.as_str(), gltf);
+    request_emote(&mut app, player, &wave);
+    for _ in 0..3 {
+        app.update();
+    }
+    let old_prop = playing_props(app.world_mut(), body)[0];
+    let node_clip = |world: &World| {
+        let (node, _) = world.get::<common::structs::Clips>(body).unwrap().named[wave.as_str()];
+        let graph = world.get::<AnimationGraphHandle>(body).unwrap();
+        match &world
+            .resource::<Assets<AnimationGraph>>()
+            .get(graph)
+            .unwrap()
+            .get(node)
+            .unwrap()
+            .node_type
+        {
+            AnimationNodeType::Clip(clip) => clip.id(),
+            _ => panic!("a clip node"),
+        }
+    };
+    let old_clip = node_clip(app.world());
+
+    let sound = register_emote_held_for_its_sound(app.world_mut(), &wave, true);
+    app.world_mut()
+        .send_event(CollectibleReplaced { urn: wave.clone() });
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world_mut();
+    assert_eq!(
+        node_clip(world),
+        old_clip,
+        "the old clip runs on while the new sound loads"
+    );
+    assert!(
+        world.get_entity(old_prop).is_ok(),
+        "the old prop stays while the new one waits"
+    );
+
+    world
+        .resource_mut::<Assets<bevy_kira_audio::AudioSource>>()
+        .insert(sound.id(), silent_sound());
+    app.update();
+    let world = app.world_mut();
+    assert_ne!(node_clip(world), old_clip, "the new clip plays");
+    assert!(body_plays(world, body, &wave));
+    assert!(
+        world.get_entity(old_prop).is_err(),
+        "the old prop goes once the new one shows"
+    );
+    let shown: Vec<Visibility> = prop_wrappers(world, player)
+        .into_iter()
+        .filter(|(wrapper, _)| *wrapper != body)
+        .map(|(_, visibility)| visibility)
+        .collect();
+    assert_eq!(
+        shown,
+        vec![Visibility::Inherited],
+        "only the new prop is up"
+    );
 }

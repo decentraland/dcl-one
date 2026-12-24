@@ -1597,8 +1597,6 @@ pub fn animate(
 
 struct SpawnedExtras {
     urn: EmoteUrn,
-    /// the glTF they came from: an edited draft keeps its urn and gets another
-    gltf: Option<AssetId<Gltf>>,
     scene: Option<(Entity, InstanceId)>,
     /// the prop is set up and shown: its clip has started
     scene_initialized: bool,
@@ -1620,7 +1618,6 @@ impl SpawnedExtras {
     pub fn new(urn: EmoteUrn) -> Self {
         Self {
             urn,
-            gltf: None,
             scene: None,
             scene_initialized: false,
             audio: None,
@@ -1629,20 +1626,6 @@ impl SpawnedExtras {
             material_wait_logged: false,
         }
     }
-}
-
-/// Takes `avatar`'s extras out when they came from another glTF than `gltf`, so an edited emote
-/// sets up its own prop and sound.
-fn take_stale_extras(
-    extras: &mut HashMap<Entity, SpawnedExtras>,
-    avatar: Entity,
-    gltf: AssetId<Gltf>,
-) -> Option<SpawnedExtras> {
-    let spawned = extras.get_mut(&avatar)?;
-    if *spawned.gltf.get_or_insert(gltf) == gltf {
-        return None;
-    }
-    extras.remove(&avatar)
 }
 
 /// Drop an emote's prop scene and audio emitter.
@@ -1889,10 +1872,7 @@ fn ensure_prop(
     let Ok(Some(props)) = emote.prop_scene(gltfs) else {
         return PropState::None;
     };
-    let spawned = extras
-        .get_mut(&avatar)
-        .filter(|spawned| spawned.scene.is_some());
-    let Some(spawned) = spawned else {
+    let Some(spawned) = extras.get_mut(&avatar) else {
         // a prop takes no part in its avatar's hover glow
         let wrapper = commands
             .spawn((
@@ -1904,12 +1884,9 @@ fn ensure_prop(
             ))
             .id();
         let scene = params.scene_spawner.spawn_as_child(props, wrapper);
-        // the extras of a sound that started first take the prop
-        let spawned = extras
-            .entry(avatar)
-            .or_insert_with(|| SpawnedExtras::new(urn.clone()));
-        spawned.gltf = Some(emote.gltf.id());
+        let mut spawned = SpawnedExtras::new(urn.clone());
         spawned.scene = Some((wrapper, scene));
+        extras.insert(avatar, spawned);
         return PropState::Spawned;
     };
     let Some((_, instance)) = spawned.scene else {
@@ -2211,51 +2188,10 @@ enum Slot<'a> {
 /// can't drop nodes, and each keeps its clip loaded.
 const MAX_CLIP_NODES: usize = 16;
 
-/// Whether `urn` has a node in `graph` holding another clip than `clip`: an edited builder draft.
-fn clip_replaced(
-    nodes: &HashMap<String, (AnimationNodeIndex, f32)>,
-    urn: &str,
-    graphs: &Assets<AnimationGraph>,
-    graph: &AnimationGraphHandle,
-    clip: &Handle<AnimationClip>,
-) -> bool {
-    nodes.get(urn).is_some_and(|(ix, _)| {
-        graphs
-            .get(graph)
-            .and_then(|g| g.get(*ix))
-            .is_some_and(|node| !matches!(&node.node_type, AnimationNodeType::Clip(c) if c == clip))
-    })
-}
-
-/// Holds an edited emote on its old clip until the sound it restarts with is in, so the swap,
-/// and with it the restart, happens on the frame they can start together.
-fn restart_sound_in(
-    emote: &Emote,
-    params: &PlayParams,
-    extras: &HashMap<Entity, SpawnedExtras>,
-    avatar: Entity,
-    default_mark: Option<f32>,
-    clip_duration: f32,
-    repeat: bool,
-) -> Result<(), Hold> {
-    slot_sound(
-        emote,
-        params,
-        extras.get(&avatar),
-        true,
-        default_mark,
-        clip_duration,
-        repeat,
-    )
-    .map(|_| ())
-    .map_err(|_| Hold::Loading)
-}
-
 /// `urn`'s clip node in the avatar graph, stamped as played at `now`. A new urn gets `clip` under
 /// `mask` on a new node or, at `MAX_CLIP_NODES`, on the least recently played node that's off the
-/// player; a known urn whose clip changed (an edited builder draft) gets `clip` on its node, and
-/// `true` so the slot restarts with its new prop and sound in step. `None` if the graph isn't
-/// loaded.
+/// player; a known urn takes `clip` on its node when `replace` (an emote registered again).
+/// `None` if the graph isn't loaded.
 fn clip_node(
     nodes: &mut HashMap<String, (AnimationNodeIndex, f32)>,
     urn: &str,
@@ -2265,18 +2201,18 @@ fn clip_node(
     graph: &AnimationGraphHandle,
     clip: Handle<AnimationClip>,
     mask: AnimationMask,
-) -> Option<(AnimationNodeIndex, bool)> {
+    replace: bool,
+) -> Option<AnimationNodeIndex> {
     // look up by &str first — the entry api would allocate a String per call
-    let replaced = clip_replaced(nodes, urn, graphs, graph, &clip);
     if let Some((ix, played)) = nodes.get_mut(urn) {
         *played = now;
         let ix = *ix;
-        if replaced {
+        if replace {
             let node = graphs.get_mut(graph)?.get_mut(ix)?;
             node.node_type = AnimationNodeType::Clip(clip);
             node.mask = mask;
         }
-        return Some((ix, replaced));
+        return Some(ix);
     }
 
     // only mutate the graph when it changes: `get_mut` re-threads it
@@ -2305,7 +2241,7 @@ fn clip_node(
         }
     };
     nodes.insert(urn.to_owned(), (ix, now));
-    Some((ix, false))
+    Some(ix)
 }
 
 /// Retire the extras of a clip that stopped: its audio stops now; its prop stays up until the
@@ -2364,7 +2300,8 @@ struct Played {
 
 /// Play a slot for one frame: its clip on the avatar's player (started unless it's the one already
 /// running, and on a `restart`), with its loop, `speed` and `seek`, the prop clip alongside, and
-/// the sound due. `playback` gets the clip duration and end.
+/// the sound due. `playback` gets the clip duration and end. A `reload` (the emote was registered
+/// again) puts the new clip on the urn's node and restarts it once its sound is in.
 fn play_slot(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -2382,12 +2319,10 @@ fn play_slot(
     speed: f32,
     seek: &mut Option<f32>,
     default_mark: Option<f32>,
+    reload: bool,
 ) -> Result<Played, Hold> {
     let (emote, clip, clip_duration) =
         resolve_playback(scene_clip, playback, bodyshape, emote_loader, gltfs, params)?;
-    if let Some(stale) = take_stale_extras(extras, avatar, emote.gltf.id()) {
-        despawn_extras(commands, &mut params.scene_spawner, stale);
-    }
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(
@@ -2421,29 +2356,25 @@ fn play_slot(
     let Ok((mut player, transitions, clips, graph)) = players.get_mut(player_ent) else {
         return Err(Hold::NoPlayer);
     };
-    let now = params.time.elapsed_secs();
-    let nodes = match &slot {
-        Slot::FullBody { .. } => clips.as_ref().map(|clips| &clips.named),
-        Slot::UpperBody { clips, .. } => Some(&**clips),
-    };
-    if let (Some(nodes), Some(graph)) = (nodes, graph) {
-        if clip_replaced(nodes, playback.urn.as_str(), &params.graphs, graph, &clip) {
-            restart_sound_in(
-                emote,
-                params,
-                extras,
-                avatar,
-                default_mark,
-                clip_duration,
-                playback.repeat,
-            )?;
-        }
+    if reload {
+        // the old clip runs on until the new one's sound is in, so clip and sound restart together
+        slot_sound(
+            emote,
+            params,
+            extras.get(&avatar),
+            true,
+            default_mark,
+            clip_duration,
+            playback.repeat,
+        )
+        .map_err(|_| Hold::Loading)?;
     }
+    let now = params.time.elapsed_secs();
     let (clip_ix, restart) = match &mut slot {
         Slot::FullBody { .. } => {
             let mut clips = clips.unwrap();
             // the avatar's `Clips` durations (unused here) hold when each node was last played
-            let (clip_ix, swapped) = graph
+            let clip_ix = graph
                 .and_then(|graph| {
                     clip_node(
                         &mut clips.named,
@@ -2454,17 +2385,18 @@ fn play_slot(
                         graph,
                         clip,
                         0,
+                        reload,
                     )
                 })
-                .unwrap_or((AnimationNodeIndex::new(u32::MAX as usize), false));
+                .unwrap_or(AnimationNodeIndex::new(u32::MAX as usize));
             let running = match &transitions {
                 Some(transitions) => transitions.get_main_animation() == Some(clip_ix),
                 None => player.is_playing_animation(clip_ix),
             };
-            (clip_ix, playback.restart || !running || swapped)
+            (clip_ix, playback.restart || !running || reload)
         }
         Slot::UpperBody { clips, .. } => {
-            let Some((clip_ix, swapped)) = graph.and_then(|graph| {
+            let Some(clip_ix) = graph.and_then(|graph| {
                 clip_node(
                     clips,
                     playback.urn.as_str(),
@@ -2474,13 +2406,14 @@ fn play_slot(
                     graph,
                     clip,
                     LOWER_BODY_MASK,
+                    reload,
                 )
             }) else {
                 return Err(Hold::NoPlayer);
             };
             (
                 clip_ix,
-                playback.restart || !player.is_playing_animation(clip_ix) || swapped,
+                playback.restart || !player.is_playing_animation(clip_ix) || reload,
             )
         }
     };
@@ -2669,8 +2602,32 @@ fn play_current_emote(
         ResMut<SceneDrivenAnimationFeedback>,
         Local<Option<SceneDrivenAnimationFeedbackState>>,
     ),
+    (mut replaced, mut reloading): (
+        EventReader<CollectibleReplaced<Emote>>,
+        Local<HashMap<Entity, EmoteUrn>>,
+    ),
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
+
+    // An emote registered again (an edited builder draft) restarts on its new version where it
+    // plays. Its sound stops now; its prop stays up until the new version's shows.
+    for event in replaced.read() {
+        for (entity, active_emote, ..) in &q {
+            if active_emote.urn != event.urn {
+                continue;
+            }
+            reloading.insert(entity, event.urn.clone());
+            if let Some(extras) = prev_spawned_extras.remove(&entity) {
+                retire_extras(
+                    &mut commands,
+                    &mut params.scene_spawner,
+                    &mut retiring_extras,
+                    entity,
+                    extras,
+                );
+            }
+        }
+    }
 
     for (
         entity,
@@ -2752,6 +2709,15 @@ fn play_current_emote(
             active_emote.pending_seek = Some(seek);
         }
         let paused = control.as_ref().is_some_and(|control| control.paused);
+        let mut reload = !reloading.is_empty()
+            && match reloading.get(&entity) {
+                Some(urn) if *urn == active_emote.urn => true,
+                Some(_) => {
+                    reloading.remove(&entity);
+                    false
+                }
+                None => false,
+            };
 
         // A triggered emote waits for the outfit. Only a scene clip can switch to
         // its velocity fallback permanently, so feedback then reports the new source.
@@ -2780,8 +2746,13 @@ fn play_current_emote(
                 if paused { 0.0 } else { active_emote.speed },
                 &mut active_emote.pending_seek,
                 active_emote.initial_audio_mark,
+                reload,
             ) {
                 Err(Hold::Failed) => {
+                    if reload {
+                        reload = false;
+                        reloading.remove(&entity);
+                    }
                     if let Some(fb) = active_emote.fallback.take() {
                         *active_emote = *fb;
                         // last frame's stand-in keeps its extras if it is this fallback
@@ -2802,7 +2773,12 @@ fn play_current_emote(
                 }
                 Err(Hold::Loading) => break Err(Hold::Loading),
                 Err(_) => break Ok(None),
-                Ok(played) => break Ok(Some(played)),
+                Ok(played) => {
+                    if reload {
+                        reloading.remove(&entity);
+                    }
+                    break Ok(Some(played));
+                }
             }
         };
         // While a scene clip or a triggered emote's body loads, play the velocity choice.
@@ -2842,6 +2818,7 @@ fn play_current_emote(
                         fb.speed,
                         &mut fb.pending_seek,
                         fb.initial_audio_mark,
+                        false,
                     ) {
                         Ok(played) => break Some(played),
                         // the next one, unless this one is under way
@@ -2933,6 +2910,9 @@ fn play_current_emote(
     for extras in prev_spawned_extras.into_values() {
         despawn_extras(&mut commands, &mut params.scene_spawner, extras);
     }
+    if !reloading.is_empty() {
+        reloading.retain(|avatar, _| q.contains(*avatar));
+    }
     retiring_extras.retain(|avatar, (wrapper, scene)| {
         if q.contains(*avatar) {
             return true;
@@ -2960,8 +2940,26 @@ fn play_masked_emote(
     mut params: PlayParams,
     // prop/audio for each avatar's rendered request
     mut spawned_extras: Local<HashMap<Entity, SpawnedExtras>>,
+    mut replaced: EventReader<CollectibleReplaced<Emote>>,
+    mut reloading: Local<HashMap<Entity, EmoteUrn>>,
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
+
+    // a request whose emote was registered again restarts on its new version, with its own extras
+    for event in replaced.read() {
+        for (entity, masked, ..) in &q {
+            if masked
+                .request
+                .as_ref()
+                .is_some_and(|request| request.urn == event.urn)
+            {
+                reloading.insert(entity, event.urn.clone());
+                if let Some(extras) = prev_spawned_extras.remove(&entity) {
+                    despawn_extras(&mut commands, &mut params.scene_spawner, extras);
+                }
+            }
+        }
+    }
 
     for (entity, mut masked, target_entity, children) in q.iter_mut() {
         let MaskedEmote {
@@ -2999,6 +2997,9 @@ fn play_masked_emote(
             else {
                 break 'request current_share;
             };
+            let reload = reloading
+                .get(&entity)
+                .is_some_and(|urn| *urn == request.urn);
             match play_slot(
                 &mut commands,
                 &mut params,
@@ -3019,9 +3020,18 @@ fn play_masked_emote(
                 1.0,
                 &mut None,
                 None,
+                reload,
             ) {
-                Ok(_) => 1.0,
+                Ok(_) => {
+                    if reload {
+                        reloading.remove(&entity);
+                    }
+                    1.0
+                }
                 Err(Hold::Failed) => {
+                    if reload {
+                        reloading.remove(&entity);
+                    }
                     request.finished = true;
                     0.0
                 }
@@ -3050,6 +3060,9 @@ fn play_masked_emote(
         }
     }
 
+    if !reloading.is_empty() {
+        reloading.retain(|avatar, _| q.contains(*avatar));
+    }
     // extras of avatars no longer in the query go
     for extras in prev_spawned_extras.into_values() {
         despawn_extras(&mut commands, &mut params.scene_spawner, extras);
@@ -3225,81 +3238,6 @@ mod tests {
         graph::AnimationNodeIndex,
         transition::{advance_transitions, expire_completed_transitions},
     };
-
-    #[test]
-    fn extras_of_another_gltf_are_taken_out() {
-        let avatar = Entity::from_raw(1);
-        let urn = EmoteUrn::new("jump").unwrap();
-        let old: Handle<Gltf> = bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0003");
-        let new: Handle<Gltf> = bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0004");
-        let mut extras = HashMap::from([(avatar, SpawnedExtras::new(urn))]);
-        assert!(
-            take_stale_extras(&mut extras, avatar, old.id()).is_none(),
-            "extras started before their glTF was known take it"
-        );
-        assert!(take_stale_extras(&mut extras, avatar, old.id()).is_none());
-        let stale = take_stale_extras(&mut extras, avatar, new.id()).unwrap();
-        assert_eq!(stale.gltf, Some(old.id()));
-        assert!(extras.is_empty(), "the edited emote sets up its own");
-    }
-
-    #[test]
-    fn a_urn_whose_clip_changed_plays_the_new_clip_on_its_node() {
-        let mut graphs = Assets::<AnimationGraph>::default();
-        let graph = AnimationGraphHandle(graphs.add(AnimationGraph::new()));
-        let player = AnimationPlayer::default();
-        let mut nodes = HashMap::new();
-        let old: Handle<AnimationClip> =
-            bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0001");
-        let new: Handle<AnimationClip> =
-            bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0002");
-        let ix = clip_node(
-            &mut nodes,
-            "urn:draft",
-            0.0,
-            &player,
-            &mut graphs,
-            &graph,
-            old,
-            0,
-        )
-        .unwrap();
-        assert!(!ix.1, "a new node is no swap");
-        assert!(clip_replaced(&nodes, "urn:draft", &graphs, &graph, &new));
-        assert!(
-            clip_replaced(&nodes, "urn:draft", &graphs, &graph, &new),
-            "seen again on every frame its sound is not in, since nothing is written"
-        );
-        let again = clip_node(
-            &mut nodes,
-            "urn:draft",
-            1.0,
-            &player,
-            &mut graphs,
-            &graph,
-            new.clone(),
-            0,
-        )
-        .unwrap();
-        assert_eq!(again, (ix.0, true), "the slot restarts on the new clip");
-        assert!(!clip_replaced(&nodes, "urn:draft", &graphs, &graph, &new));
-        assert!(matches!(
-            &graphs.get(&graph).unwrap().get(ix.0).unwrap().node_type,
-            AnimationNodeType::Clip(c) if *c == new
-        ));
-        let same = clip_node(
-            &mut nodes,
-            "urn:draft",
-            2.0,
-            &player,
-            &mut graphs,
-            &graph,
-            new,
-            0,
-        )
-        .unwrap();
-        assert_eq!(same, (ix.0, false), "a clip already swapped plays on");
-    }
 
     const IDLE: usize = 1;
     const WALK: usize = 2;
