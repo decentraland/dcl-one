@@ -20,10 +20,11 @@
 //! [`RELAY_STEP`] without progress, once it falls behind [`RELAY_RATE`], or
 //! after [`RELAY_TIME`] in all. A smaller one is read whole first. A request
 //! that waits [`THUMBNAIL_WAIT`] for its turn ([`OriginalLimits`]) answers 503
-//! `Retry-After: 1`. A remote source that takes longer than [`SOURCE_READ`]
-//! answers 504: to its status, and then to its first [`TYPE_BYTES`] for an
-//! original over 2 MiB or of an unstated size, to its last byte for any other
-//! source.
+//! `Retry-After: 1`; so does, at once, an original of an unstated size that
+//! proves larger while no relay is free. A remote source that takes longer
+//! than [`SOURCE_READ`] answers 504: to its status, and then to its first
+//! [`TYPE_BYTES`] for an original over 2 MiB or of an unstated size, to its
+//! last byte for any other source.
 //! `width` (80, 160, 320, 640, 960) renders a bounded derivative with the
 //! content routes' renderer. At most [`THUMBNAIL_SLOTS`] thumbnail sources
 //! are in hand at once (the memory bound); up to [`THUMBNAIL_QUEUE`] more
@@ -504,9 +505,7 @@ async fn serve(state: &SharedState, headers: &HeaderMap, url: String, output: Ou
                 Err(Unkept::TooLarge)
             }
             Err(refusal) => {
-                let late = matches!(output, Output::Original)
-                    && refusal.status() == StatusCode::SERVICE_UNAVAILABLE
-                    && Instant::now() >= until;
+                let late = refusal.extensions().get::<OutOfTime>().is_some();
                 let refusal = refused(refusal).await;
                 Err(if late {
                     Unkept::Late(refusal)
@@ -648,7 +647,11 @@ async fn read_whole(
     }
 }
 
-/// `permits` of `slots`, or the busy answer once `until` has passed.
+/// Marks the busy answer of a request that has no time left to wait.
+#[derive(Clone)]
+struct OutOfTime;
+
+/// `permits` of `slots`, or the busy answer, marked [`OutOfTime`], once `until` has passed.
 async fn reserve(
     slots: &Arc<Semaphore>,
     permits: u32,
@@ -656,7 +659,11 @@ async fn reserve(
 ) -> Result<OwnedSemaphorePermit, Response> {
     match timeout_at(until, slots.clone().acquire_many_owned(permits)).await {
         Ok(Ok(permit)) => Ok(permit),
-        _ => Err(busy_response(ORIGINALS_BUSY)),
+        _ => {
+            let mut busy = busy_response(ORIGINALS_BUSY);
+            busy.extensions_mut().insert(OutOfTime);
+            Err(busy)
+        }
     }
 }
 
@@ -731,7 +738,9 @@ async fn relay(
         return Ok(answer(StatusCode::OK, &content_type, start.into()));
     }
     if size.is_none() {
-        slot = reserve(&limits.relays, 1, turn.until).await?;
+        // Not waited for: the wait would hold memory that small originals need.
+        let relay = limits.relays.clone().try_acquire_owned();
+        slot = relay.map_err(|_| busy_response(ORIGINALS_BUSY))?;
     }
 
     // Copied, so that a part still being written does not keep the others in memory.
@@ -1151,6 +1160,7 @@ mod tests {
         let status_png = png.clone();
         let unsized_png = png.clone();
         let silent_hits = hits.clone();
+        let unsized_hits = hits.clone();
         let stub = Router::new()
             .route(
                 "/video/{format}",
@@ -1234,9 +1244,10 @@ mod tests {
             )
             .route(
                 "/unsized/{n}",
-                axum::routing::get(|| async {
+                axum::routing::get(move || {
+                    unsized_hits.fetch_add(1, Ordering::SeqCst);
                     let file = Ok::<_, std::io::Error>(large_video());
-                    Body::from_stream(stream::iter([file]))
+                    async { Body::from_stream(stream::iter([file])) }
                 }),
             )
             .route("/large/{n}", axum::routing::get(|| async { large_video() }))
@@ -2000,6 +2011,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_large_original_of_an_unstated_size_does_not_wait_for_a_relay() {
+        let (base, hits) = source().await;
+        let app = app_limited(OriginalLimits {
+            remote: Arc::new(Semaphore::new(3)),
+            relays: Arc::new(Semaphore::new(0)),
+            ..OriginalLimits::default()
+        });
+        let large = ask(&app, "203.0.113.1", &format!("{base}/unsized/0"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let small = ask(&app, "203.0.113.2", &format!("{base}/img.png"));
+        let small = soon("the small one waits for its memory", small).await;
+        assert_eq!(small.unwrap().status(), StatusCode::OK);
+        let large = soon("the large one waits", large).await.unwrap();
+        assert_eq!(large.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(large.headers()[header::RETRY_AFTER], "1");
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "each source is asked once");
+    }
+
+    #[tokio::test]
     async fn a_source_is_read_for_a_bounded_time_before_its_answer_starts() {
         let (base, hits) = source().await;
         let limits = OriginalLimits::default();
@@ -2195,6 +2225,48 @@ mod tests {
         let second = soon("the second one is not served", second).await.unwrap();
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    /// The source answers 503 twice, the second time after the first request's time is up.
+    #[tokio::test]
+    async fn requests_waiting_on_one_busy_source_share_its_refusal() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let answers = Arc::new(Semaphore::new(0));
+        let (counter, gate) = (hits.clone(), answers.clone());
+        let busy = move || {
+            let retry_after = ["0", "3600"][counter.fetch_add(1, Ordering::SeqCst).min(1)];
+            let gate = gate.clone();
+            async move {
+                gate.acquire().await.unwrap().forget();
+                let headers = [(header::RETRY_AFTER, retry_after)];
+                (StatusCode::SERVICE_UNAVAILABLE, headers)
+            }
+        };
+        let stub = Router::new().route("/busy.png", axum::routing::get(busy));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/busy.png", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+        let asked = async |n: usize| {
+            while hits.load(Ordering::SeqCst) < n {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+
+        let app = app_limited(OriginalLimits::default());
+        let first = ask(&app, "203.0.113.1", &url);
+        soon("the source is not asked", asked(1)).await;
+        pass(THUMBNAIL_WAIT / 2).await;
+        let second = ask(&app, "203.0.113.2", &url);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        answers.add_permits(1);
+        soon("the source is not asked again", asked(2)).await;
+        pass(THUMBNAIL_WAIT / 2).await;
+        answers.add_permits(2);
+        for answer in [first, second] {
+            let answer = soon("it waits on", answer).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "the second one asks again");
     }
 
     #[tokio::test]
