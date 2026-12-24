@@ -1108,8 +1108,12 @@ impl Outbound {
             }
         }
         let found = tokio::time::timeout(wait, async {
-            match self.lookup_of(&key).await {
-                Err(LookupError::Cancelled) => self.lookup_of(&key).await,
+            let lookup = self.lookup_of(&key);
+            match lookup.clone().await {
+                Err(LookupError::Cancelled) => {
+                    self.end_cancelled(&key, &lookup);
+                    self.lookup_of(&key).await
+                }
                 done => done,
             }
         })
@@ -1159,6 +1163,14 @@ impl Outbound {
             .shared();
         lookups.insert(host.to_owned(), lookup.clone());
         lookup
+    }
+
+    /// Takes a cancelled lookup out: one that never ran has not done so itself.
+    fn end_cancelled(&self, host: &str, cancelled: &Lookup) {
+        let mut lookups = self.lookups.lock();
+        if lookups.get(host).is_some_and(|l| l.ptr_eq(cancelled)) {
+            lookups.remove(host);
+        }
     }
 
     /// Looks `host` up and pins a client to every address it answers with. One
@@ -2282,6 +2294,28 @@ mod tests {
         assert_eq!(answer.unwrap(), 200);
         assert_eq!(names.asked(), 2);
         other.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lookup_whose_runtime_ends_before_it_runs_is_started_again() {
+        let stub = redirect_stub().await;
+        let names = Names::answering([V4]);
+        let out = names.outbound(HttpClientCfg::default());
+        let first = out.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                assert!(futures::poll!(std::pin::pin!(ok_of(&first, stub))).is_pending());
+            });
+        })
+        .join()
+        .unwrap();
+        assert_eq!(names.asked(), 0, "the first lookup never ran");
+        assert_eq!(ok_of(&out, stub).await.unwrap(), 200);
+        assert_eq!(names.asked(), 1);
     }
 
     #[tokio::test]
