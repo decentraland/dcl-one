@@ -18194,8 +18194,9 @@ identity or a bounded streamer set, and periodic complete projection/readback.
 state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts and the
 participant SID observed for a webhook grant. Its primary key identifies the
 room, SID and identity; the partial expression index serves case-insensitive
-command membership for enabled facts. SQL tombstones retain manual demotion
-against delayed effects. Only successful eligible promotions create grants;
+command membership for enabled facts. A manual demotion of a wallet ends its
+role in every spelling and leaves the tombstone under the lowercase one, which
+admissions use. SQL tombstones retain manual demotion against delayed effects. Only successful eligible promotions create grants;
 ordinary visitor/admin lookups create no disabled pending row.
 
 The per-room projection row holds the current observed SID, desired and applied
