@@ -9,6 +9,8 @@ export type BarButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   shape?: 'pill' | 'round'
   /** `md` is 42px high. `lg` is the 46px circle that closes the page the bar belongs to. */
   size?: 'md' | 'lg'
+  /** `brand` fills the button with the primary colour, for the one action the bar puts first. */
+  tone?: 'dark' | 'brand'
   /** Keeps the hover background while what the button opens is open. */
   open?: boolean
   /** A small counter on the top right corner, for example the unread notifications. */
@@ -22,6 +24,7 @@ export type BarButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 export function BarButton({
   shape = 'pill',
   size = 'md',
+  tone = 'dark',
   open = false,
   badge,
   className,
@@ -29,7 +32,7 @@ export function BarButton({
   children,
   ...rest
 }: BarButtonProps) {
-  const classes = [styles.root, styles[shape], size === 'lg' && styles.lg, open && styles.open, className]
+  const classes = [styles.root, styles[shape], size === 'lg' && styles.lg, tone === 'brand' && styles.brand, open && styles.open, className]
     .filter(Boolean)
     .join(' ')
   return (

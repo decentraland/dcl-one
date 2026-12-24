@@ -16,10 +16,11 @@
 //!   `payment_intent.succeeded` that settled first carries none), else the
 //!   account's (`social.subscriptions.email`); none ends the row `skipped`.
 //!   A purchase reversed before its send (`refunded`, `disputed`) is
-//!   `skipped`: the email says its Credits are ready. A transient failure
-//!   backs off as the waitlist does (30 s doubling to an hour, five attempts
-//!   then `failed`); an unconfigured sender ends the row `skipped`, never a
-//!   silent success. A terminal row drops its address.
+//!   `skipped`: the email says its Credits are ready. A transient failure or a
+//!   refused key is retried as the waitlist's is until the receipt is sent,
+//!   since no other copy exists; a message the provider refuses, or did not
+//!   answer for by the fifth attempt, ends `failed`; an unconfigured sender ends the row `skipped`, never
+//!   a silent success. A terminal row drops its address.
 //!
 //! The reversal cutoff is the dispatch check: after the recipient and name
 //! lookups, right before the provider call, the worker re-reads the
@@ -44,7 +45,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::shared::now_utc;
 use crate::subscriptions::AvailabilityMailer;
 use crate::subscriptions::delivery::{
@@ -137,6 +138,7 @@ impl Sender {
             .await
             .map_err(|failure| match failure {
                 SendFailure::Transient(e) => SendFailure::Transient(redact_addresses(&e)),
+                SendFailure::Unanswered(e) => SendFailure::Unanswered(redact_addresses(&e)),
                 SendFailure::Permanent(e) => SendFailure::Permanent(redact_addresses(&e)),
                 other => other,
             })
@@ -206,6 +208,8 @@ pub(crate) async fn enqueue_in_tx(
 pub struct Claimed {
     pub purchase_id: i64,
     pub attempts: i32,
+    /// With `attempts`, names this claim on the row.
+    pub lease_until: NaiveDateTime,
     pub address: String,
     pub credits: String,
     pub buyer_email: Option<String>,
@@ -221,6 +225,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
     type Row = (
         i64,
         i32,
+        NaiveDateTime,
         String,
         String,
         Option<String>,
@@ -237,7 +242,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
          SET attempts = r.attempts + 1, next_attempt_at = $3, updated_at = $1 \
          FROM due JOIN credits.purchases p ON p.id = due.purchase_id \
          WHERE r.purchase_id = due.purchase_id \
-         RETURNING r.purchase_id, r.attempts, p.address, p.credits::text, r.buyer_email, \
+         RETURNING r.purchase_id, r.attempts, r.next_attempt_at, p.address, p.credits::text, r.buyer_email, \
                    p.stripe_checkout_session, p.status",
     )
     .bind(now)
@@ -251,6 +256,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
             |(
                 purchase_id,
                 attempts,
+                lease_until,
                 address,
                 credits,
                 buyer_email,
@@ -259,6 +265,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
             )| Claimed {
                 purchase_id,
                 attempts,
+                lease_until,
                 address,
                 credits,
                 buyer_email,
@@ -269,7 +276,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
         .collect())
 }
 
-/// Records an outcome, guarded on the claim (still `pending`, same attempt):
+/// Records an outcome, guarded on the claim (still `pending`, same attempt and lease):
 /// a row another worker claimed after this lease ended is left to it. A
 /// terminal row drops its address. True when this claim's outcome landed.
 pub async fn record(
@@ -282,12 +289,13 @@ pub async fn record(
         Outcome::Sent(message_id) => sqlx::query(
             "UPDATE credits.purchase_receipts SET status = 'sent', sent_at = $3, provider_message_id = $4, \
              last_error = NULL, buyer_email = NULL, updated_at = $3 \
-             WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2",
+             WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2 AND next_attempt_at = $5",
         )
         .bind(claimed.purchase_id)
         .bind(claimed.attempts)
         .bind(now)
-        .bind(message_id),
+        .bind(message_id)
+        .bind(claimed.lease_until),
         Outcome::Skipped(reason) | Outcome::Failed(reason) => {
             let status = if matches!(outcome, Outcome::Skipped(_)) {
                 "skipped"
@@ -296,25 +304,29 @@ pub async fn record(
             };
             sqlx::query(
                 "UPDATE credits.purchase_receipts SET status = $4, last_error = $5, buyer_email = NULL, updated_at = $3 \
-                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2",
+                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2 AND next_attempt_at = $6",
             )
             .bind(claimed.purchase_id)
             .bind(claimed.attempts)
             .bind(now)
             .bind(status)
             .bind(reason)
+            .bind(claimed.lease_until)
         }
-        Outcome::Retry { after, error } => {
-            let next = now + chrono::Duration::from_std(*after).expect("backoff fits");
+        Outcome::Retry { .. } | Outcome::KeyRefused => {
+            let (next, error, uncount) = outcome.pending(now).expect("the row stays pending");
             sqlx::query(
-                "UPDATE credits.purchase_receipts SET next_attempt_at = $4, last_error = $5, updated_at = $3 \
-                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2",
+                "UPDATE credits.purchase_receipts SET next_attempt_at = $4, last_error = $5, updated_at = $3, \
+                 attempts = attempts - $7 \
+                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2 AND next_attempt_at = $6",
             )
             .bind(claimed.purchase_id)
             .bind(claimed.attempts)
             .bind(now)
             .bind(next)
             .bind(error)
+            .bind(claimed.lease_until)
+            .bind(uncount)
         }
     };
     Ok(query.execute(pool).await?.rows_affected() == 1)
@@ -371,16 +383,41 @@ fn reversed(status: &str) -> Outcome {
     ))
 }
 
-/// The purchase's status now, if this claim (`attempts`) still holds its
-/// pending receipt; `None` when another claim took it over.
+/// Gives back the attempt of the receipts a stopped pass claimed and did not try, which stay
+/// due when the claim's lease ends.
+async fn uncount(pool: &PgPool, untried: &[Claimed]) -> sqlx::Result<()> {
+    let Some(claim) = untried.first() else {
+        return Ok(());
+    };
+    let (ids, attempts): (Vec<i64>, Vec<i32>) = untried
+        .iter()
+        .map(|row| (row.purchase_id, row.attempts))
+        .unzip();
+    sqlx::query(
+        "UPDATE credits.purchase_receipts r SET attempts = r.attempts - 1 \
+         FROM unnest($1::bigint[], $2::integer[]) AS c(purchase_id, attempts) \
+         WHERE r.purchase_id = c.purchase_id AND r.status = 'pending' \
+           AND r.attempts = c.attempts AND r.next_attempt_at = $3",
+    )
+    .bind(ids)
+    .bind(attempts)
+    .bind(claim.lease_until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The purchase's status now, if this claim still holds its pending receipt;
+/// `None` when another claim took it over.
 async fn status_at_dispatch(pool: &PgPool, claimed: &Claimed) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "SELECT p.status FROM credits.purchase_receipts r \
          JOIN credits.purchases p ON p.id = r.purchase_id \
-         WHERE r.purchase_id = $1 AND r.status = 'pending' AND r.attempts = $2",
+         WHERE r.purchase_id = $1 AND r.status = 'pending' AND r.attempts = $2 AND r.next_attempt_at = $3",
     )
     .bind(claimed.purchase_id)
     .bind(claimed.attempts)
+    .bind(claimed.lease_until)
     .fetch_optional(pool)
     .await
 }
@@ -432,20 +469,15 @@ pub async fn run_pass(
         ..Default::default()
     };
     let configured = sender.mailer.is_configured();
-    for row in &claimed {
+    for (tried, row) in claimed.iter().enumerate() {
         let Some(outcome) = dispatch(pool, sender, stripe, row, configured).await? else {
+            summary.lost += 1;
             tracing::info!(
                 purchase_id = row.purchase_id,
                 "purchase receipt claimed again elsewhere; left to that claim"
             );
             continue;
         };
-        match &outcome {
-            Outcome::Sent(_) => summary.sent += 1,
-            Outcome::Skipped(_) => summary.skipped += 1,
-            Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { .. } => summary.retried += 1,
-        }
         // The recipient is PII: the purchase id identifies the receipt.
         match &outcome {
             Outcome::Sent(_) => {
@@ -457,15 +489,27 @@ pub async fn run_pass(
             Outcome::Failed(e) => {
                 tracing::warn!(purchase_id = row.purchase_id, error = %e, "purchase receipt failed")
             }
-            Outcome::Retry { .. } => {}
+            Outcome::Retry { .. } | Outcome::KeyRefused => {}
         }
         if record(pool, row, now_utc(), &outcome).await? {
+            summary.count(&outcome);
             match &outcome {
                 Outcome::Sent(_) => metrics::receipt("sent"),
                 Outcome::Skipped(_) => metrics::receipt("skipped"),
                 Outcome::Failed(_) => metrics::receipt("failed"),
-                Outcome::Retry { .. } => {}
+                Outcome::Retry { .. } | Outcome::KeyRefused => {}
             }
+        } else {
+            summary.lost += 1;
+            tracing::info!(
+                purchase_id = row.purchase_id,
+                "purchase receipt claimed again elsewhere before its outcome; left to that claim"
+            );
+        }
+        if outcome == Outcome::KeyRefused {
+            summary.key_refused = true;
+            uncount(pool, &claimed[tried + 1..]).await?;
+            break;
         }
     }
     Ok(summary)
@@ -506,6 +550,13 @@ pub(super) fn register_delivery(state: &super::SharedState, interval: Duration, 
                     tracing::info!(?summary, "purchase receipts pass");
                     ctx.progress(format!("{summary:?}"));
                 }
+                if summary.provider_down() {
+                    tracing::warn!(
+                        waiting = summary.retried,
+                        "the email provider took no purchase receipt of this pass; they wait for a retry"
+                    );
+                }
+                anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                 Ok(())
             }
         },

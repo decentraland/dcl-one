@@ -17,15 +17,17 @@ type Props = {
   initialValues?: PriceFormValues
   onSubmit: (values: PriceFormValues, price: PricedSale) => void
   onClose: () => void
+  /** What submitting waits for (an email account's listing being read), announced; submitting is off meanwhile. */
+  status?: string
 }
 
 /** Edit Price: the new amount and currency; beneficiary and expiration carry over from the listing. */
-export function UpdatePriceModal({ item, listing, initialValues, onSubmit, onClose }: Props) {
+export function UpdatePriceModal({ item, listing, initialValues, onSubmit, onClose, status }: Props) {
   const { t } = useTranslation()
   const [values, setValues] = useState<PriceFormValues>(initialValues ?? { currency: listing.currency, amount: '' })
   const current = useMemo(() => listingToSalePrice(listing), [listing])
   const price = useMemo(() => toPricedSale(values.currency, values.amount), [values])
-  const canSubmit = price !== null && !isSamePrice(price, current)
+  const canSubmit = price !== null && !isSamePrice(price, current) && !status
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -46,6 +48,11 @@ export function UpdatePriceModal({ item, listing, initialValues, onSubmit, onClo
               testId="update-price"
             />
           </div>
+          {status && (
+            <p className={styles.note} role="status" data-testid="update-price-status">
+              {status}
+            </p>
+          )}
         </div>
         <div className={styles.footer}>
           <Button type="button" variant="secondary" data-testid="update-price-cancel" onClick={onClose}>

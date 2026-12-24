@@ -23,6 +23,9 @@ use tokio::sync::Notify;
 
 use super::{AUDIENCE, Fixture, WALLET, row_state, seed_realm};
 
+#[path = "handoff.rs"]
+mod handoff;
+
 const SESSION: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const STALE_SESSION: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -873,6 +876,27 @@ impl RetirementHarness {
             negative_entered: Notify::new(),
             negative_release: Notify::new(),
         });
+        Self::over(bus, source, identity, lookup_available, pool, limit)
+    }
+    /// A coordinator of its own over this one's broker and Pulse authority.
+    fn peer(&self, pool: sqlx::PgPool, limit: usize) -> Self {
+        Self::over(
+            self.bus.clone(),
+            self.source.clone(),
+            catalyst::comms::pulse::snapshot::IdentityBoard::new(2),
+            self.lookup_available.clone(),
+            pool,
+            limit,
+        )
+    }
+    fn over(
+        bus: Arc<RetirementBus>,
+        source: Arc<catalyst::comms::pulse::cluster::feed::CurrentAssignments>,
+        identity: catalyst::comms::pulse::snapshot::IdentityBoard,
+        lookup_available: Arc<std::sync::atomic::AtomicBool>,
+        pool: sqlx::PgPool,
+        limit: usize,
+    ) -> Self {
         let config = ClusterConfig {
             nats_url: Some("nats://127.0.0.1:4222".into()),
             control_v4_audience: Some(AUDIENCE.into()),

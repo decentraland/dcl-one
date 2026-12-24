@@ -22,7 +22,7 @@ export type ShopEthereumNoticeReason =
   | 'unsupported'
   /** Paying on Ethereum was switched off, or the account's session ended. */
   | 'off'
-  /** Another purchase of the account is on its way: this one waits until it ends. */
+  /** Another purchase of the account, or for its offers any transaction, is on its way: this one waits until it ends. */
   | 'waits'
   /** The offer to cancel couldn't be read. */
   | 'offer-unread'
@@ -60,7 +60,7 @@ const FOR_OFFERS: Partial<Record<ShopEthereumNoticeReason, { title: string; text
     text: "This browser can't keep track of what you send, so nothing can be sent from it. Allow site data for this page, free up storage, or use another browser."
   },
   waits: {
-    title: 'Another purchase or offer is on its way',
+    title: 'Another transaction is on its way',
     text: 'You can send this one once it ends. Nothing was sent for this one.'
   }
 }

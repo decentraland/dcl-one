@@ -145,9 +145,14 @@ function magicClientUse(path: string, code: string): { networked: boolean; indir
     if (args.length >= 2) networked = true;
   };
   // The imports first: what the module calls the function, and its namespace (`import kept = require(...)` is one too).
-  for (const node of program.body as Node[]) {
+  for (const top of program.body as Node[]) {
+    // `export import kept = require(...)` comes inside its export, and hands the whole module on.
+    const node = top.type === "ExportNamedDeclaration" && isNode(top.declaration) ? top.declaration : top;
     const reference = node.type === "TSImportEqualsDeclaration" && node.importKind !== "type" && isNode(node.moduleReference) ? node.moduleReference : undefined;
-    if (reference?.type === "TSExternalModuleReference" && MAGIC_SESSION.test(staticPath(reference.expression) ?? "")) modules.add(nameOf(node.id)!);
+    if (reference?.type === "TSExternalModuleReference" && MAGIC_SESSION.test(staticPath(reference.expression) ?? "")) {
+      modules.add(nameOf(node.id)!);
+      if (node !== top) flag(top, "re-export");
+    }
     if (node.type !== "ImportDeclaration" || !fromSession(node) || node.importKind === "type") continue;
     for (const spec of node.specifiers as Node[]) {
       if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") modules.add(nameOf(spec.local)!);
@@ -254,10 +259,20 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/seller/pages/TokenSell.tsx`]: { binds: `${SHOP}/seller/pages/TokenSell.tsx` },
   [`${SHOP}/seller/components/PrimaryListModal.tsx`]: { binds: `${SHOP}/seller/components/PrimaryListModal.tsx` },
   [`${SHOP}/seller/components/ImportListings.tsx`]: { binds: `${SHOP}/seller/components/ImportListings.tsx` },
+  // Taking one's own listing down: for an email account, the trade read on the press and matched to the listing its list
+  // shows, bound to the removal it reviewed (`resaleAuthority.ts`).
+  [`${SHOP}/seller/components/RemoveListingModal.tsx`]: { binds: `${SHOP}/seller/components/RemoveListingModal.tsx` },
   [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
+  // Cancelling one's own offer: the trade read and matched to the row as the dialog opened, and no other.
+  [`${SHOP}/market/components/CancelOfferDialog.tsx`]: { binds: `${SHOP}/market/components/CancelOfferDialog.tsx` },
   // An email account's offer on Ethereum: the token, the MANA and the date of the form it was sent from, which can't change
   // while it goes out, and an Estate's fingerprint as just read for the parcels on the page.
   [`${SHOP}/market/components/EthereumOffer.tsx`]: { binds: `${SHOP}/market/components/EthereumOffer.tsx` },
+  // An email account's listing on Ethereum: the token, the MANA and the date of the review it was pressed on.
+  [`${SHOP}/seller/components/SellOnEthereum.tsx`]: { binds: `${SHOP}/seller/components/SellOnEthereum.tsx` },
+  // An email account's LAND for rent: the price a day, the periods and the date of the review it was pressed on, and the
+  // indexes read on that press.
+  [`${SHOP}/land/RentOnEthereum.tsx`]: { binds: `${SHOP}/land/RentOnEthereum.tsx` },
   [`${SHOP}/market/components/TransferDialog.tsx`]: { binds: `${SHOP}/market/components/TransferDialog.tsx` },
   // Accepting a signed offer: the marketplace's permission over its collection, for the marketplace the confirmed offer
   // names, once the trade read on the confirming press matches it (TokenSell confirms a listing's own permission).
@@ -281,7 +296,8 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
 // `RailContext` provider their confirmation bound).
 const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[] = [
   { name: "tradeTypedData", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
-  { name: "createManaListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/pages/TokenSell.tsx`] },
+  { name: "createManaListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/components/SellOnEthereum.tsx`, `${SHOP}/seller/pages/TokenSell.tsx`] },
+  { name: "signRental", definedIn: `${SHOP}/land/rentals.ts`, users: [`${SHOP}/land/RentOnEthereum.tsx`] },
   { name: "createUsdPeggedListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
   {
     name: "createPrimaryUsdPeggedListing",
@@ -291,17 +307,28 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "importListing", definedIn: `${SHOP}/seller/lib/import.ts`, users: [`${SHOP}/seller/components/ImportListings.tsx`] },
   { name: "createBidTrade", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/market/components/EthereumOffer.tsx`, `${SHOP}/market/purchase/bids.ts`] },
   { name: "placeBid", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/components/OfferDialog.tsx`] },
+  // A signed trade's cancellation: an email account's in-app signer cancels only the one its screen confirmed
+  // (`tradeCancel`), read and matched before it confirmed.
+  {
+    name: "cancelTrade",
+    definedIn: `${SHOP}/market/lib/trades.ts`,
+    users: [`${SHOP}/market/purchase/bids.ts`, `${SHOP}/seller/components/RemoveListingModal.tsx`, `${SHOP}/seller/lib/import.ts`, `${SHOP}/seller/pages/TokenSell.tsx`],
+  },
   // The marketplace's permission over a whole collection, asked with the listing or acceptance it is for: only the screens
   // that confirm one (`operatorGrant`) may ask it.
   { name: "ensureApproval", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/pages/TokenSell.tsx`, `${SHOP}/market/purchase/bids.ts`] },
+  // An email account's acceptance of a signed offer, sent by the relay: only for the offer its dialog prepared and reviewed.
+  { name: "relayAcceptTrade", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/market/purchase/bids.ts`] },
+  { name: "acceptPreparedOffer", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/components/AcceptOfferDialog.tsx`] },
   { name: "transferItem", definedIn: `${SHOP}/market/purchase/transfer.ts`, users: [`${SHOP}/market/components/TransferDialog.tsx`] },
   { name: "tradeSigner", definedIn: `${SITES}/data/lib/creators/trades.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "sellItem", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "updatePrice", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
+  { name: "removeListing", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
   // Its `confirm` and `confirmFee` send from an email account with no wallet window: only the dialog that shows what is sent
-  // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, and the approval of the
-  // open offers again.
+  // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, the approval of the
+  // open offers again, and an action's, whose screens share one hook.
   {
     name: "useEthereumPurchase",
     definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`,
@@ -310,6 +337,7 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
       `${SHOP}/market/components/CancelEthereumOffer.tsx`,
       `${SHOP}/market/components/EthereumOffer.tsx`,
       `${SHOP}/market/components/OffersApproval.tsx`,
+      `${SHOP}/market/components/useEthereumAction.tsx`,
     ],
   },
   // The calls that buy, and the useCredits around them. `encodeUseCredits` is the cart's (encoding.ts) and the NAME's
@@ -403,7 +431,7 @@ describe("signing intents", () => {
     expect(users("createEthereumSender", `${SHOP}/market/ethereum/sender.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     // Only the web Shop's host hands the in-app wallet a sender: the in-world Shop, /play and the creators' pages don't.
     expect(users("defaultEthereumSend", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
-    // The same for the one thing that wallet signs on Ethereum, an offer.
+    // The same for what that wallet signs on Ethereum, an offer or a listing.
     expect(users("createOfferSigner", `${SHOP}/market/ethereum/offerSigner.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     expect(users("defaultEthereumOffer", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
     expect(users("signWithInAppSession", `${SITES}/data/lib/auth/typed-data.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
@@ -480,12 +508,19 @@ describe("signing intents", () => {
       expect(withTypedData(added).get(TYPED_DATA)).toEqual({ networked: true, indirect: [] });
     });
 
+    it("follows a networked call through an exported require of the module", () => {
+      const added = 'export import kept = require("./magic-session");\nconst c = kept.magicClient(key, network);';
+      expect(withTypedData(added).get(TYPED_DATA)?.networked).toBe(true);
+    });
+
     it.each([
       ["a renamed import", `${IMPORT("magicClient as make")}const c = make(key, network);`],
       ["a renamed import, called by the key alone", `${IMPORT("magicClient as make")}const c = make(key);`],
       ["a named re-export", 'export { magicClient } from "./magic-session";'],
       ["a renamed re-export", 'export { magicClient as connect } from "@/data/lib/auth/magic-session";'],
       ["a re-export of the whole module", 'export * from "./magic-session";'],
+      ["an exported require of the module", 'export import kept = require("./magic-session");'],
+      ["an exported require of the module, called on a network", 'export import kept = require("./magic-session");\nconst c = kept.magicClient(key, network);'],
       ["a local export", "export { magicClient as connect };"],
       ["an alias", "const make = magicClient;\nconst c = make(key, network);"],
       ["an import alias", "import make = magicClient;\nconst c = make(key, network);"],

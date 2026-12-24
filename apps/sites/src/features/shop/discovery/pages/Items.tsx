@@ -20,7 +20,7 @@ import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery } from "../lib/itemsGrid";
+import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkRequestedIn } from "../lib/itemsGrid";
 import { itemsPageIndex, itemsPageRequest, type ItemsFilterState } from "@shop/discovery/lib/itemsGrid";
 import { peekShopQuery } from "@shop/discovery/queryCache";
 import { listingKey } from "@shop/discovery/lib/listingKey";
@@ -66,12 +66,13 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on.
   const nameResaleAccess = useMarketplaceAccess("web3");
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
-  const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
+  const networkRequested = networkRequestedIn(searchParams);
+  const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested, networkRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, networkRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
   const setFilters = (patch: Partial<ItemsFilterState>) => patchFilters(paginated ? { ...patch, page: null } : patch);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
+  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -134,6 +135,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   for (const r of RARITIES) if (rarities.includes(r)) chips.push({ key: `rarity-${r}`, label: rarityLabel(r), onRemove: () => toggleRarity(r) });
   if (wearableGenders) chips.push({ key: "bodyShape", label: t(`itemDetail.gender${bodyShape[0]!.toUpperCase()}${bodyShape.slice(1)}`), onRemove: () => setFilters({ bodyShape: "all" }) });
   if (isUnified && listingType) chips.push({ key: "listingType", label: t(`filter.${listingType}`), onRemove: () => setFilters({ listingType: "all" }) });
+  if (network !== "all") chips.push({ key: "network", label: t(`filter.${network}`), onRemove: () => setFilters({ network: "all" }) });
   for (const a of creators) chips.push({ key: `creator-${a}`, label: creatorNames[a]!, onRemove: () => setFilters({ creators: creators.filter((x) => x !== a) }) });
   if (collection) chips.push({ key: "collection", label: collectionName!, onRemove: () => setFilters({ collection: "" }) });
   if (smart) chips.push({ key: "smart", label: t("filter.smart"), onRemove: () => setFilters({ smart: false }) });
@@ -178,6 +180,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             onBodyShape={category !== "emote" ? (v) => setFilters({ bodyShape: v }) : undefined}
             listingType={listingType ?? "all"}
             onListingType={isUnified && marketplace ? (v) => setFilters({ listingType: v }) : undefined}
+            network={network}
+            onNetwork={contracts ? undefined : (v) => setFilters({ network: v })}
             status={status}
             onStatus={(s) => setFilters({ status: s })}
             hideStatus={!!lockStatus}

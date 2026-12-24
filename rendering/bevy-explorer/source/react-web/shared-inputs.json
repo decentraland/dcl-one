@@ -156,6 +156,10 @@
         {
           "name": "requestIds.ts",
           "kind": "regular"
+        },
+        {
+          "name": "startupWatch.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -1068,6 +1072,10 @@
           "kind": "regular"
         },
         {
+          "name": "preferFatalError.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "satelliteTiles.test.ts",
           "kind": "regular"
         },
@@ -1077,6 +1085,10 @@
         },
         {
           "name": "shellSign.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "startupWatch.test.ts",
           "kind": "regular"
         },
         {
@@ -1657,6 +1669,10 @@
         },
         {
           "name": "rentalTerms.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "rentalsAbi.ts",
           "kind": "regular"
         },
         {
@@ -5031,6 +5047,10 @@
           "kind": "regular"
         },
         {
+          "name": "signOutFor.ts",
+          "kind": "regular"
+        },
+        {
           "name": "signOutOfWorld.ts",
           "kind": "regular"
         }
@@ -6033,6 +6053,10 @@
           "kind": "regular"
         },
         {
+          "name": "pageMode.ts",
+          "kind": "regular"
+        },
+        {
           "name": "pressedWith.ts",
           "kind": "regular"
         },
@@ -6160,6 +6184,10 @@
         },
         {
           "name": "emoteSlot.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "engineBootModule.test.tsx",
           "kind": "regular"
         },
         {
@@ -6364,6 +6392,10 @@
         },
         {
           "name": "sidebarShop.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "signOutFor.test.ts",
           "kind": "regular"
         },
         {
@@ -6725,6 +6757,10 @@
           "kind": "regular"
         },
         {
+          "name": "engineStartupFailure.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "eventFixtures.ts",
           "kind": "regular"
         },
@@ -6834,6 +6870,10 @@
         },
         {
           "name": "lobbyCounts.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "lobbyCreate.test.tsx",
           "kind": "regular"
         },
         {
@@ -9668,6 +9708,14 @@
     {
       "path": "library/ui/apps/sites/help",
       "entries": [
+        {
+          "name": "DiscordInvitePage.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "DiscordInvitePage.tsx",
+          "kind": "regular"
+        },
         {
           "name": "HelpAccordion.module.css",
           "kind": "regular"
@@ -13986,7 +14034,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "32aab632d4d13e40a986f59952e70e7391bd0a3fdf5b19366499095797fe6bf3"
+      "sha256": "272db034f43135a35a7c0b0df14b7dbbc4634b2e10a26dc3537568f7125372df"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -13994,11 +14042,15 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "27ff6b373bac366c7d8ae068e7a056e4927f049cbd791d58cd97c9662fb7ce01"
+      "sha256": "24bdfe7e67eba66aef1e9ad5328d61ac8635daab2c1e573ffca8e5ea67eac5e4"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
       "sha256": "6ff9e3f7d97e76c71bc67d8ef85cd0e9daf6b2fbab816df6e0b92fb4760b45af"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/deploy/web/engine/render_frames.js",
+      "sha256": "bd319df0f5fba8a92c25dfa5db2deee0253099488dc5ee9a672bbde9062951f3"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/sandbox_host.js",
@@ -14146,7 +14198,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
-      "sha256": "ebb834588586cdb42cbe186a915ee85ae57330982c2fae8ec893d1944afa625d"
+      "sha256": "90b3ef23c2098ee86f2dd302a0d64b5fa4a09f417ef4da64ce02dd5f3222e14e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
@@ -14385,6 +14437,10 @@
       "sha256": "6772c3a5539d395f5113e6eac83095e4e34fcb3b12bdd65e79435649b27ff8e7"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bootStartupFailure.test.ts",
+      "sha256": "2d64ad69f932e8d3a0f6afeffc673727272a1ad0fe890eeb578379e349867f5a"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
       "sha256": "2095ccce21290a5b05a0254733a24dd0584c38e4266dd4c5135918f9328c1d38"
     },
@@ -14485,8 +14541,12 @@
       "sha256": "c9c5d23d34c79093c698b5fd1d50e4733d997cbe15ea089ecbb4da5317f2cf8d"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionRules.test.ts",
+      "sha256": "046a9fb9ffea5e13f39d1a4010f4f9e51cef89dddf0fe87232b665ed3befcec4"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
-      "sha256": "248649e2f3fec4824353befaa8b4b2b4dae15fd7cfde78075f1a0a85b7959177"
+      "sha256": "a2a9d1c61decf93f9b6dd00502a2aebfc82df009acbe540551c3581de3a3c610"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
@@ -14590,7 +14650,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "8d660724263a3525a1a9fdaae797e4cfaaae5ac38dac811beeccf9dc979569a6"
+      "sha256": "070ba4841aefb60fb019dd9c482dbc29e860b2bcd8723f21c808c90dd5b06366"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -14598,7 +14658,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorScene.test.ts",
-      "sha256": "0378ab854b0457da79aa261105c336e7cf18d31d34a4af0b2174f98f84ff69b0"
+      "sha256": "c5c2306f9d6db4a5b0f06e0c308118cce6c121a907e91291c3ce5c9cfa82670f"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/engineDownloadReports.test.ts",
+      "sha256": "70ce36a7d964586adbd2b12f19c01eb1342a9a87be30ded60698ca3ca5f57765"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/engineExited.test.ts",
@@ -14607,6 +14671,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
       "sha256": "e990e04ce7256676b22f610adad858a35864c488d3e63269de45301a7312d637"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
+      "sha256": "b198dec71647e7639b54046da0c9543ed76369bfd38edf3cc0c94b557c580211"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
@@ -14661,6 +14729,10 @@
       "sha256": "4526c463b60daf5865c5e6dde83275013ea218a3c3a2d69150ef73eae4905c89"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/renderFrames.test.ts",
+      "sha256": "096d0d7c59452c8e531beaa01c67ee2aae8400f4845f54d6ea096d910bbd7ac3"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
       "sha256": "24e61a309aa091511a367419e01bea7220055a75a14b86a614ca8a9260aa926d"
     },
@@ -14674,7 +14746,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
-      "sha256": "1689b8cb6e2b4a8e9139a6ddd5978813ab1518c9122184cab937f16c5b6e33e4"
+      "sha256": "1aace27bfa7ddd320f380008dddb13ff1132f3663c637b125f050c81ab0f82a9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
@@ -14734,7 +14806,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "e14ddad39d71e68dbca8490896d6f7ade48afad9a50adaa5ac0029b69de2c361"
+      "sha256": "aa22793cfc53c9a204c6499bdb243082288e0dce826f9c0ffe21db424151d957"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -14746,7 +14818,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vitest.config.ts",
-      "sha256": "bf553134e09bc22e0d40e55f42aef8a1e949fe6df49eee371ae598f7094cf375"
+      "sha256": "98e98623673552c8937d46ea9b5f7c87157921cd7d0c26967847ed524af81b6c"
     }
   ],
   "roots": [
@@ -14779,6 +14851,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bootExitFullscreen.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bootFullscreen.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bootStartupFailure.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
@@ -14804,6 +14877,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePassportPreview.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionRules.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePointerPrompts.test.ts",
@@ -14833,8 +14907,10 @@
     "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/editorScene.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/engineDownloadReports.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/engineExited.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
     "rendering/bevy-explorer/source/react-web/src/test/hudMainThreadCost.test.ts",
@@ -14848,6 +14924,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/previewRealm.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/realmTravel.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/recoverSigner.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/renderFrames.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerCache.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerContentCache.test.ts",
@@ -14874,7 +14951,7 @@
     },
     {
       "path": "library/explorer-core/engine/EngineDriver.ts",
-      "sha256": "9b340ac0b9412483adfecdfa26fa9e149116b5c18564b0ea7729e557268a71cb"
+      "sha256": "10d3aaf1020a94c81ce05a94855f263cca4d843f56ddd64503e86749e1906573"
     },
     {
       "path": "library/explorer-core/engine/avatarEquip.ts",
@@ -14910,11 +14987,11 @@
     },
     {
       "path": "library/explorer-core/engine/driver.ts",
-      "sha256": "b36d9c1e278f2092b2898602b40abef8c6353e3bc1a90af30297e05a9cb04863"
+      "sha256": "b5c1951fb3ad314eee1b4af8a96d0f318efa5d8828bb7ff475c643626b711add"
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
-      "sha256": "57584c0c98a8ee4cee0c64c4ae0d62fd11086b962efb2119632c2ca0f3bca9a2"
+      "sha256": "39f3f69b67c5ae6c2589cbb9093e2c1247a9540ff7a1964e2ba485832790742a"
     },
     {
       "path": "library/explorer-core/engine/featureFlags.ts",
@@ -14930,7 +15007,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "042fc9497934435d3b37d0cf17279037543a875da15ee29856bebbb94c01e54b"
+      "sha256": "7d49eec5e4497be1d4bd33cdb2ee6213cf4b77e74927e44a278fb89f2c12f1b0"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14974,7 +15051,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "f7afc9aa5aa5ac797ff928db019ff6092fca68ade4c033cfee7724bb8d1e66f1"
+      "sha256": "463a4af97892f1706970ac84cf9498d7bd8524cca039da0f34346b51a7361fb2"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -14983,6 +15060,10 @@
     {
       "path": "library/explorer-core/engine/requestIds.ts",
       "sha256": "f93d2a0f67daea1802917c0591fb2440d8a3861d7bd1094af79342d93c11c1eb"
+    },
+    {
+      "path": "library/explorer-core/engine/startupWatch.ts",
+      "sha256": "3800999dc1bc9466ba8925d167f9b5c853ecf217e8dcb7d76a0e2243e7f8ea66"
     },
     {
       "path": "library/explorer-core/features/auth/authReturn.ts",
@@ -15086,7 +15167,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/host/host.ts",
-      "sha256": "2b2c7f6d1bd7cd80446c15b62686714a020f44ba2646a00340aad8fb87234ee5"
+      "sha256": "f441ab1993500977d5fc7f84c97555aa4c36a04c18a89d55f76b67cfd90d9e42"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/sign.ts",
@@ -15102,11 +15183,11 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/source.ts",
-      "sha256": "a19ba42ab122dc39e2922b9786a6d730d61ca604aa496da2304e11d0608611b3"
+      "sha256": "647cb1bcabd4ef09c4ce24dd044a9f3184c789b03de854b4b7f3971d97da594f"
     },
     {
       "path": "library/explorer-core/features/error/fatalError.ts",
-      "sha256": "a1d5a3432d2de55429b1cb0003451634191d43b6164ec555fcfa9288796f4274"
+      "sha256": "db9206301ce8a0306052cfbbe2830363d3af3c58bee3c92ae52938f66ef93b7d"
     },
     {
       "path": "library/explorer-core/features/events/eventsApi.ts",
@@ -15681,6 +15762,10 @@
       "sha256": "41a49f349139fd9ab60fc1da30b7a79b2eb17f09363986b5109da14697f897d2"
     },
     {
+      "path": "library/explorer-core/test/preferFatalError.test.ts",
+      "sha256": "bb11cb12ae1572ebd922bfed69226590f07a418ed0b95f3dbed6f2106feb1526"
+    },
+    {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
       "sha256": "438f3cb2f998d6b08f0bcef5e2541e3dee8c4993938d7520d92f236ec5cc364d"
     },
@@ -15691,6 +15776,10 @@
     {
       "path": "library/explorer-core/test/shellSign.test.ts",
       "sha256": "92a933283be8cc4ca11bb6ae8776ac2deeee17f65a37822499253430ba7dcaa1"
+    },
+    {
+      "path": "library/explorer-core/test/startupWatch.test.ts",
+      "sha256": "2bf4abb02b605bb2f83742bdd8e694b7c638a7fb0a6b5ee9e8a3e5fb0b6cc3e9"
     },
     {
       "path": "library/explorer-core/test/storedLogin.test.ts",
@@ -15730,7 +15819,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "8caa180f1738231f5664bc0c7f929ddfaf39fc17180b6293e0945f17085d4851"
+      "sha256": "29915361c35214bfecc85db276861a32c9f7fd0aa7b0532c2ff64c70c2b949ee"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -15774,7 +15863,7 @@
     },
     {
       "path": "library/shop/model/address.ts",
-      "sha256": "2d873a19f1226f471779795e901a1e2593a4f3db4777bdeb17799d3aae027133"
+      "sha256": "55f1ecf72cce0ea5e82511cc7f2c213b877886fa83d3f4a6afc6f71c956b7787"
     },
     {
       "path": "library/shop/model/chain.ts",
@@ -15802,7 +15891,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "2225b8b26ff67a229e3bb466d86b6e7616ee8c7bcf7b188857e51ce9b32a220c"
+      "sha256": "e3aa20cff732b6b6d128203f39e6a293477a4f098434f9b37a08bae300636644"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -17866,7 +17955,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorHost.tsx",
-      "sha256": "152a42c4e7905282f52f916a537665991e903678a8db8f9ed1c165f05c7328df"
+      "sha256": "e03308ab7009786e20acb69bab63157b809c304c3e04fa20647532ea66235527"
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
@@ -17906,7 +17995,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "63af47a750f57b7a843ea14bb0680b0290074250733010d04a1cbc37be52456d"
+      "sha256": "1abb2f2934a39240380b3297960064047fede9f14a3db485a724bcaef93e9195"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
@@ -18209,6 +18298,10 @@
       "sha256": "016c9a648e8dc7ff7dc1ccffaf1324b4af5105fbd1a754fc51c18e4ec446194c"
     },
     {
+      "path": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "sha256": "fca634bc93d76ace9118fd21f1ec765730868e7a2f31d1cecc897ca3456377b0"
+    },
+    {
       "path": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
       "sha256": "c8d417c2f2c44f515a561714f7f064f4b4ccc588ef9b1c2277071ec86abe0898"
     },
@@ -18290,7 +18383,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "sha256": "debef0ed18d4622201ecd5c00c5956ef3f4965229cbf8db6c0bf57744e0d0c4c"
+      "sha256": "686660ef8abfc11197483e6d13829bebc8db3a253e27ef25901121e8304e15b1"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
@@ -18470,7 +18563,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/menu/menuPageRoute.ts",
-      "sha256": "c7a01b0a4036534a8078ba448ad395889f0d894c02f60b767be94f85c72d0aab"
+      "sha256": "7009dbf3650f7302e752b2c50eb679e597ca054fe8c9732c76f45a47cf501a3e"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.module.css",
@@ -18550,7 +18643,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionDialog.tsx",
-      "sha256": "db386b20df25c0d17711ef0dd6491773458866fb59e0da789a486afb4cbd0767"
+      "sha256": "ebd9b6455b8eb96301693959bb34b91c5e43f194be052350430c3e1a62e7bf2d"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.module.css",
@@ -18558,7 +18651,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
-      "sha256": "a71a14463357f17d9ae7307ea64303aa693fd0050cd37401376afd20d149b38c"
+      "sha256": "1b71d6d2717eda01d8119fe47aa63770b17e6118f81fd8961a8d849ab624d400"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/config.ts",
@@ -18638,7 +18731,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
-      "sha256": "95396c3cb179f6c506509ccbd5a15604132a10e43610eb731370a61ba2b47b34"
+      "sha256": "f978d7a3e2391543a171dbae3223357d8362185c0a6d7c3e354b99a327278caf"
     },
     {
       "path": "library/ui/apps/hud/features/portables/portableToasts.tsx",
@@ -18726,7 +18819,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
-      "sha256": "5dedba7dfa434cb61cfab552d23a9bda2d3fcaf337725cf407584d3f8888a562"
+      "sha256": "fcec6c366d1c5cc90ecb54a184927b54dbdc643999818f4919ff76005ee6194a"
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.module.css",
@@ -18758,7 +18851,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "1566f23b077ec7e99ee6dbbe770a2d6a973d081db6df6039ba9313cc780a4c1b"
+      "sha256": "6c3e2cee8d1bbd7a098229559d7083c9624e29a5d4d117726aec3b1e1887bd27"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18822,7 +18915,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "a419b9b36b31d87ef4bef2985ba0eb3328f2ba1c6dcfadf319f49bd3519f65b2"
+      "sha256": "ea68dd18bf21aae6137aaba87020210bea4337be1e3df87556afafaf2dfc05c9"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -19053,6 +19146,10 @@
       "sha256": "ccb0c386a1b862293f7137b1587474d41e357713955f6c15fecd473fe8fbadec"
     },
     {
+      "path": "library/ui/apps/hud/lib/pageMode.ts",
+      "sha256": "dba3919d92b0ff17fe4bd83fdd575a3ee92d1050ba086d1e75b40aa162d43193"
+    },
+    {
       "path": "library/ui/apps/hud/lib/pressedWith.ts",
       "sha256": "c5c917a8ee2f98b9549aca9cd81b60eec383601f4b4c6da7a3be50be65af57bb"
     },
@@ -19209,6 +19306,10 @@
       "sha256": "4b85f8e5c8de5487ef854abb9475fe086cd0b635c7cbbe3c4166a193b979ad5e"
     },
     {
+      "path": "library/ui/apps/hud/test/engineBootModule.test.tsx",
+      "sha256": "519a9c0d7f98ddf5c33f2fe7c3c74875091906c72cdc70b28e794741b4af2a81"
+    },
+    {
       "path": "library/ui/apps/hud/test/enginePreload.test.ts",
       "sha256": "08d8862993e261bb921da6be40e80a1a8eda58a53440d925f8d4bb4b9229388f"
     },
@@ -19242,7 +19343,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "ad7540ece0adba2c88eabc1bfc3234985b6eb8277cc829686431278d353b513d"
+      "sha256": "20e39abd9e264fad91134c9748e2e185f369c2f2a954749b7c4e87f2edd1e549"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -19505,6 +19606,10 @@
       "sha256": "ff707cafef3ae65e3aefaf7da473b9214f140de4d6ddf5cc3030632fffcaec5a"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "sha256": "dcb3eb6a8ae075562217424046b317a6ec57a2b681f76ede8eccc4ec53ef7d2c"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/eventFixtures.ts",
       "sha256": "78d9ab2efcd77d069fe3438e94906e5b9ab2cf6f05eb7e540c12dcdb71997f46"
     },
@@ -19574,7 +19679,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/hudLogin.test.tsx",
-      "sha256": "a69a0451d048362ee407d164434e0a9316e038ca09447631ccaa8a501a8ebb4c"
+      "sha256": "ab780a4ac01d8b49f7e9d9c7a7b83e5a0d896c040c90649f537e0d21355b5c3b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/inWorldConversion.test.tsx",
@@ -19610,11 +19715,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "97f11567338c95888257b73e4bf407647b4746647c5ee7c51d9f0e060b3614d6"
+      "sha256": "a80798fbbc5580dd37854cfe9c3a938685b43c2524665360da4a018edf2faac6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
       "sha256": "979b81b509831afe8e8d8bb015d2af29400192457853da72556a2592b8c3062a"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "sha256": "85b18445a1eb2e48608f2b1747582a451ab01aa169b85f01ed639ebdf407dc91"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
@@ -19626,7 +19735,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyShop.test.tsx",
-      "sha256": "3086cbdd130f4e2908fd13f8de08a14d4c7f3124bd856db0fea15abd11edaeee"
+      "sha256": "04ed0f05f321aea59757d73c79f1364c9f6ed9f52bfd5429ad76656041545370"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyStageTab.test.tsx",
@@ -19726,7 +19835,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/permissions.test.tsx",
-      "sha256": "40873b8e7e5a2c25aacc37ae7617e3836efc642555743ecfe8b979f98bc8305a"
+      "sha256": "a46bca89e4d0c8dcf83e6b3cfdde01723f27abe7d37f2fa123ff1a4401723c70"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",
@@ -19754,7 +19863,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/platformBan.test.tsx",
-      "sha256": "f786c9dd0a4624f47cf9e958302670a77a037a98e34d035055e9d5f258fee77a"
+      "sha256": "6d0c7e3a82745aca2637f6cd5a1187a7e61610241c2dfeb126986f33b8565404"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/pointer.test.tsx",
@@ -19866,7 +19975,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "05f5a3d76697dd5f764455e66292cd116ba5d5a19df04840df8d19295de4884f"
+      "sha256": "d626359cbbefee5f7a9f99d1494f69da90373fa2df22e1fd203c7813d46888c4"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -20029,6 +20138,10 @@
       "sha256": "ff8f29362ad5ef452b417bd98655eade463dff440121ac004a25acab8a0aa3cc"
     },
     {
+      "path": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "sha256": "d142fd8ebc698f4fdd4f27949bd4e55da600ef9e180c1b7a77a1d17e72bb6f82"
+    },
+    {
       "path": "library/ui/apps/hud/test/signOutOfWorld.test.ts",
       "sha256": "2e3717aca42abcf0c961807281a495d9b33ab16fc7d1735c37d272fcb72cd7be"
     },
@@ -20158,7 +20271,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "6c22e0becbef3ae091af70903ae3cdf69d44e7ddd270b8488d5496abff23d57f"
+      "sha256": "23ad0bda05269e94c4c5f16b44fc9e8a2daed608f289a9b949512931e356e364"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -20230,7 +20343,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumNotice.tsx",
-      "sha256": "30cca57191633587d2e657f641d44fe12d4806252fb2d9458f80968848620b85"
+      "sha256": "083aaf3722226279160e0aed7b4de951f7f1fe49060d03f1b7a6523c13eb3a91"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -20238,11 +20351,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "73dd4a104eacc2d1d9996d6f6af16eb0224d9bb5a0ea4c4c589467eef49732ff"
+      "sha256": "a9b632988ab0e1529fea97003dced85a1d50ffafef38cf38a664164289614d8b"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "4db1511434e25b0cdd51ad1c8181b512a0d4c823022fb6dd4be8ba0723fa2d1f"
+      "sha256": "2cb4356734db1718aadac5af586893337b6d77e122c75492ed70aac918aa5de7"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20734,7 +20847,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "a901d9f13db1a8c74a1bcc449b206f9ef87c9657dc02f52669f8968508bd1569"
+      "sha256": "6ccae1769aea0d74731fae87a246fdad2a2c736ae60fbd3013ec9d9288ed30ce"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -21354,7 +21467,7 @@
     },
     {
       "path": "library/ui/apps/sites/auth/DesktopLogin.tsx",
-      "sha256": "58228a9817335818f51f9cfa281511852450d4876fb19039a3115bd4b7ff90aa"
+      "sha256": "d8ac8d41c357218212ce2ae4e2198ddf615a3281b2130e827b6e67b24df93be2"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
@@ -21789,6 +21902,14 @@
       "sha256": "3faf8dd97ba1a5a5a7238c39ba817655c914588c2f62b8ce7e647faea9798e9b"
     },
     {
+      "path": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "sha256": "07a2942c57d62eef615e819c45108f9289a43533657a109c4381b0b3292aad89"
+    },
+    {
+      "path": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "sha256": "fc1224ac15a4ab34ca405506381c14c8f512f450a5a032dfa102d25a56322725"
+    },
+    {
       "path": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "sha256": "1b9fe95933e4e83b47397f4322849e3547cd9d6f398893965b1ab312e66b40c2"
     },
@@ -21878,7 +21999,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "910ea58504dec3453d9ddb8fe32cd8b11fa81265c47299cafe5c320942836ac2"
+      "sha256": "277ce14e28bd8c447b0de6f20ddec2a61088506efc7c9e6d6e26319cd2f2fc24"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -22346,11 +22467,11 @@
     },
     {
       "path": "library/ui/components/BarButton/BarButton.module.css",
-      "sha256": "f93d2860e49e60d1c9e578b8da73d59b37a6a935716a9ffca86ad2a5ecb008b2"
+      "sha256": "9d3e4b60afaf988553f623c16a10adb17524dc8b4428ff1ca51b4ba181ad8dd6"
     },
     {
       "path": "library/ui/components/BarButton/BarButton.tsx",
-      "sha256": "e6c04cc00db1503a40b268493cd5131e0fc8be6f9358413860654ed72de686cc"
+      "sha256": "0a4d85b06af6c5d812bc5e55fbe0c07ea90defd7a18c152d5295b5930de7a4b1"
     },
     {
       "path": "library/ui/components/BlogBanner/BlogBanner.module.css",
@@ -22878,7 +22999,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
-      "sha256": "15116b8b761014b0c848acb372e8fda03fb877effebd2ef211320bee3dc9db21"
+      "sha256": "a16981b8bdefe3544bb2b0361e4b732f6d6ab53958ed10281d34ba3cd029cf94"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.navigation.ts",
@@ -23206,11 +23327,11 @@
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
-      "sha256": "340e671f6c18e35a78830e7aff8095c3ad1a8f8e0ed575bfa0f5fd324c79ec8c"
+      "sha256": "6a4fb3771448861ca22a649e73e3952906abe70dc498214dd009038800c367e9"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.tsx",
-      "sha256": "69c3666d022afee5ebdd70802dac5624d8ee1b3c482c22216ae1c88d886496bc"
+      "sha256": "9045e2a4260a77b84324387405a169f453ce8b3377ef64e3f91a5086c6b6a366"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -23294,7 +23415,7 @@
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
-      "sha256": "d1267d0c368b14a00d6c8b3a8dfa0716553e2af87c2edc771f705e429eb3338d"
+      "sha256": "ba3354705176d9655ba98e164a9a7fda59ef29763dbf6e56a9d6a7e8373c68ee"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css.d.ts",
@@ -27075,6 +27196,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/preferFatalError.test.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/preferFatalError.test.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/preferFatalError.test.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/satelliteTiles.test.ts",
       "to": "library/explorer-core/features/map/atlas.ts",
       "kind": "native:runtime"
@@ -27192,6 +27328,21 @@
     {
       "from": "library/explorer-core/test/shellSign.test.ts",
       "to": "library/explorer-core/shell/sign.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/startupWatch.test.ts",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/startupWatch.test.ts",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/startupWatch.test.ts",
+      "to": "library/explorer-core/engine/startupWatch.ts",
       "kind": "test:runtime"
     },
     {
@@ -28096,6 +28247,21 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/features/gifting/giftTracking.ts",
       "kind": "native:runtime"
     },
@@ -28572,6 +28738,21 @@
     {
       "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/lib/hudInset.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/lib/pageMode.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/lib/pageMode.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/lib/pageMode.ts",
       "kind": "test:runtime"
     },
     {
@@ -40395,6 +40576,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
       "to": "library/explorer-core/features/auth/sso.ts",
       "kind": "native:runtime"
@@ -42241,6 +42437,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
       "to": "library/ui/apps/hud/features/engine/EngineViewport.tsx",
       "kind": "native:runtime"
     },
@@ -42391,17 +42602,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
       "kind": "test:runtime"
     },
     {
@@ -42642,6 +42853,21 @@
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
       "to": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/sidebar/railIcons.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/sidebar/railIcons.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/sidebar/railIcons.ts",
       "kind": "test:runtime"
     },
     {
@@ -47671,6 +47897,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
       "to": "library/ui/apps/hud/features/sidebar/useRailPopover.ts",
       "kind": "native:runtime"
     },
@@ -51226,6 +51467,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/explorer-core/features/auth/sso.ts",
       "kind": "native:runtime"
     },
@@ -51346,17 +51602,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "to": "library/explorer-core/features/editorHost/source.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "to": "library/explorer-core/features/editorHost/source.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "to": "library/explorer-core/features/editorHost/source.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
       "kind": "test:runtime"
     },
     {
@@ -52137,6 +52393,21 @@
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/lib/pageMode.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/lib/pageMode.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/lib/pageMode.ts",
       "kind": "test:runtime"
     },
     {
@@ -56445,6 +56716,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/lib/pageMode.ts",
+      "to": "library/explorer-core/features/editorHost/config.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/lib/pageMode.ts",
+      "to": "library/explorer-core/features/editorHost/config.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/lib/pageMode.ts",
+      "to": "library/explorer-core/features/editorHost/config.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/lib/pressedWith.ts",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
@@ -58183,6 +58469,36 @@
       "from": "library/ui/apps/hud/test/emoteSlot.test.tsx",
       "to": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/engineBootModule.test.tsx",
+      "to": "library/explorer-core/engine/engineRpc.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/engineBootModule.test.tsx",
+      "to": "library/explorer-core/engine/engineRpc.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/engineBootModule.test.tsx",
+      "to": "library/explorer-core/engine/engineRpc.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/engineBootModule.test.tsx",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/engineBootModule.test.tsx",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/engineBootModule.test.tsx",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "kind": "test:dynamic"
     },
     {
       "from": "library/ui/apps/hud/test/enginePreload.test.ts",
@@ -61725,6 +62041,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/eventFormat.test.ts",
       "to": "library/explorer-core/features/events/eventsApi.ts",
       "kind": "native:runtime"
@@ -62746,6 +63092,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/hudLogin.test.tsx",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/hudLogin.test.tsx",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/hudLogin.test.tsx",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/hudLogin.test.tsx",
       "to": "library/explorer-core/lib/hudAutomation.ts",
       "kind": "native:runtime"
     },
@@ -63552,6 +63913,156 @@
     {
       "from": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
       "to": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/explorer-core/features/editorHost/host/host.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/explorer-core/features/editorHost/host/host.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/explorer-core/features/editorHost/host/host.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
       "kind": "test:runtime"
     },
     {
@@ -69176,6 +69687,51 @@
     },
     {
       "from": "library/ui/apps/hud/test/sidebarShop.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -75571,6 +76127,21 @@
     },
     {
       "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopEthereumNotice.tsx",
       "kind": "native:runtime"
     },
@@ -81600,6 +82171,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -83547,6 +84163,21 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
       "kind": "test:runtime"
     },
     {
@@ -97591,6 +98222,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/auth/authReturn.ts",
       "kind": "type"
     },
@@ -98461,6 +99097,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/preferFatalError.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/satelliteTiles.test.ts",
       "kind": "type"
     },
@@ -98472,6 +99113,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/shellSign.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/startupWatch.test.ts",
       "kind": "type"
     },
     {
@@ -99366,6 +100012,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
       "kind": "type"
     },
@@ -100111,6 +100762,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/lib/pageMode.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/lib/pressedWith.ts",
       "kind": "type"
     },
@@ -100292,6 +100948,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/emoteSlot.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/engineBootModule.test.tsx",
       "kind": "type"
     },
     {
@@ -100666,6 +101327,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/eventFixtures.ts",
       "kind": "type"
     },
@@ -100802,6 +101468,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
       "kind": "type"
     },
     {
@@ -101317,6 +101988,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/sidebarShop.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/signOutFor.test.ts",
       "kind": "type"
     },
     {
@@ -102142,6 +102818,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
       "kind": "type"
     },
     {

@@ -38,6 +38,18 @@ describe('ShopFilters', () => {
 })
 
 describe('FilterSection', () => {
+  it('marks its header while a choice inside filters the list', () => {
+    const section = (selected?: boolean) => (
+      <FilterSection title="Advanced filters" open={false} onToggle={() => {}} selected={selected}>
+        rows
+      </FilterSection>
+    )
+    const view = render(section())
+    expect(screen.getByRole('button', { name: 'Advanced filters' })).not.toHaveAttribute('data-selected')
+    view.rerender(section(true))
+    expect(screen.getByRole('button', { name: 'Advanced filters' })).toHaveAttribute('data-selected')
+  })
+
   describe('when open', () => {
     beforeEach(() => {
       render(<Section />)

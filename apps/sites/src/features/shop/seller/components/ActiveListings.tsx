@@ -1,8 +1,9 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { ShopActiveListings, ShopCatalogueManaAmount } from "@dcl/one-ui";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
-import { formatMana, parseManaWei } from "@shop/model/money";
+import { parseManaWei } from "@shop/model/money";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { usdPrice } from "../../market/components/AssetTile";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { formatDate, manaNetworkOf } from "../../market/components/kit";
 import { tradePrice } from "../../market/lib/trades";
@@ -55,7 +56,7 @@ function ListingAmount({ order }: { order: SellerOrder }) {
   if (order.tradeId) {
     if (price.isPending) return "Checking price…";
     if (!price.data) return "Price unavailable";
-    if (price.data.kind === "usdPegged") return price.data.usdWei === wei ? `$${formatMana(wei)} in MANA` : "Price unavailable";
+    if (price.data.kind === "usdPegged") return price.data.usdWei === wei ? usdPrice(wei) : "Price unavailable";
     if (price.data.wei !== wei) return "Price unavailable";
   }
   return <ShopCatalogueManaAmount wei={wei} network={manaNetworkOf(order.chainId)} wrap />;

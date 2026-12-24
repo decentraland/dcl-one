@@ -1,3 +1,4 @@
+import { allowInvite } from "./discord-limit.server";
 import { withDeadline } from "../request-deadline";
 
 export function discordConfig(env = process.env) {
@@ -20,6 +21,7 @@ export async function createInvite(config: Config, response: string, signal: Abo
       body: new URLSearchParams({ secret: config.secret, sitekey: config.sitekey, response }),
     });
     if (!verified.ok || (await verified.json()).success !== true) return null;
+    if (!await allowInvite()) return "limited";
     const invite = await fetch(`https://discord.com/api/v10/channels/${config.channel}/invites`, {
       ...options,
       headers: { Authorization: `Bot ${config.token}`, "Content-Type": "application/json" },

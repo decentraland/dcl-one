@@ -2,7 +2,9 @@
 // source=components/NavProfileButton/NavProfileButton.tsx
 // component=NavProfileButton
 // contract=1
-// states=Hover
+
+// Hand-written component: the avatar disc alone. The caller owns the button and the menu, whose layout (`variant`) and
+// open state (`state`) have no prop here, so both stay unmapped and the resolver reports them.
 import figma from 'figma'
 
 export default {

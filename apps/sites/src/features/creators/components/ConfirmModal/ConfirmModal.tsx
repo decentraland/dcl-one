@@ -12,6 +12,8 @@ type Action = {
   label: string
   onClick: () => void
   testId: string
+  /** Not available yet, e.g. while what it acts on is being read; `status` says why. */
+  disabled?: boolean
 }
 
 type Props = {
@@ -25,6 +27,8 @@ type Props = {
   error?: string | null
   /** Extra content under the description, e.g. an error's technical details. */
   children?: ReactNode
+  /** A progress line under the description, announced to screen readers (what a disabled confirm waits for). */
+  status?: string
   /** While the confirm action is in flight: blocks closing, disables cancel, spins the confirm button. */
   busy?: boolean
   showClose?: boolean
@@ -50,6 +54,7 @@ export function ConfirmModal({
   icon,
   error,
   children,
+  status,
   busy = false,
   showClose = false,
   celebrate = false,
@@ -92,6 +97,11 @@ export function ConfirmModal({
           <p className={styles.text} data-testid={`${testId}-description`}>
             {description}
           </p>
+          {status && (
+            <p className={styles.status} role="status" data-testid={`${testId}-status`}>
+              {status}
+            </p>
+          )}
           {children}
         </div>
         <div
@@ -111,7 +121,13 @@ export function ConfirmModal({
             </Button>
           )}
           {confirm && (
-            <Button type="button" loading={busy} data-testid={confirm.testId} onClick={confirm.onClick}>
+            <Button
+              type="button"
+              loading={busy}
+              disabled={confirm.disabled}
+              data-testid={confirm.testId}
+              onClick={confirm.onClick}
+            >
               {confirm.label}
             </Button>
           )}
