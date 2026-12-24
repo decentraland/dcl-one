@@ -7311,7 +7311,9 @@ retained data is not a supported application feature.
 
 ## Credits grant keys and purchase history
 
-Both operator interfaces write an ordinary grant. They use the supplied
+The operator console records a grant under the session wallet. The bearer
+admin routes can revoke Credits, block claims and manage wallet flags.
+They cannot issue discretionary grants. The console uses the supplied
 idempotency key after trimming, with no case folding or payment lookup.
 The unique grant key serializes retries. A matching wallet and amount
 return the original result without another balance change, ledger entry
