@@ -270,7 +270,10 @@ registration that arrives after the input naming it makes the server publish tha
 state again, and the drawn player stops and dashes; so jitter or loss on the sender's uplink
 gives a run's start more velocity jumps than the rest of it, as in the live sessions.
 A registration carries two hashes as long as real ones, about twice an input on the wire, so at a
-narrow uplink (`rate-up`) the first steps of a jog or a run hold back the inputs behind them.
+narrow uplink (`rate-up`) the first steps of a jog or a run hold back the inputs behind them. There
+the rig connects before the uplink narrows, as the live runner does, and sends two more things a live
+client does: its profile's version every 5 s, and the copy Chrome's QUIC makes of a registration that
+the queue holds longer than its probe timer waits. The copy fills the queue, which then drops inputs.
 A jump, an air jump and a glide each go by one file, and their sounds are not played, so a script that
 jumps registers fewer files than a live client.
 A case the rig cannot play is printed with the reason

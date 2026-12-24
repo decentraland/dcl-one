@@ -119,6 +119,9 @@ enum Input {
     Teleport(pulse::TeleportRequest),
     /// A scene file its inputs name by index, reliable.
     Registration(pulse::SceneContentRegistration),
+    /// The version of the sender's profile, reliable.
+    #[cfg(test)]
+    Profile(pulse::ProfileVersionAnnouncement),
 }
 
 impl Input {
@@ -134,6 +137,8 @@ impl Input {
             }
             Input::Teleport(request) => request.encoded_len(),
             Input::Registration(registration) => registration.encoded_len(),
+            #[cfg(test)]
+            Input::Profile(announcement) => announcement.encoded_len(),
         }
     }
 }
@@ -407,6 +412,18 @@ impl Loopback {
         );
     }
 
+    /// The sender's announcement of its profile's version at `now_ms`, reliable on its Pulse
+    /// connection. It changes nothing the observer is told of the movement, only what the inputs
+    /// behind it wait for.
+    #[cfg(test)]
+    pub fn announce_profile(&mut self, now_ms: f64) {
+        self.inputs.send(
+            now_ms,
+            Delivery::ReliableOrdered,
+            (now_ms, Input::Profile(Default::default())),
+        );
+    }
+
     /// What the sender sends at `now_ms`, lost on the sender's own hop whatever that hop's
     /// conditions: its Pulse input when it has one (`state`) and its scene-driven animation packet
     /// when it has one (`anim`). Both go unreliable, so the observer sees an ordinary loss; a
@@ -438,6 +455,8 @@ impl Loopback {
                 Input::State(state, sample_ms) => self.server.input(at, state, sample_ms),
                 Input::Teleport(request) => self.server.teleport(at, request),
                 Input::Registration(registration) => self.server.register(at, registration),
+                #[cfg(test)]
+                Input::Profile(_) => None,
             };
             if let Some(server_secs) = published {
                 if self.published.len() == PUBLISHED_KEPT {

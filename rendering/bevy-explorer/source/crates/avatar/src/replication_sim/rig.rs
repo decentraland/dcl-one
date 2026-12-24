@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     foreign_dynamics::PlaybackProbe,
-    link_sim::SenderFrames,
+    link_sim::{LinkSpec, LinkStats, SenderFrames},
     self_replica::{
         loopback::Loopback,
         server::{CLOCK_START_MS, TICK_SECS},
@@ -96,6 +96,11 @@ fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
     )
 }
 
+/// How often a client announces its profile's version, seconds (`comms::profile`).
+const PROFILE_EVERY: f64 = 5.0;
+/// The mix of the stream that places the first announcement ([`SeededDraws::mixed`]).
+const PROFILE_STREAM: u64 = 0xA3EC_6476_5935_9ACD;
+
 /// When the observer renders its frames.
 #[derive(Debug, Clone, Copy)]
 pub struct Frames {
@@ -165,6 +170,8 @@ pub struct Probes {
     pub stops_lost: u64,
     /// When the receiver asked for the source's state, on the run's clock, seconds.
     pub at: Vec<f64>,
+    /// What the source's own hop did with what it sent.
+    pub uplink: LinkStats,
 }
 
 /// Play `scenario` under `net` into `receiver`, with the observer's frames at `frames` and the
@@ -233,7 +240,22 @@ fn play(
         displays(scenario.live_frame_clock, frames.fps, seed);
     // a step on a frame the weak sender does not render sounds on the next one it does
     let (mut step, mut next_step) = (None, 0);
-    let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
+    // the live runner connects before it narrows the uplink, so the first clip is registered and the
+    // round trip measured on the open path
+    let mut open = net.sender_hop().bottleneck.map(|_| Net {
+        sender_pulse: Some(LinkSpec {
+            bottleneck: None,
+            ..net.sender_hop()
+        }),
+        ..*net
+    });
+    let mut loopback = Loopback::new(
+        open.as_ref().unwrap_or(net),
+        scenario.tier,
+        seed,
+        SOURCE_WALLET,
+        Instant::now(),
+    );
     if !sample_times {
         loopback = loopback.without_sample_times();
     }
@@ -241,6 +263,12 @@ fn play(
         loopback.lose_stops();
     }
     let mut probes = Vec::new();
+    // Told only where the announcements hold up the inputs behind them. Elsewhere they would change
+    // nothing but the hop's draws.
+    let mut profile_t = net
+        .sender_hop()
+        .bottleneck
+        .map(|_| SeededDraws::mixed(seed, PROFILE_STREAM).draw() * PROFILE_EVERY);
 
     let mut source = Vec::with_capacity(scenario.frames.len());
     let mut observer = Vec::new();
@@ -259,12 +287,19 @@ fn play(
             let mut rendered = scenario.rendered(source_t);
             step = scenario.step_by(source_t, &mut next_step).or(step);
             if sender_frames.frame(now_ms) {
+                if let Some(due) = profile_t.as_mut().filter(|due| **due <= now) {
+                    loopback.announce_profile(now_ms);
+                    *due += PROFILE_EVERY;
+                }
                 rendered.step = step.take();
                 if let Some(sent) = sender.frame(&rendered) {
                     for registration in sent.registrations {
                         loopback.register(now_ms, registration);
                     }
                     loopback.send(now_ms, sent.state, sent.anim);
+                    if open.take().is_some() {
+                        loopback.set_net(net);
+                    }
                 }
             }
             // the path itself, which the frames above all stand on, is recorded at the exact frames,
@@ -335,6 +370,7 @@ fn play(
         Probes {
             stops_lost: loopback.stops_lost(),
             at: probes,
+            uplink: loopback.stats().pulse_up,
         },
     )
 }
@@ -342,6 +378,42 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        link_cases,
+        replication_sim::{current::CurrentReceiver, spec_run},
+    };
+
+    /// On `rate-up` the browser sends the first registration of the jog again while the
+    /// queue still holds it, and the queue then has no room for the inputs behind the copy: in each
+    /// of three live sessions the copy went 3.23 to 3.25 s into the case and two inputs behind it
+    /// were dropped. A few seeds' frames fall so that the acknowledgement comes first.
+    #[test]
+    fn a_browser_repeats_its_first_registration_into_a_narrow_uplink() {
+        let case = link_cases::find("rate-up").unwrap();
+        let reference = link_cases::reference("local").unwrap();
+        let (_, net) = spec_run::scenario(case, None, reference).unwrap();
+        // the case's script up to its first jog
+        let mut held = spec_run::timeline(&case.script).unwrap().held;
+        held.retain(|held| held.to < 8.0);
+        let scenario = Scenario::keys("the first jog", held);
+        let uplinks: Vec<LinkStats> = (1..=20)
+            .map(|seed| {
+                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+                let frames = Frames::at(60.0);
+                play(&scenario, &net, frames, seed, &mut receiver, false, true)
+                    .1
+                    .uplink
+            })
+            .collect();
+        let of = |count: fn(&LinkStats) -> u64| uplinks.iter().map(count).collect::<Vec<_>>();
+        let (repeats, dropped) = (of(|up| up.repeats), of(|up| up.queue_dropped));
+        let repeating = repeats.iter().filter(|n| **n > 0).count();
+        let lost = dropped.iter().sum::<u64>() as f64 / dropped.len() as f64;
+        assert!(
+            repeating >= 15 && (1.5..=2.5).contains(&lost),
+            "repeats {repeats:?}, dropped {dropped:?}"
+        );
+    }
 
     /// The three runs of a cell, seeds 1, 2 and 3, meet the server's ticks at phases at least a
     /// fifth of a tick apart.
