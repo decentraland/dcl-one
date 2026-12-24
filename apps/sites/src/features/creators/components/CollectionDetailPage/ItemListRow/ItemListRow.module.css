@@ -327,7 +327,7 @@
     font-weight: 400;
     line-height: 20px;
 
-    /* The rarity ends the first lines, as in Figma; what follows starts on a line of its own. */
+    /* The rarity ends the first lines; what follows starts on a line of its own. */
     &[data-testid="item-row-rarity"] {
       flex: 0 0 100%;
       padding-block: var(--dcl-space-4);
