@@ -7,7 +7,7 @@ import {
 import { useTranslation } from '@/data/lib/creators/intl'
 import { hasErrors as anyErrors, type ItemCheck } from '@/data/lib/creators/validation'
 import { Button } from '../../Button'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { ItemValidationCard, toValidationSubject } from '../../ValidationBadge'
 import type { ValidationFlow } from './ValidationGate'
 import styles from './ValidationIssuesView.module.css'
@@ -60,7 +60,7 @@ export function ValidationIssuesView({ checks, flow, blockOnErrors, onRerun, onB
             />
           ))}
         </div>
-        <div className={styles.footer} data-single={canContinue ? undefined : ''}>
+        <ModalFooter className={styles.footer} data-single={canContinue ? undefined : ''}>
           <Button
             type="button"
             variant={canContinue ? 'secondary' : 'primary'}
@@ -75,7 +75,7 @@ export function ValidationIssuesView({ checks, flow, blockOnErrors, onRerun, onB
               <ChevronRightIcon />
             </Button>
           )}
-        </div>
+        </ModalFooter>
       </div>
     </Modal>
   )

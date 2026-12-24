@@ -12,6 +12,7 @@ import { ItemFileThumbnail } from '../../../ItemThumbnail'
 import { cx } from '@/data/lib/creators/cx'
 import publishRow from './LinkedPublishRow.module.css'
 import publishModal from '../../PublishCollectionModal/PublishCollectionModal.module.css'
+import { ModalFooter } from '../../../Modal'
 
 type Props = {
   collection: Collection
@@ -97,7 +98,7 @@ export function LinkedItemsStep({
           {t('publish_linked_modal.items_step.sign_error')}
         </p>
       )}
-      <div className={publishModal.footer}>
+      <ModalFooter className={publishModal.footer}>
         <Button type="button" variant="secondary" disabled={isSigning} data-testid="publish-back" onClick={onBack}>
           <ChevronLeftIcon fontSize="small" />
           {t('publish_collection_modal.back')}
@@ -116,7 +117,7 @@ export function LinkedItemsStep({
           )}
           <ChevronRightIcon fontSize="small" />
         </Button>
-      </div>
+      </ModalFooter>
     </div>
   )
 }

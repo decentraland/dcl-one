@@ -4,7 +4,7 @@ import reviewArt from '../../../assets/publish-success.png'
 import limitArt from '../../../assets/review-limit.png'
 import { Button } from '../../Button'
 import { ConfirmModal } from '../../ConfirmModal'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { NoteField } from '../../NoteField'
 import { SuccessModal } from '../../SuccessModal'
 import { Tooltip } from '../../Tooltip'
@@ -210,7 +210,7 @@ export function AutomatedIssuesModal({ results, onRequestReview, onClose }: Issu
             />
           ))}
         </div>
-        <div className={issues.footer} data-single={onRequestReview ? undefined : ''}>
+        <ModalFooter className={issues.footer} data-single={onRequestReview ? undefined : ''}>
           {onRequestReview && (
             <Button
               type="button"
@@ -224,7 +224,7 @@ export function AutomatedIssuesModal({ results, onRequestReview, onClose }: Issu
           <Button type="button" variant="primary" data-testid="automated-issues-back" onClick={onClose}>
             {t('review_flow.issues.back')}
           </Button>
-        </div>
+        </ModalFooter>
       </div>
     </Modal>
   )

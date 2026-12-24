@@ -289,9 +289,10 @@ export function PublishLinkedItemsModal({
       onClose={onClose}
       closeDisabled={busy}
       testId="publish-linked-modal"
+      stepKey={stepIndex}
+      steps={<StepIndicator current={stepIndex + 1} total={steps.length} testId="publish-linked-steps" />}
     >
       <div className={styles.main}>
-        <StepIndicator current={stepIndex + 1} total={steps.length} testId="publish-linked-steps" />
         {step === 'name' &&
           (profile.isLoading ? (
             <p className={styles.inlineNote} data-testid="publish-name-loading">

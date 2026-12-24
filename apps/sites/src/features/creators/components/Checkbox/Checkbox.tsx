@@ -13,7 +13,7 @@ type Props = {
 
 export function Checkbox({ checked, onChange, disabled, children, testId }: Props) {
   return (
-    <label className={styles.row} data-disabled={disabled || undefined} data-testid="checkbox-label">
+    <label className={styles.row} data-disabled={disabled || undefined} data-testid="checkbox-label" data-checkbox-row>
       <input
         type="checkbox"
         checked={checked}

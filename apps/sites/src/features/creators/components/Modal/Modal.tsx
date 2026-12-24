@@ -1,10 +1,11 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayLayer, useMobileDialogMotion, useOverlayLayer } from '@dcl/one-ui'
 import { portalRoot } from '../../portalRoot'
 import { CloseIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
+import { cx } from '@/data/lib/creators/cx'
 import styles from './Modal.module.css'
 
 // Refcounted scroll lock: modals can stack (add-items + its confirm dialogs), and a
@@ -65,6 +66,10 @@ type Props = {
   compact?: boolean
   /** Removes the dialog padding so children can draw edge-to-edge panes; the title bar keeps its own. */
   flush?: boolean
+  /** A wizard's step indicator, drawn in its own band under the title bar on the flat stepper surface. */
+  steps?: ReactNode
+  /** The wizard's current step: the body scrolls back to the top when it changes. */
+  stepKey?: string | number
   testId?: string
 }
 
@@ -79,9 +84,12 @@ export function Modal({
   hideClose = false,
   compact = false,
   flush = false,
+  steps,
+  stepKey,
   testId = 'modal'
 }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const leave = useMobileDialogMotion(dialogRef, true, closeDisabled)
   const dismiss = () => leave(onClose)
   const depth = useContext(ModalDepthContext)
@@ -148,6 +156,11 @@ export function Modal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The body outlives each step, so a step would otherwise open at the previous one's scroll offset.
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0
+  }, [stepKey])
+
   const { t } = useTranslation()
 
   const closeButton = (
@@ -182,6 +195,7 @@ export function Modal({
           data-size={size}
           data-compact={compact || undefined}
           data-flush={flush || undefined}
+          data-steps={steps != null || undefined}
           onClick={event => event.stopPropagation()}
         >
           {!hideTitle && (
@@ -191,12 +205,26 @@ export function Modal({
             </div>
           )}
           {hideTitle && showClose && <div className={styles.floatingClose}>{closeButton}</div>}
-          <div className={styles.body} data-titleless={hideTitle || undefined}>
+          {steps != null && <div className={styles.steps}>{steps}</div>}
+          <div className={styles.body} ref={bodyRef} data-titleless={hideTitle || undefined}>
             <ModalDepthContext.Provider value={depth + 1}>{children}</ModalDepthContext.Provider>
           </div>
         </div>
       </OverlayLayer>
     </div>,
     portalRoot()
+  )
+}
+
+/** A dialog's action row: on a stepper dialog it spans the dialog under a divider and stays in view while the body scrolls. */
+export function ModalFooter({
+  className,
+  children,
+  ...rest
+}: { className?: string; children: ReactNode } & Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'children'>) {
+  return (
+    <div {...rest} className={cx(styles.footer, className)}>
+      {children}
+    </div>
   )
 }

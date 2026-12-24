@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { ChevronRightIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { Button } from '../Button'
-import { Modal } from '../Modal'
+import { Modal, ModalFooter } from '../Modal'
 import { Select } from '../Select'
 import { useAssignCurator, useCuratorOptions } from '../../hooks/useCuration'
 import type { Collection } from '@/data/lib/creators/collections'
@@ -92,7 +92,7 @@ export function AssignCuratorModal({ collection, curation, address, mode, onClos
             {t('assign_curator_modal.error')}
           </p>
         )}
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button type="button" variant="secondary" disabled={assign.isPending} onClick={onClose}>
             {t('assign_curator_modal.cancel')}
           </Button>
@@ -100,7 +100,7 @@ export function AssignCuratorModal({ collection, curation, address, mode, onClos
             {t(onAssigned ? 'assign_curator_modal.submit_continue' : `assign_curator_modal.submit_${mode}`)}
             {onAssigned && <ChevronRightIcon fontSize="small" />}
           </Button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

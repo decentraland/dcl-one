@@ -8,7 +8,7 @@ import { CollectionMosaic } from '../../CollectionMosaic'
 import { ConfirmModal } from '../../ConfirmModal'
 import { BodyShapeIcon, CategoryIcon } from '../../ItemIcons'
 import { ItemFileThumbnail } from '../../ItemThumbnail'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { NoteField } from '../../NoteField'
 import { RarityPill } from '../../RarityPill'
 import { StepIndicator } from '../../StepIndicator'
@@ -186,11 +186,14 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
       closeDisabled={busy}
       size="large"
       testId="approval-flow-modal"
+      stepKey={step}
+      steps={
+        single ? undefined : (
+          <StepIndicator current={plan.steps.indexOf(step) + 1} total={plan.steps.length} testId="approval-steps" />
+        )
+      }
     >
       <div className={cx(publishModal.main, styles.main)} data-single={single || undefined}>
-        {!single && (
-          <StepIndicator current={plan.steps.indexOf(step) + 1} total={plan.steps.length} testId="approval-steps" />
-        )}
         <div className={cx(publishModal.step, styles.step)} data-testid={`approval-step-${step}`}>
           {!single && <h3 className={publishModal.heading}>{t(`approval_flow.${step}.title`)}</h3>}
           <p className={publishModal.text}>
@@ -208,7 +211,7 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
               testId="approval-note"
             />
           )}
-          <div className={cx(publishModal.footer, styles.footer)}>
+          <ModalFooter className={cx(publishModal.footer, styles.footer)}>
             <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
               {t('approval_flow.cancel')}
             </Button>
@@ -222,7 +225,7 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
               {t(`approval_flow.${step}.action`)}
               {!isLast && <ChevronRightIcon fontSize="small" />}
             </Button>
-          </div>
+          </ModalFooter>
         </div>
       </div>
     </Modal>

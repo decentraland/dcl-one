@@ -6,6 +6,7 @@ import type { ThirdPartyPrice } from '@/data/lib/creators/thirdPartyRegistry'
 import { Button } from '../../../Button'
 import publishModal from '../../PublishCollectionModal/PublishCollectionModal.module.css'
 import publishRow from './LinkedPublishRow.module.css'
+import { ModalFooter } from '../../../Modal'
 
 type Props = {
   value: boolean
@@ -70,7 +71,7 @@ export function LinkedKindStep({ value, price, priceError, onRetryPrice, onChang
           ))}
         </div>
       )}
-      <div className={publishModal.footer}>
+      <ModalFooter className={publishModal.footer}>
         <Button type="button" variant="secondary" data-testid="publish-back" onClick={onBack}>
           <ChevronLeftIcon fontSize="small" />
           {t('publish_collection_modal.back')}
@@ -79,7 +80,7 @@ export function LinkedKindStep({ value, price, priceError, onRetryPrice, onChang
           {t('publish_linked_modal.kind_step.confirm')}
           <ChevronRightIcon fontSize="small" />
         </Button>
-      </div>
+      </ModalFooter>
     </div>
   )
 }
