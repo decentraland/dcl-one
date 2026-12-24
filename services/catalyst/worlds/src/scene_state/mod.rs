@@ -205,12 +205,20 @@ pub struct RawSettings {
     pub commit_hash: Option<String>,
     /// `JS_HEAP_LIMIT_MB` (384).
     pub js_heap_limit_mb: usize,
-    /// `JS_TICK_BUDGET_MS` (250): the wall-clock watchdog per eval/tick.
+    /// `JS_TICK_BUDGET_MS` (250): wall-clock budget for eval, each startup
+    /// call, and all phases of one loop tick together.
     pub js_tick_budget_ms: u64,
     /// `JS_SHUTDOWN_JOIN_MS` (2000).
     pub js_shutdown_join_ms: u64,
     /// `JS_UPDATE_FAILURE_CAP` (30): consecutive `onUpdate` throws before teardown.
     pub js_update_failure_cap: usize,
+    /// `JS_COMMANDS_PER_TICK` (256) / `JS_COMMAND_DRAIN_MS` (10): queued
+    /// commands, and the time spent on them, the scene thread takes per tick.
+    pub js_commands_per_tick: usize,
+    pub js_command_drain_ms: u64,
+    /// `JS_GET_HEADERS_PER_TICK` (32): `getHeaders` calls signed per tick; 0
+    /// turns signing off.
+    pub js_get_headers_per_tick: usize,
     /// `CLIENT_OUTBOUND_MAX` (1024) / `CLIENT_INBOUND_MAX` (1024).
     pub client_outbound_max: usize,
     pub client_inbound_max: usize,
@@ -288,6 +296,9 @@ impl std::fmt::Debug for RawSettings {
             .field("js_tick_budget_ms", &self.js_tick_budget_ms)
             .field("js_shutdown_join_ms", &self.js_shutdown_join_ms)
             .field("js_update_failure_cap", &self.js_update_failure_cap)
+            .field("js_commands_per_tick", &self.js_commands_per_tick)
+            .field("js_command_drain_ms", &self.js_command_drain_ms)
+            .field("js_get_headers_per_tick", &self.js_get_headers_per_tick)
             .field("client_outbound_max", &self.client_outbound_max)
             .field("client_inbound_max", &self.client_inbound_max)
             .field("crdt_max_components", &self.crdt_max_components)
@@ -343,6 +354,9 @@ impl Default for RawSettings {
             js_tick_budget_ms: 250,
             js_shutdown_join_ms: 2000,
             js_update_failure_cap: 30,
+            js_commands_per_tick: 256,
+            js_command_drain_ms: 10,
+            js_get_headers_per_tick: 32,
             client_outbound_max: 1024,
             client_inbound_max: 1024,
             crdt_max_components: 100_000,
@@ -534,6 +548,9 @@ impl Settings {
                 scene_inbound_max_bytes: raw.scene_inbound_max_bytes,
                 client_outbound_max_bytes: raw.client_outbound_max_bytes,
                 js_array_buffer_limit_mb: raw.js_array_buffer_limit_mb,
+                js_commands_per_tick: raw.js_commands_per_tick,
+                js_command_drain_ms: raw.js_command_drain_ms,
+                get_headers_per_tick: raw.js_get_headers_per_tick,
             },
             ws_max_frame_bytes: raw.ws_max_frame_bytes,
             storage,
@@ -1346,6 +1363,26 @@ mod key_tests {
         );
         assert!(SceneKey::parse("").is_err());
         assert!(SceneKey::parse("a b").is_err());
+    }
+
+    #[test]
+    fn per_tick_limits_reach_the_runtime() {
+        let http = Outbound::for_tests();
+        let raw = RawSettings {
+            js_commands_per_tick: 3,
+            js_command_drain_ms: 4,
+            js_get_headers_per_tick: 5,
+            ..RawSettings::default()
+        };
+        let s = Settings::resolve(raw, &http).unwrap();
+        assert_eq!(
+            (
+                s.limits.js_commands_per_tick,
+                s.limits.js_command_drain_ms,
+                s.limits.get_headers_per_tick
+            ),
+            (3, 4, 5)
+        );
     }
 
     #[test]
