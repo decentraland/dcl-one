@@ -17,8 +17,9 @@
 //! it names, read inline (`data:`), from four IPFS gateways in turn, from
 //! Arweave or over http(s). Every outbound call goes through
 //! `http::Outbound` (the SSRF guard, DNS pinned, redirects re-checked per
-//! hop), with the script's timeouts (6 s RPC and IPFS, 10 s http) and its
-//! 2,000,000-byte body cap.
+//! hop), with the script's timeouts (6 s RPC, 10 s http; 4 s for each IPFS
+//! gateway, so that all four fit in one answer) and its 2,000,000-byte body
+//! cap.
 //!
 //! The nginx proxy cache in front of it is `explore.opensea_nft`, keyed by
 //! the request (chain as asked, lowercased contract, token id digits): an
@@ -32,7 +33,8 @@
 //! stored, and at most `REMOTE_IN_FLIGHT` requests of a process ask the remote
 //! legs at once, of them `PER_NETWORK` for one client network and
 //! `PER_CONTRACT` for one contract. One that gets no slot within `SLOT_WAIT`,
-//! or no answer within `ANSWER_WITHIN`, answers its stored copy, or 503.
+//! or no answer within `ANSWER_WITHIN`, answers its stored copy, or 503. So
+//! does, for `SLOW_TTL`, a token whose remote legs or fallback ran out of time.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
@@ -91,10 +93,13 @@ pub const FRESH_FOR: Duration = Duration::from_secs(30 * 86_400);
 pub const KEEP_FOR: Duration = Duration::from_secs(60 * 86_400);
 /// `proxy_cache_valid 404 5m` on the fallback.
 const FALLBACK_MISS_TTL: Duration = Duration::from_secs(300);
-const FALLBACK_MISS_ENTRIES: usize = 10_000;
+/// How long a token that ran out of time outside is not asked for again.
+const SLOW_TTL: Duration = Duration::from_secs(60);
+const REMEMBERED_ENTRIES: usize = 10_000;
 const BODY_CAP: usize = 2_000_000;
 const RPC_TIMEOUT: Duration = Duration::from_secs(6);
-const IPFS_TIMEOUT: Duration = Duration::from_secs(6);
+/// For each gateway; the shortest timeout of the remote legs.
+const IPFS_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 1_500 } else { 4_000 });
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const EXPIRY_BATCH: i64 = 1000;
 const EXPIRY_MAX_BATCHES: usize = 50;
@@ -113,6 +118,11 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 2
 const SLOT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 /// What slow remote legs leave of `ANSWER_WITHIN` for the fallback.
 const FALLBACK_SHARE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+// All the gateways in turn fit in the time of the remote legs.
+const _: () = assert!(
+    IPFS_TIMEOUT.as_millis() * (IPFS_GATEWAYS.len() as u128)
+        < ANSWER_WITHIN.as_millis() - FALLBACK_SHARE.as_millis()
+);
 
 static STORED: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
     FleetLimiter::new(
@@ -192,9 +202,11 @@ impl Shares {
 }
 
 /// What the resolver keeps between requests: the fallback's remembered 404s,
-/// one resolution per key at a time and the remote resolutions' slots.
+/// the tokens that ran out of time, one resolution per key at a time and the
+/// remote resolutions' slots.
 pub struct Runtime {
     misses: TtlMap<String, Bytes>,
+    slow: TtlMap<String, ()>,
     locks: crate::keyed_locks::KeyedLocks<String>,
     remote: Semaphore,
     networks: Shares,
@@ -204,7 +216,8 @@ pub struct Runtime {
 impl Default for Runtime {
     fn default() -> Self {
         Self {
-            misses: TtlMap::bounded(FALLBACK_MISS_TTL, FALLBACK_MISS_ENTRIES),
+            misses: TtlMap::bounded(FALLBACK_MISS_TTL, REMEMBERED_ENTRIES),
+            slow: TtlMap::bounded(SLOW_TTL, REMEMBERED_ENTRIES),
             locks: crate::keyed_locks::KeyedLocks::default(),
             remote: Semaphore::new(REMOTE_IN_FLIGHT),
             networks: Shares::new(PER_NETWORK),
@@ -856,11 +869,20 @@ fn errors(status: StatusCode, message: &str) -> Response {
     json_response(status, json!({ "errors": [message] }).to_string())
 }
 
-fn busy() -> Response {
-    let mut resp = errors(StatusCode::SERVICE_UNAVAILABLE, "the resolver is busy");
+fn retry_after(seconds: u64, message: &str) -> Response {
+    let mut resp = errors(StatusCode::SERVICE_UNAVAILABLE, message);
     resp.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
     resp
+}
+
+fn busy() -> Response {
+    retry_after(1, "the resolver is busy")
+}
+
+/// The answer for a token in `Runtime::slow` that has no stored copy.
+fn slow() -> Response {
+    retry_after(SLOW_TTL.as_secs(), "the token's metadata is slow to answer")
 }
 
 /// What is left of `SLOT_WAIT`.
@@ -871,6 +893,9 @@ fn slot_wait(entered: Instant) -> Duration {
 enum Outside {
     Found(String, Source),
     NotFound(Bytes),
+    /// The remote legs or the fallback ran out of time: nobody has said that
+    /// the token does not exist.
+    Slow,
     /// The answer when the cache holds no copy.
     Failed(Response),
 }
@@ -882,40 +907,42 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
     let Some(_slot) = slots(&[&contract, &state.opensea.remote], slot_wait(entered)).await else {
         return Outside::Failed(busy());
     };
-    let mut cut_off = false;
+    let deadline = entered + ANSWER_WITHIN;
+    let started = Instant::now();
+    // A leg that ran out of time took at least the shortest timeout.
+    let ran_long = || started.elapsed() >= IPFS_TIMEOUT;
+    let mut unsure = false;
     if !own_failed {
-        let legs = remote(state, req);
-        let found = if state.settings.opensea.fallback.is_some() {
-            let until = entered + ANSWER_WITHIN - FALLBACK_SHARE;
-            let ended = timeout_at(until, legs).await;
-            cut_off = ended.is_err();
-            ended.unwrap_or(None)
-        } else {
-            legs.await
+        let until = match state.settings.opensea.fallback {
+            Some(_) => deadline - FALLBACK_SHARE,
+            None => deadline,
         };
-        if let Some(r) = found {
-            return Outside::Found(r.document, r.source);
+        match timeout_at(until, remote(state, req)).await {
+            Ok(Some(r)) => return Outside::Found(r.document, r.source),
+            Ok(None) => unsure = ran_long(),
+            Err(_) => unsure = true,
         }
     }
-    match fallback(state, req).await {
-        // The remote legs may still have the token.
-        FallbackOutcome::NotFound(_) if cut_off => Outside::Failed(busy()),
-        FallbackOutcome::Found(document) => Outside::Found(document, Source::Fallback),
-        FallbackOutcome::NotFound(body) if serde_json::from_slice::<Value>(&body).is_ok() => {
-            Outside::NotFound(body)
+    match timeout_at(deadline, fallback(state, req)).await {
+        Ok(FallbackOutcome::Found(document)) => Outside::Found(document, Source::Fallback),
+        Ok(FallbackOutcome::NotFound(body)) if !unsure => {
+            Outside::NotFound(match serde_json::from_slice::<Value>(&body) {
+                Ok(_) => body,
+                Err(_) => Bytes::from(json!({ "errors": ["NFT not found"] }).to_string()),
+            })
         }
-        FallbackOutcome::NotFound(_) => Outside::NotFound(Bytes::from(
-            json!({ "errors": ["NFT not found"] }).to_string(),
-        )),
-        FallbackOutcome::Failed(status) => {
+        _ if ran_long() => Outside::Slow,
+        Ok(FallbackOutcome::Failed(status)) => {
             Outside::Failed(errors(status, "the OpenSea fallback failed"))
         }
-        FallbackOutcome::Disabled if own_failed => {
+        Ok(FallbackOutcome::Disabled) if own_failed => {
             Outside::Failed(errors(StatusCode::INTERNAL_SERVER_ERROR, "resolver error"))
         }
-        FallbackOutcome::Disabled => {
+        Ok(FallbackOutcome::Disabled) if !unsure => {
             Outside::Failed(errors(StatusCode::NOT_FOUND, "NFT not found"))
         }
+        // Too little time was left to tell.
+        _ => Outside::Failed(busy()),
     }
 }
 
@@ -930,6 +957,7 @@ pub async fn answer(
     now: NaiveDateTime,
 ) -> Response {
     let entered = Instant::now();
+    let deadline = entered + ANSWER_WITHIN;
     let fresh_after = now - chrono::Duration::from_std(FRESH_FOR).unwrap_or(chrono::Duration::MAX);
     let cached = match read_cache(&state.pool, req).await {
         Ok(c) => c,
@@ -975,13 +1003,15 @@ pub async fn answer(
             true
         }
     };
+    if state.opensea.slow.get_fresh(&key).is_some() {
+        return stored_or(slow());
+    }
     // Before the key, which requests of other networks may wait for.
     let share = network.map(|network| state.opensea.networks.of(network));
     let share: Vec<&Semaphore> = share.as_deref().into_iter().collect();
     let Some(_share) = slots(&share, slot_wait(entered)).await else {
         return stored_or(busy());
     };
-    let deadline = entered + ANSWER_WITHIN;
     let lock = state.opensea.locks.claim(&key);
     let Ok(_guard) = timeout_at(deadline, lock.lock()).await else {
         return stored_or(busy());
@@ -995,17 +1025,23 @@ pub async fn answer(
     if let Some(body) = state.opensea.misses.get_fresh(&key) {
         return json_response(StatusCode::NOT_FOUND, body);
     }
-    match timeout_at(deadline, outside(state, req, own_failed, entered)).await {
-        Ok(Outside::Found(document, source)) => {
+    if state.opensea.slow.get_fresh(&key).is_some() {
+        return stored_or(slow());
+    }
+    match outside(state, req, own_failed, entered).await {
+        Outside::Found(document, source) => {
             store(state, req, &document, source).await;
             json_response(StatusCode::OK, document)
         }
-        Ok(Outside::NotFound(body)) => {
+        Outside::NotFound(body) => {
             state.opensea.misses.insert(key.clone(), body.clone());
             json_response(StatusCode::NOT_FOUND, body)
         }
-        Ok(Outside::Failed(otherwise)) => stored_or(otherwise),
-        Err(_) => stored_or(busy()),
+        Outside::Slow => {
+            state.opensea.slow.insert(key.clone(), ());
+            stored_or(slow())
+        }
+        Outside::Failed(otherwise) => stored_or(otherwise),
     }
 }
 

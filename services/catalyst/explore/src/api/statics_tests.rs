@@ -36,6 +36,8 @@ struct Stub {
     metadata: Mutex<HashMap<String, Value>>,
     /// fallback answer per token id
     fallback: Mutex<HashMap<String, (u16, Value)>>,
+    /// Holds the gateways' answer for a document they lack until it is closed.
+    ipfs_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Holds the fallback's answer for any other id until it is closed.
     fallback_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
@@ -112,6 +114,17 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
     }
     if let Some(name) = path.strip_prefix("/meta/") {
         return match stub.metadata.lock().get(name).cloned() {
+            Some(v) => axum::Json(v).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
+    if let Some(document) = path.strip_prefix("/ipfs-") {
+        let known = stub.metadata.lock().get(document).cloned();
+        let gate = stub.ipfs_gate.lock().clone();
+        if let (None, Some(gate)) = (&known, gate) {
+            let _ = gate.acquire().await;
+        }
+        return match known {
             Some(v) => axum::Json(v).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
         };
@@ -1392,6 +1405,10 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
         let contract = format!("0x{:040x}", id % 3 + 1);
         format!("/opensea/api/v2/chain/ethereum/contract/{contract}/nfts/{id}")
     };
+    for id in 0..33 {
+        let document = (200, json!({"nft": {"name": id}}));
+        stub.fallback.lock().insert(id.to_string(), document);
+    }
     let started: Vec<_> = (0..33)
         .map(|id| {
             let (app, path) = (app.clone(), path(id));
@@ -1413,7 +1430,7 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
         statuses.push(t.await.unwrap());
     }
     statuses.sort();
-    assert_eq!(statuses[..32], [StatusCode::NOT_FOUND; 32]);
+    assert_eq!(statuses[..32], [StatusCode::OK; 32]);
     assert_eq!(statuses[32], StatusCode::SERVICE_UNAVAILABLE);
 
     db.teardown().await;
@@ -1533,6 +1550,60 @@ async fn opensea_answers_within_its_deadline() {
             Some((200, json!("5"))),
         )
     );
+}
+
+/// Each gateway has its time, the last one too. A token whose gateways all
+/// hang is not asked for again at once: its stored copy answers, or 503, and
+/// not the fallback's 404.
+#[tokio::test]
+async fn opensea_remembers_a_token_that_ran_out_of_time() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.ipfs_gate.lock() = Some(gate.clone());
+    for id in ["1", "2", "3"] {
+        let uri = format!("ipfs://QmMeta{id}");
+        stub.token_uris
+            .lock()
+            .insert(opensea::id_hex(id).unwrap(), uri);
+    }
+    stub.metadata
+        .lock()
+        .insert("d/QmMeta3".into(), json!({"name": "3"}));
+    let mut settings = settings_at(addr);
+    settings.opensea.ipfs_gateways = ["a", "b", "c", "d"]
+        .map(|gateway| format!("http://{addr}/ipfs-{gateway}/"))
+        .into();
+    let dir = tmp_dir();
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         VALUES ('ethereum', $1, '2', '{\"nft\": {\"name\": \"2\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let (status, _, body) = call(&app, &path, &[]).await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        (status.as_u16(), body["nft"]["name"].clone())
+    };
+    let asked = || ["/rpc", "/ipfs-", "/fallback/"].map(|leg| stub.hits_prefixed(leg));
+    let first = tokio::join!(ask("1"), ask("2"), ask("3"));
+    let once = asked();
+    let again = tokio::join!(ask("1"), ask("2"));
+    let twice = asked();
+    gate.close();
+    db.teardown().await;
+    let (nothing, stored) = ((503, Value::Null), (200, json!("2")));
+    assert_eq!(first, (nothing.clone(), stored.clone(), (200, json!("3"))));
+    assert_eq!((again, twice), ((nothing, stored), once));
 }
 
 /// A token nobody has is asked for once: a request that waited for the first
