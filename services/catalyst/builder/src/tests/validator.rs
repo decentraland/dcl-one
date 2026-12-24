@@ -62,38 +62,151 @@ fn iso(t: DateTime<Utc>) -> String {
     crate::http::iso(&t)
 }
 
+/// A loopback Slack Web API: every call by method with its body, each
+/// message answered in channel [`SLACK_CHANNEL_ID`] with a `ts` of its own,
+/// and the external upload's handshake, upload and lookup.
 #[derive(Clone, Default)]
 pub(super) struct FakeSlack {
-    texts: Arc<Mutex<Vec<String>>>,
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+    uploads: Arc<Mutex<Vec<(String, usize)>>>,
+    upload_base: Arc<Mutex<String>>,
+    /// The error code answered to the next `chat.postMessage` reply in a
+    /// thread.
+    pub(super) refuse_replies: Arc<Mutex<Option<&'static str>>>,
+    /// The error code answered to the next `chat.postMessage` root.
+    pub(super) refuse_roots: Arc<Mutex<Option<&'static str>>>,
+    /// Holds every `chat.postMessage` answer this long.
+    pub(super) post_delay: Arc<Mutex<std::time::Duration>>,
 }
+
+pub(super) const SLACK_CHANNEL_ID: &str = "C0EXAMPLE1";
 
 impl FakeSlack {
     pub(super) async fn start(&self) -> String {
         let fake = self.clone();
-        let app = Router::new().route(
-            "/api/chat.postMessage",
-            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
-                let fake = fake.clone();
-                async move {
-                    fake.texts
-                        .lock()
-                        .unwrap()
-                        .push(body["text"].as_str().unwrap_or_default().to_string());
-                    axum::Json(json!({ "ok": true }))
-                }
-            }),
-        );
+        let app = Router::new()
+            .route(
+                "/api/{method}",
+                axum::routing::post(
+                    move |axum::extract::Path(method): axum::extract::Path<String>,
+                          headers: axum::http::HeaderMap,
+                          body: axum::body::Bytes| {
+                        let fake = fake.clone();
+                        async move {
+                            let delay = *fake.post_delay.lock().unwrap();
+                            if method == "chat.postMessage" && !delay.is_zero() {
+                                tokio::time::sleep(delay).await;
+                            }
+                            axum::Json(fake.answer(&method, &headers, &body))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/upload/{file}",
+                axum::routing::post({
+                    let fake = self.clone();
+                    move |axum::extract::Path(file): axum::extract::Path<String>,
+                          headers: axum::http::HeaderMap,
+                          body: axum::body::Bytes| {
+                        let fake = fake.clone();
+                        async move {
+                            assert!(
+                                headers.get("authorization").is_none(),
+                                "the token never goes to an upload URL"
+                            );
+                            fake.uploads.lock().unwrap().push((file, body.len()));
+                            "OK"
+                        }
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        *self.upload_base.lock().unwrap() = format!("http://{addr}/upload");
         format!("http://{addr}/api")
     }
 
+    fn answer(&self, method: &str, headers: &axum::http::HeaderMap, body: &[u8]) -> Value {
+        if headers.get("authorization").and_then(|v| v.to_str().ok())
+            != Some(&format!("Bearer {SLACK_TOKEN}"))
+        {
+            return json!({ "ok": false, "error": "invalid_auth" });
+        }
+        let body: Value = serde_json::from_slice(body).unwrap_or_else(|_| {
+            Value::Object(
+                url::form_urlencoded::parse(body)
+                    .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                    .collect(),
+            )
+        });
+        let mut calls = self.calls.lock().unwrap();
+        calls.push((method.to_string(), body.clone()));
+        let n = calls.len();
+        drop(calls);
+        match method {
+            "chat.postMessage" => {
+                let refused = if body.get("thread_ts").is_some() {
+                    &self.refuse_replies
+                } else {
+                    &self.refuse_roots
+                };
+                if let Some(error) = refused.lock().unwrap().take() {
+                    return json!({ "ok": false, "error": error });
+                }
+                json!({ "ok": true, "channel": SLACK_CHANNEL_ID, "ts": format!("1767225600.{n:06}") })
+            }
+            "files.getUploadURLExternal" => json!({
+                "ok": true,
+                "upload_url": format!("{}/F{n}", self.upload_base.lock().unwrap()),
+                "file_id": format!("F{n}"),
+            }),
+            "files.info" => {
+                json!({ "ok": true, "file": { "shares": { "public": { SLACK_CHANNEL_ID: [] } } } })
+            }
+            _ => json!({ "ok": true }),
+        }
+    }
+
+    /// The calls of `method`, in order.
+    pub(super) fn calls(&self, method: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    pub(super) fn uploads(&self) -> Vec<(String, usize)> {
+        self.uploads.lock().unwrap().clone()
+    }
+
+    /// The curators' notices, sorted: every message but the review threads'
+    /// short roots and the validator's reports.
     pub(super) fn texts(&self) -> Vec<String> {
-        let mut texts = self.texts.lock().unwrap().clone();
+        let mut texts: Vec<String> = self
+            .calls("chat.postMessage")
+            .iter()
+            .map(|body| body["text"].as_str().unwrap_or_default().to_string())
+            .filter(|text| !is_root_or_report(text))
+            .collect();
         texts.sort();
         texts
     }
+}
+
+/// A review thread's short root, a report's collection message or one of
+/// its item replies.
+pub(super) fn is_root_or_report(text: &str) -> bool {
+    text.contains(" Review of <")
+        || text.starts_with("*Collection ")
+        || text
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("_item "))
 }
 
 #[derive(Clone)]
@@ -778,6 +891,8 @@ async fn a_changes_submission_requests_the_items_whose_content_differs_from_the_
     );
     let h1 = local_hash(&node.pool, items[1]).await;
     copy_holds(&node.pool, &contract, &[(1, &h1)]).await;
+    // The route stamped its request with the database's clock, which a slow run moves past this one.
+    set_clock(Utc::now() + Duration::minutes(1));
     collection_curation(&node.pool, id, "approved").await;
     advance(Duration::minutes(1));
     assert_eq!(
@@ -1300,7 +1415,26 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
     let mut retryable = result_of(&retaken, "error");
     retryable["retryable"] = json!(true);
     retryable["reason"] = json!("render server crashed");
+    let reports = || {
+        node.slack
+            .calls("chat.postMessage")
+            .iter()
+            .filter(|body| {
+                body["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("*Collection "))
+            })
+            .count()
+    };
+    node.state.notices.settled().await;
+    let reported = reports();
     assert_eq!(verdict(&node, other, &retryable).await, (204, Value::Null));
+    node.state.notices.settled().await;
+    assert_eq!(
+        reports(),
+        reported,
+        "a retryable error is reported by the verdict after it"
+    );
     assert_eq!(
         verdict(&node, other, &result_of(&retaken, "passed")).await,
         (204, Value::Null),
@@ -1563,6 +1697,40 @@ async fn a_validator_that_dies_lets_its_lease_lapse_and_the_third_lapse_abandons
         expected.sort();
         expected
     });
+}
+
+#[tokio::test]
+async fn a_failed_retention_delete_does_not_lose_the_expiry_notice() {
+    let Some(node) = node().await else { return };
+    let (id, _) = published(&node, "Overdue", 1).await;
+    advance(Duration::days(8));
+    sqlx::raw_sql(
+        "CREATE FUNCTION builder.fail_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'retention failure'; END $$;
+         CREATE TRIGGER fail_retention BEFORE DELETE ON builder.validation_requests
+            FOR EACH STATEMENT EXECUTE FUNCTION builder.fail_retention()",
+    )
+    .execute(&node.pool)
+    .await
+    .unwrap();
+    let err = crate::validator::sweep(&node.state).await.unwrap_err();
+    assert!(err.to_string().contains("retention failure"), "{err:#}");
+    node.state.notices.settled().await;
+    let expired = notice(id, "Overdue", "the automated review did not run");
+    assert!(node.slack.texts().contains(&expired));
+    sqlx::query("DROP TRIGGER fail_retention ON builder.validation_requests")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    sweep(&node).await;
+    assert_eq!(
+        node.slack
+            .texts()
+            .iter()
+            .filter(|text| **text == expired)
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -2032,4 +2200,320 @@ async fn what_a_creator_names_reaches_the_validator_as_data_and_slack_escaped() 
         ),
         (json!(name), json!(name), json!(name))
     );
+}
+
+/// A PNG of `side` pixels a side, made distinct by `n`.
+pub(super) fn picture_png(side: u32, n: u8) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend_from_slice(&side.to_be_bytes());
+    png.extend_from_slice(&side.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0, n]);
+    png
+}
+
+pub(super) async fn upload_picture(
+    node: &Node,
+    validation: &Value,
+    claim: &Value,
+    item: &Value,
+    png: &[u8],
+) -> (u16, Value) {
+    use base64::Engine;
+    let (status, body) = validator_call(
+        &node.app,
+        "POST",
+        &format!("{CLAIMS}/{}/pictures", validation.as_str().unwrap()),
+        &json!({
+            "claimId": claim,
+            "itemId": item,
+            "picture": base64::engine::general_purpose::STANDARD.encode(png),
+        })
+        .to_string(),
+    )
+    .await;
+    (status, json_of(&body))
+}
+
+async fn pictures_held(pool: &PgPool) -> Vec<(Uuid, String)> {
+    sqlx::query_as(
+        "SELECT item_id, hash FROM builder.validation_pictures ORDER BY created_at, hash",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_validator_stores_its_pictures_for_its_current_claim_and_its_verdict_names_them() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, items) = published(&node, "Pictured", 2).await;
+    let (_, claimed) = claim(&node).await;
+    let data = claimed["data"].clone();
+    let (validation, claim_id) = (&data["validationId"], &data["claimId"]);
+    let item = json!(items[0]);
+
+    let front = picture_png(512, 1);
+    let hash = dcl_auth::hash_bytes_v1(&front);
+    assert_eq!(
+        upload_picture(&node, validation, claim_id, &item, &front).await,
+        (200, json!({ "ok": true, "data": { "hash": hash } }))
+    );
+    assert!(
+        node.state.items.blobs.exist(&hash).await.unwrap(),
+        "in the item-files tree"
+    );
+    assert_eq!(
+        upload_picture(&node, validation, claim_id, &item, &front)
+            .await
+            .0,
+        200,
+        "the same picture again"
+    );
+    assert_eq!(
+        pictures_held(&node.pool).await,
+        vec![(items[0], hash.clone())]
+    );
+
+    for (label, png, status) in [
+        (
+            "not a PNG",
+            b"GIF89a-not-a-picture-at-all-0123456789".to_vec(),
+            400,
+        ),
+        ("a side past the bound", picture_png(4096, 2), 400),
+    ] {
+        assert_eq!(
+            upload_picture(&node, validation, claim_id, &item, &png)
+                .await
+                .0,
+            status,
+            "{label}"
+        );
+    }
+    assert_eq!(
+        upload_picture(
+            &node,
+            validation,
+            claim_id,
+            &json!(Uuid::new_v4()),
+            &picture_png(64, 3)
+        )
+        .await,
+        (
+            400,
+            json!({ "ok": false, "data": {}, "error": "The picture names an item the validation didn't" })
+        )
+    );
+    assert_eq!(
+        upload_picture(
+            &node,
+            validation,
+            &json!(Uuid::new_v4()),
+            &item,
+            &picture_png(64, 4)
+        )
+        .await,
+        (
+            409,
+            json!({ "ok": false, "data": {}, "error": "The claim is not current" })
+        )
+    );
+    for n in 5..12 {
+        assert_eq!(
+            upload_picture(&node, validation, claim_id, &item, &picture_png(64, n))
+                .await
+                .0,
+            200
+        );
+    }
+    let (status, refused) =
+        upload_picture(&node, validation, claim_id, &item, &picture_png(64, 12)).await;
+    assert_eq!(
+        (status, refused["error"].clone()),
+        (400, json!("The claim holds as many pictures as it may")),
+        "a ninth picture of one item"
+    );
+    assert_eq!(pictures_held(&node.pool).await.len(), 8);
+
+    let mut unheld = result_of(&claimed, "passed");
+    unheld["items"][1]["pictures"] = json!([{ "hash": hash, "view": "front" }]);
+    let (status, refused) = verdict(&node, id, &unheld).await;
+    assert_eq!(
+        (status, refused["error"].clone()),
+        (
+            400,
+            json!("The result names a picture the validation didn't receive")
+        ),
+        "a picture of another item"
+    );
+    let mut malformed = result_of(&claimed, "passed");
+    malformed["items"][0]["pictures"] = json!([{ "hash": "not-a-cid", "view": "front" }]);
+    assert_eq!(verdict(&node, id, &malformed).await.0, 400);
+    let mut named = result_of(&claimed, "passed");
+    named["items"][0]["pictures"] = json!([{ "hash": hash, "view": "worn-front" }]);
+    assert_eq!(verdict(&node, id, &named).await, (204, Value::Null));
+    assert_eq!(
+        requests(&node.pool, id).await[0].4.as_deref(),
+        Some("passed")
+    );
+    advance(Duration::seconds(1));
+    assert_eq!(
+        upload_picture(&node, validation, claim_id, &item, &picture_png(64, 13))
+            .await
+            .0,
+        409,
+        "a settled request takes no picture"
+    );
+
+    set_clock(clock() + Duration::days(31));
+    sweep(&node).await;
+    assert_eq!(
+        pictures_held(&node.pool).await,
+        vec![],
+        "the request's deletion takes its pictures"
+    );
+}
+
+#[tokio::test]
+async fn a_picture_call_refused_as_a_replay_or_while_the_review_is_off_stores_no_bytes() {
+    let Some(node) = node().await else {
+        return;
+    };
+    use base64::Engine;
+    let (_, items) = published(&node, "Unstored", 1).await;
+    let (_, claimed) = claim(&node).await;
+    let data = claimed["data"].clone();
+    let path = format!(
+        "{CLAIMS}/{}/pictures",
+        data["validationId"].as_str().unwrap()
+    );
+    let body_of = |png: &[u8]| {
+        json!({
+            "claimId": data["claimId"],
+            "itemId": items[0],
+            "picture": base64::engine::general_purpose::STANDARD.encode(png),
+        })
+        .to_string()
+    };
+
+    let first = body_of(&picture_png(64, 1));
+    let taken = validator_request("POST", &path, &first, &Signing::default());
+    let headers = taken.headers().clone();
+    assert_eq!(send(&node.app, taken).await.0, 200);
+    // the same signature on other bytes would not verify: the replay is of
+    // the call as made, after its picture was dropped from the store
+    let hash = dcl_auth::hash_bytes_v1(&picture_png(64, 1));
+    sqlx::query("DELETE FROM builder.validation_pictures")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    node.state.items.blobs.delete(&hash).await.unwrap();
+    let mut replay = Request::builder()
+        .method("POST")
+        .uri(&path)
+        .body(Body::from(first.clone()))
+        .unwrap();
+    *replay.headers_mut() = headers;
+    assert_eq!(
+        send(&node.app, replay).await,
+        (401, UNAUTHORIZED.to_string())
+    );
+    assert!(
+        !node.state.items.blobs.exist(&hash).await.unwrap(),
+        "a replay stores nothing"
+    );
+
+    set_local_flag(&node.pool, Some(false)).await;
+    let off = picture_png(64, 2);
+    let (status, _) = validator_call(&node.app, "POST", &path, &body_of(&off)).await;
+    assert_eq!(status, 401);
+    assert!(
+        !node
+            .state
+            .items
+            .blobs
+            .exist(&dcl_auth::hash_bytes_v1(&off))
+            .await
+            .unwrap(),
+        "a call while the review is off stores nothing"
+    );
+    assert_eq!(pictures_held(&node.pool).await, vec![]);
+}
+
+#[tokio::test]
+async fn a_review_reader_reads_the_pictures_of_its_collection_and_nobody_else_does() {
+    let Some(node) = node().await else {
+        return;
+    };
+    sqlx::query("UPDATE explore_api.feature_flags SET document = $1 WHERE app = 'builder'")
+        .bind(json!({ "flags": { "builder-auto-curation": true, "builder-auto-curation-review-flow": true }, "variants": {} }))
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    let (id, items) = published(&node, "Shown", 1).await;
+    let (other, _) = published(&node, "Unshown", 1).await;
+    let (_, claimed) = claim(&node).await;
+    let data = &claimed["data"];
+    let png = picture_png(256, 1);
+    let (status, stored) = upload_picture(
+        &node,
+        &data["validationId"],
+        &data["claimId"],
+        &json!(items[0]),
+        &png,
+    )
+    .await;
+    assert_eq!(status, 200, "{stored}");
+    let hash = stored["data"]["hash"].as_str().unwrap();
+
+    let read = |key: Option<&'static str>, collection: Uuid| {
+        let app = node.app.clone();
+        let path = format!("/v1/collections/{collection}/pictures/{hash}");
+        async move {
+            let request = super::support::request(key, "GET", &path)
+                .await
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let cache = response
+                .headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap().to_string());
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, cache, bytes.to_vec())
+        }
+    };
+    let (status, cache, bytes) = read(Some(OWNER_KEY), id).await;
+    assert_eq!((status, bytes), (200, png.clone()), "the owner");
+    assert_eq!(cache.as_deref(), Some("private, no-store"));
+    assert_eq!(
+        read(Some(OWNER_KEY), other).await.0,
+        404,
+        "another collection's"
+    );
+    assert_eq!(
+        read(
+            Some("0x2222222222222222222222222222222222222222222222222222222222222222"),
+            id
+        )
+        .await
+        .0,
+        404,
+        "a stranger"
+    );
+    assert_eq!(read(None, id).await.0, 401, "unsigned");
+    let (status, _) = call(
+        &node.app,
+        None,
+        "GET",
+        &format!("/v1/storage/contents/{hash}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "the file route doesn't open a picture");
 }

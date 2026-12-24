@@ -30,8 +30,9 @@ pub struct AvatarShapeNametag {
     /// A claimed NAME: the tag carries the verified badge and no suffix. One that isn't is followed
     /// by `#` and the end of the avatar's id, as a scene avatar's is.
     pub claimed: bool,
-    /// The name's colour. Absent, the engine's own for that name: the name's hue when claimed, the
-    /// name's and the id's otherwise.
+    /// The name's colour, each channel held to 0..=1; a channel that isn't finite reads 0. Absent,
+    /// the engine's own for that name: the name's hue when claimed, the name's and the id's
+    /// otherwise.
     #[serde(default)]
     #[ts(optional)]
     pub color: Option<NameColor>,
@@ -244,6 +245,22 @@ pub struct SatelliteView {
     pub base_url: String,
     pub suffix_url: String,
     pub top_left_offset: Vector2,
+}
+
+/// What kind of realm the player is in, as the realm's own `/about` says: a realm that lists no
+/// scenes is a city, one that lists them a world, and a project being developed is local. The
+/// HUD decides travel by this, never by an address or the map the realm advertises
+/// (`SatelliteView`), which only says whether Genesis City's imagery is drawn.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RealmKind {
+    /// Lists no scenes: they are resolved around the player, over Genesis City's parcel grid.
+    GenesisCity,
+    /// Lists its scenes up front.
+    World,
+    /// A project being developed (a `dcl start` server, or the web editor's preview).
+    Local,
 }
 
 /// A community whose chat channel the local user listens to.
@@ -1048,11 +1065,14 @@ pub struct PermanentPermissionItem {
 }
 
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PermissionRequest {
     pub ty: PermissionType,
     pub additional: Option<String>,
     pub scene: String,
+    /// A portable experience asks: no realm rule applies to it.
+    pub is_portable: bool,
     pub id: usize,
 }
 

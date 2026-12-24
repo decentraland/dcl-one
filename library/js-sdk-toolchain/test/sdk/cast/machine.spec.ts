@@ -426,6 +426,56 @@ describe('commands', () => {
     }
   })
 
+  it.each([
+    [
+      'https://realm.example:8443/world/a',
+      'https://realm.example:8443/comms-gatekeeper',
+      'https://realm.example:8443/cast-presenter-service'
+    ],
+    ...['org', 'zone', 'today'].map((tld) => [
+      `https://peer.decentraland.${tld}/world/a`,
+      `https://comms-gatekeeper.decentraland.${tld}`,
+      `https://cast-presenter-service.decentraland.${tld}`
+    ])
+  ])('sends the key and document to their respective services for %s', (baseUrl, gatekeeper, presenter) => {
+    const [connected] = go(init('owner', 0)[0], { ...realm, baseUrl })
+    const held = poll(connected, 'key', 200, key())
+    const file = 'https://files.example/deck.pptx?version=1'
+    const [sent, token] = go(held, { tag: 'command', cmd: { do: 'present', file } })
+    expect(token).toEqual([
+      {
+        tag: 'fetch',
+        of: 'present',
+        seq: expect.any(Number),
+        method: 'POST',
+        url: `${gatekeeper}/cast/presentation-bot-token`,
+        body: JSON.stringify({ streamingKey: 'k1' })
+      }
+    ])
+    const respond = (status: number) =>
+      go(sent, answer(seqOf(token, 'present'), 'present', status, { url: 'wss://lk', token: 'bot', roomId: 'r' }))
+    const [denied, afterDenial] = respond(403)
+    expect(denied).toMatchObject({ write: undefined, error: { code: 'forbidden', of: 'present' } })
+    expect(afterDenial).toEqual([])
+    const [creating, slides] = respond(200)
+    expect(slides).toEqual([
+      {
+        tag: 'fetch',
+        of: 'slides',
+        seq: expect.any(Number),
+        method: 'POST',
+        url: `${presenter}/presentations`,
+        body: JSON.stringify({ url: file, livekitToken: 'bot', livekitUrl: 'wss://lk' })
+      }
+    ])
+    const [failed, fx] = go(creating, answer(seqOf(slides, 'slides'), 'slides', 422, 'Invalid PPTX'))
+    expect(failed).toMatchObject({
+      write: undefined,
+      error: { code: 'rejected', of: 'slides', message: 'Invalid PPTX' }
+    })
+    expect(fx).toEqual([])
+  })
+
   it('starts a presentation in two calls, and only with a key', () => {
     const cmd: Command = { do: 'present', file: 'https://f/a.pdf' }
     expect(go(start('owner'), { tag: 'command', cmd })[0]).toMatchObject({ error: { code: 'noKey', of: 'present' } })
@@ -499,6 +549,25 @@ describe('presentation', () => {
     expect(ended).toMatchObject({ show: { tag: 'none' }, topic: false, stream: { source: { kind: 'cast' } } })
     expect(left).toContainEqual({ tag: 'topic', on: false })
     expect(packets({ ...(ended as Following), topic: true }, [SLIDES]).show).toEqual({ tag: 'none' })
+  })
+
+  it('keeps the presentation when the same bot publishes two screen shares in either order', () => {
+    const slides = { ...BOT, width: 1280, height: 720 }
+    const clip = { ...BOT, trackSid: 'livekit-video://bot/TR2', width: 640, height: 360 }
+    const shown = packets(presenting(), [{ ...SLIDES, videoState: 'playing' }])
+    let current = shown
+    for (const list of [[slides, clip], [clip, slides], [slides]]) {
+      const [next, fx] = snapshot(current, ...list)
+      const { width, height } = list[0]
+      expect(next.stream).toMatchObject({
+        tag: 'live',
+        source: { identity: BOT.identity, kind: 'presentation', size: { width, height } }
+      })
+      expect(next.show).toEqual(shown.show)
+      expect(fx).not.toContainEqual({ tag: 'publish', data: GET_STATE })
+      current = next
+    }
+    expect(packets(current, [SLIDES]).show).toMatchObject({ tag: 'showing', slides: { video: 'idle' } })
   })
 
   it('ignores the stop of a replaced presentation', () => {

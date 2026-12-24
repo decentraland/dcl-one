@@ -22,6 +22,23 @@ describe('ShopPaymentCtas', () => {
     expect(onPay).toHaveBeenLastCalledWith({ method: 'credits' })
   })
 
+  it("should name the Credits the press charges on its button, the fallback's too", () => {
+    const { rerender } = render(
+      <ShopPaymentCtas {...base} creditsPrice={1250} rails={[{ method: 'credits' }]} onPay={vi.fn()} />
+    )
+    expect(screen.getByRole('button')).toHaveAccessibleName('Buy with Credits 1,250 Credits')
+    rerender(
+      <ShopPaymentCtas
+        {...base}
+        creditsPrice={1250}
+        rails={[]}
+        creditsFallback={{ label: 'Checkout', onClick: vi.fn() }}
+        onPay={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('button')).toHaveAccessibleName('Checkout 1,250 Credits')
+  })
+
   it('should keep the credits fallback when no rail covers the purchase', () => {
     const onClick = vi.fn()
     const onPay = vi.fn()

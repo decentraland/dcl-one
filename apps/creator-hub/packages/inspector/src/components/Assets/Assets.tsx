@@ -104,6 +104,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
     assets: cleanAssets,
     codeScanned,
     isScanning,
+    scanFailed,
     scanAssets,
   } = useScanAssets([
     'main.composite',
@@ -572,6 +573,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
         assets={cleanAssets}
         codeScanned={codeScanned}
         isScanning={isScanning}
+        scanFailed={scanFailed}
         selectedAssets={selectedCleanAssets}
         onClose={handleCloseCleanAssetsModal}
         onScan={handleScanAssets}

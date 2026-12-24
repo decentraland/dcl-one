@@ -41,11 +41,12 @@ import {
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
+import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
+import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
-import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { ShopJumpInIcon } from "@dcl/one-ui";
+import { GeneralVerified, JumpInCTA } from "@dcl/one-ui";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -56,22 +57,21 @@ import PaymentMethodStep, { type StepRail, type StepRails } from "./PaymentMetho
 
 const TEXT = {
   titleBuy: "Buy Item",
-  titleNoFunds: "Buy Credits and Item",
+  titleNoFunds: "Buy Item",
   titleComplete: "Purchase complete!",
   titleError: "Oops! Something went wrong",
   close: "Close",
   cancel: "Cancel",
   buy: "Buy",
-  completing: "Completing your purchase…",
+  completing: "Completing transaction...",
   completingResume: "Completing Purchase…",
   stillConfirming: "Your purchase is still being confirmed. It can take a few minutes; nothing is charged twice.",
   checkAgain: "Check again",
   connectWallet: "Connect wallet",
   switchAccount: "Sign in with this wallet",
   unbuyable: "This item can't be bought as it is right now.",
-  successTitle: "Your purchase was successful!",
-  successBody: "You can find your item in the My Items tab.",
-  myItems: "My items",
+  success: "Your purchase was successful! You can find it in My Items.",
+  continueShopping: "Continue shopping",
   tryInWorld: "Try in world",
   goToBackpack: "Go to backpack",
   outage: "Prices can't be checked right now. Try again in a moment.",
@@ -149,7 +149,7 @@ function buyNowCart(account: string | null, lineId: string): CartStore {
   const key = storeKey(account, lineId);
   let cart = stores.get(key);
   if (!cart) {
-    cart = createCartStore({ storage: sessionStorageFor(`dcl-shop-buynow:v1:${lineId}:`) });
+    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)) });
     cart.scopeTo(account);
     stores.set(key, cart);
   }
@@ -215,7 +215,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // The resume confirms on its own (below), once and only at the agreed price: never the hook's standing auto-confirm.
   // Each confirmation runs on a review token of its own, revoked for good by the first change of the listing (`changed`)
   // and when the dialog goes: nothing more of it is signed for or sent, even if the page comes back to the same listing.
-  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, changed });
+  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, shopCheckout: "buy_now", changed });
   // The pack checkout's own confirmation, on the same terms.
   const packs = useReviewAttempts(changed);
   const display: CartLineDisplay = line.display;
@@ -416,10 +416,17 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   }
 
   const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
+  const processingText = resume ? TEXT.completingResume : TEXT.completing;
+  const lost = unanswered(co.checkout?.groups[0], !!services.locks);
+  const pendingText = splitSent ? combined.unsent || TEXT.stillConfirming : lost ? UNANSWERED_TEXT[lost] : TEXT.stillConfirming;
+  // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
+  // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
+  const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
   const balance = { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
   return (
     <DialogShell
       title={title}
+      titleIcon={phase === "complete" ? <GeneralVerified size={32} /> : undefined}
       subject={display.name || TEXT.itemFallback}
       balance={balance}
       testId="buy-modal"
@@ -429,6 +436,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       wide={phase === "nofunds"}
       phase={phase}
       method={methodMode}
+      status={status}
     >
         {methodMode ? (
           <PaymentMethodStep
@@ -481,17 +489,17 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
           <NoFundsBody
             testId="buy-modal"
             units={1}
-            items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" flapTestId="buy-modal-flap" />}
+            items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />}
             shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (co.balance?.credits ?? 0)))}
             // A listing the page has moved from buys no pack: the button stays off, and no checkout is created.
             checking={!checked || changed}
             notice={
               changed ? (
-                <DialogWarning status testId="purchase-changed">
+                <DialogWarning testId="purchase-changed">
                   This listing changed. Close and review it again.
                 </DialogWarning>
               ) : slowQuote ? (
-                <DialogWarning status testId="buy-modal-quoting">
+                <DialogWarning testId="buy-modal-quoting">
                   {TEXT.quoting}
                 </DialogWarning>
               ) : null
@@ -523,23 +531,23 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         {phase === "ready" && !methodMode ? (
           <DialogBody>
             {priceChanged ? (
-              <DialogWarning status testId="price-changed">
+              <DialogWarning testId="price-changed">
                 {TEXT.priceChanged}
               </DialogWarning>
             ) : null}
-            <DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" flapTestId="buy-modal-flap" />
+            <DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />
             {held ? (
-              <DialogWarning status testId="buy-modal-held">
+              <DialogWarning testId="buy-modal-held">
                 <HeldText block={held} wallet={co.wallet} web3={co.session.kind === "web3"} />
               </DialogWarning>
             ) : null}
             {slowQuote ? (
-              <DialogWarning status testId="buy-modal-quoting">
+              <DialogWarning testId="buy-modal-quoting">
                 {TEXT.quoting}
               </DialogWarning>
             ) : null}
             {changed ? (
-              <DialogWarning status testId="purchase-changed">
+              <DialogWarning testId="purchase-changed">
                 This listing changed. Close and review it again.
               </DialogWarning>
             ) : null}
@@ -555,11 +563,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         ) : null}
 
         {phase === "processing" ? (
-          <ProcessingBody text={resume ? TEXT.completingResume : TEXT.completing} />
+          <ProcessingBody text={processingText} />
         ) : null}
 
         {phase === "pending" ? (
-          <PendingBody text={(splitSent && combined.unsent) || TEXT.stillConfirming} testId="buy-modal-pending">
+          <PendingBody text={pendingText} wait={result?.status === "pending" ? result.wait : undefined} testId="buy-modal-pending">
             {splitSent && combined.notice ? (
               <p role="status" data-testid="buy-modal-check-notice">
                 {combined.notice}
@@ -584,25 +592,23 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         {phase === "complete" ? (
           <CompleteBody
             testId="buy-modal-complete"
+            lines={[{ key: display.urn || "item", display, quantity: purchased?.reduce((n, l) => n + l.quantity, 0) || 1 }]}
             ctas={
-            <DialogCtas stack>
-              <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([display.category]))}>
-                {TEXT.myItems}
-              </DialogButton>
-              {isIapMode() ? (
-                <DialogLinkButton variant="primary" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
-                  {TEXT.goToBackpack}
-                </DialogLinkButton>
-              ) : (
-                <DialogLinkButton variant="primary" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
-                  {TEXT.tryInWorld}
-                  <ShopJumpInIcon />
-                </DialogLinkButton>
-              )}
-            </DialogCtas>
+              <DialogCtas stack>
+                <DialogButton variant="secondary" onClick={close}>
+                  {TEXT.continueShopping}
+                </DialogButton>
+                {isIapMode() ? (
+                  <DialogLinkButton variant="primary" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
+                    {TEXT.goToBackpack}
+                  </DialogLinkButton>
+                ) : (
+                  <JumpInCTA size="lg" viewport="responsive" label={TEXT.tryInWorld} href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose} />
+                )}
+              </DialogCtas>
             }
           >
-            <b>{TEXT.successTitle}</b> {TEXT.successBody}
+            {TEXT.success}
           </CompleteBody>
         ) : null}
     </DialogShell>

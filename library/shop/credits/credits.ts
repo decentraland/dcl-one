@@ -78,9 +78,8 @@ export function cardRefusal(e: unknown): Exclude<CardPurchases, "open"> | null {
 }
 
 /**
- * How long a surface waits for the card switch's read before it lets a pack be bought anyway (/play's question to the
- * app, the Shop's Buy): a read that is slow answers `open`, as a failed one does, and the node refuses a payment itself
- * while the switch is off. Well under the app's 10 s for a shell request.
+ * How long the Shop's Buy waits for the card switch's read before it lets a pack be bought anyway: a read that is slow
+ * answers `open`, as a failed one does, and the node refuses a payment itself while the switch is off.
  */
 export const CARD_READ_BOUND_MS = 5_000;
 
@@ -166,6 +165,16 @@ export type CheckoutLine = CreditLineRequest;
 /** The session a Credits part is judged on, signed with its request as the quote's was (`walletKind`). */
 export type SignedSession = { walletKind: "web3" | "web2" };
 
+/** Keep the existing source on the wire for nodes that predate the optional surface detail. */
+export type CreditSurface = "website" | "client" | "mobile" | "in_world";
+
+export function creditOrigin(surface: CreditSurface, shopCheckout?: CreditLineRequest["shopCheckout"]) {
+  const checkout = shopCheckout ? { shopCheckout } : {};
+  if (surface === "mobile") return { source: "website", shopSurface: surface, ...checkout } as const;
+  if (surface === "in_world") return { source: "client", shopSurface: surface, ...checkout } as const;
+  return { source: surface, ...checkout } as const;
+}
+
 /**
  * ONE credit for ONE settlement group (POST /shop-api/v1/credit-authorizations/batch). useCredits
  * consumes a list of credits in order until the call is covered, so per-line credits leave an
@@ -176,7 +185,7 @@ export type SignedSession = { walletKind: "web3" | "web2" };
  */
 export async function authorizeUsdCreditGroup(
   lines: CheckoutLine[],
-  source: "website" | "client",
+  source: CreditSurface,
   client: ShopClient,
   /** The buyer's confirmation these credits are for: read right before the node is asked; ended, nothing is reserved. */
   review: ReviewToken,
@@ -187,12 +196,13 @@ export async function authorizeUsdCreditGroup(
    * refused before anything is signed.
    */
   named?: NamedAuthorization,
+  shopCheckout?: CreditLineRequest["shopCheckout"],
 ): Promise<CreditBatchAuthorization> {
   assertReviewLive(review);
   if (named) assertOperationId(named.operationId);
   const beforeSend = named ? lastCheck(named, review) : undefined;
   return client.authorizations.authorizeGroup(
-    { items: lines, source, ...(named ? { operationId: named.operationId } : {}) },
+    { items: lines, ...creditOrigin(source, shopCheckout), ...(named ? { operationId: named.operationId } : {}) },
     { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}), review },
   );
 }
@@ -232,7 +242,8 @@ export async function authorizeUsdCredit(
     registeredName?: string;
     creditsCents?: number;
     session?: SignedSession;
-    source?: "website" | "client";
+    source?: CreditSurface;
+    shopCheckout?: CreditLineRequest["shopCheckout"];
     /** The purchase the request names, and the caller's last check before it is sent (authorizeUsdCreditGroup's `named`). */
     named?: NamedAuthorization;
   } = {},
@@ -250,7 +261,7 @@ export async function authorizeUsdCredit(
     ...(opts.item ?? {}),
     ...(opts.registeredName ? { name: opts.registeredName } : {}),
     ...(opts.creditsCents !== undefined ? { creditsCents: opts.creditsCents } : {}),
-    source: opts.source ?? "website",
+    ...creditOrigin(opts.source ?? "website", opts.shopCheckout),
     ...(opts.named ? { operationId: opts.named.operationId } : {}),
   }, signed);
 }
@@ -359,27 +370,23 @@ export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING
   return "PENDING";
 }
 
-/** The buyer's pack orders, newest first. Never throws: an unavailable endpoint reads as no orders. */
+/** The buyer's pack orders, newest first. Throws when they can't be read: that is not the same as having none. */
 export async function fetchUserCreditOrders(
   address: string,
   opts: { first?: number; skip?: number } = {},
   client: ShopClient,
 ): Promise<{ items: CreditOrder[]; total: number; payouts: Payout[] }> {
-  try {
-    const json =
-      obj(
-        await client.credits.creditOrders<unknown>(address, {
-          ...(opts.first != null ? { limit: opts.first } : {}),
-          ...(opts.skip != null ? { offset: opts.skip } : {}),
-        }),
-      ) ?? {};
-    const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
-    const earnings = obj(json.earnings);
-    const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
-    return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
-  } catch {
-    return { items: [], total: 0, payouts: [] };
-  }
+  const json =
+    obj(
+      await client.credits.creditOrders<unknown>(address, {
+        ...(opts.first != null ? { limit: opts.first } : {}),
+        ...(opts.skip != null ? { offset: opts.skip } : {}),
+      }),
+    ) ?? {};
+  const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
+  const earnings = obj(json.earnings);
+  const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
+  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
 }
 
 /** The buyer walked away from a pack checkout. Best-effort and silent: the server expires it anyway. */

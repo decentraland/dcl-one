@@ -21,6 +21,8 @@ export type ManaAmountProps = {
   unit?: 'hidden' | 'visible'
   /** The amount's title, on the figure while the mark names the currency on hover (CurrencyTips), else on the whole. */
   title?: string
+  /** `false` leaves the mark without its tip, as inside a button, whose whole is what a pointer acts on. */
+  tip?: boolean
   className?: string
   /** Styles the mark, such as a network accent colour. */
   iconClassName?: string
@@ -36,6 +38,7 @@ export function ManaAmount({
   iconSize = 16,
   unit = 'hidden',
   title,
+  tip: tipOn = true,
   className,
   iconClassName,
   valueClassName,
@@ -43,8 +46,9 @@ export function ManaAmount({
 }: ManaAmountProps) {
   const Icon = network === 'polygon' ? GeneralPolygonMana : GeneralMana
   const unitClass = unit === 'visible' ? styles.unit : styles.hiddenUnit
-  const { ref, tip } = useCurrencyTip({ network, chainId })
-  const tips = useCurrencyTipsOn()
+  const currencyTip = useCurrencyTip({ network, chainId })
+  const tips = useCurrencyTipsOn() && tipOn
+  const { ref, tip } = tipOn ? currencyTip : { ref: undefined, tip: null }
   return (
     <span
       className={className ? `${styles.root} ${className}` : styles.root}
@@ -61,7 +65,9 @@ export function ManaAmount({
       <span className={valueClassName} title={tips ? title : undefined}>
         {amount}
       </span>
-      <span className={unitClassName ? `${unitClass} ${unitClassName}` : unitClass}> MANA</span>
+      {/* The space between the amount and the unit, outside both: a name read from the text keeps it ("12 MANA"), and the
+          flex row draws none. */}{' '}
+      <span className={unitClassName ? `${unitClass} ${unitClassName}` : unitClass}>MANA</span>
     </span>
   )
 }

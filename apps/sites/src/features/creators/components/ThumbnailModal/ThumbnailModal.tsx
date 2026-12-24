@@ -19,7 +19,7 @@ import { BuilderServerError, COLLECTION_LOCKED_STATUS } from '@/data/lib/creator
 import { MAX_THUMBNAIL_FILE_SIZE, THUMBNAIL_PATH, toMB } from '@/data/lib/creators/itemFiles'
 import { isItemTooBigError } from '@/data/lib/creators/itemSize'
 import { ItemType } from '@/data/lib/creators/items'
-import { ImageType, dataURLToBlob, getImageType, resizeImage, blobToDataURL } from '@/data/lib/creators/media'
+import { ImageType, compressPngBlob, dataURLToBlob, getImageType, resizeImage, blobToDataURL } from '@/data/lib/creators/media'
 import { retryWhilePreviewReloads, toEmoteWithBlobs, toWearableWithBlobs } from '@/data/lib/creators/preview'
 import styles from './ThumbnailModal.module.css'
 
@@ -48,28 +48,37 @@ export function getThumbnailErrorMessage(err: unknown): { key: string; params?: 
   return { key: 'thumbnail_modal.capture_failed' }
 }
 
-export function thumbnailPatchFromDataURL(contents: Record<string, Blob>, thumbnail: string): ThumbnailPatch {
-  const thumbnailBlob = dataURLToBlob(thumbnail)
-  if (!thumbnailBlob) throw new Error('Could not decode the thumbnail')
+/**
+ * The cap applies to the thumbnail as a save stores it, quantized (compressPngBlob): a raw capture weighs what the
+ * detail in the frame costs, so its size depends on the zoom.
+ */
+async function thumbnailPatchFromPng(contents: Record<string, Blob>, png: Blob): Promise<ThumbnailPatch> {
+  const thumbnailBlob = await compressPngBlob(png)
   if (thumbnailBlob.size > MAX_THUMBNAIL_FILE_SIZE) throw new ThumbnailTooBigError()
   return {
-    thumbnail,
+    thumbnail: await blobToDataURL(thumbnailBlob),
     contents: { ...contents, [THUMBNAIL_PATH]: thumbnailBlob },
     isAutoThumbnail: false
   }
 }
 
+async function thumbnailPatchFromDataURL(contents: Record<string, Blob>, thumbnail: string): Promise<ThumbnailPatch> {
+  const png = dataURLToBlob(thumbnail)
+  if (!png) throw new Error('Could not decode the thumbnail')
+  return thumbnailPatchFromPng(contents, png)
+}
+
 /** Builds the patch for a user-picked PNG, resized to the thumbnail size. Throws ThumbnailFormatError for non-PNGs. */
 export async function thumbnailPatchFromFile(contents: Record<string, Blob>, file: File): Promise<ThumbnailPatch> {
   if ((await getImageType(file)) !== ImageType.PNG) throw new ThumbnailFormatError()
-  const resized = await resizeImage(file, THUMBNAIL_SIZE, THUMBNAIL_SIZE)
-  return thumbnailPatchFromDataURL(contents, await blobToDataURL(resized))
+  return thumbnailPatchFromPng(contents, await resizeImage(file, THUMBNAIL_SIZE, THUMBNAIL_SIZE))
 }
 
 type Props = {
   type: ItemType | null
   /** The item files to render; null while they are still being fetched. */
   contents: Record<string, Blob> | null
+  useVertexColor?: boolean
   /** Shown in place of the preview when the files could not be fetched. */
   loadError?: boolean
   /** A rejection keeps the modal open with the error. */
@@ -81,7 +90,7 @@ type Props = {
  * Interactive thumbnail editor: pose/zoom the item in a live preview and capture, or
  * (wearables only) upload a PNG instead. Image-only wearables never reach this modal.
  */
-export function ThumbnailModal({ type, contents, loadError = false, onSave, onClose }: Props) {
+export function ThumbnailModal({ type, contents, useVertexColor = false, loadError = false, onSave, onClose }: Props) {
   const { t } = useTranslation()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [controller, setController] = useState<WearablePreviewController | null>(null)
@@ -102,8 +111,8 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
   // A new blob reference remounts the preview iframe, so keep it stable across local state changes.
   const blob = useMemo(
     // An emote plays over and over, so the creator can wait for the frame to capture.
-    () => (contents ? (isEmote ? toEmoteWithBlobs(contents, undefined, { loop: true }) : toWearableWithBlobs(contents)) : null),
-    [isEmote, contents]
+    () => (contents ? (isEmote ? toEmoteWithBlobs(contents, undefined, { loop: true }) : toWearableWithBlobs(contents, undefined, { useVertexColor })) : null),
+    [isEmote, contents, useVertexColor]
   )
   // A Bevy frame that dies after its engine started is mounted again once; a second death is this item's failure.
   const failures = useBevyFrameFailures(blob)
@@ -133,7 +142,7 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
         const screenshot = await retryWhilePreviewReloads(() =>
           controller.scene.getScreenshot(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
         )
-        await onSave(thumbnailPatchFromDataURL(contents!, screenshot))
+        await onSave(await thumbnailPatchFromDataURL(contents!, screenshot))
       } catch (err) {
         setError(errorText(err))
         setSaving(null)

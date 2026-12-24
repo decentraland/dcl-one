@@ -454,6 +454,25 @@ pub fn execute_data(periphery: Address, swap_data: &[u8], fee_buffer_wei: U256) 
     call.abi_encode()[4..].to_vec()
 }
 
+/// `keccak256` of a custom external call's `data`: what settlement matches an
+/// indexed `Executed` log against (`credits.name_routes.data_hash`).
+pub fn data_hash(data: &[u8]) -> B256 {
+    alloy_primitives::keccak256(data)
+}
+
+/// What an executor's `Executed(ExternalCall)` log says of the call it ran:
+/// the [`data_hash`] of the manager-side `data`, re-encoded from the log's
+/// struct as `execute`'s arguments, and the fee buffer `extra` carries (its
+/// first word, as the executor decodes it). `None` when the log's data is not
+/// that struct, or `extra` is shorter than a word (the executor would have
+/// reverted).
+pub fn executed_call(log_data: &[u8]) -> Option<(B256, U256)> {
+    let args = ExecutorCall::abi_decode(log_data).ok()?;
+    let fee = U256::from_be_slice(args.extra.get(..32)?);
+    let data = executeCall { _args: args }.abi_encode();
+    Some((data_hash(&data[4..]), fee))
+}
+
 /// The domain of the salt binding.
 pub const BINDING_DOMAIN: &str = "dcl-one:name-route:v1";
 

@@ -39,30 +39,32 @@ mod queries;
 mod settings;
 
 pub use access::{
-    add_parcels_to_permission, addresses_for_parcel_permission,
-    grant_addresses_world_wide_permission, mirror_keeps_local, modify_allow_list_access,
-    parcels_for_permission, permission_records, remove_addresses_permission,
-    remove_parcels_from_permission, replace_mirrored_access, replace_world_wide_permission,
-    store_access_for_owner,
+    add_parcels_to_permission, addresses_for_parcel_permission, adopt_owner,
+    drop_previous_owner_grants, grant_addresses_world_wide_permission, mirror_keeps_local,
+    modify_allow_list_access, parcels_for_permission, permission_records,
+    remove_addresses_permission, remove_parcels_from_permission, replace_mirrored_access,
+    replace_world_wide_permission, store_access_for_owner,
 };
 #[cfg(test)]
 pub(crate) use publication::publish_lock_key;
 pub use publication::{
-    deploy_scene, deploy_scene_with, deploy_scene_with_on, effective_base_parcel, ensure_world,
-    entity_timestamp_ms, entity_timestamp_number, evict_retired_scenes, newer_scene_deployed,
-    undeploy_scene, undeploy_world, world_disabled,
+    EVICTION_BATCH, deploy_scene, deploy_scene_with, deploy_scene_with_on, effective_base_parcel,
+    ensure_world, entity_timestamp_ms, entity_timestamp_number, evict_retired_scenes,
+    newer_scene_deployed, undeploy_scene, undeploy_world, world_disabled,
 };
-pub(super) use publication::{entity_timestamp, entity_timestamp_value};
+pub(super) use publication::{
+    SceneFiles, deploy_verified_scene_with_on, entity_timestamp, entity_timestamp_value,
+};
 pub use queries::{
     active_content_keys, admin_block_wallet, admin_list_blocked, admin_list_worlds_page,
     admin_query_access_log, admin_scenes, admin_set_world_blocked, admin_unblock_wallet,
     entities_for_worlds, get_world, insert_access_log, is_world_disabled, list_scenes,
     list_worlds_public, raw_records_exclude, scene_base_parcel, world_is_valid,
 };
-pub(crate) use settings::scene_settings_from_entity;
 pub use settings::{
     get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,
 };
+pub(crate) use settings::{registry_manifest, scene_settings_from_entity};
 
 #[cfg(test)]
 use queries::collect_content_hashes;
@@ -290,7 +292,7 @@ pub struct WorldSettingsUpdate {
     pub preview_wearable_urns_provided: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WorldManifest {
     pub parcels: Vec<String>,
     pub spawn_coordinates: Option<String>,
@@ -328,9 +330,6 @@ pub struct SceneDeployment<'a> {
     pub parcels: &'a ParcelSet,
     pub size: i64,
     pub replacement: &'a Deploy,
-    /// The upstream this publish is forwarded to (`WORLDS_FORWARD_UPSTREAM_URL`):
-    /// its `worlds.forward_outbox` row commits with the scene.
-    pub forward_to: Option<&'a str>,
     /// The storage allowance the publish is charged to, re-checked before commit.
     pub quota: Option<&'a super::quota::QuotaCharge>,
     /// The NAME authorization the publish was validated under, re-checked

@@ -5,7 +5,7 @@ import { WebSelect } from '../../../components/InputField/InputFieldWebControls'
 import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
 import foundationLogo from './foundation.svg'
 import { usePlaceRating } from './PlaceRating'
-import { JumpInModal, placesNumber } from './JumpInModal'
+import { JumpInModal, placesNumber, type JumpInModalLabels } from './JumpInModal'
 import { textClasses } from '../../../text-styles'
 import type { PlaceCardCreator } from './cards/types'
 import styles from './PlaceDetail.module.css'
@@ -31,9 +31,21 @@ type PlaceDetailData = {
 }
 
 type PlaceDetailProps = {
+  overlayLabels?: JumpInModalLabels & {
+    scene: string
+    rate: string
+    like: string
+    dislike: string
+    favorite: string
+    loading: string
+  }
   place?: PlaceDetailData
   creator?: PlaceDetailCreator
   notFound?: boolean
+  /** Open over the current list and share the destination URL instead of the list URL. */
+  overlayShareUrl?: string
+  mobileBackLabel?: string
+  showMobileBackLabel?: boolean
   /** Players in the scene now; with none (or on a phone) the page is the jump-in card. */
   livePlayers?: number
   mobile?: boolean
@@ -288,12 +300,17 @@ type ScenePickerProps = {
   onChange: (value: string) => void
 }
 
-function ScenePicker({ options, value, onChange }: ScenePickerProps) {
+function ScenePicker({
+  options,
+  value,
+  onChange,
+  label = 'Scene'
+}: ScenePickerProps & { label?: string }) {
   const id = useId()
   return (
     <div className={styles.pickerRow}>
       <label htmlFor={id} className={styles.pickerLabel}>
-        Scene
+        {label}
       </label>
       <div className={styles.pickerField}>
         <WebSelect id={id} value={value} onChange={(e) => onChange(e.target.value)}>
@@ -316,6 +333,10 @@ function PlaceDetail({
   place,
   creator,
   notFound = false,
+  overlayShareUrl,
+  overlayLabels,
+  mobileBackLabel,
+  showMobileBackLabel,
   livePlayers = 0,
   mobile = false,
   jumpHref,
@@ -332,7 +353,9 @@ function PlaceDetail({
   onLike,
   onFavorite
 }: PlaceDetailProps) {
+  const labels = overlayShareUrl ? overlayLabels : undefined
   const rating = usePlaceRating({
+    overlayLabels: labels,
     place,
     viewer,
     viewerLoading,
@@ -356,31 +379,34 @@ function PlaceDetail({
   }
   const location = place.world ? place.worldName || '' : place.coords
   const showPicker = scenePicker !== undefined && scenePicker.options.length > 1
-  if (!showsLiveScene(mobile, livePlayers, place.live))
-    return (
-      <div className={styles.page}>
-        <JumpInModal
-          pageContent
-          labels={detailLabels}
-          place={{
-            ...place,
-            image: place.image ?? null,
-            creator,
-            coords: location,
-            jumpHref,
-            users: livePlayers
-          }}
-          onCreator={creatorAddress && onCreator ? () => onCreator(creatorAddress) : undefined}
-          onClose={onClose ?? noop}
-          onJumpIn={onJumpIn}
-          retryTravel={onJumpIn}
-          rating={rating}
-        >
-          {detailSlot}
-          {showPicker && <ScenePicker {...scenePicker} />}
-        </JumpInModal>
-      </div>
+  if (overlayShareUrl || !showsLiveScene(mobile, livePlayers, place.live)) {
+    const dialog = (
+      <JumpInModal
+        pageContent={!overlayShareUrl}
+        mobileBackLabel={mobileBackLabel}
+        showMobileBackLabel={showMobileBackLabel}
+        labels={labels ?? detailLabels}
+        place={{
+          ...place,
+          shareUrl: overlayShareUrl,
+          image: place.image ?? null,
+          creator,
+          coords: location,
+          jumpHref,
+          users: livePlayers
+        }}
+        onCreator={creatorAddress && onCreator ? () => onCreator(creatorAddress) : undefined}
+        onClose={onClose ?? noop}
+        onJumpIn={onJumpIn}
+        retryTravel={onJumpIn}
+        rating={rating}
+      >
+        {detailSlot}
+        {showPicker && <ScenePicker {...scenePicker} label={labels?.scene} />}
+      </JumpInModal>
     )
+    return overlayShareUrl ? dialog : <div className={styles.page}>{dialog}</div>
+  }
   return (
     <div className={styles.page}>
       <div className={styles.content}>

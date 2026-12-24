@@ -77,6 +77,18 @@ describe("satelliteImages", () => {
     expect(satelliteImages(new Map(), BASE, view, 20).map((image) => image.url)).toEqual([tileUrl(2, 6), tileUrl(3, 6)]);
   });
 
+  it("draws the base chunks from the node when its manifest names a set, and its tiles as before", () => {
+    const named = new Map([...manifest, ["base", "base-1"]]);
+    const images = satelliteImages(named, BASE, view, 40);
+    const chunks = images.filter((image) => !image.url.includes("/sections/"));
+    expect(chunks.map((image) => image.url)).toEqual(["/satellite-maps/base/base-1/2%2C6.jpg", "/satellite-maps/base/base-1/3%2C6.jpg"]);
+    expect(images.some((image) => isBase(image.url))).toBe(false);
+    // the chunks sit where the community's would, and the pyramid over them is the same
+    const community = satelliteImages(manifest, BASE, view, 40);
+    expect(chunks.map(({ left, top, size }) => ({ left, top, size }))).toEqual(community.filter((image) => isBase(image.url)).map(({ left, top, size }) => ({ left, top, size })));
+    expect(images.filter((image) => image.url.includes("/sections/"))).toEqual(pyramid(community));
+  });
+
   it("asks a whole-city view for the 16 level-3 tiles nearest its centre over all 64 base chunks, as the in-world map does", () => {
     const all = new Map(Array.from({ length: 64 }, (_, n) => [`${n % 8},${Math.floor(n / 8)}`, "v"] as const));
     const city = { center: { x: 0, y: 0 }, zoom: 1, nw: { x: -170, y: 169 }, se: { x: 169, y: -170 } };

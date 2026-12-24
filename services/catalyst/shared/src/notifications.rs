@@ -14,6 +14,37 @@ use uuid::Uuid;
 use crate::identity::Address;
 use crate::now_utc;
 
+/// Hints to re-read committed work. No addresses, event data or permissions
+/// cross the channel. The consumer still checks its own cursor and readiness.
+pub mod wake {
+    // Preserve wire spellings across mixed-version rollouts.
+    pub const DEPLOYMENT: &str = "new_deployment";
+    pub const SCENE: &str = "scene_deployment";
+    pub const MAP_INPUTS: &str = "explorer-map-inputs";
+    pub const PROFILE: &str = "profile_deployment";
+    pub const MODERATION: &str = "moderation_hook";
+    /// A static hint only. No approval payload or request ID crosses the channel.
+    pub const AUTH_OUTCOMES: &str = "auth-api-socket-push";
+    pub const PHOTO_GOALS: &str = "photo_taken";
+    pub const ROOM_EVENT: &str = "credits-room-event";
+    pub const RECEIPTS: &str = "credits-receipts";
+    pub const ALERTS: &str = "credits-alerts";
+    pub const AVAILABILITY: &str = "shop-availability-delivery";
+    pub const LAND: &str = "land_fold";
+    pub const NFT: &str = "polygon_nft";
+    pub const SALES: &str = "polygon_sales";
+    pub const TRADES: &str = "trades";
+    pub const CATALOGUE: &str = "catalogue";
+    pub const RENTALS: &str = "rentals";
+    pub const TIPS: &str = "tips";
+    pub const COUPONS: &str = "coupons";
+    pub const EVENTS: &str = "event_intents";
+    pub const DELIVERY: &str = "notification_delivery";
+    pub const VOICE: &str = "voice_closed";
+    pub const REFERRAL: &str = "referral_tier";
+    pub const PRESENCE: &str = "badge_presence";
+}
+
 /// Calls `$callback!` with every notification type that has an email
 /// template, so this list and social's templates are one list.
 #[macro_export]
@@ -76,11 +107,24 @@ pub enum SendFailure {
     NotConfigured,
     /// No `SIGNING_KEY` for the unsubscribe links: held until one is set.
     NoSigningKey,
-    /// Transport or 5xx/429: retry later.
+    /// The provider refused the key or its sender (401/403): every send fails
+    /// alike until an operator fixes it, so a pass stops and its rows wait.
+    KeyRefused,
+    /// Not accepted (no connection, 429, 5xx): retry later.
     Transient(String),
-    /// The provider refused the message (4xx): retrying cannot help.
+    /// The message went out and no answer came back: it may have been accepted, so it ends its
+    /// row once the row has [`MAX_UNANSWERED_ATTEMPTS`] attempts.
+    Unanswered(String),
+    /// The provider refused the message (any other 4xx): retrying cannot help.
     Permanent(String),
 }
+
+/// From this attempt on, a send without an answer ends its row. Every attempt counts, also one
+/// the provider did not accept: an outage that mixes both can end a row on its first such send.
+pub const MAX_UNANSWERED_ATTEMPTS: i32 = 5;
+
+/// What [`SendFailure::KeyRefused`] reads as in a row, a job error or a response.
+pub const KEY_REFUSED: &str = "the email provider refused the key";
 
 macro_rules! emailable_consts {
     ($first:literal $(, $rest:literal)* $(,)?) => {
@@ -136,6 +180,7 @@ pub static DELIVERY_ROWS_SQL: LazyLock<String> = LazyLock::new(|| {
         END AS reason
     ) d
     ON CONFLICT (notification_id, channel) DO NOTHING
+    RETURNING state
 "#,
         EMAILABLE_SQL_LIST,
         details_flag("->'ignore_all_email'", false),
@@ -143,14 +188,18 @@ pub static DELIVERY_ROWS_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Return the wake decision with the durable write. Only the caller that
+/// owns the outer commit may signal the dispatcher.
+pub const DELIVERY_PENDING_SQL: &str = "EXISTS (SELECT 1 FROM delivered WHERE state = 'pending')";
+
 /// Follows an `ups` CTE (`id, address, type, inserted`): delivery rows for the
 /// new rows only, then the count of new rows.
 pub static UPSERT_TAIL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "ins AS (SELECT id, address, type FROM ups WHERE inserted),
         delivered AS ({})
-        SELECT count(*) FROM ins",
-        *DELIVERY_ROWS_SQL
+        SELECT count(*), {} FROM ins",
+        *DELIVERY_ROWS_SQL, DELIVERY_PENDING_SQL
     )
 });
 
@@ -185,20 +234,82 @@ impl NewNotification {
     }
 }
 
+/// This helper sends no wake. Producers that may queue mail can use
+/// [`queue_notifications`] to signal only pending delivery, or call this
+/// helper and send [`wake::DELIVERY`] unconditionally after the outer commit.
+///
 /// Inserts the batch with its delivery rows in one statement; returns how
 /// many were new. A repeated id refreshes metadata and time and keeps the
 /// read state; only a new row gets a delivery row, so a repeat never emails.
-pub async fn insert_notifications<'e, E>(
+pub async fn insert_notifications_without_wake<'e, E>(
     executor: E,
     batch: &[NewNotification],
 ) -> Result<u64, sqlx::Error>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
-    insert_batch(executor, batch, false).await
+    queue_notifications(executor, batch).await.map(|(n, _)| n)
 }
 
-/// Social's event notices only; other producers use [`insert_notifications`].
+/// Return the insert count and whether new mail is pending for the post-commit hint.
+pub async fn queue_notifications<'e, E>(
+    executor: E,
+    batch: &[NewNotification],
+) -> Result<(u64, bool), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    insert_batch(executor, batch, Batch::Standard).await
+}
+
+/// Shop notices keep standard email delivery and honor global and per-type
+/// inbox preferences at insertion. A retry keeps the original visibility.
+pub async fn queue_shop_notifications<'e, E>(
+    executor: E,
+    batch: &[NewNotification],
+) -> Result<(u64, bool), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    insert_batch(executor, batch, Batch::Shop { key: None }).await
+}
+
+/// A single Shop notice identified by the wallet and source key, with the
+/// same channel decisions as [`queue_shop_notifications`].
+pub async fn insert_keyed_shop_notification<'e, E>(
+    executor: E,
+    key: &str,
+    notice: &NewNotification,
+) -> Result<u64, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    insert_batch(
+        executor,
+        std::slice::from_ref(notice),
+        Batch::Shop { key: Some(key) },
+    )
+    .await
+    .map(|(count, _)| count)
+}
+
+/// Respect inbox preferences and record a terminal decision even for a
+/// templated type. No mail can become pending and no delivery wake is needed.
+pub async fn insert_in_app_notifications<'e, E>(
+    executor: E,
+    batch: &[NewNotification],
+) -> Result<u64, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    insert_batch(executor, batch, Batch::InAppOnly)
+        .await
+        .map(|(n, _)| n)
+}
+
+/// Social's event notices only. Other producers use [`queue_notifications`]
+/// for standard delivery, [`queue_shop_notifications`] for Shop or
+/// [`insert_in_app_notifications`] for inbox only.
 /// Event delivery opts into in-app preferences without silently changing the
 /// established behavior of other producers. Hidden rows are already read so
 /// they never enter the bell's partial unread index; email remains independent.
@@ -252,12 +363,19 @@ pub async fn insert_event_notifications(
     .bind(&events)
     .execute(&mut **tx)
     .await?;
-    insert_batch(&mut **tx, batch, true).await
+    insert_batch(&mut **tx, batch, Batch::Event)
+        .await
+        .map(|(n, _)| n)
 }
+
+const KEYED_CONFLICT: &str = "
+    ON CONFLICT (address, broadcast_key) WHERE broadcast_key IS NOT NULL DO UPDATE
+    SET metadata = EXCLUDED.metadata, occurred_at = EXCLUDED.occurred_at
+    WHERE t.type = EXCLUDED.type";
 
 /// One notification deduplicated per `(address, broadcast_key)` (the
 /// source's event key) instead of its id, with its delivery row. A repeat of
-/// the same type refreshes metadata and time like [`insert_notifications`].
+/// the same type refreshes metadata and time like [`insert_notifications_without_wake`].
 pub async fn insert_keyed_notification<'e, E>(
     executor: E,
     broadcast_key: &str,
@@ -271,9 +389,7 @@ where
         WITH ups AS (
             INSERT INTO social.notifications AS t (id, address, type, metadata, broadcast_key, occurred_at)
             VALUES ($1, $2, $3, $4, $5, $6)
-            ON CONFLICT (address, broadcast_key) WHERE broadcast_key IS NOT NULL DO UPDATE
-                SET metadata = EXCLUDED.metadata, occurred_at = EXCLUDED.occurred_at
-                WHERE t.type = EXCLUDED.type
+            {KEYED_CONFLICT}
             RETURNING id, address, type, (xmax = 0) AS inserted
         ),
         {tail}
@@ -348,17 +464,42 @@ pub async fn insert_keyed_notification_once(
     Ok(crate::casts::count_u64(inserted))
 }
 
+enum Batch<'a> {
+    Standard,
+    Shop { key: Option<&'a str> },
+    Event,
+    InAppOnly,
+}
+
+const IN_APP_TAIL: &str = "
+    ins AS (SELECT id FROM ups WHERE inserted),
+    delivered AS (
+        INSERT INTO social.notification_deliveries (notification_id, channel, state, last_error)
+        SELECT id, 'email', 'skipped', 'in-app only' FROM ins
+        ON CONFLICT (notification_id, channel) DO NOTHING
+    )
+    SELECT count(*), false FROM ins";
+
 async fn insert_batch<'e, E>(
     executor: E,
     batch: &[NewNotification],
-    event_preferences: bool,
-) -> Result<u64, sqlx::Error>
+    policy: Batch<'_>,
+) -> Result<(u64, bool), sqlx::Error>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     if batch.is_empty() {
-        return Ok(0);
+        return Ok((0, false));
     }
+    let event_preferences = matches!(policy, Batch::Event);
+    let source_key = match policy {
+        Batch::Shop { key } => key,
+        _ => None,
+    };
+    let tail = match policy {
+        Batch::InAppOnly => IN_APP_TAIL,
+        Batch::Standard | Batch::Shop { .. } | Batch::Event => UPSERT_TAIL.as_str(),
+    };
     // Each statement touches one identity once: the newest source event or
     // the last ordinary producer entry. ID order keeps row locking consistent.
     let mut seen = std::collections::HashSet::new();
@@ -394,7 +535,9 @@ where
     let kinds: Vec<&str> = batch.iter().map(|n| n.kind.as_str()).collect();
     let metadata: Vec<Json> = batch.iter().map(|n| n.metadata.clone()).collect();
     let occurred: Vec<NaiveDateTime> = batch.iter().map(|n| n.occurred_at).collect();
-    let conflict = if event_preferences {
+    let conflict = if source_key.is_some() {
+        KEYED_CONFLICT
+    } else if event_preferences {
         "ON CONFLICT (address,broadcast_key) WHERE broadcast_key IS NOT NULL DO UPDATE
          SET metadata=EXCLUDED.metadata,occurred_at=EXCLUDED.occurred_at
          WHERE t.type=EXCLUDED.type AND
@@ -411,14 +554,16 @@ where
         r#"
         WITH ups AS (
             INSERT INTO social.notifications AS t (id, address, type, metadata, occurred_at, broadcast_key, in_app, read, read_at)
-            SELECT n.*, CASE WHEN $6::boolean THEN 'event-notice:' || n.type || ':' || COALESCE(n.metadata->>'eventId',n.id::text) END,
+            SELECT n.*, CASE WHEN $6::boolean
+                       THEN 'event-notice:' || n.type || ':' || COALESCE(n.metadata->>'eventId',n.id::text)
+                       ELSE $8::text END,
                    v.visible, NOT v.visible,
                    CASE WHEN NOT v.visible THEN timezone('UTC', now()) END
             FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::timestamp[])
                 AS n(id,address,type,metadata,occurred_at)
             LEFT JOIN social.subscriptions s ON s.address = n.address
             CROSS JOIN LATERAL (
-                SELECT NOT $6::boolean OR (
+                SELECT $7::boolean OR (
                     NOT {ignore_all}
                     AND {in_app}
                 ) AS visible
@@ -429,20 +574,21 @@ where
         ),
         {tail}
         "#,
-        tail = *UPSERT_TAIL,
         ignore_all = details_flag("->'ignore_all_in_app'", false),
         in_app = details_flag("->'message_type'->n.type->'in_app'", true),
     );
-    let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&ids)
         .bind(&addresses)
         .bind(&kinds)
         .bind(&metadata)
         .bind(&occurred)
         .bind(event_preferences)
+        .bind(matches!(policy, Batch::Standard))
+        .bind(source_key)
         .fetch_one(executor)
         .await?;
-    Ok(crate::casts::count_u64(inserted))
+    Ok((crate::casts::count_u64(inserted), pending))
 }
 
 /// `(Number(mana || '0') / 1e18).toFixed(2)`.

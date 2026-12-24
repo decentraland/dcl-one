@@ -133,11 +133,64 @@ describe("the notifications panel and the keyboard on a 1440px desktop", () => {
     expect(await focus()).toBe("bell");
   }, 60_000);
 
+  it("keeps Escape working after a press on a part of it that takes no focus", async () => {
+    await openFromBell(1440);
+    await page.press(await page.center(`${PANEL} h2`));
+    expect(await focus()).toBe("panel");
+    await key("Escape");
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+
+  it("gives the bell the focus when a press inside it leaves the focus on the page, so Escape still closes it", async () => {
+    await openFromBell(1440);
+    // Chromium focuses the dialog on such a press; this is the browser that leaves the focus on the page.
+    await page.evaluate(`(document.querySelector(${JSON.stringify(`${PANEL} h2`)}).addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      document.activeElement.blur();
+    }), true)`);
+    await page.press(await page.center(`${PANEL} h2`));
+    await page.until(`document.activeElement === document.querySelector(${JSON.stringify(BELL)})`);
+    expect(await isOpen()).toBe(true);
+    await key("Escape");
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+
+  it("gives the bell the focus when that press ends outside it, as a text selection dragged out does", async () => {
+    await openFromBell(1440);
+    await page.evaluate(`document.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      document.activeElement.blur();
+    }, { capture: true, once: true })`);
+    const title = await page.center(`${PANEL} h2`);
+    const outside = { x: 200, y: 600 };
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...title });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", ...outside });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...outside });
+    await page.until(`document.activeElement === document.querySelector(${JSON.stringify(BELL)})`);
+    expect(await isOpen()).toBe(true);
+    await key("Escape");
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+
   it("closes on a press outside it", async () => {
     await openFromBell(1440);
     await page.press({ x: 200, y: 600 });
     await page.until(`!document.querySelector(${JSON.stringify(PANEL)})`);
     expect(await isOpen()).toBe(false);
+  }, 60_000);
+});
+
+describe("the notifications panel between 768 and 1023px", () => {
+  it("is a nonmodal card under the bar, 16px from each side, with the focus left on the bell", async () => {
+    await openFromBell(900);
+    expect(await isModal()).toBe(false);
+    expect(await focus()).toBe("bell");
+    const box = await page.evaluate<Box>(`(() => { const r = document.querySelector(${JSON.stringify(PANEL)}).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } })()`);
+    expect(box.left).toBeCloseTo(16, 0);
+    expect(box.right).toBeCloseTo(900 - 16, 0);
   }, 60_000);
 });
 
@@ -155,6 +208,13 @@ describe("the notifications panel and the keyboard on a 390px phone", () => {
       expect(["panel", "body"]).toContain(await focus());
       expect(await isOpen()).toBe(true);
     }
+  }, 60_000);
+
+  it("closes on a tap on the bar above it, where the bell is, and gives the focus back to the bell", async () => {
+    await openFromBell(390);
+    await page.press(await page.center(BELL));
+    await page.until(`!document.querySelector(${JSON.stringify(PANEL)})`);
+    expect(await focus()).toBe("bell");
   }, 60_000);
 
   it("closes on Escape and gives the focus back to the bell", async () => {
@@ -197,4 +257,25 @@ describe("the notifications panel when the window crosses 768px while it is open
     },
     60_000,
   );
+});
+
+describe("managing the latest notifications", () => {
+  it.each([320, 390, 1440])("keeps the last row reachable and supports read actions at %ipx", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 780, deviceScaleFactor: 1, mobile: false });
+    await page.load();
+    await page.evaluate("(location.hash = 'long', location.reload(), true)");
+    await page.until('document.querySelectorAll("dialog li").length === 50');
+    const one = 'dialog li button[aria-label^="Mark as read"]';
+    await page.press(await page.center(one));
+    await page.until('document.querySelectorAll("dialog li[data-unread]").length === 33');
+    expect(await page.evaluate(`(() => {
+      const area = document.querySelector('dialog [role="region"]');
+      area.scrollTop = area.scrollHeight;
+      return area.scrollWidth <= area.clientWidth &&
+        area.querySelector("li:last-child").getBoundingClientRect().bottom <= area.getBoundingClientRect().bottom + 1;
+    })()`)).toBe(true);
+    await page.press(await page.center("dialog header button:not([aria-label])"));
+    await page.until('document.querySelector("dialog[open]") && !document.querySelector("dialog li[data-unread]")');
+    expect(await page.evaluate('document.querySelectorAll("dialog li").length')).toBe(50);
+  }, 60_000);
 });

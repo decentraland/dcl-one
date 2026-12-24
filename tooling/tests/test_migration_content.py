@@ -720,6 +720,52 @@ class ContentMigrationCases(harness.PostgresCase):
             '{"rejectionReasons": ["clipping"]}',
             "e0000000-0000-4000-8000-000000000006\tcollection.published\tcreator\t\t{}"])
 
+    def test_closed_approval_request_is_history_once_even_when_the_decision_arrives_late(self):
+        db = self.curated_world('content_builder_approval_history')
+        event = next(s for s in harness.migrate.load_source(harness.migrate.SOURCES / 'builder-server').steps
+                     if s.name == 'collection_event')
+        request = 'e0000000-0000-4000-8000-000000000001'
+        self.sql(db, f"""
+            CREATE TABLE collections (id uuid PRIMARY KEY, updated_at timestamp NOT NULL);
+            INSERT INTO collections VALUES ('{COLLECTION}', '2020-01-01');
+            CREATE TABLE collection_events (id uuid PRIMARY KEY, collection_id uuid, type text, actor text,
+                actor_address text, payload jsonb DEFAULT '{{}}', created_at timestamp);
+            INSERT INTO collection_events (id, collection_id, type, actor, payload, created_at) VALUES
+              ('{request}', '{COLLECTION}', 'review.approval_requested', 'system', '{{"wasApproved":true}}', '2020-01-02'),
+              (gen_random_uuid(), '{COLLECTION}', 'review.comment', 'creator', '{{}}', '2020-01-03'),
+              (gen_random_uuid(), '{self.MISSING}', 'review.approved', 'curator', '{{}}', '2020-01-04');
+        """)
+        extracted = f"SELECT changed_at FROM ({event.extract.read_text()}) e WHERE id = '{request}'"
+        self.assertEqual(self.sql(db, extracted).strip(), '')
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(db), 'TARGET_DATABASE_URL': self.url(db)}
+
+        def walk():
+            code, out = self.migrate('run', 'builder-server', '--step', 'collection_event',
+                                     '--batch-size', '1', sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, 0, out)
+
+        with patch.dict(os.environ, env):
+            walk()
+            self.assertEqual(self.sql(db, 'SELECT type FROM builder.collection_events;').strip(), 'review.comment')
+            self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
+                VALUES (gen_random_uuid(), '{COLLECTION}', 'review.rejected', 'curator',
+                        clock_timestamp() AT TIME ZONE 'UTC');""")
+            self.assertEqual(self.sql(db, f"""SELECT ({extracted}) = (SELECT created_at AT TIME ZONE 'UTC'
+                FROM collection_events WHERE type = 'review.rejected');""").strip(), 't')
+            for _ in range(2):
+                walk()
+                self.assertEqual(self.sql(db, """SELECT e.id, e.type, e.actor, e.payload, e.created_at
+                    FROM builder.collection_events e JOIN dcl_migration.builder_imported i
+                    ON i.step = 'collection_event' AND i.id = e.id::text
+                    WHERE e.type = 'review.approval_requested';""").strip(),
+                    f'{request}\treview.approval_requested\tsystem\t{{"wasApproved": true}}\t2020-01-02 00:00:00')
+                self.assertEqual(self.sql(db, """SELECT string_agg(type, ',' ORDER BY created_at)
+                    FROM builder.collection_events;""").strip(),
+                    'review.approval_requested,review.comment,review.rejected')
+        self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
+            VALUES (gen_random_uuid(), '{COLLECTION}', 'changes.submitted', 'creator', '2020-01-04');""")
+        self.assertEqual(self.sql(db, extracted).strip(), '')
+
     def test_when_importing_slot_cheques_it_should_keep_each_salt_once_for_its_collections_provider(self):
         db = self.curated_world('content_builder_slot_cheques')
         salt, other = '0x' + '12' * 32, '0x' + '34' * 32
@@ -1578,14 +1624,23 @@ class ContentMigrationCases(harness.PostgresCase):
                  f"VALUES ('{COLLECTION}', '{{\"revision\": 1}}', 'prepared')", 'collection publications'),
                 (f"INSERT INTO builder.validation_requests (id, collection_id, trigger, item_ids, created_at) "
                  f"VALUES (gen_random_uuid(), '{COLLECTION}', 'publish', ARRAY['{ITEM}'::uuid], '2026-03-01')",
+                 'validation requests'),
+                # the pictures hang off their request, so the request's refusal keeps them too
+                (f"WITH request AS (INSERT INTO builder.validation_requests (id, collection_id, trigger, item_ids, created_at) "
+                 f"VALUES (gen_random_uuid(), '{COLLECTION}', 'publish', ARRAY['{ITEM}'::uuid], '2026-03-01') RETURNING id) "
+                 f"INSERT INTO builder.validation_pictures (validation_id, claim_id, item_id, hash, size, width, height, created_at) "
+                 f"SELECT id, gen_random_uuid(), '{ITEM}', '{MODEL}', 1, 1, 1, '2026-03-01' FROM request",
                  'validation requests')):
             with self.subTest(write=write):
                 db = self.clone(world, 'content_builder_start_over_refused')
                 self.sql(db, write + ';\n')
                 before = self.builder_digest(db)
+                pictures = 'SELECT count(*) FROM builder.validation_pictures;\n'
+                kept = self.sql(db, pictures)
                 with self.assertRaisesRegex(harness.migrate.MigrationError, refusal):
                     self.start_over(db)
                 self.assertEqual(self.builder_digest(db), before)
+                self.assertEqual(self.sql(db, pictures), kept)
 
     STARTED_OVER = ['builder.collections', 'builder.items', 'builder.item_contents', 'builder.uploaded_contents',
                     'builder.virtual_third_parties', 'builder.collection_curations', 'builder.item_curations',
@@ -1718,6 +1773,17 @@ class ContentMigrationCases(harness.PostgresCase):
                                                  (SELECT name FROM builder.items WHERE id = '{self.TP_ITEM}');\n""").strip(),
                          'Curated\tLinked hat')
         self.assertEqual(self.adopted_rows(db), [])
+
+    def test_when_keeping_node_rows_an_item_upstream_also_holds_should_lose_its_unsent_files_with_its_files(self):
+        db = self.imported_world('content_builder_keep_unsent')
+        upstream = self.linked_rows(self.TP_ITEM, 'hats')[1]
+        self.content_load(db, 'builder-server', 'item', [upstream])
+        self.sql(db, f"""UPDATE builder.items SET name = 'Node', sent_files = '{{{self.HASH}}}'
+                          WHERE id = '{self.TP_ITEM}';\n""")
+        self.keep_untouched(db)
+        self.content_load(db, 'builder-server', 'item', [upstream], keep=True)
+        self.assertEqual(self.sql(db, f"""SELECT name, sent_files IS NULL FROM builder.items
+                                            WHERE id = '{self.TP_ITEM}';\n""").strip(), 'Linked hat\tt')
 
     def node_collection(self, db, collection, urn_part=None, contract='NULL', linked='NULL, NULL', item=None):
         """A collection (third-party when `urn_part`) and optionally an item, made on the node and never
@@ -2117,6 +2183,49 @@ class ContentMigrationCases(harness.PostgresCase):
         extract = harness.migrate.SOURCES / 'events' / 'event.extract.sql'
         self.assertEqual(self.sql(src, f"SELECT raw->>'image', raw->>'image_vertical' FROM ({extract.read_text()}) x;")
                          .strip(), '/poster/with_underscore.png\thttps://elsewhere.example/poster-vertical/x.png')
+
+    def test_event_history_check_matches_carriers_and_distinguishes_local_changes(self):
+        db = self.content_db('event_history')
+        self.sql(db, """INSERT INTO explore.event(id,name,raw,origin,approved)
+                         VALUES('series','Series','{}','upstream',true);""")
+        check = (harness.migrate.SOURCES.parent / 'check-event-history.sql').read_text()
+        keys = f"""CREATE TEMP TABLE source_events(id text, previous_place_id text);
+            INSERT INTO source_events VALUES ('series','historic');
+            CREATE TEMP TABLE source_attendance(event_id text, signer text);
+            INSERT INTO source_attendance VALUES ('series','{OWNER}');
+            CREATE TEMP TABLE source_notices(address text, type text, event_id text);
+            INSERT INTO source_notices VALUES ('{OWNER}','events_started','series');"""
+
+        def findings(setup=''):
+            query = f"SELECT row_to_json(result) FROM ({check.strip().removesuffix(';')}) result;"
+            output = self.sql(db, 'BEGIN;' + keys + setup + query + 'ROLLBACK;')
+            counts = json.loads(next(line for line in output.splitlines() if line.startswith('{')))
+            return {key: count for key, count in counts.items() if count}
+
+        self.assertEqual(findings(), dict(place_history_mismatches=1, still_mirrored=1,
+                                          missing_attendance=1, unresolved_notices=1))
+        self.content_load(db, 'events', 'attendance', [f"'series','{OWNER}','Imported','2026-01-01Z'"])
+        row = (f"'{PHOTO}','series','{OWNER}','events_started','{{}}',"
+               "'2026-01-01Z',NULL,'2026-01-01Z','2026-01-01Z'")
+        self.content_load(db, 'notifications-workers', 'notification', [row])
+        self.sql(db, """UPDATE explore.event SET origin='local', raw='{"previous_place_id":"historic"}';""")
+        self.assertEqual(findings(), {})
+        self.assertEqual(findings(f"""INSERT INTO source_notices VALUES
+            ('{OWNER}', 'events_started', NULL), ('{OWNER}', 'events_started', '');"""),
+                         dict(keyless_notices=2))
+        for change in (
+            "UPDATE explore.event_attendance_local SET signed_at=signed_at + interval '1 second';",
+            "UPDATE explore.event_attendance_local SET signed_payload='{}';",
+            "DELETE FROM dcl_migration.event_attendance_loaded;",
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(findings(change), dict(review_attendance=1))
+        self.sql(db, """UPDATE explore.event SET id='other', origin='upstream';
+            UPDATE explore.event_attendance_local SET action='cancel';
+            UPDATE social.notifications SET metadata='{"eventId":"another"}';
+            INSERT INTO dcl_migration.event_attendance_loaded VALUES ('gone','someone',now(),'{}');""")
+        self.assertEqual(findings(), dict(missing_events=1, still_mirrored=1, mirrors_outside_source=1,
+                                          review_attendance=1, stale_receipts=1, unresolved_notices=1))
 
     def test_event_attendance_reconcile_preserves_later_local_changes(self):
         db = self.content_db('event_attendance_reconcile')

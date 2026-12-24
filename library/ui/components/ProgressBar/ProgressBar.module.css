@@ -38,6 +38,31 @@
     background: linear-gradient(90deg, var(--dcl-brand-ruby) 0%, var(--dcl-brand-yellow) 100%);
   }
 
+  /* Indeterminate: a 40% band of the same fill slides from before the track's start to past its end. With reduced motion
+   * it stands still at the track's start. */
+  .band {
+    display: block;
+    width: 40%;
+    height: 100%;
+    border-radius: var(--dcl-radius-full);
+    background: linear-gradient(90deg, var(--dcl-brand-ruby) 0%, var(--dcl-brand-yellow) 100%);
+  }
+
+  @keyframes progress-bar-slide {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .band {
+      animation: progress-bar-slide 1.1s ease-in-out infinite;
+    }
+  }
+
   .value {
     composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
     flex: none;
@@ -78,7 +103,8 @@
       border: 1px solid CanvasText;
     }
 
-    .fill {
+    .fill,
+    .band {
       background: Highlight;
     }
   }

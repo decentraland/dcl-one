@@ -163,6 +163,7 @@ const state = {
   // the engine has reported `started` (its render device exists and its frames run), and the
   // content errors that came before it, posted right after `started`
   started: false,
+  parked: false,
   heldErrors: [],
   applying: null,
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
@@ -200,8 +201,9 @@ const nextId = (() => { let n = 0; return () => `p${++n}`; })();
 // it has (`apply`), so a controller call in between is dropped
 function command(cmd) {
   if (typeof preview_command !== 'function') return;
-  state.log(`-> ${JSON.stringify(cmd)}`);
-  preview_command(JSON.stringify(cmd));
+  const json = JSON.stringify(cmd);
+  state.log(`-> ${json}`);
+  preview_command(json);
 }
 
 function request(op, extra = {}) {
@@ -237,7 +239,7 @@ function onEngineEvent(json) {
     case 'load':
       mark('load');
       ui.loading(false);
-      send('load', { renderer: RENDERER });
+      send('load', { renderer: RENDERER, canPark: true });
       state.loadSent = true;
       for (const held of state.heldEvents.splice(0)) send('emote_event', held);
       break;
@@ -371,7 +373,7 @@ async function profileBodyShape(peer, profile) {
 // a representation for. Hosts pass emote items by urn (the shop does), and only the catalyst knows
 // what a urn names; a urn it does not answer for stays a wearable, as before.
 async function describe(peer, urns) {
-  const found = new Map(); // lowercased pointer -> { isEmote, category, bodyShapes }
+  const found = new Map(); // lowercased pointer -> { entity, isEmote, category, bodyShapes }
   if (!urns.length) return found;
   try {
     const response = await fetch(`${peer}/content/entities/active`, {
@@ -382,6 +384,7 @@ async function describe(peer, urns) {
       const isEmote = entity.type === 'emote';
       const data = isEmote ? entity.metadata?.emoteDataADR74 : entity.metadata?.data;
       const info = {
+        entity,
         isEmote,
         category: data?.category ?? null,
         bodyShapes: (data?.representations || []).flatMap((r) => r.bodyShapes || []),
@@ -622,6 +625,12 @@ async function resolveOutfit(o) {
   // locked to it when the item has no representation for the avatar's body shape
   const solo = modeOf(o) === 'marketplace' && !itemEmote && wearables.length === 1 ? wearables[0] : null;
   const locked = !!solo && !fits(solo);
+  // Only the explicit marketplace view can supply a published wearable. Drafts,
+  // profiles, custom peers and unsupported body shapes keep their own resolution.
+  if (marketplace && solo && !locked && !drafts.length && !o.peerUrl &&
+      solo.entity?.type === 'wearable' && solo.urn.startsWith('urn:decentraland:matic:collections-v2:')) {
+    outfit.resolved = { peer, entity: solo.entity };
+  }
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
   outfit.requested = ownItems(own, named, worn);
@@ -1096,6 +1105,7 @@ const ui = (() => {
       body.classList.toggle('hide-controls', hidesControls(o));
       body.classList.toggle('emote-item', marketplace && !!state.itemEmote);
       body.classList.toggle('thumbnail-bounds', !!o.showThumbnailBoundaries);
+      body.classList.toggle('page-scroll', !!o.lockRadius);
       api.emote();
     },
     emote() {
@@ -1126,27 +1136,55 @@ const ui = (() => {
   return api;
 })();
 
+// While the zoom is locked (`lockRadius`, from the URL or the last update) the wheel and a vertical
+// swipe belong to the embedding page. Stopped here, in the capture phase on the window, a wheel or a
+// touch start never reaches the engine's canvas listeners, which would cancel it, and the browser
+// scrolls the page around the frame; vertical swipes then pan the page, not the canvas
+// (`page-scroll`, index.html).
+const leaveToPage = (event) => {
+  if (options().lockRadius) event.stopImmediatePropagation();
+};
+window.addEventListener('wheel', leaveToPage, { capture: true });
+window.addEventListener('touchstart', leaveToPage, { capture: true });
+
 window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
-  if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
+  const fromHost = event.source === parent && event.origin === location.origin;
+  const options = data.payload?.options;
+  const isUpdate = data.type === 'update' && typeof options === 'object';
+  // Active embeds can reset their options with null. Only a host update with options can wake the renderer.
+  if (state.parked && (!fromHost || !isUpdate || !options || Array.isArray(options))) return;
+  if (data.type === 'park' && fromHost && state.started) {
+    state.parked = true;
+    command({ op: 'park' });
+    return;
+  }
+  if (isUpdate) {
+    if (state.parked) {
+      // A capture can hold this update until it receives another rendered frame.
+      state.parked = false;
+      command({ op: 'resume' });
+    }
     mark('update');
     // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
     // key sent as undefined clears it
     // during a sized capture it waits for the capture to end (only the latest one is applied)
     if (state.captures > 0) {
       state.heldUpdate = true;
-      state.heldOverrides = data.payload.options;
+      state.heldOverrides = options;
     } else {
-      state.overrides = data.payload.options;
+      state.overrides = options;
       apply();
     }
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it
-    command({ op: 'effect', ...data.payload });
+    const { shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity } = data.payload;
+    command({ op: 'effect', shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity });
   } else if (data.type === 'bevy_light' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the light rig with it
-    command({ op: 'light', ...data.payload });
+    const { illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission } = data.payload;
+    command({ op: 'light', illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission });
   } else if (data.type === 'controller_request' && data.payload && typeof data.payload.id === 'string') {
     const { id, namespace, method, params } = data.payload;
     const ns = controller[namespace];

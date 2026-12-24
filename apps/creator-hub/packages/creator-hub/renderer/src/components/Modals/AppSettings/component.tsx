@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { SettingsIcon } from '/@/atoms/icons-material';
 import { deepEqual as equal } from '/shared/deep-equal';
 import {
   loadEditors,
@@ -225,7 +224,6 @@ export function AppSettings({
     <TabsModal
       open={open}
       className="AppSettingsModal"
-      icon={<SettingsIcon />}
       title={t('modal.app_settings.title')}
       tabs={SETTINGS_TABS}
       activeTab={activeTab}

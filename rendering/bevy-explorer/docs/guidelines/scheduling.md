@@ -30,6 +30,8 @@ flowchart LR
   subgraph PostUpdate
     direction LR
     ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> PH[PlayerHold] --> CAM[CameraUpdate] --> IK[InverseKinematics] --> SB[SpringBones] --> NT[Nametag] --> AS[AttachSync] --> BB[Billboard] --> CF[CameraFit] --> PP[PostProcessing] --> TP[bevy TransformPropagate] --> BC[Broadcast]
+    TP --> LS[LodSelect] --> VP[bevy VisibilityPropagate]
+    CP[bevy CameraUpdateSystem] --> LS
   end
   Update --> PostUpdate
 ```
@@ -61,6 +63,25 @@ only reads colliders. Write is serial: the result into the CRDT, debug gizmos. T
 ([scene raycasts](interaction.md#scene-raycasts)) prepares all its requests, casts them together on
 the `ComputeTaskPool` once at least `MIN_PARALLEL_RAYCASTS` are due, then writes in request order.
 The capped tier runs the phases one request at a time, so its budget can stop between casts.
+
+### Avatar render layers
+
+`manage_player_visibility` sets the local avatar's main-camera layer in `PostLoop`, alongside
+`update_avatar_layers`, which applies scene texture-camera membership. In first person, the body
+and wearables use the light-only layer (1), keeping them out of the main camera's layer (0).
+All of the local player's prop wrappers use layer 0 in first person, including full-body and
+upper-body emote props, movement props, and props waiting for a replacement. They keep the avatar's
+scene texture-camera layers. In third person, they use the avatar's layers.
+
+The prop system runs in `RestrictedActions` before `PropagateSet::<RenderLayers>`. That set is
+shared across the hierarchy, so the dependency places all render-layer propagation after
+`PostLoop`, including propagation for directional lights, scene entities, and the avatar body.
+Readers that need this frame's propagated `RenderLayers` must run after that set.
+
+A wrapper with its own `Propagate<RenderLayers>` keeps that source on the return to third person.
+Removing the source clears the propagated layers in its subtree. The fork reapplies inheritance
+when the parent's propagated layers change or when the wrapper is reparented. Copying the
+avatar's layers into the wrapper's existing source updates the subtree in the same frame.
 
 ## The scene loop
 
@@ -186,7 +207,7 @@ reads the CRDT store directly; it queries the component the `UpdateWorld` system
 `PostUpdateSets` is the single index of every ordering point around the avatar, camera and
 collider transform pipeline. Its variants up to `PostProcessing` are one chain, constrained to run
 after `GltfLinkSet` and bevy's animation transitions, and before bevy's `TransformPropagate` and
-the scene lifecycle. `Broadcast` runs after `TransformPropagate`:
+the scene lifecycle. `Broadcast` and `LodSelect` both follow `TransformPropagate` and can run independently.
 
 | Variant | Purpose |
 |---|---|
@@ -200,9 +221,10 @@ the scene lifecycle. `Broadcast` runs after `TransformPropagate`:
 | `SpringBones` | Spring-bone simulation of wearables' own bones, from post-IK poses computed from local transforms |
 | `Nametag` | Nametag positioning from post-IK globals |
 | `AttachSync` | Avatar-attach and scene-proxy position sync |
-| `Billboard` | Billboard orientation, facing this frame's camera |
-| `CameraFit` | Geometry fitted to a camera's final projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
+| `Billboard` | Billboard orientation, facing this frame's camera. Here and in `EarlyBillboard`, a billboard that carries the scene camera that has the view (its entity or a descendant) holds the facing it had as that camera took over, over scene writes, since turning to it would turn the camera too |
+| `CameraFit` | Geometry fitted to a camera's final pose or projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
 | `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
+| `LodSelect` | Bind changed renderer lists, select detail and write visibility and fade tags after world transforms and camera projections settle, before bevy propagates visibility. The material plugin configures this set so offline renderers also see a resize or zoom in the same frame. |
 | `Broadcast` | The local player's frame as it goes out, from the pose `PlayerUpdate`, `CameraUpdate` and the head sync wrote this frame, never the frame before's: `broadcast_position`, the player's teleports offered to the Pulse pacer, the frame's silence probes, and the debug self replica's own sender |
 
 A system that needs a position in `PostUpdate` goes `.in_set(PostUpdateSets::X)` as a

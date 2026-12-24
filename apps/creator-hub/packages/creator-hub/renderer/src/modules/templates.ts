@@ -24,7 +24,6 @@ export type Template = {
   id: string;
   title: string;
   description: string;
-  tags: string[];
   difficulty: Difficulty;
   repo: string;
   /** Card artwork; with a `videoUrl` it becomes the video's poster frame. */
@@ -39,7 +38,7 @@ export type Template = {
  * The scene templates offered on the Templates page and the Home row.
  *
  * The template code lives in the linked GitHub repos; only the catalog (names, blurbs,
- * tags, artwork) is bundled here. To add a template: drop its artwork in `assets/templates/`
+ * artwork) is bundled here. To add a template: drop its artwork in `assets/templates/`
  * and append an entry.
  */
 export const TEMPLATES: Template[] = [
@@ -48,7 +47,6 @@ export const TEMPLATES: Template[] = [
     title: 'Video Streaming',
     description:
       'A video streamed from an external URL. The repo includes instructions for various alternatives for uploading the video content.',
-    tags: ['Event hosting', 'Video', 'Streaming', 'Community'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/Video-Streaming-Template',
     imageUrl: videoStreamingImage,
@@ -59,7 +57,6 @@ export const TEMPLATES: Template[] = [
     title: 'Mansion template',
     description:
       "A large template scene with default art, meant for using in Worlds, 20 x 20 parcels. The scene doesn't include anything interactive.",
-    tags: ['Template', 'Event hosting'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/mansion-template-scene',
     imageUrl: mansionImage,
@@ -69,7 +66,6 @@ export const TEMPLATES: Template[] = [
     id: 'streaming-theatre',
     title: 'Streaming Theatre Template',
     description: 'A large scene for worlds, with a screen ready for streaming video.',
-    tags: ['Event hosting', 'Template'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/Streaming-Theatre',
     imageUrl: streamingTheatreImage,
@@ -80,7 +76,6 @@ export const TEMPLATES: Template[] = [
     title: 'Nightclub template',
     description:
       "A large scene with default art for a nightclub. Contains default art, several animated models with effects, that aren't playing by default. It includes a large screen with a video stream.",
-    tags: ['Template', 'Event hosting'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/Nightclub-template',
     imageUrl: nightclubImage,
@@ -91,7 +86,6 @@ export const TEMPLATES: Template[] = [
     title: 'Store template scene',
     description:
       "A luxury boutique for Worlds, 8 x 8 parcels: a red-carpet entrance, a round showroom with a mannequin on a central stand, empty wall frames, sofas and plants. The scene doesn't include anything interactive.",
-    tags: ['Template'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/store-template-scene',
     videoUrl: storeVideo,
@@ -102,7 +96,6 @@ export const TEMPLATES: Template[] = [
     title: 'Art Gallery Template',
     description:
       'A modern contemporary art gallery, ready to fill with paintings and sculptures. Comes with placeholder images, links to social media, ambient music, and an elevator.',
-    tags: ['Art', 'Gallery', 'Modern', 'NFTs', 'Contemporary', 'Exhibition'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/art-gallery-template',
     imageUrl: artGalleryImage,
@@ -114,7 +107,6 @@ export const TEMPLATES: Template[] = [
     title: 'Cozy House Template',
     description:
       'A modest little house, ready to fill with whatever you want. Comes with placeholder images, links to social media, ambient cricket sounds, and a rug elevator.',
-    tags: ['House', 'Template'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/cozy-house-template',
     imageUrl: cozyHouseImage,
@@ -126,7 +118,6 @@ export const TEMPLATES: Template[] = [
     title: 'Spooky House Template',
     description:
       'A creepy little house, ready to fill with whatever you want. Comes with placeholder images, links to social media, some eerie background sounds, and a chandelier that serves as a secret elevator.',
-    tags: ['Spooky', 'Horror', 'Halloween', 'House', 'Fright', 'Creepy'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/Spooky-House-Template',
     imageUrl: spookyHouseImage,
@@ -137,7 +128,6 @@ export const TEMPLATES: Template[] = [
     title: 'Party Pad Template',
     description:
       'A fun place made for live streaming parties. Comes with a video screen, seats, two floors, links to social media, NFT and image placeholders to customize.',
-    tags: ['Event hosting', 'Community', 'Streaming', 'Live', 'Party'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/Party-Pad-Template',
     imageUrl: partyPadImage,
@@ -149,7 +139,6 @@ export const TEMPLATES: Template[] = [
     title: 'Stream Studio Template',
     description:
       'A space made for experiencing live streaming events, with a large screen for projecting, photo-op spot, some chairs for speakers to sit on, placeholder images and text.',
-    tags: ['Event hosting', 'Streaming', 'Live', 'Interview', 'Show'],
     difficulty: Difficulty.EASY,
     repo: 'https://github.com/decentraland-scenes/stream-studio-template',
     videoUrl: streamStudioVideo,
@@ -160,7 +149,6 @@ export const TEMPLATES: Template[] = [
     title: 'Team Hub Template',
     description:
       'A scene built for group interaction, with surveys, anonymous questions, vote with your feet, and more! The scene mechanics are also available as a library.',
-    tags: ['Game mechanics', 'Event hosting', 'Multiplayer', 'Community', 'Surveys', 'Q&A'],
     difficulty: Difficulty.HARD,
     repo: 'https://github.com/decentraland-scenes/teamhub-library',
     imageUrl: teamHubImage,

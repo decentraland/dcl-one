@@ -99,6 +99,8 @@ mod upstream;
 
 use catalogue::*;
 pub use config::{DEFAULT_BLOB_CONCURRENCY, DEFAULT_CONCURRENCY, DEFAULT_INTERVAL, MirrorSettings};
+#[cfg(test)]
+pub(crate) use reconcile::name_holder;
 use reconcile::*;
 use upstream::*;
 
@@ -669,7 +671,6 @@ mod tests {
             source,
         ])
         .unwrap();
-        assert!(!read_through.scheduled);
         assert!(!read_through.trust_upstream_grants);
         assert_eq!(read_through.source, source);
         let trusting = mirror(&[
@@ -682,14 +683,15 @@ mod tests {
         ])
         .unwrap();
         assert!(trusting.trust_upstream_grants);
-        let scheduled = mirror(&[
-            "--worlds-content-mirror-enabled",
-            "true",
-            "--worlds-content-mirror-source",
-            source,
-        ])
-        .unwrap();
-        assert!(scheduled.scheduled);
+        assert!(
+            mirror(&[
+                "--worlds-content-mirror-enabled",
+                "true",
+                "--worlds-content-mirror-source",
+                source,
+            ])
+            .is_none()
+        );
         let config = crate::config::Config::parse_for_tests(&[
             "x",
             "--database-url",

@@ -1,6 +1,6 @@
 // from: shop@94584a5c:app/src/pages/Cart.tsx (checkout, confirmPurchase, chargeOrTopUp, the sign-in and
 //       top-up resumes), app/src/hooks/useCartAvailability.ts
-import { NO_REVIEW, type ReviewToken } from "@shop/model/review";
+import { NO_REVIEW, reviewAttempt, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -29,6 +29,7 @@ import { RESUME_CART_KEY, reviewCart, type CartReview, type ResolvedLine } from 
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
+import { unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
@@ -39,6 +40,30 @@ import { lineAudience, needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
+
+/** `results` without those of a checkout since replaced: its groups are paid another way now. */
+function resultsOf(results: Record<string, GroupResult>, checkout: PurchaseState) {
+  return Object.fromEntries(Object.entries(results).filter(([keyId]) => checkout.groups.some((g) => g.keyId === keyId)));
+}
+
+/**
+ * `prev` with the results in `next` of `groups`, except those whose attempt `checkout`, the one stored now, no longer holds.
+ *
+ * A page following a payment can't recover the relay's headers: it keeps the wait until the payment has a transaction, or the
+ * relay was asked again (the result names a wait then, even none).
+ */
+function watchedResults(prev: Record<string, GroupResult>, groups: readonly GroupProgress[], next: Record<string, GroupResult>, checkout: PurchaseState | null) {
+  if (!checkout) return prev;
+  const merged = resultsOf(prev, checkout);
+  for (const { keyId, attemptId } of groups) {
+    const result = next[keyId];
+    if (!result || !checkout.groups.some((g) => g.keyId === keyId && g.attemptId === attemptId)) continue;
+    const old = prev[keyId];
+    const waits = result.status === "pending" && !("wait" in result) && !result.txHash && old?.status === "pending" && old.wait;
+    merged[keyId] = waits ? { ...result, wait: old.wait } : result;
+  }
+  return merged;
+}
 
 /** The blocker of a cart the credit balance does not cover: the summary offers a top-up instead of stating it. */
 export const CREDITS_SHORT = "Your Credits balance doesn't cover the Credits part of this cart.";
@@ -133,6 +158,8 @@ export type CheckoutView = {
   offers: Record<string, PurchaseOffer | null>;
   views: Record<string, PaymentPresentation | null>;
   partition: CartPartition | null;
+  /** No line still in the cart was already sent or paid, so a confirmation buys all of what `partition` prices. */
+  buysWholeCart: boolean;
   refusedByLine: Record<string, LineRefusal>;
   review: ReviewState;
   /** The lines (with their quantities and methods) the last finished price check priced (`revalidationIdentity`). */
@@ -169,7 +196,7 @@ export type CheckoutView = {
   /** A payment the buyer started by hand: a resume armed by sign-in must not start a second one. */
   holdAutoConfirm(): void;
   resume(): Promise<void>;
-  /** CHECK AGAIN: follows the groups in flight and starts nothing. */
+  /** CHECK AGAIN: follows the groups in flight, sending again only a payment already signed that got no answer. */
   checkAgain(): Promise<void>;
   discardCheckout(): Promise<void>;
   dismissTopUp(): void;
@@ -223,6 +250,7 @@ export function useCheckout(
     autoConfirm?: boolean;
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
+    shopCheckout?: CheckoutDeps["shopCheckout"];
     /**
      * The page has moved from what the buyer reviewed (Buy now's listing). Each confirmation begins a review token
      * (`useReviewAttempts`) that every approval, credit and sale of its run reads; this revokes it at once, and it stays
@@ -521,6 +549,7 @@ export function useCheckout(
       relayerUrl: services.relayerUrl,
       fetchImpl: services.fetchImpl,
       gasless: services.gasless,
+      locks: services.locks,
       wait: services.wait,
       review,
     };
@@ -555,9 +584,9 @@ export function useCheckout(
   const deps = useCallback(
     (review: ReviewToken, intent?: PurchaseIntent): CheckoutDeps | null => {
       const ctx = railContext(review, intent);
-      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, approvalStepAlways: web2 } : null;
+      return ctx ? { ctx, store: services.cart, shopCheckout: opts.shopCheckout, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, manaEvidence: services.manaEvidence, unansweredElsewhere: (lineIds) => unansweredElsewhere(ctx.buyer, lineIds, services.cart.getSnapshot().checkout), approvalStepAlways: web2 } : null;
     },
-    [railContext, services.cart, requestApproval, web2],
+    [railContext, services.cart, services.manaEvidence, requestApproval, web2, opts.shopCheckout],
   );
 
   const settle = useCallback(
@@ -588,7 +617,8 @@ export function useCheckout(
       const ran = new Map(groups.map((g) => [g.keyId, g]));
       const allDone = !!stored && stored.groups.length > 0 && stored.groups.every((g) => g.status === "confirmed");
       const results: Record<string, GroupResult> = { ...next };
-      if (allDone) for (const g of stored.groups) results[g.keyId] ??= { status: "confirmed", txHash: g.txHash };
+      // Whatever this run made of a group: another check of it may have seen it confirmed.
+      if (allDone) for (const g of stored.groups) if (results[g.keyId]?.status !== "confirmed") results[g.keyId] = { status: "confirmed", txHash: g.txHash };
       const confirmedKeys = Object.keys(results).filter((keyId) => results[keyId]?.status === "confirmed");
       if (confirmedKeys.length > 0) invalidateAfterPurchase(qc);
       const purchased: PurchasedLine[] = confirmedKeys.flatMap((keyId) => {
@@ -729,8 +759,20 @@ export function useCheckout(
       const runnable = payableGroups.filter((g) => g.lineIds.every((id) => resolved.has(id)));
       narrowReview(reviewedCart.current, runnable);
       if (runnable.length === 0) return;
+      // Another tab may have paid from this cart meanwhile: its purchase is shown and followed, not this tab's last try, and
+      // nothing starts.
+      const lineIds = runnable.flatMap((g) => g.lineIds);
+      const takenElsewhere = () => {
+        const taken = services.cart.syncCheckout(lineIds);
+        if (taken) setResults({});
+        return taken;
+      };
+      if (takenElsewhere()) return;
       let existing = services.cart.getSnapshot().checkout;
-      if (existing && inProgress(existing)) existing = await releaseAuthorizing(d, existing);
+      if (existing && inProgress(existing)) {
+        existing = await releaseAuthorizing(d, existing);
+        if (takenElsewhere()) return;
+      }
       if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable);
       else {
         const keep = existing.groups.filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending");
@@ -738,6 +780,8 @@ export function useCheckout(
         const started = services.cart.startCheckout(fresh);
         services.cart.replaceCheckout({ ...started, groups: [...keep, ...started.groups] });
       }
+      const begun = services.cart.getSnapshot().checkout;
+      if (begun) setResults((prev) => resultsOf(prev, begun));
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
@@ -754,42 +798,48 @@ export function useCheckout(
     }
   }, [account, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf]);
 
-  /** Follows the groups in flight, and starts nothing. */
+  /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
-    async (state: PurchaseState, d: CheckoutDeps) => {
+    async (state: PurchaseState) => {
+      // A token of its own: what may be sent again is already signed, whatever became of the listing since.
+      const d = deps(reviewAttempt());
+      if (!d) return;
       const out: Record<string, GroupResult> = {};
       for (const g of state.groups) if (g.status === "submitted" || g.status === "pending") out[g.keyId] = await watchGroup(d, g);
-      setResults((prev) => ({ ...prev, ...out }));
+      const now = services.cart.getSnapshot().checkout;
+      setResults((prev) => watchedResults(prev, state.groups, out, now));
       finish(inFlightGroups, out, new Map());
     },
-    [inFlightGroups, finish],
+    [deps, inFlightGroups, finish, services.cart],
   );
 
   /**
-   * CHECK AGAIN, while a group is in flight: a status check, never a purchase. A group that waited on the one in
+   * CHECK AGAIN, while a group is in flight: a status check, never a new purchase. A group that waited on the one in
    * flight starts only from the buyer's own Resume or Confirm, even when this check sees the one in flight settle.
    */
   const checkAgain = useCallback(async () => {
+    services.cart.syncCheckout();
     const state = services.cart.getSnapshot().checkout;
-    const d = deps(NO_REVIEW);
-    if (!state || !d) return;
+    if (!state) return;
     setRunning(true);
     try {
-      await watchInFlight(state, d);
+      await watchInFlight(state);
     } finally {
       setRunning(false);
     }
-  }, [services.cart, deps, watchInFlight]);
+  }, [services.cart, watchInFlight]);
 
   const resume = useCallback(async () => {
+    // A purchase another tab has in flight is followed, not run beside.
+    const elsewhere = services.cart.syncCheckout();
     const state = services.cart.getSnapshot().checkout;
     // The buyer's Resume is a confirmation of its own: a new token, for the unfinished groups it shows.
     const d = deps(attempts.begin(), intentOf(resumableGroups));
     if (!state || !d) return;
     setRunning(true);
     try {
-      if (!canResume) {
-        await watchInFlight(state, d);
+      if (!canResume || elsewhere) {
+        await watchInFlight(state);
         return;
       }
       // Only the unfinished groups this buyer can pay (resumableGroups).
@@ -798,8 +848,16 @@ export function useCheckout(
       const resolved = groups.length ? ((await settle(groups)) ?? new Map<string, ResolvedLine>()) : new Map<string, ResolvedLine>();
       // A group with a line settlement left out doesn't run (runGroup skips it), so the review keeps only those that do.
       narrowReview(reviewedCart.current, groups.filter((g) => g.lineIds.every((id) => resolved.has(id))));
-      const out = await resumeCheckout(d, state, groups, resolved);
-      setResults((prev) => ({ ...prev, ...out }));
+      // Another tab may have resumed it while settlement was read: what it did is shown, and nothing starts.
+      const moved = services.cart.syncCheckout(groups.flatMap((g) => g.lineIds));
+      const latest = services.cart.getSnapshot().checkout;
+      if (moved || !latest) {
+        if (latest) await watchInFlight(latest);
+        return;
+      }
+      const out = await resumeCheckout(d, latest, groups, resolved);
+      const now = services.cart.getSnapshot().checkout ?? latest;
+      setResults((prev) => watchedResults(prev, now.groups, out, now));
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
@@ -808,6 +866,8 @@ export function useCheckout(
   }, [services.cart, deps, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf, intentOf]);
 
   const discardCheckout = useCallback(async () => {
+    // What another tab bought from it meanwhile is shown, not dropped.
+    if (services.cart.syncCheckout()) return;
     const state = services.cart.getSnapshot().checkout;
     if (!state || state.groups.some((g) => g.status === "submitted" || g.status === "pending")) return;
     const salts = state.groups.filter((g) => g.status === "authorizing").flatMap((g) => g.creditIds);
@@ -827,10 +887,12 @@ export function useCheckout(
     const d = deps(NO_REVIEW);
     if (!checkout || !d) return;
     for (const g of checkout.groups) {
-      if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(`${g.keyId}:${g.attempts}`)) continue;
-      watched.current.add(`${g.keyId}:${g.attempts}`);
+      const attempt = `${g.keyId}:${g.attemptId ?? g.attempts}`;
+      if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(attempt)) continue;
+      watched.current.add(attempt);
       void watchGroup(d, g).then((r) => {
-        setResults((prev) => ({ ...prev, [g.keyId]: r }));
+        const now = services.cart.getSnapshot().checkout;
+        setResults((prev) => watchedResults(prev, [g], { [g.keyId]: r }, now));
         if (r.status !== "confirmed") return;
         if (runningNow.current) {
           // a run is under way: its own finish receipts the group, from the stored record, and removes its lines
@@ -888,6 +950,7 @@ export function useCheckout(
     offers,
     views,
     partition,
+    buysWholeCart: buyPartition === partition,
     refusedByLine,
     review,
     changesByLine,

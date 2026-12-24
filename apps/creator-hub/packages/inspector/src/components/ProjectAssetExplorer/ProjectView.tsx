@@ -13,13 +13,13 @@ import {
 } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
 import { cx } from '../../lib/utils/cx';
+import { scrollOnWheel } from '../../lib/utils/wheel';
 import type { Entity } from '@dcl/ecs';
 
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { Tree } from '../Tree';
 import type { DropType } from '../Tree/utils';
-import { Modal } from '../Modal';
-import { Button } from '../Button';
+import { ConfirmModal } from '../Modal';
 import FolderIcon from '../Icons/Folder';
 import { BookIcon, MegaphoneIcon, PanelToggleIcon } from '../Icons/AssetsPanel';
 import {
@@ -102,6 +102,7 @@ import { Filter } from './Filters/types';
 import { ThumbnailGenerator } from './ThumbnailGenerator';
 import { useAssetOperations } from './useAssetOperations';
 import { useAssetExplorerActive } from './useAssetExplorerActive';
+import { useThumbnailQueue } from './useThumbnailQueue';
 import {
   collectAssetReferences,
   createPathMapper,
@@ -114,8 +115,6 @@ import {
 } from './file-ops';
 
 export { TreeNode };
-
-const MAX_QUEUED_THUMBNAILS = 60;
 
 /** Adds the folders that only exist in the explorer (still empty) to a generated tree. */
 function withVirtualFolders(tree: Map<string, TreeNode>, virtualFolders: string[]) {
@@ -202,6 +201,9 @@ export const DRAG_N_DROP_ASSET_KEY = 'local-asset';
 
 const FilesTree = Tree<string>();
 
+// The wheel scrolls the folder's files from the toolbar and breadcrumbs too.
+const handleWheel = scrollOnWheel('.ProjectView-scroll');
+
 function ProjectView({ nodes, thumbnails }: Props) {
   const sdk = useSdk();
   const dispatch = useAppDispatch();
@@ -226,7 +228,6 @@ function ProjectView({ nodes, thumbnails }: Props) {
   const [search, setSearch] = useState<string>('');
   const [activeFilter, setActiveFilter] = useState(Filter.All);
   const [virtualFolders, setVirtualFolders] = useState<string[]>([]);
-  const [processedThumbnails, setProcessedThumbnails] = useState<Set<string>>(new Set());
   const [thumbnailLookup, setThumbnailLookup] = useState<{
     key: string;
     loaded: boolean;
@@ -1023,18 +1024,11 @@ function ProjectView({ nodes, thumbnails }: Props) {
     thumbnailLookup?.key === modelKey && (thumbnailLookup.loaded || !thumbnailsLoaded)
       ? thumbnailLookup.map
       : undefined;
-  const thumbnailQueue = useMemo(
-    () =>
-      thumbnailsLoaded && thumbnailMap
-        ? modelSources
-            .filter(src => !thumbnailMap.has(src) && !processedThumbnails.has(src))
-            .slice(0, MAX_QUEUED_THUMBNAILS)
-        : [],
-    [thumbnailsLoaded, thumbnailMap, modelSources, processedThumbnails],
-  );
-  const handleThumbnailProcessed = useCallback((path: string) => {
-    setProcessedThumbnails(current => new Set(current).add(path));
-  }, []);
+  const {
+    queue: thumbnailQueue,
+    versions: modelVersions,
+    handleProcessed: handleThumbnailProcessed,
+  } = useThumbnailQueue(modelSources, thumbnailsLoaded ? thumbnailMap : undefined);
 
   /**
    * Toolbar, breadcrumb and folder tree chrome
@@ -1118,32 +1112,17 @@ function ProjectView({ nodes, thumbnails }: Props) {
 
   return (
     <>
-      <Modal
+      <ConfirmModal
         isOpen={!!modal?.isOpen}
-        onRequestClose={handleModalClose}
-        className="RemoveAsset"
+        title={`Delete ${modal && modal.values.length > 1 ? 'these assets' : 'this asset'}?`}
+        confirmLabel="Delete anyway"
+        destructive
+        onConfirm={handleConfirm}
+        onCancel={handleModalClose}
       >
-        <h2>
-          ⚠️ Removing {modal && modal.values.length > 1 ? 'these assets' : 'this asset'} will break
-          some components
-        </h2>
-        <div>
-          <Button
-            variant="primary"
-            size="lg"
-            onClick={handleConfirm}
-          >
-            Delete anyway
-          </Button>
-          <Button
-            variant="secondary"
-            size="lg"
-            onClick={handleModalClose}
-          >
-            Cancel
-          </Button>
-        </div>
-      </Modal>
+        Removing {modal && modal.values.length > 1 ? 'these assets' : 'this asset'} will break some
+        components.
+      </ConfirmModal>
       <div
         className="ProjectView"
         ref={containerRef}
@@ -1229,7 +1208,10 @@ function ProjectView({ nodes, thumbnails }: Props) {
             onDoubleClick={() => setTreeWidth(DEFAULT_TREE_WIDTH)}
           />
         )}
-        <div className="ProjectView-main">
+        <div
+          className="ProjectView-main"
+          onWheel={handleWheel}
+        >
           <div className="Assets-toolbar">
             <button
               className={cx('Assets-toggle', { active: showTree })}
@@ -1324,6 +1306,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
       </div>
       <ThumbnailGenerator
         queue={thumbnailQueue}
+        versions={modelVersions}
         onProcessed={handleThumbnailProcessed}
       />
     </>

@@ -23,6 +23,8 @@ export type Props = {
   /** Whether the scan read the scene's code; the note about code only holds when it did. */
   codeScanned: boolean;
   isScanning: boolean;
+  /** The scan could not read the scene's files: the list is unknown, not empty. */
+  scanFailed?: boolean;
   selectedAssets: Set<string>;
   onClose: () => void;
   onScan: () => void;

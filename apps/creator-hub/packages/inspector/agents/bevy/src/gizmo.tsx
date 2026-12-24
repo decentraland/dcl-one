@@ -24,6 +24,7 @@ import type { Entity } from '@dcl/sdk/ecs';
 // oxlint-disable-next-line typescript/consistent-type-imports
 import ReactEcs, { ReactEcsRenderer, UiEntity } from '@dcl/sdk/react-ecs';
 import { Vector3, Quaternion, Color4, Color3 } from '@dcl/sdk/math';
+import { FIRST_SCENE_ENTITY } from '@dcl/inspector-bevy-protocol';
 import type { GizmoMode } from '@dcl/inspector-bevy-protocol';
 
 import {
@@ -35,9 +36,11 @@ import {
 import type { ActivityHit } from './activity';
 import { bus } from './bus';
 import { isGizmoActive } from './gizmo-visibility';
+import { isToolCapturingPointer } from './tool-capture';
 import { shiftSelectionToOffset } from './scene-origin';
 import { getSpawnMarkerTarget } from './spawn-markers';
 import { AVATAR_HITBOX_MESH, resolveAvatarHitbox } from './avatar-hitbox-owners';
+import { createViewportPress } from './viewport-press';
 
 /**
  * Minimal translate gizmo (prototype). Three axis handles attached to the
@@ -424,8 +427,11 @@ interface DragState {
   entities: { entity: Entity; startPos: Vector3; startRot: Quaternion; offset: Vector3 }[];
 }
 let drag: DragState | null = null;
-// A pointer-down sets this; the next raycast result decides drag-vs-pick.
+/** How far the host lifted a free-moved item onto its ground (`gizmo-ground`). */
+let freeLift = 0;
+// A pointer-down sets this until its pick raycast resolves.
 let grabPending = false;
+const press = createViewportPress<{ hits: readonly SceneHit[] }>();
 let pendingModifiers = { shift: false, ctrl: false };
 // Viewport EDITING: when false, a pointer-down does NOT pick or grab, so the click
 // reaches the running scene instead (test a mechanic, e.g. a button — #1458), and
@@ -441,6 +447,7 @@ let editingEnabled = true;
 export function setEditingEnabled(enabled: boolean): void {
   editingEnabled = enabled;
   if (!enabled) {
+    press.cancel();
     hideGizmo();
     setHover(null);
   }
@@ -547,6 +554,16 @@ export function getSceneOffset(): Vector3 {
  * coordinate space the inspector operates in. Null if the pointer/ray isn't
  * available or the ray doesn't meet the ground (e.g. aimed at the sky).
  */
+/** The pointer ray (see {@link getGroundPointAtPointer}) in scene-local coordinates, or null. */
+export function getPointerRayAtPointer(ndc?: {
+  x: number;
+  y: number;
+}): { origin: Vector3; direction: Vector3 } | null {
+  const ray = ndc ? rayFromNdc(ndc.x, ndc.y) : pointerRay();
+  if (ray === null) return null;
+  return { origin: Vector3.subtract(ray.origin, sceneOffset), direction: ray.dir };
+}
+
 export function getGroundPointAtPointer(ndc?: {
   x: number;
   y: number;
@@ -1045,7 +1062,7 @@ function cameraDistanceScale(pos: Vector3): number {
 
 type PointerRay = { origin: Vector3; dir: Vector3 };
 
-function pointerRay(): PointerRay | null {
+export function pointerRay(): PointerRay | null {
   const p = PrimaryPointerInfo.getOrNull(engine.RootEntity);
   const camT = Transform.getOrNull(engine.CameraEntity);
   const dir = p?.worldRayDirection;
@@ -1358,7 +1375,7 @@ function gizmoSystemInner(): void {
   // screen-scaled handles (it lands offset, camera-dependently). If no axis is
   // grabbed, fall through to an engine raycast for entity picking. Skipped entirely
   // when editing is disabled (#1458) so the click reaches the running scene.
-  if (editingEnabled && drag === null && !grabPending && down) {
+  if (editingEnabled && !isToolCapturingPointer() && drag === null && !grabPending && down) {
     const ray = pointerRay();
     if (ray !== null && picker !== null) {
       const grabbedAxis = pickHandleAtRay(ray);
@@ -1381,6 +1398,8 @@ function gizmoSystemInner(): void {
           direction: { $case: 'globalDirection', globalDirection: { ...ray.dir } },
         });
         grabPending = true;
+        press.start();
+        bus.postToPage({ kind: 'area-press' });
         pendingModifiers = readModifiers();
       }
     }
@@ -1391,9 +1410,12 @@ function gizmoSystemInner(): void {
     const result = RaycastResult.getOrNull(picker);
     if (result !== null && result.timestamp === rayTs) {
       grabPending = false;
-      emitPick(result, pendingModifiers);
+      if (editingEnabled) press.resolve(result);
     }
   }
+  const { released, pick } = press.update(up);
+  if (released) postAreaRelease();
+  if (pick !== null) emitPick(pick, pendingModifiers);
 
   // Hover hint (#1476): with editing OFF (Interact toggled ON), report the scene
   // entity under the pointer so the host can surface its PointerEvents hoverText
@@ -1458,6 +1480,22 @@ function gizmoSystemInner(): void {
   }
 }
 
+/** Report the end of a press that grabbed no handle, with the camera it ended on. */
+function postAreaRelease(): void {
+  const camT = Transform.getOrNull(engine.CameraEntity);
+  if (camT === null) return;
+  const position = Vector3.subtract(camT.position, sceneOffset);
+  const { x, y, z, w } = camT.rotation;
+  bus.postToPage({
+    kind: 'area-release',
+    camera: {
+      position: { x: position.x, y: position.y, z: position.z },
+      rotation: { x, y, z, w },
+      fovY: engineFovY,
+    },
+  });
+}
+
 function readModifiers(): { shift: boolean; ctrl: boolean } {
   // Modifiers aren't exposed per-frame in this minimal setup; single-select only.
   return { shift: false, ctrl: false };
@@ -1481,7 +1519,7 @@ function sceneHits(result: { hits: readonly SceneHit[] }): SceneHit[] {
     .sort((a, b) => (a.length ?? 0) - (b.length ?? 0))
     .filter(h => {
       const id = Number(h.entityId);
-      return id >= 512 && !isGizmoHandle(id);
+      return id >= FIRST_SCENE_ENTITY && !isGizmoHandle(id);
     });
 }
 
@@ -1817,7 +1855,8 @@ function updateDrag(): void {
   // inspector moves the actual entity too (tracks the gizmo, not just on release).
   if (gizmoRoot !== null) {
     const t = Transform.getMutable(gizmoRoot);
-    t.position = newPos;
+    t.position =
+      drag?.axis === 'free' ? Vector3.add(newPos, Vector3.create(0, freeLift, 0)) : newPos;
     // Keep the on-screen size constant as the gizmo moves toward/away from the
     // camera. The per-frame anchor that normally does this is gated on
     // `drag === null`, so without recomputing here the gizmo would hold its
@@ -1913,7 +1952,7 @@ function emitLiveDragCommit(): void {
     liveCommitted = true;
     return;
   }
-  bus.postToPage({ kind: 'gizmoPreview', transforms });
+  bus.postToPage({ kind: 'gizmoPreview', transforms, onGround: drag.axis === 'free' });
   liveCommitted = true;
 }
 
@@ -1935,11 +1974,20 @@ function dragStartTransforms(d: DragState): CommitTransform[] {
   });
 }
 
+/** The host stood the free-moved item on its ground: raise the handle with it. */
+export function setGizmoGround(lift: number): void {
+  if (drag === null || drag.axis !== 'free' || dragPos === null || gizmoRoot === null) return;
+  freeLift = lift;
+  const t = Transform.getMutable(gizmoRoot);
+  t.position = Vector3.add(dragPos, Vector3.create(0, lift, 0));
+}
+
 function endDrag(): void {
   const d = drag;
   const finalPos = dragPos;
   drag = null;
   dragPos = null;
+  freeLift = 0;
   if (d === null || selected === null) return;
 
   // Reset the drag's visual feedback on the gizmo; the entity's real transform
@@ -1985,6 +2033,6 @@ function endDrag(): void {
     if (hadLive) bus.postToPage({ kind: 'gizmoPreview', transforms: dragStartTransforms(d) });
     return;
   }
-  bus.postToPage({ kind: 'gizmoCommit', transforms });
+  bus.postToPage({ kind: 'gizmoCommit', transforms, onGround: d.axis === 'free' });
   bus.postToPage({ kind: 'gizmoCommitEnd' });
 }

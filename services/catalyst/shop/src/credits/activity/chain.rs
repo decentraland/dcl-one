@@ -51,7 +51,7 @@ fn anchor(net: ChainNet, f: &Fact, logs: &[RpcLog]) -> Result<usize> {
     Ok(pos)
 }
 
-fn receipt(value: &Value, hash: &str, number: i64, block: &str) -> Result<Vec<RpcLog>> {
+pub(super) fn receipt(value: &Value, hash: &str, number: i64, block: &str) -> Result<Vec<RpcLog>> {
     let equal = |field: &str, expected: &str| {
         value[field]
             .as_str()
@@ -200,13 +200,10 @@ fn label_lines(net: ChainNet, f: &mut Fact) {
 
 // CreditsUsed contains the MANA transferred and the manager's coverage.
 // Each CreditUsed salt is separate evidence of the actual Credits debit.
-fn split(log: &RpcLog, manager: &str) -> Option<(String, U256, U256)> {
+pub(super) fn split(log: &RpcLog, manager: &str) -> Option<(String, U256, U256)> {
     if !log.address.eq_ignore_ascii_case(manager)
         || log.topics.len() != 2
-        || !log.topics[0].eq_ignore_ascii_case(&format!(
-            "{:#x}",
-            keccak256("CreditsUsed(address,uint256,uint256)")
-        ))
+        || !log.topics[0].eq_ignore_ascii_case(usage::CREDITS_USED_TOPIC)
     {
         return None;
     }
@@ -224,7 +221,44 @@ fn split(log: &RpcLog, manager: &str) -> Option<(String, U256, U256)> {
     Some((buyer, coverage, transferred.saturating_sub(coverage)))
 }
 
-fn funding(s: &Settings, net: ChainNet, f: &mut Fact, logs: &[RpcLog]) {
+// A node can watch the same manager that other issuers use. Only a
+// locally issued salt needs the settlement path. Keep a mixed receipt
+// there too: resolve requires an exact match for every salt and line.
+async fn receipt_funding(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    f: &mut Fact,
+    logs: &[RpcLog],
+) -> Result<()> {
+    let mut local = false;
+    if net == ChainNet::Matic
+        && let Some(manager) = s.manager.as_deref()
+        && f.facts["payer"]
+            .as_str()
+            .is_some_and(|p| p.eq_ignore_ascii_case(manager))
+        && super::shared_credits::manager(manager)
+    {
+        let salts: Vec<_> = logs
+            .iter()
+            .filter(|l| l.address.eq_ignore_ascii_case(manager))
+            .filter_map(|l| usage::decode_log(l).ok())
+            .map(|u| u.salt)
+            .collect();
+        if !salts.is_empty() {
+            local = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM credits.authorizations WHERE id=ANY($1))",
+            )
+            .bind(salts)
+            .fetch_one(pool)
+            .await?;
+        }
+    }
+    funding(s, net, f, logs, local);
+    Ok(())
+}
+
+fn funding(s: &Settings, net: ChainNet, f: &mut Fact, logs: &[RpcLog], local: bool) {
     let d = &mut f.facts;
     d["method"] = json!("unknown");
     d["payment"] = json!("Payment details unavailable");
@@ -238,6 +272,29 @@ fn funding(s: &Settings, net: ChainNet, f: &mut Fact, logs: &[RpcLog]) {
         return;
     };
     let gross = d["gross"].as_str().and_then(|v| v.parse::<U256>().ok());
+    // A shared manager pays the marketplace in MANA on the buyer's behalf.
+    // Never attribute the transfer to the contract, even on incomplete evidence.
+    if net == ChainNet::Matic
+        && let Some(payer) = payer
+            .as_deref()
+            .filter(|a| super::shared_credits::manager(a))
+    {
+        if (in_manager && !manager.eq_ignore_ascii_case(payer))
+            || d["settled"] != true
+            || d["broker"] == true
+            || d["currency"] != mana
+        {
+            return;
+        }
+        let Some(payment) = gross.and_then(|total| super::shared_credits::sale(logs, payer, total))
+        else {
+            return;
+        };
+        if !local {
+            payment.apply(d);
+            return;
+        }
+    }
     if in_manager {
         if net != ChainNet::Matic || d["settled"] != true || d["broker"] == true {
             return;
@@ -459,7 +516,7 @@ async fn enrich(
     s: &Settings,
     rpc: &Rpc<'_>,
     reads: &mut ProofReads,
-) -> Result<String> {
+) -> Result<(String, Option<Vec<RpcLog>>)> {
     let number = u64::try_from(f.block_number)?;
     // Give the shared header its full deadline before collection-only work.
     let header = reads
@@ -522,7 +579,7 @@ async fn enrich(
     f.facts["venue"] = json!(f.kind);
     let chain = net.chain_id();
     if f.kind == "collection" {
-        return Ok(format!("collection:{chain}:{}", f.venue));
+        return Ok((format!("collection:{chain}:{}", f.venue), None));
     }
     if f.kind == "trade" {
         verify_trade(f, &logs[pos])?;
@@ -539,18 +596,25 @@ async fn enrich(
         "Registration"
     } else if f.facts["primary"] == true || f.kind == "store" {
         "Primary sale"
+    } else if f.facts["sourceKind"] == "raw" {
+        "Trade"
     } else {
         "Resale"
     });
     let payer = f.facts["payer"].as_str();
     f.facts["direct"] = json!(payer.is_some() && payer == reply["result"]["from"].as_str());
     f.facts["paymentLeg"] = f.facts["payment"].take();
-    funding(s, net, f, &logs);
+    receipt_funding(pool, s, net, f, &logs).await?;
+    let cross = (net == ChainNet::Ethereum
+        && f.kind == "name_fee"
+        && f.facts["method"] == "unknown"
+        && Utc::now().timestamp() - f.block_time < super::ETH_SALE_WINDOW)
+        .then_some(logs);
     f.facts
         .as_object_mut()
         .context("missing sale facts")?
         .remove("raw");
-    Ok(format!("sale:{chain}:{}:{pos}", f.tx_hash))
+    Ok((format!("sale:{chain}:{}:{pos}", f.tx_hash), cross))
 }
 
 async fn heights(
@@ -627,7 +691,7 @@ struct Search {
     latest: i64,
 }
 
-async fn checked_tip(
+pub(super) async fn checked_tip(
     rpc: &Rpc<'_>,
     net: ChainNet,
 ) -> Result<(crate::chain_index::rpc::BlockHeader, Option<String>)> {
@@ -811,13 +875,17 @@ async fn live_tip(
     Ok(None)
 }
 
+pub(super) const SCAN_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub(super) async fn scan(
     pool: &PgPool,
     s: &Settings,
     net: ChainNet,
     rpc: &Rpc<'_>,
+    polygon: &Rpc<'_>,
     start: i64,
 ) -> Result<()> {
+    let origins = super::across::Pass::new(*polygon);
     let tip = if s.live {
         ensure!(start == s.activation, "Shop activation changed");
         let Some(tip) = live_tip(pool, s, net, rpc).await? else {
@@ -829,7 +897,7 @@ pub(super) async fn scan(
     };
     let now = Utc::now().timestamp();
     observe(pool, s, net, start, tip, now).await?;
-    prove(pool, s, net, rpc, now).await
+    prove(pool, s, net, rpc, origins, now).await
 }
 
 async fn trade_revision(conn: &mut sqlx::PgConnection, net: ChainNet) -> Result<Option<String>> {
@@ -1090,9 +1158,8 @@ pub(super) async fn observe(
     tip: i64,
     now: i64,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
     super::ledger::fence(&mut tx, s).await?;
     let (sales, raw, collection, generation) = heights(&mut tx, net).await?;
@@ -1100,12 +1167,20 @@ pub(super) async fn observe(
     let mut positions = Vec::new();
     let mut events = BTreeMap::new();
     let mut replaced = Vec::new();
-    for (lane, until) in [("sale", sales), ("raw", raw), ("collection", collection)] {
-        let key = format!("{}:{lane}", net.db_name());
-        if !s.live {
-            sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position) VALUES(false,$1,$2) ON CONFLICT DO NOTHING")
-                .bind(&key).bind(tip).execute(&mut *tx).await?;
-        }
+    let lanes = [("sale", sales), ("raw", raw), ("collection", collection)];
+    let keys = lanes.map(|(lane, _)| format!("{}:{lane}", net.db_name()));
+    // Shadow starts each missing lane at this tip even if its index is still catching up.
+    if !s.live {
+        sqlx::query(
+            "INSERT INTO credits.shop_activity_progress(live,source,position)
+             SELECT false,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
+        )
+        .bind(&keys[..])
+        .bind(tip)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for ((lane, until), key) in lanes.into_iter().zip(keys) {
         let Some(until) = until else { continue };
         let revision = match lane {
             "sale" => generation.map(|g| g.to_string()),
@@ -1372,9 +1447,8 @@ async fn recover_headers(
     if pending.is_empty() {
         return Ok(());
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let (sale, raw, _, generation) = heights(&mut tx, net).await?;
     tx.commit().await?;
@@ -1415,7 +1489,28 @@ pub(super) async fn due_proofs(
     .await
 }
 
-async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i64) -> Result<()> {
+// Ethereum finality can already consume the normal freshness window.
+// Coalesce purchases ready together without waiting for another window.
+fn schedule(net: ChainNet, sale: bool, occurred: i64, now: i64, width: i64) -> (i64, i64) {
+    if !sale {
+        return (now, now);
+    }
+    if net == ChainNet::Ethereum {
+        (now, (occurred / width + 1) * width)
+    } else {
+        let end = (now / width + 1) * width;
+        (end, end)
+    }
+}
+
+async fn prove(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    rpc: &Rpc<'_>,
+    mut origins: super::across::Pass<'_>,
+    now: i64,
+) -> Result<()> {
     // Defer each attempt separately. A slow receipt cannot hold the next
     // transaction behind it, including after a cancelled worker pass.
     let pending = due_proofs(pool, s, net, now).await?;
@@ -1443,7 +1538,7 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
                 "unresolved Shop observation expired"
             );
         } else if !trade_ready(&mut *pool.acquire().await?, net, &mut f).await? {
-            if now - f.block_time < super::FRESH {
+            if now - f.block_time < super::sale_lifetime(net.db_name()) {
                 continue;
             }
             tracing::debug!(
@@ -1456,14 +1551,13 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
                 enrich(pool, &mut f, net, s, rpc, &mut reads),
             )
             .await;
-            if let Ok(Ok(identity)) = result {
+            if let Ok(Ok((identity, cross))) = result {
+                if let Some(logs) = cross {
+                    origins.registration(&mut f.facts, &logs).await;
+                }
                 let sale = f.kind != "collection";
-                let due = if sale {
-                    (now / s.window + 1) * s.window
-                } else {
-                    now
-                };
-                f.facts["window"] = json!(due);
+                let (due, window) = schedule(net, sale, f.block_time, now, s.window);
+                f.facts["window"] = json!(window);
                 f.facts["width"] = json!(s.window);
                 let event = Event {
                     identity,
@@ -1721,9 +1815,8 @@ pub(super) async fn current(
         };
     };
     let net = ChainNet::parse(e.field("network")).context("invalid network")?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     if !revision_ready(&mut tx, s, e).await? {
         return Ok(None);
@@ -1763,7 +1856,7 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
             .filter_map(Value::as_str)
             .collect();
         let buyer = funding["buyer"].as_str().context("missing credit buyer")?;
-        let total:Option<String>=sqlx::query_scalar("WITH expected AS (
+        let settlement:Option<(String,Option<String>)>=sqlx::query_as("WITH expected AS (
             SELECT x->>'contract' AS contract,x->>'item' AS item FROM jsonb_array_elements($7::jsonb) x
         ), authorized AS (
             SELECT l.authorization_id,l.asset_contract::text AS contract,l.asset_item_id::text AS item
@@ -1774,8 +1867,10 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
                        $8 IN (t.hashed_signature,d.digest) AND lower(t.network)='matic'
                        AND lower(t.contract)=$9 AND t.signer=$10))
         )
-        SELECT trim_scale(sum(s.debited_credits))::text
+        SELECT trim_scale(sum(s.debited_credits))::text,
+               CASE WHEN count(a.source)=count(*) AND min(a.source)=max(a.source) THEN min(a.source) END
             FROM credits.usages u JOIN credits.usage_settlements s USING(chain_id,block_number,log_index)
+            LEFT JOIN credits.authorizations a ON a.id=s.authorization_id AND a.address=s.address
             WHERE u.chain_id=137 AND u.salt=ANY($1) AND u.tx_hash=$2 AND u.sender=$3 AND s.address=$3 AND s.kind='purchase'
             AND s.authorization_id=u.salt AND u.block_number=$4 AND u.contract=$5
             HAVING count(*)=cardinality($1) AND count(DISTINCT u.salt)=cardinality($1) AND sum(s.value_wei)=$6::text::numeric AND sum(s.debited_credits)>0
@@ -1785,7 +1880,9 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
                UNION ALL (SELECT contract,item FROM authorized EXCEPT ALL TABLE expected))")
             .bind(salts).bind(e.field("hash")).bind(buyer).bind(e.data["validation"]["block"].as_i64()).bind(funding["manager"].as_str())
             .bind(funding["coverage"].as_str()).bind(&e.data["lines"]).bind(e.data["signature"].as_str()).bind(e.data["marketplace"].as_str()).bind(e.data["signer"].as_str()).fetch_optional(&mut *tx).await?;
-        let Some(total) = total else { continue };
+        let Some((total, source)) = settlement else {
+            continue;
+        };
         let topup = funding["topup"].as_str().context("missing top-up")?;
         let (method, payment) = if topup == "0" {
             ("Credits", format!("{total} Credits"))
@@ -1795,7 +1892,7 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
                 format!("{total} Credits + {} MANA", alerts::mana(topup)),
             )
         };
-        let patch = json!({"method":method,"payment":payment,"address":buyer});
+        let patch = json!({"method":method,"payment":payment,"address":buyer,"source":source});
         let updated=sqlx::query("UPDATE credits.shop_activity SET data=(data-'funding')||$3 WHERE live=$1 AND epoch=$4 AND identity=$2 AND state='pending' AND batch IS NULL AND canonical=$5 AND data?'funding'")
             .bind(live).bind(&e.identity).bind(patch).bind(s.activation).bind(&e.data["validation"]).execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {
@@ -1868,7 +1965,7 @@ mod tests {
             anchor(NET, &bought(29), &logs).unwrap(),
         ]);
         assert_eq!(positions, HashSet::from([1, 2]));
-        funding(&super::super::tests::config(), NET, &mut gift, &logs);
+        funding(&super::super::tests::config(), NET, &mut gift, &logs, false);
         assert!(gift.facts["address"].is_null());
         assert_eq!(gift.facts["method"], "unknown");
     }
@@ -1881,13 +1978,162 @@ mod tests {
         let buyer = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         f.facts = json!({"payer":buyer,"direct":false,"settled":true,"gross":"1000000000000000000","currency":listings::mana_token(NET.chain_id())});
         let mut broker = f.clone();
-        funding(&settings, NET, &mut f, &[]);
+        funding(&settings, NET, &mut f, &[], false);
         assert_eq!(f.facts["address"], buyer);
         assert_eq!(f.facts["method"], "MANA");
         broker.facts["broker"] = json!(true);
-        funding(&settings, NET, &mut broker, &[]);
+        funding(&settings, NET, &mut broker, &[], false);
         assert!(broker.facts["address"].is_null());
         assert_eq!(broker.facts["method"], "unknown");
+    }
+
+    #[test]
+    fn confirmation_releases_ethereum_without_another_grouping_wait() {
+        assert_eq!(
+            schedule(ChainNet::Ethereum, true, 101, 1001, 300),
+            (1001, 300)
+        );
+        assert_eq!(schedule(ChainNet::Matic, true, 101, 301, 300), (600, 600));
+        assert_eq!(schedule(ChainNet::Matic, false, 101, 301, 300), (301, 301));
+    }
+
+    // Single-item primary trade paid by the shared manager on Polygon.
+    // The amounts and receipt order mirror the observed 20 MANA sale.
+    #[test]
+    fn shared_manager_payment_is_never_the_contract_buying_for_mana() {
+        use super::super::shared_credits::fixtures::*;
+        let mut s = super::super::tests::config();
+        std::sync::Arc::get_mut(&mut s).unwrap().manager = Some(MANAGER.into());
+        let mut f = bought(1);
+        f.kind = "trade".into();
+        f.facts = json!({"payer":MANAGER,"settled":true,"gross":PRICE.to_string(),"currency":listings::mana_token(137)});
+        let venue = log(
+            1,
+            "0xe38ef22abe871513555cba89adfe45ab4f548ada",
+            &[trade_events::TOPIC_TRADED.to_string()],
+            "0x",
+        );
+        let run = |logs: &[RpcLog]| {
+            let mut fact = f.clone();
+            funding(&s, NET, &mut fact, logs, false);
+            fact.facts
+        };
+        let mut logs = vec![venue.clone()];
+        logs.extend(debits(PRICE, PRICE));
+        let full = run(&logs);
+        assert_eq!(full["address"], BUYER);
+        assert_eq!(full["method"], "sharedCredits");
+        assert_eq!(full["payment"], "Credits (20 MANA equivalent)");
+        assert!(full.get("funding").is_none() && full.get("source").is_none());
+        let mut mixed = vec![venue.clone()];
+        mixed.extend(debits(PRICE, PRICE / 4));
+        let split = run(&mixed);
+        assert_eq!(split["method"], "sharedCreditsWithMana");
+        assert_eq!(split["payment"], "Credits (5 MANA equivalent) + 15 MANA");
+        let mut overdrawn = logs.clone();
+        overdrawn[2].data = format!("0x{:064x}{PRICE:064x}", PRICE - 1);
+        let mut mismatched = mixed.clone();
+        mismatched[1] = logs[1].clone();
+        let mut different = logs.clone();
+        different[1].topics[1] = format!("0x{:064x}", 7);
+        let mut spoofed = logs.clone();
+        spoofed[2].address = BUYER.to_owned();
+        let mut duplicate = logs.clone();
+        duplicate.push(venue);
+        for bad in [
+            &logs[..1],
+            &logs[..2],
+            &mismatched,
+            &overdrawn,
+            &different,
+            &spoofed,
+            &duplicate,
+        ] {
+            let data = run(bad);
+            assert_eq!(data["method"], "unknown");
+            assert!(data.get("address").is_none());
+        }
+        let mut conflicting = logs.clone();
+        let other = super::super::tests::config();
+        conflicting.push(log(4, other.manager.as_deref().unwrap(), &[], "0x"));
+        let mut ambiguous = f.clone();
+        funding(&other, NET, &mut ambiguous, &conflicting, false);
+        assert_eq!(ambiguous.facts["method"], "unknown");
+        assert!(ambiguous.facts.get("address").is_none());
+        let mut direct = f.clone();
+        direct.facts["payer"] = json!(BUYER);
+        funding(&s, NET, &mut direct, &logs[..1], false);
+        assert_eq!(direct.facts["payment"], "20 MANA");
+        assert_eq!(direct.facts["address"], BUYER);
+    }
+
+    #[tokio::test]
+    async fn a_shared_manager_prefers_the_matching_local_ledger() {
+        use super::super::shared_credits::fixtures::*;
+        let Some(db) = crate::test_db::OwnDatabase::create("shop_local_manager").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let mut s = super::super::tests::config();
+        std::sync::Arc::get_mut(&mut s).unwrap().manager = Some(MANAGER.into());
+        let at = Utc::now().timestamp();
+        super::super::ledger::start(pool, false, at - 300, 0)
+            .await
+            .unwrap();
+        let mut logs = vec![log(
+            1,
+            "0xe38ef22abe871513555cba89adfe45ab4f548ada",
+            &[trade_events::TOPIC_TRADED.to_string()],
+            "0x",
+        )];
+        logs.extend(debits(PRICE, PRICE / 4));
+        let hash = format!("0x{:064x}", 42);
+        let salt = usage::decode_log(&logs[1]).unwrap().salt;
+        let mut f = bought(1);
+        f.kind = "trade".into();
+        f.facts = json!({"network":"matic","sourceKind":"sale","payer":MANAGER,"settled":true,
+            "gross":PRICE.to_string(),"primary":true,"currency":listings::mana_token(137),
+            "hash":hash,"block":42,"window":at,"lines":[{"contract":BUYER,"item":"42","label":"Wearable"}]});
+        let mut external = f.clone();
+        receipt_funding(pool, &s, NET, &mut external, &logs)
+            .await
+            .unwrap();
+        assert_eq!(external.facts["method"], "sharedCreditsWithMana");
+        assert!(external.facts.get("funding").is_none());
+        sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at,source) VALUES($1,$2,70,$3::text::numeric,'consumed',now(),'mobile')")
+            .bind(&salt).bind(BUYER).bind((PRICE/4).to_string()).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO credits.authorization_lines(authorization_id,position,quoted_cents,charged_cents,sale_kind,asset_kind,asset_chain_id,asset_contract,asset_item_id)
+            VALUES($1,0,70,70,'primary_mint','wearable',137,$2,42)")
+            .bind(&salt).bind(BUYER).execute(pool).await.unwrap();
+        receipt_funding(pool, &s, NET, &mut f, &logs).await.unwrap();
+        assert_eq!(f.facts["method"], "unknown");
+        assert_eq!(f.facts["funding"]["salts"], json!([salt]));
+        let e = Event {
+            identity: "shared-local".into(),
+            kind: "sale".into(),
+            occurred: at,
+            due: at,
+            data: f.facts,
+            batch: None,
+        };
+        admit(pool, &s, &e).await.unwrap();
+        sqlx::query("INSERT INTO credits.usages(chain_id,block_number,log_index,contract,tx_hash,sender,credit_id,salt,credit_value,credit_expires_at,value_wei)
+            VALUES(137,42,2,$1,$2,$3,$4,$4,7,12345678,$5::text::numeric)")
+            .bind(MANAGER).bind(&hash).bind(BUYER).bind(&salt).bind((PRICE/4).to_string()).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO credits.usage_settlements(chain_id,block_number,log_index,authorization_id,address,kind,value_wei,debited_credits,tx_ref)
+            VALUES(137,42,2,$1,$2,'purchase',$3::text::numeric,7,$4)")
+            .bind(&salt).bind(BUYER).bind((PRICE/4).to_string()).bind(&hash).execute(pool).await.unwrap();
+        resolve(pool, &s).await.unwrap();
+        let data: Value = sqlx::query_scalar(
+            "SELECT data FROM credits.shop_activity WHERE identity='shared-local'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(data["payment"], "7 Credits + 15 MANA");
+        assert_eq!(data["address"], BUYER);
+        assert_eq!(data["source"], "mobile");
+        db.drop().await;
     }
 
     #[test]
@@ -2012,7 +2258,7 @@ mod tests {
             assert_eq!(f.facts["broker"], true);
             f.facts["direct"] = json!(true);
             label_lines(net, &mut f);
-            funding(&s, net, &mut f, &[]);
+            funding(&s, net, &mut f, &[], false);
             let e = Event {
                 identity: format!("sale:1:{hash}:0"),
                 kind: "sale".into(),
@@ -2246,7 +2492,7 @@ mod store_replay {
         let mut settings = super::super::tests::config();
         std::sync::Arc::get_mut(&mut settings).unwrap().manager = Some(FOREIGN.to_owned());
         candidate.facts["currency"] = json!(listings::mana_token(137));
-        funding(&settings, ChainNet::Matic, &mut candidate, &[log]);
+        funding(&settings, ChainNet::Matic, &mut candidate, &[log], false);
         assert_eq!(candidate.facts["address"], BUYER);
         assert_eq!(candidate.facts["method"], "MANA");
         db.drop().await;
@@ -2270,7 +2516,7 @@ mod store_replay {
         };
         let mut settings = super::super::tests::config();
         std::sync::Arc::get_mut(&mut settings).unwrap().manager = Some(FOREIGN.to_owned());
-        funding(&settings, ChainNet::Matic, &mut f, &[]);
+        funding(&settings, ChainNet::Matic, &mut f, &[], false);
         assert_eq!(f.facts["method"], "unknown");
         assert!(f.facts["address"].is_null());
     }

@@ -24,6 +24,8 @@ import { openGiftPicker } from '../gifting/GiftPicker'
 import { useGiftingAvailable } from '../gifting/useGifting'
 import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
+import { openWebShop } from '../shop/whereShopOpens'
+import { confirmOpenLink } from '../chat/chatLinkPrompts'
 
 const AVATAR_WAIT_MS = 5000
 
@@ -41,11 +43,14 @@ export function Passport({
   onClose,
   onDirtyChange,
   discarded,
-  initialTab
+  initialTab,
+  initialBadge
 }: {
   userId: string
   /** The tab the passport opens on; Overview without it. */
   initialTab?: PassportTab
+  /** The badge the Badges tab opens on; its first badge without it. */
+  initialBadge?: string
   onClose: () => void
   onDirtyChange?: (dirty: boolean) => void
   /** Set when the player closed with "Discard": the name colour is dropped with the form edits. */
@@ -113,6 +118,18 @@ export function Passport({
       if (opening === 'unavailable' && topPopupOrder() === top) shopItem(urn, kind)
     })
   }
+  // EXPLORE THE SHOP, on a Creations tab with nothing to show: the Shop in the passport's place where the session
+  // opens it here, else the web Shop in a new tab, the passport staying.
+  const showShop = useRef(session.shop.show)
+  showShop.current = session.shop.show
+  const exploreShop = (): void => {
+    if (showShop.current == null) return openWebShop()
+    leaveFor(showShop, (show) => show())
+  }
+  // GO TO GALLERY, on your own Photos tab with nothing to show: the Gallery page in the passport's place.
+  const showGallery = useRef<(() => void) | undefined>(session.gallery.show)
+  showGallery.current = session.gallery.show
+  const openGallery = (): void => leaveFor(showGallery, (show) => show())
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
@@ -202,7 +219,10 @@ export function Passport({
       onPlayEmote={look != null ? playPassportEmote : undefined}
       onShopItem={openShopItem != null ? shopItem : undefined}
       onBuyItem={openShopItem != null && buyShopItem != null ? buyItem : undefined}
+      onExploreShop={exploreShop}
+      onOpenGallery={isSelf ? openGallery : undefined}
       initialTab={initialTab}
+      initialBadge={initialBadge}
       onDirtyChange={reportDirty}
       editing={
         isSelf && session.profile.data != null
@@ -234,6 +254,7 @@ export function Passport({
       onUnblock={() => void confirmUnblock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('unblock', userId))}
       onBlock={() => void confirmBlock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('block', userId))}
       onReport={() => void reportUser(session.profile.data?.address, userId, session.openExternalUrl)}
+      onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)}
       onJump={
         !isSelf && canJumpToFriend(session.friends, userId)
           ? (a) => void jumpToFriend(session.map, a, 'passport').then((to) => to != null && onClose())
@@ -279,8 +300,8 @@ const confirmDiscardEdits = (): Promise<boolean> =>
     cancelLabel: 'Keep editing'
   })
 
-/** Open a user's full-screen passport as a popup, on `tab` when given. */
-export function openPassport(userId: string, tab?: PassportTab): () => void {
+/** Open a user's full-screen passport as a popup, on `tab` when given, and with Badges at `badge` when given. */
+export function openPassport(userId: string, tab?: PassportTab, badge?: string): () => void {
   // Unsaved edits, kept current by the passport. A stray click on the scrim is refused outright;
   // a deliberate close — the ×, or the Escape/Cancel action, which the popup layer routes through
   // the same guard — asks first.
@@ -292,6 +313,7 @@ export function openPassport(userId: string, tab?: PassportTab): () => void {
       <Passport
         userId={userId}
         initialTab={tab}
+        initialBadge={badge}
         onClose={close}
         discarded={discarded}
         onDirtyChange={(d) => {

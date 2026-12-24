@@ -108,7 +108,38 @@ impl Upstream {
         })
     }
 
-    async fn read(&self, request: reqwest::RequestBuilder) -> Result<Option<Value>, Unavailable> {
+    async fn read(
+        &self,
+        endpoint: &'static str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<Option<Value>, Unavailable> {
+        self.read_with(endpoint, request, Ok).await
+    }
+
+    async fn read_with<T>(
+        &self,
+        endpoint: &'static str,
+        request: reqwest::RequestBuilder,
+        decode: impl FnOnce(Value) -> Result<T, Unavailable>,
+    ) -> Result<Option<T>, Unavailable> {
+        let timer = crate::metrics::Timer::start(crate::metrics::UPSTREAM, endpoint);
+        let mut failure = "network_error";
+        let result = Self::fetch(request, &mut failure)
+            .await
+            .and_then(|answer| answer.map(decode).transpose());
+        let outcome = match &result {
+            Ok(Some(_)) => "ok",
+            Ok(None) => "not_found",
+            Err(_) => failure,
+        };
+        timer.finish(outcome);
+        result
+    }
+
+    async fn fetch(
+        request: reqwest::RequestBuilder,
+        failure: &mut &'static str,
+    ) -> Result<Option<Value>, Unavailable> {
         let response = request
             .send()
             .await
@@ -116,7 +147,23 @@ impl Upstream {
         let status = response.status();
         let body = dcl_http::read_body_capped(response, MAX_BODY)
             .await
-            .map_err(|e| Unavailable(e.to_string()))?;
+            .map_err(|e| {
+                *failure = match e.downcast_ref::<reqwest::Error>() {
+                    Some(error) if error.is_timeout() => "timeout",
+                    Some(_) => "network_error",
+                    None => "response_too_large",
+                };
+                Unavailable(e.to_string())
+            })?;
+        *failure = if status.is_client_error() {
+            "http_4xx"
+        } else if status.is_server_error() {
+            "http_5xx"
+        } else if status.is_redirection() {
+            "http_3xx"
+        } else {
+            "invalid_body"
+        };
         // A 400 refuses the name or address asked about (a World name the worlds server does
         // not accept): nothing there, which every caller reads as no scene or no grant.
         if matches!(
@@ -150,6 +197,7 @@ impl Upstream {
         let url = format!("{}/entities/active", self.urls.content);
         let answer = self
             .read(
+                "active_entities",
                 self.http
                     .post(url)
                     .json(&json!({ "pointers": [parcel.to_string()] })),
@@ -174,6 +222,7 @@ impl Upstream {
         let url = format!("{}/world/{}/scenes", self.urls.worlds, segment(world));
         let answer = self
             .read(
+                "world_scenes",
                 self.http
                     .post(url)
                     .json(&json!({ "coordinates": [parcel.to_string()] })),
@@ -204,7 +253,7 @@ impl Upstream {
     /// `GET <worlds>/world/{name}/permissions`: the owner and the deployment grants.
     pub async fn world_permissions(&self, world: &str) -> Result<WorldPermissions, Unavailable> {
         let url = format!("{}/world/{}/permissions", self.urls.worlds, segment(world));
-        let Some(answer) = self.read(self.http.get(url)).await? else {
+        let Some(answer) = self.read("world_permissions", self.http.get(url)).await? else {
             return Ok(WorldPermissions::default());
         };
         Ok(parse_world_permissions(&answer))
@@ -242,7 +291,10 @@ impl Upstream {
                 ("limit", PAGE.to_string()),
                 ("offset", offset.to_string()),
             ];
-            let Some(answer) = self.read(self.http.get(with_query(&url, &query)?)).await? else {
+            let Some(answer) = self
+                .read("granted_parcels", self.http.get(with_query(&url, &query)?))
+                .await?
+            else {
                 break;
             };
             let page: Vec<Parcel> = answer
@@ -283,11 +335,12 @@ impl Upstream {
             parcel.x,
             parcel.y
         );
-        match self.read(self.http.get(url)).await? {
-            None => Ok(LandFlags::default()),
-            Some(answer) => serde_json::from_value(answer)
-                .map_err(|e| Unavailable(format!("unreadable LAND rights: {e}"))),
-        }
+        self.read_with("land_flags", self.http.get(url), |answer| {
+            serde_json::from_value(answer)
+                .map_err(|e| Unavailable(format!("unreadable LAND rights: {e}")))
+        })
+        .await
+        .map(Option::unwrap_or_default)
     }
 }
 

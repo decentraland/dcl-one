@@ -4,11 +4,11 @@
 // separate processes. The signed-in identity's key stays here: the app asks for the public
 // identity and for signatures, and never reads the origin's localStorage itself.
 import { exitUrl } from '../host'
-import { authLoginUrl, isLoginMethod, authReturnUrl, storeTabLogin } from '@explorer-core/features/auth/sso'
+import { authLoginUrl, isLoginMethod, authReturnUrl } from '@explorer-core/features/auth/sso'
 import { ANALYTICS_SESSION_PARAM, ANON_USER_ID_PARAM, dropAttributionParams } from '@explorer-core/lib/analytics'
 import { AUTH_RETURN_PARAM } from '@explorer-core/features/auth/sso'
 import { migratePrefs } from '@explorer-core/lib/prefs'
-import { request } from './login'
+import { holdWalletLogin, request } from './login'
 import { shellResponse } from '@explorer-core/lib/shellReply'
 import { signInPageMissing, walletLoginErrorCode, walletSignIn } from '@explorer-core/shell/walletLogin'
 import { onInWorld } from '@explorer-core/shell/googleTag'
@@ -27,9 +27,12 @@ if (outOfScope) location.replace(location.pathname + '/' + location.search + loc
 // return lands with everything the entry had.
 const entryUrl = location.href
 
+// Discard any delegation left by an earlier preview without reading it.
+sessionStorage.removeItem('dcl-tab-sign-in')
+
 let frame: HTMLIFrameElement | null = null
 let mounting = false
-// Set by the app's sign-out, its return to the lobby and a sign-in made on this page: the old app's
+// Set by the app's sign-out and its return to the lobby: the old app's
 // URL sync must not write its place back before the reload.
 let leaving = false
 // A sign-in is being started: a second request waits for its answer.
@@ -40,7 +43,7 @@ function mount(): void {
   // the app can't read localStorage, so hand it whatever an earlier version kept there first
   void migratePrefs()
     .catch((e: unknown) => console.warn('[shell] could not move stored preferences:', e))
-    .then(mountApp)
+    .then(() => mountApp())
 }
 
 // Segment's anonymous id for this browser, the cookie decentraland.org's pages set: the app
@@ -57,11 +60,10 @@ function segmentAnonymousId(): string | null {
 
 const ANALYTICS_SESSION_KEY = 'dcl-analytics-session'
 
-function mountApp(): void {
+function mountApp(resumed = sessionStorage.getItem(ANALYTICS_SESSION_KEY)): void {
   const f = document.createElement('iframe')
   const q = new URLSearchParams(location.search)
   // the return from the sign-in redirect continues the analytics session the app left with
-  const resumed = sessionStorage.getItem(ANALYTICS_SESSION_KEY)
   sessionStorage.removeItem(ANALYTICS_SESSION_KEY)
   if (resumed) q.set(ANALYTICS_SESSION_PARAM, resumed)
   const anonymous = segmentAnonymousId()
@@ -112,7 +114,7 @@ addEventListener('message', async (e: MessageEvent) => {
     // sign-in: the same-origin auth site, returning here. An origin without that page (a build on the
     // package CDN, as a pull request's preview is) would leave for a 404, and the identity the auth
     // site keeps is its own origin's: there the browser wallet signs in on this page, which keeps the
-    // identity for this tab and loads again as the auth site's return does. The app hears only of a
+    // identity in memory and mounts a fresh app frame. The old app hears only of a
     // failure, which the wallet's silence is too (walletSignIn gives up on it).
     case 'bevy-shell:auth-login': {
       if (signingIn) break
@@ -121,7 +123,12 @@ addEventListener('message', async (e: MessageEvent) => {
       const here = await signInPageMissing()
       if (here) {
         try {
-          storeTabLogin(await walletSignIn(loginMethod))
+          const identity = await walletSignIn(loginMethod)
+          if (leaving || frame !== f) {
+            signingIn = false
+            break
+          }
+          holdWalletLogin(identity)
         } catch (error) {
           signingIn = false
           f.contentWindow?.postMessage({ type: 'bevy-shell:auth-login-failed', code: walletLoginErrorCode(error) }, location.origin)
@@ -129,12 +136,13 @@ addEventListener('message', async (e: MessageEvent) => {
         }
       }
       signingIn = false
-      if (typeof m.session === 'string') sessionStorage.setItem(ANALYTICS_SESSION_KEY, m.session)
       if (here) {
-        leaving = true
+        frame = null
+        f.remove()
         history.replaceState(null, '', authReturnUrl(entryUrl))
-        reloadPage()
+        mountApp(typeof m.session === 'string' ? m.session : null)
       } else {
+        if (typeof m.session === 'string') sessionStorage.setItem(ANALYTICS_SESSION_KEY, m.session)
         openPage(authLoginUrl(authReturnUrl(entryUrl), undefined, loginMethod))
       }
       break

@@ -53,7 +53,7 @@ use super::http::err_json;
 use crate::Address;
 use crate::explore::MirrorSource;
 use crate::http::{Outbound, read_body_capped};
-use crate::jobs::{Fence, FenceError, Jobs, PeriodicCfg, check_fence};
+use crate::jobs::{Fence, FenceError, check_fence};
 
 /// Upstream clamps `limit` to 100.
 pub const PAGE: i64 = 100;
@@ -645,54 +645,6 @@ pub async fn refuse_mirrored_writes(
             }
         }
     }
-}
-
-/// Attaches the periodic, leased mirror job (`COMMUNITIES_MIRROR_UPSTREAM`):
-/// the first pass right away (jittered), then every interval, backing off
-/// to an hour after a failed pass.
-/// A deactivated community closes the worlds listing it (`state`'s hook).
-pub fn spawn_job(state: SharedState, client: Outbound, cfg: MirrorConfig, jobs: &Jobs) {
-    let pool = state.pool.clone();
-    tracing::info!(
-        upstream = cfg.source.base(),
-        interval_secs = cfg.interval.as_secs(),
-        "communities: mirroring from upstream"
-    );
-    let periodic = PeriodicCfg::every(cfg.interval)
-        .with_jitter(Duration::from_secs(30))
-        .with_error_backoff(Duration::from_secs(3600));
-    jobs.spawn_periodic_leased("communities-mirror", periodic, move |ctx| {
-        let (client, pool, cfg, state) = (client.clone(), pool.clone(), cfg.clone(), state.clone());
-        async move {
-            let grace = cfg.interval.saturating_mul(2);
-            let out =
-                run_pass_fenced(&client, &pool, &cfg, grace, &ctx.cancel, ctx.fence()).await?;
-            for id in &out.deactivated_ids {
-                state.community_closed_to_worlds(crate::shared::identity::CommunityId::from_uuid(
-                    *id,
-                ));
-            }
-            ctx.progress(format!(
-                "upserted {} deactivated {} failed_pages {} complete {}",
-                out.upserted, out.deactivated, out.failed_pages, out.complete
-            ));
-            tracing::info!(?out, "communities mirrored from upstream");
-            if pass_failed(&out) {
-                anyhow::bail!(
-                    "communities pass incomplete: {} failed pages",
-                    out.failed_pages
-                );
-            }
-            Ok(())
-        }
-    });
-}
-
-/// A pass the periodic job reports as an error: it skipped a page or stopped
-/// at the offset ceiling. A resumed pass that fetched every page it asked for
-/// is incomplete only for want of proof, and a cancelled one was stopped.
-fn pass_failed(out: &PassOutcome) -> bool {
-    !out.fetched_all && !out.cancelled
 }
 
 #[allow(

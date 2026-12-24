@@ -530,9 +530,9 @@ pub struct State {
     pub file_deadline: std::time::Duration,
     /// The request budgets per source, signer and route ([`limits`]).
     pub limits: limits::Limits,
-    /// The write switch the `builder-terms-forward` job last saw.
+    /// The write switch the terms delivery handler last saw.
     pub(crate) terms_forward_gate: PassGate,
-    /// The write switch the `builder-validation-requests` job last saw.
+    /// The write switch the `builder-validation-requests` handler last saw.
     pub(crate) validation_sweep_gate: PassGate,
 }
 
@@ -566,11 +566,18 @@ impl State {
         content_sync: Arc<crate::content::SyncStatus>,
         settings: Settings,
     ) -> anyhow::Result<Self> {
-        let notices = curation::slack::Notices::new(settings.slack.clone(), settings.links.clone());
+        let content = blobs.clone();
         let blobs = blobs
             .item_files()
             .cloned()
             .context("the builder keeps its files in the blob store's item-files tree")?;
+        let notices = curation::slack::Notices::new(
+            settings.slack.clone(),
+            settings.links.clone(),
+            pool.clone(),
+            blobs.clone(),
+            settings.validator_secret.is_some(),
+        );
         let mut limits = limits::Limits::default();
         limits.node_bytes = settings.unpublished_max_bytes.unwrap_or(limits.node_bytes);
         limits.node_files = settings.unpublished_max_files.unwrap_or(limits.node_files);
@@ -585,6 +592,7 @@ impl State {
         }
         Ok(Self {
             items: ItemsComponent::new(pool.clone(), blobs)
+                .with_content(content)
                 .with_denylist(denylist.clone())
                 .with_network(settings.network),
             market,
@@ -610,31 +618,31 @@ impl State {
             ),
             file_deadline: items::upload::DEADLINE,
             limits,
-            terms_forward_gate: PassGate::new("builder-terms-forward"),
+            terms_forward_gate: PassGate::new(terms::FORWARD),
             validation_sweep_gate: PassGate::new("builder-validation-requests"),
         })
     }
 
-    /// Registers the builder's leased jobs: the terms forward every minute
-    /// ([`terms::forward_due`]) and the validation requests' sweep every ten
-    /// minutes ([`validator::sweep`]).
+    /// Register warehouse retries with the delivery dispatcher and run
+    /// the validation request sweep through expiry dispatch every ten minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        if self.settings.warehouse.is_some() && self.settings.writes_enabled {
+        // Do not hold either lease on a read-only replica.
+        if !self.settings.writes_enabled {
+            return;
+        }
+        if self.settings.warehouse.is_some() {
             let state = self.clone();
-            jobs.spawn_periodic_leased(
-                "builder-terms-forward",
-                PeriodicCfg::every(Duration::from_secs(60)),
-                move |_ctx| {
+            jobs.register_delivery_with_delay(
+                terms::FORWARD,
+                PeriodicCfg::every(terms::ACTIVE_INTERVAL).with_wake(terms::FORWARD),
+                move |ctx| {
                     let state = state.clone();
-                    async move {
-                        terms::forward_due(&state).await?;
-                        Ok(())
-                    }
+                    async move { terms::dispatch(&state, || ctx.is_cancelled()).await }
                 },
             );
         }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "builder-validation-requests",
             PeriodicCfg::every(Duration::from_secs(600)),
             move |_ctx| {
@@ -784,6 +792,16 @@ fn api_routes() -> Router<SharedState> {
             "/v1/validator/claims/{id}/lease",
             post(handlers::validator::lease)
                 .layer(DefaultBodyLimit::max(handlers::validator::SMALL_BODY)),
+        )
+        .route(
+            "/v1/validator/claims/{id}/pictures",
+            post(handlers::validator::picture)
+                .layer(DefaultBodyLimit::max(handlers::validator::PICTURE_BODY)),
+        )
+        .route(
+            "/v1/collections/{id}/pictures/{hash}",
+            get(handlers::storage::get_validation_picture)
+                .head(handlers::storage::get_validation_picture),
         )
         .route(
             "/v1/collections/{id}/validations",

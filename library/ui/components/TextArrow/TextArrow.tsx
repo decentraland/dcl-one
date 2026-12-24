@@ -1,4 +1,4 @@
-import type { ElementType } from 'react'
+import type { ComponentPropsWithRef, ElementType } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../foundations/icons/general'
 import type { PolymorphicLinkProps } from '../../link.helpers'
 import styles from './TextArrow.module.css'
@@ -8,6 +8,7 @@ export type TextArrowProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
   {
     /** The link's text and accessible name ("See all", "Back"); `sm` sets it in capitals. */
     label: string
+    ref?: ComponentPropsWithRef<C>['ref']
     /** `end` puts the chevron after the label ("See all ›"), `start` before it ("‹ Back"). */
     arrow?: 'end' | 'start'
     size?: 'sm' | 'lg'
@@ -18,7 +19,11 @@ export type TextArrowProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
   }
 >
 
-/** A text link with a chevron, for a section's "See all" or a page's "Back". */
+/**
+ * A text link with a chevron, for a section's "See all" or a page's "Back". With `as="button"` it is a button of
+ * the same look, for a "View all" that changes the page it is on: `type="button"` unless the caller passes another,
+ * so it never submits a form by default.
+ */
 export function TextArrow<C extends ElementType = 'a'>({
   as,
   label,
@@ -35,6 +40,7 @@ export function TextArrow<C extends ElementType = 'a'>({
   const Chevron = arrow === 'start' ? GeneralLeftArrow : GeneralRightArrow
   return (
     <Link
+      {...(as === 'button' ? { type: 'button' } : undefined)}
       {...rest}
       dangerouslySetInnerHTML={undefined}
       className={[styles.root, className].filter(Boolean).join(' ')}

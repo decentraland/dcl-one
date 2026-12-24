@@ -20,12 +20,16 @@ use uuid::Uuid;
 mod recovery;
 pub use recovery::RecoveryFailure;
 #[cfg(test)]
+mod population_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 pub(crate) const PUBLIC_TTL: Duration = Duration::from_secs(90);
 pub(crate) const ADMISSION_TTL: Duration = Duration::from_secs(5);
 const AUTHORITATIVE_SERVER_IDENTITY: &str = "authoritative-server";
 
+/// The LiveKit World rooms and players [`Presence::comms_stats`] reads.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub struct CommsStats {
     pub rooms: i64,
@@ -76,6 +80,65 @@ impl Scope {
                     .is_some_and(|tail| tail.is_empty() || tail.starts_with('-'))
             })
         })
+    }
+}
+
+/// Complete reads and exact-room checks keep the global fence. Each World
+/// checks one bucket, so a collision can only force an extra refresh. No
+/// event name is retained, even if the room never appears in an inventory.
+#[derive(Clone)]
+struct UnseenRooms {
+    all: u64,
+    worlds: [u64; 256],
+}
+
+impl Default for UnseenRooms {
+    fn default() -> Self {
+        Self {
+            all: 0,
+            worlds: [0; 256],
+        }
+    }
+}
+
+impl UnseenRooms {
+    fn bucket(world: &str) -> usize {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        world.hash(&mut hasher);
+        usize::from(hasher.finish().to_le_bytes()[0])
+    }
+
+    fn generation(&self, scope: Option<&Scope>) -> u64 {
+        match scope {
+            Some(Scope::Lobby(world) | Scope::Scenes(world)) => self.worlds[Self::bucket(world)],
+            Some(Scope::Room(_)) | None => self.all,
+        }
+    }
+
+    fn invalidate(&mut self, room: &str) {
+        self.all = self.all.wrapping_add(1);
+        let bucket = if let Some((world, _)) = crate::rooms::decode_world_scene_room(room) {
+            Some(Self::bucket(world.key()))
+        } else if let Some(raw) = room.strip_prefix(crate::rooms::WORLD_ROOM_PREFIX)
+            // A hyphen can separate a legacy World and scene ID, even when
+            // the whole suffix is also a valid lobby name.
+            && !raw.contains('-')
+            && let Ok(world) = crate::world_identity::WorldName::parse(raw)
+            && raw == world.key()
+        {
+            Some(Self::bucket(raw))
+        } else {
+            None
+        };
+        if let Some(index) = bucket {
+            self.worlds[index] = self.worlds[index].wrapping_add(1);
+        } else {
+            // Legacy and undecodable names may match more than one World.
+            for generation in &mut self.worlds {
+                *generation = generation.wrapping_add(1);
+            }
+        }
     }
 }
 
@@ -138,7 +201,7 @@ struct Complete {
     /// Relevant rooms left out because this node refuses their names.
     refused: Vec<String>,
     observed: Option<Observation>,
-    unknown_generation: u64,
+    unseen: UnseenRooms,
 }
 impl Complete {
     fn uncertain_for(&self, scope: &Scope) -> bool {
@@ -345,7 +408,7 @@ struct AdmissionSample {
 struct StateData {
     complete: Arc<Complete>,
     generations: HashMap<String, u64>,
-    unknown_generation: u64,
+    unseen: UnseenRooms,
     admission: HashMap<Scope, AdmissionSample>,
 }
 
@@ -357,16 +420,12 @@ pub struct Presence {
     admission_flight: tokio::sync::Semaphore,
     waiters: tokio::sync::Semaphore,
     dirty: tokio::sync::Notify,
-    // Social's online view: World room events and every read's World participants.
-    topology: std::sync::OnceLock<Arc<crate::topology::Topology>>,
-    // The World participants the background read in flight has listed so far.
-    partial: Mutex<Option<PartialRead>>,
+    // The population view: the one answer to who is in a World, for the public routes.
+    population: std::sync::OnceLock<Arc<crate::population::View>>,
     // Listed rooms the last background read found no node answering for.
     unanswered: Mutex<Vec<crate::shared::livekit::OccupancyRoom>>,
 }
 
-/// A read's start and the `(sid, identity)` World participants it has listed.
-type PartialRead = (Instant, Vec<(String, String)>);
 impl Default for Presence {
     fn default() -> Self {
         Self {
@@ -376,8 +435,7 @@ impl Default for Presence {
             admission_flight: tokio::sync::Semaphore::new(1),
             waiters: tokio::sync::Semaphore::new(64),
             dirty: tokio::sync::Notify::new(),
-            topology: std::sync::OnceLock::new(),
-            partial: Mutex::new(None),
+            population: std::sync::OnceLock::new(),
             unanswered: Mutex::new(Vec::new()),
         }
     }
@@ -392,8 +450,7 @@ impl Presence {
         Self::default()
     }
 
-    /// Bounded invalidation: unseen rooms bump one epoch rather than allocating
-    /// attacker-controlled event keys. Known rooms retain independent generations.
+    /// Known rooms retain independent generations.
     /// A name that can never classify as relevant (island, voice chat) is never
     /// counted, so its events leave every occupancy read valid.
     pub fn invalidate_room(&self, room: &str) {
@@ -401,7 +458,7 @@ impl Presence {
         if let Some(generation) = state.generations.get_mut(room) {
             *generation = generation.wrapping_add(1);
         } else if crate::rooms::may_classify_relevant(room) {
-            state.unknown_generation = state.unknown_generation.wrapping_add(1);
+            state.unseen.invalidate(room);
         } else {
             return;
         }
@@ -409,47 +466,36 @@ impl Presence {
         self.dirty.notify_one();
     }
 
-    /// Feeds World room events and every complete observation's World participants
-    /// to `topology` (once).
-    pub fn attach_topology(&self, topology: Arc<crate::topology::Topology>) {
-        if self.topology.set(topology).is_ok() {
-            let complete = self.complete();
-            if let Some(observed) = &complete.observed {
-                self.observe_world(&complete.rooms, observed.mono, true);
-            }
-        }
+    /// Gives the public World routes (`/live-data`, `/wallet/{w}/connected-world`) and
+    /// the `/worlds/status` comms block the population view to read (once). Without one
+    /// they answer as unavailable.
+    pub fn attach_population(&self, population: Arc<crate::population::View>) -> bool {
+        self.population.set(population).is_ok()
     }
 
-    /// One verified World join or leave, from this replica's webhook or another's.
-    /// Genesis presence comes from Pulse islands, so other rooms are ignored.
+    /// The current population, unless the view is missing, `Unavailable`, or holds only
+    /// what Pulse published before its first member pass (`as_of() == 0`: no members were
+    /// ever taken, so an empty view says nothing about who is online).
+    fn population(&self) -> Result<Arc<crate::population::Population>, PresenceUnavailable> {
+        let population = self.population.get().ok_or(PresenceUnavailable)?.read();
+        if !population.is_known() {
+            return Err(PresenceUnavailable);
+        }
+        Ok(population)
+    }
+
+    /// One verified join or leave, from this replica's webhook or another's. The event
+    /// invalidates the room's occupancy read; it says nothing about who is online, which
+    /// only the population view answers.
     pub fn apply_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent) {
-        use crate::protocol::bus::room_events::{RoomEventKind, RoomType};
-        let joined = match RoomEventKind::try_from(event.kind) {
-            Ok(RoomEventKind::Joined) => true,
-            Ok(RoomEventKind::Left) => false,
-            _ => return,
-        };
-        self.invalidate_room(&event.room);
-        let Some(topology) = self.topology.get() else {
+        use crate::protocol::bus::room_events::RoomEventKind;
+        if !matches!(
+            RoomEventKind::try_from(event.kind),
+            Ok(RoomEventKind::Joined | RoomEventKind::Left)
+        ) {
             return;
-        };
-        if event.room_type == RoomType::World as i32 && counts_as_player(&event.identity) {
-            topology.apply_world_event(&event.participant_sid, &event.identity, joined);
         }
-    }
-
-    /// A complete read of every World room that started at `started`.
-    fn observe_world(&self, rooms: &[RecoveredRoom], started: Instant, complete: bool) {
-        let Some(topology) = self.topology.get() else {
-            return;
-        };
-        let participants = rooms
-            .iter()
-            .filter(|r| r.is_world && !r.legacy)
-            .flat_map(|r| &r.participants)
-            .filter(|p| counts_as_player(&p.identity))
-            .map(|p| (p.sid.as_str(), p.identity.as_str()));
-        topology.observe_world(started, participants, complete);
+        self.invalidate_room(&event.room);
     }
 
     fn complete(&self) -> Arc<Complete> {
@@ -475,32 +521,32 @@ impl Presence {
             Err(PresenceUnavailable)
         }
     }
-    /// The world of the wallet's latest join. Equal join times, including
-    /// missing timestamps, select the first world in name order.
+    /// The World a wallet is in, from the population view: the wallet is a member (a
+    /// live native Pulse session, matched without case) whose realm is a World.
+    /// Cast, bots, the authoritative host and voice-only participants are not members.
     pub fn get_peer_world(&self, wallet: &str) -> Result<Option<String>, PresenceUnavailable> {
-        let view = self.visible()?;
-        if wallet.eq_ignore_ascii_case(AUTHORITATIVE_SERVER_IDENTITY) {
-            return Ok(None);
-        }
-        Ok(view
-            .rooms
-            .iter()
-            .filter(|room| room.is_world)
-            .flat_map(|room| {
-                room.participants
-                    .iter()
-                    .filter(|p| {
-                        counts_as_player(&p.identity) && p.identity.eq_ignore_ascii_case(wallet)
-                    })
-                    .map(|p| (p.joined_at_ms, std::cmp::Reverse(room.realm.as_str())))
-            })
-            .max()
-            .map(|(_, world)| world.0.to_owned()))
+        Ok(self.population()?.world_of(&wallet.to_lowercase()))
     }
-    pub fn world_counts(&self) -> Vec<(String, i64)> {
+    /// Members per World from the population view, sorted by World name; only Worlds
+    /// with a member appear.
+    pub fn world_realm_counts(&self) -> Result<Vec<(String, i64)>, PresenceUnavailable> {
+        Ok(self
+            .population()?
+            .world_counts()
+            .into_iter()
+            .map(|(world, members)| (world, crate::casts::len_i64(members)))
+            .collect())
+    }
+    // Test inspection of the LiveKit room model that admission and the badge sweeper read.
+    // No answer counts from it: online counts come from the population view.
+
+    /// LiveKit lobby occupancy per World.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn livekit_lobby_counts(&self) -> Vec<(String, i64)> {
         self.visible()
             .map_or_else(|_| Vec::new(), |view| Self::counts_of(&view))
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn counts_of(complete: &Complete) -> Vec<(String, i64)> {
         let mut counts = HashMap::new();
         for room in &complete.rooms {
@@ -512,6 +558,8 @@ impl Presence {
         out.sort();
         out
     }
+    /// LiveKit World rooms with a player, and their distinct players.
+    #[cfg(test)]
     pub fn comms_stats(&self) -> CommsStats {
         let Ok(view) = self.visible() else {
             return CommsStats { rooms: 0, users: 0 };
@@ -530,9 +578,10 @@ impl Presence {
             users: crate::casts::len_i64(identities.len()),
         }
     }
-    /// Public lobby projection only. Admission must use the bounded async API.
-    pub fn world_participant_count(&self, world: &str) -> i64 {
-        self.world_counts()
+    /// LiveKit lobby occupancy of one World.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn livekit_lobby_count(&self, world: &str) -> i64 {
+        self.livekit_lobby_counts()
             .into_iter()
             .find(|(w, _)| w == &world.to_lowercase())
             .map_or(0, |(_, n)| n)
@@ -585,7 +634,7 @@ impl Presence {
         let state = self.state.lock();
         let roster = state.complete.rooms.iter().find(|r| r.name == room)?;
         (roster.observed.fresh(PUBLIC_TTL)
-            && state.complete.unknown_generation == state.unknown_generation
+            && state.complete.unseen.all == state.unseen.all
             && state.generations.get(room) == Some(&roster.generation)
             && roster
                 .participants
@@ -601,9 +650,10 @@ impl Presence {
 
     pub(crate) fn cached_admission(&self, scope: &Scope) -> Option<Arc<AdmissionRoster>> {
         let state = self.state.lock();
+        let generation = state.unseen.generation(Some(scope));
         if let Some(sample) = state.admission.get(scope).filter(|sample| {
             sample.roster.fresh()
-                && sample.unknown_generation == state.unknown_generation
+                && sample.unknown_generation == generation
                 && sample
                     .generations
                     .iter()
@@ -613,7 +663,7 @@ impl Presence {
         }
         let complete = &state.complete;
         let started = complete.started?;
-        if complete.unknown_generation != state.unknown_generation
+        if complete.unseen.generation(Some(scope)) != generation
             || complete.uncertain_for(scope)
             || started.elapsed() >= ADMISSION_TTL
         {
@@ -647,7 +697,7 @@ impl Presence {
             started: Some(Instant::now()),
             refused: vec![],
             observed: Some(Observation::now()),
-            unknown_generation: state.unknown_generation,
+            unseen: state.unseen.clone(),
         });
         state.generations.clear();
         state.admission.clear();
@@ -690,9 +740,6 @@ impl Presence {
         view.started = Some(observed.mono);
         view.observed = Some(observed);
         state.generations.entry(room.into()).or_insert(0);
-        let complete = state.complete.clone();
-        drop(state);
-        self.observe_world(&complete.rooms, Instant::now(), true);
     }
     #[cfg(test)]
     pub(crate) fn peer_joined_with_grant(
@@ -723,11 +770,6 @@ impl Presence {
             if r.name == room {
                 r.participants.retain(|p| p.identity != identity);
             }
-        }
-        let complete = state.complete.clone();
-        drop(state);
-        if complete.observed.is_some() {
-            self.observe_world(&complete.rooms, Instant::now(), true);
         }
     }
 }
@@ -800,14 +842,15 @@ pub struct LiveDataResponse {
 pub async fn live_data(
     State(presence): State<Arc<Presence>>,
 ) -> Result<Json<LiveDataResponse>, ApiError> {
-    // Capture membership and source clock from the same immutable generation.
-    let complete = presence.visible().map_err(unavailable)?;
-    let counts = Presence::counts_of(&complete);
-    let last_updated = complete
-        .observed
-        .as_ref()
-        .ok_or_else(|| unavailable(PresenceUnavailable))?
-        .utc
+    // Capture membership and source clock from the same immutable state.
+    let population = presence.population().map_err(unavailable)?;
+    let counts = population
+        .world_counts()
+        .into_iter()
+        .map(|(world, members)| (world, crate::casts::len_i64(members)))
+        .collect::<Vec<_>>();
+    let last_updated = chrono::DateTime::from_timestamp_millis(population.as_of())
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let total: i64 = counts.iter().map(|(_, c)| c).sum();
     let per_world = counts

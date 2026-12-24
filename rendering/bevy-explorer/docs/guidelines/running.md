@@ -290,6 +290,15 @@ Sidebar entry or Cancel (Escape), which closes any popup, menu page or side pane
 Pulse and LiveKit rooms show one connection button. It changes from **Disconnect**
 to **Connect** when paused, and is disabled when there is no controllable connection.
 
+Remote IK shares a camera-based player limit between foot placement and gaze.
+Use `/ik crowd` to read the limit, whether ranking is active and the number selected
+on the last frame. In preview, set `/ik crowd limit N` or use the Remote IK panel.
+Zero allows all remote players. The nearest N visible remote players qualify,
+including those behind the camera. Players already selected keep IK for an extra
+10% of the limit, rounded up, before fading out. Hidden players take no slots. A player
+enters the ranking once either the foot or head rig is ready. The local player
+always keeps IK.
+
 World and Scene Loading show where the player is and which load stage is active.
 Deployment shows the Sites build serving `/play` and the commit the page's `catalyst` service reports, which is
 this deployment's APIs only behind its own gateway; it reads once each time it is expanded. The Explorer's own build
@@ -347,7 +356,9 @@ State, in every build:
   parcel whose scene refuses the player, a scene or world ban, since that scene is not loaded for
   them (`sceneState:"refused"`, no `sceneHash`, a `warning`); a failed or broken scene ends the
   wait at once with `settled:false` and a `warning` naming its state, and so does a frozen one
-  once its glTFs have loaded; the timeout (60 s by default, at most 300, counted from the command, a
+  once its glTFs have loaded. A scene that has stopped also reports `loadsAgain`: `true` when it
+  failed to download for a reason that may pass, so the lifecycle loads it again later as a new
+  instance while it is required (the `warning` says so), `false` otherwise; the timeout (60 s by default, at most 300, counted from the command, a
   realm change included) answers `settled:false` with a `warning` naming what it waited for; one
   that expires before the teleport request is answered (during a realm change, say) has no
   `sceneHash`. Without `--wait` it answers at once, and `--timeout-seconds` without `--wait` is an
@@ -357,7 +368,7 @@ State, in every build:
   `reloaded`, `sceneHash`, `sceneState`, `ticksWaited`, `renderedFrames`, `settleMs`, `settled`, a
   `hint` that the scene starts from scratch (its counters and scene-UI ids are new), and a
   `warning` when the wait expired or the new instance failed, broke or froze (`the scene is
-  frozen; it will not become ready`), with `settled:false`. A ready scene is `running`: past tick 5 with nothing blocking it (its
+  frozen; it will not become ready`), with `settled:false` and `loadsAgain` as for a teleport. A ready scene is `running`: past tick 5 with nothing blocking it (its
   glTFs loaded), which is when its content replaces its stand-ins and a teleport releases the
   player; until then it is `starting` or `blocked`. A teleport also releases the player onto a
   scene that will load no further (broken, or frozen with its glTFs loaded), which is the scene a
@@ -373,7 +384,8 @@ State, in every build:
   (`state` is `running`), the scene readiness the two `--wait` commands above wait for; a
   teleport's wait also needs the player landed. Every `null` has its reason in `unavailable`. Of
   every scene: counts by load stage (`spawned`, `definition`, `crdt`, `javascript`, `failed`,
-  `running`, `blocked`, `broken`), `gltf`, `preloads`, `texturePreloads`, `current` and
+  `running`, `blocked`, `broken`), `retrying` (the failed scenes whose failure may pass, which the
+  lifecycle loads again if they are still required when their wait is over), `gltf`, `preloads`, `texturePreloads`, `current` and
   `settleWaits` (the `--wait` commands still waiting). The scene's title (`name`), SDK version
   and tick are in `/current_scene_state`, which reads the scene once the player has landed.
   `firstRing` is the latest arrival (`/world_state`'s `arrivals`) whose first ring, the player's
@@ -391,6 +403,21 @@ State, in every build:
   `preview`. Rendered URNs are normalised (lowercase, default wearables included); selected ones
   are as written. The HUD uses `/avatar_state --panel` for a single local-player report.
   It shows the completed model while a replacement loads and explains missing readings.
+- `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start
+  at full rate and return to full rate on leaving preview. With sampling enabled, the
+  remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default
+  the nearest 100 eligible avatars qualify and selected avatars stay through rank 110.
+  The same camera ranking sets the next frame's pose rates. The next 100 rigs
+  run at up to 30 Hz, the following 100 at up to 15 Hz and the rest at up to 8 Hz.
+  Each group keeps its faster rate until it passes its cutoff by 10% (by default
+  through ranks 110, 220 and 330). Use `/ik crowd limit 10` to protect the nearest
+  ten in a close crowd and shift the other cutoffs to 110 and 210. A limit of
+  zero keeps all poses at full rate.
+  Photo mode, cinematic views and active scene texture cameras restore full rate for
+  all avatars without changing the switch. The reply gives the requested switch in
+  `enabled`. For the last completed frame, `active` says whether the camera permits
+  sampling and `held` counts avatars whose pose was held. Movement, transitions and
+  root events continue between samples. Held bones skip events.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;
@@ -433,15 +460,16 @@ State, in every build:
   emote markers and direct messages are left out; `/dm_history` has those.
 - `/time [hours] [speed] [--force] [--resume] [--day-cycle]`: the time of day. Bare, it reports
   `time H:M -> H:M, speed S (elapsed: <seconds since midnight>)`: the time the sky shows. While
-  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
+  the scene the player stands in, or the realm's fixed time, holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
   and a `/time` without `--force` moves the clock, not the sky. With the "Allow overriding
   scene controls" setting on nothing is locked and a time the clock is stopped at here wins
-  until a scene's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
+  until a scene's or a realm's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
   `/time` that sets a time or a speed; `--resume` runs the clock again and hands the sky back.
   `--day-cycle` does the same and also puts the clock at the time the day cycle has reached: the
-  cycle starts at 10:00 with the engine and runs on at its own speed while the clock is stopped
-  or set elsewhere. The minimap's Auto switch sends it when turned on.
-  `/sky_state` adds `timeSource` (`skybox`, `scene` or `clock`), `dayCycleHour` (the cycle's
+  cycle follows UTC, a day every two hours from midnight, while the clock is stopped or set
+  elsewhere. Under `--autopilot` it starts at 10:00 with the engine instead, and under
+  `--test_scenes` it stands at 10:00. The minimap's Auto switch sends it when turned on.
+  `/sky_state` adds `timeSource` (`skybox`, `scene`, `realm` or `clock`), `dayCycleHour` (the cycle's
   time, where `--day-cycle` returns), `sceneLocked` and `overrideAllowed`, the Skybox debug
   section's readings.
 - `/permissions_in_force`: the permissions whose effect acts on the player now, as JSON:
@@ -449,7 +477,8 @@ State, in every build:
   neighbour's included) and `type` (`ForceCamera` while the scene holds the camera,
   `HideAvatarsNametags` while it hides the player's avatar, passport or nametag,
   `SetLocomotion` while it changes or blocks the player's movement). The HUD's permissions
-  popover lists the ones of the scene the player stands in under "In force now".
+  popover lists the ones of the scene the player stands in, and of each running portable, under
+  "In force now".
 - `/voice_state`: the mic (`available`, `enabled`, and `sceneBlocked` while the scene the player
   stands in turns nearby voice off or its room refuses the player) and, in LiveKit builds, each voice room's state
   and the addresses speaking.
@@ -526,10 +555,10 @@ State, in every build:
   variant formats this build takes and those it does not), `manifestCounts` (manifests loaded,
   none, failed, not eligible and pending), `manifests` (each entity's manifest state: scene,
   wearable or emote), `served` (variants downloaded and read from the cache), `loadsByKind`
-  (per scene, wearable and emote: the textures and `.glb` models whose latest read a variant
-  answered, of all such files, each counted once and with variants off too, where `served`
+  (per scene, wearable and emote: the textures and `.glb` models, and on web the audio clips,
+  whose latest read a variant answered, of all such files, each counted once and with variants off too, where `served`
   counts every serve, reloads included), `servedByFormat`
-  (the same per format: `ktx2-bc`, `glb`, and `glb-br` on web), `fallbacks` (files that loaded
+  (the same per format: `ktx2-bc`, `glb`, and `glb-br` and `ogg-mono` on web), `fallbacks` (files that loaded
   their original instead), `fallbacksByFormat` (those whose chosen variant failed, per format)
   and `recentFallbacks` (the last 20, with the file, its entity and the reason).
 - `/scene_topics`: the **Scene messages** debug section's routing, topic-traffic and policy
@@ -753,8 +782,13 @@ Movement:
 
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
-  and its height over it, and whether a tap of the walk key toggled walking on (`walkToggled`) (the
-  debug panel's Locomotion section).
+  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), and, of
+  the last 600 frames a scene's reply moved the player, how many applied a reply from an earlier
+  frame (`reusedReplies`: `[reused, frames]`) and the longest run of them (`longestReusedRun`)
+  (the debug panel's Locomotion section). The run is how many frames late the slowest reply was. A
+  late reply counts as reused on each frame it misses and not on the frame it arrives, so half the
+  frames reused with a longest run of 1 means every reply is a frame late. That depends on the
+  machine's load: on web, read it beside the Scene Loop section's last loop budget.
 - `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
   [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
   `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping
@@ -772,6 +806,19 @@ Movement:
   settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
   replaces fails with `move cancelled` either way. The player removed while it waits fails with
   `the player was removed`.
+- `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]`: walks the player to a
+  Decentraland world point through the movement scene (the controller portable by default), as a
+  scene's `walkPlayerTo` does, stopping within 0.5 m. It replies `arrived at (x, y, z)`, or fails
+  with `walk failed or timed out`. The movement scene applies the active `InputModifier`, which the
+  engine sends it in `AvatarMovementInfo.active_input_modifier`, so a modifier that disables
+  movement fails the walk. `--ignore-input-modifiers` (preview and editor mode only) sends every
+  scene no active input modifier in the broadcasts that carry that walk's target, so the movement
+  scene walks as it would with none; the scene's modifier is untouched and is sent again from the
+  first broadcast without the target, the frame the walk ends. Outside preview and editor mode the
+  flag fails with `--ignore-input-modifiers works only in preview or editor mode` and no walk
+  starts, as a published scene's freeze is not for a player to walk out of; the walk without the
+  flag works in every build. Only the engine's walk takes it: a scene's `walkPlayerTo` request has
+  no such field and always walks with the modifier.
 - `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
   out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
   and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`

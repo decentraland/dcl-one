@@ -22,8 +22,8 @@ pub struct Cli {
     #[arg(long, env = "SCENE_INSIGHTS_BIND", default_value = "0.0.0.0:5000")]
     pub bind: SocketAddr,
 
-    /// Where `/health/live` and `/health/ready` listen, apart from the API, so the API port can
-    /// be open to the gateway alone.
+    /// Internal listener for `/health/live`, `/health/ready` and Prometheus `/metrics`.
+    /// Restrict this port to monitoring and health checks.
     #[arg(
         long,
         env = "SCENE_INSIGHTS_HEALTH_BIND",

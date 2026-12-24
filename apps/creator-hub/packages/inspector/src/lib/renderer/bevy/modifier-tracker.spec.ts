@@ -1,10 +1,9 @@
 import { createModifierTracker } from './modifier-tracker';
 
 /**
- * The modifier tracker remembers whether a multi-select modifier (Shift / Ctrl /
- * Cmd) is held, from key events on BOTH the host and the same-origin engine
- * window — so a viewport pick (which the agent reports without DOM modifiers) can
- * become a multi-select. Driven with fake windows that record listeners.
+ * The modifier tracker reads Shift / Ctrl / Cmd from the same-origin engine window, so a
+ * viewport pick (which the agent reports without DOM modifiers) can become a multi-select.
+ * Driven with a fake window that records listeners.
  */
 describe('createModifierTracker', () => {
   // A minimal fake Window that records listeners and can dispatch to them.
@@ -25,65 +24,63 @@ describe('createModifierTracker', () => {
     };
   }
 
-  let host: ReturnType<typeof fakeWindow>;
+  const NO_KEYS = { shiftKey: false, ctrlKey: false, metaKey: false };
+
   let engine: ReturnType<typeof fakeWindow>;
   let tracker: ReturnType<typeof createModifierTracker>;
 
   beforeEach(() => {
-    host = fakeWindow();
     engine = fakeWindow();
-    tracker = createModifierTracker({
-      hostWindow: host as unknown as Window,
-      engineWindow: engine as unknown as Window,
-    });
+    tracker = createModifierTracker({ engineWindow: engine as unknown as Window });
   });
 
   afterEach(() => tracker.disconnect());
 
-  it('should report multi while Shift is held (keydown → keyup)', () => {
+  it.each(['shiftKey', 'ctrlKey', 'metaKey'])('should count a press with %s as multi', key => {
+    engine.fire('pointerdown', { ...NO_KEYS, button: 0, [key]: true });
+    expect(tracker.isMultiSelect()).toBe(true);
+    engine.fire('pointerdown', { ...NO_KEYS, button: 0 });
     expect(tracker.isMultiSelect()).toBe(false);
-    engine.fire('keydown', { shiftKey: true, ctrlKey: false, metaKey: false });
+  });
+
+  it('should keep the press as multi when the key is up before its pick arrives', () => {
+    engine.fire('pointerdown', { ...NO_KEYS, button: 0, shiftKey: true });
+    engine.fire('keyup', NO_KEYS);
     expect(tracker.isMultiSelect()).toBe(true);
-    engine.fire('keyup', { shiftKey: false, ctrlKey: false, metaKey: false });
+  });
+
+  it('should ignore the buttons that never pick', () => {
+    engine.fire('pointerdown', { ...NO_KEYS, button: 2, shiftKey: true });
     expect(tracker.isMultiSelect()).toBe(false);
   });
 
-  it('should count Ctrl and Cmd as multi', () => {
-    engine.fire('keydown', { shiftKey: false, ctrlKey: true, metaKey: false });
-    expect(tracker.isMultiSelect()).toBe(true);
-    engine.fire('keyup', { shiftKey: false, ctrlKey: false, metaKey: false });
-
-    engine.fire('keydown', { shiftKey: false, ctrlKey: false, metaKey: true });
-    expect(tracker.isMultiSelect()).toBe(true);
-  });
-
-  it('should track key events on the host window too', () => {
-    host.fire('keydown', { shiftKey: true, ctrlKey: false, metaKey: false });
-    expect(tracker.isMultiSelect()).toBe(true);
-  });
-
-  it('should report Shift only for engine-window events (not inspector fields or the tree)', () => {
+  it('should report Shift while it is held in the viewport', () => {
     const onShift = vi.fn();
     tracker.onShiftChange(onShift);
-    host.fire('keydown', { shiftKey: true, ctrlKey: false, metaKey: false });
-    expect(tracker.isShift()).toBe(false);
-    expect(onShift).not.toHaveBeenCalled();
-
-    engine.fire('keydown', { shiftKey: true, ctrlKey: false, metaKey: false });
+    engine.fire('keydown', { ...NO_KEYS, shiftKey: true });
     expect(tracker.isShift()).toBe(true);
-    expect(onShift).toHaveBeenCalledTimes(1);
+    engine.fire('keyup', NO_KEYS);
+    expect(tracker.isShift()).toBe(false);
+    expect(onShift).toHaveBeenCalledTimes(2);
   });
 
-  it('should clear on blur (a swallowed keyup must not strand multi=true)', () => {
-    engine.fire('keydown', { shiftKey: true, ctrlKey: false, metaKey: false });
-    expect(tracker.isMultiSelect()).toBe(true);
+  it('should clear Shift on blur (a swallowed keyup must not strand it)', () => {
+    engine.fire('keydown', { ...NO_KEYS, shiftKey: true });
     engine.fire('blur', {});
-    expect(tracker.isMultiSelect()).toBe(false);
+    expect(tracker.isShift()).toBe(false);
+  });
+
+  it('should move to the new window when the engine reboots', () => {
+    const next = fakeWindow();
+    tracker.retarget(next as unknown as Window);
+    expect(engine.count()).toBe(0);
+    next.fire('pointerdown', { ...NO_KEYS, button: 0, shiftKey: true });
+    expect(tracker.isMultiSelect()).toBe(true);
   });
 
   it('should detach all listeners on disconnect', () => {
-    expect(host.count() + engine.count()).toBeGreaterThan(0);
+    expect(engine.count()).toBeGreaterThan(0);
     tracker.disconnect();
-    expect(host.count() + engine.count()).toBe(0);
+    expect(engine.count()).toBe(0);
   });
 });

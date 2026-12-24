@@ -241,7 +241,7 @@ fn answer(
             available_amount: amount,
             expires_at: i64::try_from(credit.expires_at)
                 .map_err(|_| ApiError::Internal("credit expiry is past i64".into()))?,
-            signature,
+            signature: Some(signature),
             contract: format!("{:#x}", credit.manager),
         },
         external_call_signature,

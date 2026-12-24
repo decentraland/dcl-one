@@ -1,3 +1,4 @@
+import { clientIp } from "@/data/lib/client-ip.server";
 import { buildEphemeralMessage } from "@/data/lib/auth/identity";
 import {
   allowPairCreate,
@@ -15,20 +16,6 @@ function json(status: number, body: unknown): Response {
     status,
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
-}
-
-const PRIVATE_HOP =
-  /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|f[cd])/i;
-
-function clientIp(request: Request): string {
-  const hops = (request.headers.get("x-forwarded-for") ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  for (let i = hops.length - 1; i >= 0; i--) {
-    if (!PRIVATE_HOP.test(hops[i])) return hops[i];
-  }
-  return "local";
 }
 
 type PairBody = {

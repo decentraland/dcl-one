@@ -949,13 +949,24 @@ impl OnChainAccess {
     ) -> Result<bool, ValidatorError> {
         self.within_deadline("third-party root", async {
             let l2 = self.l2()?;
+            let blocks = l2.chain.blocks_for(timestamp_ms).await?;
+            // Amoy changed registries at block 12_126_197. Select once for the
+            // deployment so the five-minute retry cannot revive an old approval.
+            // See decentraland/tpr-graph config/amoy.json at 2c0409132e and 82408d9078.
+            let registry = if l2.chain.network == "amoy"
+                && tp_id.starts_with("urn:decentraland:amoy:collections-thirdparty:")
+                && matches!(blocks.at_deployment, Some(5_706_694..12_126_197))
+            {
+                alloy_primitives::address!("0x41e07f9d48586df0ac59a09a940ffdf4af306a13")
+            } else {
+                l2.contracts.third_party.0
+            };
             let call = Checker::validateThirdPartyCall {
-                _tpRegistry: l2.contracts.third_party.0,
+                _tpRegistry: registry,
                 _tpId: tp_id.to_string(),
                 _root: B256::from(root),
             }
             .abi_encode();
-            let blocks = l2.chain.blocks_for(timestamp_ms).await?;
             let granted = at_deploy_or_before(1, blocks, |block| {
                 l2.chain
                     .multicall(l2.contracts.checker.0, vec![call.clone()], block)

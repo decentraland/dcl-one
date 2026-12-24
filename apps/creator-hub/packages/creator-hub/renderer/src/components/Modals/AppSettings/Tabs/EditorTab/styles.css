@@ -1,72 +1,98 @@
-.editor-select {
-  display: flex;
-  align-items: center;
-  gap: 16px;
+/* The select: a 48px field with a chevron, lighter while its list is open. */
+.AppSettingsModal .CodeEditorSelect[data-full-width] {
+  min-height: 48px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--palette-whiteTransparent-faint);
+  box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-blurry);
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  line-height: 20px;
 }
 
-[role="combobox"] .menu-only {
-  display: none;
+.AppSettingsModal .CodeEditorSelect[data-full-width]:hover {
+  box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-soft);
 }
 
-[role="listbox"] .menu-only {
-  display: flex;
+.AppSettingsModal .CodeEditorSelect[data-full-width][data-open],
+.AppSettingsModal .CodeEditorSelect[data-full-width]:focus-within {
+  background: var(--white-10);
+  box-shadow: inset 0 0 0 1.5px var(--palette-neutral-softWhite);
 }
 
-.CodeEditorFormGroup {
-  gap: 16px;
-}
-
-/* The select keeps its 56px height, its text 14px from the outline, its white arrow 12px from the right
-   and the full text colour when no editor is set. */
 .CodeEditorSelect [role="combobox"] {
-  padding: 15.5px 37px 15.5px 13px;
-  letter-spacing: 0.00938em;
+  padding: 14px 44px 14px 12px;
 }
 
 .CodeEditorSelect [role="combobox"] [data-placeholder] {
-  color: inherit;
+  color: var(--gray);
 }
 
 .CodeEditorSelect > span[aria-hidden="true"] {
-  right: 13px;
-  color: var(--white);
+  right: 12px;
+  color: var(--palette-neutral-softWhite);
 }
 
-/* The list opens against the select. The chosen editor keeps one colour until the pointer is on it. */
-.CodeEditorMenu {
-  margin-top: -4px;
-  letter-spacing: 0.00938em;
+.CodeEditorSelect > span[aria-hidden="true"] svg {
+  font-size: 24px;
 }
 
-.CodeEditorMenu [role="option"][aria-selected="true"]:not(:hover) {
-  background: color-mix(in srgb, var(--brand) 16%, transparent);
+/* The list opens 8px under the select: the popover adds 4px. */
+.CodeEditorMenu[role="listbox"] {
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--palette-whiteTransparent-faint);
+  border-radius: 12px;
+  background: var(--ai-input-bg);
+  box-shadow: var(--menu-shadow);
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  line-height: 20px;
 }
 
-.RendererFormGroup {
-  gap: 4px;
+.CodeEditorMenu[role="listbox"] .CodeEditorOption[role="option"] {
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: none;
 }
 
-.RendererHint {
-  margin-left: 44px;
-  max-width: 480px;
+.CodeEditorMenu[role="listbox"] .CodeEditorOption[role="option"][data-active] {
+  background: var(--white-10);
 }
 
-.PreviewOptionsFormGroup {
-  gap: 4px;
+/* The check marks the default editor; the slot keeps every name aligned. */
+.CodeEditorOptionCheck {
+  display: inline-flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--dcl-silver);
 }
 
-.AppWarningsFormGroup {
-  gap: 16px;
+.CodeEditorOptionCheck svg {
+  font-size: 20px;
 }
 
-/* The box sits at the top of the row, on the first line of the text. */
-.AppSettingsModal .AppWarningsFormGroup .SettingsCheckbox {
-  min-height: 33px;
-  align-items: flex-start;
+.CodeEditorOptionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.default-icon {
-  margin-left: auto;
+.CodeEditorMenuDivider {
+  display: flex;
+  align-items: center;
+  height: 10px;
+}
+
+.CodeEditorMenuDivider::before {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--white-10);
 }
 
 /* The added editors, each with its remove button. */
@@ -84,5 +110,22 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-left: 13px;
+  min-height: 36px;
+  padding: 0 4px 0 12px;
+  border-radius: 8px;
+  color: var(--gray);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.EditorList li:hover {
+  background: var(--palette-whiteTransparent-faint);
+}
+
+.EditorList li button {
+  color: var(--dcl-silver);
+}
+
+.EditorList li button:hover {
+  color: var(--palette-neutral-softWhite);
 }

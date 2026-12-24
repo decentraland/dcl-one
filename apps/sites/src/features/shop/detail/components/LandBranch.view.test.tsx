@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { CurrencyTips, type CurrencyTipChains } from "@dcl/one-ui";
 
 import { BOOK } from "@shop/payment/fixtures";
+import { bid as bidRow } from "../../market/fixtures";
 import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
@@ -208,7 +209,7 @@ describe("the LAND page", () => {
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
       await waitFor(() => expect(firstPageReads).toBe(2));
       await waitFor(() => expect(within(screen.getByTestId("land-rentals")).getAllByRole("row")).toHaveLength(6));
       expect(screen.queryByText("No rentals yet")).toBeNull();
@@ -217,7 +218,7 @@ describe("the LAND page", () => {
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       await waitFor(() => expect(within(screen.getByTestId("land-rentals")).getAllByRole("row")).toHaveLength(6));
       expect(screen.queryByText(/of 6/)).toBeNull();
-      expect(screen.queryByRole("navigation", { name: "Latest rentals pages" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Latest rentals" })).toBeNull();
     });
 
     it("goes back to the first page when the whole rental history empties, and keeps saying so after Offers", async () => {
@@ -236,7 +237,7 @@ describe("the LAND page", () => {
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
       expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
       await waitFor(() => expect(firstPageReads).toBe(2));
       fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
@@ -263,7 +264,7 @@ describe("the LAND page", () => {
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText(/Showing 1-5\s+of 11/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "3" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "3" }));
       expect(await screen.findByText(/Showing 6-10\s+of 10/)).toBeInTheDocument();
       expect(offsets).toEqual(["0", "10", "5"]);
     });
@@ -292,7 +293,7 @@ describe("the LAND page", () => {
       expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
       expect(tenantLink(13)).not.toBeNull();
       expect(tenantLink(0)).toBeNull();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "3" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "3" }));
       expect(await screen.findByText(/Showing 11-14\s+of 14/)).toBeInTheDocument();
       expect(tenantLink(0)).not.toBeNull();
       expect(tenantLink(13)).toBeNull();
@@ -323,6 +324,36 @@ describe("the LAND page", () => {
     expect(within(rows).getByText("Yes (North)")).toBeInTheDocument();
   });
 
+  it("rents for the period chosen in the sale box's Rent tab, and not before one is", async () => {
+    const user = userEvent.setup();
+    const rental = { ...listing("open", RESELLER), periods: [{ minDays: 7, maxDays: 7, pricePerDay: "2000000000000000000" }, { minDays: 30, maxDays: 30, pricePerDay: "1000000000000000000" }] };
+    renderLand({ nft: parcel({ rental }), account: BOOK.buyer });
+    const box = await screen.findByTestId("land-sale-box");
+    await user.click(within(box).getByRole("tab", { name: "Sale" }));
+    expect(within(box).getByRole("tabpanel", { name: "Sale" })).toBeInTheDocument();
+    expect(within(box).queryByTestId("land-rent")).toBeNull();
+    await user.keyboard("{ArrowRight}{Enter}");
+    expect(within(box).getByRole("tabpanel", { name: "Rent" })).toBeInTheDocument();
+    const rent = within(box).getByTestId("land-rent");
+    expect(rent).toHaveAttribute("aria-disabled", "true");
+    await user.click(within(box).getByRole("combobox", { name: /Period/ }));
+    await user.click(await screen.findByRole("option", { name: /^30 days .* · 30 MANA$/ }));
+    expect(rent).not.toHaveAttribute("aria-disabled");
+    expect(rent).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent?period=1`);
+  });
+
+  it("sends its owner to the page that manages it", async () => {
+    renderLand({ nft: parcel({ owner: BOOK.buyer }), account: BOOK.buyer });
+    const manage = await screen.findByRole("link", { name: "Manage" });
+    expect(manage).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/manage`);
+    expect(screen.queryByTestId("make-offer")).toBeNull();
+  });
+
+  it("sends its tenant to the Creator Hub while the rental runs", async () => {
+    renderLand({ nft: parcel({ owner: RENTALS, rental: listing("executed", LESSOR) }), account: BOOK.buyer });
+    expect(await screen.findByRole("link", { name: "Manage in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
+  });
+
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
     renderLand({ nft: parcel({ owner: RENTALS }) });
     const offer = await screen.findByTestId("make-offer");
@@ -351,7 +382,7 @@ describe("the LAND page", () => {
     await screen.findByText("There are no offers yet");
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
     expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.getByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
     expect(screen.queryByText(/Showing 6-10/)).toBeNull();
@@ -368,7 +399,7 @@ describe("the LAND page", () => {
     await screen.findByText("There are no offers yet");
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
     expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
     expect(await screen.findByText("The rentals could not be loaded")).toBeInTheDocument();
     expect(screen.queryByText(/Showing 1-5/)).toBeNull();
   });
@@ -506,6 +537,21 @@ describe("the LAND page", () => {
     });
   });
 
+  // Built in the test: its clock isn't the one the file is read under.
+  it.each<[string, () => object, string]>([
+    ["when its rental ends once somebody rented it", () => ({ ...listing("executed", LESSOR), expiration: Date.now() - 86_400_000, startedAt: Date.now() - 86_400_000, rentedDays: 7 }), "in 6 days"],
+    ["when its listing ends while it is open", () => ({ ...listing("open", LESSOR), expiration: Date.now() + 3 * 86_400_000 }), "in 3 days"],
+  ])("says %s", (_, rental, text) => {
+    render(
+      <ShopHarness session="web3" client={catalogClient("ok", {})}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandTokenDetails result={parcel({ owner: RENTALS, rental: rental() }) as unknown as NftResult} />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+    expect(within(screen.getByTestId("land-details")).getByText("Rental expiration").parentElement).toHaveTextContent(text);
+  });
+
   it("names nobody for a parcel the Estate registry holds when it names no estate", async () => {
     renderLand({ nft: parcel({ owner: landNetwork(1).estate }) });
     await screen.findByRole("heading", { level: 1, name: "Corner Lot" });
@@ -546,6 +592,62 @@ describe("the LAND page", () => {
     });
   });
 
+  it("asks for each bidder once, for the face and the name", async () => {
+    const bidders = [1, 2, 3, 4].map((n) => `0x${`c${n}`.repeat(20)}`);
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const ids = (JSON.parse(String(init?.body ?? "{}")) as { ids?: string[] }).ids ?? [];
+        asked.push(...ids.filter((id) => bidders.includes(id)));
+        return new Response(JSON.stringify(ids.map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: `N${id.slice(2, 4)}`, hasClaimedName: true, avatar: {} }] }))), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    const bids = [...bidders, bidders[0]!].map((bidder, i) => bidRow({ id: `b${i}`, contractAddress: BOOK.land, tokenId: "77", chainId: 1, bidder }));
+    renderLand({ answers: { ...NO_ACTIVITY, "/v1/bids": { results: bids, total: bids.length } } });
+    const activity = await screen.findByTestId("land-activity");
+    expect((await within(activity).findAllByRole("link", { name: "Nc1" }))).toHaveLength(2);
+    expect([...asked].sort()).toEqual([...bidders].sort());
+  });
+
+  it("names the tenant to the owner", async () => {
+    const tenant = `0x${"d4".repeat(20)}`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify([{ avatars: [{ ethAddress: tenant, userId: tenant, name: "Tessa", hasClaimedName: true, avatar: {} }] }]), { status: 200, headers: { "content-type": "application/json" } })),
+    );
+    renderLand({ nft: parcel({ owner: RENTALS, rental: { ...listing("executed", EARLIER_OWNER), tenant, startedAt: Date.now() } }), account: EARLIER_OWNER });
+    const name = await screen.findByText("Tessa");
+    expect(name.parentElement).toHaveTextContent("This parcel is rented by Tessa until");
+    expect(name).toHaveAttribute("title", tenant);
+  });
+
+  it("shows who sold, bought, let and rented by the name of their profile", async () => {
+    const people = { [`0x${"5e".repeat(20)}`]: "Ada", [`0x${"b0".repeat(20)}`]: "Bo" };
+    const [ada, bo] = Object.keys(people) as [string, string];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const ids = (JSON.parse(String(init?.body ?? "{}")) as { ids?: string[] }).ids ?? [];
+        return new Response(JSON.stringify(ids.filter((id) => people[id]).map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: people[id], hasClaimedName: true, avatar: {} }] }))), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    renderLand({
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/sales": { data: [{ id: "sale-1", seller: ada, buyer: bo, type: "order", timestamp: Date.now(), price: "1000000000000000000", network: "ETHEREUM", chainId: 1, contractAddress: BOOK.land, tokenId: "77", itemId: null, txHash: "0x" }], total: 1 },
+        "/v1/rentals-listings": { ok: true, data: { results: [{ ...listing("executed", ada), tenant: bo }], total: 1 } },
+      },
+    });
+    const sales = await screen.findByTestId("land-sales");
+    expect((await within(sales).findAllByRole("link", { name: "Ada" }))[0]).toHaveAttribute("href", `/shop/accounts/${ada}`);
+    expect(within(sales).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
+    fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+    const rentals = await screen.findByTestId("land-rentals");
+    expect((await within(rentals).findAllByRole("link", { name: "Ada" }))[0]).toHaveAttribute("href", `/shop/accounts/${ada}`);
+    expect(within(rentals).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
+  });
+
   describe("the latest sales", () => {
     it("say there are none once the read answers with no sales", async () => {
       renderLand({ answers: { ...NO_ACTIVITY, "/v1/sales": { data: [], total: 0 } } });
@@ -570,12 +672,18 @@ describe("the LAND page", () => {
       });
       const sales = await screen.findByTestId("land-sales");
       expect(await within(sales).findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest Sales pages" })).getByRole("button", { name: "2" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest Sales" })).getByRole("button", { name: "2" }));
       await waitFor(() => expect(firstPageReads).toBe(2));
       const again = await screen.findByTestId("land-sales");
       await waitFor(() => expect(within(again).getAllByRole("row")).toHaveLength(6));
       expect(within(again).queryByText("No sales yet")).toBeNull();
       expect(client.calls.filter((c) => c.url.includes("/v1/sales") && c.url.includes("skip=0"))).toHaveLength(2);
+    });
+
+    it("count the rows they show when the read names no total", async () => {
+      const sale = { id: "sale-1", seller: RESELLER, buyer: BOOK.buyer, type: "order", timestamp: Date.now(), price: "1000000000000000000", network: "ETHEREUM", chainId: 1, contractAddress: BOOK.land, tokenId: "77", itemId: null, txHash: "0x" };
+      renderLand({ answers: { ...NO_ACTIVITY, "/v1/sales": { data: [sale] } } });
+      expect(await within(await screen.findByTestId("land-sales")).findByText("Showing 1-1 of 1")).toBeInTheDocument();
     });
 
     it("say a failed read failed, with another try", async () => {

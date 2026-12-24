@@ -40,26 +40,26 @@ const buy = () => screen.getByRole("button", { name: "Buy" });
 describe("the payment method step", () => {
   it("nothing payable yet, then the Credits land: the Credits are ticked once they pay", () => {
     const { picks, rerender } = step(NONE);
-    expect(credits()).toHaveAttribute("aria-checked", "false");
+    expect(credits()).not.toBeChecked();
     expect(buy()).toBeDisabled();
     rerender({ ...NONE, credits: CREDITS });
-    expect(credits()).toHaveAttribute("aria-checked", "true");
+    expect(credits()).toBeChecked();
     expect(picks.at(-1)).toBe("credits");
   });
 
   it("a ticked rail that stops paying is dropped, and the one that still pays is ticked instead", () => {
     const { picks, rerender } = step({ ...NONE, credits: CREDITS, mana: MANA });
-    expect(credits()).toHaveAttribute("aria-checked", "true");
+    expect(credits()).toBeChecked();
     rerender({ ...NONE, mana: MANA });
-    expect(credits()).toHaveAttribute("aria-checked", "false");
-    expect(mana()).toHaveAttribute("aria-checked", "true");
+    expect(credits()).not.toBeChecked();
+    expect(mana()).toBeChecked();
     expect(picks.at(-1)).toBe("mana");
   });
 
   it("one tick that cannot pay alone while both together would says why, over a disabled Buy", () => {
     step({ ...NONE, combined: SPLIT });
-    expect(credits()).toHaveAttribute("aria-checked", "true");
-    expect(mana()).toHaveAttribute("aria-checked", "true");
+    expect(credits()).toBeChecked();
+    expect(mana()).toBeChecked();
     expect(screen.queryByTestId("payment-method-alone")).toBeNull();
     fireEvent.click(mana());
     expect(screen.getByTestId("payment-method-alone")).toHaveTextContent("Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.");
@@ -73,11 +73,11 @@ describe("the payment method step", () => {
     step({ ...NONE, mana: MANA }, { balanceCredits: 0 });
     expect(credits()).toHaveAttribute("aria-disabled", "true");
     expect(credits()).not.toBeDisabled();
-    expect(credits()).toHaveAccessibleDescription("Not enough Credits");
+    expect(credits()).toHaveAccessibleDescription(/Not enough Credits$/);
     // Its description, not also part of its name.
     expect(credits()).not.toHaveAccessibleName(/Not enough Credits/);
     fireEvent.click(credits());
-    expect(credits()).toHaveAttribute("aria-checked", "false");
+    expect(credits()).not.toBeChecked();
   });
 
   it("says nothing of 'not enough' when the balance could not be read", () => {
@@ -86,29 +86,30 @@ describe("the payment method step", () => {
     expect(credits()).not.toHaveAccessibleDescription(/Not enough Credits/);
   });
 
-  it("a MANA row that cannot pay carries its reason in its name, read once", () => {
+  it("a MANA row that cannot pay carries its reason in its description, read once", () => {
     step({ ...NONE, credits: CREDITS });
     expect(mana()).toHaveAttribute("aria-disabled", "true");
-    expect(mana()).toHaveAccessibleName(/Not enough MANA/);
-    expect(mana()).not.toHaveAccessibleDescription(/Not enough MANA/);
+    // Named by its label alone; the reason is its description, as the Credits row's.
+    expect(mana()).toHaveAccessibleName("Polygon MANA");
+    expect(mana()).toHaveAccessibleDescription(/Not enough MANA$/);
   });
 
   it("drawn again after a failure, the buyer's earlier pick is ticked while it still pays", () => {
     step({ ...NONE, credits: CREDITS, mana: MANA }, { initial: "mana" });
-    expect(mana()).toHaveAttribute("aria-checked", "true");
-    expect(credits()).toHaveAttribute("aria-checked", "false");
+    expect(mana()).toBeChecked();
+    expect(credits()).not.toBeChecked();
   });
 
   it("the earlier pick also holds when the step mounts before its rails are priced again", () => {
     const { picks, rerender } = step(NONE, { initial: "mana" });
     rerender({ ...NONE, credits: CREDITS, mana: MANA });
-    expect(mana()).toHaveAttribute("aria-checked", "true");
-    expect(credits()).toHaveAttribute("aria-checked", "false");
+    expect(mana()).toBeChecked();
+    expect(credits()).not.toBeChecked();
     expect(picks.at(-1)).toBe("mana");
   });
 
   it("a Credits balance that could not be read shows a dash, not 0", () => {
     step({ ...NONE, mana: MANA }, { balanceCredits: null });
-    expect(credits()).toHaveTextContent("Credits Balance:—");
+    expect(credits()).toHaveAccessibleDescription(/^Credits Balance:\s*—/);
   });
 });

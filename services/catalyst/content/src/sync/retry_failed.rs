@@ -254,6 +254,10 @@ impl RetryFailedDeployments {
     /// page. Every due record is reached within the cycle: the due order is by deadline then id,
     /// and the pages run until the set the cycle started with is drained.
     pub async fn execute_retry_cycle(&self) -> Result<RetryStats, SyncError> {
+        self.retry_cycle(&CancellationToken::new()).await
+    }
+
+    async fn retry_cycle(&self, cancel: &CancellationToken) -> Result<RetryStats, SyncError> {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -281,7 +285,9 @@ impl RetryFailedDeployments {
 
         let mut cursor: Option<DueCursor> = None;
         let servers = DownloadPeers::current(&[], self.peer_servers.clone());
-        loop {
+        // Finish in-flight downloads, but stop taking work from this
+        // page and subsequent pages during a handoff.
+        while !cancel.is_cancelled() {
             let batch = self
                 .failed_store
                 .select_due(now_ms, self.config.max_retries, cursor.as_ref(), batch_size)
@@ -330,6 +336,7 @@ impl RetryFailedDeployments {
             let content_semaphore = &content_semaphore;
 
             futures::stream::iter(due)
+                .take_while(|_| std::future::ready(!cancel.is_cancelled()))
                 .for_each_concurrent(retry_concurrency, |failure| {
                     let content_semaphore = content_semaphore.clone();
                     let servers = servers.clone();
@@ -465,7 +472,7 @@ impl RetryFailedDeployments {
                     return;
                 }
                 _ = tokio::time::sleep(delay) => {
-                    match self.execute_retry_cycle().await {
+                    match self.retry_cycle(&cancel).await {
                         Ok(stats) => on_cycle(Ok(&stats)),
                         Err(e) => {
                             error!(error = %e, "Error during retry cycle");
@@ -495,31 +502,60 @@ pub struct RetryStats {
     pub pages: u64,
 }
 
+/// Prune once the loop has acquired any required lease and completed any
+/// sync bootstrap wait. Successful passes repeat daily.
+/// Failures retry after one minute, doubling to a one-hour maximum.
+/// Unlike a periodic job that drains an in-flight pass, lease loss must
+/// interrupt even a pending pool acquisition so the next owner can proceed.
 pub async fn run_prune_loop(
     pool: sqlx::PgPool,
     ttl_days: i64,
     cancel: CancellationToken,
-    on_pass: impl Fn(Result<u64, &SyncError>),
+    on_pass: impl FnMut(Result<u64, &SyncError>),
 ) {
-    let mut delay = std::time::Duration::ZERO;
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = tokio::time::sleep(delay) => {
-                match prune_failed_deployments(&pool, ttl_days).await {
-                    Ok(pruned) => {
-                        if pruned > 0 {
-                            info!(pruned, ttl_days, "Pruned old failed_deployments");
-                        }
-                        on_pass(Ok(pruned));
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "Failed to prune old failed_deployments");
-                        on_pass(Err(&e));
-                    }
+    prune_schedule(
+        cancel,
+        ttl_days,
+        || prune_failed_deployments(&pool, ttl_days),
+        on_pass,
+    )
+    .await;
+}
+
+async fn prune_schedule<F: Future<Output = Result<u64, SyncError>>>(
+    cancel: CancellationToken,
+    ttl_days: i64,
+    mut prune: impl FnMut() -> F,
+    mut on_pass: impl FnMut(Result<u64, &SyncError>),
+) {
+    use std::time::Duration;
+    let retry = crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+        .with_error_backoff(Duration::from_secs(3600));
+    let mut failures = 0u32;
+    while let Some(result) = cancel.run_until_cancelled(prune()).await {
+        let delay = match result {
+            Ok(pruned) => {
+                failures = 0;
+                if pruned > 0 {
+                    info!(pruned, ttl_days, "Pruned old failed_deployments");
                 }
-                delay = std::time::Duration::from_secs(86_400);
+                on_pass(Ok(pruned));
+                Duration::from_secs(86_400)
             }
+            Err(e) => {
+                failures = failures.saturating_add(1);
+                let wait = retry.wait_after_failure(failures);
+                warn!(error = %e, retry_secs = wait.as_secs(), "Failed to prune old failed_deployments");
+                on_pass(Err(&e));
+                wait
+            }
+        };
+        if cancel
+            .run_until_cancelled(tokio::time::sleep(delay))
+            .await
+            .is_none()
+        {
+            break;
         }
     }
 }
@@ -532,6 +568,35 @@ pub async fn run_prune_loop(
 mod tests {
     use super::*;
     use crate::sync::{AuthLink, AuthLinkType};
+
+    #[tokio::test(start_paused = true)]
+    async fn prune_backoff_resets_after_recovery_and_stops_on_cancellation() {
+        use tokio::time::Instant;
+        let cancel = CancellationToken::new();
+        let start = Instant::now();
+        let mut times = Vec::new();
+        let mut results = [false, false, true, false, false].into_iter();
+        prune_schedule(
+            cancel.clone(),
+            30,
+            || {
+                std::future::ready(if results.next().unwrap() {
+                    Ok(0)
+                } else {
+                    Err(SyncError::Storage("temporary failure".into()))
+                })
+            },
+            |_| {
+                times.push(start.elapsed().as_secs());
+                if times.len() == 5 {
+                    cancel.cancel();
+                }
+            },
+        )
+        .await;
+        assert_eq!(times, [0, 60, 180, 86_580, 86_640]);
+        assert_eq!(start.elapsed().as_secs(), 86_640);
+    }
 
     fn failure(retry_count: u32, next_retry_at: i64) -> FailedDeployment {
         FailedDeployment {

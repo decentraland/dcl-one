@@ -11,6 +11,7 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     window::PrimaryWindow,
+    winit::{EventLoopProxyWrapper, UpdateMode, WakeUp, WinitSettings},
 };
 use collectibles::{
     urn::CollectibleUrn, wearables::Wearable, CollectibleType, Collectibles, Emote,
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::PreviewAvatar;
 
 thread_local! {
+    static WAKE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static COMMANDS: RefCell<VecDeque<Command>> = const { RefCell::new(VecDeque::new()) };
     #[cfg(target_arch = "wasm32")]
     static ON_EVENT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
@@ -43,7 +45,13 @@ static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 pub fn preview_command(json: String) -> Result<(), wasm_bindgen::JsValue> {
     let command: Command = serde_json::from_str(&json)
         .map_err(|e| wasm_bindgen::JsValue::from_str(&format!("preview_command: {e}")))?;
+    let resume = matches!(command, Command::Resume);
     COMMANDS.with(|queue| queue.borrow_mut().push_back(command));
+    if resume {
+        if let Some(wake) = WAKE.take() {
+            wake();
+        }
+    }
     Ok(())
 }
 
@@ -93,6 +101,8 @@ pub enum Command {
     Outfit {
         #[serde(default)]
         marketplace: bool,
+        /// Optional result of the page's lookup for the requested wearable.
+        resolved: Option<serde_json::Value>,
         body_shape: Option<String>,
         #[serde(default)]
         wearables: Vec<String>,
@@ -225,6 +235,9 @@ pub enum Command {
         item: bool,
     },
     StopEmote,
+    /// Suspend a completed preview until the host updates it.
+    Park,
+    Resume,
     /// Hold the emote where it is, or let it run on.
     PauseEmote,
     ResumeEmote,
@@ -931,6 +944,11 @@ fn apply_commands(
         Res<Assets<Mesh>>,
         Res<Assets<SceneMaterial>>,
     ),
+    (mut settings, proxy, mut parked): (
+        ResMut<WinitSettings>,
+        Res<EventLoopProxyWrapper<WakeUp>>,
+        Local<bool>,
+    ),
     (items, mut gate, mut face, failures): (
         Query<Entity, With<PreviewItem>>,
         ResMut<LoadGate>,
@@ -961,8 +979,40 @@ fn apply_commands(
             continue;
         }
         match command {
+            Command::Park => {
+                sound.stop();
+                sound.held = true;
+                if !*parked {
+                    *parked = true;
+                    let mode = UpdateMode::Reactive {
+                        // A finite deadline keeps Winit in WaitUntil across redraws.
+                        // The Shop drops the frame after 15 seconds.
+                        wait: std::time::Duration::from_secs(60),
+                        react_to_user_events: true,
+                        react_to_window_events: false,
+                        react_to_device_events: false,
+                    };
+                    settings.focused_mode = mode;
+                    settings.unfocused_mode = mode;
+                    let proxy = (**proxy).clone();
+                    WAKE.set(Some(Box::new(move || {
+                        let _ = proxy.send_event(WakeUp);
+                    })));
+                }
+            }
+            Command::Resume => {
+                if *parked {
+                    // Restoring the unfocused reactive timer counts from the parked
+                    // deadline and can stall the next item for a minute.
+                    settings.focused_mode = UpdateMode::Continuous;
+                    settings.unfocused_mode = UpdateMode::Continuous;
+                    // Park and resume can arrive in the same frame.
+                    WAKE.set(None);
+                }
+            }
             Command::Outfit {
                 marketplace,
+                resolved,
                 body_shape,
                 wearables,
                 skin,
@@ -972,7 +1022,22 @@ fn apply_commands(
                 hide_face,
                 requested,
             } => {
+                if std::mem::take(&mut *parked) {
+                    // Keep the previous emote silent while the new outfit resolves.
+                    sound.held = false;
+                }
                 timing(&flags, "outfit");
+                if let (true, Some(result), [urn]) = (marketplace, resolved, requested.as_slice()) {
+                    // An unchanged worn URN can reuse the built avatar. Keep its
+                    // pointer intact until the avatar and its bounds are replaced.
+                    if can_supply_wearable(&gate, &wearables, urn)
+                        && !avatars
+                            .iter()
+                            .any(|(_, selection, _)| wears(&selection.shape.0, urn))
+                    {
+                        inline.use_resolved_wearable(urn, result);
+                    }
+                }
                 face.0 = hide_face;
                 gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
@@ -1254,12 +1319,7 @@ fn apply_commands(
                     // wearing it builds again with them, also when its model failed before (the
                     // avatar code leaves a failed urn out until told otherwise)
                     for (entity, selection, _) in avatars.iter() {
-                        let worn = selection
-                            .shape
-                            .0
-                            .wearables
-                            .iter()
-                            .any(|worn| worn.eq_ignore_ascii_case(&urn));
+                        let worn = wears(&selection.shape.0, &urn);
                         let failed = failures.get(entity).ok().map(|f| f.sorted());
                         match after_registration(worn, failed.as_ref(), &urn) {
                             Some(Registered::Rebuild) => {
@@ -1539,7 +1599,90 @@ pub struct InlineCollectibles<'w, 's> {
     next: Local<'s, u32>,
 }
 
+// A superseded outfit can still have a pointer lookup in flight. Leave
+// resolution to the collectible loader until that outfit has finished.
+fn can_supply_wearable(gate: &LoadGate, wearables: &[String], urn: &str) -> bool {
+    !gate.armed
+        && wearables
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(urn))
+}
+
+fn wears(shape: &PbAvatarShape, urn: &str) -> bool {
+    shape
+        .wearables
+        .iter()
+        .any(|worn| worn.eq_ignore_ascii_case(urn))
+}
+
+// A missing or malformed hint falls back to normal pointer resolution.
+fn resolved_wearable(
+    urn: &str,
+    mut result: serde_json::Value,
+    content_url: &str,
+) -> Option<(String, ipfs::ContentMap, String)> {
+    let peer = result.get("peer")?.as_str()?;
+    if format!("{peer}/content") != content_url {
+        return None;
+    }
+    let entity = result.get_mut("entity")?.take();
+    if entity.get("type")? != "wearable" {
+        return None;
+    }
+    let entity: ipfs::EntityDefinitionJson = serde_json::from_value(entity).ok()?;
+    let id = entity.id?;
+    let metadata = entity.metadata?;
+    let hash = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if entity.pointers.len() != 1
+        || !entity.pointers[0].eq_ignore_ascii_case(urn)
+        || !metadata.get("id")?.as_str()?.eq_ignore_ascii_case(urn)
+        || !hash(&id)
+        || entity.content.is_empty()
+        || entity
+            .content
+            .iter()
+            .any(|f| f.file.is_empty() || !hash(&f.hash))
+    {
+        return None;
+    }
+    let files =
+        ipfs::ContentMap::from_content(entity.content.into_iter().map(|f| (f.file, f.hash)));
+    Some((id, files, metadata.to_string()))
+}
+
 impl InlineCollectibles<'_, '_> {
+    fn use_resolved_wearable(&mut self, urn: &str, result: serde_json::Value) {
+        use collectibles::base_wearables;
+        let Some((id, files, metadata)) =
+            resolved_wearable(urn, result, &base_wearables::base_url())
+        else {
+            return;
+        };
+        let Ok(urn) = CollectibleUrn::<Wearable>::new(urn) else {
+            return;
+        };
+        // Keep the content-addressed paths, aliases and variants used by the
+        // collectible loader so existing asset handles still resolve to the same files.
+        let files = Wearable::with_content_aliases(files)
+            .with(format!("collectible.{}", Wearable::extension()), id.clone())
+            .with(
+                format!("collectible.{}", Wearable::data_extension()),
+                id.clone(),
+            );
+        self.ipfs.add_collection(
+            id.clone(),
+            files,
+            Some(ipfs::IpfsModifier {
+                base_url: Some(base_wearables::content_url()),
+            }),
+            Some(metadata),
+        );
+        self.ipfs
+            .inner
+            .request_bevy_variants(&id, Wearable::variant_entity_kind());
+        self.wearables.insert_inline(urn, id);
+    }
+
     fn register(
         &mut self,
         kind: &str,
@@ -1907,6 +2050,26 @@ fn fit_to_bounds(
         .single()
         .map(|w| w.width() / w.height().max(1.0))
         .unwrap_or(1.0);
+    fit_avatar(
+        &mut orbit,
+        gate.marketplace && gate.item_wanted,
+        min,
+        max,
+        radius,
+        reach,
+        aspect,
+    );
+}
+
+fn fit_avatar(
+    orbit: &mut OrbitCamera,
+    marketplace_wearable: bool,
+    min: Vec3,
+    max: Vec3,
+    radius: f32,
+    reach: f32,
+    aspect: f32,
+) {
     let tan_v = (orbit.fov_degrees.to_radians() / 2.0).tan();
     let tan_h = tan_v * aspect;
     // the distance that keeps a body in view looking at a height: up and down from it, nearer by
@@ -1917,6 +2080,8 @@ fn fit_to_bounds(
         tall.max(wide)
     };
     let ordinary = needs(0.0, ORDINARY_TOP, ORDINARY_REACH, orbit.target.y);
+    let tall_item =
+        marketplace_wearable && orbit.auto_center && !orbit.boundaries && max.y > ORDINARY_TOP;
     if orbit.fixed {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -1929,14 +2094,19 @@ fn fit_to_bounds(
         let middle = (min.y + max.y) / 2.0;
         let distance = ((max.y - min.y) / 2.0 / tan_v).max(radius / tan_h) * MARGIN;
         orbit.fit = distance / orbit.radius.max(0.01);
-        orbit.fit_target = centre_on(&orbit, middle);
-    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary {
-        // too big for the default view: look at its middle, from as far as that needs, with a
-        // little room around it as the Unity renderer's fit keeps
+        orbit.fit_target = centre_on(orbit, middle);
+    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary || tall_item {
+        // Centre oversized outfits and leave room around the measured poses.
         const MARGIN: f32 = 1.1;
         let middle = (min.y + max.y) / 2.0;
         orbit.fit = (needs(min.y, max.y, reach, middle) * MARGIN / ordinary).max(1.0);
-        orbit.fit_target = centre_on(&orbit, middle);
+        // A tall, narrow hat can exceed the camera's height while staying inside
+        // the ordinary avatar's reach. Keep the same margin above and below it.
+        if tall_item {
+            let half_height = (max.y - min.y) / 2.0;
+            orbit.fit = orbit.fit.max(half_height * MARGIN / (tan_v * orbit.radius));
+        }
+        orbit.fit_target = centre_on(orbit, middle);
     } else {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -3075,6 +3245,92 @@ mod tests {
         };
         orbit.set_offset(Vec3::new(0.4, -0.8, 1.0));
         assert_eq!(orbit.slide(), Vec3::new(0.1, -0.2, 1.0));
+    }
+
+    #[test]
+    fn a_worn_pointer_stays_in_use_even_when_the_urn_changes_case() {
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let shape = PbAvatarShape {
+            wearables: vec![urn.to_uppercase()],
+            ..Default::default()
+        };
+        assert!(wears(&shape, urn));
+        assert!(!wears(&shape, &format!("{urn}0")));
+    }
+
+    #[test]
+    fn a_replacement_during_loading_keeps_normal_pointer_resolution() {
+        let worn = ["urn:decentraland:matic:collections-v2:0xAbCd:3".to_owned()];
+        let urn = worn[0].to_ascii_lowercase();
+        let mut gate = LoadGate::default();
+        assert!(can_supply_wearable(&gate, &worn, &urn));
+        assert!(!can_supply_wearable(&gate, &worn, "other"));
+        gate.armed = true;
+        assert!(!can_supply_wearable(&gate, &worn, &urn));
+    }
+
+    #[test]
+    fn only_a_matching_published_wearable_can_supply_its_files() {
+        let peer = "https://peer.example.org";
+        let content = format!("{peer}/content");
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let result = serde_json::json!({
+            "peer": peer,
+            "entity": {
+                "type": "wearable", "id": "bafkreientity", "pointers": [urn],
+                "metadata": {"id": urn},
+                "content": [{"file": "hat.glb", "hash": "bafkreimodel"}]
+            }
+        });
+        let (id, files, _) =
+            resolved_wearable(&urn.to_ascii_uppercase(), result.clone(), &content).unwrap();
+        assert_eq!(id, "bafkreientity");
+        assert_eq!(files.hash("hat.glb").as_deref(), Some("bafkreimodel"));
+        assert!(resolved_wearable(urn, result.clone(), "https://other.invalid/content").is_none());
+        assert!(resolved_wearable("other", result.clone(), &content).is_none());
+        for path in [
+            "/entity/type",
+            "/entity/id",
+            "/entity/pointers/0",
+            "/entity/metadata/id",
+            "/entity/content/0/hash",
+        ] {
+            let mut bad = result.clone();
+            *bad.pointer_mut(path).unwrap() = serde_json::json!("/bad");
+            assert!(resolved_wearable(urn, bad, &content).is_none());
+        }
+    }
+
+    #[test]
+    fn tall_marketplace_items_fit_even_with_a_narrow_footprint() {
+        let mut orbit = OrbitCamera::default();
+        let top = 2.15;
+        let bounds = |orbit: &mut OrbitCamera, marketplace, height| {
+            fit_avatar(
+                orbit,
+                marketplace,
+                Vec3::ZERO,
+                Vec3::Y * height,
+                0.3,
+                0.3,
+                1.4,
+            );
+        };
+        bounds(&mut orbit, false, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = true;
+        bounds(&mut orbit, true, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = false;
+        bounds(&mut orbit, true, top);
+        let half_height = orbit.distance() * (orbit.fov_degrees.to_radians() / 2.0).tan();
+        assert!(half_height > top / 2.0);
+        assert_eq!(orbit.pivot().y, top / 2.0);
+        bounds(&mut orbit, true, 1.9);
+        assert_eq!(orbit.fit, 1.0);
+        assert_eq!(orbit.fit_target, Vec3::ZERO);
     }
 
     #[test]

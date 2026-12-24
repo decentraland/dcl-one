@@ -16,7 +16,7 @@ import trashIcon from '../assets/cart/trash.svg'
 import { CreditsIcon } from './CreditsIcon'
 import { ShopItemTile } from './ShopItemTile'
 import styles from './ShopCart.module.css'
-import { ScrollThumb, pressedWith, type PressedWith } from '@dcl/one-ui'
+import { GeneralFavoritesFilled, ScrollThumb, pressedWith, type PressedWith } from '@dcl/one-ui'
 
 export interface ShopCartLine {
   key: string
@@ -31,6 +31,10 @@ export interface ShopCartLine {
   credits: number
   /** Whether one more fits (its stock, the purchase's cap). */
   canIncrement: boolean
+  /** Whether the item is in the buyer's favourites: a filled heart. */
+  saved?: boolean
+  /** The heart: saves the item, or removes it when `saved`. Without it the heart does nothing. */
+  onSave?: () => void
 }
 
 export interface ShopCartProps {
@@ -87,8 +91,17 @@ export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onChecko
                         <span className={styles.creator}>{line.creator}</span>
                       </div>
                       <div className={styles.hover}>
-                        <button type="button" className={styles.action} aria-label={`Add ${line.name} to favourites`} disabled title="Favourites are coming soon">
-                          <img src={heartIcon} alt="" width={14.9284} height={14.9284} />
+                        {/* aria-disabled, not disabled: while a press is out the heart keeps the focus, which keeps these
+                            two shown and the keyboard's place. */}
+                        <button
+                          type="button"
+                          className={`${styles.action} ${styles.favourite}`}
+                          aria-label={line.saved ? `Remove ${line.name} from favourites` : `Add ${line.name} to favourites`}
+                          aria-pressed={line.saved === true}
+                          aria-disabled={line.onSave == null || undefined}
+                          onClick={line.onSave}
+                        >
+                          {line.saved ? <GeneralFavoritesFilled size={15} aria-hidden="true" /> : <img src={heartIcon} alt="" width={14.9284} height={14.9284} />}
                         </button>
                         <button type="button" className={styles.action} aria-label={`Remove ${line.name}`} onClick={() => remove(line.key)}>
                           <img src={trashIcon} alt="" width={14.9284} height={14.9284} />

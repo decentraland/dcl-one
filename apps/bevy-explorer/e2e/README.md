@@ -142,6 +142,17 @@ The tool takes no wait or sleep lines. To pace a longer script, pipe in a feed s
 each line when it is due and reads stdout to decide the next one, for example counting the reply
 lines before going on. Because lines run one at a time, a feed cannot make two commands overlap.
 
+## Remote player IK
+
+Use a preview session with three remote players in a line on uneven ground. A self replica
+(`/self_replica start --offset 3`) can stand in for one player. The avatar sweep
+uses demo avatars which do not enter this ranking. Record the limit from `/ik crowd`. Check `active` and `selected`
+on the next frame after a change.
+Compare `/ik crowd limit 0` (unlimited) with `/ik crowd limit 1`. Move the camera
+from one end to the other. Check that the nearest player gains foot placement and gaze,
+and that the previous player loses them only on falling to third place.
+Turning in place should keep the same selection. Restore the recorded limit.
+
 ## Avatar sweep
 
 `scripts/avatar-sweep.ts` measures how frame time grows with the number of avatars, to choose the
@@ -203,6 +214,18 @@ the cap still cost. Run it on each GPU class (discrete, integrated) the cap must
 the machine's GPU (`pnpm run gpu-probe`) with the results. At the end the demo avatars are
 cleared, the session goes back to the Max Avatars setting, and nametags and the demo emote go
 back to what they were.
+
+## Remote pose sampling
+
+Use live remote players. Query `/avatar_pose_lod` and toggle
+`/avatar_pose_lod false` then `/avatar_pose_lod true` in preview mode. With Unlimited Avatars,
+cross ranks 100, 200 and 300 in both directions. Check that a faster rate persists
+through ranks 110, 220 and 330 respectively. Try 50 nearby remotes with
+`/ik crowd limit 10`, then restore `/ik crowd limit 100`. Record motion and check hide, reveal and preview exit.
+Try a 10° photo, a cinematic virtual camera and an active scene texture camera
+separately. After a frame, expect `enabled` true, `active` false and `held` zero.
+When the view closes or the texture camera becomes inactive, expect `active` true
+and some poses held again when the crowd exceeds the limit. Ordinary demo avatars stay at full rate.
 
 ## Loading-time check
 
@@ -377,7 +400,7 @@ test is in the spec file's header. Port 50, Partial 33, Gap 4, Drop 2.
 | Minimap (5) | `minimap` | 4 | 1 | | | The rail's Map button shows the minimap; the dots menu adds the minimap's own settings; name and compass are unreadable text |
 | Navmap (1) | `navmap` | 1 | | | | `Sports`, not `Sport` |
 | Events (3) | `events` | 2 | 1 | | | The detail opens for the first event the service lists, when there is one |
-| Places (5) | `places` | | 4 | 1 | | Tabs, category chips and Filter & Sort, without counters; a card opens the place's detail, which no scenario opens yet |
+| Places (5) | `places` | 1 | 3 | 1 | | Sections, category chips and the Filter & Sort menu, without counters; a card opens the place's detail, which no scenario opens yet |
 | Communities (4) | `communities` | | 4 | | | No titles or counts; the invites view's titles only with something pending; the detail is a modal, opened for a community whose sections the account can read (not a private one it is not in) |
 | Chat (6) | `chat` | 2 | 4 | | | Escape leaves the input but keeps the panel; history checked through `/chat_history` |
 | EmoteWheel (3) | `emote-wheel` | 2 | 1 | | | The emote playing is asserted through `/avatar_state` |
@@ -401,7 +424,7 @@ fails saying so otherwise.
 
 `specs/backpack-emotes.test.ts` also covers the emote the Backpack plays on its own avatar: a
 click on a slot that holds an emote plays it on the avatar `/avatar_state all` reports as
-`preview`, and the Wearables tab stops it.
+`preview`, and switching to the Wearables section stops it.
 
 ### The QA Automation Suite
 
@@ -426,7 +449,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Wearables | Avatar Updates for Other Users | `backpack-catalog` | Gap |
 | Wearables | Filters | `backpack-catalog` | Partial |
 | Wearables | Category Selection | `backpack-catalog` | Port |
-| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Marketplace link) | Port |
+| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Explore the Shop button) | Port |
 | Wearables | Pagination | `backpack-wearables` | Port |
 | Wearables | Wearable Details Panel | `backpack-catalog` (the `Item details` panel shows the selected card's name, rarity and description) | Port |
 | Outfits | Outfits Panel, Equip outfit, Save outfit | `backpack-outfits` | Port, Partial |
@@ -470,8 +493,8 @@ cases as above.
 | Auth | Login (auto login), Guest login persists (the web driver neither reloads a page nor keeps a browser profile) | `auth` | Gap |
 | General: Settings | Sound, Translate Option | `settings` | Port |
 | General: Settings | Graphics, Controls, Chat | `settings` | Partial |
-| Bevy Only | Untrusted link parameters, Permissions popover, Open Create, Avatar outline, Avatar ghosts, Imposters, Parcel grass | `bevy-only` | Partial |
-| Bevy Only | FPS meter (`aria-hidden`), Cel shading (replaced by Jiggle Bones, #1079), Crash modal (a chat `/world` to a missing world answers in a chat line with no role, #1827) | `bevy-only` | Gap |
+| Bevy Only | Untrusted link parameters, Open Create, Avatar outline, Avatar ghosts, Imposters, Parcel grass | `bevy-only` | Partial |
+| Bevy Only | Permissions popover (the rail hides its button until the list has a design), FPS meter (`aria-hidden`), Cel shading (replaced by Jiggle Bones, #1079), Crash modal (a chat `/world` to a missing world answers in a chat line with no role, #1827) | `bevy-only` | Gap |
 | High End: Communities | Join a community | `communities-membership` | Port |
 | High End: Communities | Create a Community (the form, never submitted), Private community, Join a Private Community, Community interaction | `communities-membership` | Partial |
 | High End: Friends | Open Friends Panel | `friends` | Port |
@@ -657,7 +680,7 @@ change on the left updates what is on the right in the same change, then runs th
 | The lobby's default layout or its Landing card (`library/explorer-core/features/lobby/layout.ts`, `LobbyCards.tsx`), or the layout editor's controls (`LobbyEditor.tsx`: `Customize lobby layout`, `Reset to Default`, `SAVE`) | `enterWorld` in `driver/session.ts`, which presses the first button named exactly `Jump In`: only the Landing card carries that name. The web driver starts each run on a fresh browser profile, so the default layout is shown. A native run reads the layout the client stored; when the lobby shows no `Jump In` for `NO_LANDING_POLLS` polls, `enterWorld` resets it to the shipped layout through the editor and saves it, then jumps in | `pnpm test`; the scenarios in CI |
 | A console command's name, arguments or reply, in the engine or in `hudAutomation.ts`; what `/hud_login` and `/hud_logout` do with the session (`useEngineSession.ts`: the stored sign-in, the welcome page, the lobby's pick, the sign-out) | `driver/explorer.ts`, `driver/session.ts` and their tests; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `pnpm test`; the HUD's tests (`react-web`: `pnpm test`) |
 | `/hover_entity`, `/click_entity`, `/debug_pointer`, `/raycast_stats`, `/raycast_budget`, `/scene_logs` or the `pointer-targets` and `raycast-storm` scenes | `driver/explorer.ts`, `test/explorer.test.ts`, `specs/visual/pointer.test.ts`, `specs/visual/raycast-budget.test.ts`, `rendering/bevy-explorer/docs/guidelines/interaction.md`; `scenes/README.md` for a scene. `/debug_pointer` is preview-only, and the driver wraps no preview-only command, so its reply is kept true in `interaction.md` and `rendering/bevy-explorer/docs/guidelines/running.md` | `pnpm test`; the two scenarios, e.g. `pnpm run e2e --visual --filter 'the box behind the wall'` and `--filter 'a zero budget holds'` (the scenarios of `pointer.test.ts` and `raycast-budget.test.ts` have their own names; a pattern on a file name selects nothing). On the web these commands reach the engine through `engine_console_command` and write Bevy input events, not the page's trusted input |
-| `/move_player_to`, its targets and `--wait` (`crates/restricted_actions/src/agent_commands.rs`), the move it shares with a scene's `movePlayerTo` (`RpcCall::move_player` in `crates/common/src/rpc/mod.rs`), `/camera_mode` and the level names `/camera_state` replies in `level` and `levelInEffect` (`first_person`, `third_person`, `drone`; `crates/user_input/src/debug_panel.rs`), or `/photo_mode`'s pose flags (`crates/camera_reel/src/diagnostics.rs`, with `PhotoCameraPlacer` in `mode.rs` and `PhotoCamera::place` in `photo_camera.rs`) | `moveTo`, `MoveReport`, `setCameraMode`, `CameraModeChange`, `placePhotoCamera` and `PhotoPoseState` in `driver/explorer.ts`, `test/explorer.test.ts`; `rendering/bevy-explorer/docs/guidelines/running.md` and the readme section | `pnpm test`; the engine's `cargo test -p restricted_actions`, `cargo test -p common rpc`, `cargo test -p user_input debug_panel` and `cargo test -p camera_reel` |
+| `/move_player_to`, its targets and `--wait`, or `/walk_player_to` and `--ignore-input-modifiers` (`crates/restricted_actions/src/agent_commands.rs`), the move it shares with a scene's `movePlayerTo` (`RpcCall::move_player` in `crates/common/src/rpc/mod.rs`), `/camera_mode` and the level names `/camera_state` replies in `level` and `levelInEffect` (`first_person`, `third_person`, `drone`; `crates/user_input/src/debug_panel.rs`), or `/photo_mode`'s pose flags (`crates/camera_reel/src/diagnostics.rs`, with `PhotoCameraPlacer` in `mode.rs` and `PhotoCamera::place` in `photo_camera.rs`) | `moveTo`, `MoveReport`, `walkTo`, `setCameraMode`, `CameraModeChange`, `placePhotoCamera` and `PhotoPoseState` in `driver/explorer.ts`, `test/explorer.test.ts`; `rendering/bevy-explorer/docs/guidelines/running.md` and the readme section | `pnpm test`; the engine's `cargo test -p restricted_actions`, `cargo test -p common rpc`, `cargo test -p user_input debug_panel` and `cargo test -p camera_reel` |
 | How a console line splits into arguments (`crates/console/src/line.rs`, `SystemApi::ConsoleLine`), or the reply conventions (`screen`, normalized coordinates: `crates/console/src/reply.rs`) | `quoteWord` and a command's `rest` in the engine's `deploy/web/engine/engine.js` and `extract_js_api` (`src/web.rs`); `normalizeLine`, `CONSOLE_SPACE` and the driver's own `quoteWord` in `driver/console.ts`; the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.md); the readme section | `pnpm test`; the engine's `cargo test -p console` |
 | `--automation-token`, `--automation-port`, their environment fallbacks, the `dcl/console` methods, or the `__dclTrustedInput` contract | `driver/native.ts`, `driver/web.ts`, `local-harness/web-driver` and its README; the readme section | `pnpm test`; the web driver's tests |
 | The smart-wearable fixture (`scenes/smart-wearable`: its title, name, log line or label), `/preview-wearables` or `buildScene` in `driver/realm.ts`, the `/smart_wearable*`, `/portables` or `/stop_portable` commands, or the HUD's `Portable experiences` button, popover or its `Stop`/`Restart` rows | `specs/smart-wearables.test.ts`, `test/realm.test.ts`, `scenes/README.md` | `pnpm test`; the scenario in CI |

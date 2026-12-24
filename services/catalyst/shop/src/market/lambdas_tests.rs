@@ -337,7 +337,7 @@ async fn get(state: &SharedState, uri: &str) -> (StatusCode, Value) {
     get_via(router(state.clone()), uri).await
 }
 
-async fn deploy(
+pub(super) async fn deploy(
     pool: &PgPool,
     entity_id: &str,
     entity_type: &str,
@@ -620,6 +620,47 @@ async fn seed_indexes(pool: &PgPool) {
         std::time::Duration::ZERO,
     )
     .await;
+}
+
+#[tokio::test]
+async fn third_party_collection_errors_distinguish_unresolved_and_wrong_type_before_paging() {
+    let state = super::tests::support::state_without_db();
+    for id in [
+        "not-a-urn",
+        "urn:decentraland:matic:collections-thirdparty:",
+        "urn:decentraland:ethereum:collections-thirdparty:tp:collection",
+        "urn:decentraland:polygon:collections-thirdparty:tp",
+        "urn:decentraland:matic:collections-thirdparty:%E0%A4",
+        "urn:decentraland:unknown:collections-v2:0xabc",
+        "urn:decentraland:matic:collections-v2:bad",
+    ] {
+        let path = format!(
+            "/lambdas/users/{OWNER}/third-party-wearables/{}?pageSize=-1",
+            urlencoding::encode(id)
+        );
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":format!("Invalid collection id: {id} not a valid URN")})
+        );
+    }
+    for id in [
+        "urn:decentraland:off-chain:base-avatars:eyes_00",
+        "urn:decentraland:entity:bafyprofile",
+        "urn:decentraland:ethereum:collections-v1:0xabc",
+        "urn:decentraland:matic:collections-v2:0xabc:1:2",
+        "urn:decentraland:ethereum:LAND:1,2",
+    ] {
+        let path = format!("/lambdas/users/{OWNER}/third-party-wearables/{id}?pageSize=-1");
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":"Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN"}),
+            "{id}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -923,6 +964,19 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     for (filter, total) in [
         (format!("thirdPartyCollectionId={tp_collection}"), 1),
         (
+            "thirdPartyCollectionId=urn:decentraland:ethereum:collections-thirdparty:tp".into(),
+            0,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:MUMBAI:collections-thirdparty:tp:c1".into(),
+            1,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:ma%2574ic:collections-thirdparty:t%2570"
+                .into(),
+            1,
+        ),
+        (
             format!(
                 "thirdPartyCollectionId={tp_collection}&thirdPartyCollectionId=urn:decentraland:amoy:collections-thirdparty:tp"
             ),
@@ -1072,7 +1126,10 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     assert_eq!(body["totalAmount"], 1);
     assert_eq!(body["elements"][0]["urn"], TP_URN);
     assert!(body["elements"][0]["definition"].is_object(), "{body}");
+    let (status, decoded) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:ma%2574ic:collections-thirdparty:t%2570:c1")).await;
+    assert_eq!(status, StatusCode::OK, "{decoded}");
     let (_, body) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:matic:collections-thirdparty:tp")).await;
+    assert_eq!(decoded, body);
     assert_eq!(body["totalAmount"], 1, "{body}");
     for uri in [
         format!("/lambdas/users/{OWNER}/third-party-wearables?pageSize=5000"),
@@ -1649,9 +1706,7 @@ async fn profile_routes_answer_as_lamb2_when_ownership_is_unavailable() {
 }
 
 async fn assert_lambdas_profile_dependency_failure(state: &SharedState, layer: &str) {
-    let recorder = crate::comms::metrics::prometheus_builder()
-        .unwrap()
-        .build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let app = router(state.clone());
     for modified_since in [None, Some("Wed, 21 Oct 2015 07:28:00 GMT")] {
@@ -1703,6 +1758,218 @@ async fn assert_lambdas_profile_dependency_failure(state: &SharedState, layer: &
             "{rendered}"
         );
     }
+}
+
+#[tokio::test]
+async fn emotes_skip_the_ethereum_graph_before_the_first_mirror_pass() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    sqlx::query("DELETE FROM shop.mirror_state WHERE mirror = 'items'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let settings = Settings {
+        eth_collections_subgraph_url: Some(serve_failing_graph().await),
+        matic_collections_subgraph_url: Some(serve_graph(matic_items).await),
+        ..Settings::for_tests()
+    };
+    for ethereum_owned in [false, true] {
+        if ethereum_owned {
+            super::catalogue::owning::own(&db.pool, "ethereum", 1, 100, 0).await;
+        }
+        // Start with empty page and subgraph caches for each ownership configuration.
+        let state = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        ));
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (status, body) = get(&state, "/lambdas/collections/emotes?textSearch=Dance").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["emotes"][0]["id"],
+            format!("urn:decentraland:matic:collections-v2:{COFFEE}:2")
+        );
+        if ethereum_owned {
+            let (status, body) = get(&state, "/lambdas/collections/wearables?textSearch=hat").await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert_eq!(body["source"], "items-mirror");
+        }
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn filtered_emote_links_resume_in_urn_order_while_ethereum_rebuilds() {
+    use super::catalogue::owning;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    let collection = format!("urn:decentraland:matic:collections-v2:{COFFEE}");
+    let ten = format!("{collection}:10");
+    sqlx::query(
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, \
+         available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
+         SELECT network, contract_address, 10, chain_id, item_type, $1, creator, rarity, total_supply, max_supply, \
+         available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at FROM shop.items WHERE urn=$2",
+    )
+    .bind(&ten)
+    .bind(format!("{collection}:2"))
+    .execute(&db.pool).await.unwrap();
+    deploy(&db.pool, "bafydance10", "emote", &ten,
+        json!({"id": ten, "name":"Dance", "thumbnail":"thumb.png", "emoteDataADR74": {
+            "category":"dance", "loop":true, "representations":[{"mainFile":"dance.glb","contents":["dance.glb"]}]
+        }}),
+        &[("thumb.png","bafythumb10"), ("dance.glb","bafyclip10")]).await;
+    owning::own(&db.pool, "ethereum", 1, 100, 0).await;
+    owning::own(&db.pool, "matic", 137, 100, 0).await;
+    owning::rewind(&db.pool, "ethereum").await;
+    let reader = || {
+        Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            Settings::for_tests(),
+        ))
+    };
+    let state = reader();
+    let path = "/lambdas/collections/emotes";
+    let encoded = format!("urn%3Adecentraland%3Amatic%3Acollections-v2%3A{COFFEE}");
+    let uri = format!("{path}?emoteId={collection}:2&emoteId={ten}&textSearch=Dance&limit=1");
+    let (status, first) = get(&state, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["emotes"].as_array().unwrap().len(), 1);
+    let item = &first["emotes"][0];
+    assert_eq!(item["id"], ten);
+    assert_eq!(
+        item["thumbnail"],
+        "http://localhost/content/contents/bafythumb10"
+    );
+    assert_eq!(
+        item["emoteDataADR74"]["representations"][0]["contents"][0]["url"],
+        "http://localhost/content/contents/bafyclip10"
+    );
+    assert_eq!(
+        first["pagination"]["next"],
+        format!(
+            "?emoteId={encoded}%3A2&emoteId={encoded}%3A10&textSearch=dance&limit=1&lastId={encoded}%3A10"
+        )
+    );
+    let next = format!("{path}{}", first["pagination"]["next"].as_str().unwrap());
+    drop(state);
+    owning::rewind(&db.pool, "matic").await;
+    let restarted = reader();
+    let (status, body) = get(&restarted, &next).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "collections-index");
+    owning::own(&db.pool, "matic", 137, 101, 0).await;
+    let (status, second) = get(&restarted, &next).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["emotes"].as_array().unwrap().len(), 1);
+    assert_eq!(second["emotes"][0]["id"], format!("{collection}:2"));
+    assert_eq!(second["pagination"], json!({"lastId":ten,"limit":1}));
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publication() {
+    use super::catalogue::owning;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    // The old mirror passes have no chain binding. Only Ethereum has published.
+    owning::own(&db.pool, "ethereum", 1, 100, 0).await;
+    let reader = || {
+        let mut settings = Settings::for_tests();
+        settings.market.indexes.collections_enabled = true;
+        settings.market.indexes.collections_owned = super::chain_walk::ChainNet::ALL.to_vec();
+        Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ))
+    };
+    let path = "/lambdas/collections/wearables";
+    let filters = format!(
+        "collectionId=urn%3Adecentraland%3Aoff-chain%3Abase-avatars&collectionId=urn%3Adecentraland%3Amatic%3Acollections-v2%3A{COFFEE}&limit=1"
+    );
+    let start = format!("{path}?{filters}");
+    let state = reader();
+    let (status, first) = get(&state, &start).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["wearables"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first["wearables"][0]["id"],
+        "urn:decentraland:off-chain:base-avatars:BaseFemale"
+    );
+    assert_eq!(
+        first["wearables"][0]["thumbnail"],
+        "http://localhost/content/contents/bafythumb"
+    );
+    assert_eq!(
+        first["pagination"]["next"],
+        format!("?{filters}&lastId=urn%3Adecentraland%3Aoff-chain%3Abase-avatars%3ABaseFemale")
+    );
+    let second_uri = format!("{path}{}", first["pagination"]["next"].as_str().unwrap());
+    let emotes = "/lambdas/collections/emotes?textSearch=Dance&limit=1";
+    drop(state);
+
+    let restarted = reader();
+    assert_eq!(get(&restarted, &start).await, (StatusCode::OK, first));
+    // The last base item alone cannot tell us whether to return a next link.
+    for uri in [second_uri.as_str(), emotes] {
+        let (code, body) = get(&restarted, uri).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+        assert_eq!(body["source"], "collections-index", "{uri}: {body}");
+    }
+    owning::own(&db.pool, "matic", 137, 100, 0).await;
+    let (code, second) = get(&restarted, &second_uri).await;
+    assert_eq!(code, StatusCode::OK, "{second}");
+    assert_eq!(
+        second["wearables"][0]["id"],
+        "urn:decentraland:off-chain:base-avatars:eyes_00"
+    );
+    assert_eq!(
+        second["pagination"]["lastId"],
+        "urn:decentraland:off-chain:base-avatars:basefemale"
+    );
+    let third_uri = format!("{path}{}", second["pagination"]["next"].as_str().unwrap());
+    let (code, third) = get(&restarted, &third_uri).await;
+    assert_eq!(code, StatusCode::OK, "{third}");
+    assert_eq!(
+        third["wearables"][0]["id"],
+        format!("urn:decentraland:matic:collections-v2:{COFFEE}:1")
+    );
+    assert!(third["pagination"].get("next").is_none());
+    let (code, dance) = get(&restarted, emotes).await;
+    assert_eq!(code, StatusCode::OK, "{dance}");
+    assert_eq!(
+        dance["emotes"][0]["id"],
+        format!("urn:decentraland:matic:collections-v2:{COFFEE}:2")
+    );
+    assert_eq!(dance["filters"], json!({"textSearch": "dance"}));
+    assert_eq!(dance["pagination"], json!({"limit": 1}));
+
+    // A cached emote page must also respect a withdrawn publication.
+    owning::rewind(&db.pool, "matic").await;
+    assert_eq!(
+        get(&restarted, emotes).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    drop(restarted);
+    let rebuilding = reader();
+    assert_eq!(
+        get(&rebuilding, emotes).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    owning::own(&db.pool, "matic", 137, 101, 0).await;
+    assert_eq!(get(&rebuilding, emotes).await, (StatusCode::OK, dance));
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -3731,5 +3998,64 @@ async fn the_faces_route_applies_the_current_denylist_on_every_call() {
     denylist.set_remote("https://registry.example/denylist", Vec::<String>::new());
     let (_, faces) = post_faces(&listed, &ids).await;
     assert_eq!(addresses(&faces), [OWNER, NAMED_ELSEWHERE], "{faces}");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_committed_mirror_page_is_visible_before_the_pass_finishes() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    seed_indexes(&db.pool).await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = true")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let settings = Settings {
+        matic_collections_subgraph_url: Some(serve_graph(matic_collections).await),
+        market: MarketSettings {
+            catalog_cache_ttl: std::time::Duration::from_secs(60),
+            ..MarketSettings::default()
+        },
+        ..Settings::for_tests()
+    };
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        super::owned_items::test_support::walking(settings),
+    ));
+    let catalog = format!("/v1/catalog?network=MATIC&id={COFFEE}-1");
+    for (collection, item, count) in [("Coffee", "Hat", 1), ("Tea", "Cap", 0)] {
+        let (status, body) = get(&state, "/lambdas/collections").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["collections"][2]["name"], collection, "{body}");
+        let (status, body) = get(&state, "/lambdas/collections/emotes?textSearch=dance").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["emotes"].as_array().unwrap().len(), count, "{body}");
+        let (status, body) = get_via(
+            super::market_router(state.clone()),
+            "/v1/contracts?network=MATIC",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["name"], collection, "{body}");
+        let (status, body) = get_via(super::market_router(state.clone()), &catalog).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["name"], item, "{body}");
+        if count == 1 {
+            // Each mirror commits rows before advancing its last complete pass.
+            sqlx::query("UPDATE shop.collections SET name='Tea'")
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE shop.items SET name=CASE WHEN item_id=1 THEN 'Cap' ELSE 'Wave' END",
+            )
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    }
     db.drop().await;
 }

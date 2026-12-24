@@ -19,6 +19,9 @@ import {
   GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
+  IconButtonSplit,
+  GeneralUndo,
+  GeneralRedo,
   KeyCap,
   FavoriteCounter,
   MarkAsFavorite,
@@ -28,12 +31,16 @@ import {
   MenusSettings,
   MenusShare,
   GeneralStar,
+  MapAll,
+  MapMusic,
+  MapSocial,
   ButtonDownload,
   CreditsButton,
   JumpInCTA,
   JumpInIcon,
   ProfilePic,
   RailButton,
+  ShopCart,
   SocialLink,
   ToggleIconTextButton,
   type FriendCTAStatus
@@ -321,6 +328,81 @@ export const actionEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'square-primary',
+        title: 'Primary square beside an action',
+        note: 'variant="primary" with square="md" is Figma\'s button, primary at md, as a 40px square with a 20px icon: the end of a card\'s actions row, the action beside it taking the rest. Below it, forced hover, pressed and focus, then disabled.',
+        render: () => (
+          <div className={layout.stack}>
+            <div className={layout.actionsRow}>
+              <Button
+                variant="secondary"
+                size="md"
+                contentLayout="center"
+                startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+              >
+                Add to list
+              </Button>
+              <Button variant="primary" iconOnly square="md" aria-label="Add to cart" tooltip="top">
+                <ShopCart size={20} aria-hidden="true" />
+              </Button>
+            </div>
+            <div className={layout.row}>
+              {(['hover', 'pressed', 'focus'] as const).map((state) => (
+                <Button
+                  key={state}
+                  variant="primary"
+                  iconOnly
+                  square="md"
+                  aria-label={`Add to cart (${state})`}
+                  forceState={state}
+                >
+                  <ShopCart size={20} aria-hidden="true" />
+                </Button>
+              ))}
+              <Button variant="primary" iconOnly square="md" aria-label="Add to cart" disabled>
+                <ShopCart size={20} aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        )
+      },
+      {
+        id: 'content-center',
+        title: 'Centred icon and label, wide and narrow',
+        note: 'contentLayout="center" keeps the icon and label together in the middle of a Button wider than them. In a Button too narrow for the label, the label is cut with an ellipsis and the icon stays whole. fill starts them at the edge instead.',
+        render: () => (
+          <div className={layout.stack}>
+            <Button
+              variant="secondary"
+              size="md"
+              contentLayout="center"
+              style={{ width: 280 }}
+              startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+            >
+              Add to list
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              contentLayout="center"
+              style={{ width: 160 }}
+              startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+            >
+              Remove from this list
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              contentLayout="fill"
+              style={{ width: 160 }}
+              startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+            >
+              Remove from this list
+            </Button>
+          </div>
+        )
+      },
+      {
         id: 'hud',
         title: 'Explorer HUD',
         render: () => (
@@ -516,6 +598,34 @@ export const actionEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'IconButtonSplit',
+    group: 'Actions',
+    summary: 'Two square icon buttons on one dark plate, such as undo and redo.',
+    components: ['IconButtonSplit'],
+    examples: [
+      {
+        id: 'undo-redo',
+        title: 'Undo and redo: md with redo turned off, and sm stacked',
+        render: () => (
+          <div className={layout.row}>
+            <IconButtonSplit
+              aria-label="History"
+              start={{ label: 'Undo', icon: <GeneralUndo />, onClick: () => undefined }}
+              end={{ label: 'Redo', icon: <GeneralRedo />, disabled: true }}
+            />
+            <IconButtonSplit
+              orientation="vertical"
+              size="sm"
+              aria-label="History, vertical"
+              start={{ label: 'Undo', icon: <GeneralUndo />, onClick: () => undefined }}
+              end={{ label: 'Redo', icon: <GeneralRedo />, onClick: () => undefined }}
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'ButtonSplit',
     group: 'Actions',
     summary: 'A main action and a chevron that opens a menu of related actions.',
@@ -622,7 +732,7 @@ export const actionEntries: GalleryEntry[] = [
       {
         id: 'variants',
         title:
-          'Light and dark, at rest, selected, and selected with a clear button; then dark pills with the plain label',
+          'Light and dark, at rest, selected, and selected with a clear button; then icon pills, and dark pills with the plain label',
         render: () => (
           <div className={layout.rows}>
             <div className={layout.strip}>
@@ -647,6 +757,11 @@ export const actionEntries: GalleryEntry[] = [
               />
             </div>
             <div className={layout.strip}>
+              <Chip variant="pill" label="all" icon={<MapAll size={24} />} selected />
+              <Chip variant="pill" label="social" icon={<MapSocial size={24} />} />
+              <Chip variant="pill" label="music" icon={<MapMusic size={24} />} />
+            </div>
+            <div className={layout.strip}>
               <Chip variant="dark" labelStyle="plain" label="All" selected />
               <Chip variant="dark" labelStyle="plain" label="Explorer" />
               <Chip variant="dark" labelStyle="plain" label="Collector" />
@@ -664,10 +779,11 @@ export const actionEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'shapes',
-        title: 'Pill, round, open with a badge, large round and disabled',
+        title: 'Pill, brand pill, round, open with a badge, large round and disabled',
         render: () => (
           <div className={layout.row}>
             <BarButton>Map</BarButton>
+            <BarButton tone="brand">Create</BarButton>
             <BarButton shape="round" aria-label="Share">
               <MenusShare size={24} />
             </BarButton>

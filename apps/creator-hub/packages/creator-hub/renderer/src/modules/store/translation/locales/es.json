@@ -674,7 +674,7 @@
       "current": "Actual"
     },
     "app_settings": {
-      "title": "Preferencias de la aplicación",
+      "title": "Configuración",
       "tabs": {
         "scenes": {
           "label": "ESCENAS"
@@ -751,6 +751,14 @@
         "dev_asset_catalog": {
           "toggle": "Usar CDN de activos de desarrollo",
           "help": "Carga los smart items desde el CDN de desarrollo en lugar del de producción, para probar activos subidos desde un pull request antes de publicarlos. Reinicia el editor y vuelve a agregar los items después de cambiar esto. Solo en compilaciones de desarrollo."
+        },
+        "experimental_terrain": {
+          "toggle": "Herramienta de terreno",
+          "help": "Agrega un botón Terreno a la barra del editor de escenas para esculpir el suelo de tu escena. El terreno se guarda como modelos comunes, así que se ve en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
+        },
+        "dcl_dev_play": {
+          "toggle": "Usar dcl.dev/play para la vista previa web",
+          "help": "Abre la vista previa Web (Bevy) en dcl.dev/play en lugar de la versión anterior de decentraland.org. Se aplica la próxima vez que presiones Jugar. Si el navegador pide acceder a las aplicaciones de tu dispositivo, permítelo para que la escena pueda cargar. Solo en compilaciones de desarrollo."
         },
         "ai_assistant": {
           "label": "Activar el Asistente IA",
@@ -842,7 +850,7 @@
         "applying": "Aplicando actualizaciones.",
         "dont_close": "Por favor no cierres la aplicación.",
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
-        "downloading": "Descargando... {progress}%",
+        "downloading_title": "Descargando actualizaciones",
         "install": "Instalar ahora",
         "installing": "Instalando…",
         "update": "Actualizar ahora",
@@ -959,6 +967,12 @@
       "updating_sdk_skills": "Instalando las últimas habilidades de IA...",
       "sdk_skills_updated": "Las habilidades de IA están al día",
       "sdk_skills_update_failed": "No se pudieron instalar las habilidades de IA",
+      "updating_smart_items": "Actualizando los smart items...",
+      "smart_items_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}}",
+      "smart_items_partly_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}} y {failed, plural, one {# no se pudo descargar. Sigue en su versión anterior} other {# no se pudieron descargar. Siguen en su versión anterior}}.",
+      "smart_items_up_to_date": "Los smart items de esta escena ya están actualizados.",
+      "smart_items_update_failed": "No se pudieron actualizar los smart items. Nada cambió en tu escena.",
+      "smart_items_half_updated": "La actualización de los smart items falló a la mitad y algunos de sus archivos pueden haber cambiado. Usa Deshacer, o borra esos items y agrégalos de nuevo.",
       "installing_dependencies": "Instalando dependencias...",
       "installing_dependencies_failed": "Error al instalar dependencias",
       "invalid_scenes_folder": "Carpeta de escenas inválida. Por favor, ingresa una carpeta de escenas válida en la configuración de la aplicación antes de crear una escena.",
@@ -1006,6 +1020,12 @@
     },
     "new_dependency_version": {
       "title": "Se detectó una nueva versión de dependencias",
+      "actions": {
+        "update": "Actualizar"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# smart item de esta escena está desactualizado} other {# smart items de esta escena están desactualizados}}.",
       "actions": {
         "update": "Actualizar"
       }
@@ -1838,7 +1858,8 @@
       }
     },
     "terms": {
-      "updated_line": "Última actualización: {date} · Versión {version}",
+      "title": "Términos del Creator Fund",
+      "updated_line": "Última actualización: {date}",
       "region": "Términos del programa",
       "hint": "Desplázate hasta el final para revisar los términos completos.",
       "accept_checkbox": "He leído y acepto los Términos del Programa Creator Fund",
@@ -1979,13 +2000,15 @@
         },
         "metrics": {
           "new_players": "Nuevos jugadores atribuibles",
-          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en los últimos 30 días.",
+          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en lo que va del ciclo.",
+          "new_players_info_closed": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar durante este ciclo.",
           "new_players_info_label": "Acerca de los nuevos jugadores atribuibles",
           "d3_retention": "Retención D3",
           "d3_retention_info_label": "Acerca de la retención D3",
-          "playtime": "Tiempo de juego total",
-          "playtime_info": "Tiempo total que los jugadores pasaron en tu lugar en los últimos 30 días.",
-          "playtime_info_label": "Acerca del tiempo de juego total",
+          "playtime": "Tiempo de juego activo",
+          "playtime_info": "Tiempo que los jugadores pasaron en tu lugar en lo que va del ciclo, sin contar el tiempo AFK.",
+          "playtime_info_closed": "Tiempo que los jugadores pasaron en tu lugar durante este ciclo, sin contar el tiempo AFK.",
+          "playtime_info_label": "Acerca del tiempo de juego activo",
           "minutes": "{value} {minutes, plural, one {minuto} other {minutos}}",
           "no_data": "Sin datos"
         },
@@ -2037,6 +2060,8 @@
           "processing": "Procesando",
           "not_eligible": "No elegible",
           "not_eligible_tooltip": "No hubo suficiente actividad en el ciclo para ser elegible para recompensas.",
+          "included": "Incluida en la recompensa",
+          "included_tooltip": "Un World recibe una sola recompensa. La actividad de esta escena se sumó a ella.",
           "usdc": "{amount} USDC",
           "view_transaction": "Ver la transacción",
           "cycle_error": "No se pudo cargar este ciclo."

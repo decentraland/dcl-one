@@ -38,6 +38,16 @@ it("hands the page no Pulse host when the deployment sets none", async () => {
   expect((await load()).pulseServer).toBe("");
 });
 
+it("hands the page the asset-bundle generator base the deployment sets", async () => {
+  vi.stubEnv("PUBLIC_ABGEN_CDN", "https://abgen-cdn.example.test/node-a");
+  expect((await load()).abgenCdn).toBe("https://abgen-cdn.example.test/node-a");
+});
+
+it("hands the page no asset-bundle generator base when the deployment sets none", async () => {
+  vi.stubEnv("PUBLIC_ABGEN_CDN", "");
+  expect((await load()).abgenCdn).toBe("");
+});
+
 it("hands the page the Intercom workspace the deployment sets, for the Create pages' help chat", async () => {
   vi.stubEnv("INTERCOM_APP_ID", "app-example123");
   expect((await load()).intercomAppId).toBe("app-example123");
@@ -197,5 +207,19 @@ describe("when a signed-in visitor's wallet reaches the root loader", () => {
     it("should carry the address nowhere in the data", () => {
       expect(JSON.stringify(response)).not.toContain(WALLET);
     });
+  });
+});
+
+describe("Shop settlement settings", () => {
+  it("publishes the deployment pair even on a host whose node reports a different network", async () => {
+    vi.stubEnv("SHOP_CHAIN_ID", "137");
+    vi.stubEnv("SHOP_CREDITS_MANAGER", `0x${"aB".repeat(20)}`);
+    expect(await load()).toMatchObject({ shopChainId: "137", shopCreditsManager: `0x${"ab".repeat(20)}` });
+  });
+
+  it("rejects a malformed manager before rendering the document", async () => {
+    vi.stubEnv("SHOP_CHAIN_ID", "80002");
+    vi.stubEnv("SHOP_CREDITS_MANAGER", "0xbad");
+    await expect(load()).rejects.toThrow("SHOP_CREDITS_MANAGER");
   });
 });

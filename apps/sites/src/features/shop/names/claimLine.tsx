@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 
-import { GeneralExternalLink } from "@dcl/one-ui";
+import { Button, GeneralExternalLink } from "@dcl/one-ui";
 import { NAME_MIN_LENGTH } from "./names";
 
 export type NameClaimStatus =
@@ -48,9 +48,9 @@ export function nameClaimLine(
         invalid: false,
         error: "We couldn’t check that NAME right now.",
         action: (
-          <button type="button" onClick={retry}>
+          <Button variant="inline" onClick={retry}>
             Try again
-          </button>
+          </Button>
         ),
       };
     case "checking":

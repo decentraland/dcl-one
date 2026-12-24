@@ -63,8 +63,8 @@ use dcl_component::proto_components::kernel::comms::rfc4;
 use explorer_ui::recent_user_gesture;
 use http::Uri;
 use ipfs::{
-    ipfs_path::{IpfsPath, IpfsType},
-    ChangeRealmEvent, EntityDefinition, IpfsAssetServer, IpfsIo, RealmInitialLocation, ServerAbout,
+    ipfs_path::IpfsPath, ChangeRealmEvent, EntityDefinition, IpfsAssetServer, IpfsIo,
+    RealmInitialLocation, ServerAbout,
 };
 use nft::asset_source::Nft;
 use portables::StopPortable;
@@ -188,6 +188,8 @@ enum PlayerMoveKind {
     Walk {
         stop_threshold: f32,
         timeout: Option<f32>,
+        /// the movement scene is sent no input modifier while the walk runs (engine walks only)
+        ignore_input_modifiers: bool,
     },
 }
 
@@ -216,8 +218,15 @@ pub enum PendingPlayerMove {
         target: Vec3,
         stop_threshold: f32,
         timeout: Option<f32>,
+        ignore_input_modifiers: bool,
         response: RpcResultSender<bool>,
     },
+}
+
+/// Whether a walk goes as though no scene input modifier were set: only when the engine asks.
+/// A scene's request never does, whatever it carries.
+fn walk_ignores_input_modifiers(origin: &RpcOrigin, asked: bool) -> bool {
+    asked && origin.scene().is_none()
 }
 
 impl PendingPlayerMove {
@@ -349,12 +358,17 @@ pub fn handle_player_move_requests(
                 to,
                 stop_threshold,
                 timeout,
+                ignore_input_modifiers,
                 response,
             } => PendingPlayerMove::Walk {
                 origin: ev.origin.clone(),
                 target: *to,
                 stop_threshold: *stop_threshold,
                 timeout: *timeout,
+                ignore_input_modifiers: walk_ignores_input_modifiers(
+                    &ev.origin,
+                    *ignore_input_modifiers,
+                ),
                 response: response.clone(),
             },
             _ => continue,
@@ -597,6 +611,7 @@ fn apply_player_move(
         PendingPlayerMove::Walk {
             stop_threshold,
             timeout,
+            ignore_input_modifiers,
             response,
             ..
         } => {
@@ -608,6 +623,7 @@ fn apply_player_move(
                 kind: PlayerMoveKind::Walk {
                     stop_threshold,
                     timeout,
+                    ignore_input_modifiers,
                 },
             });
         }
@@ -765,6 +781,7 @@ pub fn update_player_move(
         PlayerMoveKind::Walk {
             stop_threshold,
             timeout,
+            ignore_input_modifiers,
         } => {
             // Broadcast walk_target in world space each frame so the movement scene can drive the player.
             // AvatarMovementInfo is sent to all scenes (which have different origins), so world space
@@ -775,6 +792,10 @@ pub fn update_player_move(
                 ),
             );
             movement_info.0.walk_threshold = Some(*stop_threshold);
+            // the broadcast that sends the target sends no input modifier with it
+            if *ignore_input_modifiers {
+                movement_control.ignore_input_modifier = true;
+            }
 
             // The movement scene signals completion via walk_success on AvatarMovement.
             if movement.is_changed() {
@@ -917,7 +938,7 @@ fn change_realm(
 
 fn external_url(
     mut events: EventReader<RpcCallEvent>,
-    mut perms: Permission<(RpcResultSender<Result<(), String>>, String)>,
+    mut perms: Permission<(RpcResultSender<Result<(), String>>, url::Url)>,
     _js: common::util::JsThread,
 ) {
     for (scene, url, response) in events.read().filter_map(|ev| match (&ev.origin, &ev.call) {
@@ -926,11 +947,20 @@ fn external_url(
         }
         _ => None,
     }) {
+        let url = match web_url(url) {
+            Ok(url) => url,
+            Err(error) => {
+                warn!("openExternalUrl refused: {error}");
+                response.send(Err(error));
+                continue;
+            }
+        };
+        let shown = url.to_string();
         perms.check(
             PermissionType::OpenUrl,
             *scene,
-            (response.clone(), url.clone()),
-            Some(url.clone()),
+            (response.clone(), url),
+            Some(shown),
             false,
         );
     }
@@ -1020,11 +1050,11 @@ fn lookup_local_realm(
     let content_dir = realm_dir.parent().ok_or("realm dir has no parent")?;
     // registered roots bound what file:// urls may read (IpfsIo rejects the rest)
     ipfs.add_allowed_file_root(content_dir.to_path_buf());
-    let content_root = content_dir.to_string_lossy().replace('\\', "/");
-    // windows canonicalize returns a verbatim path (`\\?\C:\...`); the prefix is
-    // meaningless inside the url and the recombined read path is rejected (os error 123)
-    let content_root = content_root.trim_start_matches("//?/");
-    let file_urn = format!("urn:decentraland:entity:{hash}?=&baseUrl=file://{content_root}/");
+    // percent-encoded, so the reader's `to_file_path` gives back a folder whose name holds `%`,
+    // `?` or `#`
+    let base_url = url::Url::from_directory_path(content_dir)
+        .map_err(|()| format!("{}: not a local directory", content_dir.display()))?;
+    let file_urn = format!("urn:decentraland:entity:{hash}?=&baseUrl={base_url}");
 
     Ok((
         hash,
@@ -2156,7 +2186,7 @@ fn show_nft_dialog(
                     .collect();
             }
 
-            let link = nft.permalink.clone();
+            let link = nft.permalink.as_deref().and_then(|link| web_url(link).ok());
 
             commands
                 .spawn(ZOrder::NftDialog.default())
@@ -2300,14 +2330,24 @@ extern "C" {
     fn page_open_external_url(url: &str);
 }
 
-fn open_url(url: &str) -> Result<(), String> {
+/// The web page a scene or a service names, for [`open_url`]. The OS opens files, network shares
+/// and other apps as readily, so only http(s) is let through.
+fn web_url(url: &str) -> Result<url::Url, String> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        .ok_or_else(|| format!("not an http(s) url: {url:?}"))
+}
+
+/// Opens a [`web_url`] in the player's browser.
+fn open_url(url: &url::Url) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        opener::open(std::path::Path::new(url)).map_err(|e| e.to_string())
+        opener::open(std::path::Path::new(url.as_str())).map_err(|e| e.to_string())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        page_open_external_url(url);
+        page_open_external_url(url.as_str());
         Ok(())
     }
 }
@@ -2800,31 +2840,6 @@ fn handle_sign_request(
     })
 }
 
-/// True when a readFile target parses as an absolute URL of ANY scheme — the form
-/// `IpfsType::url_target` can treat as a directly-fetchable URL rather than a scene
-/// content file. Used to block that fallthrough on the authoritative server.
-///
-/// `Url::parse` succeeds only for absolute URLs (a relative content path yields
-/// `RelativeUrlWithoutBase`), and it applies WHATWG normalisation, so it catches shapes a
-/// raw `://` scan missed: leading whitespace (` http://169.254.169.254`) and the slash-less
-/// `http:169.254.169.254` (normalised to `http://169.254.169.254/`).
-fn filename_looks_like_url(filename: &str) -> bool {
-    url::Url::parse(filename.trim()).is_ok()
-}
-
-/// True when a readFile target is an absolute URL on a local realm's own origin. On web that
-/// origin is the page's, where the editor keeps every previewed project's unpublished files, and
-/// any scene there (a portable, a smart wearable) is told the realm's url.
-fn reads_local_realm_origin(filename: &str, realm: &CurrentRealm) -> bool {
-    // as the loader will see it: `/https://..` becomes a url there
-    let filename = ipfs::ipfs_path::content_file_path(filename);
-    realm.is_local()
-        && url::Url::parse(filename.trim())
-            .ok()
-            .zip(url::Url::parse(&realm.about_url).ok())
-            .is_some_and(|(target, realm)| target.origin() == realm.origin())
-}
-
 fn handle_read_file(
     mut events: EventReader<RpcCallEvent>,
     mut tasks: Local<
@@ -2834,7 +2849,6 @@ fn handle_read_file(
         )>,
     >,
     ipfs: IpfsAssetServer,
-    realm: Res<CurrentRealm>,
 ) {
     for ev in events.read() {
         if let (
@@ -2844,39 +2858,17 @@ fn handle_read_file(
             RpcCall::ReadFile { filename, response },
         ) = (&ev.origin, &ev.call)
         {
-            // SSRF guard — SERVER MODE ONLY. readFile must serve only the scene's own
-            // content files. When a filename is missing from the content map,
-            // IpfsType::url_target falls through to fetching it as a raw URL with an
-            // unguarded, redirect-following client, so a scene could
-            // readFile("http://169.254.169.254/…") and read cloud metadata / loopback /
-            // RFC1918 on the shared task. Refuse any scheme://-shaped filename on the
-            // authoritative server; desktop and web keep their existing behaviour (own
-            // machine / browser sandbox).
-            if server_mode() && filename_looks_like_url(filename) {
-                response.send(Err(format!(
-                    "readFile: absolute URLs are not permitted on the authoritative server ({filename})"
-                )));
-                continue;
-            }
-            if reads_local_realm_origin(filename, &realm) {
-                response.send(Err(format!(
-                    "readFile: the local realm's origin is not readable by url ({filename})"
-                )));
-                continue;
-            }
-            let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-                scene_hash.to_string(),
-                filename.to_owned(),
-            ));
-            let ipfs_pathbuf = PathBuf::from(&ipfs_path);
+            // `scene_file` refuses a url, on every platform: `fetch` is the way for a scene to read
+            // one, with the permission and the address check
+            let scene_hash = scene_hash.clone();
+            let filename = filename.to_owned();
             let ipfs = ipfs.ipfs().clone();
 
             let future = async move {
-                let mut reader = ipfs.read(&ipfs_pathbuf).await.map_err(|e| anyhow!(e))?;
+                let (path, hash) = ipfs.scene_file(&scene_hash, &filename).await?;
+                let mut reader = ipfs.read(&path).await.map_err(|e| anyhow!(e))?;
                 let mut content = Vec::default();
                 reader.read_to_end(&mut content).await?;
-
-                let hash = ipfs.ipfs_hash(&ipfs_path).await.unwrap_or_default();
 
                 Ok(ReadFileResponse { content, hash })
             };
@@ -3541,6 +3533,18 @@ mod portable_urn_tests {
         let (_, unnamed) = lookup("unnamed", serde_json::json!({ "scenesUrn": scenes }));
         assert_eq!(unnamed.realm_name, None);
 
+        let (_, escaped) = lookup(
+            "export 100%41 #2/Realm",
+            serde_json::json!({ "scenesUrn": scenes }),
+        );
+        let base_url = escaped.pid.split_once("baseUrl=").unwrap().1;
+        // canonicalized on both sides: windows canonical paths carry a verbatim prefix the url drops
+        let read_back = url::Url::parse(base_url).unwrap().to_file_path().unwrap();
+        assert_eq!(
+            read_back.canonicalize().unwrap(),
+            export.join("export 100%41 #2").canonicalize().unwrap()
+        );
+
         std::fs::remove_dir_all(&export).unwrap();
     }
 
@@ -3594,76 +3598,118 @@ mod portable_urn_tests {
     }
 }
 
-#[cfg(test)]
-mod readfile_url_guard_tests {
-    use super::{filename_looks_like_url, reads_local_realm_origin};
-    use common::structs::CurrentRealm;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod read_file_tests {
+    use super::*;
+    use crate::scene_storage::tests::{http_reply, listener};
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use ipfs::{ContentMap, EndpointConfig, IpfsResource};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
-    #[test]
-    fn a_local_realms_own_origin_is_not_readable_by_url() {
-        let mut realm = CurrentRealm {
-            about_url: "https://play.example/bevy-web/preview/my-scene/about".to_owned(),
-            ..Default::default()
-        };
-        realm.config.local_scene_parcels = Some(vec!["0,0".to_owned()]);
-        for own in [
-            "https://play.example/bevy-web/preview/my-scene/content/contents/b64-x",
-            "https://play.example/bevy-web/preview/other/scene.json",
-            " https://play.example/bevy-web/editor-scene/bafkrei/about",
-            // content paths the loader turns into these urls
-            "/https://play.example/bevy-web/preview/my-scene/scene.json",
-            "\\https://play.example/bevy-web/preview/my-scene/scene.json",
-        ] {
-            assert!(reads_local_realm_origin(own, &realm), "{own}");
-        }
-        for other in ["https://api.example/data.json", "models/scene.glb"] {
-            assert!(!reads_local_realm_origin(other, &realm), "{other}");
-        }
-        realm.config.local_scene_parcels = None;
-        assert!(!reads_local_realm_origin(
-            "https://play.example/x.json",
-            &realm
-        ));
+    /// An app that answers readFile for `scene`, whose content on `server` is `file`.
+    fn app(server: &str, scene: &str, file: &str) -> App {
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        ipfs.set_realm_about(ServerAbout {
+            content: Some(EndpointConfig {
+                healthy: true,
+                public_url: server.to_owned(),
+            }),
+            ..default()
+        });
+        ipfs.add_collection(
+            scene.to_owned(),
+            ContentMap::new_single(file.to_owned(), "config".to_owned()),
+            None,
+            None,
+        );
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(IpfsResource {
+                inner: Arc::new(ipfs),
+            })
+            .add_event::<RpcCallEvent>()
+            .add_systems(Update, handle_read_file);
+        app
     }
 
+    fn read_file(app: &mut App, scene: &str, filename: &str) -> Result<ReadFileResponse, String> {
+        let (response, mut answer) = RpcResultSender::channel();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: Entity::PLACEHOLDER,
+                hash: scene.into(),
+            },
+            call: RpcCall::ReadFile {
+                filename: filename.to_owned(),
+                response,
+            },
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.update();
+            if let Ok(answer) = answer.try_recv() {
+                return answer;
+            }
+            assert!(Instant::now() < deadline, "{filename}: no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // the refused addresses are on the server the scene's own file then comes from, so a request
+    // for one would show in what the server was asked
     #[test]
-    fn absolute_urls_of_any_scheme_are_url_shaped() {
-        for s in [
-            "http://169.254.169.254/latest/meta-data/",
-            "https://evil.example/x",
-            "ws://127.0.0.1:9000",
-            "file:///etc/passwd",
-            "ipfs+http://host/x",
+    fn a_scene_reads_its_own_file_and_requests_nothing_else() {
+        let (server, asked) = listener(http_reply("200 OK", "", "served"));
+        let mut app = app(&server, "scene", "data/config.json");
+        for name in [
+            format!("{server}/private"),
+            format!("/{server}/private"),
+            format!(" {server}/private"),
+            "data/missing.json".to_owned(),
         ] {
             assert!(
-                filename_looks_like_url(s),
-                "{s} must be refused on a server"
+                read_file(&mut app, "scene", &name).is_err(),
+                "{name} was read"
             );
         }
-    }
-
-    #[test]
-    fn the_shapes_a_substring_scan_missed_are_caught() {
-        assert!(filename_looks_like_url(" http://169.254.169.254"));
-        assert!(filename_looks_like_url("http:169.254.169.254"));
-        assert!(filename_looks_like_url("\thttps://evil.example\n"));
-    }
-
-    #[test]
-    fn ordinary_scene_content_paths_are_not_url_shaped() {
-        for s in [
-            "models/scene.glb",
-            "a/b://c",
-            "://nohost",
-            "plain.txt",
-            "./nested/thing.json",
-            "",
+        assert!(asked.lock().unwrap().is_empty());
+        // the asset path drops an empty or `.` segment before the file name, and a trailing `/`
+        for name in [
+            "data/Config.json",
+            "data//Config.json",
+            "data/./Config.json",
+            "data/Config.json/",
         ] {
-            assert!(
-                !filename_looks_like_url(s),
-                "{s} is scene content and must still be readable"
-            );
+            let file = read_file(&mut app, "scene", name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(file.content, b"served", "{name}");
+            assert_eq!(file.hash, "config", "{name}");
         }
+        for request in asked.lock().unwrap().iter() {
+            assert_eq!(request.line, "GET /contents/config HTTP/1.1");
+        }
+    }
+
+    // the content server names the scene: here the id's tail and a mapped file name join into an
+    // address
+    #[test]
+    fn a_scene_id_cannot_turn_a_mapped_file_into_a_request() {
+        let (server, asked) = listener(http_reply("200 OK", "", "served"));
+        let file = format!("{}/private", server.strip_prefix("http://").unwrap());
+        let mut app = app(&server, "scene/http:", &file);
+        assert!(read_file(&mut app, "scene/http:", &file).is_err());
+        assert!(asked.lock().unwrap().is_empty());
     }
 }
 
@@ -3935,6 +3981,49 @@ mod player_move_tests {
         });
     }
 
+    fn walk(ignore_input_modifiers: bool) -> RpcCall {
+        let (response, _) = RpcResultSender::<bool>::channel();
+        RpcCall::WalkPlayer {
+            to: Vec3::new(8.0, 0.0, -8.0),
+            stop_threshold: 0.5,
+            timeout: None,
+            ignore_input_modifiers,
+            response,
+        }
+    }
+
+    #[test]
+    fn only_an_engine_walk_ignores_the_input_modifier() {
+        assert!(walk_ignores_input_modifiers(&RpcOrigin::Engine, true));
+        assert!(!walk_ignores_input_modifiers(&RpcOrigin::Engine, false));
+        let scene = RpcOrigin::Scene {
+            entity: Entity::PLACEHOLDER,
+            hash: "scene".into(),
+        };
+        assert!(!walk_ignores_input_modifiers(&scene, true));
+        assert!(!walk_ignores_input_modifiers(&scene, false));
+    }
+
+    #[test]
+    fn an_engine_walk_that_ignores_input_modifiers_says_so_each_frame_it_runs() {
+        for ignore in [true, false] {
+            let (mut app, _, _) = app();
+            app.world_mut()
+                .send_event(RpcCallEvent::engine(walk(ignore)));
+            for frame in 0..3 {
+                app.update();
+                let info = app.world().resource::<AvatarMovementInfo>();
+                assert!(info.0.walk_target.is_some(), "frame {frame}");
+                let control = app.world().resource::<EngineMovementControl>();
+                assert_eq!(control.ignore_input_modifier, ignore, "frame {frame}");
+                // the broadcast clears it; this app has none, so the test does
+                app.world_mut()
+                    .resource_mut::<EngineMovementControl>()
+                    .ignore_input_modifier = false;
+            }
+        }
+    }
+
     #[test]
     fn the_engine_moves_the_player_and_turns_its_camera_as_a_scene_does() {
         let (mut app, player, camera) = app();
@@ -4069,6 +4158,7 @@ mod player_move_tests {
                 to: DclTranslation(to).to_bevy_translation(),
                 stop_threshold: 1.0,
                 timeout: None,
+                ignore_input_modifiers: false,
                 response,
             },
         );
@@ -4374,6 +4464,7 @@ mod player_move_tests {
                 to: Vec3::new(8.0, 0.0, -8.0),
                 stop_threshold: 0.5,
                 timeout: None,
+                ignore_input_modifiers: false,
                 response,
             }));
         app.update();
@@ -4443,6 +4534,7 @@ mod player_move_tests {
                 to: Vec3::new(8.0, 0.0, -8.0),
                 stop_threshold: 0.5,
                 timeout: None,
+                ignore_input_modifiers: false,
                 response,
             }));
         app.update();

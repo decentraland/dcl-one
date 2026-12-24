@@ -15,7 +15,7 @@ const NO_ACK: &str = "No recorded acknowledgement within 120s of reservation";
 fn destination(kind: &str) -> &'static str {
     if matches!(
         kind,
-        "sale" | "collection" | "daily_summary" | "pack_credited"
+        "sale" | "collection" | "daily_summary" | "pack_credited" | "iap_credited"
     ) {
         "activity"
     } else {
@@ -72,13 +72,13 @@ pub(super) enum Outcome {
     Shadow,
 }
 
-async fn post(http: &Outbound, endpoint: &str, token: &str, body: serde_json::Value) -> Outcome {
+async fn post(http: &Outbound, endpoint: &str, token: &str, body: &serde_json::Value) -> Outcome {
     let r = match http
         .post(endpoint)
         .max_redirects(0)
         .header("authorization", format!("Bearer {token}"))
         .timeout(Duration::from_secs(8))
-        .json(&body)
+        .json(body)
         .send()
         .await
     {
@@ -189,6 +189,7 @@ async fn freeze_payment(conn: &mut sqlx::PgConnection, row: &mut Event, live: bo
         salts.clear();
         row.data["payment"] = serde_json::json!("Payment details unavailable");
         row.data["method"] = serde_json::json!("unknown");
+        row.data["source"] = serde_json::Value::Null;
     }
     row.data["settlementSalts"] = serde_json::json!(salts);
     Ok(())
@@ -227,13 +228,15 @@ async fn sweep_activity(
     sqlx::query(
         "UPDATE credits.shop_activity SET state='expired',
             due=CASE WHEN canonical?'pendingHeader' AND batch IS NULL THEN 0 ELSE due END
-         WHERE live=$1 AND state='pending' AND kind<>ALL($3) AND (occurred <= $2 OR batch IN
+         WHERE live=$1 AND state='pending' AND kind<>ALL($3)
+           AND (occurred <= CASE WHEN kind='sale' AND data->>'network'='ethereum' THEN $4::bigint ELSE $2::bigint END OR batch IN
            (SELECT batch FROM credits.shop_activity WHERE live=$1 AND state='pending'
-              AND batch IS NOT NULL AND occurred <= $2))",
+              AND batch IS NOT NULL AND occurred <= CASE WHEN kind='sale' AND data->>'network'='ethereum' THEN $4::bigint ELSE $2::bigint END))",
     )
     .bind(s.live)
     .bind(now - FRESH)
     .bind(&FINANCIAL[..])
+    .bind(now - super::ETH_SALE_WINDOW)
     .execute(&mut *conn)
     .await?;
     sqlx::query("SELECT set_config('lock_timeout',$1,true)")
@@ -617,7 +620,7 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
                 WHERE live=$1 AND epoch=$2 AND identity=$3 AND coalesce(canonical,'null'::jsonb)=$4
                   AND state='pending' AND batch IS NULL")
                 .bind(s.live).bind(s.activation).bind(&row.identity).bind(&row.data["validation"])
-                .bind(now+60).bind(FRESH-15).execute(pool).await?;
+                .bind(now+60).bind(row.lifetime()-15).execute(pool).await?;
             return Ok(0);
         }
         if matches!(valid, Ok(Ok(Some(false)))) {
@@ -661,7 +664,7 @@ pub(super) async fn deliver_reserved(
     };
     let batch = head.batch.expect("reserved batch");
     let attempt = head.field("dispatchAttempt");
-    let body = cards::render(s, rows);
+    let mut body = cards::render(s, rows);
     let now = Utc::now().timestamp();
     for row in rows {
         tracing::info!(
@@ -680,10 +683,12 @@ pub(super) async fn deliver_reserved(
         let endpoint = s.test_endpoint.as_deref().unwrap_or(endpoint);
         // A commit can itself take longer than the remaining window.
         // No transport has started. Settle this exact attempt explicitly.
+        let expired = |now| {
+            now >= reserved_at + RESERVATION_GRACE - 15
+                || rows.iter().any(|e| e.occurred <= now - e.lifetime())
+        };
         let start = Utc::now().timestamp();
-        if start >= reserved_at + RESERVATION_GRACE - 15
-            || rows.iter().any(|e| e.occurred <= start - e.lifetime())
-        {
+        if expired(start) {
             finish_attempt(
                 pool,
                 s,
@@ -695,11 +700,18 @@ pub(super) async fn deliver_reserved(
             .await?;
             return Ok(0);
         }
-        // Include DNS and reading the response in the outer deadline.
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            post(http, endpoint, &s.token, body),
-        )
+        // Both requests share the original reservation and transport deadline.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let first = post(http, endpoint, &s.token, &body).await;
+            if head.sale()
+                && matches!(first, Outcome::Rejected("invalid_blocks", _))
+                && cards::remove_thumbnails(&mut body)
+                && !expired(Utc::now().timestamp())
+            {
+                return post(http, endpoint, &s.token, &body).await;
+            }
+            first
+        })
         .await
         .unwrap_or(Outcome::Uncertain)
     } else {
@@ -735,7 +747,7 @@ mod tests {
                 &Outbound::for_tests(),
                 &url,
                 "example",
-                serde_json::json!({})
+                &serde_json::json!({})
             )
             .await,
             Outcome::Uncertain

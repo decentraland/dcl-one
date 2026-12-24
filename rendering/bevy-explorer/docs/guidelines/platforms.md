@@ -36,6 +36,10 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   runs the app world; the render world lives in its own worker. The scene loop may sleep for a
   bounded wait between passes (`SCENE_REPLY_POLL`) because it runs on the engine worker; other
   systems and tasks may not block.
+- **No WebSocket pings.** The browser answers a server's pings without showing them to the page and
+  has no way to send one. `WebSocketSplitSink::ping` does nothing there, so the archipelago socket
+  notices a server that vanished without closing it on native only; the web keeps such a socket
+  until the browser or a proxy ends it. Only the handshake has a deadline on both.
 - **The startup filter is compiled in.** `RUST_LOG` does nothing at runtime on wasm; replace the
   filter with `/log_filter` instead.
 - **Engine switches are page params, not launch options.** A web-only knob is a `?param=` the
@@ -43,6 +47,17 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   the native `--help` for something native can't use.
 - **Derivatives in uniform control flow.** `dpdx`, `dpdy`, `fwidth` and `textureSample` inside
   a non-uniform `if` fail on web only. Hoist them above the branch.
+- **16 sampled textures a fragment stage, over the whole pipeline.** A browser holds some
+  devices to WebGPU's default limits (`WgpuLimits::default()`), and counts each stage's bindings
+  over every bind group of the pipeline. The mesh view binds 9 sampled textures with the depth
+  and normal prepasses and `StandardMaterial` 6, so a material extension has one texture left
+  for its fragment stage (and uniform/storage/sampler budgets are shared the same way; vertex-only
+  bindings should carry `visibility(vertex)`). A material that needs more makes them the layers
+  of one array (`landscape_textures.rs`) or reads them in the vertex stage (`grass_wind.wgsl`).
+  One binding too many fails pipeline creation on those devices only, and the mesh is not drawn.
+  Native wgpu holds a pipeline to these limits one bind group at a time, so a native run
+  does not fail, even on `web_limited_app()`: `pipeline_test::assert_web_binding_budget` is
+  the check.
 - **Custom transparent materials must write the focus target.** The fork's transparent pass
   has a second output at `@location(1)` (`TRANSPARENT_FOCUS_OUTPUT`). A fragment shader that
   omits it fails pipeline creation on web and is silent on native.

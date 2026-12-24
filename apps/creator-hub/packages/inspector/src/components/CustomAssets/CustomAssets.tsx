@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDrag } from 'react-dnd';
 import { cx } from '../../lib/utils/cx';
+import { scrollOnWheel } from '../../lib/utils/wheel';
 
 import './CustomAssets.css';
 import type { CustomAsset } from '../../lib/logic/catalog';
@@ -102,6 +103,9 @@ type CustomAssetsProps = {
   onAddToFilesystem?: (asset: CustomAsset) => void;
 };
 
+// The wheel scrolls the items from the toolbar too.
+const handleWheel = scrollOnWheel('.custom-assets');
+
 export function CustomAssets({ onAddToFilesystem }: CustomAssetsProps) {
   const customAssets = useAppSelector(selectCustomAssets);
   const [search, setSearch] = useState('');
@@ -148,7 +152,10 @@ export function CustomAssets({ onAddToFilesystem }: CustomAssetsProps) {
   if (customAssets.length === 0) return <EmptyCustomAssets />;
 
   return (
-    <div className="custom-assets-browser">
+    <div
+      className="custom-assets-browser"
+      onWheel={handleWheel}
+    >
       <div className="Assets-toolbar">
         <AssetSearchField
           value={search}
