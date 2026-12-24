@@ -2194,9 +2194,9 @@ uploads' `content.pending_deployments` rows and unlinks the files they wrote
 transaction under the exclusive lock; an upload whose files one hold did not
 all settle keeps its row and clears `written` on those it settled, so the next
 hold starts from the rest. A run takes further holds for them for up to a
-minute and leaves what remains to the next run. Each hold reads the world
-scenes' content
-lists before taking the lock and, under it, only the rows written since; a
+minute and leaves what remains to the next run. It reads the world scenes'
+content lists before a batch's first hold and, under the lock of each hold,
+only the rows written since; a
 lock still busy after 30 s ends the run, and uploads that wrote no file go
 without it. An upload a newer deployment overtook is released the same way
 within its request, which takes the lock only if it is free and otherwise

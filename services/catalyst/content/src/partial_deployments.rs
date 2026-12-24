@@ -1884,6 +1884,12 @@ struct Reclaimed {
     unsettled: Vec<String>,
 }
 
+/// A batch's last read of the world scenes' content lists, and the keys it looked for.
+struct Scenes {
+    keys: HashSet<String>,
+    scan: gc::SceneScan,
+}
+
 /// Deletes those of the uploads `entity_ids` created before `expired_before`
 /// (ms) and unlinks the staged blobs they wrote
 /// themselves (`written`) that no domain names. The caller holds the
@@ -1892,9 +1898,10 @@ struct Reclaimed {
 ///
 /// Uploads that wrote no blob are deleted without the store lock. Otherwise
 /// the world scenes' content lists, which no index serves, are read first
-/// without the store lock ([`gc::scan_scenes`]). Then, in one transaction
+/// without the store lock ([`gc::scan_scenes`]) and kept in `scenes` for the
+/// batch's later holds. Then, in one transaction
 /// holding the exclusive store lock (the collector's; waited for at most
-/// `wait`), the rows go, and
+/// [`Limits::store_lock_wait`]), the rows go, and
 /// the other references (the indexed sources, the fixed ones and the scenes
 /// written since the scan) are read and the blobs unlinked
 /// ([`gc::unlink_orphans_on`]).
@@ -1933,7 +1940,7 @@ async fn reclaim_uploads(
     limits: &Limits,
     entity_ids: &[String],
     expired_before: i64,
-    wait: Duration,
+    scenes: &mut Option<Scenes>,
 ) -> Result<Reclaimed, gc::GcError> {
     let written: Vec<(String, String)> = sqlx::query_as(
         "SELECT entity_id, hash FROM content.pending_deployment_files
@@ -1972,11 +1979,19 @@ async fn reclaim_uploads(
             ..Reclaimed::default()
         });
     }
-    let scan = gc::scan_scenes(pool, &keys).await?;
+    let scan = match scenes {
+        Some(read) if keys.iter().all(|k| read.keys.contains(k)) => &read.scan,
+        // A file recorded since is not in the last read, whatever scene names it.
+        _ => {
+            let scan = gc::scan_scenes(pool, &keys).await?;
+            let keys = keys.iter().cloned().collect();
+            &scenes.insert(Scenes { keys, scan }).scan
+        }
+    };
     let batch = gc::Pins::new(storage, &limits.global_scenes_urn)
         .admit_unlink()
         .await?;
-    let mut lock = gc::lock_store_exclusive_within(pool, wait).await?;
+    let mut lock = gc::lock_store_exclusive_within(pool, limits.store_lock_wait).await?;
     // Checked once the lock is held: a download that began while it was awaited counts.
     let ids = unbuffered();
     let buffered = entity_ids.len() - ids.len();
@@ -1993,7 +2008,7 @@ async fn reclaim_uploads(
         .map(|(_, k)| k)
         .collect();
     keys.retain(|k| live.contains(k));
-    let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, &scan).await?;
+    let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, scan).await?;
     let unreached: HashSet<&String> = unlinked.unsettled.iter().collect();
     let broken: HashSet<&String> = written
         .iter()
@@ -2145,6 +2160,7 @@ async fn reclaim_expired(
         .await?;
         for batch in page.chunks(RECLAIM_BATCH) {
             let mut ids: Vec<String> = batch.iter().map(|(_, id)| id.clone()).collect();
+            let mut scenes = None;
             loop {
                 if cancel.is_cancelled() {
                     run.deferred = true;
@@ -2156,15 +2172,9 @@ async fn reclaim_expired(
                 if lock.entity_ids.is_empty() {
                     break;
                 }
-                let reclaimed = reclaim_uploads(
-                    pool,
-                    storage,
-                    limits,
-                    &lock.entity_ids,
-                    cutoff,
-                    limits.store_lock_wait,
-                )
-                .await;
+                let reclaimed =
+                    reclaim_uploads(pool, storage, limits, &lock.entity_ids, cutoff, &mut scenes)
+                        .await;
                 let held = lock.entity_ids.len();
                 lock.release().await;
                 match reclaimed {

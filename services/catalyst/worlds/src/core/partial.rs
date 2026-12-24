@@ -1751,7 +1751,8 @@ fn is_aged(modified: Option<SystemTime>, floor: Duration) -> bool {
 }
 
 /// Reclaims a batch of expired uploads, oldest first, counted in `report`: an upload fails when a
-/// file it stored could not be unlinked (left to the collector). Each hold of the store lock ends
+/// file it stored could not be unlinked (left to the collector) or checked (it keeps its rows, and
+/// leaves `entity_ids`). Each hold of the store lock ends
 /// as a collector hold does ([`catalyst_storage::gc::hold_spent`]) and another follows while
 /// `again`. `entity_ids` keeps the uploads with a file no hold reached, and so do their rows.
 async fn reclaim(
@@ -1787,7 +1788,6 @@ async fn reclaim(
     loop {
         // The next hold's candidates are found before the lock; under it only references, a
         // re-stat and unlinks remain.
-        let mut unread = None;
         while files.candidates.len() < size {
             if cancel.is_cancelled() {
                 return Ok(());
@@ -1801,18 +1801,20 @@ async fn reclaim(
             match aged(state, &key, floor, None).await {
                 Ok(true) => files.candidates.push((entity_id, key)),
                 Ok(false) => {}
+                Err(error @ ReclaimError::Authority(_)) => return Err(error),
+                // Only its own upload waits for the next run.
                 Err(error) => {
-                    files.unchecked.push_front((entity_id, key));
-                    unread = Some(error);
-                    break;
+                    tracing::error!(entity_id, key, %error, "expired upload cleanup: could not stat a file");
+                    files.retain(|id| *id != entity_id);
+                    entity_ids.retain(|id| *id != entity_id);
+                    report.failures(1);
                 }
             }
         }
-        let settled = reclaim_hold(state, floor, entity_ids, &mut files, size, report).await?;
-        // The files before the one that cannot be checked are done.
-        if let Some(error) = unread {
-            return Err(error);
+        if entity_ids.is_empty() {
+            return Ok(());
         }
+        let settled = reclaim_hold(state, floor, entity_ids, &mut files, size, report).await?;
         if entity_ids.is_empty() || !again() {
             return Ok(());
         }

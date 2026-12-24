@@ -1037,9 +1037,9 @@ async fn a_file_that_cannot_be_checked_does_not_hold_back_the_ones_before_it() {
     std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
 }
 
-/// The uploads before one whose file cannot be checked go, whether they have old files or none.
+/// The uploads beside one whose file cannot be checked go, the earlier ones with old files or none.
 #[tokio::test]
-async fn an_upload_that_cannot_be_checked_does_not_keep_back_the_ones_before_it() {
+async fn an_upload_that_cannot_be_checked_does_not_keep_back_the_others() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
@@ -1056,21 +1056,24 @@ async fn an_upload_that_cannot_be_checked_does_not_keep_back_the_ones_before_it(
     let path = f.storage.file_path(bad).await.unwrap().unwrap();
     std::fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&path, &path).unwrap();
-    pending_upload(&f.pool, "unreadable", 2, std::slice::from_ref(bad)).await;
+    pending_upload(&f.pool, "unreadable", 3, std::slice::from_ref(bad)).await;
+    let behind = &keys[11..14];
 
     for before in [good, &[]] {
-        pending_upload(&f.pool, "before", 3, before).await;
+        pending_upload(&f.pool, "before", 4, before).await;
+        pending_upload(&f.pool, "behind", 2, behind).await;
         let report = partial::delete_expired_uploads(&f.state, CancellationToken::new()).await;
         assert_eq!(
             (report.outcome, report.removed, report.failed),
-            ("error", 1, 1),
+            ("error", 2, 1),
             "{} files",
             before.len()
         );
         assert_eq!(pending_count(&f.pool, "before").await, 0);
+        assert_eq!(pending_count(&f.pool, "behind").await, 0);
         assert_eq!(pending_count(&f.pool, "unreadable").await, 1);
     }
-    for key in good {
+    for key in good.iter().chain(behind) {
         assert!(!f.storage.exist(key).await.unwrap(), "{key}");
     }
     std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();

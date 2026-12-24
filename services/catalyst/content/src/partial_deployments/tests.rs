@@ -1231,19 +1231,10 @@ async fn cleanup_until_gone(
     panic!("cleanup left an upload of {ids:?} after 300 runs");
 }
 
-/// A run takes as many holds as an upload's files need; a stopped job takes none.
-#[tokio::test]
-async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
-    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
-    let recorder = crate::series::test_support::recorder();
-    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
-    let tmp = std::env::temp_dir().join(format!(
-        "catalyst-partial-holds-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let storage = Storage::from_config(&tmp).await.unwrap();
-    let ids = vec!["many-files".to_string()];
-    insert_expired(&pool, &ids).await;
+/// Expires an upload that wrote one file more than a hold takes; answers the keys, in the order
+/// the holds take them.
+async fn insert_many_files(pool: &PgPool, storage: &Storage, ids: &[String]) -> Vec<String> {
+    insert_expired(pool, ids).await;
     let mut keys = Vec::new();
     for i in 0..=gc::UNLINK_BATCH {
         let bytes = Bytes::from(format!("file-{i}"));
@@ -1257,9 +1248,106 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     )
     .bind(&ids[0])
     .bind(&keys)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar("SELECT hash FROM content.pending_deployment_files ORDER BY hash")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// A batch reads the World scenes once. A scene written between two holds still keeps its file,
+/// and a file recorded after that read is looked for in every scene.
+#[tokio::test]
+async fn later_holds_keep_the_files_that_scenes_name() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-scenes-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let limits = Limits::default();
+    let world = "holds.dcl.eth";
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let name_in_scene = async |entity_id: &str, hash: &str| {
+        sqlx::query(
+            "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+             VALUES ($1, $2, '[]'::json, $3, '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{\"0,0\"}', 1)",
+        )
+        .bind(world)
+        .bind(entity_id)
+        .bind(json!({ "content": [{ "file": "a", "hash": hash }] }))
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let mut scenes = None;
+    let mut hold = async |ids: &[String]| {
+        let expired_before = now_ms() - limits.ttl_ms;
+        let done = reclaim_uploads(&pool, &storage, &limits, ids, expired_before, &mut scenes)
+            .await
+            .unwrap();
+        (done, scenes.as_ref().unwrap().keys.len())
+    };
+
+    let recorded_later = b"recorded-later";
+    let older = hash_bytes_v1(recorded_later);
+    name_in_scene("older", &older).await;
+    let ids = vec!["many-files".to_string()];
+    let keys = insert_many_files(&pool, &storage, &ids).await;
+    let (last, others) = keys.split_last().unwrap();
+    let (mut done, _) = hold(&ids).await;
+    assert_eq!((done.removed, &done.unsettled), (0, &ids));
+    name_in_scene("between", last).await;
+    while !done.unsettled.is_empty() {
+        let read;
+        (done, read) = hold(&ids).await;
+        assert_eq!(read, keys.len(), "read again");
+    }
+    assert_eq!((done.removed, done.failed), (1, 0));
+    assert!(storage.exist(last).await.unwrap(), "a scene names it");
+    for key in others {
+        assert!(!storage.exist(key).await.unwrap(), "{key}");
+    }
+
+    let late = vec!["late".to_string()];
+    storage
+        .store(&older, Bytes::from_static(recorded_later))
+        .await
+        .unwrap();
+    insert_expired(&pool, &late).await;
+    sqlx::query(
+        "INSERT INTO content.pending_deployment_files (entity_id, hash, size, stored, written)
+         VALUES ('late', $1, 1, true, true)",
+    )
+    .bind(&older)
     .execute(&pool)
     .await
     .unwrap();
+    let (done, read) = hold(&late).await;
+    assert_eq!((done.removed, read), (1, 1));
+    assert!(storage.exist(&older).await.unwrap(), "a scene names it");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A run takes as many holds as an upload's files need; a stopped job takes none.
+#[tokio::test]
+async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let recorder = crate::series::test_support::recorder();
+    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-holds-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let ids = vec!["many-files".to_string()];
+    let keys = insert_many_files(&pool, &storage, &ids).await;
 
     let stopped = CancellationToken::new();
     stopped.cancel();
