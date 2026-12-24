@@ -46,6 +46,7 @@ impl Plugin for LodPlugin {
             .add_observer(detach)
             .init_resource::<Fades>();
         app.init_resource::<LodSettings>()
+            .init_resource::<TagWrites>()
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
@@ -203,12 +204,27 @@ enum View {
 }
 
 #[derive(Component, Default)]
-struct Selection {
+/// Cached selection shared with the read-only scene diagnostics.
+pub struct Selection {
     view: View,
     margin: LodHysteresis,
     origin: Vec3,
     radius_squared: f32,
     target: usize,
+}
+
+impl Selection {
+    /// Intended destination, including during a reversal.
+    pub fn target(&self) -> usize {
+        self.target
+    }
+}
+
+#[derive(Resource, Default, PartialEq)]
+struct TagWrites {
+    total: usize,
+    endpoints: usize,
+    peak: usize,
 }
 
 fn select(
@@ -351,6 +367,7 @@ impl Member {
 // events. Keep the original visibility separate from our last override.
 fn apply(
     mut commands: Commands,
+    writes: Option<ResMut<TagWrites>>,
     changed: Query<(&BoundRenderers, Ref<FadeSlot>), Or<(Changed<LodState>, Changed<FadeSlot>)>>,
     groups: Query<(&LodState, &FadeSlot), With<LodGroup>>,
     mut removed: RemovedComponents<MeshMaterial3d<SceneMaterial>>,
@@ -386,6 +403,7 @@ fn apply(
         }
         dirty.extend(bound.entities.iter().copied());
     }
+    let mut frame = TagWrites::default();
     let mut draws = draws.p1();
     for entity in dirty.drain() {
         let Ok((mut member, visibility, tag, mut mesh, material)) = draws.get_mut(entity) else {
@@ -422,14 +440,21 @@ fn apply(
             if member.last_bits != bits {
                 member.last_bits = bits;
             }
-            let next = (tag.0 & !(FADE | COARSE)) | bits;
+            let old = tag.0;
+            let next = (old & !(FADE | COARSE)) | bits;
             if tag.set_if_neq(MeshTag(next)) {
+                frame.total += 1;
+                frame.endpoints += usize::from((old & FADE == 0) != (next & FADE == 0));
                 // Mesh extraction tracks Mesh3d changes.
                 if let Some(mesh) = mesh.as_mut() {
                     mesh.set_changed();
                 }
             }
         }
+    }
+    if let Some(mut writes) = writes {
+        frame.peak = writes.peak.max(frame.endpoints);
+        writes.set_if_neq(frame);
     }
 }
 
@@ -438,6 +463,27 @@ mod tests {
     use super::*;
     use common::lod::Lod;
     use std::time::Duration;
+
+    #[cfg(not(feature = "webgl2"))]
+    #[test]
+    fn repeated_material_setup_preserves_the_shared_tile() {
+        let mut world = World::new();
+        type Buffers = Assets<bevy::render::storage::ShaderStorageBuffer>;
+        world.init_resource::<Buffers>();
+        crate::init_lod_buffer(&mut world);
+        let id = crate::lod_noise_buffer().id();
+        world
+            .resource_mut::<Buffers>()
+            .get_mut(id)
+            .unwrap()
+            .data
+            .as_mut()
+            .unwrap()[4096] = 42;
+        crate::init_lod_buffer(&mut world);
+        let buffers = world.resource::<Buffers>();
+        assert_eq!(buffers.len(), 1);
+        assert_eq!(buffers.get(id).unwrap().data.as_ref().unwrap()[4096], 42);
+    }
 
     #[cfg(not(feature = "webgl2"))]
     #[test]
@@ -482,10 +528,14 @@ mod tests {
         };
         let entry = ticks(&app, &mut meshes);
         assert_eq!(entry.len(), 1000);
+        assert_eq!(app.world().resource::<TagWrites>().endpoints, 1000);
         assert!(entry.iter().all(|(_, _, tag)| tag & FADE != 0));
         for _ in 0..29 {
             app.update();
             assert_eq!(entry, ticks(&app, &mut meshes));
+            let writes = app.world().resource::<TagWrites>();
+            assert_eq!(writes.total, 0);
+            assert_eq!(writes.peak, 1000);
         }
         app.update();
         app.update();

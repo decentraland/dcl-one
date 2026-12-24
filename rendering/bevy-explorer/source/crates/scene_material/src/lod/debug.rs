@@ -12,6 +12,11 @@ pub(super) fn register(app: &mut App) {
                 ("Groups", "groups"),
                 ("Blending", "blending"),
                 ("Culled", "culled"),
+                ("Active fade slots", "slots"),
+                ("Inline overflows", "overflow"),
+                ("Tag writes last frame", "tag_writes"),
+                ("Fade endpoint writes", "endpoint_writes"),
+                ("Peak endpoint writes", "peak_endpoint_writes"),
             ],
             actions: &[
                 ("Toggle lantern", "/debug_lod --example"),
@@ -55,6 +60,10 @@ struct LodCommand {
     /// Toggle the textured lantern in front of the player camera.
     #[arg(long)]
     example: bool,
+    /// Per-group selection and visibility at the last completed update. Use alone.
+    /// Overlap counts both levels visible across any views, including different cameras.
+    #[arg(long, exclusive = true)]
+    details: bool,
 }
 
 fn debug_lod(
@@ -64,7 +73,20 @@ fn debug_lod(
     cameras: Query<&GlobalTransform, With<PrimaryCamera>>,
     examples: Query<Entity, With<ExampleLantern>>,
     mut settings: ResMut<LodSettings>,
-    groups: Query<(&LodGroup, &LodState)>,
+    groups: Query<(
+        Entity,
+        &LodGroup,
+        &LodState,
+        &Selection,
+        &FadeSlot,
+        &GlobalTransform,
+        &BoundRenderers,
+    )>,
+    visible: Query<
+        (&MeshTag, &ViewVisibility),
+        (With<Mesh3d>, With<MeshMaterial3d<SceneMaterial>>),
+    >,
+    writes: Res<TagWrites>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
     if (args.example || args.reset || args.seconds.is_some() || args.bias.is_some())
@@ -103,18 +125,144 @@ fn debug_lod(
     }
     let mut blending = 0;
     let mut culled = 0;
-    for (group, state) in &groups {
+    let mut slots = 0;
+    let mut details = Vec::new();
+    for (id, group, state, selection, slot, root, bound) in &groups {
         match state {
-            LodState::Fading { .. } => blending += 1,
+            LodState::Fading { .. } => {
+                blending += 1;
+                slots += usize::from(!slot.inline());
+            }
             LodState::Showing(i) if *i == group.levels.len() => culled += 1,
             _ => {}
         }
+        if args.details {
+            // ViewVisibility means visible in at least one view, not a GPU draw counter.
+            let mut drawn = [0usize; 2];
+            if matches!(state, LodState::Fading { .. }) {
+                for (tag, view) in visible.iter_many(&bound.entities) {
+                    if view.get() && tag.0 & FADE != 0 {
+                        drawn[usize::from(tag.0 & COARSE != 0)] += 1;
+                    }
+                }
+            }
+            let mut row = describe(group, *state, selection, root, &settings);
+            row["entity"] = json!(id.to_string());
+            row["visible_fine"] = json!(drawn[0]);
+            row["visible_coarse"] = json!(drawn[1]);
+            row["overlap"] = json!(drawn[0] > 0 && drawn[1] > 0);
+            details.push(row);
+        }
     }
-    cmd.reply_ok(
-        json!({"groups": groups.iter().len(), "blending": blending, "culled": culled,
-        "seconds": settings.cross_fade_animation_duration, "bias":settings.bias})
-        .to_string(),
+    let inline = blending - slots;
+    let mut report = json!({"groups": groups.iter().len(), "blending": blending, "culled": culled,
+        "seconds": settings.cross_fade_animation_duration, "bias": settings.bias,
+        "slots": slots, "inline": inline, "overflow": if cfg!(feature = "webgl2") { 0 } else { inline },
+        "tag_writes": writes.total, "endpoint_writes": writes.endpoints, "peak_endpoint_writes": writes.peak});
+    if args.details {
+        report["details"] = json!(details);
+    }
+    cmd.reply_ok(report.to_string());
+}
+
+fn describe(
+    group: &LodGroup,
+    state: LodState,
+    selection: &Selection,
+    root: &GlobalTransform,
+    settings: &LodSettings,
+) -> serde_json::Value {
+    let target = selection.target;
+    let reason = match state {
+        LodState::Inactive => "inactive",
+        _ if !group.valid(settings) || !selection.margin.valid() => "invalid",
+        _ if group.forced_level.is_some() => "forced",
+        _ if selection.view == View::Missing => "no_camera",
+        LodState::Fading { fine, .. } if fine == target => "toward_fine",
+        LodState::Fading { .. } => "toward_coarse",
+        LodState::Showing(_) => "settled",
+    };
+    let mut row = json!({
+        "target": (!matches!(state, LodState::Inactive)).then_some(target),
+        "reason": reason, "margin": selection.margin.0,
+    });
+    if let LodState::Fading { fine_weight, .. } = state {
+        row["fine_weight"] = json!(fine_weight);
+    }
+    if let View::Perspective(fov) = selection.view {
+        let reference = root.transform_point(group.local_reference_point);
+        row["evaluated_distance_m"] = json!(selection.origin.distance(reference));
+        let projected = common::lod::projected_size(
+            group.size * root.scale().abs().max_element(),
+            fov,
+            group.bias.unwrap_or(settings.bias),
+        );
+        row["boundaries"] = group
+            .levels
+            .iter()
+            .filter_map(|level| {
+                let cut = level.screen_relative_transition_height;
+                if cut <= 0. {
+                    return None;
+                }
+                let d = common::lod::switch_distance(projected, cut);
+                Some(json!({"switch_m": d, "margin_m": d * selection.margin.0}))
+            })
+            .collect();
+    }
+    row
+}
+
+#[cfg(test)]
+#[test]
+fn details_cannot_mix_the_last_selection_with_new_settings() {
+    use clap::Parser;
+
+    for change in ["--bias=2", "--seconds=1", "--reset", "--example"] {
+        assert!(LodCommand::try_parse_from(["/debug_lod", change]).is_ok());
+        let result = LodCommand::try_parse_from(["/debug_lod", change, "--details"]);
+        assert!(result.is_err_and(|e| e.kind() == clap::error::ErrorKind::ArgumentConflict));
+    }
+    assert!(LodCommand::try_parse_from(["/debug_lod", "--details"]).is_ok());
+}
+
+#[cfg(test)]
+#[test]
+fn details_use_the_target_even_during_a_reversal() {
+    let group = LodGroup::new(
+        2.,
+        [
+            common::lod::Lod::new(0.5, []),
+            common::lod::Lod::new(0., []),
+        ],
     );
+    let mut selection = Selection {
+        origin: Vec3::Z * 4.,
+        margin: LodHysteresis(0.25),
+        view: View::Perspective(std::f32::consts::FRAC_PI_2),
+        ..default()
+    };
+    let status = |s: &Selection| {
+        describe(
+            &group,
+            LodState::Fading {
+                fine: 0,
+                fine_weight: 0.2,
+            },
+            s,
+            &GlobalTransform::IDENTITY,
+            &LodSettings::default(),
+        )
+    };
+    let row = status(&selection);
+    assert_eq!(row["reason"], "toward_fine");
+    assert_eq!(row["evaluated_distance_m"], 4.);
+    assert_eq!(
+        row["boundaries"],
+        json!([{"switch_m": 2., "margin_m": 0.5}])
+    );
+    selection.target = 1;
+    assert_eq!(status(&selection)["reason"], "toward_coarse");
 }
 
 #[derive(Component)]
