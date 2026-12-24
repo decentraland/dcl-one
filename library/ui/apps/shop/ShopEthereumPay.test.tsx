@@ -578,6 +578,22 @@ describe('ShopEthereumSend', () => {
     expect(screen.getByTestId('ethereum-complete-item').textContent).toBe('Pixel CapWearable')
   })
 
+  it('should put Continue shopping over My items on a phone', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 767px)',
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    }))
+    try {
+      render(<ShopEthereumSend state={{ kind: 'complete', item: { name: 'Pixel Cap', kind: 'Wearable' }, steps: [{ step: 'buy', state: 'confirmed' }] }} onMyItems={noop} onClose={noop} />)
+      const dialog = screen.getByRole('dialog')
+      expect(dialog).toHaveAttribute('data-actions-layout', 'stack-on-phone')
+      expect(within(dialog).getAllByRole('button').map((button) => button.textContent).filter(Boolean)).toEqual(['Continue shopping', 'My items'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('should end on the purchase complete as the other purchases do: the item, what each step cost, My items and Continue shopping', () => {
     const onClose = vi.fn()
     const onMyItems = vi.fn()

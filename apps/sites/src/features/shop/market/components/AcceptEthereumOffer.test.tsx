@@ -144,7 +144,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
   it("should say it was sold, and offer no other offer on it from this page", async () => {
     s.views.acceptOffer = view({ review: null, done: { kind: "sold", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
     open(await offer());
-    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("for 8 MANA");
+    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("for 8 MANA. Any fees and royalties came out of that amount before it reached your account.");
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
     expect(isOfferAcceptLocked(KEY)).toBe(true);
   });
