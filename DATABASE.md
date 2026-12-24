@@ -5198,7 +5198,7 @@ Tables and what they hold:
   the items of one third-party publication, which stamp the row after the
   item's newest one, so the newest row is the last written.
 - `builder.collection_events`: append-only, one row per review step:
-  `type` (twelve values), `actor` (`creator`, `curator`, `validator`,
+  `type` (thirteen values), `actor` (`creator`, `curator`, `validator`,
   `system`), `actor_address`, `payload` (a JSON object). Read newest first
   by `(created_at, id)`. One verdict per validation: the partial unique
   index on `(collection_id, type, payload->>'validationId',
@@ -5486,6 +5486,12 @@ builder writes a collection's review timeline in
 `builder.collection_events` beside its curator decisions
 (`services/catalyst/builder/src/review.rs`, `curation/events.rs`,
 `handlers/review.rs`). No other table is added.
+
+The offline Builder import also stores closed legacy `review.approval_requested`
+events by source ID. These are timeline entries only. They use the existing
+collection timeline index and create no review work. The schema upgrade
+widens the event type check under an exclusive table lock and validates the
+existing rows. Apply it before loading this history.
 
 Writers, each under the collection's row lock in its own transaction:
 
