@@ -17005,6 +17005,19 @@ async fn item_prices_are_compared_in_mana_and_name_their_currency() {
             format!("/v1/items?contractAddress={contract}&minPrice=1"),
             false,
         ),
+        // What is not on sale is sorted by no price.
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&sortBy=cheapest"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&sortBy=most_expensive"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&minPrice=1"),
+            false,
+        ),
         (
             format!("/v2/catalog?contractAddress={contract}&isOnSale=true"),
             true,

@@ -203,7 +203,9 @@ impl CatalogFilters {
     fn asks_by_price(&self) -> bool {
         self.min_price.is_some()
             || self.max_price.is_some()
+            // `build_order_by` sorts what is not on sale by no price.
             || (self.explicit_sort
+                && self.is_on_sale != Some(false)
                 && matches!(
                     self.sort_by,
                     Some(CatalogSortBy::Cheapest | CatalogSortBy::MostExpensive)
