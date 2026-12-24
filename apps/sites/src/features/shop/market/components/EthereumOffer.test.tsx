@@ -17,6 +17,7 @@ import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
+import { dateInputValue } from "../pages/tokenActionUi";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
@@ -284,7 +285,7 @@ describe("the wallet an offer is held to", () => {
 describe("EthereumOffer", () => {
   it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {
     await mount();
-    expect(await screen.findByLabelText("Expiration Date")).toHaveValue("2026-12-23");
+    expect(await screen.findByLabelText("Expiration Date")).toHaveValue(dateInputValue(NOW + 7 * 86_400_000));
     expect(screen.getByText(/Offers last 7 days unless you pick another date/)).toHaveTextContent("Cancelling sooner costs a network fee.");
   });
 
@@ -339,6 +340,12 @@ describe("EthereumOffer", () => {
     await type();
     expect(await screen.findByText(`Add ${what} to your account`)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+  });
+
+  it("should show the dollars of a stored offer set in them, never as MANA", async () => {
+    api.mine.mockResolvedValue({ results: [{ ...bid(), priceInUsd: true }], total: 1 });
+    await mount();
+    expect(await screen.findByText(/^\$120\.00, until /)).toBeInTheDocument();
   });
 
   it("should show the open offer with its cancel in place of the form, as the node takes only one", async () => {
@@ -445,6 +452,19 @@ describe("EthereumOffer", () => {
     unmount();
     await act(async () => approved(true));
     expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it("should last through the whole day chosen, which can't be today", async () => {
+    await mount();
+    await type();
+    const date = screen.getByLabelText("Expiration Date");
+    fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    const chosen = dateInputValue(NOW + 2 * 86_400_000);
+    fireEvent.change(date, { target: { value: chosen } });
+    await send();
+    expect(api.sign).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: new Date(`${chosen}T23:59:59`).getTime() }));
   });
 
   it("should say that it may be out when no answer came, and send only the same signed offer again", async () => {

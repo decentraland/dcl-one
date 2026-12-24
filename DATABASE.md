@@ -5198,7 +5198,7 @@ Tables and what they hold:
   the items of one third-party publication, which stamp the row after the
   item's newest one, so the newest row is the last written.
 - `builder.collection_events`: append-only, one row per review step:
-  `type` (twelve values), `actor` (`creator`, `curator`, `validator`,
+  `type` (thirteen values), `actor` (`creator`, `curator`, `validator`,
   `system`), `actor_address`, `payload` (a JSON object). Read newest first
   by `(created_at, id)`. One verdict per validation: the partial unique
   index on `(collection_id, type, payload->>'validationId',
@@ -5487,6 +5487,12 @@ builder writes a collection's review timeline in
 (`services/catalyst/builder/src/review.rs`, `curation/events.rs`,
 `handlers/review.rs`). No other table is added.
 
+The offline Builder import also stores closed legacy `review.approval_requested`
+events by source ID. These are timeline entries only. They use the existing
+collection timeline index and create no review work. The schema upgrade
+widens the event type check under an exclusive table lock and validates the
+existing rows. Apply it before loading this history.
+
 Writers, each under the collection's row lock in its own transaction:
 
 - Recording a validation request writes its start; a first publication
@@ -5640,6 +5646,105 @@ can delay the next pass without rolling back a committed write. Monitor
 `pg_notification_queue_usage()` and the delay until delivery. Some batch
 producers signal a completed operation even when filters or deduplication
 leave no work. Every handler checks durable rows again.
+
+## Builder curation Slack threads workload
+
+The builder threads its curators' Slack notices per review in
+`builder.collection_slack_threads`
+(`services/catalyst/builder/src/curation/slack_threads.rs`,
+`curation/slack.rs`, `validator/report.rs`): one row per review thread in
+`SLACK_CURATION_CHANNEL`, with the channel id and `ts` Slack answered for
+its root and the reactions the bot set on it, or one claim per collection
+for a root being posted (`channel_id` and `ts` null, `claimed_at` set;
+`collection_slack_threads_claim_check` allows only those two shapes). A
+collection's current thread is its newest recorded row. The object pass
+creates the table; no numbered step is needed, since no existing table
+changes.
+
+Writers and readers, each after the write that caused the notice commits,
+in the notice's background task, never inside a request's transaction and
+never holding a connection across a Slack call:
+
+- Every root is posted under a claim. A start first deletes the
+  collection's claim older than 60 s (`collection_slack_threads_claim_idx`),
+  then claims with one statement: an insert selecting the collection by
+  primary key (none once it is gone), `ON CONFLICT (collection_id) WHERE ts
+  IS NULL DO UPDATE` with a no-op update, `RETURNING id`, so it answers the
+  claim that holds the collection. The winner posts the root, then records
+  it by primary key (`channel_id`, `ts`, `claimed_at = NULL`, only while its
+  row is still a claim); a refused post deletes its claim. The others read
+  that claim by primary key every 100 ms, holding no connection between
+  reads, until it is recorded, gone or 60 s old, then use its thread, claim
+  again or take it over; they give up once 120 s have passed when a wait
+  ends, so within about 180 s.
+- A notice that starts a review (a publication, each third-party batch, or
+  changes submitted on an approved collection) posts its root under a
+  claim; when another start holds the claim, it replies in that start's
+  thread. Every other notice and a verdict's report read the newest
+  recorded row (`collection_slack_threads_collection_created_idx`, `ts IS
+  NOT NULL`) and reply under it; with none, a root in another channel or a
+  root Slack says is gone (one statement deletes its row and the
+  collection's older recorded rows, so no previous review's thread takes
+  its place), they claim and post a short root, unless a recorded thread
+  appeared since they looked. A reply Slack
+  put in another channel than the thread's becomes, under a claim, the
+  root of a new row.
+- After every notice, report and reaction sync, one statement reads the
+  collection (primary key), its newest collection curation
+  (`collection_curations_collection_created_key`), for a third-party
+  collection each item's newest item curation (`items_collection_created_idx`
+  then `item_curations_item_created_key`), its newest
+  `review.automated_started` event, whether that start's request in
+  `builder.validation_requests` is still open
+  (`validation_requests_open_key`) and its newest `review.approved` event
+  (`collection_events_collection_created_idx`); the start's verdict is read
+  as "Builder review timeline workload" reads it. A start with no verdict
+  shows as running only while its request is open. A second statement asks
+  whether the committee's queue lists the collection to review: the
+  listing's `status=to_review` condition over the collection by primary key
+  with its `shop.collections` row (primary key), under the review flow
+  switch read as the listing reads it; the copy is read as it stands, with
+  no readiness check, since it only decides a reaction. The reactions those
+  call for are diffed against the row's `reactions`, read by primary key
+  right before, and the row is updated by primary key, only when Slack took
+  a change and only while it still holds the reactions read
+  (`AND reactions = $3`). The root shows the queue as that read found it:
+  a change of the chain copy alone starts no sync. A sync that changed
+  anything reads both again, 4
+  reads in all at most, so a sync that waited on a claim or on uploads, or
+  one another replica overtook, ends on the state as it stands; a round
+  whose update matched no row diffs the next one against the stored
+  reactions corrected by what it added and removed on Slack itself.
+- Reaction syncs also follow a first review request, a retry, every item
+  curation write and a validator claim that settled a request `superseded`;
+  a curator decision, assignment, comment, appeal and
+  validator verdict reach it through their notice or report.
+- A verdict's report, posted only while the review flow is on (read in the
+  verdict's transaction), reads its items' names from `builder.items` by
+  primary key in that transaction, unless the verdict is a retryable error,
+  and, after commit, each picture it names
+  from the item-files tree by hash; `builder.validation_pictures` keeps those
+  bytes from the collector while the request is kept.
+- Rows die with their collection (`ON DELETE CASCADE`); the import's
+  start-over empties the table with the builder tables it truncates.
+
+Invariants:
+
+- A collection's notices, reports and syncs run one at a time in the order
+  they were sent, within one process; across replicas, a collection holds
+  at most one claim, so two starts that overlap open one thread. A start
+  whose root takes longer than the 60 s hold can be taken over: its root
+  stays in Slack unrecorded.
+- `reactions` names only the emoji Slack confirmed: at most one for the
+  curator and one for the automated review (checked at no more than 9, the emoji the bot sets).
+- Slack never decides a write: every Slack failure is logged and leaves the
+  row as it was, deletes the claim whose root Slack refused, or deletes the
+  thread whose root is gone with the collection's older ones.
+
+Size: a few rows per collection, one per review (a publication or changes
+submitted after an approval), so at most a few thousand rows, never updated
+more than 7 times per notice (up to 3 records of a root when a reply
+starts a thread again, and up to 4 reaction rounds).
 
 ## Email outbox claims
 
@@ -7305,11 +7410,26 @@ retained data is not a supported application feature.
 
 ## Credits grant keys and purchase history
 
-Both operator interfaces write an ordinary grant. They use the supplied
+The operator console records a grant under the session wallet. The bearer
+admin routes can revoke Credits, block claims and manage wallet flags.
+They cannot issue discretionary grants. The console uses the supplied
 idempotency key after trimming, with no case folding or payment lookup.
 The unique grant key serializes retries. A matching wallet and amount
 return the original result without another balance change, ledger entry
 or audit row. A different wallet or amount conflicts.
+
+An operator's revoke takes a key by the same rule, under its own scope
+(`revoke`) in `credits.idempotency`, so a revoke and a grant may share one.
+The key's row, the balance, the ledger entries and the `ops.admin_audit` row
+commit together, and a revoke that finds no wallet keeps no key. A revoke
+removes at most the balance: `applied` is what it removed. `uncovered`, in
+the answer, the `ops.admin_audit` row and the key's row, is what the wallet's live
+pledges (`credits.authorizations` rows `authorized` or `retired`) hold beyond
+the balance left, read in the statement that moves the balance under the
+wallet lock. The revoke does not block the wallet; an operator who sees
+`uncovered` above zero decides that. A replica older than the scope ignores
+the key, so do not repeat a revoke while such a replica still serves. Without
+a key each request is a revoke of its own.
 
 Keep historical purchases, their wallet balances, ledger entries, audit
 links and idempotency records, including records for payments in MANA.
@@ -8428,6 +8548,16 @@ handful of campaigns a year, one active at a time.
   naming bytes. `GET /shop-api/v1/campaign-images/{hash}` reads the row by
   primary key and serves the bytes immutable. Rows grow by the operator's
   uploads only (tens a season).
+
+A save, a delete and a replacement of a campaign's items or a tag's
+collections each add one `ops.admin_audit` row (domain `market`, actions
+`campaign.save`, `campaign.delete`, `campaign.items` and
+`campaign.collections`) in the write's own transaction. Its `detail` keeps
+what the write replaced under `previous`: the stored row (null for a new
+campaign), the items or the collections; a delete also keeps the campaign's
+`items`. The row of a save holds at most one stored campaign (under 64 KiB)
+and there are tens a season. The target is the campaign's id, or the tag for
+its collections.
 
 ## Shop broadcast control and pack admission
 
@@ -10586,7 +10716,11 @@ runs on mainnet.
 
 On Amoy the sales projection reads BidV2 and prices CollectionStore mints
 against Bought logs from the same store and transaction. Its venue check
-seeds missing Amoy fees on an upgraded database. Step
+seeds missing Amoy fees on an upgraded database. The collections index
+folds `search_is_store_minter` and the store's mints against the
+CollectionStore of the chain it walks. A testnet publication asks for a
+rebuild while a stored row is marked for that store otherwise than its
+minters say. Step
 `0071_shop_testnet_sale_and_trade_venues` withdraws
 the old Sepolia trade publication once. Its worker rebuilds from the V1
 deployment at block 6,770,056. V2 and V3 trade verdicts share the same
@@ -12462,10 +12596,13 @@ rows. It folds a collection again from its creation in four cases:
 - the walk rewound. A rewind clears `projected_through`, and the next
   publication rebuilds every row of the network in its transaction,
   replacing the rows it does not produce, the mirror's included;
-- on a testnet, a stored collection's URN is not of the walked chain (below).
+- on a testnet, a stored collection's URN is not of the walked chain (below),
+  or a stored row is marked for the store otherwise than its minters say.
   The publication rebuilds the network the same way, and readers see the
   standing rows until it commits. Each testnet publication checks this with
-  one scan of the network's collections; mainnet skips it.
+  one scan of the network's collections and one of its items; mainnet skips
+  it. Dates folded from another chain's store stay on a row whose minters no
+  longer list the store, until the next rebuild.
 
 A rewind also undoes the gate's reads taken past its point, so a read of a
 branch the chain left is read again on the new one:
@@ -12608,6 +12745,22 @@ builder (`market::items::build_items_query`).
   item order, compared by the value its credit price comes from: the
   USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
   newest. The other readers keep the newest open order by id.
+- **The unit of a price:** an order asks in MANA wei or in USD wei
+  (`received_asset_type`). `/v1/items`, `/v2/catalog` and `/v1/prices`
+  compare orders in MANA, a USD-pegged one at the node's rate, for
+  `minPrice`, `maxPrice`, the price sorts and the histogram. `price` stays
+  the amount as signed, and `priceCurrency` names its unit.
+  - **`minPrice`, `minListingPrice` and `maxListingPrice` of a catalogue
+    row:** the cheapest and dearest offers by their value in MANA, each the
+    amount as signed. `minPriceCurrency`, `minListingPriceCurrency` and
+    `maxListingPriceCurrency` name their units and are absent with them.
+    Without a rate the amounts are compared as signed.
+  - **Without a rate:** a request that asks by price is a 503
+    `mana-price-poll`. Every other page is served.
+  - **`/v1/items` by price:** `minPrice`, `maxPrice` and `sortBy=cheapest`
+    take each item's newest order once, as the live winners below (one
+    contract's items read theirs one by one), and `cheapest` sorts by the
+    price shown, with unsold items last.
 - **The open item orders, read once:** some `/v3/catalog/items` pages need
   the open order of more items than they show. These are the price sorts,
   `isOnSale`, a price range in credits or in MANA, and the search relevance,
@@ -14228,6 +14381,24 @@ generation-backed tokens with `DELETE FROM social.voice_socket WHERE token
 IN (SELECT token FROM social.voice_socket_owner)` before leaving the fleet on old binaries. Leave the additive
 schema in place. Never clear live memberships to force cancellation.
 
+## Reported token check workload
+
+`shop::reported` refuses a new sale, offer or rental of a token reported as
+stolen. The tokens are a file of the crate, held in memory; an Estate is
+reported while it holds a reported parcel, which only the LAND index knows.
+
+- **Read:** one `EXISTS` over `land_authz.estate_land` by its primary key
+  (`land_token_id`, the 11 reported parcels) filtered by `estate_token_id`,
+  on the published snapshot (`ready_snapshot`), whose transaction ends with
+  the read. It runs only when a signed trade, a MANA quote, a rental
+  listing or a card purchase names an Ethereum Estate; any other token
+  reads nothing. It writes nothing.
+- **Invariants:** an index that can't answer (a stale or missing
+  publication, another registry, a failed read) is unknown and refuses the
+  Estate with a 503, never a pass. A database without a LAND cursor (a node
+  that doesn't run the index) has no parcels to read: only the list applies. A parcel that joined an Estate past the published block is
+  not seen until the next fold.
+
 ## Estate data documents workload
 
 `land_authz.estate_data_event` (`schemas/33_land_authz.sql`) holds the
@@ -14295,8 +14466,9 @@ builds it from its own indexes.
   (normally every 120 seconds). The separate `explorer-map-inputs` topic
   covers changed LAND listings, rental writes including individual listing
   refreshes, and Ethereum NFT, trade or rental passes that publish written
-  rows, rewind or rebuild. Polygon and empty marketplace renewals do not
-  emit this hint. The freshness deadline covers a write published on a
+  rows, rewind or rebuild. The rental passes are those of the served
+  Ethereum chain's index (`rentals` or `rentals_sepolia`). Polygon and empty
+  marketplace renewals do not emit this hint. The freshness deadline covers a write published on a
   later empty pass.
   Signals coalesce with a 5 s minimum gap. Steady marks are checked by the
   next one-minute `checked_at` deadline even after a dropped hint or a
@@ -14592,8 +14764,11 @@ builds it from its own indexes.
   names read costs a probe per such row, and a scan of the table when none
   is left (METRICS.md).
 - **Readiness:** the land-authz index published for the configured
-  registries; the grid's chain being Ethereum mainnet, the chain this grid reader covers; the nft index published on Ethereum and bound to chain 1
-  (`shop.chain_cursor`, `chain_walk::ready_sql`); and `shop.trades`
+  registries; the grid's chain being the Ethereum chain of the node's
+  catalogue pair (`MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM`, mainnet or Sepolia),
+  the one its nft index walks; the nft index published on Ethereum and bound
+  to that chain (`shop.chain_cursor`, `chain_walk::ready_sql_on`); and
+  `shop.trades`
   readable (a recent complete trades-mirror pass read in the snapshot, or
   local authority); and the trade-events index current on Ethereum, whose
   verdicts (`shop.trade_chain_state`) close a sold or cancelled trade, as in
@@ -14629,7 +14804,7 @@ builds it from its own indexes.
   `/v2/contracts/{address}/tokens/{id}`, the OpenSea resolver's LAND leg)
   that the HTTP caches do not answer needs the LAND's data document. It is
   read on one pooled connection and in one statement: the nft index's
-  publication on Ethereum and the LAND's `shop.land_data` row by primary
+  publication on the served Ethereum chain and the LAND's `shop.land_data` row by primary
   key. The trades sources do not gate it. Each process reuses an answer for
   60 s (8,192 tokens at most), runs at most 4 reads at once (a request waits
   2 s for a slot), and after a refused or failed read makes none for 5 s,
@@ -14718,9 +14893,9 @@ builds it from its own indexes.
   rewrites the row's stamp without a guard. An environment that still sets
   `EXPLORER_MAP_SOURCE_URL` or `EXPLORER_MAP_MIN_REFRESH_SECS` starts, as
   the binary and the posture checks read neither. A node without the
-  land-authz index, the nft index (`MARKETPLACE_NFT_INDEX_ENABLED`, mainnet
-  only) or a trades source never builds a grid, and its map routes answer
-  the envelope. The two position indexes need no step: the migrate object
+  land-authz index, the nft index (`MARKETPLACE_NFT_INDEX_ENABLED`, on the
+  same Ethereum chain as the LAND index) or a trades source never builds a
+  grid, and its map routes answer the envelope. The two position indexes need no step: the migrate object
   pass builds them with a plain `CREATE INDEX`, which holds nft fold writes
   to `shop.nft_order` and `shop.land_data` until the migration commits.
   On a live database, build
@@ -16015,12 +16190,18 @@ A newly eligible row can wait for the next pass. Only writers with a
 revoker compete for the sending lease. Writers register the settlement
 gauges and daily stale-order report separately in expiry dispatch.
 
-One bounded query checks all valid watch keys against the catalogue and
-last observation. The key stays (contract, item) with one catalogue row
+One bounded query reads the known watch keys with their last observation, and
+one catalogue read, the one behind `/v2/catalog?isOnSale=true&onlyMinting=true`,
+tells which of them their creator sells, from the store or through an open
+signed order. A catalogue that cannot answer fails the pass and records nothing.
+The key stays (contract, item) with one catalogue row
 per key, matching the existing waitlist identity. Only initial and changed
 observations update the watch row. The observed_at column records the last
-persisted observation. Candidates lock the watch key and re-read availability
-before changing it and enqueuing any transition in the same transaction.
+persisted observation. Candidates lock the watch key and change it only while it
+still holds the observation read before the catalogue; otherwise the next pass
+decides. A transition enqueues one alert for each pending request and its
+`item_published` inbox notice in the same transaction. The notice queues no email of
+Social's.
 
 The NAME buy and NAME transfer receipt workers read up to 100 unsettled rows
 per chain and pass, the credit-revocation worker 20 unfinished revocations
@@ -17150,6 +17331,10 @@ Polygon, ERC721Bid on Ethereum) from `shop.nft_bid`, the sales folds' table,
 in `services/catalyst/shop/src/market/bids.rs`. No legacy bid read asks the
 subgraph there.
 
+A stored signed bid priced in dollars (USD-pegged MANA) is read only when the
+read names its bidder, and carries `priceInUsd`. Every other read, a seller's
+included, neither lists nor counts it, since this Shop accepts none.
+
 Each read runs on one `REPEATABLE READ, READ ONLY` snapshot, at one instant
 taken once the snapshot is established: the trades mirror's bids are read on
 it too. The native Ethereum book checks the ready land-authz publication
@@ -18055,8 +18240,9 @@ identity or a bounded streamer set, and periodic complete projection/readback.
 state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts and the
 participant SID observed for a webhook grant. Its primary key identifies the
 room, SID and identity; the partial expression index serves case-insensitive
-command membership for enabled facts. SQL tombstones retain manual demotion
-against delayed effects. Only successful eligible promotions create grants;
+command membership for enabled facts. A manual demotion of a wallet ends its
+role in every spelling and leaves the tombstone under the lowercase one, which
+admissions use. SQL tombstones retain manual demotion against delayed effects. Only successful eligible promotions create grants;
 ordinary visitor/admin lookups create no disabled pending row.
 
 The per-room projection row holds the current observed SID, desired and applied

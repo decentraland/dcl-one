@@ -1,9 +1,12 @@
-import { useId, type ReactNode } from 'react'
+import { createContext, useContext, useId, type ReactNode } from 'react'
 import { GeneralDownArrow } from '../../foundations/icons/general'
 import { Button } from '../Button/Button'
 import { Modal, type ModalProps } from '../Modal/Modal'
 import { Switch } from '../Switch/Switch'
 import styles from './ShopFilters.module.css'
+
+/** Set inside the filters sheet, whose dialog title is already a level-2 heading. */
+const InSheet = createContext(false)
 
 export type ShopFiltersProps = {
   /** The sections, top to bottom: FilterSections, then FilterSwitchRows. */
@@ -59,8 +62,8 @@ export type FilterSectionProps = {
  * every section's content start space/12 in, on the line of the category rows' icons, so the whole
  * column reads from one left edge. The header names the content it controls (`aria-expanded`, `aria-controls`);
  * closed content is inert, so Tab skips it. With no `onToggle` the section is always open and its header has no
- * chevron: a title that assistive technology reads as a level-2 heading over its rows, or with `onPick` a button that
- * picks what the title names. The section itself stays unnamed, so it adds no region landmark per filter.
+ * chevron: a title that is a heading over its rows (level 2, or 3 under the filters sheet's own title), or with `onPick` a
+ * button that picks what the title names. The section itself stays unnamed, so it adds no region landmark per filter.
  */
 export function FilterSection({
   title,
@@ -75,6 +78,7 @@ export function FilterSection({
   children
 }: FilterSectionProps) {
   const id = useId()
+  const Heading = useContext(InSheet) ? 'h3' : 'h2'
   const name = <span className={titleStyle === 'label' ? styles.label : styles.title}>{title}</span>
   return (
     <>
@@ -104,9 +108,9 @@ export function FilterSection({
                 {name}
               </button>
             ) : (
-              <div className={styles.head} role="heading" aria-level={2} data-fixed data-testid={testId}>
+              <Heading className={styles.head} data-fixed data-testid={testId}>
                 {name}
-              </div>
+              </Heading>
             )}
             <div className={styles.inner}>{children}</div>
           </>
@@ -182,7 +186,7 @@ export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, childr
         </Button>
       }
     >
-      {children}
+      <InSheet value={true}>{children}</InSheet>
     </Modal>
   )
 }

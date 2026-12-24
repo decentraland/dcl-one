@@ -180,7 +180,7 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     // A dispute after the buyer spent most of the credits: a shortfall.
     state
         .credits
-        .admin_revoke_credits(&buyer, "70", Some("spent"), Some("test"), &json!({}))
+        .admin_revoke_credits(&buyer, "70", Some("spent"), Some("test"), None, &json!({}))
         .await
         .unwrap();
     assert_eq!(
