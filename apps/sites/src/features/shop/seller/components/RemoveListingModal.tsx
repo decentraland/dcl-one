@@ -174,7 +174,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   // An email account's in-app wallet asks nobody, so the listing is read and matched to its list before the press: what the
   // account confirms is that one signed listing.
   const prepares = managed && relayed && !!selected && book.isSuccess;
-  const { prepared, again } = usePreparedListing(prepares ? selected : null, token, account, { usdPegged: true });
+  const { prepared, again } = usePreparedListing(prepares ? selected : null, token, account);
   const preparing = prepares && (prepared.kind === "off" || prepared.kind === "reading");
   // With one listing the dialog shows the token's own price: the listing taken down has to be at that one.
   const shown = !multiple && !recovery ? token.listing?.price : undefined;
@@ -261,7 +261,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         if (!trade || dead(listing.id) || (selected && !sameAddress(trade.contract, selected.marketplaceAddress))) throw new ListingGoneError();
         if (reviewed && resale && account) {
           // Read again only to confirm it is still the listing reviewed: that one, as prepared, is what is cancelled.
-          const read = order ? await matchListing(trade, order, token, account, { usdPegged: true }) : null;
+          const read = order ? await matchListing(trade, order, token, account) : null;
           const venue = marketplaceForTrade({ contract: reviewed.listing.trade.contract, chainId: reviewed.listing.trade.chainId });
           if (!read || !venue || !sameSignedListing(read, reviewed.listing)) throw new ListingNotShownError();
           const cancelled = reviewed.listing.trade;

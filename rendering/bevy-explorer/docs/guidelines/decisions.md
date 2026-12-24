@@ -73,17 +73,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
-  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
-  reached, so Auto always means the same sky and never carries on from the hour picked.
+  override is kept for a scene. The realm's fixed time (`configurations.skybox.fixedHour` in
+  its `/about`, in seconds since midnight despite its name; a negative one means none) holds the
+  sky the same way where the scene sets no time: it locks the menu, and with the setting on a
+  time the player stops the clock at wins until the next landing on a realm that fixes one.
+  In the Unity client the realm's time cannot be overridden; here the setting covers it as it
+  covers a scene's, so that one rule says when the player may take the sky. The day cycle follows
+  UTC, a day every two hours from midnight, so that players see the same sky, in the Unity client
+  too. The clock reads it every frame instead of counting frames, which would fall behind
+  whenever a long one is cut short. A benchmark run (`--autopilot`) and the scene test runner
+  keep a cycle of their own from 10:00, so that runs compare under the same sun. The cycle keeps
+  its time while the clock is stopped or set elsewhere: turning Auto on (`/time --day-cycle`)
+  skips the sky to the time the cycle has reached, so Auto always means the same sky and never
+  carries on from the hour picked.
   `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
   Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
   scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
   sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
   exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
   that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
-  time comes after the scene's, wins only over a running clock and never locks the menu: a
-  portable follows the player everywhere, so the player's own stopped time beats it.
+  time comes after the scene's and the realm's, wins only over a running clock and never locks
+  the menu: a portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for
@@ -2076,6 +2086,49 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Slides, stuns and long falls also travel as movement fields.** Beside the scene's clip, a
+  movement carries the slide blend and the long-fall, long-jump and stunned flags unity-explorer
+  sends (`comms/src/movement_animation.rs`). A player who sends them without a clip is drawn in
+  the long fall, slide and hard landing clips of the observer's own movement scene
+  (`avatar/src/animate/remote_stance.rs`), or in the engine's own clip when no movement scene has
+  them: the jump's, or that of the air jump the fall follows. A player who sends a clip is drawn
+  from the clip alone. Differences and limits:
+  - The slide and the stun are read from the name of the clip the movement scene plays
+    (`ClipMotion`), so a scene that moves the player with its own clips sends neither. A phase
+    published by the movement scene (#2378) would replace that reading and leave the wire and
+    the receive side as they are.
+  - The slide blend is sent as 0 or 1, not the eased value. A received blend shows the slide clip
+    from 0.6 and gives the fall back below 0.4, the movement scene's own thresholds, instead of
+    mixing the two clips.
+  - The Pulse server sends the slide blend only at its nearest tier, within 30 m by default. A
+    slide that starts farther away shows as a fall. One that starts nearer and ends farther away
+    shows until a state arrives that has the player on the ground or rising faster than 1 m/s,
+    since its end is not sent. The rise is for a jump off a landing that fell between two updates.
+    Either ends the slide at every distance: a unity-explorer player who gets stuck in mid-slide
+    is sent on the ground, and the rest of that slide shows as a fall. So does a slide down a face
+    that itself carries the player up faster than 1 m/s.
+  - unity-explorer reads no sliding state from Pulse and resets a remote player's slide blend
+    without one, so it shows a slide sent to it as a fall.
+  - The long jump is sent for a counted jump that rises faster than 9 m/s, unity-explorer's
+    threshold at its default run jump height; a scene that changes that height does not move the
+    threshold here. Neither client has a clip for it: it is drawn as a jump.
+  - The stun is sent for as long as the first two hard landing clips play, so for at least the
+    0.5 s of the first one, however short a scene makes the hard landing.
+  - A touchdown out of a long fall, a slide or an opening glider is sent when the movement scene
+    leaves that clip, a tick or two after the engine's own touchdown, and the player is sent still
+    falling until then. Both clients end a fall at the first state on the ground, so a stun sent
+    after it would not start the hard landing. A jump pressed just before the landing leaves that
+    clip without a landing clip. The landing then goes out first, with a jump count of 0, for
+    75 ms, one and a half of the Pulse server's shortest ticks, since both clients start a jump
+    when the count rises. The jump shows at least that much late, and up to about 0.2 s late when
+    the sender has just spent its burst of sends (`MovementPacer`). Players the server updates
+    less often than every tick, and any player when the network delays the landing by more than
+    the half tick, can still miss the landing between.
+  - The clips come from the startup portable that has all four, whichever scene moves the player,
+    so that remote players keep them where a scene moves the player with its own clips. Only one
+    startup portable may carry them.
+  - The clip of getting up after a hard landing is not played for a player without scene clips:
+    the stun ends in the gait. Nor are the movement scene's fall, slide and hard landing sounds.
 - **Jump and landing dust and the air jump ring are the movement scene's.** The scene draws
   them as lit meshes from its own movement model (`movement-scene/src/locomotion-vfx.ts`,
   `movement-scene/src/lumps.ts`), so only the local player has them; unity-explorer draws them over
@@ -2252,6 +2305,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   turbulence
   is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
   over its path, and the particles do not spin, so the flames' motion differs in detail.
+- **A scene's particle budget is 5000 and thins emitters by what they ask for.** Unity allows
+  1000 live particles per scene and, over it, multiplies every rate by `1000 / live - 0.2`. That
+  does not hold the budget (a scene asking for 3000 settles near 1460), swings as it settles, and
+  stops all rate emission at 5000 live, which one paused emitter can hold for ever. Here each
+  emitter asks for what its rate and bursts keep alive once it has run a lifetime, up to its
+  `max_particles`, paused emitters included (`Spawner::demand`). Its rate counts
+  `rate × lifetime`, or for a one-shot emitter `rate × min(lifetime, 1 s)`. Over 5000 in a scene,
+  emitters asking for 10 or fewer stay whole and every other one takes the same scale, so the
+  scene holds 5000 (`SceneScale`). A thinned emitter fires `scale × capped / uncapped` of its
+  rate and of each burst's count, at least one particle a burst (`Spawner::thinning`), where
+  `capped` is what it asks for up to its `max_particles` and `uncapped` the same without that
+  cap. It never fills and leaves no gap, and a one-shot emitter or one whose bursts overflow its
+  capacity keeps its share. A scene within 5000 emits as configured. The limit comes from frame
+  times on an integrated GPU (Radeon 610M, Chrome): up to 10,000 particles of 0.15 m cost
+  nothing measurable and 50,000 about 3 ms, but 1 m particles close to the camera cost about
+  5 ms per 1000. Letting Auto Graphics raise or lower `MAX_SCENE_PARTICLES` is
+  [#5666](https://github.com/decentraland/dcl-one/issues/5666).
+  ([#5369](https://github.com/decentraland/dcl-one/pull/5369))
 - **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)

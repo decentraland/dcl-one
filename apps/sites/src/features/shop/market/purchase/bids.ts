@@ -571,16 +571,16 @@ function isOffersTrade(trade: Trade, bid: Bid): boolean {
 }
 
 /**
- * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder, on a Polygon chain: the one MANA amount the
- * row shows, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names, signed
- * by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is asked
- * again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
+ * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder: the one amount the row shows, in its
+ * currency, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names,
+ * signed by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is
+ * asked again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
  */
 async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<boolean> {
   const shown = signedPrice(bid);
   const [paid, ...morePaid] = trade.sent;
   const [given, ...moreGiven] = trade.received;
-  if (!isPolygon(trade.chainId) || !isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
+  if (!isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
   if (!paid || morePaid.length > 0 || paid.assetType !== priceAsset(bid) || parseManaWei(paid.amount) !== shown) return false;
   if (!given || moreGiven.length > 0) return false;
   // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
@@ -594,7 +594,7 @@ async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<bo
 }
 
 /**
- * An email account's cancellation of its signed offer on Polygon, prepared as its dialog opens, before anything is
+ * An email account's cancellation of its signed offer, prepared as its dialog opens, before anything is
  * confirmed: the trade read and matched to exactly the row shown (`isExactOffer`), frozen. That trade is what the account
  * confirms, and the only one its in-app wallet then cancels. Throws `OfferClosedError` when the offer is gone,
  * `OfferChangedError` when it isn't the row's, and the read's own error when it can't be read.
@@ -675,7 +675,7 @@ export function bidUsd(bid: Pick<Bid, "price" | "priceInUsd">): bigint | null {
 }
 
 /** The amount its trade signs, in the asset `priceAsset` says. */
-const signedPrice = (bid: Bid): bigint | null => (bid.priceInUsd ? bidUsd(bid) : bidPrice(bid));
+const signedPrice = (bid: Bid): bigint | null => parseManaWei(bid.price);
 const priceAsset = (bid: Bid) => (bid.priceInUsd ? TRADE_ASSET.USD_PEGGED_MANA : TRADE_ASSET.ERC20);
 
 /** What its owner gets for accepting a bid: null for one whose price can't be read, or is nothing. It can't be accepted. */
