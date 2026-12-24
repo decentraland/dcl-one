@@ -63,9 +63,10 @@ below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-i
 `local`, our own server on the measuring machine, and `production`, the same server behind the path to a
 deployed one. `path_ms` there is the one-way delay of that path, half the round trip measured to the
 deployed server. It belongs to the reference, so no case has it, and only a comparison with
-that reference adds it. `settle` is the start that a position error leaves out: the first `ms` of a
-window of `window_ms` or longer, as the observer's delay still settles from the case before. Both reference
-files were measured with it, and the rig's tests read it from here to measure a run the same way. Both
+that reference adds it. A window of 50 s or longer is measured without its first 25 s, which the reference
+files give apart as `start_*`. `settle` is the start that a position error leaves out of a shorter one: the
+first `ms` of a window of `window_ms` or longer, as the observer's delay still settles from the case before.
+Both reference files were measured so, and the rig's tests measure a run the same way. Both
 leave out the sessions whose sender began the case on a faster path that the server still remembered.
 
 | Network | Sender's hop | Observer's hop | Meant for |
