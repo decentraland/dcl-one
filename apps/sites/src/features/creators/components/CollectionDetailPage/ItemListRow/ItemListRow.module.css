@@ -356,7 +356,7 @@
   white-space: nowrap;
 
   /* The 16px coin in the 20px box the other fields' icons take. */
-  & > :first-child[aria-hidden] {
+  & > .coin {
     flex: none;
     width: 16px;
     height: 16px;

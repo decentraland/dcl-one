@@ -170,7 +170,9 @@ export function ItemListRow({
     if (sale === amount) {
       return (
         <span className={styles.amount} title={title}>
-          <CurrencyAmount currency={currency}>{amount}</CurrencyAmount>
+          <CurrencyAmount currency={currency} markClassName={styles.coin}>
+            {amount}
+          </CurrencyAmount>
         </span>
       )
     }

@@ -21688,11 +21688,11 @@
     },
     {
       "path": "library/ui/apps/sites/create/CollectionCardView.module.css",
-      "sha256": "a1737a42edc90312385b45814739fc2c30bfab3d2eda5daa8896451d15342e6f"
+      "sha256": "11393a4b63071679ac60085de2b7bbf36b0fce4f4928256d7fcf382cad5c1a9e"
     },
     {
       "path": "library/ui/apps/sites/create/CollectionCardView.tsx",
-      "sha256": "2b9be5baf1e2fe46449e5697beffcdd222173502abcdb4e372f47ae0a940584a"
+      "sha256": "0a69a07b9d960f6c39e32bc918cca504ad901f2c4605d60acf3c54e7c46ecba2"
     },
     {
       "path": "library/ui/apps/sites/creator-hub/CreatorFund.module.css",

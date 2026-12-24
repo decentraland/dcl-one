@@ -54,8 +54,18 @@
   position: absolute;
   top: var(--dcl-space-8);
   left: var(--dcl-space-8);
-  /* The mosaic behind is arbitrary art: the tint alone would not keep the label readable. */
-  background: var(--dcl-transparencies-black-60);
+
+  /* In most languages the label is wider than the phone's media, so it takes a second line. */
+  @media (max-width: 768px) {
+    top: var(--dcl-space-4);
+    left: var(--dcl-space-4);
+    max-width: calc(100% - var(--dcl-space-8));
+    height: auto;
+    padding: 2px 6px;
+    border-radius: var(--dcl-radius-md);
+    letter-spacing: 0;
+    white-space: normal;
+  }
 }
 
 .body {
