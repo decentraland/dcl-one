@@ -15,7 +15,26 @@ const TRANSFORM = {
 };
 const POSE = { position: { x: 0, y: 5, z: -20 }, target: { x: 0, y: 0, z: 0 }, fov: 0.8 };
 
-function setUp() {
+/** A viewport that shows one color, in a page that can read it. */
+function createViewport() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 100;
+  document.body.append(canvas);
+  const colors = new Map<HTMLCanvasElement, number>([[canvas, 0]]);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return {
+      drawImage: (from: HTMLCanvasElement) => void colors.set(this, colors.get(from) ?? 0),
+      getImageData: () => ({ data: new Uint8ClampedArray(4 * 4).fill(colors.get(this) ?? 0) }),
+    } as unknown as CanvasRenderingContext2D;
+  } as never);
+  const animate = vi.fn(() => ({}));
+  HTMLElement.prototype.animate = animate as never;
+  return { canvas, animate, show: (color: number) => void colors.set(canvas, color) };
+}
+
+function setUp(canvas: HTMLCanvasElement | null = null) {
   const calls: string[] = [];
   const previews: { entity: Entity; scale: { x: number } }[] = [];
   const renderer = {
@@ -24,7 +43,7 @@ function setUp() {
       flyTo: vi.fn((_position, _target, ms: number) => calls.push(`fly ${ms}`)),
     },
     editorCamera: { getMode: () => 'free' },
-    getCanvas: () => null,
+    getCanvas: () => canvas,
     getBounds: async () => ({ min: { x: -1, y: 0, z: -1 }, max: { x: 1, y: 4, z: 1 } }),
     preview: vi.fn((transforms: typeof previews) => previews.push(...transforms)),
     setOutlined: vi.fn(),
@@ -67,6 +86,51 @@ describe('going into a blueprint and back', () => {
       expect(sizes[0]).toBeLessThan(2);
       expect(sizes.at(-1)).toBeCloseTo(2);
     }
+  });
+
+  describe('with a picture of what was there over it', () => {
+    let viewport: ReturnType<typeof createViewport>;
+    const pictures = () => document.querySelectorAll('canvas[aria-hidden]');
+    const waitMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+    beforeEach(() => void (viewport = createViewport()));
+    afterEach(() => {
+      vi.restoreAllMocks();
+      document.body.replaceChildren();
+    });
+
+    it.each([true, false])(
+      'should keep it until the blueprint is drawn: less motion %s',
+      async isReduced => {
+        reduceMotion(isReduced);
+        const { move, swap } = setUp(viewport.canvas);
+        const done = move({});
+        await vi.waitFor(() => expect(swap).toHaveBeenCalled());
+        await waitMs(100);
+        expect(pictures()).toHaveLength(1);
+        expect(viewport.animate).not.toHaveBeenCalled();
+
+        viewport.show(200);
+        await done;
+        expect(viewport.animate).toHaveBeenCalledTimes(isReduced ? 0 : 1);
+        expect(pictures()).toHaveLength(isReduced ? 0 : 1);
+      },
+    );
+
+    it('should not keep it for long when the two look the same', async () => {
+      const { move } = setUp(viewport.canvas);
+      const start = performance.now();
+      await move({ way: 'across' });
+      expect(performance.now() - start).toBeLessThan(700);
+      expect(viewport.animate).toHaveBeenCalledTimes(1);
+    });
+
+    it('should take it away when showing the blueprint fails', async () => {
+      const { move, swap } = setUp(viewport.canvas);
+      swap.mockRejectedValueOnce(new Error('gone'));
+      await expect(move({})).rejects.toThrow('gone');
+      expect(pictures()).toHaveLength(0);
+    });
   });
 
   it('should jump when the creator asked for less motion', async () => {
