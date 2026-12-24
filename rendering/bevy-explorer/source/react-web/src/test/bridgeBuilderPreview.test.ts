@@ -465,6 +465,47 @@ describe('after registration', () => {
     expect(builder.builderFailures()).toEqual([])
   })
 
+  it('loads again only the collections not loaded, and tells the page when that changes them', async () => {
+    const { builder } = await load(NONE)
+    let changes = 0
+    builder.registerBuilderPreview(() => changes++)
+    // C1 answers once: listing it again would fail it
+    builderAnswers({
+      [`/v1/collections/${C1}/items`]: [listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C2}/items`]: [err(503), listing(wearable(ITEM_B, 'Shirt'))]
+    })
+    await builder.loadBuilderCollections(on(C1, C2))
+    expect(builder.builderFailures()).toEqual([{ collectionId: C2, reason: 'unavailable' }])
+    expect(changes).toBe(0)
+    expect((await builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.name)).toEqual(['Hat', 'Shirt'])
+    expect(builder.builderFailures()).toEqual([])
+    expect(changes).toBe(1)
+  })
+
+  it('takes off a draft the engine drops when a collection it failed as unavailable loads again', async () => {
+    const { builder } = await load(NONE)
+    builder.registerBuilderPreview(() => {}, () => {})
+    builderAnswers({
+      [`/v1/collections/${C1}/items`]: [listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C2}/items`]: [listing(wearable(ITEM_B, 'Shirt', 'upper_body')), listing()]
+    })
+    await builder.loadBuilderCollections(on(C1, C2))
+    // the engine keeps an unavailable collection's drafts
+    await streams.onItem?.({ kind: 'failed', collectionId: C2, reason: 'unavailable', dropped: [] } satisfies SelfPreviewEvent)
+    // the shirt was deleted meanwhile
+    expect((await builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.name)).toEqual(['Hat'])
+    expect(look.unequipped.at(-1)).toEqual([`urn:decentraland:off-chain:builder-preview:${ITEM_B}`])
+  })
+
+  it('takes off what the engine dropped for a collection no longer loaded', async () => {
+    const { builder } = await load(NONE)
+    builder.registerBuilderPreview(() => {}, () => {})
+    const urnA = `urn:decentraland:off-chain:builder-preview:${ITEM_A}`
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'no-access', dropped: [urnA] } satisfies SelfPreviewEvent)
+    expect(look.unequipped).toEqual([[urnA]])
+    expect(builder.builderFailures()).toEqual([])
+  })
+
   it('keeps a draft emote with no rarity out of the base emotes', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing({ ...emote(ITEM_E), rarity: null }) })
@@ -1036,6 +1077,24 @@ describe('refreshing a collection', () => {
     expect(registered.at(-2)?.collectionId).toBe(C2)
     expect(look.unequipped.flat()).toEqual([])
     expect((await modules.builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.urn)).toEqual([URN_A])
+  })
+
+  it('keeps on the look two items swapped between previewed collections', async () => {
+    const modules = await load({ ...NONE, builderCollections: [C1, C2] })
+    const lists = new Map([
+      [`/v1/collections/${C1}/items`, listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C2}/items`, listing(wearable(ITEM_B, 'Shirt', 'upper_body'))]
+    ])
+    http.signedBody.mockImplementation(async (url: string) => lists.get(url.replace(host.builder, '')))
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const page = ctxFor((ctx) => modules.selfPreview.registerSelfPreview(ctx))
+    await page.ask('hello')
+    lists.set(`/v1/collections/${C1}/items`, listing(wearable(ITEM_B, 'Shirt', 'upper_body')))
+    lists.set(`/v1/collections/${C2}/items`, listing(wearable(ITEM_A, 'Hat')))
+    await page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ collectionId: C1, items: [{ id: ITEM_B }] }))
+    expect(look.unequipped.flat()).toEqual([])
+    expect((await modules.builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.urn).sort()).toEqual([URN_A, URN_B].sort())
   })
 
   /** Pictures that never arrive, so every list waits on the clock. */

@@ -4,7 +4,7 @@
 // it was served from), NOT the world realm the engine is connected to — so it can't be used
 // to locate the catalyst. Every service base comes from the ENGINE via
 // `BevyApi.getServiceUrls()`: its override, else its composition from the base domain.
-import { populationState, type PopulationState } from '@explorer-core/features/places/population'
+import { headerValue, populationState, type PopulationState } from '@explorer-core/features/places/population'
 import { BevyApi } from './bevy-api'
 
 /** The services the bridge calls, by their web param (crates/system_api_types/src/services.rs). */
@@ -54,12 +54,7 @@ export class HttpError extends Error {
 }
 
 function retryAfterMs(headers: unknown): number | undefined {
-  let value: unknown
-  if (headers != null && typeof (headers as { get?: unknown }).get === 'function') {
-    value = (headers as { get(name: string): unknown }).get('retry-after')
-  } else if (headers != null && typeof headers === 'object') {
-    value = Object.entries(headers).find(([name]) => name.toLowerCase() === 'retry-after')?.[1]
-  }
+  const value = headerValue(headers, 'retry-after')
   return typeof value === 'string' && /^\d{1,6}$/.test(value.trim()) ? Number(value.trim()) * 1000 : undefined
 }
 

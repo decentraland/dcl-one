@@ -3400,3 +3400,59 @@ fn a_playing_emote_registered_again_restarts_on_its_new_version() {
         "only the new prop is up"
     );
 }
+
+/// an emote registered again while nothing plays it (a one-shot draft that ended, then edited)
+/// plays its new clip the next time it is asked for
+#[test]
+fn an_emote_registered_again_while_not_playing_plays_its_new_version_next() {
+    let (mut app, player, body) = app_with_emote_player();
+    let wave = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:2").unwrap();
+    let other = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:3").unwrap();
+    let world = app.world_mut();
+    for (urn, clip) in [(&wave, "Wave_Avatar"), (&other, "Other_Avatar")] {
+        let gltf = prop_emote_gltf(world, clip);
+        let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+        register_test_emote_gltf(world, urn.as_str(), gltf);
+    }
+    request_emote(&mut app, player, &wave);
+    for _ in 0..3 {
+        app.update();
+    }
+    let node_clip = |world: &World| {
+        let (node, _) = world.get::<common::structs::Clips>(body).unwrap().named[wave.as_str()];
+        let graph = world.get::<AnimationGraphHandle>(body).unwrap();
+        match &world
+            .resource::<Assets<AnimationGraph>>()
+            .get(graph)
+            .unwrap()
+            .get(node)
+            .unwrap()
+            .node_type
+        {
+            AnimationNodeType::Clip(clip) => clip.id(),
+            _ => panic!("a clip node"),
+        }
+    };
+    let old_clip = node_clip(app.world());
+
+    request_emote(&mut app, player, &other);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(body_plays(app.world(), body, &other));
+
+    let world = app.world_mut();
+    let gltf = prop_emote_gltf(world, "Wave_Avatar");
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    register_test_emote_gltf(world, wave.as_str(), gltf);
+    world.send_event(CollectibleReplaced { urn: wave.clone() });
+    app.update();
+
+    request_emote(&mut app, player, &wave);
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world();
+    assert!(body_plays(world, body, &wave));
+    assert_ne!(node_clip(world), old_clip, "the new clip plays");
+}

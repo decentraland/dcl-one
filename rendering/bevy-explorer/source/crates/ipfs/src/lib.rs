@@ -1683,8 +1683,10 @@ impl IpfsIo {
         );
     }
 
-    /// [`Self::add_collection`] for async code (an asset loader), which must not block.
-    pub async fn add_collection_async(
+    /// [`Self::add_collection`] for async code; the tests' writer, since smart wearable scenes
+    /// register through [`Self::add_derived_collection`].
+    #[cfg(test)]
+    pub(crate) async fn add_collection_async(
         &self,
         hash: String,
         collection: ContentMap,

@@ -14134,7 +14134,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "bcfa552ff5d52818626924614e345941ead28e593b630ca8719f927a26b4880f"
+      "sha256": "1f0eafceb08a96d0537ab3feade2f5991a8b88c8eddadbc3bc932f854826f971"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -14166,7 +14166,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "2bc605fb5a15e7a8e68689c3b20cb5b5242cdb6557f8bdb87dc55d5284efaafc"
+      "sha256": "7ae9366edf63553b8d8c90eb8fd1a9cae263a43ce2ec5f9699ece1211bf9d4fc"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14302,7 +14302,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "97283b71bc894ce19bb19b0b17e31122f0cfbe35798ff85224b099f7bfe10247"
+      "sha256": "b56165ad0ea14e71db8bd5c64217916d5adf934f1bdaa127a699bd4d13b4a025"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14314,7 +14314,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
-      "sha256": "30ce3444ebf5365b3f1a071ff29e12e5fe6f6140d7f6e422ca5f510c755cb5d9"
+      "sha256": "c3cb2fa842e173fd395802907c0ceab9daf69c18b55dc85f2b5876030c3a1913"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/identity.ts",
@@ -14490,7 +14490,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "8b27e7629d2cd86e6aeade3e52298fe68f2c9f64373373179087c0317b138242"
+      "sha256": "be72c31155c5d9e28191049b0265cd04157a8e6c568380099d4d72f20acd9a15"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -15381,7 +15381,7 @@
     },
     {
       "path": "library/explorer-core/features/places/population.ts",
-      "sha256": "f61388a2dd161f1c7167f87558ad4d34c4cae02185d7e7c3d1cfa40ecb72f6d2"
+      "sha256": "27b10a5573f58995cf7c576037df4edfd3b9eb2450efaef6b563298e0eb7fbc6"
     },
     {
       "path": "library/explorer-core/features/pointer/cursorStore.ts",
@@ -18897,7 +18897,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "be45e1467de0d9cf11d29a1a70648f3c8cf8dfeb90bca104ae2856ab254dff1f"
+      "sha256": "fd44ba2c80d24265c5c4be1df09a54535edea01071aa3efa4527f5a88dc804ed"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",

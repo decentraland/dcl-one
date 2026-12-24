@@ -114,29 +114,37 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   files; a nudge, sent once the files are stored, applies at once, and one that comes before the
   first load ends runs once it has. Every refresh hands the list to the engine, even when nothing
   changed (a nudge also reads again a picture that could not be read): the engine registers again an unchanged item one of whose files answered 404 under the
-  collection's base (read before its upload ended, recorded by the same private-read tracker that
-  records refused reads), so a healthy draft is not restarted or rebuilt. A change is handed to
+  collection's base, or the base it held before a grant renewal (read before its upload ended,
+  recorded by the same private-read tracker that records refused reads), at most three times per
+  version, so a healthy draft is not restarted or rebuilt and a file the builder never stored does
+  not rebuild its wearer on every poll. A change is handed to
   the engine as the complete list again. The engine registers an
   edited item under a new entity hash, as every registration, so every file gets a new asset path
   and is read again, and keeps the previous version's files until the next registration, for a build still
   reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and
   keeps its stored permission answers, which are kept under its scene id without the random part.
-  An emote playing when its draft is registered again runs on its old clip, with its old prop up
-  and its sound stopped, until the new version and its sound are in, then restarts from the top
-  on the new clip, prop and sound; the old prop goes once the new one shows.
-  The engine alone decides which drafts it takes out, and names their urns in its answer or its
+- **An edited emote plays its new version.** The engine finds it by the clip on the urn's graph
+  node, so an emote edited while nothing plays it plays the new clip the next time. One playing
+  when its draft is registered again runs on its old clip, with its sound stopped, until the new
+  version and its sound are in, then restarts from the top on the new clip, prop and sound. A
+  full-body emote keeps its old prop up until the new one shows; an upper-body one drops it at
+  once.
+- **The engine decides which drafts come off.** The engine alone decides which drafts it takes out, and names their urns in its answer or its
   failed event; the bridge takes exactly those off the look: off the open Backpack's unsaved look
   and off the player, so Revert or a save in progress does not put them back. A deleted item, or one the engine no
   longer keeps, is unregistered, unless another collection holds it, then taken off the look. A
-  refresh that drops an item first lists the other collections, so an item moved between two
-  previewed collections stays registered and worn; while one of them cannot be listed (in a
-  backoff, or its listing failed), the item stays until it can. A listing answered 401, 403 or 404 again at least
+  refresh that drops an item first hands the engine its own additions, still holding what it drops,
+  then lists the other collections, so an item moved or swapped between two previewed collections
+  stays registered and worn; while one of them cannot be listed (in a backoff, or its listing
+  failed), the item stays until it can.
+- **Failures.** A listing answered 401, 403 or 404 again at least
   one refresh interval after a first such answer, with no other answer between them, is handed to the
   engine as the collection's failure, and no access and not found take the drafts out; a clock step
   or a node outage also answers 401, so a single one is listed again. A listing that has not answered within 10 seconds counts as a failed
   one, and that collection's deadline then doubles, up to 60 seconds, so a slow builder's answers
   still apply, and halves again, down to 10, with each answer in time. A listing outage keeps refreshing; a collection the engine fails as unavailable keeps its drafts
-  and is no longer refreshed in that session. Each applied change shows a 5-second HUD toast
+  and is no longer refreshed until the next Backpack or emote query loads it again, which loads
+  only the collections not loaded and leaves the others' refreshes as they are. Each applied change shows a 5-second HUD toast
   naming the items ("Preview updated: …", "Removed from the preview: …", or "N items changed in the
   preview" for both); three failed listings in
   a row show a sticky error toast until a listing succeeds; it stays up when such a collection then

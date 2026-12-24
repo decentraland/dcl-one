@@ -167,7 +167,8 @@ export async function fetchWearablesPage(
 
 const OWNED_PAGE_SIZE = 200
 const OWNED_MAX_PAGES = 25
-// The last query's whole owned list: the merge pages it here, so turning a page reads nothing.
+// The last query's whole owned list: the merge pages it here, so turning a page reads nothing; its
+// first page reads it again, so an item the player got since shows.
 let ownedAll: { key: string; elements: Promise<CatalogElement[]> } | null = null
 identity.onChange(() => {
   ownedAll = null
@@ -175,7 +176,7 @@ identity.onChange(() => {
 
 function ownedList(baseUrl: string, address: string, p: CatalogPageParams): Promise<CatalogElement[]> {
   const key = `${address}|${ownedUrl('', address, p, 0, OWNED_PAGE_SIZE)}`
-  if (ownedAll?.key === key) return ownedAll.elements
+  if (ownedAll?.key === key && p.page > 0) return ownedAll.elements
   const elements = readAllPages<CatalogElement>(
     async (pageNum) => (await getJson<Page<CatalogElement>>(ownedUrl(baseUrl, address, p, pageNum, OWNED_PAGE_SIZE))) ?? {},
     { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES }
@@ -199,8 +200,6 @@ async function fetchSessionWearablesPage(
 ): Promise<{ items: Wearable[]; total: number; failed: boolean }> {
   const requestedFor = account
   const baseUrl = await catalystBase()
-  const bodyShape = currentLook()?.bodyShape
-  const worn = wornUrns()
   const categories = new Set([...(p.category != null && p.category !== 'all' ? [p.category] : []), ...(p.categories ?? [])])
   const search = p.search?.trim().toLowerCase() ?? ''
   const drafts = (collections != null ? await builderDrafts(collections, 'wearable') : []).filter(
@@ -209,6 +208,22 @@ async function fetchSessionWearablesPage(
       (search === '' || d.name.toLowerCase().includes(search)) &&
       (p.smartOnly !== true || d.isSmart)
   )
+  let preview: Wearable[] = []
+  let owned: CatalogElement[] = []
+  let restFailed: boolean
+  if (previewUrns != null) {
+    ;({ items: preview, failed: restFailed } = await previewWearables(baseUrl, previewUrns, p))
+  } else {
+    restFailed = false
+    owned = await ownedList(baseUrl, address, p).catch(() => {
+      restFailed = true
+      return [] as CatalogElement[]
+    })
+    if (requestedFor === account) accumulateTokens(owned)
+  }
+  // after the last wait, so a change to the look meanwhile shows
+  const bodyShape = currentLook()?.bodyShape
+  const worn = wornUrns()
   const draftItems = drafts.map(
     (d): Wearable => ({
       urn: d.urn,
@@ -223,20 +238,7 @@ async function fetchSessionWearablesPage(
       hides: itemHides(d.category, d.def.data, bodyShape)
     })
   )
-
-  let rest: Wearable[]
-  let restFailed: boolean
-  if (previewUrns != null) {
-    ;({ items: rest, failed: restFailed } = await previewWearables(baseUrl, previewUrns, p))
-  } else {
-    restFailed = false
-    const owned = await ownedList(baseUrl, address, p).catch(() => {
-      restFailed = true
-      return [] as CatalogElement[]
-    })
-    if (requestedFor === account) accumulateTokens(owned)
-    rest = owned.map((el) => ownedWearable(el, baseUrl, worn, bodyShape))
-  }
+  const rest = previewUrns != null ? preview : owned.map((el) => ownedWearable(el, baseUrl, worn, bodyShape))
 
   const seen = new Set<string>()
   const all = [...draftItems, ...rest].filter((w) => {

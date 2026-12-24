@@ -196,6 +196,8 @@ let loading: Promise<void> | null = null
 let settled = false
 // the collections of the load under way, which a failure meanwhile leaves out
 let landing: { next: Loaded[]; failed: SelfPreviewFailure[] } | null = null
+// what the last finished load left, so a run that changes it tells the page; null before the first
+let lastOutcome: string | null = null
 let generation = 0
 let changed: (() => void) | null = null
 let updated: ((update: Update) => void) | null = null
@@ -234,6 +236,7 @@ function reset(): void {
   watches.clear()
   earlyNudges.clear()
   failedUnreachable = false
+  lastOutcome = null
   if (wasUnreachable) updated?.({ updated: [], removed: [] })
   thumbnails.clear()
   fetchingThumbnails.clear()
@@ -259,7 +262,7 @@ identity.onPlayer(() => {
 /** `id` is no longer refreshed; the `dropped` urns the engine took out are forgotten. After an
  *  outage the engine keeps the drafts, and whoever wears one still resolves it. Whether the
  *  failure is news: the collection was loaded; one still loading is left out of its load. */
-function fail(id: string, reason: SelfPreviewFailure['reason'], dropped: string[]): boolean {
+function fail(id: string, reason: SelfPreviewFailure['reason'], dropped: string[], watch = watches.get(id)): boolean {
   forget(dropped)
   const failure = { collectionId: id, reason }
   const inLoad = landing?.next.find((c) => c.id === id)
@@ -270,9 +273,10 @@ function fail(id: string, reason: SelfPreviewFailure['reason'], dropped: string[
   }
   if (!loaded.some((c) => c.id === id)) return false
   loaded = loaded.filter((c) => c.id !== id)
-  const watch = watches.get(id)
   watches.delete(id)
   failures = [...failures.filter((f) => f.collectionId !== id), failure]
+  // the builder may answer again: the next query loads it
+  if (reason === 'unavailable') loading = null
   if (watch?.unreachable !== true) return true
   // a refusal is an answer, so the builder is reachable; after an outage it still isn't
   if (reason === 'unavailable') failedUnreachable = true
@@ -288,8 +292,11 @@ function forget(urns: string[]): void {
 
 /** The engine failed `id`; the `dropped` urns it took out come off the look too. */
 async function drop(id: string, reason: SelfPreviewFailure['reason'], dropped: string[], started: number): Promise<void> {
+  // stopped first: a poll while the unequip waits on its lookup would sign for it again
+  const watch = watches.get(id)
+  watches.delete(id)
   await unequip(dropped)
-  if (started !== generation || !fail(id, reason, dropped)) return
+  if (started !== generation || !fail(id, reason, dropped, watch)) return
   changed?.()
   draftsChanged()
 }
@@ -312,14 +319,22 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   if (started !== generation) return null
   let urns: Partial<Record<string, string>>
   let smart: Set<string>
+  let dropped: string[]
   try {
     const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
     if (result?.status === 'failed') return { collectionId: id, reason: result.reason }
     urns = result?.urns ?? {}
     smart = new Set(result?.smart ?? [])
+    dropped = result?.dropped ?? []
   } catch (e) {
     console.error('[builderPreview] the engine refused a collection', String(e))
     return { collectionId: id, reason: 'unavailable' }
+  }
+  // a load after a failure finds drafts the engine still held; one deleted meanwhile comes off
+  if (dropped.length > 0) {
+    await unequip(dropped)
+    forget(dropped)
+    if (started !== generation) return null
   }
   const kept = named(mapped, urns, smart)
   const left = listed.length - kept.length
@@ -337,7 +352,7 @@ function named(mapped: Mapped[], urns: Partial<Record<string, string>>, smart: S
 
 /** Loads the session's builder collections once per account, one after another in launch order;
  *  nothing while no player is signed in. A load with an unavailable collection runs again on the
- *  next call. */
+ *  next call, for the collections not loaded yet, and tells the page when that changes them. */
 export async function loadBuilderCollections(session: BuilderSession): Promise<void> {
   const ids = session.builderCollections
   if (ids.length === 0) return
@@ -354,6 +369,8 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
     const load = { next: [] as Loaded[], failed: [] as SelfPreviewFailure[] }
     landing = load
     for (const id of ids) {
+      // one an earlier run loaded stays as its refreshes keep it, and a failure fails it as usual
+      if (loaded.some((c) => c.id === id)) continue
       const result = builder == null ? { collectionId: id, reason: 'unavailable' as const } : await loadOne(builder, id, started)
       if (result == null || started !== generation) return
       if ('reason' in result) load.failed.push(result)
@@ -363,16 +380,24 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
       }
     }
     landing = null
-    // a collection loaded before and not now no longer resolves
-    for (const old of loaded) if (!load.next.some((c) => c.id === old.id)) forget(old.mapped.map((m) => m.draft.urn))
-    loaded = load.next
-    failures = ids.flatMap((id) => load.failed.find((f) => f.collectionId === id) ?? [])
+    loaded = ids.flatMap((id) => load.next.find((c) => c.id === id) ?? loaded.find((c) => c.id === id) ?? [])
+    // a loaded one that failed during this run keeps the failure it got
+    const earlier = failures
+    failures = ids.flatMap((id) => load.failed.find((f) => f.collectionId === id) ?? (loaded.some((c) => c.id === id) ? [] : earlier.filter((f) => f.collectionId === id)))
     settled = true
     const now = Date.now()
     for (const c of load.next) watches.set(c.id, newWatch(now, c))
     for (const id of earlyNudges) nudgeBuilderCollection(id)
     earlyNudges.clear()
     if (failures.some((f) => f.reason === 'unavailable')) loading = null
+    const outcome = JSON.stringify([loaded.map((c) => c.id), failures])
+    const news = lastOutcome != null && outcome !== lastOutcome
+    lastOutcome = outcome
+    // only on a difference: each listener queries again, which would otherwise loop
+    if (news) {
+      changed?.()
+      draftsChanged()
+    }
   })()
   await loading
 }
@@ -559,6 +584,16 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   }
 
   if (unsent.length > 0 && first) {
+    // this list's additions reach the engine before another's removals: an item swapped with a
+    // collection swept below is held here when that one lets it go
+    if (applied.length > 0) {
+      const early = await BevyApi.setPreviewCollection?.({ collectionId: id, items: [...send, ...unsent].map((m) => m.item) }).catch((e: unknown) => {
+        console.error('[builderPreview] the engine refused a refresh', String(e))
+        return null
+      })
+      if (started !== generation || !loaded.includes(current)) return false
+      if (early?.status === 'failed') return true
+    }
     let swept = true
     for (const other of loaded.filter((c) => c.id !== id)) {
       const otherWatch = watches.get(other.id)
@@ -788,9 +823,9 @@ export function registerBuilderPreview(onChange: () => void, onUpdate: (update: 
       async () => await open(),
       async (event) => {
         if (event.kind !== 'failed') return
-        const id = event.collectionId
-        if (!loaded.some((c) => c.id === id) && landing?.next.some((c) => c.id === id) !== true) return
-        await drop(id, event.reason ?? 'unavailable', event.dropped ?? [], generation)
+        // what the engine took out comes off even for a collection no longer loaded; only a loaded
+        // one's failure is news
+        await drop(event.collectionId, event.reason ?? 'unavailable', event.dropped ?? [], generation)
       }
     )
   }

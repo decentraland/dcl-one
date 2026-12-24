@@ -24,8 +24,8 @@ use common::{
     gateway::Gateway,
     rpc::{RpcResultSender, RpcStreamSender},
     self_preview::{
-        builder_granted_base, builder_unsigned_base, draft_hash as item_hash, lowercase_uuid,
-        SelfPreview, BUILDER_STORAGE_PATH,
+        builder_granted_base, builder_unsigned_base, draft_hash, lowercase_uuid, SelfPreview,
+        BUILDER_STORAGE_PATH,
     },
     util::{is_loopback_url, TaskCompat, TaskExt},
 };
@@ -59,6 +59,10 @@ const RENEW_BEFORE: i64 = 180;
 const RENEW_RETRY: f64 = 30.0;
 /// Recoveries tried after a refused read before the collection fails as unavailable.
 const RECOVER_TRIES: u8 = 3;
+/// Registrations of an unchanged draft after a file of it answered 404; past them it stays as it
+/// is until the item changes, so a file the builder never stored doesn't rebuild its wearer on
+/// every poll.
+const MISSING_TRIES: u8 = 3;
 const PROBE_BODY: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
@@ -139,6 +143,8 @@ pub(super) struct Held {
     /// Whether a file of this registration answered 404, read before its upload ended; only such
     /// an unchanged item is registered again on a repeat.
     failed: bool,
+    /// How many times this version was registered again for a missing file.
+    missing_tries: u8,
     /// A wearable that carries a scene.
     smart: bool,
 }
@@ -257,7 +263,8 @@ enum Probe {
     Invalid,
     /// The grant reads now, or the answer says nothing about it.
     Other,
-    /// The node did not answer: why the read was refused is still unknown.
+    /// The node did not answer, or answered 429 or 5xx: why the read was refused is still
+    /// unknown.
     NoAnswer,
 }
 
@@ -305,9 +312,7 @@ fn grant_client(ipfs: &IpfsResource) -> reqwest::Client {
         static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
         CLIENT
             .get_or_init(|| {
-                platform::http_client_builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
+                crate::signed_service::build(platform::http_client_builder())
                     .expect("a client with no redirects builds")
             })
             .clone()
@@ -563,7 +568,7 @@ fn apply_items(
             entry.registered.push(held.clone());
             continue;
         }
-        let hash = item_hash(&item.id);
+        let hash = draft_hash(&item.id);
         match drafts.register(item, &hash, &entry.base_url) {
             Ok(()) => {
                 let retired = previous.map(|held| {
@@ -579,6 +584,9 @@ fn apply_items(
                 let smart = item.kind == PreviewItemKind::Wearable
                     && !scene_json_files(&ContentMap::from_content(item.contents.clone()))
                         .is_empty();
+                let missing_tries = previous
+                    .filter(|held| held.print == print)
+                    .map_or(0, |held| held.missing_tries + u8::from(held.failed));
                 entry.registered.push(Held {
                     kind: item.kind,
                     id: item.id.clone(),
@@ -586,6 +594,7 @@ fn apply_items(
                     hash,
                     retired,
                     failed: false,
+                    missing_tries,
                     smart,
                 });
             }
@@ -687,7 +696,8 @@ async fn obtain(
     precheck: bool,
     mut offset: Option<i64>,
 ) -> Result<Granted, PreviewFailureReason> {
-    preview_grant::supported(&wallet)
+    let now = local_seconds().floor() as i64 + offset.unwrap_or(0);
+    preview_grant::supported(&wallet, now)
         .await
         .map_err(|e| reason_of(&e))?;
     let collection =
@@ -782,9 +792,15 @@ async fn probe(client: reqwest::Client, base_url: String) -> Probe {
     let Ok(response) = platform::TracedJsonResponse::send(request).await else {
         return Probe::NoAnswer;
     };
-    if response.status().as_u16() != 401 {
+    let status = response.status().as_u16();
+    if status != 401 {
         response.discard();
-        return Probe::Other;
+        // a node too busy or broken to answer says nothing about the grant either
+        return if status == 429 || status >= 500 {
+            Probe::NoAnswer
+        } else {
+            Probe::Other
+        };
     }
     match response.body_prefix(PROBE_BODY).await {
         Ok(body) => probe_reason(&body),
@@ -907,8 +923,8 @@ impl PreviewCollections {
     }
 }
 
-/// Marks the draft whose file `remote` answered 404 under its collection's base, so the next
-/// listing registers it again.
+/// Marks the draft whose file `remote` answered 404 under its collection's base, or the one it
+/// just moved from, so the next listing registers it again.
 fn mark_missing(collections: &mut [Registered], remote: &str) {
     let Some(at) = remote.rfind('/') else {
         return;
@@ -916,7 +932,7 @@ fn mark_missing(collections: &mut [Registered], remote: &str) {
     let (base, file) = (&remote[..=at], &remote[at + 1..]);
     for entry in collections
         .iter_mut()
-        .filter(|entry| entry.base_url == base)
+        .filter(|entry| entry.base_url == base || entry.old_base.as_deref() == Some(base))
     {
         let Registered {
             items, registered, ..
@@ -1001,7 +1017,7 @@ pub(super) fn set_preview_collection(
             let failed: Vec<String> = entry
                 .registered
                 .iter()
-                .filter(|held| held.failed)
+                .filter(|held| held.failed && held.missing_tries < MISSING_TRIES)
                 .map(|held| held.id.clone())
                 .collect();
             let dropped = apply_items(

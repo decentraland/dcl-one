@@ -171,10 +171,14 @@ export function registerEmotes(ctx: Ctx): void {
 
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
     // Normalize short base-emote names to the full urn so equipped base emotes match a slot.
-    const slotByItem = new Map<string, number>()
-    lookSlots(currentLook()?.emotes, player?.emotes).forEach((urn, slot) => {
-      if (urn !== '') slotByItem.set(itemUrn(fullEmoteUrn(urn)), slot)
-    })
+    const slotsNow = (): Map<string, number> => {
+      const slots = new Map<string, number>()
+      lookSlots(currentLook()?.emotes, player?.emotes).forEach((urn, slot) => {
+        if (urn !== '') slots.set(itemUrn(fullEmoteUrn(urn)), slot)
+      })
+      return slots
+    }
+    const slotByItem = slotsNow()
 
     // base emotes are always available to everyone
     const baseEmotes: Emote[] = BASE_EMOTES.map((urn) => ({
@@ -210,7 +214,9 @@ export function registerEmotes(ctx: Ctx): void {
         if (def == null) return []
         return [{ ...collectionEmote(base, urn, def), slot: slotByItem.get(urn) }]
       })
-      send([...baseEmotes, ...drafts, ...previewed])
+      // read again after the waits, so an emote moved meanwhile shows in its new slot
+      const slots = slotsNow()
+      send([...baseEmotes, ...drafts, ...previewed].map((e) => ({ ...e, slot: slots.get(itemUrn(e.urn)) })))
       if (failed.size > 0) throw new Error(`no answer for ${failed.size} preview emotes`)
       return
     }

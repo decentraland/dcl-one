@@ -133,7 +133,8 @@ fn a_full_collection_of_ordinary_items_is_accepted() {
 fn the_document_names_the_draft_urn() {
     let urn = builder_preview_urn(ITEM);
     let doc: Value =
-        serde_json::from_slice(&entity_document(&item(), &item_hash(ITEM), &urn).unwrap()).unwrap();
+        serde_json::from_slice(&entity_document(&item(), &draft_hash(ITEM), &urn).unwrap())
+            .unwrap();
     assert_eq!(doc["metadata"]["id"], urn.as_str());
     assert_eq!(doc["metadata"]["name"], "Hat");
     assert_eq!(doc["pointers"][0], urn.as_str());
@@ -997,9 +998,10 @@ fn diagnostics_hold_no_grant() {
         kind,
         id: id.to_owned(),
         print: 0,
-        hash: item_hash(id),
+        hash: draft_hash(id),
         retired: None,
         failed: false,
+        missing_tries: 0,
         smart: false,
     })
     .into();
@@ -1388,14 +1390,59 @@ fn a_repeat_registers_an_unchanged_draft_again_only_after_one_of_its_files_was_m
 }
 
 #[test]
+fn a_file_that_stays_missing_registers_an_unchanged_draft_again_only_a_few_times() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(600)),
+    ));
+    let hash = |app: &mut App| state(app).collections[0].registered[0].hash().to_owned();
+    let repeat = |app: &mut App, item: PreviewItem| {
+        let (sender, _) = RpcResultSender::channel();
+        app.world_mut().send_event(SystemApi::SetPreviewCollection(
+            collection(vec![item]),
+            sender,
+        ));
+        app.update();
+    };
+    let missing = |app: &mut App| {
+        mark_missing(
+            &mut state(app).collections,
+            &format!("{}bafkreimodel", granted()),
+        )
+    };
+    app.update();
+    for _ in 0..MISSING_TRIES {
+        let before = hash(&mut app);
+        missing(&mut app);
+        repeat(&mut app, item());
+        assert_ne!(hash(&mut app), before, "registered again");
+    }
+    let before = hash(&mut app);
+    missing(&mut app);
+    repeat(&mut app, item());
+    assert_eq!(hash(&mut app), before, "the wearer is left alone");
+
+    // an edit is a new version, with its own tries
+    let mut edited = item();
+    edited.metadata = edited.metadata.replace("Hat", "Edited");
+    repeat(&mut app, edited.clone());
+    let before = hash(&mut app);
+    missing(&mut app);
+    repeat(&mut app, edited);
+    assert_ne!(hash(&mut app), before);
+}
+
+#[test]
 fn a_failed_collection_does_not_keep_an_item_held_for_another() {
     let held = |id: &str| Held {
         kind: PreviewItemKind::Wearable,
         id: id.to_owned(),
         print: 0,
-        hash: item_hash(id),
+        hash: draft_hash(id),
         retired: None,
         failed: false,
+        missing_tries: 0,
         smart: false,
     };
     let mut failed = entry(
