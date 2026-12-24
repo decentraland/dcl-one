@@ -99,6 +99,7 @@ describe("the card of the document a crawler reads", () => {
     expect(content(tags, "twitter:card")).toEqual(["summary_large_image"]);
   });
 
+  // Defensive: today the node answers 404 for a private community to a signed-out request, which has no card.
   it("shows the shared image for a private community even if the node holds its image", async () => {
     const tags = await documentCard("private", () => new Response(PNG, { headers: { "content-type": "image/png" } }));
     expect(content(tags, "og:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
