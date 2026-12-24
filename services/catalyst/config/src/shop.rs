@@ -827,8 +827,10 @@ pub struct ShopConfig {
     pub credits_trial_relay_all_wallets: bool,
 
     /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
-    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. The rest of the trial
-    /// stays (no card rail, the revoker, the capped relay). Ignored outside a trial.
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. Needs
+    /// CREDITS_TRIAL_RELAY_ALL_WALLETS=true, or the node refuses to start: the relay would refuse
+    /// the new buyers' purchases. The rest of the trial stays (no card rail, the revoker, the
+    /// capped relay). Ignored outside a trial.
     #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_all_buyers: bool,
 

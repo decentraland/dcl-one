@@ -44,7 +44,7 @@ use crate::evm::rpc::Reads;
 use crate::policy::{Authoritative, CartLine, Quote, Refusal, eligibility, partition, quote};
 use crate::types::{
     AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
-    SettlementGroupKey,
+    SettlementGroupKey, TokenRef,
 };
 
 pub const ROUTE: &str = "/v1/purchase-offers";
@@ -476,8 +476,33 @@ async fn quote_lines(
         .collect()
 }
 
+/// The existing tokens a line's purchase moves: the one it names, and every
+/// token of the trade that sells it.
+fn sold_tokens(resolved: &Resolved) -> Vec<crate::reported::Token> {
+    let chain_id = resolved.chain.chain_id.0;
+    let mut tokens = Vec::new();
+    if let TokenRef::Token { token_id } = resolved.asset.token {
+        tokens.push(crate::reported::Token {
+            chain_id,
+            contract: resolved.asset.contract.address(),
+            token_id,
+        });
+    }
+    if let Listing::Trade { trade, .. } = &resolved.listing {
+        tokens.extend(trade.sent.iter().chain(&trade.received).filter_map(|a| {
+            crate::reported::Token::of_asset(
+                chain_id,
+                a.asset_type,
+                &a.contract_address,
+                a.token_id.as_deref(),
+            )
+        }));
+    }
+    tokens
+}
+
 /// One line's offer, or why there is none.
-async fn quote_line(
+pub(super) async fn quote_line(
     state: &SharedState,
     session: Session,
     index: usize,
@@ -491,6 +516,18 @@ async fn quote_line(
             Ok(r) => r,
             Err(e) => return OfferAnswer::Error(line_error(index, e)),
         };
+    if let Err(refusal) = crate::reported::refuse(&state.pool, sold_tokens(&resolved)).await {
+        return OfferAnswer::Error(LineError {
+            index,
+            error: match refusal {
+                crate::reported::Refusal::Reported => "Forbidden",
+                crate::reported::Refusal::Unchecked => "Service Unavailable",
+            },
+            message: refusal.to_string(),
+            refusal: None,
+            source: None,
+        });
+    }
     // Only a NAME's price and registration are read from the chain; any other
     // line is refused before a read.
     let known = match &resolved.listing {

@@ -154,6 +154,24 @@ async fn build(
                     .as_deref()
                     .and_then(|t| U256::from_str_radix(t.trim(), 10).ok())
                     .ok_or_else(|| bad("the bid names no token id".into()))?;
+                let token = crate::reported::Token {
+                    chain_id: chain.chain_id.0,
+                    contract,
+                    token_id,
+                };
+                crate::reported::refuse(&state.pool, [token])
+                    .await
+                    .map_err(|refusal| {
+                        let (status, label) = match refusal {
+                            crate::reported::Refusal::Reported => {
+                                (StatusCode::FORBIDDEN, "Forbidden")
+                            }
+                            crate::reported::Refusal::Unchecked => {
+                                (StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")
+                            }
+                        };
+                        error(status, label, &refusal.to_string())
+                    })?;
                 checks.push(owner_check(reader, contract, token_id, actor).await);
                 checks.push(verify::paid_in_mana_check(&trade, chain));
                 if let Some(net) = chain.net {
@@ -395,6 +413,22 @@ fn marketplace_refusal(
         ));
     }
     None
+}
+
+/// The status an action on a stored trade is refused with, for the tests.
+#[cfg(test)]
+pub(super) async fn prepared_status(
+    state: &SharedState,
+    chain: &Chain,
+    actor: Address,
+    kind: &str,
+    trade_id: &str,
+) -> Result<(), StatusCode> {
+    let req = serde_json::from_value(json!({ "kind": kind, "tradeId": trade_id })).unwrap();
+    build(state, chain, None, actor, &req)
+        .await
+        .map(|_| ())
+        .map_err(|r| r.status())
 }
 
 pub async fn post_action(
