@@ -4,6 +4,25 @@ use comms::SetCurrentScene;
 
 use super::*;
 
+#[test]
+fn reassignment_after_realm_growth_still_invalidates_displayed_tiles() {
+    let mut pointers = ScenePointers::default();
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(3));
+    pointers.set_all_scenes_known();
+    let deployment = |hash: &str| PointerResult::Exists {
+        hash: hash.into(),
+        urn: None,
+    };
+    pointers.insert(IVec2::ZERO, deployment("old"));
+    let before = pointers.crc(IVec2::ZERO, 2).unwrap();
+    pointers.insert(IVec2::new(-8, 0), deployment("growth"));
+    pointers.take_invalidated_tiles();
+    pointers.insert(IVec2::ZERO, deployment("new"));
+    let dirty = pointers.take_invalidated_tiles().unwrap();
+    assert!(dirty.contains(&(IVec2::ZERO, 2)));
+    assert_ne!(pointers.crc(IVec2::ZERO, 2).unwrap(), before);
+}
+
 /// The load distances of an app without stand-ins, with the ring radius the app's own wiring
 /// gives them (`SceneLoadDistance::set_ring`): the live keep ring, or none for a negative load.
 fn load_distance(load: f32, unload: f32) -> SceneLoadDistance {
