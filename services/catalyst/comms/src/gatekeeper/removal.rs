@@ -1114,7 +1114,7 @@ mod tests {
             .bind(root_key).bind(now_utc()-chrono::Duration::seconds(1)).execute(pool).await.unwrap();
     }
 
-    /// Keeps a failed root from being due before [`force_due`]: its random delay may be 0 ms.
+    /// Keeps a failed root from being claimed again until [`force_due`]: its random retry delay may already have passed.
     async fn hold_root(pool: &PgPool, root_key: &str) {
         sqlx::query("UPDATE social.livekit_removal_intents SET next_attempt_at=$2 WHERE root_key=$1 AND target_key='' AND claim_id IS NULL")
             .bind(root_key).bind(now_utc()+chrono::Duration::hours(1)).execute(pool).await.unwrap();
