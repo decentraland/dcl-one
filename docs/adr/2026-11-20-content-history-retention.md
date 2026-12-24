@@ -27,8 +27,8 @@ switch is off in the binary and on under the mirror posture. It is independent
 of `CONTENT_WRITES_ENABLED`.
 
 The prune never touches a scene this node deployed (`local_entities`), the rows
-that scene superseded, a superseded scene with an empty parcel, the files of
-`GLOBAL_SCENES_URN` scenes, or `failed_deployments`, `processed_snapshots` and
+that scene superseded, the newest superseded scene of an empty parcel, the files
+of `GLOBAL_SCENES_URN` scenes, or `failed_deployments`, `processed_snapshots` and
 the sync cursors.
 
 Once a row is pruned, `/audit`, `/deployments` and `/pointer-changes` stop
@@ -100,14 +100,14 @@ stays undeployed.
   `deployed_entity_ids` for a snapshot batch), so a pruned entity a peer offers
   again is downloaded again and lands as a superseded row. Pointer
   succession never moves a pointer back to an older entity while a newer row
-  names it, so a re-offer costs a download, never a wrong pointer. A replaced
-  scene is therefore kept until every parcel it covered is served again: on an
-  empty parcel no other row shows that an older scene was replaced. The grace
+  names it, so a re-offer costs a download, never a wrong pointer. The newest
+  replaced scene of an empty parcel is therefore kept until that parcel is served
+  again: no other row shows that older scenes were replaced there. The grace
   period covers what a restart can replay from snapshots and the
   pointer-changes feed.
-- Keeping only active entities, a short tail and the replaced scenes with an
-  empty parcel keeps the database and the blob store near the active set rather
-  than at every version ever deployed. The legacy approach bounds only the blobs.
+- Keeping only active entities, a short tail and one replaced scene for an empty
+  parcel keeps the database and the blob store near the active set rather than at
+  every version ever deployed. The legacy approach bounds only the blobs.
 - Expiring profiles takes avatars away from players who have not redeployed in a
   year. Keeping them costs only their rows and images.
 - Retrying a refusal repeats a check that already gave a definite answer.
