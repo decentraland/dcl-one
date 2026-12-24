@@ -107,7 +107,8 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  `--new-session`. In `meta.json` that is a flow of the sender (`flows.a`) in the record of the
                  case in `cases`, which the live runner of services/catalyst/comms-e2e writes, or a reply
                  `<label>.reconnect` with the time it was `authenticated`, which older drivers, kept out of this
-                 repository, wrote
+                 repository, wrote. A run that starts with A in another band than the case's own (`opens_in_band`)
+                 gives no start: B still draws A with the delay of the case before
 
 A hold is a hole (as `hole_pm`) of 0.75 s or more: the link delivered nothing while A ran on. It runs from the
 hole's start until B, moving again, next stands for 0.2 s (it has caught up); the lag is fitted on the rest. What
@@ -1348,9 +1349,10 @@ def measure(samples):
     return [(label, summarize(raw)) for label, raw in measure_raw(samples)]
 
 
-def measure_raw(samples, lost=None):
+def measure_raw(samples, lost=None, new_session=False):
     """[(segment label, window_raw)] of one input's samples, as `measure`; the labels of the segments that give no
-    window go to the list `lost`."""
+    window go to the list `lost`. `new_session`: every segment is on a new session, whether the input says so or
+    not."""
     A, B, segments = samples
     lost = [] if lost is None else lost
     if len(A['t']) < 100 or len(B['t']) < 100:
@@ -1362,10 +1364,20 @@ def measure_raw(samples, lost=None):
     for label, t0, t1 in segments:
         raw = split_raw(A, B, max(t0, lo), min(t1, hi))
         if raw:
-            out.append((label, {**raw, 'fresh': label in B['fresh'] or 'all' in B['fresh']}))
+            told = new_session or label in B['fresh'] or 'all' in B['fresh']
+            out.append((label, {**raw, 'fresh': told and opens_in_band(B, max(t0, lo), min(t1, hi))}))
         else:
             lost.append(label)
     return out
+
+
+def opens_in_band(B, t0, t1):
+    """Whether B holds A, as the window opens, in no band yet or in the one it keeps A in for most of the steady part.
+    B's delay follows the band and glides from one to the other for seconds, so a run that opens in the other band
+    measures the case before. A client that connects anew has measured no interval."""
+    far = [f for t, f in zip(B['t'], B['far']) if t0 <= t <= t1]
+    steady = [f for t, f in zip(B['t'], B['far']) if t0 + WARMUP <= t <= t1 and f >= 0]
+    return not far or not steady or not far[0] >= 0 or far[0] == (sum(steady) > len(steady) / 2)
 
 
 # ----------------------------------------------------------------------------------------- the reference file
@@ -1556,8 +1568,7 @@ def main():
     windows, lost = [], []
     for name, samples in (x for i in a.inputs for x in load(i)):
         none = []
-        windows += [(name, label, {**raw, 'fresh': a.new_session or raw['fresh']})
-                    for label, raw in measure_raw(samples, none)]
+        windows += [(name, label, raw) for label, raw in measure_raw(samples, none, a.new_session)]
         lost += [(name, label) for label in none]
     for name, label in lost:
         print(f'{name} ({label}): {NO_WINDOW}', file=sys.stderr)

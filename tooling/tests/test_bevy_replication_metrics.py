@@ -1094,6 +1094,22 @@ class StartTest(unittest.TestCase):
                     values = json.loads(ref.read_text(encoding='utf-8'))['cases']['clean']['values']
                     self.assertEqual((values['fresh'], values['start_jumps04_pm'] is not None), (fresh, bool(fresh)))
 
+    def test_a_run_that_opens_in_the_band_of_the_case_before_gives_no_start(self):
+        # the band for the case's first 6 s, as the observer's delay glides from the case before, then the case's own
+        for name, first, own, fresh in (('near', 0.1, 0.1, True), ('new', -1.0, 0.1, True), ('far', 0.2, 0.2, True),
+                                        ('from-far', 0.2, 0.1, False), ('from-near', 0.1, 0.2, False)):
+            for clock in ('rig', None):
+                with self.subTest(name=name, clock=clock):
+                    path = self.dir / f'{name}-{clock}.jsonl'
+                    write_recording(path, [(k, k / FPS, (6.0 * abs((k / FPS + 4) % 8 - 4), 0.0),
+                                            self.drawn(k / FPS, 6.0 * abs((k / FPS + 3.8) % 8 - 4)))
+                                           for k in range(58 * FPS)],
+                                    band=lambda t: {'interval': first if t < 6 else own}, clock=clock)
+                    code, text = run_cli([str(path), '--new-session', '--write-reference', str(self.dir / 'one.json'),
+                                          '--sha', 'client=abc'])
+                    values = json.loads((self.dir / 'one.json').read_text(encoding='utf-8'))['cases'][f'{name}-{clock}']
+                    self.assertEqual(values['values']['fresh'], int(fresh))
+
     def test_a_cell_takes_no_start_of_an_older_session(self):
         def raws(fresh):
             raw = rm.measure_raw(rm.from_recording(next(self.headed.iterdir())))[0][1]

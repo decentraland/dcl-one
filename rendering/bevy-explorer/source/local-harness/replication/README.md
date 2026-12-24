@@ -156,8 +156,10 @@ sender, which registers each scene file, a clip or a step's sound, as it first p
 that arrives after the input that names it makes the server send the player's last position again under
 a later time, and the observer draws a stop and a dash. By 25 s of `s62` the files of its jog and its run
 are registered, and from there on a case jumps as often on a new session as on an older one. The
-`start_` metrics tell how a remote player looks in its first seconds. They are compared only over runs known to
-have played the case on a new session: a live run whose `meta.json` records a new flow of the sender for the
+`start_` metrics tell how a remote player looks in its first seconds. An observer that stays connected across a
+case with a longer delay still draws the player with that delay as the next case opens, and its delay glides to the
+case's own for seconds: a run whose observer opens the case with the player in the other band gives no start.
+The metrics are compared only over runs known to have played the case on a new session: a live run whose `meta.json` records a new flow of the sender for the
 case (the live runner's `cases[].flows`), a run of the rig, or any run with `--new-session`; with fewer than
 five of those on either side they decide nothing. A shorter window, as a pause's, is measured whole. Where
 a case is measured in two parts, a run too short for that is left out and named, as one that stopped early.
