@@ -33,7 +33,8 @@
 //! turn, answers 503 `Retry-After: 1`. Successful answers up to 2 MiB are
 //! memoized for 5 minutes per representation and source, 256 of them, and a memoized
 //! answer never waits for a slot; concurrent misses of one key share one
-//! fetch and its refusal. The native route serves a final JPEG or PNG for WebP
+//! fetch and its refusal, unless the request that fetched had waited out its
+//! turn. The native route serves a final JPEG or PNG for WebP
 //! and GIF event posters, using the same source limits and slots as a thumbnail.
 
 // Decodes untrusted input: malformed bytes must not panic.
@@ -310,12 +311,9 @@ impl Slots {
         self.admitted.try_acquire().ok()
     }
 
-    /// A slot, waited for at most `wait`.
-    async fn slot(&self, wait: Duration) -> Option<SemaphorePermit<'_>> {
-        tokio::time::timeout(wait, self.slots.acquire())
-            .await
-            .ok()?
-            .ok()
+    /// A slot, waited for until `until`.
+    async fn slot(&self, until: Instant) -> Option<SemaphorePermit<'_>> {
+        timeout_at(until, self.slots.acquire()).await.ok()?.ok()
     }
 
     /// A slot, after waiting in line at most `wait`; `None` when the line is
@@ -323,7 +321,7 @@ impl Slots {
     #[cfg(test)]
     async fn acquire(&self, wait: Duration) -> Option<(SemaphorePermit<'_>, SemaphorePermit<'_>)> {
         let admitted = self.admit()?;
-        let slot = self.slot(wait).await?;
+        let slot = self.slot(Instant::now() + wait).await?;
         Some((admitted, slot))
     }
 }
@@ -380,10 +378,11 @@ enum Output {
     EventPoster,
 }
 
-/// A request's turn at an original.
+/// A request's turn.
 #[derive(Clone)]
 struct Turn {
-    /// Until when it waits, for everything it waits for.
+    /// Until when it waits, for everything it waits for. The time a thumbnail's source takes to
+    /// answer is added.
     until: Instant,
     /// Its slot of its client, held until a relayed original is sent.
     _client: Option<Arc<OwnedSemaphorePermit>>,
@@ -577,6 +576,7 @@ async fn fetch_and_convert(
     } else {
         MAX_BODY_BYTES
     };
+    let asked = Instant::now();
     let ready = match source {
         Source::Own(hash) => {
             let opened = open_stored(state, &hash, max_bytes)
@@ -601,9 +601,9 @@ async fn fetch_and_convert(
         return original(state, ready, turn).await;
     };
     let _slot = slots
-        .slot(THUMBNAIL_WAIT)
+        .slot(turn.until + asked.elapsed())
         .await
-        .ok_or_else(|| busy_response(THUMBNAILS_BUSY))?;
+        .ok_or_else(|| out_of_time(THUMBNAILS_BUSY))?;
     let (status, content_type, body) = read_whole(ready, max_bytes).await?;
     let rendered = match output {
         Output::Thumbnail(_) if content_type.starts_with("video/") => {
@@ -651,6 +651,12 @@ async fn read_whole(
 #[derive(Clone)]
 struct OutOfTime;
 
+fn out_of_time(message: &'static str) -> Response {
+    let mut busy = busy_response(message);
+    busy.extensions_mut().insert(OutOfTime);
+    busy
+}
+
 /// `permits` of `slots`, or the busy answer, marked [`OutOfTime`], once `until` has passed.
 async fn reserve(
     slots: &Arc<Semaphore>,
@@ -659,11 +665,7 @@ async fn reserve(
 ) -> Result<OwnedSemaphorePermit, Response> {
     match timeout_at(until, slots.clone().acquire_many_owned(permits)).await {
         Ok(Ok(permit)) => Ok(permit),
-        _ => {
-            let mut busy = busy_response(ORIGINALS_BUSY);
-            busy.extensions_mut().insert(OutOfTime);
-            Err(busy)
-        }
+        _ => Err(out_of_time(ORIGINALS_BUSY)),
     }
 }
 
@@ -1887,6 +1889,10 @@ mod tests {
 
     /// An app with `limits` that reads remote sources as `serve` does.
     fn app_limited(limits: OriginalLimits) -> Router {
+        router(Arc::new(state_limited(limits)))
+    }
+
+    fn state_limited(limits: OriginalLimits) -> MediaState {
         let http = crate::http::Outbound::new(crate::http::HttpClientCfg::serve(4))
             .unwrap()
             .allowing_private_hosts();
@@ -1899,7 +1905,7 @@ mod tests {
                 ..ConvertSources::default()
             });
         state.originals = limits;
-        router(Arc::new(state))
+        state
     }
 
     /// The answer to `client`'s request for the original at `url`.
@@ -2225,6 +2231,89 @@ mod tests {
         let second = soon("the second one is not served", second).await.unwrap();
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    /// Two requests for one thumbnail, the second 10 seconds after the first; the one slot is
+    /// taken until the first gives up, or longer.
+    #[tokio::test]
+    async fn a_thumbnail_request_waits_its_own_time_after_the_one_that_fetches_for_it() {
+        for freed in [true, false] {
+            let (base, hits) = source().await;
+            let state = state_limited(OriginalLimits::default()).with_convert_slots(1, 8);
+            let state = Arc::new(state);
+            let held = state.convert_slots.acquire(Duration::ZERO).await;
+            let mut held = Some(held.unwrap());
+            let app = router(state.clone());
+            let uri = format!("/convert?width=80&url={}", q(&format!("{base}/img.png")));
+            let ask = || {
+                let (app, uri) = (app.clone(), uri.clone());
+                tokio::spawn(async move { get(&app, &uri).await })
+            };
+            let asked = async |n: usize| {
+                while hits.load(Ordering::SeqCst) < n {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            };
+
+            let first = ask();
+            soon("the source is not asked", asked(1)).await;
+            pass(THUMBNAIL_WAIT / 2).await;
+            let second = ask();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pass(THUMBNAIL_WAIT / 2).await;
+            let (status, headers, body) = soon("the first one waits on", first).await.unwrap();
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(headers[header::RETRY_AFTER], "1");
+            assert_eq!(body, THUMBNAILS_BUSY);
+            soon("the second one does not ask", asked(2)).await;
+            assert!(!second.is_finished(), "it has 10 seconds left");
+            let expected = if freed {
+                drop(held.take());
+                StatusCode::OK
+            } else {
+                pass(THUMBNAIL_WAIT / 2).await;
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            let second = soon("the second one waits on", second).await.unwrap();
+            assert_eq!(second.0, expected);
+            assert_eq!(hits.load(Ordering::SeqCst), 2, "each one asks once");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_time_of_its_source_is_not_part_of_the_wait_of_a_thumbnail() {
+        let (hits, answers) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+        let (hit, gate, png) = (hits.clone(), answers.clone(), png(400, 200));
+        let slow = async move || {
+            hit.add_permits(1);
+            gate.acquire().await.unwrap().forget();
+            png
+        };
+        let stub = Router::new().route("/slow.png", axum::routing::get(slow));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/slow.png", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+
+        let state = state_limited(OriginalLimits::default()).with_convert_slots(1, 8);
+        let state = Arc::new(state);
+        let held = state.convert_slots.acquire(Duration::ZERO).await.unwrap();
+        let app = router(state.clone());
+        let uri = format!("/convert?width=80&url={}", q(&url));
+        let asked = tokio::spawn(async move { get(&app, &uri).await });
+        soon("the source is not asked", hits.acquire())
+            .await
+            .unwrap()
+            .forget();
+        pass(SOURCE_READ * 3 / 4).await;
+        answers.add_permits(1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        pass(THUMBNAIL_WAIT * 3 / 4).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!asked.is_finished(), "5 seconds of its wait are left");
+        drop(held);
+        let (status, ..) = soon("it is not served", asked).await.unwrap();
+        assert_eq!(status, StatusCode::OK);
     }
 
     /// The source answers 503 twice, the second time after the first request's time is up.
