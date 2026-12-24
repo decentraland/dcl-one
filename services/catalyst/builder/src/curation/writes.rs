@@ -548,6 +548,10 @@ pub async fn update_collection(
     }
     tx.commit().await?;
     let notices = &state.notices;
+    // A curation set back to pending sends no notice, and the queue lists the collection again.
+    if reassigned.is_none() && !matches!(decision, Some((_, Decision::New))) {
+        notices.sync(&state.guarded, id);
+    }
     if let Some(assignee) = reassigned {
         notices.send(
             &state.guarded,
@@ -696,7 +700,12 @@ pub async fn open_collection(
         .await?;
     }
     tx.commit().await?;
-    for notice in notice.into_iter().chain(validation) {
+    let notices: Vec<Notice> = notice.into_iter().chain(validation).collect();
+    // A first request posts no notice of its own: the thread's root learns here that it waits for a curator.
+    if notices.is_empty() {
+        state.notices.sync(&state.guarded, id);
+    }
+    for notice in notices {
         state
             .notices
             .send(&state.guarded, id, &curated.name, curator.signer(), notice);
@@ -795,6 +804,7 @@ pub async fn update_item(
         .await?;
     }
     tx.commit().await?;
+    state.notices.sync(&state.guarded, curator.collection());
     Ok(updated)
 }
 
@@ -945,6 +955,7 @@ pub async fn operate_items(
         audit::record_all(&mut *tx, &entries).await?;
     }
     tx.commit().await?;
+    state.notices.sync(&state.guarded, collection);
     Ok(set)
 }
 
@@ -1009,6 +1020,7 @@ pub async fn open_item(
         .await?;
     }
     tx.commit().await?;
+    state.notices.sync(&state.guarded, curator.collection());
     Ok(ItemCurationOpened {
         id: opened,
         status: Status::Pending.as_str().to_string(),

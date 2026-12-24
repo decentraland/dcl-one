@@ -285,8 +285,41 @@ impl Fx {
             }
         }
         assert_eq!(by_network, all, "{label}: each item is on one network");
+        self.listings_keep_their_network(tx, label, feed).await;
         self.grid_agrees(tx, label, gate, feed).await;
         first
+    }
+
+    /// The feed read per listing (no `groupBy=item`) on `tx` at `feed`: each
+    /// network's page holds only its own listings, and the two are the
+    /// whole feed.
+    async fn listings_keep_their_network(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        label: &str,
+        feed: FeedClock,
+    ) {
+        let mut totals = Vec::new();
+        for query in ["", "network=ETHEREUM", "network=MATIC"] {
+            let f = parse_unified_filters(&pairs(query));
+            let (rows, total) = counted_page(
+                fetch(tx, build_unified_listings_sql(&f, rate(), feed))
+                    .await
+                    .unwrap(),
+            );
+            if let Some(network) = query.strip_prefix("network=") {
+                for row in &rows {
+                    let row = serde_json::to_value(map_unified_listing(row)).unwrap();
+                    assert_eq!(row["network"], network, "{label}: listings on `{query}`");
+                }
+            }
+            totals.push(total);
+        }
+        assert_eq!(
+            totals[1] + totals[2],
+            totals[0],
+            "{label}: each listing is on one network"
+        );
     }
 
     /// The items grid (`/v3/catalog/items`) on `tx` at `feed`, under

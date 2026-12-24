@@ -3242,11 +3242,12 @@ pub struct SceneGlobalLight {
 pub struct TimeOfDay {
     /// secs since midnight
     pub time: f32,
-    /// The scene the player stands in holds the time of day and the player may not change it.
+    /// The scene the player stands in, or the realm, holds the time of day and the player may not
+    /// change it.
     pub locked: bool,
     /// The speed of the player's clock; 0 when it is stopped.
     pub speed: f32,
-    /// The player's clock sets the sky: no scene's time does.
+    /// The player's clock sets the sky: no scene's or realm's time does.
     pub follows_clock: bool,
 }
 
@@ -3638,6 +3639,11 @@ impl MicState {
         self.scene_blocked
     }
 
+    /// Whether nearby voice is off: by the scene, or by the player's Hear others.
+    pub const fn nearby_off(&self, audio: &AudioSettings) -> bool {
+        self.scene_blocked || !audio.hear_nearby_voice
+    }
+
     pub fn scene_disabled(&self) -> bool {
         self.scene_disabled
     }
@@ -3889,6 +3895,8 @@ pub struct ServerConfiguration {
     pub city_loader_content_server: Option<String>,
     pub map: Option<MapData>,
     pub local_scene_parcels: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub skybox: Option<RealmSkybox>,
 }
 
 impl ServerConfiguration {
@@ -3908,21 +3916,38 @@ impl ServerConfiguration {
             .filter_map(|parcel| IVec2Arg::from_str(parcel).ok())
             .map(|IVec2Arg(parcel)| parcel)
     }
+
+    /// The time the realm fixes the sky at, in secs since midnight. A negative one is how a realm
+    /// says it fixes none.
+    pub fn fixed_sky_time(&self) -> Option<f32> {
+        self.skybox
+            .as_ref()
+            .and_then(|skybox| skybox.fixed_hour)
+            .filter(|time| time.is_finite() && *time >= 0.0)
+            .map(|time| time.rem_euclid(24.0 * 60.0 * 60.0))
+    }
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RealmSkybox {
+    /// In secs since midnight, despite its name.
+    pub fixed_hour: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MapData {
     pub minimap_enabled: Option<bool>,
-    #[serde(default, deserialize_with = "lenient_satellite_view")]
+    #[serde(default, deserialize_with = "lenient")]
     pub satellite_view: Option<SatelliteView>,
     pub sizes: Vec<Region>,
 }
 
-// A malformed satellite view is treated as absent rather than failing the whole `/about`.
-fn lenient_satellite_view<'de, D: serde::Deserializer<'de>>(
+// A malformed value is treated as absent rather than failing the whole `/about`.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
-) -> Result<Option<SatelliteView>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
 }
@@ -5542,6 +5567,30 @@ mod tests {
         assert!(config(r#"{"scenesUrn":["urn:decentraland:entity:a"]}"#).lists_scenes());
         assert!(!config(r#"{"scenesUrn":[]}"#).lists_scenes());
         assert!(!config(r#"{"realmName":"main"}"#).lists_scenes());
+    }
+
+    #[test]
+    fn a_realms_fixed_sky_time_is_in_seconds_and_a_negative_or_malformed_one_is_none() {
+        let time = |skybox: &str| {
+            let json = format!(r#"{{"realmName":"main"{skybox}}}"#);
+            serde_json::from_str::<ServerConfiguration>(&json)
+                .unwrap()
+                .fixed_sky_time()
+        };
+        assert_eq!(time(r#","skybox":{"fixedHour":79200}"#), Some(79200.0));
+        assert_eq!(time(r#","skybox":{"fixedHour":0}"#), Some(0.0));
+        assert_eq!(time(r#","skybox":{"fixedHour":90000}"#), Some(3600.0));
+        for none in [
+            "",
+            r#","skybox":null"#,
+            r#","skybox":{"textures":[]}"#,
+            r#","skybox":{"fixedHour":null}"#,
+            r#","skybox":{"fixedHour":-1}"#,
+            r#","skybox":{"fixedHour":"noon"}"#,
+            r#","skybox":7"#,
+        ] {
+            assert_eq!(time(none), None, "{none}");
+        }
     }
 
     #[test]

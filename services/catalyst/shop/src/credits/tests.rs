@@ -1686,60 +1686,60 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
     cleanup(&pool, &addr).await;
 }
 
+/// Preserve the ledger and audit shape of historical operator grants.
+pub(super) async fn historical_grant(pool: &PgPool, address: &str, amount: &str, reason: &str) {
+    let actor = format!("token:{}", super::admin::ADMIN_TOKEN_ENV);
+    Credits::new(pool.clone())
+        .admin_grant_credits(super::admin_store::GrantRequest {
+            address,
+            amount,
+            kind: "grant",
+            reason: Some(reason),
+            actor: Some(&actor),
+            idempotency_key: None,
+            detail: &json!({ "address": address, "amount": amount, "reason": reason }),
+            studio_name: None,
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn operator_keys_are_opaque_across_both_grant_routes() {
+async fn bearer_cannot_issue_credits_at_either_mount() {
     let Some(pool) = pool().await else { return };
     let wallet = scratch_wallet();
-    let state = test_state(
-        pool.clone(),
-        StateCfg {
-            admin_token: Some("operator-test"),
-            ..StateCfg::default()
-        },
-    );
+    let state = grant_state(pool.clone(), Some(500));
     let app = app(state.clone()).nest("/shop-api", super::shop_router(state));
-    let key = format!(
-        "mana-topup:0x{}",
-        uuid::Uuid::new_v4().simple().to_string().repeat(2)
-    );
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::AUTHORIZATION,
-        "Bearer operator-test".parse().unwrap(),
-    );
-    let bearer = "/credits/admin/credits/grant";
-    let shop = "/shop-api/admin/credits/grant";
-    let grant = |path, id: String, amount: &str| {
-        let body = json!({"address": wallet.address, "amount": amount, "idempotencyKey": id});
-        send(&app, "POST", path, headers.clone(), Some(body))
-    };
-    let (a, b) = tokio::join!(
-        grant(bearer, key.clone(), "5"),
-        grant(shop, format!(" {key} "), "5")
-    );
-    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
-    assert_ne!(
-        a.2["replayed"].as_bool().unwrap(),
-        b.2["replayed"].as_bool().unwrap()
-    );
-    assert_eq!(
-        grant(bearer, key.clone(), "6").await.0,
-        StatusCode::CONFLICT
-    );
-    let (status, _, body) = grant(shop, key.to_ascii_uppercase(), "5").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["replayed"], false);
-    let linked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
-         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
+    for mount in ["/credits", "/shop-api"] {
+        let path = format!("{mount}/admin/credits/grant");
+        for studio in [None, Some("Acme")] {
+            let body = json!({"address":wallet.address,"amount":"5","reason":"support",
+                "idempotencyKey":unique("grant"),"studioName":studio});
+            let (status, _, _) = send(&app, "POST", &path, admin_bearer(), Some(body)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
+        let path = format!("{mount}/admin/users/{}/block", wallet.address);
+        let (status, _, _) = send(
+            &app,
+            "POST",
+            &path,
+            admin_bearer(),
+            Some(json!({"blocked":true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    assert_eq!(available(&pool, &wallet.address).await, "0");
+    let issued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM credits.ledger WHERE address=$1 AND kind='grant')
+         OR EXISTS(SELECT FROM ops.admin_audit WHERE domain='credits' AND action='grant' AND target=$1)
+         OR EXISTS(SELECT FROM credits.idempotency WHERE address=$1 AND scope='grant')",
     )
     .bind(&wallet.address)
-    .bind(format!("token:{}", super::admin::ADMIN_TOKEN_ENV))
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(linked, 2);
-    assert_eq!(available(&pool, &wallet.address).await, "10");
+    assert!(!issued);
     cleanup(&pool, &wallet.address).await;
 }
 
@@ -5904,12 +5904,7 @@ async fn admin_routes_fail_closed_without_the_bearer_and_audit_with_it() {
     let mut bearer = HeaderMap::new();
     bearer.insert(header::AUTHORIZATION, "Bearer s3cret".parse().unwrap());
     let addr = scratch_wallet().address;
-    let (status, _, v) = send(&app, "POST", "/credits/admin/credits/grant", bearer.clone(), Some(json!({ "address": addr.to_uppercase().replace("0X", "0x"), "amount": "12.5", "reason": "qc", "idempotencyKey": unique("g") }))).await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(
-        v,
-        json!({ "address": addr, "applied": "12.5", "available": "12.5", "replayed": false })
-    );
+    historical_grant(&pool, &addr, "12.5", "qc").await;
     let (status, _, v) = send(
         &app,
         "POST",
@@ -6040,7 +6035,7 @@ async fn the_write_gate_refuses_every_credits_write_and_serves_reads_and_quotes(
     let (status, _, v) = send(
         &app,
         "POST",
-        "/credits/admin/credits/grant",
+        "/credits/admin/credits/revoke",
         HeaderMap::new(),
         Some(json!({})),
     )
@@ -9023,6 +9018,25 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
     .await;
     assert_eq!(status, StatusCode::OK, "{opened}");
     assert_eq!(authorized_count(&pool, &wallet.address).await, 2);
+    // It widens who may ask, not what they can spend: a wallet on no list with no balance is
+    // still refused, and pledges nothing.
+    let unfunded = scratch_wallet();
+    let (status, refused) = call(
+        &everyone,
+        &unfunded,
+        "post",
+        path,
+        &[],
+        Some(opid_item(
+            200,
+            "200",
+            Some("4c9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60"),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{refused}");
+    assert!(refused.get("credit").is_none(), "{refused}");
+    assert_eq!(rows_of(&pool, &unfunded.address).await, 0);
 }
 
 /// CREDITS_TRIAL_MODE starts only closed and able to write: OPS_WRITES_ENABLED, no card rail, no

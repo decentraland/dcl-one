@@ -2300,6 +2300,8 @@ const MAIN_STEP_LOCKS: &str = r#"
 0142 social.voice_room_cleanup ACCESS EXCLUSIVE
 0142 -
 0143 explore_api.auth_requests ACCESS EXCLUSIVE
+0144 builder.collection_events constraint collection_events_type_check
+0144 builder.collection_events ACCESS EXCLUSIVE
 0145 credits.idempotency ACCESS EXCLUSIVE
 0145 credits.idempotency constraint idempotency_scope_check
 0145 credits.idempotency ACCESS EXCLUSIVE

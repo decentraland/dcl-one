@@ -225,6 +225,8 @@ export {
   type ShopSendOfferItem,
   type ShopSendOfferNetwork,
   type ShopSendOfferProps,
+  type ShopSendOfferSending,
+  type ShopSendOfferSendStep,
   type ShopSendOfferStep
 } from './ShopSendOffer'
 export { ShopActiveListings, type ShopActiveListingsProps } from './ShopActiveListings'
