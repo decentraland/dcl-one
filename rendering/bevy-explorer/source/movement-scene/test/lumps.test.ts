@@ -25,8 +25,7 @@ function pool(size: number, random = seeded(1)): LumpPool {
   return lumps
 }
 
-// A lump's whole flight as it is thrown, but the tween that ends it: the phase the engine plays first and the ones the
-// sequence holds.
+// The phases of a lump's flight as it is thrown, without the last tween, which does not play.
 const phasesOf = (lump: Entity) => [Tween.get(lump), ...TweenSequence.get(lump).sequence].filter((t) => t.playing !== false).map((tween) => {
   assert.equal(tween.mode?.$case, 'moveRotateScale', 'a phase moves and scales the lump at once')
   return { duration: tween.duration, easing: tween.easingFunction, ...(tween.mode as { moveRotateScale: any }).moveRotateScale }
@@ -136,8 +135,6 @@ test('a burst takes waiting lumps only: a pool throws no more than it has, and t
   assert.equal([...engine.getEntitiesWith(GltfContainer)].length, entities, 'no new entity')
 })
 
-// A lump's life counts from the frame after its throw, so a long frame there cannot cut it short: every lump flies all
-// its phases to their end before the pool throws it again, however long the frames.
 test('a long frame after a burst cuts no lump short', async () => {
   const schedules = [0.1, 0.15, 0.2, 0.25].flatMap((long) => [1, 2, 3].map((at) => ({ long, at })))
   for (const { long, at } of schedules) {
@@ -159,8 +156,8 @@ test('a long frame after a burst cuts no lump short', async () => {
   }
 })
 
-// The time a lump shows, from the frame of its throw to the one it is gone on, on frames of `dt()` s, thrown for frames
-// of `frame` s. Its life is `share` of the way from the shortest to the longest.
+// How long a lump shows on frames of `dt()` s when it is thrown for frames of `frame` s. `share`: where its life lies
+// between the shortest and the longest.
 async function shown(burst: Burst, share: number, frame: number, dt = () => frame): Promise<number> {
   const lumps = pool(1, () => share)
   const engineSide = new LumpEngine(lumps.lumps)
@@ -174,8 +171,7 @@ async function shown(burst: Burst, share: number, frame: number, dt = () => fram
   return time
 }
 
-// The phases' changes cost frames, which the tweens' times make up for: a lump shows for the life it draws, which is the
-// reference's, to half a frame. Only a life under the 5 frames a flight of three phases takes at least shows longer.
+// A flight of three phases takes at least 5 frames, so a shorter life shows for 5 frames.
 test('a lump shows for as long as the life it draws, at 60 and at 30 fps', async () => {
   const [min, max] = REFERENCE.dust.code.lifetime
   const random = seeded(6)
@@ -198,8 +194,6 @@ test('a lump shows for as long as the life it draws, at 60 and at 30 fps', async
   }
 })
 
-// The frame a burst is thrown on may be a hitch, while the lumps fly on the frames after it. The burst still starts where
-// that frame moves the avatar.
 test('a long frame on the throw leaves the lumps their lives, and moves only where the burst starts', async () => {
   const speed = 10
   for (const [event, burst] of [['jump', PUFF], ['airJump', RING]] as const) {
@@ -240,8 +234,6 @@ test('a long frame on the throw leaves the lumps their lives, and moves only whe
   }
 })
 
-// A tick may run before the engine has played a frame of the phase the last tick started, and read the report of the
-// phase before, done: that is not the end of the flight, on whichever tick it happens.
 test('a tick ahead of the frame that plays a phase takes back no lump in the air', async () => {
   for (let late = 1; late <= 24; late++) {
     const lumps = pool(PUFF.lumps, seeded(5))
@@ -263,7 +255,7 @@ test('a tick ahead of the frame that plays a phase takes back no lump in the air
   }
 })
 
-// Every effect as often as its events allow at once, with the longest lived lumps: jumps, landings, steps and rings.
+// every effect as often as its events allow, all at once, with the longest lived lumps
 async function shortOf(size: number, tick: () => number): Promise<number> {
   const lumps = pool(size, LARGEST)
   const engineSide = new LumpEngine(lumps.lumps)

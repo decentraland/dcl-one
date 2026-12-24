@@ -131,14 +131,12 @@ function initFrame() {
   if (horizontalResync || engineMoveVelocity !== undefined) resetLegacy();
 }
 
-// The locomotion effects (locomotion-vfx.ts).
 const lumps = new LumpPool(POOL_SIZE);
 const feet = new Feet();
 const vfx = new LocomotionVfx(lumps, feet, () => ({
   position: playerPosition, rotation: playerRotation, velocity: engineMoveVelocity ?? velocity,
   frame: Math.min(stepTime, LEAD_FRAME),
 }));
-// the steps the footstep dust takes before the sounds hear them, by up to STEP_LEAD frames of at most LEAD_FRAME each
 const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.

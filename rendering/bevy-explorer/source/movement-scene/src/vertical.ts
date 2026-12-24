@@ -389,8 +389,8 @@ function vstep(
   if (onGround || s.launched || s.airLaunched) s.slideH = 0;
 
   if (airPress && s.y <= floor) {
-    // the press step reaches the ground: the landing cancels the air jump and spends the press, which counts no jump, so
-    // the animation starts no air jump and the effects play no ring for it
+    // the press step reaches the ground: the landing cancels the air jump and spends the press. The press counts no
+    // jump, so no air jump animation and no ring start for it.
     s.airLaunchT = NEVER;
     s.airPressT = NEVER;
     s.jumpCount -= 1;

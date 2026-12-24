@@ -1,6 +1,3 @@
-// The movement effects' lumps against the reference client's numbers (fixtures/reference-vfx.ts): how many a burst
-// throws, how large, how fast, for how long and which way, and how close the phases of a lump's flight keep to the
-// curves of its size and its speed.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
@@ -13,7 +10,7 @@ const EFFECTS = [['dust', PUFF, REFERENCE.dust.code], ['ring', RING, REFERENCE.a
 const near = (a: number, b: number, within: number, what: string) =>
   assert.ok(Math.abs(a - b) <= within, `${what}: ${a} against the reference's ${b}`)
 
-// A curve through its keys: a cubic between two by their values and slopes, flat past the last.
+// A curve through its keys: a cubic between two keys by their values and slopes, flat past the last key.
 function curve(keys: readonly Key[], t: number): number {
   const i = keys.findIndex(([time]) => time >= t)
   if (i === -1) return keys[keys.length - 1][1]
@@ -59,8 +56,6 @@ test("a lump's phases end where the reference's curves have their keys, at the s
   }
 })
 
-// Straight lines between the keys leave the curves a little: the size by at most 0.14 of a lump's (as it grows, within a
-// frame or two), and the way flown by at most 0.17 of a life at LUMP_SPEED, 0.1 m for the longest lived lump, as it stops.
 test("between its phases' ends a lump keeps close to the curves", () => {
   for (const [name, burst, { sizeCurve, speedCurve }] of EFFECTS) {
     const peak = sizeCurve[1][1]

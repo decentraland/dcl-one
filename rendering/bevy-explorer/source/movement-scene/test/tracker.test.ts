@@ -10,8 +10,7 @@ const { walk } = LOCOMOTION
 const LENGTH = CHARACTER_ANIMATOR.clips[walk].length
 const report = (at: number, speed = 1) => ({ src: walk, speed, playbackTime: at % LENGTH, duration: LENGTH })
 
-// The marks a tracker with a `lead` takes of a walk played from its start on frames of `frames` s at `speed`: each
-// mark's index, the tick it is taken on and the time it falls at.
+// The marks that a tracker with a `lead` takes of a walk played from its start, on frames of `frames` s at `speed`.
 function taken(lead: number, frames: number[], speed = 1) {
   const tracker = new ClipTracker(lead)
   tracker.crossed(movementTick(0, walk, undefined, 0))

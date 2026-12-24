@@ -288,8 +288,7 @@ test('a gait clip resumed after a pose without marks counts from its start, not 
 })
 
 test('a tick that restarts the playing walk hears only what its old run crossed, not the marks from the restart again', () => {
-  // the walk is tracked past its second mark; a tick restarts it from its start while the engine still reports the
-  // old run, whose last frame crosses no mark: that tick is silent, and the restarted walk steps on its first mark
+  // the old run's last frame crosses no mark, so the restart's tick is silent
   const walk = CHARACTER_ANIMATOR.clips[LOCOMOTION.walk].length
   const [first, second] = FOOT_DOWN[LOCOMOTION.walk]
   const sounds = new AvatarSounds()
@@ -305,7 +304,6 @@ test('a tick that restarts the playing walk hears only what its old run crossed,
   }
   assert.deepEqual(tick(undefined, second + DT), [])
   assert.deepEqual(tick(0, second + 2 * DT), [], `the restart over the old run's ${(second + 2 * DT).toFixed(3)} s`)
-  // the first report of the restarted walk, past its first mark: one step
   const heard = tick(undefined, first + DT / 2)
   assert.equal(heard.length, 1, `heard ${JSON.stringify(heard)} past the restarted walk's first mark`)
   assert.match(heard[0], STEP)

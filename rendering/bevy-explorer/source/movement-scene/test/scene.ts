@@ -1,5 +1,3 @@
-// The scene's animation, its sounds and its effects driven tick by tick as index.ts drives them, with the engine
-// playing the clip the scene publishes: the steps the sounds hear and the footstep each hands the effects.
 import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
@@ -14,8 +12,7 @@ export const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 // `played`, at 1 a frame ahead of it, as in the engine.
 // `clip`: the clip the tick published. `start`: the playback time it published for that clip, when it started the clip
 // part way.
-// `step`: the footstep the sounds heard on the tick. `dust`, `events`: the footsteps and the events the tick hands the
-// effects.
+// `step`: the footstep the sounds heard on the tick. `dust`, `events`: what the tick hands the effects.
 export type Heard = {
   time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string; clip: string | undefined;
   start: number | undefined;
@@ -43,7 +40,6 @@ export class Scene {
   time = 0
   heard: Heard[] = []
 
-  // the events and the footsteps the effects took on the last tick
   private events: MovementEvents = { jump: false, airJump: false, landing: false }
   private dust: Footstep[] = []
   private readonly effects: Pick<LocomotionVfx, 'update'>

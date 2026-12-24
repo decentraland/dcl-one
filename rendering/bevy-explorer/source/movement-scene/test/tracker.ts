@@ -1,10 +1,8 @@
-// The scene's clip tracker (src/sounds.ts, ClipTracker) driven report by report.
 import { PlayedClip } from '../src/animation-parameters'
 import { GlideProp } from '../src/glide-prop'
 import { ClipTracker, SoundTick, STEP_MARKS } from '../src/sounds'
 
-// A tick at `time` s on which the Movement state plays `src`, published from `start` when given, over the engine's
-// report `played`.
+// A Movement tick at `time` s that plays `src`, published from `start` when given, over the engine's report `played`.
 export function movementTick(time: number, src: string, played: PlayedClip | undefined, start?: number): SoundTick {
   return {
     time, pose: { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false },
@@ -13,8 +11,8 @@ export function movementTick(time: number, src: string, played: PlayedClip | und
   }
 }
 
-// The latest of `marks` (s into a clip of `duration` s) the sounds' tracker takes on a report at `cur` after one at
-// `prev`: its index and the playback time (s) since it, or undefined when it takes none.
+// The latest of `marks` (s into a clip of `duration` s) that the sounds' tracker takes on a report at `cur` after one
+// at `prev`, or undefined when it takes none.
 export function latestMarkCrossed(
   prev: number, cur: number, duration: number, marks: number[],
 ): { mark: number; since: number } | undefined {

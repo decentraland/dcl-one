@@ -1,17 +1,14 @@
-// The reference client's movement effects as numbers, to check this scene's against (locomotion-vfx-reference.test.ts).
-// `code` holds each effect's settings, as opposed to what its frames show. Units: metres, seconds, radians; a curve's
-// times are shares of a lump's life. How the effects look next to the avatar, their light and their colour on screen show
-// only in the running client.
+// The reference client's movement effects as numbers (locomotion-vfx-reference.test.ts). Units: m, s and radians. A
+// curve's times are shares of a lump's life.
 
 export type Range = [number, number]
-// a curve's key: its time, its value, and its slope before and after it
+// before, after: the slopes either side of the key
 export type Key = [time: number, value: number, before: number, after: number]
 
 const LUMP = {
   lifetime: [0.1, 0.3] as Range, // drawn for each lump
   size: [0, 0.1] as Range, // drawn for each lump: the mesh's scale before its curve
   speed: 2, // times its curve
-  // how the lump is lit: opaque, by the scene's lights, with no shadow of its own
   smoothness: 1,
   metallic: 0,
   // linear RGB, multiplied over the life from the first to the second
@@ -19,12 +16,12 @@ const LUMP = {
 }
 
 export const REFERENCE = {
-  // the one effect of a step on every gait, of a jump and of a landing
+  // the puff of a step on every gait, a jump and a landing
   dust: {
     code: {
       ...LUMP,
       count: 5,
-      interval: 0.25, // the least time between two jumps' puffs, and between two landings'
+      interval: 0.25,
       // thrown from anywhere in a ball, along the line from its centre, over an arc about the vertical
       radius: 0.10989166051149368,
       arc: 2,

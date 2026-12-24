@@ -21,15 +21,12 @@ import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
-// a tick on which the `src` clip plays the `foot`'s footstep sound
 const step = (src: string, foot: Foot = 'right'): Footstep => ({ src, foot })
 
-// The player with the scene's animation, sounds and effects (scene.ts) each tick, as index.ts drives them: the model
-// steps on its slope, and the scene reads its state, the slope and the feet's height. The events of every tick, as
-// the effects take them.
+// The model player, with the scene (scene.ts) driven from it each tick as index.ts drives it.
 class EventPlayer extends Player {
   readonly scene: Scene
-  // how the avatar moves across the ground, as the scene hands it to the animation (standing still by default)
+  // the ground motion that the scene hands to the animation, standing still by default
   moving: Partial<ModelState> = {}
 
   constructor(vfx?: ConstructorParameters<typeof Scene>[0]) {
@@ -64,20 +61,18 @@ test("from the model: dust at a ground jump's launch, the ring at an air jump's 
   player.press()
   player.tick(false) // tick 54: the air jump's press
   player.release()
-  player.ticks(30, false) // its launch, after the hover, comes in here
+  player.ticks(30, false)
   assert.deepEqual(player.ticksOf('jump'), [30])
   assert.deepEqual(player.ticksOf('airJump'), [54])
   assert.ok(player.s.airLaunchT < player.s.t, 'the air jump has launched')
   assert.deepEqual(player.ticksOf('landing'), [], 'in the air')
   while (player.s.y > ground) player.tick(false)
-  player.tick(true) // the touchdown
+  player.tick(true)
   assert.deepEqual(player.ticksOf('landing'), [player.events.length - 1])
 })
 
-// A short ground jump, `air` ticks in the air, a press of the jump key on the next tick, then at least `lag` ticks in
-// the air, as the engine may report the ground a tick or two after the model reaches it, until the model is down at the
-// ground, the feet's height before the jump; then the ground. Returns the player and whether its press step started
-// above the ground, reached it, and spent the press.
+// A ground jump, `air` ticks in the air, then an air jump press. The ground is reported at least `lag` ticks after the
+// model reaches it. reachedGround: the press step started above the ground, reached it and spent the press.
 function airPressAfter(air: number, lag: number): { player: EventPlayer; reachedGround: boolean } {
   const player = new EventPlayer()
   player.ticks(30, true)
@@ -110,8 +105,8 @@ test('an air jump whose press step reaches the ground never launches and starts 
   }
 })
 
-// A walk off an edge, `first` ticks in the air and an air jump's press; a tick of its held height, then the ground meets
-// the avatar there, before the launch; a walk off the edge again, `second` ticks in the air and another press.
+// Two walks off an edge, each followed by an air jump press. Between them, the ground meets the avatar at the first
+// air jump's held height, before its launch.
 function airJumpsAcrossGround(first: number, second: number): { rings: number[]; launched: boolean } {
   const player = new EventPlayer()
   player.ticks(30, true)
@@ -121,7 +116,6 @@ function airJumpsAcrossGround(first: number, second: number): { rings: number[];
   player.tick(false)
   player.release()
   player.tick(false)
-  // the ground meets the avatar at its held height, as the scene reports it, then drops away at the next edge
   const below = player.s.ground
   player.s.ground = player.s.y
   player.tick(true)
@@ -144,11 +138,10 @@ test("air jumps' rings come as close as the cooldown, one an airtime though ther
   assert.ok(gap >= AIR_JUMP_COOLDOWN && gap < AIR_JUMP_COOLDOWN + DT, `the rings ${gap} s apart`)
 })
 
-// The jump and landing sounds, as the scene lists them.
 const JUMP_SOUND = /^avatar_footstep_jump0[1-3]\.wav$/
 const LAND_SOUND = /^avatar_footstep_land0[12]\.wav$/
 
-// The ticks of `heard` that hand the effects a jump, and those that play the jump sound; the same for landings.
+// For jumps and for landings: the ticks that hand the effects the event, and the ticks that play its sound.
 function dustAndSounds(heard: Heard[]): { jumps: [number[], number[]]; landings: [number[], number[]] } {
   const ticks = (f: (h: Heard) => boolean) => heard.flatMap((h, i) => (f(h) ? [i] : []))
   return {
@@ -157,11 +150,8 @@ function dustAndSounds(heard: Heard[]): { jumps: [number[], number[]]; landings:
   }
 }
 
-// One rule for the sound and the dust: a change to the jump or the landing the sounds hear (sounds.ts) moves the dust
-// with it, and dust on a rule of its own parts from the sounds here.
 test('the jump and landing dust play on the ticks their sounds play, and on no other', () => {
-  // a ground jump, an air jump and its launch, a press just before the touchdown that jumps again as it lands, and the
-  // landing
+  // a ground jump, an air jump, a press just before the touchdown that jumps again as it lands, and the landing
   const player = new EventPlayer()
   player.ticks(30, true)
   const ground = player.s.y
@@ -201,13 +191,12 @@ test('the jump and landing dust play on the ticks their sounds play, and on no o
   }
 })
 
-// The ticks of `heard` that hand the effects an air jump, and those that play the air jump sound.
+// The ticks that hand the effects an air jump, and the ticks that play the air jump sound.
 function ringAndSound(heard: Heard[]): [number[], number[]] {
   const ticks = (f: (h: Heard) => boolean) => heard.flatMap((h, i) => (f(h) ? [i] : []))
   return [ticks((h) => h.events.airJump), ticks((h) => h.sounds.includes(name(AIR_JUMP_SOUND)))]
 }
 
-// One rule for the air jump's sound and its ring, as for the dust.
 test('the ring plays on the ticks the air jump sound plays, and on no other', () => {
   const player = new EventPlayer()
   player.ticks(30, true)
@@ -232,7 +221,7 @@ test('the ring plays on the ticks the air jump sound plays, and on no other', ()
   assert.deepEqual(ringAndSound(scene.heard), [[], []])
 })
 
-// The dust's steps without where they land, which a test of its own reads: the clip and the foot of each.
+// StepsAhead without `landsIn`, which a test of its own checks.
 class Steps {
   private readonly steps = new StepsAhead()
   update(...args: Parameters<StepsAhead['update']>): Footstep[] {
@@ -240,7 +229,7 @@ class Steps {
   }
 }
 
-// A pool that records what is thrown, and throws while `accepting`; the player it is thrown for, and its feet.
+// A pool that records what it throws, and throws only while `accepting`.
 const STILL: PlayerMotion = { position: Vector3.create(8, 1, 8), rotation: Quaternion.Identity(), velocity: Vector3.Zero(), frame: DT }
 const SOLES = { left: Vector3.create(-0.1, 0, 0.3), right: Vector3.create(0.1, 0, -0.3) }
 class Recorder {
@@ -255,14 +244,13 @@ class Recorder {
     this.thrown.push({ burst, at: Vector3.clone(at), facing })
     return burst.lumps
   }
-  // the effects of a tick at `now`
   update(now: number, events: Partial<MovementEvents>, steps: Puff[] = []): string[] {
     const before = this.thrown.length
     this.vfx.update(now, { ...NONE, ...events }, steps)
     return this.thrown.slice(before).map(({ burst }) => (burst === RING ? 'ring' : 'puff'))
   }
 }
-// the clock on a tick whose last frame before it, as all before that, took `frame` s
+// sets the clock as if every frame so far took `frame` s
 function evenFrames(frame: number) {
   beginTick(frame, frame)
   beginTick(frame, frame)
@@ -300,7 +288,6 @@ test('footstep dust puffs for each step taken, on every gait, at any gap, and on
   assert.ok(r.thrown.every(({ burst }) => burst === PUFF))
 })
 
-// The lumps stay in the world where they are thrown, and the tick reads the player a frame or more before they show.
 test('a burst starts where the avatar is on the frame that shows it: a step where its foot lands, the rest at the feet', () => {
   const r = new Recorder()
   const facing = Quaternion.fromEulerDegrees(0, 90, 0)
@@ -328,8 +315,7 @@ test('a step taken ahead lands when its clip reaches the mark, one taken with it
   assert.deepEqual(new StepsAhead().update(soundTick(1, walk, walk, 0.3), step(walk)), [puff(walk, 'right')])
 })
 
-// The pose the engine writes back to a foot's attached entity: its position from the player's, not turned into the
-// player's facing, and its rotation from the player's.
+// The pose that the engine writes back to a foot's attached entity (Feet).
 function writeBack(foot: Entity, position: Vector3.ReadonlyVector3, rotation = Quaternion.Identity()) {
   Transform.createOrReplace(foot, { position: Vector3.clone(position), rotation })
 }
@@ -345,8 +331,7 @@ test("a foot's sole: under its bone as the engine writes it back, whatever its t
     const sole = feet.sole(foot)
     assert.ok(Vector3.distance(sole, to) < 1e-6, `${foot}: ${JSON.stringify(sole)}`)
   }
-  // a heel strike: the left foot comes down on its heel, its ankle 0.12 m up; the right pushes off on its toes, its
-  // ankle lower
+  // a heel strike: the left ankle 0.12 m up, and the right foot pushes off on its toes, its ankle lower
   writeBack(left, Vector3.create(0.35, 0.12, -0.1), Quaternion.fromEulerDegrees(20, 70, -100))
   writeBack(right, Vector3.create(-0.3, 0.08, 0.1), Quaternion.fromEulerDegrees(-35, 10, 80))
   at('left', Vector3.create(0.35, 0.02, -0.1))
@@ -356,8 +341,8 @@ test("a foot's sole: under its bone as the engine writes it back, whatever its t
   at('left', Vector3.create(0, 0.3 - ANKLE_HEIGHT, 0.3))
 })
 
-// The left foot's bone in each gait's clip, from 6 frames at 60 fps before the foot's mark to 3 after it: its height over
-// the player's feet and its reach ahead of them, m.
+// The left foot's bone in each gait's clip, from 6 frames before the foot's mark to 3 after it at 60 fps: its height
+// over the player's feet and its reach ahead of them, in m.
 const SWING = {
   walk: {
     height: [0.149, 0.137, 0.126, 0.118, 0.111, 0.105, 0.098, 0.093, 0.089, 0.085],
@@ -379,8 +364,7 @@ function swung(values: number[], time: number): number {
   return values[i] + (values[i + 1] - values[i]) * (at - i);
 }
 
-// The player and its foot are reported as the last frame drew them, a frame after the clip's report, and the foot comes
-// down and back under the avatar as it lands. The frame after shows the puff.
+// The foot's pose is a frame later than the clip's report, and the puff shows on the frame after that.
 test("a step's puff starts on the ground where the foot lands, not ahead of the foot on the frame that shows it", () => {
   const feet = new Feet()
   feet.init()
@@ -414,8 +398,7 @@ test("a step's puff starts on the ground where the foot lands, not ahead of the 
   }
 })
 
-// The scene may miss a frame of the engine's, and its next tick then covers two or more. The poses are still one frame
-// later than the clip's report, the last one.
+// However many frames a tick covers, the poses are one frame, the last, later than the clip's report.
 test("a step's puff starts where the foot lands on a tick that covers several frames", () => {
   const feet = new Feet()
   feet.init()
@@ -452,11 +435,9 @@ test("a step's puff starts where the foot lands on a tick that covers several fr
   }
 })
 
-// Ticks of 1/30 s that vary by up to 33 ms either way.
 const TICK = 1 / 30, JITTER = 0.033
 
-// `seconds` of steady stepping at `gait` and `speed` on ticks of `dt()` s: the scene's animation, sounds and effects
-// (scene.ts), wired as index.ts wires them. The ticks that sound a step, and the bursts thrown.
+// `seconds` of steady stepping through the scene (scene.ts), on ticks of `dt()` s.
 function stepDust(gait: ModelState['gait'], speed: number, dt: () => number, seconds = 20) {
   const thrown = new Recorder()
   const scene = new Scene(thrown.vfx)
@@ -469,9 +450,8 @@ function stepDust(gait: ModelState['gait'], speed: number, dt: () => number, sec
   return { heard: scene.heard, sounded, thrown: thrown.thrown }
 }
 
-// Each step sound of `heard` paired with its puff: the same foot, on the sound's tick or before it by no more than
-// STEP_LEAD ticks of `longest` s and the tick the sound may hear its step late. A puff no sound pairs with comes only
-// in the first second, as the avatar starts to move, or in that time before the run ends, before its sound.
+// Pairs each step sound with a puff of its foot, on the sound's tick or up to STEP_LEAD + 1 ticks of `longest` s
+// before it. A puff with no sound is allowed only in the first second or that close to the end.
 function puffsForSounds(heard: Heard[], at: string, longest: number) {
   const lead = (STEP_LEAD + 1) * longest + 1e-9
   const puffs = puffsOf(heard)
@@ -494,14 +474,13 @@ function puffsForSounds(heard: Heard[], at: string, longest: number) {
   return { puffs: [...paired].map((k) => puffs[k].tick), sounds }
 }
 
-// The footstep puffs of `heard` in their order: each one's tick, counted from 0, and its foot and gait.
+// the footstep puffs of `heard`, in order
 function puffsOf(heard: Heard[]): { tick: number; foot: Foot; src: string }[] {
   return heard.flatMap((h, tick) => h.dust.map(({ foot, src }) => ({ tick, foot, src })))
 }
 
-// The walk's, the jog's and the run's step marks (sounds.ts): 0.5, 0.333 and 0.267 s apart. On uneven ticks the sounds
-// hear a jog's or a run's steps up to two ticks closer than that, closer than the gait's interval, which counts between
-// the marks: a puff held back by its own least time would drop those steps.
+// On uneven ticks the sounds hear a jog's or a run's steps closer than the gait's interval, which counts between the
+// marks. A puff held back by its own least time would drop those steps.
 test("walking, jogging and running puff for every step sound, at its foot, on its tick or a little before, at 60 Hz and on ticks that vary by up to 33 ms", () => {
   const gaits = [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const
   for (const [gait, speed, clip] of gaits) {
@@ -539,8 +518,8 @@ test("walking, jogging and running puff for every step sound, at its foot, on it
       assert.ok(closest < STEPS[gait].interval, `${gait}: steps heard ${closest.toFixed(3)} s apart at the closest`)
     }
   }
-  // a scene's gait five times faster: the clip crosses marks the gait's interval holds back, and the steps puff no more
-  // often than it lets them, as often as the sounds play (the puffs and the sounds may pick other marks to keep)
+  // a gait five times faster: the clip crosses marks that the gait's interval holds back, so the steps puff only as
+  // often as the sounds play, though they can keep other marks
   for (const [gait, speed] of [['walk', 7.5], ['jog', 40], ['run', 50]] as const) {
     const { heard } = stepDust(gait, speed, () => DT, 5)
     const at = `${gait} at ${speed} m/s`
@@ -553,8 +532,6 @@ test("walking, jogging and running puff for every step sound, at its foot, on it
   }
 })
 
-// At 60 Hz a step's puff comes STEP_LEAD ticks before its sound, once the gait's clip plays steadily: the clip reaches
-// the mark by the frame the burst shows on, STEP_LEAD frames after the report the tick reads.
 test('at a steady frame rate each step puffs STEP_LEAD ticks before its sound', () => {
   for (const [gait, speed] of [['walk', 1.5], ['jog', 8], ['run', 10]] as const) {
     const { heard } = stepDust(gait, speed, () => DT, 6)
@@ -565,9 +542,6 @@ test('at a steady frame rate each step puffs STEP_LEAD ticks before its sound', 
   }
 })
 
-// A frame the engine takes long over, or a low frame rate: the lead counts the frames to come no longer than
-// LEAD_FRAME, a tick that reaches past two marks takes both, and a mark taken stays taken. A puff comes before its sound
-// by no more than that lead and the frame the sound's report covers, over which it may hear its step late.
 test('a frame of 100, 150 or 200 ms among frames at 60 Hz, and a steady 6 fps: a puff for each step sound, at its foot, in its order', () => {
   const schedules: [string, () => number][] = [
     // the long frame 3 s in, once the gait's clip plays steadily, at a few points of the step
@@ -597,10 +571,8 @@ test('a frame of 100, 150 or 200 ms among frames at 60 Hz, and a steady 6 fps: a
   }
 })
 
-// A long frame just before the gait changes: a step taken ahead on the clip the avatar leaves lands its foot, and the
-// sounds hear that landing from the clip it changes to. The foot puffs once for it, not again with its sound, and every
-// step sound still has its foot's puff. The same foot steps again no sooner than 0.2 s at any of these switches, so two
-// puffs of one foot closer than that are one step puffed twice.
+// The same foot steps again no sooner than 0.2 s at any of these switches, so two puffs of one foot closer than that
+// are one step puffed twice.
 test('a frame of 100, 150 or 200 ms as the gait changes: a step taken ahead on the clip it leaves puffs once', () => {
   const switches = [
     [{ gait: 'walk', horizontalSpeed: 2 }, { gait: 'run', horizontalSpeed: 9 }],
@@ -629,8 +601,8 @@ test('a frame of 100, 150 or 200 ms as the gait changes: a step taken ahead on t
               `${at}: the ${foot} foot puffed on tick ${last} and again on tick ${tick}`)
             lastOf.set(foot, tick)
           }
-          // a puff comes before its step lands by no more than the lead, the step the sounds hear lands within half its
-          // gait's least time of the step taken, and the sound plays up to a frame after it lands
+          // the lead, plus half the gait's least time between the taken step and the heard one, plus a frame of the
+          // sound's delay
           heard.forEach((h, tick) => {
             if (h.step === undefined || h.time <= 1) return
             const gait = h.step.src === LOCOMOTION.run ? 'run' : h.step.src === LOCOMOTION.jog ? 'jog' : 'walk'
@@ -645,8 +617,7 @@ test('a frame of 100, 150 or 200 ms as the gait changes: a step taken ahead on t
   }
 })
 
-// A tick of the scene as the dust's steps read it, at `time` on its clock: the Movement state plays `src` at its gait,
-// and the engine last reported `played` playing from `at` s into it.
+// A Movement tick that plays `src` at `time`, with the engine's last report of `played` at `at` s into it.
 function soundTick(time: number, src: string, played: string, at: number, start?: number): SoundTick {
   return {
     time, pose: { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false },
@@ -656,8 +627,6 @@ function soundTick(time: number, src: string, played: string, at: number, start?
   }
 }
 
-// The walk's right foot is taken ahead and its clip changes before the sounds hear it: the step the jog's right foot
-// takes later, which the jog's least time held back from the dust, is another step, and puffs with its sound.
 test("a step taken on a clip the sounds leave unheard holds back no step of the clip after it on the same foot", () => {
   const steps = new Steps()
   const { idle, walk, jog } = LOCOMOTION
@@ -684,9 +653,6 @@ test("a step taken on a clip the sounds leave unheard holds back no step of the 
     [heard], 'the sounds hear it: it puffs with them')
 })
 
-// The walk's left foot is taken ahead and its clip changes to the jog before that foot lands. The sounds then hear the
-// jog's right foot land within half the jog's least time of the left step taken: that step is the other foot's, not the
-// one heard, so the right foot puffs with its sound.
 test("a step the sounds hear is not the other foot's step taken ahead, however near the two land", () => {
   const steps = new Steps()
   const { idle, walk, jog } = LOCOMOTION
@@ -700,7 +666,7 @@ test("a step the sounds hear is not the other foot's step taken ahead, however n
   }
   assert.deepEqual(taken, [step(walk, 'right'), step(walk, 'left')], "the walk's right foot, then its left, taken ahead")
   const takenAt = time
-  // the jog starts part way on the next tick, before the walk reaches its left foot's mark, its right foot's mark 0.147 s on
+  // the jog starts part way on the next tick, its right foot's mark 0.147 s on, before the walk's left foot lands
   time += DT
   assert.ok(time < leftMark)
   const length = CHARACTER_ANIMATOR.clips[jog].length
@@ -721,9 +687,6 @@ test("a step the sounds hear is not the other foot's step taken ahead, however n
   assert.deepEqual(steps.update(soundTick(time, jog, jog, at % length), heard, heardTime), [heard], 'the right foot puffs with its sound')
 })
 
-// The walk changes to the jog seeked part way, and the engine's report names the walk for two more ticks: those ticks
-// keep the seek, so the jog's left foot is taken STEP_LEAD ticks before the clip reaches its mark, not the whole seek
-// sooner.
 test('a seeked clip the report names late counts its marks from its seek', () => {
   const steps = new Steps()
   const { walk, jog } = LOCOMOTION
@@ -750,9 +713,8 @@ test('a seeked clip the report names late counts its marks from its seek', () =>
   assert.fail('the left foot is never taken')
 })
 
-// The jog is tracked at 100 Hz to past half its clip, short of where its left foot is taken, then left for an idle and
-// resumed with no start while the engine still reports the idle. The resumed jog counts its marks from its start: its
-// first report takes no left foot across the loop from where the old run was left, and its right foot is taken first.
+// The jog is tracked past half its clip, left for an idle, and resumed with no start while the engine still reports the
+// idle. A first report across the loop from the old run would take the left foot.
 test('the steps taken ahead of a gait clip resumed after a pose without marks count from its start', () => {
   const steps = new Steps()
   const { idle, jog } = LOCOMOTION
@@ -790,8 +752,6 @@ test('the steps taken ahead of a gait clip resumed after a pose without marks co
   assert.fail('the right foot is never taken')
 })
 
-// A run at 60 Hz, then a report a MAX_TICK_TIME frame on: the clip passed the right foot's mark, which the sounds hear,
-// and reaches the left foot's within the lead. Both puff on that tick, and neither again.
 test('a tick whose report reaches past two marks takes both, and takes neither again', () => {
   const steps = new Steps()
   const { run } = LOCOMOTION
@@ -819,11 +779,8 @@ test('a tick whose report reaches past two marks takes both, and takes neither a
   assert.deepEqual(puffs.flat(), [], 'the left foot heard, and the clip short of the next right foot')
 })
 
-// The sounds and the footstep dust take a foot's step by one rule, the sounds' stepAllowed. A walk reported from its
-// start crosses its right foot's mark, which both take, then its left foot's on a tick that draws at random its gait,
-// move blend, jump and fall state, new jump, height and glider, and how long after the right foot and past its mark
-// it lands; its pose, clips and start stay the walk's. Whether that step sounds and whether the dust takes it ahead
-// both follow stepAllowed. A rule added to one and not to the other on those fields fails here.
+// The left foot's tick draws at random every field that the step rule could read. A rule added to the sounds and not to
+// the dust, or to the dust and not to the sounds, fails here.
 test('the sounds and the footstep dust take a step by one rule, whatever else a tick carries', () => {
   const { walk } = LOCOMOTION
   const length = CHARACTER_ANIMATOR.clips[walk].length
@@ -868,11 +825,9 @@ test('the sounds and the footstep dust take a step by one rule, whatever else a 
   assert.deepEqual([...outcomes].sort(), [false, true], 'steps taken and steps held back')
 })
 
-// A tick restarts the playing walk while the engine still reports the old run, and the reports after it are of the
-// restart. The sounds count the restart from its start; the dust takes the steps they hear. Restarted part way, before
-// its left foot's mark, from near the old run's end, the first report of the restart stands more than half the clip
-// back, as a loop's wrap would. Restarted from its start just before the old run's left foot lands, a lead over the
-// old run would cross that foot's mark.
+// Restarted part way from near the old run's end, the first report of the restart stands more than half the clip back,
+// as a loop's wrap would. Restarted from its start just before the old run's left foot lands, a lead over the old run
+// would cross that foot's mark.
 test('a restart of the playing clip takes the steps the sounds hear, not those of the old run or a loop wrap', () => {
   const { walk } = LOCOMOTION
   const length = CHARACTER_ANIMATOR.clips[walk].length
@@ -905,7 +860,7 @@ test('a restart of the playing clip takes the steps the sounds hear, not those o
   assert.deepEqual(fromStart.puffed, fromStart.heard, 'restarted from its start, the dust')
 })
 
-// The effects of each tick as the scene's tick hands them: its time, events and steps.
+// records what each tick hands the effects
 class TickRecorder {
   ticks: { now: number; events: MovementEvents; steps: readonly Footstep[] }[] = []
   update(now: number, events: MovementEvents, steps: readonly Footstep[]) {
@@ -913,8 +868,8 @@ class TickRecorder {
   }
 }
 
-// The scene's tick (soundsThenEffects, which index.ts and scene.ts both call) updates the sounds and then the effects,
-// handing the effects the step its StepsAhead takes on that tick: a step handed a tick late, or not at all, fails here.
+// scene.ts calls soundsThenEffects as index.ts does, so a step handed to the effects a tick late, or not at all, fails
+// here.
 test("each tick hands the effects the step the dust takes on that tick, at the sounds' clock", () => {
   const vfx = new TickRecorder()
   const scene = new Scene(vfx)
@@ -928,13 +883,8 @@ test("each tick hands the effects the step the dust takes on that tick, at the s
   })
 })
 
-// The effects on a steep face follow its sounds: a slide puffs no footstep dust; reaching the ground at its foot is a
-// landing, with its dust, after a drop of more than the landing sound's 0.5 m only; a jump pressed on the slide is an
-// air jump, with its ring, and one pressed stuck on the face a ground jump, with its dust; getting stuck on the face
-// after a slide is a landing, as the animation stands there.
 test("a slide down a steep face puffs no footstep dust, and its foot, a jump on it and its ring follow their sounds", () => {
-  // running on the ground, then `ticks` sliding down a 60 degree face, then the ground at its foot: drops of 0.46 m
-  // and 0.51 m either side of the landing sound's, and a long one
+  // `ticks` of a slide down a 60 degree face: drops of 0.46 m and 0.51 m, either side of the landing sound's, or more
   for (const ticks of [19, 20, 80]) {
     const recorder = new Recorder()
     const player = new EventPlayer(recorder.vfx)
@@ -968,9 +918,8 @@ test("a slide down a steep face puffs no footstep dust, and its foot, a jump on 
     assert.deepEqual(ring[0], ring[1], 'the ring with its sound')
     assert.deepEqual([jumps[0], ring[0]], stuck ? [[80], []] : [[], [80]], stuck ? 'stuck: a ground jump' : 'sliding: an air jump')
   }
-  // stuck on the face after a long slide: the model finds no ground under the avatar, but the animation, reading the
-  // slope the scene hands it, stands there, so the scene lands, with the landing's dust and sound, on the first stuck
-  // tick
+  // stuck on the face after a long slide: the model finds no ground, but the animation stands on the slope, so the
+  // scene lands on the first stuck tick
   const player = new EventPlayer()
   player.ticks(60, true)
   player.ticks(80, false, on(60))

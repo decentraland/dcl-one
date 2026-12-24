@@ -1,4 +1,4 @@
-// A seeded random source (mulberry32) for the tests: draws in [0, 1), the same on every run of a seed.
+// A seeded random source (mulberry32): draws in [0, 1), the same on every run of a seed.
 export function seeded(seed: number): () => number {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0
