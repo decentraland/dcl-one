@@ -35,6 +35,7 @@ import { CREATOR_HUB_HREF } from "./ManageAsset";
 import {
   DAY_MS,
   isOwnedBy,
+  hasRentalEnded,
   isRentalExecuted,
   isRentalOpen,
   pricePerRent,
@@ -293,7 +294,7 @@ export default function RentPage(props: RentPageProps) {
               {!open ? (
                 <>
                   <p>
-                    {isRentalExecuted(rental) && rental && rentalEndDate(rental)
+                    {isRentalExecuted(rental) && rental && rentalEndDate(rental) && !hasRentalEnded(rental, now)
                       ? `Rented until ${shortDateText(rentalEndDate(rental)!.getTime())}. It is not listed for rent right now.`
                       : "This LAND is not listed for rent right now."}{" "}
                     <Link to={tokenHref}>See its page</Link>

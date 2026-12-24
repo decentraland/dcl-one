@@ -296,6 +296,12 @@ pub enum LoginRecordError {
     Refused(String),
 }
 
+/// The node operator's own entries on the wallet deny list, answered from memory.
+pub trait DenyListEntries: Send + Sync {
+    /// Whether the operator denies `wallet` (lowercase) or exempts it; `None` without an entry.
+    fn entry(&self, wallet: &str) -> Option<bool>;
+}
+
 /// Social records an authenticated login of `wallet`: comms calls it once a
 /// wallet signs a fresh server challenge. `login_id` is unique per
 /// handshake; recording the same id again is a no-op.
