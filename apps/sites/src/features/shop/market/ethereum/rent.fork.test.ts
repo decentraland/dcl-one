@@ -1,7 +1,8 @@
 // The whole way of a rent an email account makes on Ethereum, on a fork of mainnet (ETH_FORK_RPC_URL, an anvil started with
 // --fork-url on mainnet): the real store, sender and signer with a key made for the run, against the deployed Rentals, LAND and
 // Estate contracts. A lessor made for the run lists a parcel and Estates of 100 and 2,001 parcels; the account rents each with
-// MANA's approve and then the accept, whose gas is estimated once the approve has landed; it is the tenant after, and a page opened again later says it is rented. A listing the lessor cancelled
+// MANA's approve and then the accept, whose gas is estimated once the approve has landed; it is the tenant after, it or the
+// address it names can deploy to it, and a page opened again later says it is rented. A listing the lessor cancelled
 // is told as ended, with nothing sent. Skipped unless ETH_FORK_RPC_URL is set: it needs a fork and the network, so a person
 // runs it.
 import { createPublicClient, createTestClient, encodeFunctionData, http, parseAbi, type Hex } from "viem";
@@ -38,6 +39,7 @@ const ABI = parseAbi([
   "function encodeTokenId(int256,int256) view returns (uint256)",
   "function getEstateSize(uint256) view returns (uint256)",
   "function getFingerprintV2(uint256) view returns (bytes32)",
+  "function updateOperator(uint256) view returns (address)",
 ]);
 type Asset = { contract: Hex; tokenId: bigint; parcels: number; fingerprint: Hex | null };
 
@@ -54,7 +56,7 @@ describe.skipIf(!FORK)("a rent by an email account, on a fork", () => {
   if (FORK) setShopRpc(1, FORK);
   afterAll(() => setShopRpc(1, null));
 
-  const read = <T,>(contract: string, functionName: "ownerOf" | "encodeTokenId" | "getEstateSize" | "getFingerprintV2", args: readonly bigint[]) =>
+  const read = <T,>(contract: string, functionName: "ownerOf" | "encodeTokenId" | "getEstateSize" | "getFingerprintV2" | "updateOperator", args: readonly bigint[]) =>
     chain.readContract({ address: contract as Hex, abi: ABI, functionName, args } as never) as Promise<T>;
 
   /** Sends from an account of the fork. */
@@ -104,7 +106,7 @@ describe.skipIf(!FORK)("a rent by an email account, on a fork", () => {
     };
   }
 
-  const store = (rental: RentalListing, asset: Asset) => {
+  const store = (rental: RentalListing, asset: Asset, operator?: string) => {
     const lock = queueLock();
     const now = () => Date.now() + clock;
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.min(ms, 50)));
@@ -119,6 +121,7 @@ describe.skipIf(!FORK)("a rent by an email account, on a fork", () => {
       rental,
       index: 0,
       days: 7,
+      ...(operator ? { operator } : {}),
       ...(asset.parcels > 0 ? { fingerprint: asset.fingerprint, parcels: asset.parcels } : {}),
       item: { name: "a rental", kind: asset.parcels > 0 ? "Estate" : "LAND" },
     };
@@ -164,6 +167,8 @@ describe.skipIf(!FORK)("a rent by an email account, on a fork", () => {
       expect(s.snapshot()).toMatchObject({ done: { kind: "rented" } });
       const [lessor, tenant, end] = (await chain.readContract({ address: net.rentals as Hex, abi: RENTALS_ABI, functionName: "getRental", args: [asset.contract, asset.tokenId] })) as readonly [string, string, bigint];
       expect([lessor.toLowerCase(), tenant.toLowerCase()]).toEqual([rental.lessor, account]);
+      // With no other named, the account is who can deploy to it.
+      expect((await read<string>(asset.contract, "updateOperator", [asset.tokenId])).toLowerCase()).toBe(account);
       const gas = await Promise.all(records.read(account).map(async ({ hash }) => (await chain.getTransactionReceipt({ hash })).gasUsed));
       console.info(`${_}: rented until ${end}, gas ${gas.join(" + ")}`);
       // An hour later, with the listing's nonce moved by this rent: still rented, not an ended listing.
@@ -173,6 +178,18 @@ describe.skipIf(!FORK)("a rent by an email account, on a fork", () => {
       const again = store(rental, asset);
       await again.refresh();
       expect(again.snapshot()).toMatchObject({ review: null, send: null, done: { kind: "rented" } });
+    });
+
+    it("should let the address the account names deploy to it, not the account", { timeout: 600_000 }, async () => {
+      const asset = await take();
+      const rental = await listed(asset);
+      const other = privateKeyToAccount(generatePrivateKey()).address.toLowerCase();
+      const s = store(rental, asset, other);
+      await s.refresh();
+      expect(s.snapshot().review?.rent).toEqual({ operator: other, days: 7, contract: false, onPolygon: false });
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "rented" } });
+      expect((await read<string>(asset.contract, "updateOperator", [asset.tokenId])).toLowerCase()).toBe(other);
     });
 
     it("should tell a listing the lessor cancelled as ended, with nothing sent", { timeout: 600_000 }, async () => {
