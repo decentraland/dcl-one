@@ -205,6 +205,39 @@ CREATE TABLE credits.idempotency (
     CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund'))
 );
 
+-- One global allowance across operators and serving replicas. An audited
+-- opening day is required before the issuer can admit its first grant.
+CREATE TABLE credits.grant_days (
+    utc_day date PRIMARY KEY,
+    opening_cents bigint NOT NULL CHECK (opening_cents >= 0),
+    spent_cents bigint NOT NULL CHECK (spent_cents >= opening_cents),
+    provenance text NOT NULL CHECK (btrim(provenance) <> '')
+);
+
+CREATE TABLE credits.grant_policy (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    enabled boolean NOT NULL DEFAULT false,
+    limit_cents bigint NOT NULL CHECK (limit_cents BETWEEN 0 AND 9007199254740991),
+    opening_day date NOT NULL REFERENCES credits.grant_days (utc_day),
+    current_day date NOT NULL REFERENCES credits.grant_days (utc_day),
+    CHECK (current_day >= opening_day)
+);
+
+CREATE TABLE credits.grant_receipts (
+    operation_id uuid PRIMARY KEY,
+    credit_id uuid NOT NULL UNIQUE,
+    actor text NOT NULL CHECK (actor ~ '^0x[0-9a-f]{40}$'),
+    recipient text NOT NULL CHECK (recipient ~ '^0x[0-9a-f]{40}$' AND recipient <> actor),
+    audience text NOT NULL CHECK (audience <> ''),
+    intent text NOT NULL CHECK (intent = 'credits-grant-v1'),
+    body_sha256 bytea NOT NULL CHECK (octet_length(body_sha256) = 32),
+    credits bigint NOT NULL CHECK (credits BETWEEN 1 AND 900719925474099),
+    usd_cents bigint NOT NULL CHECK (usd_cents = credits * 10),
+    created_at timestamp without time zone NOT NULL,
+    ledger_id bigint NOT NULL UNIQUE REFERENCES credits.ledger (id),
+    admin_audit_id bigint NOT NULL UNIQUE
+);
+
 -- Studios (credits-server's studios, its migration 1786700000000_studios;
 -- shop/src/credits/studios.rs): scene studios that give Credits to their
 -- players out of a budget an operator assigns. `studio_operators` are the

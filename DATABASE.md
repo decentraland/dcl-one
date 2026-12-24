@@ -2014,7 +2014,7 @@ establish a speedup from enabling triggers or predict production latency.
 
 One deployment uses one site origin and one row per enabled app in
 `explore_api.feature_flags`. The [shared publisher](docs/adr/2026-12-15-shared-feature-flags.md)
-can request four JSON documents per round, each capped at 4 MiB on input.
+can request five JSON documents per round, each capped at 4 MiB on input.
 The leased `feature-flags-publish` job requests the distinct documents in
 parallel at the shortest configured interval, floored at ten seconds. With the default intervals
 this is 60 seconds when Shop or Credits is enabled, 240 seconds for Social
@@ -2028,6 +2028,7 @@ Shop before deployment. See the [rollout checks](docs/adr/2026-12-15-shared-feat
 | App key | Source and consumers |
 | --- | --- |
 | `dapps` | `FF_URL`, `SHOP_FEATURE_FLAGS_URL` and `CREDITS_FEATURE_FLAGS_URL` select the same file for Social, Shop and Credits when enabled. |
+| `core` | `CREDITS_FEATURE_FLAGS_URL` publishes the policy for on-demand grants. Each grant checks `core-shop-usd-credits` on its own transaction after the policy lock. Missing, stale, malformed or failed evidence stops issuance. |
 | `explorer` | `EXPLORER_FEATURE_FLAGS_SOURCE_URL` with Explorer mirrors enabled, or the Explorer file under `CREDITS_FEATURE_FLAGS_URL`. |
 | `builder` | The sibling of the Explorer mirror source, when configured. Builder reads it on the caller's connection. |
 | `events` | `EVENTS_FEATURE_FLAGS_URL` enables this file independently of Explorer mirrors. Event reads refresh Foundation names from this row every five minutes when in use. |
@@ -7303,15 +7304,55 @@ A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
-## Credits grant keys and purchase history
+## On-demand Credits workload
 
-The operator console records a grant under the session wallet. The bearer
-admin routes can revoke Credits, block claims and manage wallet flags.
-They cannot issue discretionary grants. The console uses the supplied
-idempotency key after trimming, with no case folding or payment lookup.
-The unique grant key serializes retries. A matching wallet and amount
-return the original result without another balance change, ledger entry
-or audit row. A different wallet or amount conflicts.
+An operator submits one confirmed grant at a time, including each row of
+a batch. A lost response can bring the same operation to another replica.
+All enabled entry points on one database share one UTC allowance for
+positive USD grant principal. A reversal does not release room. Purchases,
+studio grants, scene rewards and earned Credits have separate accounting.
+
+Use a short READ COMMITTED transaction on the primary. Serialize the
+operation ID first, then lock the singleton issuer policy. After waiting,
+check authorization freshness, USD availability and issuer readiness.
+Use one UTC instant for the decision, paid ledger movement and receipt.
+A matching authorized retry reads the original receipt before checking
+remaining room. Changing the actor, recipient, service, operation or
+request bytes invalidates reuse. For a new operation a multi-account flag
+visible at the decision refuses issuance. Later flags affect future
+decisions. A claim block alone leaves this check unchanged.
+
+Read the policy, day, operation, publication and recipient by key.
+Charge integer USD cents with one guarded update against the stored
+ceiling. Allow an exact fit. Lock the wallet only after admission. The
+paid balance, grant ledger movement, operator audit, player notification,
+spend and complete receipt commit together. Preserve enrollment, earned
+balance and existing wallet restrictions. Keep network calls outside
+the transaction. Readers of grant history keep the ledger identifier.
+
+Keep the receipt for the lifetime of the ledger and restore both together.
+One successful grant adds a receipt, a ledger row, an audit row and a
+notification intent. Retries add none. Keep one daily counter per active
+UTC day, with the opening amount and its source. Refuse missing policy,
+missing opening evidence or movement to an earlier day. An audited
+handover establishes the initial day and opening amount, including prior
+spending above the limit. Subsequent days start at zero under the same
+policy lock. Never reset a day or infer its spend from the wallet balance.
+
+The primary keys on `credits.grant_policy`, `credits.grant_days` and
+`credits.grant_receipts` serve the admission checks. The receipt also
+enforces one credit ID, ledger entry and audit link per decision. The
+console requires a confirmed UUIDv4 and the current session wallet.
+Bearer routes have no discretionary issuance authority.
+
+Install the schema before switching writers. On an existing database the
+object pass creates the empty tables. An absent policy refuses all new
+grants. Before enabling the issuer, stop other writers, reconcile the
+UTC opening spend and insert its day and policy in one audited transaction.
+A QA deployment needs its own authorized opening and finite ceiling.
+Policy changes must record the approving actor, source and previous and
+new values in `ops.admin_audit` under the same policy lock. Preserve
+opening evidence and previous receipts during rollback.
 
 Keep historical purchases, their wallet balances, ledger entries, audit
 links and idempotency records, including records for payments in MANA.

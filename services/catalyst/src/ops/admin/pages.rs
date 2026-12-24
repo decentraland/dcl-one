@@ -285,6 +285,9 @@ fn render_form(f: &Form, idx: usize) -> String {
         if f.danger { " danger" } else { "" },
         esc(f.submit)
     ));
+    if f.action == "/admin/api/credits/grant" {
+        b.push_str(r#"<button class="btn ghost" type="button" data-new-grant-id>New operation ID</button>"#);
+    }
     for Extra(label, action, fields, confirm) in f.extras {
         b.push_str(&format!(
             "<button class=\"btn ghost\" type=\"button\" data-admin-action=\"{}\" data-fields=\"{}\"{}{}>{}</button>",
@@ -374,7 +377,7 @@ fn content_cards(n: &mut usize) -> String {
 fn data_cards(n: &mut usize) -> String {
     card(
         "Credits",
-        "Grant, revoke and the claim block: the ledger records the signed-in wallet (OPS_WRITES_ENABLED).",
+        "Generate an ID for each new grant. Save it before confirming. Reuse the same ID and details for retries.",
         &[
             Form {
                 danger: true,
@@ -390,9 +393,10 @@ fn data_cards(n: &mut usize) -> String {
                     "Grant",
                     &[
                         ADDRESS,
-                        Field("amount", "Amount", Input::Text("credits")),
+                        Field("amount", "Amount", Input::Text("whole credits for grants")),
                         REASON,
-                        Field("idempotencyKey", "Idempotency key", Input::Text("optional")),
+                        Field("annotation", "Grant annotation", Input::Text("optional")),
+                        Field("operationId", "Grant operation ID", Input::Text("UUID v4")),
                     ],
                 )
             },

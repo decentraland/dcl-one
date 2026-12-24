@@ -24,10 +24,18 @@ pub struct Published {
 }
 
 pub async fn published(pool: &PgPool, app: &str) -> sqlx::Result<Option<Published>> {
+    published_on(pool, app).await
+}
+
+/// A reader can check freshness after waiting for locks on its own connection.
+pub async fn published_on<'e>(
+    db: impl PgExecutor<'e>,
+    app: &str,
+) -> sqlx::Result<Option<Published>> {
     let row: Option<(Value, f64, bool)> = sqlx::query_as(
-        "SELECT COALESCE(credits_only_document, document), GREATEST(0, EXTRACT(EPOCH FROM timezone('UTC', now()) - fetched_at))::float8,
+        "SELECT COALESCE(credits_only_document, document), GREATEST(0, EXTRACT(EPOCH FROM timezone('UTC', statement_timestamp()) - fetched_at))::float8,
                 NOT failed FROM explore_api.feature_flags WHERE app = $1 AND published_at = fetched_at",
-    ).bind(app).fetch_optional(pool).await?;
+    ).bind(app).fetch_optional(db).await?;
     Ok(row.map(|(document, seconds, healthy)| Published {
         document,
         age: std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::MAX),

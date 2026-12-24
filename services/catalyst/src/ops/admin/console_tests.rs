@@ -147,64 +147,39 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
     }
 }
 
-#[tokio::test]
-async fn console_grant_treats_the_key_as_opaque() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
-        return;
-    };
-    let state = crate::shop::credits::State::new(
-        pool.clone(),
-        Outbound::for_tests(),
-        crate::shop::credits::Settings {
-            writes_enabled: true,
-            admin_token: Some("credits-tok".into()),
-            ..crate::shop::credits::Settings::for_tests()
-        },
-        crate::shop::credits::Sources {
-            market: None,
-            price: None,
-        },
-        None,
-    );
-    let (app, actor, cookie) = console(
-        &pool,
-        true,
-        Domains {
-            credits: Some(Arc::new(state)),
-            ..Default::default()
-        },
+async fn grant_database() -> Option<PgPool> {
+    let pool = crate::db::scratch::isolated_pool(4).await?;
+    sqlx::raw_sql(
+        "INSERT INTO credits.grant_days(utc_day,opening_cents,spent_cents,provenance)
+          VALUES ((now() AT TIME ZONE 'utc')::date,0,0,'fixture');
+          INSERT INTO credits.grant_policy(enabled,limit_cents,opening_day,current_day)
+          SELECT true,50,utc_day,utc_day FROM credits.grant_days;
+          INSERT INTO explore_api.feature_flags (app,document,fetched_at,published_at)
+          VALUES ('core','{\"flags\":{\"core-shop-usd-credits\":true},\"variants\":{}}',
+          timezone('UTC',now()),timezone('UTC',now()))",
     )
-    .await;
-    let user = random_address();
-    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let request =
-        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")});
-    for replayed in [false, true] {
-        let (status, body) = post(&app, &cookie, "/admin/api/credits/grant", request.clone()).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["body"]["replayed"], replayed);
-    }
-    let linked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
-         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
-    )
-    .bind(&user)
-    .bind(&actor)
-    .fetch_one(&pool)
+    .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(linked, 1);
-    cleanup(&pool, &actor).await;
+    Some(pool)
+}
+
+fn grant_request(user: &str) -> Value {
+    json!({"address":user, "amount":"5", "reason":"console test", "confirmed":true, "operationId":uuid::Uuid::new_v4()})
 }
 
 #[tokio::test]
 async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = grant_database().await else {
         return;
     };
     let credits = |writes: bool| {
         let settings = crate::shop::credits::Settings {
             writes_enabled: writes,
+            goal_flags_source: crate::shop::credits::goals::flags::Source {
+                enabled: true,
+                refresh: std::time::Duration::from_secs(60),
+            },
             admin_token: Some("credits-tok".into()),
             ..crate::shop::credits::Settings::for_tests()
         };
@@ -302,21 +277,57 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         },
     )
     .await;
-    let (status, body) = post(
+    let path = "/admin/api/credits/grant";
+    let request = grant_request(&user);
+    for (field, value) in [
+        ("confirmed", json!(false)),
+        ("actor", json!(&actor)),
+        ("idempotencyKey", json!("other")),
+        ("operationId", json!("bad")),
+        ("amount", json!("1.5")),
+        ("studioName", json!("other")),
+    ] {
+        let mut bad = request.clone();
+        bad[field] = value;
+        assert_eq!(
+            post(&app, &cookie, path, bad).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        post(&app, &cookie, path, grant_request(&actor)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(&app, "", path, request.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _, _) = send(
         &app,
-        &cookie,
-        "/admin/api/credits/grant",
-        json!({ "address": user, "amount": "5", "reason": "console test" }),
+        "POST",
+        path,
+        &[
+            ("cookie", &cookie),
+            ("origin", "https://other.invalid"),
+            ("host", "example.org"),
+        ],
+        Some(request.clone()),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let mut id = None;
+    for replayed in [false, true] {
+        let (status, body) = post(&app, &cookie, path, request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["applied"], "5");
+        assert_eq!(body["body"]["address"], user);
+        assert_eq!(body["body"]["replayed"], replayed);
+        let receipt = body["body"]["creditId"].as_str().unwrap().to_owned();
+        assert_eq!(id.get_or_insert(receipt.clone()), &receipt);
+    }
     assert_eq!(
-        (
-            body["body"]["address"].as_str(),
-            body["body"]["applied"].as_str()
-        ),
-        (Some(user.as_str()), Some("5")),
-        "{body}"
+        post(&app, &cookie, path, grant_request(&user)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
     );
     let (status, body) = post(
         &app,
@@ -351,11 +362,7 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         .collect();
     assert_eq!(
         console_only,
-        vec![
-            ("credits.revoke", "error"),
-            ("credits.user.block", "ok"),
-            ("credits.grant", "ok")
-        ]
+        vec![("credits.revoke", "error"), ("credits.user.block", "ok")]
     );
     assert!(
         rows.iter()
@@ -370,8 +377,8 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(
-        linked >= 1,
+    assert_eq!(
+        linked, 1,
         "the grant's ledger row links an audit row naming the console wallet"
     );
     cleanup(&pool, &actor).await;

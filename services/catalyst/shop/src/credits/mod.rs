@@ -96,6 +96,7 @@ pub mod goals;
 pub mod handlers;
 pub mod history;
 pub mod iap;
+pub mod issuance;
 pub mod ledger_stats;
 pub mod maintenance;
 pub mod metrics;
