@@ -13141,6 +13141,18 @@ async fn rented_land_pages_apply_the_tenant_and_the_rental_days() {
         tokens(page("rentalDays=45".into()).await),
         Vec::<String>::new()
     );
+    // A repeated day counts once; more than fifty different ones are refused.
+    let days = |n: i64| (0..n).map(|d| format!("&rentalDays={}", d % 60 + 1));
+    assert_eq!(tokens(page("rentalDays=7&".repeat(60)).await), ["6"]);
+    assert_eq!(tokens(page(days(50).collect()).await), ["6"]);
+    let query: String = days(60).collect();
+    let uri = format!("/v1/nfts?isLand=true&isOnRent=true{query}");
+    let (code, body) = get(app.clone(), &uri).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        "The value of the rentalDays parameter is invalid: 60 days (max 50)"
+    );
 
     // What a wallet rents now comes from the published rentals index.
     sqlx::query("UPDATE shop.chain_cursor SET folded_block=NULL WHERE indexer='rentals'")

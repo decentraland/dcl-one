@@ -5,6 +5,8 @@
 //! a search on the routes that use it. The index window is 100,000 rows.
 //! A live legacy order takes precedence over the owner's open v3 listing.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
@@ -14,8 +16,8 @@ use serde_json::{Value, json};
 use super::orders::{Order, order_from_graph};
 use super::readers::{self, GraphPage, Ttl, seconds_to_ms};
 use super::wire::{
-    ApiError, ChainId, Network, NftCategory, Params, body_shapes_for_genders,
-    emote_play_mode_clause, fix_urn,
+    ApiError, ChainId, InvalidParameterError, Network, NftCategory, Params,
+    body_shapes_for_genders, emote_play_mode_clause, fix_urn,
 };
 use super::{MarketplaceState, SharedState};
 
@@ -269,6 +271,9 @@ fn parse_optional_bool(p: &Params, key: &str) -> Option<bool> {
     }
 }
 
+/// The most different `rentalDays` a page takes; the LAND pages offer seven.
+const MAX_RENTAL_DAYS_VALUES: usize = 50;
+
 pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError> {
     let p = Params::new(pairs);
     let category = p
@@ -295,11 +300,18 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
             None,
         )
         .and_then(|s| NftSortBy::parse_str(&s));
-    let rental_days: Vec<i64> = p
+    let rental_days: BTreeSet<i64> = p
         .get_list("rentalDays", &[])
         .into_iter()
         .filter_map(|d| d.parse::<i64>().ok().filter(|days| *days > 0))
         .collect();
+    if rental_days.len() > MAX_RENTAL_DAYS_VALUES {
+        return Err(InvalidParameterError::new(
+            "rentalDays",
+            format!("{} days (max {MAX_RENTAL_DAYS_VALUES})", rental_days.len()),
+        )
+        .into());
+    }
     Ok(NftFilters {
         first: p.get_integer("first"),
         skip: p.get_integer("skip"),
@@ -338,7 +350,7 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
         emote_has_geometry: p.get_boolean("emoteHasGeometry"),
         emote_has_sound: p.get_boolean("emoteHasSound"),
         emote_outcome_type: p.get_string("emoteOutcomeType", None),
-        rental_days,
+        rental_days: rental_days.into_iter().collect(),
         ids: p.get_list("id", &[]),
         unclaimed_land: Vec::new(),
         account_generation: None,
