@@ -5323,6 +5323,60 @@ async fn a_name_buy_recorded_but_not_broadcast_resumes_by_resending_the_same_tra
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
+/// The NAME a buy registered is taken because of that buy: a repeat of its key
+/// answers the recorded transaction. A buy that would send one still asks.
+#[tokio::test]
+async fn a_repeated_name_buy_answers_its_transaction_once_the_name_is_registered() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (state, _) = scripted_state(&pool, chain.clone()).await;
+    let app = router(state);
+    let path = "/v1/broker/names/buy";
+    let (key, failed) = (
+        format!("names-{}", Uuid::new_v4()),
+        format!("names-{}", Uuid::new_v4()),
+    );
+    let body = json!({ "mode": "mint", "name": "mined", "buyerAddress": BUYER });
+
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "sent, and not mined yet: {reply}");
+    let hash = recorded_purchase(&pool, &key).await.tx_hash.unwrap();
+    chain
+        .fail_nonce_reads
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, reply) = keyed_post(&app, path, &failed, &body).await;
+    assert_eq!(status, 500, "failed before it recorded anything: {reply}");
+
+    chain.mined_elsewhere.lock().unwrap().push(hash.clone());
+    *chain.token_owner.lock().unwrap() = Some(BUYER.parse().unwrap());
+    for _ in 0..2 {
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(
+            (status, reply["txHash"].as_str()),
+            (200, Some(hash.as_str())),
+            "{reply}"
+        );
+        assert_eq!(recorded_purchase(&pool, &key).await.status, "confirmed");
+    }
+
+    let other = json!({ "mode": "mint", "name": "another", "buyerAddress": BUYER });
+    let new = format!("names-{}", Uuid::new_v4());
+    for (key, body) in [(&failed, &body), (&key, &other), (&new, &body)] {
+        let (status, reply) = keyed_post(&app, path, key, body).await;
+        assert_eq!(status, 422, "{reply}");
+        assert!(reply.to_string().contains("already registered"), "{reply}");
+    }
+    assert_eq!(recorded_purchase(&pool, &failed).await.status, "error");
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
+    delete_key(&pool, "broker_purchases", &key).await;
+    delete_key(&pool, "broker_purchases", &failed).await;
+}
+
 /// A NAME buy whose signing failed (nothing recorded, nothing sent) is
 /// `error`, and the next request with the same key re-arms it and buys in
 /// that same call instead of answering 409.

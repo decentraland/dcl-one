@@ -12,6 +12,7 @@ use crate::checkout::calls::{
 };
 use crate::checkout::claims::{
     BrokerPurchaseClaim, Claim, NameTransferClaim, claim_broker_purchase, claim_name_transfer,
+    recorded_name_mint,
 };
 use crate::checkout::recorded::{
     self, DEAD_CONFIRM_SECS, DEAD_RELEASE_MAX_AGE_DAYS, Ledger, Recheck,
@@ -166,8 +167,24 @@ pub async fn buy(
         }
         _ => parse_token_id(body.token_id.as_deref().unwrap_or_default())?,
     };
-    let registered =
-        crate::guards::broker::name_registration(signer, registrar, chain_id, name_token_id).await;
+    let Some(key) = idempotency_key(&headers, body.idempotency_key.as_deref()) else {
+        return Err(ApiError::InvalidTransaction(
+            "Idempotency-Key is required for name buys (funds safety: it prevents a retry from re-buying)".into(),
+        ));
+    };
+    let custody_hex = format!("{beneficiary:#x}");
+    let buyer_hex = format!("{buyer:#x}");
+    let recorded = match &name_for_row {
+        Some(name) => recorded_name_mint(&state.pool, &key, name, &buyer_hex, &custody_hex).await?,
+        None => None,
+    };
+    // A recorded registration sends nothing new, and once mined it is what
+    // makes the NAME taken: only a buy that would send asks the registrar.
+    let registered = if recorded.is_some() {
+        crate::types::Lookup::Absent
+    } else {
+        crate::guards::broker::name_registration(signer, registrar, chain_id, name_token_id).await
+    };
     crate::guards::broker::guard_name_buy(crate::guards::broker::NameBuyFacts {
         chain_id,
         buyer,
@@ -185,36 +202,33 @@ pub async fn buy(
         charge_cents: body.charge_cents,
     })?;
 
-    let Some(key) = idempotency_key(&headers, body.idempotency_key.as_deref()) else {
-        return Err(ApiError::InvalidTransaction(
-            "Idempotency-Key is required for name buys (funds safety: it prevents a retry from re-buying)".into(),
-        ));
-    };
-
     let registrar_hex = format!("{registrar:#x}");
-    let custody_hex = format!("{beneficiary:#x}");
-    let buyer_hex = format!("{buyer:#x}");
 
     let claimed_at = crate::evm::now();
-    let claim = claim_broker_purchase(
-        &state.pool,
-        &BrokerPurchaseClaim {
-            key: &key,
-            collection: &registrar_hex,
-            item_id: name_for_row.as_deref(),
-            token_id: token_id_for_row.as_deref(),
-            buyer_address: &buyer_hex,
-            escrow_address: &custody_hex,
-            price_wei: &price_wei.to_string(),
-            chain_id: chain_id_column(chain_id)?,
-            mode: mode.as_str(),
-            trade_hashed_signature: None,
-            usd_amount_wei: None,
-            mana_usd_rate_wei: None,
-        },
-        claimed_at,
-    )
-    .await?;
+    let claim = match recorded {
+        Some(claim) => claim,
+        None => {
+            claim_broker_purchase(
+                &state.pool,
+                &BrokerPurchaseClaim {
+                    key: &key,
+                    collection: &registrar_hex,
+                    item_id: name_for_row.as_deref(),
+                    token_id: token_id_for_row.as_deref(),
+                    buyer_address: &buyer_hex,
+                    escrow_address: &custody_hex,
+                    price_wei: &price_wei.to_string(),
+                    chain_id: chain_id_column(chain_id)?,
+                    mode: mode.as_str(),
+                    trade_hashed_signature: None,
+                    usd_amount_wei: None,
+                    mana_usd_rate_wei: None,
+                },
+                claimed_at,
+            )
+            .await?
+        }
+    };
 
     let tx_hash = if claim.claimed || claim.rearmed {
         let tx = send_recorded_buy(&state, signer, &key, claimed_at, call).await?;

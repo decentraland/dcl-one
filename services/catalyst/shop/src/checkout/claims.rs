@@ -11,6 +11,8 @@
 use chrono::NaiveDateTime;
 use sqlx::PgPool;
 
+use crate::checkout::calls::PurchaseMode;
+
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Claim {
     pub claimed: bool,
@@ -130,6 +132,31 @@ pub async fn claim_broker_purchase(
     .bind(now)
     .bind(f64::from(BROKER_PENDING_TAKEOVER_SECS))
     .fetch_one(pool)
+    .await
+}
+
+/// The claim of a NAME registration whose transaction is already recorded
+/// under `key`, as [`claim_broker_purchase`] would answer it; only for the
+/// same name, buyer and beneficiary.
+pub async fn recorded_name_mint(
+    pool: &PgPool,
+    key: &str,
+    name: &str,
+    buyer_address: &str,
+    escrow_address: &str,
+) -> Result<Option<Claim>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT false AS claimed, false AS rearmed, status, tx_hash \
+         FROM shop.broker_purchases \
+         WHERE idempotency_key = $1 AND mode = $2 AND item_id = $3 AND buyer_address = $4 \
+           AND escrow_address = $5 AND tx_hash IS NOT NULL",
+    )
+    .bind(key)
+    .bind(PurchaseMode::NameMint.as_str())
+    .bind(name)
+    .bind(buyer_address)
+    .bind(escrow_address)
+    .fetch_optional(pool)
     .await
 }
 
