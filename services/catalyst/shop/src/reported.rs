@@ -17,9 +17,10 @@ use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolCall;
 use sqlx::PgPool;
 
-use crate::evm::abi::{self, SaleKind, estate, offchain};
+use crate::evm::abi::{self, DecodeCall, SaleKind, estate, offchain};
 use crate::land_authz::LAND_MAINNET;
-use crate::policy_entry::{USE_CREDITS_SELECTOR, decode_use_credits, is_credits_manager};
+use crate::policy_entry::USE_CREDITS_SELECTOR;
+use crate::policy_entry::credits_abi::useCreditsCall;
 use crate::types::{ASSET_TYPE_ERC721, ChainId, parse_decimal};
 
 const TOKENS_JSON: &str = include_str!("reported/tokens.json");
@@ -196,10 +197,11 @@ pub struct Undecodable;
 /// whichever sale contract of the chain the call names; empty for a call that
 /// is none of those.
 pub fn sold_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>, Undecodable> {
-    if is_credits_manager(ChainId(chain_id), target) && call.starts_with(&USE_CREDITS_SELECTOR) {
-        let used = decode_use_credits(call, ChainId(chain_id)).map_err(|_| Undecodable)?;
-        let inner = [&used.sent.selector[..], &used.sent.data].concat();
-        return sale_tokens(chain_id, used.sent.target, &inner);
+    if call.starts_with(&USE_CREDITS_SELECTOR) {
+        let used = useCreditsCall::decode_call(call).map_err(|_| Undecodable)?;
+        let external = used._args.externalCall;
+        let inner = [&external.selector[..], &external.data].concat();
+        return sale_tokens(chain_id, external.target, &inner);
     }
     sale_tokens(chain_id, target, call)
 }
@@ -234,28 +236,28 @@ fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>
     };
     match *selector {
         offchain::acceptCall::SELECTOR => {
-            offchain::acceptCall::abi_decode(call).map(|c| of_trades(c._trades))
+            offchain::acceptCall::decode_call(call).map(|c| of_trades(c._trades))
         }
         offchain::acceptWithCouponCall::SELECTOR => {
-            offchain::acceptWithCouponCall::abi_decode(call).map(|c| of_trades(c._trades))
+            offchain::acceptWithCouponCall::decode_call(call).map(|c| of_trades(c._trades))
         }
         abi::executeOrderCall::SELECTOR => {
-            abi::executeOrderCall::abi_decode(call).map(|c| token(c.nftAddress, c.assetId))
+            abi::executeOrderCall::decode_call(call).map(|c| token(c.nftAddress, c.assetId))
         }
         estate::safeExecuteOrderCall::SELECTOR => {
-            estate::safeExecuteOrderCall::abi_decode(call).map(|c| token(c.nftAddress, c.assetId))
+            estate::safeExecuteOrderCall::decode_call(call).map(|c| token(c.nftAddress, c.assetId))
         }
         abi::placeBidCall::SELECTOR => {
-            abi::placeBidCall::abi_decode(call).map(|c| token(c._tokenAddress, c._tokenId))
+            abi::placeBidCall::decode_call(call).map(|c| token(c._tokenAddress, c._tokenId))
         }
         estate::placeBidCall::SELECTOR => {
-            estate::placeBidCall::abi_decode(call).map(|c| token(c._tokenAddress, c._tokenId))
+            estate::placeBidCall::decode_call(call).map(|c| token(c._tokenAddress, c._tokenId))
         }
         abi::safeTransferFromCall::SELECTOR => {
-            abi::safeTransferFromCall::abi_decode(call).map(|c| transferred(c.to, vec![c.tokenId]))
+            abi::safeTransferFromCall::decode_call(call).map(|c| transferred(c.to, vec![c.tokenId]))
         }
         abi::safeBatchTransferFromCall::SELECTOR => {
-            abi::safeBatchTransferFromCall::abi_decode(call).map(|c| transferred(c.to, c.tokenIds))
+            abi::safeBatchTransferFromCall::decode_call(call).map(|c| transferred(c.to, c.tokenIds))
         }
         _ => return Ok(Vec::new()),
     }

@@ -371,7 +371,40 @@ fn a_sale_call_that_does_not_decode_names_no_tokens() {
         sold_tokens(POLYGON, manager, &wrapped(&order[4..])).map(|tokens| tokens.len()),
         Ok(1)
     );
+    assert_eq!(
+        sold_tokens(POLYGON, Address::ZERO, &wrapped(&order[4..])).map(|tokens| tokens.len()),
+        Ok(1),
+        "a checkout may not name the manager"
+    );
     for other in [&[][..], &[0xde, 0xad], &[0xde, 0xad, 0xbe, 0xef]] {
         assert_eq!(sold_tokens(POLYGON, manager, other), Ok(Vec::new()));
     }
+}
+
+/// Trades may share one encoding, so a small call can name far more data than
+/// it carries: it is refused, not expanded.
+#[test]
+fn a_call_that_expands_past_its_bound_is_not_decoded() {
+    let mut asset = leg(3, COLLECTION, LISTED_ID);
+    asset.extra = vec![1; 16 * 1024].into();
+    let one = offchain::acceptCall {
+        _trades: vec![trade_of(vec![asset], vec![])],
+    }
+    .abi_encode();
+    let word = |n: usize| U256::from(n).to_be_bytes::<32>();
+    let shared = |trades: usize| {
+        let mut call = one[..4 + 32].to_vec();
+        call.extend(word(trades));
+        call.extend((0..trades).flat_map(|_| word(trades * 32)));
+        call.extend(&one[4 + 3 * 32..]);
+        call
+    };
+    assert_eq!(shared(1), one);
+    assert_eq!(
+        sold_tokens(POLYGON, MARKETPLACE, &shared(2)).map(|tokens| tokens.len()),
+        Ok(2)
+    );
+    let big = shared(1_024);
+    assert!(big.len() < 64 * 1024, "{}", big.len());
+    assert_eq!(sold_tokens(POLYGON, MARKETPLACE, &big), Err(Undecodable));
 }
