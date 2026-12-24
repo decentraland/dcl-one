@@ -25,9 +25,13 @@ Supply the following through your scheduler's environment and secret store.
 Use a provider with a separate data source from the walk and any portal it
 uses. The tool rejects a host shared with a directly supplied
 `TRADE_RPC_URLS` entry for the chain, `RPC_ENDPOINT_POLYGON` for `mana` or
-`ETH_RPC_URL` for `land`. It cannot
-infer independence across host aliases, file-based settings, proxies or
-shared upstreams. It never falls back to the walk's endpoint.
+`ETH_RPC_URL` for `land`. While the index's own variable of those two is unset,
+it also rejects `rpc.decentraland.org`, the node's default. If the walk reads
+another host, for example through a `_FILE` setting, give the check that
+variable with an address on the walk's host. Only the host is compared, so
+leave out any key. The tool cannot infer independence across host aliases,
+file-based settings, proxies or shared upstreams. It never falls back to the
+walk's endpoint.
 
 From the repository root run
 
@@ -67,7 +71,7 @@ complete.
 | 0 | `equal` | The complete sample agrees. Inspect `provider_events` and `indexed_events` to distinguish a sample with no events. |
 | 1 | `different` | Investigate the listed block and log positions against another provider before acting. `missing` counts events absent from the index, `extra` counts events only in the index and `mismatch` counts changed values at matching positions. |
 | 2 | Usage error | Fix the command arguments. No report is produced. |
-| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit or a provider timeout. `unrepaired_transfers` ends once the LAND index has reread its older transfers. `unstable_logs` means the provider gave two different answers for the sample. |
+| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit or a provider timeout. `unrepaired_transfers` ends once the LAND index has reread its older transfers. `unstable_logs` means the provider gave two different answers for the sample. `reference_behind` means the reference has not finalized the height that identifies the index's branch. If it persists, the reference trails the walk's provider: neither a retry nor an earlier `--to` helps, so use one that keeps up. |
 | 4 | `refused` | Check configuration, provider separation, both chain IDs and, for `land`, that the index follows the mainnet registries. |
 
 Only a complete comparison reports `checked_blocks` equal to
@@ -95,9 +99,10 @@ and timestamp.
 
 ## What the LAND check reads
 
-The snapshot reads the `ethereum-mainnet` cursor and sample rows. It requires a
-completed replay with every block time known, a published fold that reaches the
-checkpoint within the same age bounds, and the mainnet LAND and Estate registries.
+The snapshot reads the `ethereum-mainnet` cursor and the two mainnet
+registries' sample rows. It requires a completed replay with every block time
+known, a published fold that reaches the checkpoint within the same age bounds,
+and an index that follows those registries.
 
 The LAND index follows Ethereum 12 blocks behind the head, ahead of finality.
 The check therefore uses the index's checkpoint, an indexed block 128 or more

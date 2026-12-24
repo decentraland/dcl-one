@@ -218,6 +218,17 @@ class Reconcile(unittest.TestCase):
                 self.assertEqual(self.sample(env=ENV | override)["outcome"], "refused")
                 self.assertEqual(self.calls, [])
                 self.db.assert_not_called()
+        # A walk without an endpoint of its own reads the node's default.
+        self.assertIn(f'format!("{check.DEFAULT_RPC}/{{chain}}', (ROOT / "services/catalyst/config/src/config.rs").read_text())
+        for index, chain, walk in (("mana", 137, "RPC_ENDPOINT_POLYGON"), ("land", 1, "ETH_RPC_URL")):
+            default = ENV | dict(INDEX_RECONCILE_RPC_URL=f"{check.DEFAULT_RPC}/private")
+            for override in ({}, {walk: " "}, dict(TRADE_RPC_URLS=f"{chain}=https://walk.example")):
+                with self.subTest(index=index, override=override):
+                    report = self.sample(index=index, env=default | override)
+                    self.assertEqual((report["outcome"], report["reason"]), ("refused", "shared_provider_host"))
+                    self.assertEqual(self.calls, [])
+            report = self.sample(index=index, rows=[], logs=[], env=default | {walk: "https://walk.example"})
+            self.assertEqual(report["outcome"], "equal")
         self.sample(env=ENV | dict(PGPASSWORD="private", PGSERVICE="private", PGOPTIONS="-c role=other"))
         call = self.db.call_args
         self.assertNotIn("private", str(call.args))
@@ -256,11 +267,16 @@ class Reconcile(unittest.TestCase):
                 self.assertEqual(result["reason"], why)
                 self.assertEqual(len(self.calls), request_id)
 
+    def test_a_log_time_is_optional(self):
+        for time in ({}, dict(blockTimestamp=None), dict(blockTimestamp="0x59")):
+            with self.subTest(time=time):
+                self.assertEqual(self.sample(logs=[log(**time)])["outcome"], "equal")
+
     def test_ambiguous_or_malformed_logs_are_incomplete(self):
         topics = log()["topics"]
         for changes in (dict(blockNumber="0x8"), dict(blockNumber="0xb"), dict(logIndex="0x80000000"),
                         dict(removed=True), dict(removed=None), dict(blockHash=HASH),
-                        dict(blockTimestamp="0x39"), dict(address=SENDER), dict(topics=topics[:2]),
+                        dict(blockTimestamp="0x39"), dict(blockTimestamp=""), dict(address=SENDER), dict(topics=topics[:2]),
                         dict(topics=[HASH, *topics[1:]]), dict(topics=[topics[0], HASH, topics[2]]),
                         dict(transactionHash=None), dict(data="0x01")):
             with self.subTest(changes=changes):
@@ -461,6 +477,11 @@ class LocalReconcile(unittest.TestCase):
         self.assertEqual(invoke(1)["missing"], len(logs))
         psql("INSERT INTO land_authz.authz_event SELECT * FROM json_populate_recordset("
              f"NULL::land_authz.authz_event, '{json.dumps(rows)}');")
+        # An index that once followed other registries keeps their events, unrepaired.
+        psql(f"""
+            INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+            VALUES (9, 99, 89, '{RECIPIENT}', 'transfer', 7, '{SENDER}');
+        """)
         report = invoke(0)
         self.assertEqual((report["indexed_events"], report["indexed_through"], report["to_block"]), (9, 200, 10))
         self.assertEqual(invoke(3, "--to", "11")["reason"], "outside_history")
