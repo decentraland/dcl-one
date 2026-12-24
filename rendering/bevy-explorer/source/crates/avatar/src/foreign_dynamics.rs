@@ -75,7 +75,7 @@ pub(crate) const SENDER_CLOCK_EPOCH: u32 = u32::MAX;
 
 /// How far behind the playhead, server seconds, samples are kept past the segment it plays. A
 /// delay that grows at once (a fast attack, a new clock offset) sends the playhead back to its
-/// goal by up to the delay's whole range, 0.1 to 0.7 s; the path there must still be drawn from
+/// goal by up to the delay's whole range, 0.06 to 0.6 s; the path there must still be drawn from
 /// its samples rather than held at the oldest one kept.
 const PRUNE_MARGIN_SECS: f64 = 0.6;
 

@@ -249,7 +249,7 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// the shipped playback; `<key> <value>` sets one and replies as `show`. The keys:
 /// `measured-delay` (off: every avatar plays `delay-ms` behind the server's clock), `delay-ms` (0
 /// to 2000, 200), `delay-deviations` (0 to 10, 0: how many mean deviations of an avatar's
-/// measured needs its delay stays above their mean), `delay-margin-ms` (0 to 500, 100: added on
+/// measured needs its delay stays above their mean), `delay-margin-ms` (0 to 500, 50: added on
 /// top), `dilation`
 /// (off: the playhead plays at rate 1), `rate-min` (0.5 to 1, 0.75) and `rate-max` (1 to 2, 1.25),
 /// the rate's bounds, `rate-change` (0.05 to 5, 0.5: the most the rate changes in a second),
@@ -567,7 +567,7 @@ mod tests {
             shipped.json(),
             json!({
                 "measuredDelay": true, "delayMs": 200.0, "delayDeviations": 0.0,
-                "delayMarginMs": 100.0,
+                "delayMarginMs": 50.0,
                 "dilation": true, "rateMin": 0.75, "rateMax": 1.25, "rateChange": 0.5,
                 "landing": 2.0, "jumpAheadMs": 700.0, "edges": "two-piece", "spring": true,
                 "extrapolation": true, "extrapolationMs": 200.0, "snapM": 100.0,

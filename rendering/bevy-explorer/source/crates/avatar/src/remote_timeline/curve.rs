@@ -44,7 +44,7 @@ const OFFSET_UNSEEN_SNAP: f64 = 4.0;
 /// one in view is run over.
 const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the path's speed ([`PathSpeeds`]).
-pub(super) const CLOSING_SHARE: f64 = 0.7;
+const CLOSING_SHARE: f64 = 0.7;
 /// The cap on both the closing speed and the drawn speed for a path that stands, m/s: a multiple of
 /// a speed under [`REST_SPEED`] would never reach it. 5 m/s is a jog, a pace a standing avatar
 /// plausibly covers ground at.
@@ -53,10 +53,11 @@ const CLOSING_FLOOR: f64 = 5.0;
 /// ([`PathSpeeds`]), path and offset together: a walk caught up at that pace still reads as the
 /// sender's walk hurried, while a faster one reads as a different motion.
 const DRAWN_CATCH_UP: f64 = 1.3;
-/// The shortest pair whose chord is read as the path's speed, seconds: the sender's regular spacing
-/// over 1.7. While an uplink queue drains, the server keeps the newest state of each of its ticks,
-/// so a pair one tick long can cover several of the sender's.
-const CHORD_PAIR_MIN_SECS: f64 = NOMINAL_INTERVAL_SECS / 1.7;
+/// The shortest pair whose chord is read as the path's speed, seconds: longer than one of the
+/// server's 50 ms ticks, and shorter than the sender's regular 100 ms even when the sender's frames
+/// shift a state. While an uplink queue drains, the server keeps the newest state of each of its
+/// ticks, so a pair one tick long can cover several of the sender's.
+const CHORD_PAIR_MIN_SECS: f64 = 0.06;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 /// The longest a frame settles the offsets, seconds: a longer one (a hidden tab, a dragged window)

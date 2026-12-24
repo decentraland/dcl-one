@@ -1,10 +1,6 @@
 use bevy::math::Vec3;
 
-use super::{
-    curve::{sender_speed, CLOSING_SHARE},
-    legacy_animation::Announced,
-    wrap_angle, Sample, SampleKind,
-};
+use super::{curve::sender_speed, legacy_animation::Announced, wrap_angle, Sample, SampleKind};
 
 /// Samples kept: three seconds at 10 Hz, enough for the far tier through a stall.
 pub(crate) const CAPACITY: usize = 32;
@@ -26,8 +22,10 @@ pub(super) const REST_POSITION: f32 = 0.01;
 const START_MIN_SECS: f64 = 1.0 / 60.0;
 const START_MAX_SECS: f64 = 0.1;
 /// A start from rest reaches at most this many times the sender's speed from its packets, so the
-/// travel a gap hid is run over, not dashed. The `catch-up` setting does not change this bound.
-const START_SPEED_SHARE: f64 = 1.0 + CLOSING_SHARE;
+/// travel a gap hid is run over, not dashed. A start at constant acceleration ends at twice its mean
+/// speed, so at 1.7 a gap whose mean speed is up to 0.85 of the sender's keeps a start of its own;
+/// a lower bound would spread more starts over the whole gap, a crawl where the sender stood.
+const START_SPEED_SHARE: f64 = 1.7;
 /// A pair is a discontinuity, not interpolated, with the pose snapping at its end, when it is
 /// longer than this and lands further than this from where its own velocities carry its start,
 /// `Δs·(v0 + v1)/2`, m. Motion as fast as its velocities say is not cut, across lost deltas too;

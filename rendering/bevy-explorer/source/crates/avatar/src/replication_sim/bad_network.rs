@@ -234,7 +234,7 @@ bad_network_cells! {
     jog_weak_sender: Scenario::jog_start_stop(false), Net::WEAK_SENDER => [];
 
     zigzag_n8: Scenario::zigzag(), Net::N8 => [];
-    zigzag_n10: Scenario::zigzag(), Net::N10 => [CatchUp(1.10)];
+    zigzag_n10: Scenario::zigzag(), Net::N10 => [];
 
     jump_n7: Scenario::jump_running(false), Net::N7 => [CatchUp(1.19)];
     jump_n8: Scenario::jump_running(false), Net::N8 => [];
