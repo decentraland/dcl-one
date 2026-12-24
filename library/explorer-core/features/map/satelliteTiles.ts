@@ -51,7 +51,8 @@ interface SatelliteDetailOptions {
   base: string
   /** The classic source needs its engine reader. A host without one keeps the base chunks. */
   classicReader?: ClassicTileReader | null
-  decodeTile?: (url: string) => Promise<void>
+  /** Loads and decodes an image. An aborted `signal` cancels its request: the view needs the tile no more. */
+  decodeTile?: (url: string, signal: AbortSignal) => Promise<void>
   loadManifest?: (url: string) => Promise<SatelliteManifest | null>
   capacity?: number
 }
@@ -65,10 +66,17 @@ const MANIFEST_REFRESH_MS = 60_000
 // How long the base chunks wait for the manifest before they draw the community's.
 const BASE_DEADLINE_MS = 3_000
 
-async function decodeTile(url: string): Promise<void> {
+async function decodeTile(url: string, signal: AbortSignal): Promise<void> {
   const img = new Image()
   img.src = url
-  await img.decode()
+  // Taking the source off cancels the request, but Chrome then never settles the decode: the abort ends the wait.
+  const stopped = new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => {
+      img.removeAttribute('src')
+      reject(signal.reason)
+    }, { once: true })
+  })
+  await Promise.race([img.decode(), stopped])
 }
 
 async function loadManifest(url: string): Promise<SatelliteManifest | null> {
@@ -103,6 +111,14 @@ interface Loaded {
   tile: TileId
   url: string
   src: string
+}
+
+interface Loading {
+  tile: TileId
+  /** Aborted once the view needs the tile no more. */
+  stop: AbortController
+  /** Waiting for the engine, which cannot drop a read. */
+  reading: boolean
 }
 
 /** Choose once from the selected deployment. A missing JPEG never triggers a request to another tile service. */
@@ -202,10 +218,18 @@ function jpegObjectUrl(base64: string): string {
   return URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
 }
 
+function withAncestors(tiles: readonly TileId[]): Set<string> {
+  const keys = new Set<string>()
+  for (const tile of tiles) {
+    for (let t = tile; t.level >= DETAIL_BASE_LEVEL && !keys.has(tileKey(t)); t = tileParent(t)) keys.add(tileKey(t))
+  }
+  return keys
+}
+
 export class SatelliteDetail {
   private readonly base: string
   private readonly classicReader: ClassicTileReader | null | undefined
-  private readonly decode: (url: string) => Promise<void>
+  private readonly decode: (url: string, signal: AbortSignal) => Promise<void>
   private readonly readManifest: (url: string) => Promise<SatelliteManifest | null>
   private readonly capacity: number
   private manifest: SatelliteManifest | null = null
@@ -215,9 +239,11 @@ export class SatelliteDetail {
   /** One decoded capture per coordinate, least recently drawn first. */
   private readonly cache = new Map<string, Loaded>()
   /** Immutable URLs distinguish overlapping requests for different captures of one tile. */
-  private readonly inFlight = new Set<string>()
+  private readonly inFlight = new Map<string, Loading>()
   private readonly retries = new Map<string, { at: number; delay: number }>()
   private wanted: TileId[] = []
+  /** Keys of the wanted tiles and of the coarser tiles that can cover them while they load. */
+  private needed: ReadonlySet<string> = new Set()
   private snapshot: readonly DetailTile[] = []
   private timer: ReturnType<typeof setTimeout> | null = null
   private readonly listeners = new Set<() => void>()
@@ -243,6 +269,7 @@ export class SatelliteDetail {
   setView(view: DetailView | null): void {
     const active = this.wanted.length > 0
     this.wanted = view == null || this.classicReader === null ? [] : this.plan(view)
+    this.needed = withAncestors(this.wanted)
     if (typeof document !== 'undefined' && active !== (this.wanted.length > 0)) {
       if (active) document.removeEventListener('visibilitychange', this.visibilityChanged)
       else document.addEventListener('visibilitychange', this.visibilityChanged)
@@ -271,9 +298,24 @@ export class SatelliteDetail {
     return path == null ? null : `${this.base}/${path}`
   }
 
+  private needs(tile: TileId, url: string): boolean {
+    return this.needed.has(tileKey(tile)) && this.url(tile) === url
+  }
+
+  /** Drops the loads the view needs no more, so its own tiles do not wait for their places. */
+  private dropStale(): void {
+    for (const [url, loading] of this.inFlight) {
+      // An engine read keeps its place until it answers, so no more than MAX_IN_FLIGHT ever run.
+      if (loading.reading || this.needs(loading.tile, url)) continue
+      this.inFlight.delete(url)
+      loading.stop.abort()
+    }
+  }
+
   private refresh(): void {
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
+    this.dropStale()
     if (this.wanted.length && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const now = Date.now()
     if (this.retries.size) {
@@ -320,34 +362,40 @@ export class SatelliteDetail {
   }
 
   private async load(tile: TileId, url: string): Promise<void> {
-    this.inFlight.add(url)
+    const loading: Loading = { tile, stop: new AbortController(), reading: this.classicReader != null }
+    const { signal } = loading.stop
+    this.inFlight.set(url, loading)
     let src = url
     try {
       if (this.classicReader) {
         const bytes = await this.classicReader(url.slice(this.base.length + 1))
+        loading.reading = false
+        if (!this.needs(tile, url)) return
         if (bytes == null) throw new Error('satellite tile unavailable')
         src = jpegObjectUrl(bytes)
       }
-      await this.decode(src)
+      await this.decode(src, signal)
+      if (signal.aborted) return
       this.retries.delete(url)
-      if (this.wanted.length && this.url(tile) === url) {
-        const key = tileKey(tile)
-        const previous = this.cache.get(key)
-        this.cache.set(key, { tile, url, src })
-        if (previous) this.release(previous.src)
-        src = '' // The cache owns the image now.
-        this.evict()
-      }
+      const key = tileKey(tile)
+      const previous = this.cache.get(key)
+      this.cache.set(key, { tile, url, src })
+      if (previous) this.release(previous.src)
+      src = '' // The cache owns the image now.
+      this.evict()
     } catch {
-      if (this.url(tile) === url) {
+      if (this.needs(tile, url) && !signal.aborted) {
         const previous = this.retries.get(url)
         const delay = previous ? Math.min(MAX_RETRY_MS, previous.delay * 2) : RETRY_MS
         this.retries.set(url, { at: Date.now() + delay, delay })
       }
     } finally {
       this.release(src)
-      this.inFlight.delete(url)
-      this.refresh()
+      // A dropped load has already given its place away, perhaps to a new load of the same tile.
+      if (this.inFlight.get(url) === loading) {
+        this.inFlight.delete(url)
+        this.refresh()
+      }
     }
   }
 

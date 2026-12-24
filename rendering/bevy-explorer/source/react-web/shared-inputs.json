@@ -15311,7 +15311,7 @@
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "0b36956d9f48e2e060251c14fd4bf0da5b80b860e75941009bd8c7ce9c897bd8"
+      "sha256": "3f6679049b4005a5d96f38db31f450e322f56028447efd42ec65f64aefdb45a8"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -15767,7 +15767,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "438f3cb2f998d6b08f0bcef5e2541e3dee8c4993938d7520d92f236ec5cc364d"
+      "sha256": "677ca2d4ef98f6a4685e7cc7d88b911856546cca691a0d40c0654714126d2479"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",
@@ -18571,7 +18571,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "f5a2a67bdfd62e895e1743af907ad64b9654b0546c77d7b3fa7c98babec45ab5"
+      "sha256": "054028f96e465babaf073e01e9ed0b5967ec84ab1a9956c2a4170db224f9cf04"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -18583,7 +18583,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
-      "sha256": "8e0101d8fadc0406e13d07a4ca0dddb5126a4bed6ed37fab0036825d4a92febc"
+      "sha256": "75d7f280babe9ac7feecbd317ef7792f933d0eab610da5214f75d77a55985dd4"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/SceneRestrictions.module.css",
@@ -19779,7 +19779,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
-      "sha256": "c3fe16f8b611d475fac1d474f07347c7fa609a3e0aaec87df004bd0bb50f61ba"
+      "sha256": "1a61b5e312624b982f0b628267bbb9651d6a1c5187d4897257b21f7e8b08ef31"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
@@ -46588,6 +46588,21 @@
     {
       "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
       "to": "library/explorer-core/features/map/mapLayersStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/explorer-core/features/map/mapPeople.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/explorer-core/features/map/mapPeople.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/explorer-core/features/map/mapPeople.ts",
       "kind": "test:runtime"
     },
     {

@@ -10,7 +10,7 @@
 // cost the whole HUD tree. Every moving part (tile layer, arrow, compass badges, pins) derives
 // its transform from --map-yaw / --map-scale / --map-tx / --map-ty / --compass-x / --compass-y,
 // so one write per frame moves all of them. React only re-renders when the tile *set* changes,
-// i.e. on a chunk boundary.
+// i.e. on a chunk boundary; a new view for the satellite detail re-renders its tiles alone.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Kebab, Minus, Plus, showToast } from '../../design'
@@ -27,6 +27,7 @@ import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
 import { navigation } from '@explorer-core/features/map/navigation'
 import type { Vec2 } from '@explorer-core/features/map/mapCoords'
 import { edgePoint, layerRect, mapUnitsToMeters, offMap } from '@explorer-core/features/minimap/minimapLayers'
+import { store } from '@explorer-core/features/map/mapPeople'
 import { nextDetailView, type DetailView } from '@explorer-core/features/map/satelliteTiles'
 import { homeOf, isStandingInHome } from '@explorer-core/features/map/home'
 import { fetchPlaceAt, isEmptyPlace, setPlaceFavorite } from '@explorer-core/features/map/mapApi'
@@ -120,9 +121,9 @@ export const Minimap = memo(function Minimap({
   const donate = useDonate(minimap.donatePlace, { keepWhileAsking: true })
   // Tiles + coords re-render only on a boundary, not per pose sample.
   const [chunks, setChunks] = useState<Chunk[]>([])
-  // What the satellite style shows, for its detail tiles: re-rendered only when the view leaves
-  // the one last reported or needs another level, as the full map's camera reports it.
-  const [detail, setDetail] = useState<DetailView | null>(null)
+  // What the satellite style shows, for its detail tiles: a store, so a view the frame loop
+  // reports re-renders those tiles alone.
+  const [detail] = useState(() => store<DetailView | null>(null))
   const [parcelTile, setParcelTile] = useState(() => parcelTileFor(0, 0))
 
   const surfaceRef = useRef<HTMLDivElement>(null)
@@ -152,11 +153,10 @@ export const Minimap = memo(function Minimap({
   // The detail view lasts while the satellite map shows: shown again (reopened, switched back to,
   // back in Genesis City) it starts from none, so it loads no tiles around where it was before.
   const satelliteShown = open && effectiveStyle === 'satellite'
-  const [detailShown, setDetailShown] = useState(satelliteShown)
-  if (detailShown !== satelliteShown) {
-    setDetailShown(satelliteShown)
-    setDetail(null)
-  }
+  useEffect(() => {
+    if (!satelliteShown) return
+    return () => detail.set(null)
+  }, [satelliteShown, detail])
 
   // Crossing between Genesis City and anywhere else swaps to that realm type's own open/closed
   // preference, so a World opens collapsed without discarding a manual collapse in Genesis.
@@ -256,7 +256,7 @@ export const Minimap = memo(function Minimap({
           const view = nextDetailView(reported, layerRect(here.x, here.y, reach, LAYER_PX_PER_PARCEL), pxPerParcel * layout * (window.devicePixelRatio || 1))
           if (view != null) {
             reported = view
-            setDetail(view)
+            detail.set(view)
           }
         }
       } else if (effectiveStyle === 'parcel') {
@@ -272,7 +272,7 @@ export const Minimap = memo(function Minimap({
       cancelAnimationFrame(raf)
       offScale()
     }
-  }, [pose, rotation, effectiveStyle, open])
+  }, [pose, rotation, effectiveStyle, open, detail])
 
   // Zoom: ease in log space so +/- feels uniform across the range, and only commit (render +
   // persist) at the end — the frames in between ride the RAF loop through zoomRef.

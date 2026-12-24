@@ -11,8 +11,8 @@ const centre = view(around(0, 0, 0.5), 0)
 const centreUrl = (v: string) => `${BASE}/sections/3%2C3/${v}/3/3%2C3.jpg`
 
 function setup(options: { capacity?: number; loadManifest?: () => Promise<SatelliteManifest | null> } = {}) {
-  const requests: { url: string; resolve: () => void; reject: () => void }[] = []
-  const decodeTile = (url: string) => new Promise<void>((resolve, reject) => requests.push({ url, resolve, reject }))
+  const requests: { url: string; signal: AbortSignal; resolve: () => void; reject: () => void }[] = []
+  const decodeTile = (url: string, signal: AbortSignal) => new Promise<void>((resolve, reject) => requests.push({ url, signal, resolve, reject }))
   const loadManifest = vi.fn(options.loadManifest ?? (async () => full('v1')))
   const store = new SatelliteDetail({ base: BASE, decodeTile, loadManifest, capacity: options.capacity })
   return { store, requests, loadManifest }
@@ -343,6 +343,143 @@ describe('SatelliteDetail', () => {
     requests[0].resolve()
     await settle()
     expect(requests).toHaveLength(5)
+  })
+
+  it('starts a new view\'s tiles at once, dropping the loads it does not need', async () => {
+    const { store, requests } = setup()
+    store.setView(view(around(0, 0, 2), 5))
+    await settle()
+    const old = requests.slice()
+    expect(old).toHaveLength(4)
+    // a walk well past the first view, none of whose tiles has arrived
+    store.setView(view(around(40, 40, 2), 5))
+    expect(old.every((r) => r.signal.aborted)).toBe(true)
+    const next = requests.slice(4)
+    expect(next).toHaveLength(4)
+    expect(next.some((r) => r.signal.aborted)).toBe(false)
+    expect(next.some((r) => old.some((o) => o.url === r.url))).toBe(false)
+    // however the dropped loads end, they free no place, draw nothing and are not tried again
+    old[0].resolve()
+    for (const r of old.slice(1)) r.reject()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(requests).toHaveLength(8)
+    expect(store.getSnapshot()).toEqual([])
+    next[0].resolve()
+    await settle()
+    expect(store.getSnapshot().map((t) => t.url)).toEqual([next[0].url])
+    expect(requests).toHaveLength(9)
+    store.setView(null)
+  })
+
+  it('loads a dropped tile again once it is back in view, whenever the dropped load ends', async () => {
+    const { store, requests } = setup()
+    store.setView(centre)
+    await settle()
+    store.setView(view(around(100, -100, 0.5), 0))
+    store.setView(centre)
+    expect(requests.map((r) => r.signal.aborted)).toEqual([true, true, false])
+    expect(requests[2].url).toBe(requests[0].url)
+    requests[0].reject()
+    await settle()
+    // still loading: neither asked for twice nor put off as failed
+    store.setView(centre)
+    expect(requests).toHaveLength(3)
+    requests[2].resolve()
+    await settle()
+    expect(store.getSnapshot().map((t) => t.url)).toEqual([centreUrl('v1')])
+    store.setView(null)
+  })
+
+  it('keeps the loads a new view can still draw, a coarser tile over it included', async () => {
+    const { store, requests } = setup()
+    store.setView(centre)
+    await settle()
+    // zoomed in before the coarse tile arrived
+    store.setView(view(around(0, 0, 0.5), 5))
+    expect(requests[0].signal.aborted).toBe(false)
+    requests[0].resolve()
+    await settle()
+    expect(store.getSnapshot().map((t) => t.url)).toEqual([centreUrl('v1')])
+    // a step to the side keeps the tiles both views show
+    const fine = requests.slice(1)
+    store.setView(view(around(0.25, 0, 0.5), 5))
+    expect(fine.some((r) => r.signal.aborted)).toBe(false)
+    // zoomed back out: a finer tile draws nothing here
+    store.setView(centre)
+    expect(fine.every((r) => r.signal.aborted)).toBe(true)
+    store.setView(null)
+  })
+
+  it('cancels every load when closed', async () => {
+    const { store, requests } = setup()
+    store.setView(view(around(0, 0, 2), 5))
+    await settle()
+    store.setView(null)
+    expect(requests.map((r) => r.signal.aborted)).toEqual([true, true, true, true])
+  })
+
+  it('takes the source off a dropped image, which cancels its request', async () => {
+    const images: { src: string | null }[] = []
+    vi.stubGlobal('Image', class {
+      src: string | null = null
+      constructor() { images.push(this) }
+      removeAttribute(name: string) { if (name === 'src') this.src = null }
+      decode() { return new Promise<void>(() => {}) }
+    })
+    const store = new SatelliteDetail({ base: BASE, loadManifest: async () => full('v1') })
+    store.setView(centre)
+    await settle()
+    expect(images.map((image) => image.src)).toEqual([centreUrl('v1')])
+    store.setView(null)
+    expect(images.map((image) => image.src)).toEqual([null])
+  })
+
+  it('releases the image of an engine tile dropped while it decodes', async () => {
+    const release = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:classic-jpeg'
+      static revokeObjectURL = release
+    })
+    // as in Chrome, whose decode never settles once the source is gone
+    vi.stubGlobal('Image', class {
+      src = ''
+      removeAttribute() {}
+      decode() { return new Promise<void>(() => {}) }
+    })
+    const store = new SatelliteDetail({ base: BASE, classicReader: async () => 'AAAA', loadManifest: async () => full('v1') })
+    store.setView(centre)
+    await settle()
+    expect(release).not.toHaveBeenCalled()
+    store.setView(null)
+    await settle()
+    expect(release).toHaveBeenCalledExactlyOnceWith('blob:classic-jpeg')
+  })
+
+  it('counts a dropped engine read until it answers, then neither decodes nor retries it', async () => {
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:classic-jpeg'
+      static revokeObjectURL = () => {}
+    })
+    const reads: { path: string; answer: (bytes: string | null) => void }[] = []
+    const classicReader = (path: string) => new Promise<string | null>((answer) => reads.push({ path, answer }))
+    const decodeTile = vi.fn(async () => {})
+    const store = new SatelliteDetail({ base: BASE, classicReader, decodeTile, loadManifest: async () => full('v1') })
+    store.setView(view(around(0, 0, 2), 5))
+    await settle()
+    expect(reads).toHaveLength(4)
+    // the engine cannot drop a read, so the new view's first tile takes the place of the first answer
+    store.setView(centre)
+    await settle()
+    expect(reads).toHaveLength(4)
+    reads[0].answer('AAAA')
+    reads[1].answer(null)
+    await settle()
+    expect(decodeTile).not.toHaveBeenCalled()
+    expect(reads.slice(4).map((r) => r.path)).toEqual(['sections/3%2C3/v1/3/3%2C3.ktx2'])
+    reads[4].answer('AAAA')
+    await settle()
+    expect(store.getSnapshot().map((t) => t.level)).toEqual([3])
+    store.setView(null)
   })
 
   it('keeps the previous capture until the replacement JPEG is ready', async () => {
