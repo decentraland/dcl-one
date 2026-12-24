@@ -927,12 +927,30 @@ describe("an email account's cancellation of its own offer", () => {
     const { stored, row } = await offer(bidder);
     serve(bidder, server(stored));
     const { onClose } = open(bidder, shown(row));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded. Refresh to see it as it is now.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm that this is the offer you signed. Refresh to check it again.");
     expect(buttons()).toEqual(["Close", "Close", "Refresh"]);
     expect(screen.queryByRole("button", { name: "Cancel offer" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect([posts, bidder.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should not say that nothing was sent when a cancellation from before a reload may have gone out", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    serve(bidder, stored);
+    open(bidder, row);
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    relay = () => new Response("{}", { status: 504 });
+    fireEvent.click(cancelButton());
+    expect(await screen.findByRole("dialog", { name: /^Check your offer/ })).toBeInTheDocument();
+    cleanup();
+    // A reload: the page keeps nothing of what it sent, and the row now shows another amount.
+    resetCancelledOffersForTests();
+    open(bidder, { ...row, price: MANA(9) });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We couldn't confirm that this is the offer you signed.");
+    expect(alert).not.toHaveTextContent(/nothing was sent/i);
   });
 
   describe("when it is a stored offer in dollars", () => {
@@ -985,7 +1003,7 @@ describe("an email account's cancellation of its own offer", () => {
       const { stored, row } = await dollarOffer(bidder);
       serve(bidder, stored);
       open(bidder, shown(row));
-      expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm that this is the offer you signed. Refresh to check it again.");
       expect([posts, bidder.signed.length]).toEqual([0, 0]);
     });
 
@@ -995,7 +1013,7 @@ describe("an email account's cancellation of its own offer", () => {
       // Signed with the chain's MANA, served naming another address.
       serve(bidder, { ...stored, sent: [{ ...stored.sent[0]!, contractAddress: `0x${"de".padStart(40, "0")}` }] } as Trade);
       open(bidder, row);
-      expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm that this is the offer you signed. Refresh to check it again.");
       expect([posts, bidder.signed.length, bidder.sent.length]).toEqual([0, 0, 0]);
     });
 
@@ -1012,7 +1030,7 @@ describe("an email account's cancellation of its own offer", () => {
       const { stored, row } = await offer(bidder);
       serve(bidder, stored);
       open(bidder, { ...row, priceInUsd: true });
-      expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm that this is the offer you signed. Refresh to check it again.");
       expect([posts, bidder.signed.length]).toEqual([0, 0]);
     });
 
@@ -1068,7 +1086,7 @@ describe("an email account's cancellation of its own offer", () => {
     expect(await screen.findByText("Checking your offer…")).toHaveAttribute("role", "status");
     page.show(<CancelOfferDialog bid={{ ...row, price: MANA(9) }} asset={asset} managed onClose={() => {}} wait={noWait} />);
     release();
-    expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm that this is the offer you signed. Refresh to check it again.");
     expect(screen.queryByRole("button", { name: "Cancel offer" })).toBeNull();
     expect([posts, bidder.signed.length]).toEqual([0, 0]);
   });

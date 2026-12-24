@@ -121,7 +121,7 @@ describe("CancelEthereumOffer", () => {
   ])("should cancel nothing when the trade read has %s than its row", async (_what, served) => {
     fetchTrade.mockResolvedValue(await served());
     await mount();
-    expect(await screen.findByText("This offer changed since this page loaded. Refresh to see it as it is now.")).toBeInTheDocument();
+    expect(await screen.findByText("We couldn't confirm that this is the offer you signed. Refresh to check it again.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("cancel-offer")).not.toBeInTheDocument();
     expect(s.seen.every((purchase) => purchase === null)).toBe(true);

@@ -118,12 +118,13 @@ export class OfferMismatchError extends Error {
 
 /**
  * The signed offer isn't the one its row shows any more (another amount, date, token or signature under the same id), or
- * can't be shown exactly: found while its cancellation is prepared, before anything is confirmed or asked of the wallet.
+ * can't be shown exactly or checked: found while its cancellation is prepared, before anything is confirmed or asked of the
+ * wallet. It doesn't say that nothing was sent: an earlier cancellation may have gone out before the page was reloaded.
  */
 export class OfferChangedError extends Error {
   override name = "OfferChangedError";
   constructor() {
-    super("This offer changed since this page loaded. Refresh to see it as it is now.");
+    super("We couldn't confirm that this is the offer you signed. Refresh to check it again.");
   }
 }
 

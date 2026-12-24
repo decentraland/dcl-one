@@ -516,6 +516,18 @@ describe("List a token for sale: a resale, MANA only", () => {
       nothingSent(wallet);
     });
 
+    it("should say it of each of several listings whose price can't be read", async () => {
+      const wallet = fakeWallet();
+      const trade = await signedAs(wallet, "dollars");
+      const twice: FakeRoute = { method: "GET", path: /^\/v1\/trades\/[^/]+$/, reply: ({ url }) => ({ body: { ok: true, data: { ...trade, id: url.pathname.split("/").at(-1), received: [...trade.received, ...trade.received] } } }) };
+      const order = row(wallet).order!;
+      const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order, { ...order, id: "second", tradeId: "second" }], total: 2 } }) };
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row(wallet)), orders, twice] });
+      const blocked = within(await screen.findByTestId("shop-sell-blocked"));
+      await waitFor(() => expect(blocked.getAllByText("Price unavailable")).toHaveLength(2));
+      nothingSent(wallet);
+    });
+
     it("should wait for the signed listing while the browser is offline, with no price to change", async () => {
       const wallet = fakeWallet();
       const trade = await signedAs(wallet, "dollars");
