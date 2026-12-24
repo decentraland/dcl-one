@@ -701,7 +701,7 @@ describe("CancelOfferDialog", () => {
     };
     const { wallet, locked } = await review({ row: gone });
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so nothing was sent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so there's nothing left to cancel.");
     expect(screen.queryByRole("button", { name: /again/i })).toBeNull();
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });
@@ -1060,7 +1060,7 @@ describe("an email account's cancellation of its own offer", () => {
     const { row } = await offer(bidder);
     serve(bidder, 404);
     open(bidder, row);
-    expect(await screen.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so nothing was sent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so there's nothing left to cancel.");
     expect([posts, bidder.signed.length]).toEqual([0, 0]);
   });
 

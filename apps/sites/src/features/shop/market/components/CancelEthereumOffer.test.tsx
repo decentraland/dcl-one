@@ -130,7 +130,7 @@ describe("CancelEthereumOffer", () => {
   it("should say that the offer isn't open any more when it is gone, and have the pages read it again", async () => {
     fetchTrade.mockRejectedValue(new TradeNotFoundError("trade-1"));
     const { onClose, invalidated } = await mount();
-    expect(await screen.findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
+    expect(await screen.findByText("This offer isn't open any more, so there's nothing left to cancel.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onClose).toHaveBeenCalledOnce();

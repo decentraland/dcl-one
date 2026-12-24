@@ -55,7 +55,7 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
   'offer-unread': "This offer couldn't be read. Nothing was sent.",
   'offer-changed': "We couldn't confirm that this is the offer you signed. Refresh to check it again.",
-  'offer-closed': "This offer isn't open any more, so nothing was sent.",
+  'offer-closed': "This offer isn't open any more, so there's nothing left to cancel.",
   waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.'
 }
 

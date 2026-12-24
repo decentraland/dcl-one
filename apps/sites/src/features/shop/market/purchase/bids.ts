@@ -128,12 +128,15 @@ export class OfferChangedError extends Error {
   }
 }
 
-/** The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. */
+/**
+ * The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. The message is
+ * for who cancels it: it doesn't say that nothing was sent, since an earlier cancellation may have closed it.
+ */
 export class OfferClosedError extends Error {
   override name = "OfferClosedError";
   /** `permissionAnswered`: the wallet signed or sent the Marketplace's permission in this attempt, before the offer ran out. */
   constructor(readonly permissionAnswered = false) {
-    super("This offer isn't open any more, so nothing was sent.");
+    super("This offer isn't open any more, so there's nothing left to cancel.");
   }
 }
 
