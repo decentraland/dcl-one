@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { Destination } from '../../features/session/useEngineSession'
 
 const { host, exitApplication, returnToLobby } = vi.hoisted(() => ({
   host: { native: false },
@@ -29,7 +30,7 @@ afterEach(() => { act(resetPopups); vi.useRealTimers() })
 
 // DOMAIN: the screens that end an entry, Session Ended and Connection Error.
 describe('loading failure', () => {
-  it('gives the first entry a full timeout after a blocking platform ban lifts', async ({ onTestFinished }) => {
+  async function startEntry(dest: Destination) {
     host.native = true
     const { forgetSession, renderHud } = await import('../hudApp')
     onTestFinished(forgetSession)
@@ -39,19 +40,41 @@ describe('loading failure', () => {
     await waitFor(() => expect(h.session().phase).toBe('lobby'))
     await waitFor(() => expect(h.session().login.busy).toBe(false))
     vi.useFakeTimers()
-    act(() => { h.session().pickDestination(null) })
+    act(() => { h.session().pickDestination(dest) })
     expect(h.session().phase).toBe('entering')
+    return h
+  }
+
+  function expectFullTimeout() {
+    act(() => { vi.advanceTimersByTime(LOADING_TIMEOUT_MS - 1) })
+    expect(screen.queryByRole('alertdialog', { name: 'Connection Error' })).toBeNull()
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(screen.getByRole('alertdialog', { name: 'Connection Error' })).toBeVisible()
+  }
+
+  it('gives the first entry a full timeout after a blocking platform ban lifts', async () => {
+    const h = await startEntry(null)
     const ban = (banned: boolean) =>
       h.driver.emit({ kind: 'platformBan', ban: { banned, reason: '', customMessage: null, expiresAt: null } })
     ban(true)
     act(() => { vi.advanceTimersByTime(2 * LOADING_TIMEOUT_MS) })
     expect(screen.queryByRole('alertdialog', { name: 'Connection Error' })).toBeNull()
     ban(false)
+    expectFullTimeout()
+  }, 20_000)
+
+  it('gives the first entry a full timeout after the player submits a World password', async () => {
+    const world = 'secret-garden.dcl.eth'
+    const h = await startEntry({ kind: 'world', realm: world })
     act(() => { vi.advanceTimersByTime(LOADING_TIMEOUT_MS - 1) })
+    h.driver.emit({ kind: 'worldPasswordRequest', world })
+    act(() => { vi.advanceTimersByTime(2 * LOADING_TIMEOUT_MS) })
     expect(screen.queryByRole('alertdialog', { name: 'Connection Error' })).toBeNull()
-    act(() => { vi.advanceTimersByTime(1) })
-    expect(screen.getByRole('alertdialog', { name: 'Connection Error' })).toBeVisible()
-  })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-only' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Enter' }))
+    expect(h.driver.last('worldPasswordResolve')).toEqual({ kind: 'worldPasswordResolve', password: 'test-only' })
+    expectFullTimeout()
+  }, 20_000)
 
   it('Session Ended comes first and only exits, and Escape does not close it', async () => {
     expect(loadingFailure({ sessionEnded: true, loadingTimedOut: true })).toBe('sessionEnded')
