@@ -28,6 +28,7 @@ use super::types::{
 use crate::auth::request::{RequestParts, VerifyOptions};
 use crate::identity::Address;
 use crate::request_auth;
+use crate::shared::query_params::parse_int_js;
 use crate::shared::signed_fetch;
 
 type AppState = Arc<super::State>;
@@ -85,24 +86,6 @@ pub async fn get_status(State(state): State<AppState>) -> Json<JsonValue> {
     }))
 }
 
-/// JS `parseInt(s, 10)`: leading whitespace, a sign, then the longest digit
-/// run (saturating); `None` is NaN.
-fn parse_int(s: &str) -> Option<i64> {
-    let s = s.trim_start();
-    let (negative, rest) = match s.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
-    };
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        return None;
-    }
-    let n = rest.as_bytes()[..digits].iter().fold(0i64, |n, d| {
-        n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
-    });
-    Some(if negative { -n } else { n })
-}
-
 /// Upstream's reading of the query: `onlyUnread` by presence (`?onlyUnread`
 /// and `onlyUnread=false` both filter), `limit` 1-50 else 20, `from` (epoch
 /// ms, inclusive) only when positive; nothing here refuses a request.
@@ -117,10 +100,10 @@ fn list_params(query: Option<&str>) -> (i64, Option<i64>, bool) {
             .map(|(_, v)| v.as_str())
     };
     let limit = get("limit")
-        .and_then(parse_int)
+        .and_then(parse_int_js)
         .filter(|n| (1..=MAX_LIMIT).contains(n))
         .unwrap_or(DEFAULT_LIMIT);
-    let from = get("from").and_then(parse_int).filter(|&n| n > 0);
+    let from = get("from").and_then(parse_int_js).filter(|&n| n > 0);
     (limit, from, get("onlyUnread").is_some())
 }
 
