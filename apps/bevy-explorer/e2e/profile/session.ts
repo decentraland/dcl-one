@@ -377,7 +377,6 @@ export class Session {
     const { client, readable = (text) => text } = this.#tools
     const all = client.messages.all.map((said) => readable(consoleLine(said))).filter((line) => !wanted || wanted.test(line))
     const lines = all.slice(-last)
-    const more = all.length > lines.length ? [`(the last ${lines.length} of ${all.length.toLocaleString('en-US')} lines)`] : []
     // a panic comes with its stack, once for those that are alike
     const stacks = new Set<string>()
     let cut = false
@@ -388,7 +387,15 @@ export class Session {
       cut ||= first!.length > LONGEST_LINE
       return firstLine(line, LONGEST_LINE)
     })
-    return { text: [...more, ...shown, ...(cut ? ['(long lines are cut: --json has them whole)'] : [])].join('\n') || 'no such line', value: lines }
+    // what doesn't fit is left out from the start: the newest lines tell what just happened
+    const kept = shown.slice(-1)
+    let room = MOST_TEXT - 200 - (kept[0]?.length ?? 0)
+    for (const line of shown.slice(0, -1).reverse()) {
+      if ((room -= line.length + 1) < 0) break
+      kept.unshift(line)
+    }
+    const more = all.length > kept.length ? [`(the last ${kept.length.toLocaleString('en-US')} of ${all.length.toLocaleString('en-US')} lines)`] : []
+    return { text: [...more, ...kept, ...(cut ? ['(long lines are cut: --json has them whole)'] : [])].join('\n') || 'no such line', value: lines }
   }
 
   #news(): string[] {

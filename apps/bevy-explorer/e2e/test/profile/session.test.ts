@@ -378,6 +378,16 @@ describe('when a session is open', () => {
       assert.equal((value as string[])[2]!.length > 400, true)
     })
 
+    it('should leave out the oldest lines when not all of them fit', async () => {
+      for (let line = 1; line <= 100; line++) engine.say(`${line} ${'y'.repeat(250)}`, 'log')
+      const { text, value } = await ask({ ask: 'logs', pattern: 'yyy', last: 1_000 })
+      const [, shown] = /^\(the last (\d+) of 100 lines\)\n/.exec(text)!
+      assert.match(text, /: 100 y+$/)
+      assert.equal(text.split('\n').length, Number(shown) + 1)
+      assert.doesNotMatch(text, /cut here/)
+      assert.equal((value as string[]).length, 100)
+    })
+
     it('should refuse a pattern it cannot read', async () => {
       assert.match((await ask({ ask: 'logs', pattern: '(', last: 1 })).text, /the pattern can't be read/)
     })
