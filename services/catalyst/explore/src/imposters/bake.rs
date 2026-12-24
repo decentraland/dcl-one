@@ -1889,6 +1889,7 @@ mod tests {
             let other = zips::stored_zip_bytes(&[
                 (key.spec_member_name(), zips::test_spec(1, k(crc))),
                 (format!("{x},{y}.boimp"), vec![9; 32]),
+                (format!("{x},{y}-floor.boimp"), vec![9; 32]),
             ])
             .unwrap();
             let rel = key.rel();

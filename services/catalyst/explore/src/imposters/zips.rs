@@ -2,8 +2,9 @@
 //! (the tile's key, a JSON number of up to 128 bits) and `version` (the bake
 //! version) must equal those of the request before the archive lands (a bake
 //! that wrote a stale or foreign tile is refused, and the Explorer draws no
-//! tile of another version), and beside it at most the tile's two textures,
-//! `{x},{y}.boimp` and `{x},{y}-floor.boimp`. The Explorer unpacks an archive
+//! tile of another version), and beside it the textures the Explorer draws the
+//! tile with: always its floor, `{x},{y}-floor.boimp`, and `{x},{y}.boimp` when
+//! the spec has an imposter, which can only be the tile's own. The Explorer unpacks an archive
 //! into the one directory it keeps a realm's tiles of a level in, so any other
 //! member could stand in for another tile.
 
@@ -49,6 +50,18 @@ pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
             found.version,
             key.version
         ));
+    }
+    let tile = format!("{},{}", key.tile.x, key.tile.y);
+    if let Some(other) = found.imposters.keys().find(|at| **at != tile) {
+        return Err(anyhow!("the spec has an imposter of {other:?}"));
+    }
+    let [_, volume, floor] = &members;
+    let held = |member: &String| archive.index_for_name(member).is_some();
+    if !held(floor) {
+        return Err(anyhow!("missing zip member {floor}"));
+    }
+    if !found.imposters.is_empty() && !held(volume) {
+        return Err(anyhow!("missing zip member {volume}"));
     }
     Ok(())
 }
@@ -130,7 +143,8 @@ mod tests {
             (unnamed, false),
         ] {
             let name = String::from_utf8_lossy(&spec).into_owned();
-            let zip = stored_zip_bytes(&[(key.spec_member_name(), spec)]).unwrap();
+            let floor = ("0,100-floor.boimp".to_string(), vec![2]);
+            let zip = stored_zip_bytes(&[(key.spec_member_name(), spec), floor]).unwrap();
             assert_eq!(verify_zip(&zip, &key).is_ok(), good, "{name}");
         }
     }
@@ -141,8 +155,9 @@ mod tests {
     fn verify_rejects_members_of_no_tile_or_another() {
         let key = ImposterKey::new(1, 0, 0, 100, KEY).unwrap();
         let spec = (key.spec_member_name(), test_spec(1, KEY));
-        let alone = stored_zip_bytes(std::slice::from_ref(&spec)).unwrap();
-        verify_zip(&alone, &key).unwrap();
+        let floor = ("0,100-floor.boimp".to_string(), vec![2]);
+        let good = stored_zip_bytes(&[spec.clone(), floor.clone()]).unwrap();
+        verify_zip(&good, &key).unwrap();
         for other in [
             "0,101-spec.json",
             "0,101.boimp",
@@ -151,8 +166,47 @@ mod tests {
             "0,100.boimp/",
             "readme.txt",
         ] {
-            let zip = stored_zip_bytes(&[spec.clone(), (other.to_string(), vec![1])]).unwrap();
+            let other_member = (other.to_string(), vec![1]);
+            let zip = stored_zip_bytes(&[spec.clone(), floor.clone(), other_member]).unwrap();
             assert!(verify_zip(&zip, &key).is_err(), "{other}");
+        }
+    }
+
+    /// The Explorer draws every tile's floor, and the volume of one whose spec
+    /// has an imposter.
+    #[test]
+    fn verify_requires_the_textures_the_tile_is_drawn_with() {
+        let key = ImposterKey::new(1, 0, 0, 100, KEY).unwrap();
+        for (imposter, textures, good) in [
+            (None, &["0,100-floor.boimp"][..], true),
+            (None, &[], false),
+            (Some("0,100"), &["0,100-floor.boimp", "0,100.boimp"], true),
+            (Some("0,100"), &["0,100-floor.boimp"], false),
+            (Some("0,100"), &["0,100.boimp"], false),
+            (Some("0,101"), &["0,100-floor.boimp", "0,100.boimp"], false),
+        ] {
+            let shown = dcl_imposter_tiles::SpecImposter {
+                scale: 1.0,
+                region_min: [0.0; 3],
+                region_max: [16.0; 3],
+                overhang: 0.0,
+            };
+            let spec = Spec {
+                version: 1,
+                imposters: imposter
+                    .map(|at| (at.to_string(), shown))
+                    .into_iter()
+                    .collect(),
+                crc: KEY,
+            };
+            let mut members = vec![(key.spec_member_name(), serde_json::to_vec(&spec).unwrap())];
+            members.extend(textures.iter().map(|name| (name.to_string(), vec![1])));
+            let zip = stored_zip_bytes(&members).unwrap();
+            assert_eq!(
+                verify_zip(&zip, &key).is_ok(),
+                good,
+                "{imposter:?} {textures:?}"
+            );
         }
     }
 
