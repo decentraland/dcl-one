@@ -11,6 +11,8 @@
 //! but not counted; a shared realm's is per scene), reads
 //! the size picture and inserts only when the limits hold, in one statement
 //! (`quota_upsert_sql`); the aggregate is the `*_size_idx` index-only range.
+//! A player write also reads the total of its scene or world over all players
+//! (`worlds.player_storage_totals`, kept by triggers) in its transaction.
 //! The current time is a bind.
 //!
 //! Every value read uses the shared database. A read started after a successful
@@ -21,7 +23,7 @@ use crate::shared::casts::len_i64;
 use crate::shared::now_utc;
 use std::sync::Arc;
 
-use sqlx::{PgExecutor, PgPool, Row};
+use sqlx::{PgConnection, PgExecutor, PgPool, Row};
 
 use crate::comms::world_identity::SceneNamespace;
 use crate::shared::identity::Address;
@@ -95,7 +97,7 @@ pub(crate) fn quota_lock_key(namespace: &str, ns: &SceneNamespace, player: Optio
 fn quota_upsert_sql(size_info: String, guarded_insert: &str) -> String {
     format!(
         "WITH info AS ({size_info}), ins AS ({guarded_insert} RETURNING 1)
-         SELECT info.existing, info.total, EXISTS (SELECT 1 FROM ins) AS inserted FROM info"
+         SELECT info.existing, info.total, info.held, EXISTS (SELECT 1 FROM ins) AS inserted FROM info"
     )
 }
 
@@ -121,27 +123,56 @@ fn quota_outcome(
 }
 
 /// `$1` realm, `$2` scene namespace, `$3` the key being written (its current
-/// size is credited back). A world's total spans its non-retired scopes; a
-/// shared realm's is the one scene namespace. Legacy scopes without an
-/// identity still count, except the parked `world` bucket once that world
-/// has an active identity. Neither exclusion deletes or reassigns bytes.
+/// size is credited back; `held` says whether it exists).
 fn size_info_sql(table: &str, ns: &SceneNamespace, extra_where: &str) -> String {
-    let mut sql = format!(
+    format!(
         "SELECT COALESCE(MAX(value_size) FILTER (WHERE scene_namespace = $2 AND key = $3), 0)::bigint AS existing,
-                COALESCE(SUM(value_size), 0)::bigint AS total
-         FROM worlds.{table} WHERE realm = $1{extra_where}"
-    );
+                COALESCE(SUM(value_size), 0)::bigint AS total,
+                COUNT(*) FILTER (WHERE scene_namespace = $2 AND key = $3) > 0 AS held
+         FROM worlds.{table} WHERE realm = $1{extra_where}{}",
+        counted_scopes(table, ns)
+    )
+}
+
+/// The rows of `$1` a total spans: a world's non-retired scopes, or a shared
+/// realm's one scene namespace `$2`. Legacy scopes without an identity still
+/// count, except the parked `world` bucket once that world has an active
+/// identity. Neither exclusion deletes or reassigns bytes.
+fn counted_scopes(table: &str, ns: &SceneNamespace) -> String {
     if ns.is_shared_realm() {
-        sql.push_str(" AND scene_namespace = $2");
-    } else {
-        sql.push_str(&format!(
-            " AND NOT EXISTS (SELECT 1 FROM explore.world_scene_place i \
-             WHERE i.world_name = $1 AND NOT i.active AND i.identity::text = worlds.{table}.scene_namespace) \
-             AND (scene_namespace <> 'world' OR NOT EXISTS ( \
-               SELECT 1 FROM explore.world_scene_place i WHERE i.world_name = $1 AND i.active))"
-        ));
+        return " AND scene_namespace = $2".into();
     }
-    sql
+    format!(
+        " AND NOT EXISTS (SELECT 1 FROM explore.world_scene_place i \
+         WHERE i.world_name = $1 AND NOT i.active AND i.identity::text = worlds.{table}.scene_namespace) \
+         AND (scene_namespace <> 'world' OR NOT EXISTS ( \
+           SELECT 1 FROM explore.world_scene_place i WHERE i.world_name = $1 AND i.active))"
+    )
+}
+
+/// Refuses this transaction's write when the keys and values of all players pass
+/// `max`. Writes under way at once do not see each other, so together they can
+/// pass it by their own size.
+async fn check_players_total(
+    conn: &mut PgConnection,
+    ns: &SceneNamespace,
+    max: i64,
+) -> Result<(), ApiError> {
+    let sql = format!(
+        "SELECT COALESCE(SUM(bytes), 0)::bigint FROM worlds.player_storage_totals WHERE realm = $1{}",
+        counted_scopes("player_storage_totals", ns)
+    );
+    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(ns.realm());
+    if ns.is_shared_realm() {
+        query = query.bind(ns.scene_namespace());
+    }
+    let total: i64 = query.fetch_one(conn).await?;
+    if total > max {
+        return Err(ApiError::bad_request(format!(
+            "Player storage of all players would exceed the maximum allowed for the scene ({max} bytes). Delete existing data to free up space"
+        )));
+    }
+    Ok(())
 }
 
 pub fn check_limits(
@@ -310,6 +341,8 @@ impl Store {
         Ok(Some(value))
     }
 
+    /// `players_max` bounds what all players keep in the scene or world. Past
+    /// it, a write that adds no bytes still passes.
     pub async fn player_upsert_with_quota(
         &self,
         ns: &SceneNamespace,
@@ -317,6 +350,7 @@ impl Store {
         key: &str,
         serialized: &str,
         limits: NamespaceLimits,
+        players_max: i64,
     ) -> Result<(), ApiError> {
         let size = value_size_bytes(serialized);
         let mut tx = self.pool.begin().await?;
@@ -345,6 +379,9 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         quota_outcome(&row, size, limits)?;
+        if !row.get::<bool, _>("held") || size > row.get("existing") {
+            check_players_total(&mut tx, ns, players_max).await?;
+        }
         tx.commit().await?;
         Ok(())
     }

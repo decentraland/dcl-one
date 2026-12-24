@@ -2579,6 +2579,49 @@ read. The `STORAGE_CACHE_*` configuration keys remain accepted for rolling
 configuration compatibility but do not enable a value cache. Environment values,
 listings and scope authorization retain their own existing SQL contracts.
 
+Player storage has three limits: a value (`PLAYER_STORAGE_MAX_VALUE_SIZE_BYTES`,
+100 KiB), one player's values in a scene or World
+(`PLAYER_STORAGE_MAX_TOTAL_SIZE_BYTES`, 1 MiB) and the keys and values of all
+players in one Genesis City scene or World
+(`PLAYER_STORAGE_MAX_SCENE_TOTAL_SIZE_BYTES`, 1 GiB). The last one reads
+`worlds.player_storage_totals`: the sum of `octet_length(key) + value_size`, in
+one row per (`realm`, `scene_namespace`, `player_digit`), the last digit of the
+player address.
+
+- Writers: statement triggers on `worlds.player_storage`
+  (`worlds.count_player_storage`), in the writer's transaction, so the storage
+  routes, a replica of an earlier version, the TS import and an operator's SQL
+  all keep it. A statement that changes no size writes no total. `TRUNCATE`
+  clears it. A total stays at zero after its last value is deleted.
+- Check: a player write that adds bytes reads the total after its upsert, in
+  the same transaction, and answers 400 past the limit. A write that adds none,
+  a delete and a read always pass, so a scene already over it can shrink.
+- Concurrency: writes that change a size of the same row commit one after
+  another. Sixteen rows a scene keep players writing at once from waiting for
+  one row ([measurements](METRICS.md#player-storage-totals-2026-12-23)). Writes
+  under way at once do not see each other, so together they can pass the limit
+  by their own size. An import batch holds the rows of its scenes until it
+  commits.
+- A World's total leaves out the same scopes as its other quotas: retired
+  identities, and the parked `world` rows once the World has an active one. No
+  route reaches those rows, so the World could not free them. They stay stored
+  and uncounted.
+- The object pass creates the table, the function and the triggers, then seeds
+  the totals. `CREATE TRIGGER` holds player writes until the migration commits.
+  It never compares bodies: a change to the function, or to a trigger's events
+  or transition tables, needs a numbered step.
+- Repair, after a load that ran with the triggers disabled:
+
+```sql
+BEGIN;
+LOCK TABLE worlds.player_storage IN SHARE ROW EXCLUSIVE MODE;
+DELETE FROM worlds.player_storage_totals;
+INSERT INTO worlds.player_storage_totals (realm, scene_namespace, player_digit, bytes)
+SELECT realm, scene_namespace, right(player_address, 1), sum(octet_length(key) + value_size)
+FROM worlds.player_storage GROUP BY 1, 2, 3;
+COMMIT;
+```
+
 Permission-source outages deliberately return 503 instead of upstream's 401,
 without granting access. Transient permission/RPC outages carry
 `Retry-After: 1`. The header is a minimum retry delay, not a promise
@@ -2614,7 +2657,8 @@ concurrency cap answers every export 429, a zero timeout or size cap aborts
 every stream, and a timeout too large to represent sets no deadline.
 Optional selections are
 `key = ANY` / `player_address = ANY` filters on that prefix. Not measured:
-a scene at its quota (10 MB world plus 1 MB per player).
+a scene at its quota (10 MB world, plus 1 MB per player up to 1 GB for all of
+them).
 
 Scene-host storage requests sign the pathname, allowing `Storage.getValues`
 listing queries. Verification still binds the method and declared storage mount;

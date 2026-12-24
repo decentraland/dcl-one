@@ -309,6 +309,15 @@ pub struct WorldsConfig {
     )]
     pub player_storage_max_total_size_bytes: i64,
 
+    /// The keys and values all players may keep in one Genesis City scene or
+    /// World. A write that adds bytes past it is refused.
+    #[arg(
+        long,
+        env = "PLAYER_STORAGE_MAX_SCENE_TOTAL_SIZE_BYTES",
+        default_value_t = 1_073_741_824
+    )]
+    pub player_storage_max_scene_total_size_bytes: i64,
+
     /// `POST /world-storage/exports` running at once per scene, per process.
     #[arg(long, env = "EXPORT_MAX_CONCURRENT_PER_SCENE", default_value_t = 1)]
     pub export_max_concurrent_per_scene: u64,
@@ -1074,6 +1083,10 @@ mod tests {
                 c.worlds.player_storage_max_total_size_bytes
             ),
             (102_400, 1_048_576)
+        );
+        assert_eq!(
+            c.worlds.player_storage_max_scene_total_size_bytes,
+            1_073_741_824
         );
         assert_eq!(
             (

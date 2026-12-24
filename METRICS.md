@@ -3842,6 +3842,18 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
 - Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
 
+## Player storage totals (2026-12-23)
+
+The rows of `worlds.player_storage_totals` for one Genesis City scene. PostgreSQL 18 in a container with `fsync` and `synchronous_commit` on; 5,000 players with five keys each; pgbench runs the lock, upsert, total and commit of a player write, 8 seconds a run. The three layouts ran in turn, twice, on a machine that was also building.
+
+| Totals | 50 clients, writes/s | 1 client, writes/s |
+| --- | ---: | ---: |
+| none | 4,742 and 2,463 | 254 and 304 |
+| one row a scene | 289 and 348 | 207 and 315 |
+| 16 rows a scene, by the last digit of the player address (as built) | 1,692 and 2,998 | 152 and 243 |
+
+With one row, every write of the scene waits for the previous commit. After the runs the stored total was that of a recount.
+
 ## Connector and index observations
 
 The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.

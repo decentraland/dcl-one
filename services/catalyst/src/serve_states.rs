@@ -316,6 +316,9 @@ pub(super) async fn worlds_states(
             world_max_total_size_bytes: config.worlds.world_storage_max_total_size_bytes,
             player_max_value_size_bytes: config.worlds.player_storage_max_value_size_bytes,
             player_max_total_size_bytes: config.worlds.player_storage_max_total_size_bytes,
+            player_scene_max_total_size_bytes: config
+                .worlds
+                .player_storage_max_scene_total_size_bytes,
             export_max_concurrent_per_scene: config.worlds.export_max_concurrent_per_scene,
             export_max_concurrent_per_pod: config.worlds.export_max_concurrent_per_pod,
             export_scene_cooldown_seconds: config.worlds.export_scene_cooldown_seconds,

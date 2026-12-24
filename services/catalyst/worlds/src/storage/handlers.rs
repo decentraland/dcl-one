@@ -531,6 +531,7 @@ pub async fn player_upsert(
             &key,
             &serialized,
             state.settings.player_limits,
+            state.settings.player_scene_max_total_size_bytes,
         )
         .await?;
     Ok(raw_value_response(&serialized))

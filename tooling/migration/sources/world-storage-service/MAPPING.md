@@ -39,7 +39,9 @@ overwritten.
 
 - `world_storage` and `player_storage`: `value` and `value_size` are copied.
   Player addresses are lowercased; a row whose player is not an address is
-  skipped.
+  skipped. Triggers keep `worlds.player_storage_totals` for the rows each load
+  and reconcile writes. The import applies no storage limit, so an imported
+  scene can stand over the node's.
 - `env_variables`: `value_enc` is copied byte for byte. Upstream and the node
   use the same AES-256-GCM layout (`0x01 || 12-byte IV || ciphertext ||
   16-byte tag`, no AAD). The node must therefore run with upstream's

@@ -2922,6 +2922,16 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
     def world_rows(self, tgt):
         return self.sql(tgt, "SELECT realm, scene_namespace, key FROM worlds.world_storage ORDER BY 1, 2, 3;\n").splitlines()
 
+    def player_totals(self, tgt):
+        """The stored bytes per scene, once they are those of a recount."""
+        stored, counted = (self.sql(tgt, q).splitlines() for q in (
+            "SELECT realm, scene_namespace, sum(bytes) FROM worlds.player_storage_totals "
+            "GROUP BY 1, 2 HAVING sum(bytes) <> 0 ORDER BY 1, 2;\n",
+            "SELECT realm, scene_namespace, sum(octet_length(key) + value_size) FROM worlds.player_storage "
+            "GROUP BY 1, 2 ORDER BY 1, 2;\n"))
+        self.assertEqual(stored, counted)
+        return stored
+
     def test_when_importing_genesis_storage_it_should_scope_it_by_the_effective_base(self):
         _, tgt = self.wss_dbs()
         code, out = self.migrate('run', 'world-storage-service', sources_dir=migrate.SOURCES)
@@ -2932,6 +2942,7 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             f'w.dcl.eth\t{self.WORLD_PLACE}\te', f'w.dcl.eth\t{self.WORLD_PLACE}\tedited'])
         self.assertEqual(self.sql(tgt, 'SELECT scene_namespace, player_address FROM worlds.player_storage ORDER BY 2;\n')
                          .splitlines(), [f'0,3\t0x{"a" * 40}', f'0,3\t0x{"b" * 40}'])
+        self.assertEqual(self.player_totals(tgt), ['main\t0,3\t4'])
         self.assertEqual(self.sql(tgt, 'SELECT scene_namespace, key FROM worlds.env_variables ORDER BY 2;\n')
                          .splitlines(), ['1,2\tGONE', '1,2\tK'])
 
@@ -2952,6 +2963,7 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             'main\t0,3\ta', 'main\t0,3\tnative', 'main\t1,2\tb', 'main\t19,20\tc',
             f'w.dcl.eth\t{self.WORLD_PLACE}\te', f'w.dcl.eth\t{self.WORLD_PLACE}\tedited'])
         self.assertEqual(self.sql(tgt, 'SELECT player_address FROM worlds.player_storage;\n').split(), [f'0x{"b" * 40}'])
+        self.assertEqual(self.player_totals(tgt), ['main\t0,3\t2'])
         self.assertEqual(self.sql(tgt, 'SELECT key FROM worlds.env_variables;\n').split(), ['K'])
         self.assertEqual(self.count(tgt, 'dcl_migration.wss_world_storage_loaded'), 4)
 

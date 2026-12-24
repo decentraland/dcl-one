@@ -122,6 +122,7 @@ pub struct RawSettings {
     /// `PLAYER_STORAGE_MAX_VALUE_SIZE_BYTES` (102400) / `PLAYER_STORAGE_MAX_TOTAL_SIZE_BYTES` (1048576).
     pub player_max_value_size_bytes: i64,
     pub player_max_total_size_bytes: i64,
+    pub player_scene_max_total_size_bytes: i64,
     /// `EXPORT_MAX_CONCURRENT_PER_SCENE` (1), `EXPORT_MAX_CONCURRENT_PER_POD`
     /// (5, per process), `EXPORT_SCENE_COOLDOWN_SECONDS` (10),
     /// `EXPORT_TIMEOUT_SECONDS` (120, from admission), `EXPORT_MAX_SIZE_BYTES`
@@ -158,6 +159,7 @@ impl RawSettings {
             world_max_total_size_bytes: 10_485_760,
             player_max_value_size_bytes: 102_400,
             player_max_total_size_bytes: 1_048_576,
+            player_scene_max_total_size_bytes: 1_073_741_824,
             export_max_concurrent_per_scene: 1,
             export_max_concurrent_per_pod: 5,
             export_scene_cooldown_seconds: 10,
@@ -177,6 +179,8 @@ pub struct Settings {
     pub env_limits: NamespaceLimits,
     pub world_limits: NamespaceLimits,
     pub player_limits: NamespaceLimits,
+    /// The bytes all players may keep in one Genesis City scene or World.
+    pub player_scene_max_total_size_bytes: i64,
     pub export: ExportSettings,
 }
 
@@ -193,6 +197,10 @@ impl std::fmt::Debug for Settings {
             .field("env_limits", &self.env_limits)
             .field("world_limits", &self.world_limits)
             .field("player_limits", &self.player_limits)
+            .field(
+                "player_scene_max_total_size_bytes",
+                &self.player_scene_max_total_size_bytes,
+            )
             .field("export", &self.export)
             .finish()
     }
@@ -282,6 +290,10 @@ impl Settings {
                     raw.player_max_total_size_bytes,
                 )?,
             },
+            player_scene_max_total_size_bytes: positive(
+                "PLAYER_STORAGE_MAX_SCENE_TOTAL_SIZE_BYTES",
+                raw.player_scene_max_total_size_bytes,
+            )?,
             export: ExportSettings {
                 max_concurrent_per_scene: usize::try_from(raw.export_max_concurrent_per_scene)
                     .unwrap_or(usize::MAX),
@@ -1461,6 +1473,7 @@ mod scene_context_tests {
                 max_total_size_bytes: 1_048_576
             }
         );
+        assert_eq!(s.player_scene_max_total_size_bytes, 1_073_741_824);
         assert_eq!(s.export, ExportSettings::default());
 
         let mut raw = keyed();
@@ -1485,6 +1498,9 @@ mod scene_context_tests {
         assert!(Settings::resolve(raw.clone()).is_err());
         raw.authorized_addresses.clear();
         raw.world_max_total_size_bytes = 0;
+        assert!(Settings::resolve(raw.clone()).is_err());
+        raw.world_max_total_size_bytes = 1;
+        raw.player_scene_max_total_size_bytes = 0;
         assert!(Settings::resolve(raw).is_err());
     }
 

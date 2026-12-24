@@ -833,6 +833,12 @@ access.
   The retired scenes' rows are kept as a safety copy: no undeploy,
   redeploy, world deletion, sweep or mirror deletes them, and the clear
   routes reach only the active scene the request resolves to.
+- **Total of all players.** The keys and values of all players in one
+  Genesis City scene, or in the active scenes and legacy scopes of one
+  World, are limited to `PLAYER_STORAGE_MAX_SCENE_TOTAL_SIZE_BYTES` (1 GiB).
+  A write that adds bytes past it answers 400; reads, deletes and overwrites
+  that add none always pass. The `/usage` routes don't show it. Upstream
+  limits each value and each player only.
 - **Collaborators.** No deployment consumer (upstream's SQS queue of
   world and catalyst deployments) maintains a collaborator table:
   `GET /collaborator` and the collaborator grant read the active

@@ -399,7 +399,7 @@ async fn player_single_key_reads_committed_external_writes() {
     let store = Store::new(pool.clone(), cache_cfg(true));
 
     store
-        .player_upsert_with_quota(&scope, &player, "k", &ser(&json!("v1")), LIMITS)
+        .player_upsert_with_quota(&scope, &player, "k", &ser(&json!("v1")), LIMITS, i64::MAX)
         .await
         .unwrap();
     let first = store
@@ -421,7 +421,7 @@ async fn player_single_key_reads_committed_external_writes() {
     );
 
     store
-        .player_upsert_with_quota(&scope, &player, "k", &ser(&json!("v2")), LIMITS)
+        .player_upsert_with_quota(&scope, &player, "k", &ser(&json!("v2")), LIMITS, i64::MAX)
         .await
         .unwrap();
     let after_write = store
@@ -468,7 +468,14 @@ async fn delete_all_paths_invalidate_their_scope() {
 
     for player in [&a, &b] {
         store
-            .player_upsert_with_quota(&scope, player, "k", &ser(&json!(player.as_str())), LIMITS)
+            .player_upsert_with_quota(
+                &scope,
+                player,
+                "k",
+                &ser(&json!(player.as_str())),
+                LIMITS,
+                i64::MAX,
+            )
             .await
             .unwrap();
         store.player_get(&scope, player, "k").await.unwrap();
@@ -501,7 +508,7 @@ async fn delete_all_paths_invalidate_their_scope() {
     );
 
     store
-        .player_upsert_with_quota(&scope, &b, "k", "1", LIMITS)
+        .player_upsert_with_quota(&scope, &b, "k", "1", LIMITS, i64::MAX)
         .await
         .unwrap();
     store.player_delete_all(&scope).await.unwrap();
@@ -576,7 +583,7 @@ async fn list_page_splices_row_text_verbatim() {
             .await
             .unwrap();
         store
-            .player_upsert_with_quota(&scope, &player, key, &ser(v), LIMITS)
+            .player_upsert_with_quota(&scope, &player, key, &ser(v), LIMITS, i64::MAX)
             .await
             .unwrap();
     }
@@ -629,7 +636,7 @@ async fn paged_lists_carry_an_exact_total_in_one_statement() {
             .await
             .unwrap();
         store
-            .player_upsert_with_quota(&scope, &a, key, "1", LIMITS)
+            .player_upsert_with_quota(&scope, &a, key, "1", LIMITS, i64::MAX)
             .await
             .unwrap();
         store
@@ -638,7 +645,7 @@ async fn paged_lists_carry_an_exact_total_in_one_statement() {
             .unwrap();
     }
     store
-        .player_upsert_with_quota(&scope, &b, "z", "1", LIMITS)
+        .player_upsert_with_quota(&scope, &b, "z", "1", LIMITS, i64::MAX)
         .await
         .unwrap();
 
@@ -745,16 +752,16 @@ async fn quota_upsert_refuses_over_limit_writes_in_place() {
     assert_eq!(store.world_size_info(&scope).await.unwrap().total_size, 12);
 
     store
-        .player_upsert_with_quota(&scope, &a, "k", "12345678", tight)
+        .player_upsert_with_quota(&scope, &a, "k", "12345678", tight, i64::MAX)
         .await
         .unwrap();
     let err = store
-        .player_upsert_with_quota(&scope, &a, "k2", "12345", tight)
+        .player_upsert_with_quota(&scope, &a, "k2", "12345", tight, i64::MAX)
         .await
         .unwrap_err();
     assert!(err.to_string().contains("would exceed"), "{err}");
     store
-        .player_upsert_with_quota(&scope, &b, "k", "12345678", tight)
+        .player_upsert_with_quota(&scope, &b, "k", "12345678", tight, i64::MAX)
         .await
         .unwrap();
     assert_eq!(
@@ -801,7 +808,7 @@ async fn scenes_and_players_are_isolated_by_namespace() {
         .await
         .unwrap();
     store
-        .player_upsert_with_quota(&scene_a, &p1, "k", "\"p1\"", LIMITS)
+        .player_upsert_with_quota(&scene_a, &p1, "k", "\"p1\"", LIMITS, i64::MAX)
         .await
         .unwrap();
 
@@ -867,7 +874,7 @@ async fn scenes_and_players_are_isolated_by_namespace() {
         .await
         .unwrap();
     store
-        .player_upsert_with_quota(&scene_b, &p1, "k", "\"p1b\"", LIMITS)
+        .player_upsert_with_quota(&scene_b, &p1, "k", "\"p1b\"", LIMITS, i64::MAX)
         .await
         .unwrap();
     store.world_delete_all(&scene_a).await.unwrap();
@@ -1037,7 +1044,7 @@ async fn parked_legacy_storage_survives_migration_without_blocking_the_first_red
         .await
         .unwrap();
     store
-        .player_upsert_with_quota(&scene, &player, "k", "654321", limits)
+        .player_upsert_with_quota(&scene, &player, "k", "654321", limits, i64::MAX)
         .await
         .unwrap();
     store
@@ -1070,6 +1077,125 @@ async fn parked_legacy_storage_survives_migration_without_blocking_the_first_red
     .unwrap();
 }
 
+/// The scope's total as the triggers keep it, and a recount.
+async fn player_totals(pool: &PgPool, scope: &SceneNamespace) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT COALESCE(SUM(bytes), 0)::bigint FROM worlds.player_storage_totals \
+                 WHERE realm = $1 AND scene_namespace = $2), \
+                (SELECT COALESCE(SUM(octet_length(key) + value_size), 0)::bigint FROM worlds.player_storage \
+                 WHERE realm = $1 AND scene_namespace = $2)",
+    )
+    .bind(scope.realm())
+    .bind(scope.scene_namespace())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_scene_has_one_total_over_all_its_players() {
+    let Some(pool) = scratch().await else { return };
+    let store = Store::new(pool.clone(), cache_cfg(false));
+    let scope = ns("main", "149,-17");
+    let (a, b, c) = (address(), address(), address());
+    // Two values of 8 bytes under one-byte keys: 18 of 20 bytes.
+    for player in [&a, &b] {
+        store
+            .player_upsert_with_quota(&scope, player, "k", "12345678", LIMITS, 20)
+            .await
+            .unwrap();
+    }
+    let refused = store
+        .player_upsert_with_quota(&scope, &c, "key", "1", LIMITS, 20)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("(20 bytes)"), "{refused}");
+    assert!(store.player_get(&scope, &c, "key").await.unwrap().is_none());
+    assert_eq!(player_totals(&pool, &scope).await, (18, 18));
+
+    // A scene past its total still reads, replaces without growing and deletes.
+    let grown = store
+        .player_upsert_with_quota(&scope, &a, "k", "123456789", LIMITS, 4)
+        .await
+        .unwrap_err();
+    assert!(grown.to_string().contains("(4 bytes)"), "{grown}");
+    for value in ["87654321", "1234"] {
+        store
+            .player_upsert_with_quota(&scope, &a, "k", value, LIMITS, 4)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.player_get(&scope, &a, "k").await.unwrap().as_deref(),
+        Some("1234")
+    );
+    store.player_delete(&scope, &b, "k").await.unwrap();
+    assert_eq!(player_totals(&pool, &scope).await, (5, 5));
+    store
+        .player_upsert_with_quota(&scope, &c, "k", "12345678", LIMITS, 20)
+        .await
+        .unwrap();
+    store
+        .player_delete_all_for_player(&scope, &c)
+        .await
+        .unwrap();
+    store.player_delete_all(&scope).await.unwrap();
+    assert_eq!(player_totals(&pool, &scope).await, (0, 0));
+}
+
+#[tokio::test]
+async fn a_worlds_player_total_spans_its_active_scenes() {
+    let Some(pool) = scratch().await else { return };
+    let (world, _) = seed_owned_world(&pool).await;
+    let store = Store::new(pool.clone(), cache_cfg(false));
+    seed_scene(
+        &pool,
+        &world,
+        "bafkrei-second",
+        &["5,5"],
+        Some("5,5"),
+        false,
+    )
+    .await;
+    let first = scene_ns(&pool, &world, "0,0").await;
+    let second = scene_ns(&pool, &world, "5,5").await;
+    let (a, b) = (address(), address());
+    store
+        .player_upsert_with_quota(&first, &a, "k", "12345678", LIMITS, 12)
+        .await
+        .unwrap();
+    store
+        .player_upsert_with_quota(&second, &b, "k", "12345678", LIMITS, 12)
+        .await
+        .unwrap_err();
+    // What a retired scene left behind is kept and no longer counted.
+    delete_scene(&pool, &world, SCENE_ID).await;
+    store
+        .player_upsert_with_quota(&second, &b, "k", "12345678", LIMITS, 12)
+        .await
+        .unwrap();
+    assert_eq!(player_totals(&pool, &first).await, (9, 9));
+}
+
+/// Players writing at once keep the total exact, and the next one is held to it.
+#[tokio::test]
+async fn concurrent_players_keep_the_scenes_total() {
+    let Some(pool) = scratch().await else { return };
+    let store = Store::new(pool.clone(), cache_cfg(false));
+    let scope = ns("main", "148,-17");
+    let players: Vec<Address> = (0..40).map(|_| address()).collect();
+    futures::future::try_join_all(players.iter().map(|player| {
+        store.player_upsert_with_quota(&scope, player, "k", "123456789", LIMITS, i64::MAX)
+    }))
+    .await
+    .unwrap();
+    assert_eq!(player_totals(&pool, &scope).await, (400, 400));
+    store
+        .player_upsert_with_quota(&scope, &address(), "k", "1", LIMITS, 400)
+        .await
+        .unwrap_err();
+}
+
 /// Retiring a scope preserves its bytes without exhausting the next scene's
 /// world/player/env quotas; a replacement never inherits another scope.
 #[tokio::test]
@@ -1088,7 +1214,7 @@ async fn undeployed_storage_is_retained_but_does_not_consume_the_redeployment_qu
         .await
         .unwrap();
     store
-        .player_upsert_with_quota(&old, &player, "k", "12345678", limits)
+        .player_upsert_with_quota(&old, &player, "k", "12345678", limits, i64::MAX)
         .await
         .unwrap();
     store
@@ -1131,7 +1257,7 @@ async fn undeployed_storage_is_retained_but_does_not_consume_the_redeployment_qu
         .await
         .unwrap();
     store
-        .player_upsert_with_quota(&new, &player, "k", "12345678", limits)
+        .player_upsert_with_quota(&new, &player, "k", "12345678", limits, i64::MAX)
         .await
         .unwrap();
     store
@@ -5245,7 +5371,14 @@ async fn exports_stream_world_then_player_rows_gzipped_and_never_env() {
         for key in ["k1", "k2"] {
             state
                 .store
-                .player_upsert_with_quota(&scope, p, key, &ser(&json!({ "p": key })), LIMITS)
+                .player_upsert_with_quota(
+                    &scope,
+                    p,
+                    key,
+                    &ser(&json!({ "p": key })),
+                    LIMITS,
+                    i64::MAX,
+                )
                 .await
                 .unwrap();
         }
@@ -6017,7 +6150,7 @@ async fn independent_storage_replicas_observe_writes_deletes_and_scope_clears() 
             .await
             .unwrap();
         writer
-            .player_upsert_with_quota(&scope, &player, "k", value, LIMITS)
+            .player_upsert_with_quota(&scope, &player, "k", value, LIMITS, i64::MAX)
             .await
             .unwrap();
         assert_eq!(
@@ -6058,7 +6191,7 @@ async fn independent_storage_replicas_observe_writes_deletes_and_scope_clears() 
             .unwrap();
         for who in [&player, &stranger] {
             writer
-                .player_upsert_with_quota(&scope, who, key, "3", LIMITS)
+                .player_upsert_with_quota(&scope, who, key, "3", LIMITS, i64::MAX)
                 .await
                 .unwrap();
             assert!(reader.player_get(&scope, who, key).await.unwrap().is_some());
