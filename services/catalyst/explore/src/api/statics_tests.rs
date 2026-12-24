@@ -31,6 +31,8 @@ struct Stub {
     /// tokenURI answer per token id hex (eth_call data suffix)
     token_uris: Mutex<HashMap<String, String>>,
     rpc_down: Mutex<bool>,
+    /// Holds every /rpc answer until it is closed.
+    rpc_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     metadata: Mutex<HashMap<String, Value>>,
     /// fallback answer per token id
     fallback: Mutex<HashMap<String, (u16, Value)>>,
@@ -83,6 +85,10 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
         };
     }
     if path == "/rpc" && method == axum::http::Method::POST {
+        let gate = stub.rpc_gate.lock().clone();
+        if let Some(gate) = gate {
+            let _ = gate.acquire().await;
+        }
         if *stub.rpc_down.lock() {
             return StatusCode::BAD_GATEWAY.into_response();
         }
@@ -1161,7 +1167,7 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let token = (alloy_primitives::U256::from(3u8) << 216) | alloy_primitives::U256::from(12u8);
+    let token = (alloy_primitives::U256::from(3u8) << 216) | alloy_primitives::U256::from(1u8);
     let (status, _, body) = call(
         &app,
         &format!("/opensea/api/v2/chain/matic/contract/{CONTRACT}/nfts/{token}"),
@@ -1178,7 +1184,7 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     assert_eq!(
         v["nft"]["metadata_url"],
         format!(
-            "https://peer.decentraland.org/lambdas/collections/standard/erc721/137/{CONTRACT}/3/12"
+            "https://peer.decentraland.org/lambdas/collections/standard/erc721/137/{CONTRACT}/3/1"
         )
     );
     assert_eq!(
@@ -1192,6 +1198,213 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
             .await
             .unwrap();
     assert_eq!(sources, vec!["local".to_string()]);
+
+    db.teardown().await;
+}
+
+async fn stored_opensea_ids(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT token_id FROM explore.opensea_nft ORDER BY token_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// Only a token this node's own data holds is stored: another spelling of a
+/// LAND id or an item past its supply reaches neither the table nor an
+/// upstream, and one the mirror has not counted yet is served alone.
+#[tokio::test]
+async fn opensea_stores_only_the_tokens_its_own_data_holds() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let tile: map::tiles::Tile = serde_json::from_value(json!({
+        "id": "42,7", "x": 42, "y": 7, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "estateId": "42", "name": "Label"
+    }))
+    .unwrap();
+    node.map.set(map::Grid::from_tiles_with_estates(
+        [("42,7".to_string(), tile)].into(),
+        map::build::EstateDocuments {
+            names: [("42".into(), "Estate Town".into())].into(),
+            descriptions: [("42".into(), "Town square".into())].into(),
+        },
+        1,
+        now(),
+    ));
+    sqlx::query(
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
+             total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+         VALUES ('matic', $1, 3, 137, 'wearable_v2', 'urn:decentraland:matic:collections-v2:0x11:3', '0x00', 'rare',
+             2, 10, 8, 0, 'https://peer.example/thumbnail', 'Hat', 'hat', 0, 0, 0, timezone('UTC', now()))",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let app = router(node.clone());
+    let land = node.settings.land_contract_address.clone();
+    let estate = node.settings.estate_contract_address.clone();
+    let get = async |chain: &str, contract: &str, id: &str| {
+        let path = format!("/opensea/api/v2/chain/{chain}/contract/{contract}/nfts/{id}");
+        let (status, headers, body) = call(&app, &path, &[]).await;
+        (
+            status,
+            headers.contains_key("cache-control"),
+            serde_json::from_slice::<Value>(&body).unwrap(),
+        )
+    };
+    let item = |issued: u64| {
+        let item_id: alloy_primitives::U256 = alloy_primitives::U256::from(3u8) << 216;
+        (item_id | alloy_primitives::U256::from(issued)).to_string()
+    };
+
+    // Ids that are no parcel's.
+    let parcel: alloy_primitives::U256 = map::meta::encode_land_token_id(42, 7).parse().unwrap();
+    let unused_bit: alloy_primitives::U256 = alloy_primitives::U256::from(1u8) << 40;
+    for id in [
+        (parcel | unused_bit).to_string(),
+        map::meta::encode_land_token_id(43, 7),
+    ] {
+        assert_eq!(
+            get("ethereum", &land, &id).await.0,
+            StatusCode::NOT_FOUND,
+            "{id}"
+        );
+    }
+    for issued in [0, 11] {
+        assert_eq!(
+            get("matic", CONTRACT, &item(issued)).await.0,
+            StatusCode::NOT_FOUND,
+            "issued id {issued} of a supply of 10"
+        );
+    }
+    assert_eq!(
+        (stub.hits("/rpc"), stub.hits_prefixed("/fallback/")),
+        (0, 0),
+        "this node's data settles them"
+    );
+    let (status, uncached, body) = get("matic", CONTRACT, &item(3)).await;
+    assert_eq!(
+        (status, uncached, body["nft"]["name"].clone()),
+        (StatusCode::OK, true, json!("Hat")),
+        "a mint the mirror has not counted"
+    );
+    assert_eq!(stored_opensea_ids(&db.pool).await, Vec::<String>::new());
+
+    let (status, uncached, _) = get("matic", CONTRACT, &item(2)).await;
+    assert_eq!((status, uncached), (StatusCode::OK, false));
+    for id in ["42", "042"] {
+        let (status, _, body) = get("ethereum", &estate, id).await;
+        assert_eq!(
+            (status, body["nft"]["identifier"].clone()),
+            (StatusCode::OK, json!("42"))
+        );
+    }
+    assert_eq!(
+        stored_opensea_ids(&db.pool).await,
+        vec![item(2), "42".to_string()]
+    );
+
+    db.teardown().await;
+}
+
+/// A remote document is always served; it is stored while it is small and
+/// the day's share of the table lasts.
+#[tokio::test]
+async fn opensea_serves_the_remote_documents_it_does_not_store() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let art = format!("data:image/svg+xml;base64,{}", "A".repeat(300_000));
+    for (id, image) in [
+        ("1", art.as_str()),
+        ("2", "https://x.example/2.png"),
+        ("3", "https://x.example/3.png"),
+    ] {
+        stub.token_uris.lock().insert(
+            opensea::id_hex(id).unwrap(),
+            format!("http://{addr}/meta/{id}.json"),
+        );
+        stub.metadata
+            .lock()
+            .insert(format!("{id}.json"), json!({"name": id, "image": image}));
+    }
+    stub.fallback.lock().insert(
+        "4".into(),
+        (200, json!({"nft": {"name": "4", "image_url": art}})),
+    );
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let name = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let (status, _, body) = call(&app, &path, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{id}");
+        serde_json::from_slice::<Value>(&body).unwrap()["nft"]["name"].clone()
+    };
+    for id in ["1", "2", "4"] {
+        assert_eq!(name(id).await, json!(id));
+    }
+    assert_eq!(stored_opensea_ids(&db.pool).await, vec!["2"]);
+
+    sqlx::query(
+        "INSERT INTO ops.rate_limit_buckets (scope, key, full_at)
+         VALUES ('explore.opensea_kib', 'node', timezone('UTC', now()) + interval '1 day')
+         ON CONFLICT (scope, key) DO UPDATE SET full_at = EXCLUDED.full_at",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(name("3").await, json!("3"));
+    assert_eq!(stored_opensea_ids(&db.pool).await, vec!["2"]);
+
+    db.teardown().await;
+}
+
+/// At most 32 remote resolutions run at once; the next request answers 503
+/// after its wait, and the stored and local answers wait for none.
+#[tokio::test]
+async fn opensea_bounds_the_remote_resolutions_in_flight() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let path = |id: u32| format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+    let started: Vec<_> = (0..33)
+        .map(|id| {
+            let (app, path) = (app.clone(), path(id));
+            tokio::spawn(async move { call(&app, &path, &[]).await.0 })
+        })
+        .collect();
+    let first = async {
+        while !started.iter().any(|t| t.is_finished()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    // Under the 6 s RPC timeout, so only a refused request ends here.
+    let _ = tokio::time::timeout(Duration::from_millis(4_500), first).await;
+    let refused = started.iter().filter(|t| t.is_finished()).count();
+    assert_eq!((stub.hits("/rpc"), refused), (32, 1));
+    gate.close();
+    let mut statuses = Vec::new();
+    for t in started {
+        statuses.push(t.await.unwrap());
+    }
+    statuses.sort();
+    assert_eq!(statuses[..32], [StatusCode::NOT_FOUND; 32]);
+    assert_eq!(statuses[32], StatusCode::SERVICE_UNAVAILABLE);
 
     db.teardown().await;
 }

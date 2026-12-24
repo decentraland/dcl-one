@@ -26,6 +26,11 @@
 //! re-resolved on the next request and served when that fails
 //! (`proxy_cache_use_stale`), and a row not resolved for twice that window is
 //! deleted by the expiry handler on acquisition and hourly thereafter.
+//! A token this node's own data rules out (a LAND id that is no parcel's, an
+//! item issue past its supply) is a 404 that asks nothing further. A document
+//! over `STORED_CAP` or past the day's `STORED_KIB_PER_DAY` is served, not
+//! stored, and at most `REMOTE_IN_FLIGHT` requests of a process ask the remote
+//! legs at once; past `REMOTE_WAIT` one answers its stored copy, or 503.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
@@ -45,7 +50,7 @@ use alloy_primitives::U256;
 use anyhow::Context as _;
 use axum::Router;
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use bytes::Bytes;
@@ -56,7 +61,9 @@ use sqlx::PgPool;
 
 use crate::api::Shared;
 use crate::api::map::meta;
+use crate::api::registry::slots;
 use crate::shared::cache::TtlMap;
+use crate::shared::fleet_limit::FleetLimiter;
 
 pub const DEFAULT_FALLBACK: &str = "https://opensea.decentraland.org";
 pub const DEFAULT_RPC_ETHEREUM: &str = "https://rpc.decentraland.org/mainnet";
@@ -86,6 +93,25 @@ const EXPIRY_BATCH: i64 = 1000;
 const EXPIRY_MAX_BATCHES: usize = 50;
 /// Collections v2 token ids carry the item id above the low 216 bits.
 const ISSUED_ID_BITS: usize = 216;
+/// A longer document is served and not stored.
+const STORED_CAP: usize = 256 * 1024;
+/// What the node stores of the remote legs' documents, in KiB a day.
+const STORED_KIB_PER_DAY: u32 = 64 * 1024;
+const REMOTE_IN_FLIGHT: usize = 32;
+/// Under the 30 s the Explorer waits; it does not ask again after a 503.
+const REMOTE_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(20)
+};
+
+static STORED: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(
+        "explore.opensea_kib",
+        STORED_KIB_PER_DAY,
+        Duration::from_secs(86_400),
+    )
+});
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -130,11 +156,12 @@ impl Settings {
     }
 }
 
-/// What the resolver keeps between requests: the fallback's remembered 404s
-/// and one resolution per key at a time.
+/// What the resolver keeps between requests: the fallback's remembered 404s,
+/// one resolution per key at a time and the remote resolutions' slots.
 pub struct Runtime {
     misses: TtlMap<String, Bytes>,
     locks: crate::keyed_locks::KeyedLocks<String>,
+    remote: tokio::sync::Semaphore,
 }
 
 impl Default for Runtime {
@@ -142,6 +169,7 @@ impl Default for Runtime {
         Self {
             misses: TtlMap::bounded(FALLBACK_MISS_TTL, FALLBACK_MISS_ENTRIES),
             locks: crate::keyed_locks::KeyedLocks::default(),
+            remote: tokio::sync::Semaphore::new(REMOTE_IN_FLIGHT),
         }
     }
 }
@@ -152,7 +180,7 @@ pub struct NftRequest {
     pub chain: String,
     /// Lowercased.
     pub contract: String,
-    /// The digits as asked.
+    /// A uint256 in decimal, without leading zeros.
     pub id: String,
 }
 
@@ -170,6 +198,7 @@ impl NftRequest {
         if id.is_empty() || id.len() > 78 || !id.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
+        let id = U256::from_str_radix(id, 10).ok()?;
         Some(Self {
             chain: chain.to_string(),
             contract: contract.to_ascii_lowercase(),
@@ -224,8 +253,17 @@ struct Found {
     animation: Value,
     metadata_url: Value,
     standard: &'static str,
-    /// An unresolved LAND or Estate document can be served but never stored.
+    /// An unresolved LAND or Estate document, or an item's issue the mirror has
+    /// not counted, can be served but never stored.
     provisional: bool,
+}
+
+/// What this node's own data says of a token.
+enum Local {
+    Found(Found),
+    /// No such token exists.
+    Absent,
+    Unknown,
 }
 
 fn render(req: &NftRequest, f: Found) -> String {
@@ -443,23 +481,28 @@ async fn eth_call(state: &Shared, rpc: &str, to: &str, data: &str) -> Option<Str
 
 /// This node's own copy of the token: the tile grid for LAND and Estates,
 /// the items mirror for a collections-v2 item.
-async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>> {
+async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Local> {
     let s = &state.settings;
     if !req.is_polygon()
         && (req.contract == s.land_contract_address || req.contract == s.estate_contract_address)
     {
         let Some(grid) = state.map.snapshot() else {
-            return Ok(None);
+            return Ok(Local::Unknown);
         };
-        let nft = if req.contract == s.land_contract_address {
-            let Some((x, y)) = meta::decode_land_token_id(&req.id) else {
-                return Ok(None);
+        let (nft, missing) = if req.contract == s.land_contract_address {
+            // A parcel has one id. The grid holds every LAND.
+            let parcel = meta::decode_land_token_id(&req.id)
+                .filter(|(x, y)| meta::encode_land_token_id(*x, *y) == req.id);
+            let nft = match parcel {
+                Some((x, y)) => meta::parcel_nft(state, &grid, x, y).await,
+                None => None,
             };
-            meta::parcel_nft(state, &grid, x, y).await
+            (nft, Local::Absent)
         } else {
-            meta::estate_nft(state, &grid, &req.id)
+            // A dissolved Estate has no parcel in the grid.
+            (meta::estate_nft(state, &grid, &req.id), Local::Unknown)
         };
-        return Ok(nft.map(|(n, resolved)| Found {
+        let found = nft.map(|(n, resolved)| Found {
             name: Value::String(n.name),
             description: if n.description.is_empty() {
                 Value::Null
@@ -474,24 +517,30 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>
             standard: "erc721",
             provisional: !resolved,
             ..Found::default()
-        }));
+        });
+        return Ok(found.map_or(missing, Local::Found));
     }
     if req.is_polygon() {
-        let Ok(token) = U256::from_str_radix(&req.id, 10) else {
-            return Ok(None);
-        };
+        let token = U256::from_str_radix(&req.id, 10).context("the token id")?;
         let item_id = token.wrapping_shr(ISSUED_ID_BITS);
         let issued_id = token & ((U256::from(1u8) << ISSUED_ID_BITS) - U256::from(1u8));
-        let row: Option<(String, Option<String>, i32)> = sqlx::query_as(
-            "SELECT name, image, chain_id FROM shop.items
-             WHERE network = 'matic' AND contract_address = $1 AND item_id = $2::numeric",
+        let row: Option<(String, Option<String>, i32, bool, bool)> = sqlx::query_as(
+            "SELECT name, image, chain_id, $3::numeric BETWEEN 1 AND max_supply, $3::numeric <= total_supply
+             FROM shop.items WHERE network = 'matic' AND contract_address = $1 AND item_id = $2::numeric",
         )
         .bind(&req.contract)
         .bind(item_id.to_string())
+        .bind(issued_id.to_string())
         .fetch_optional(&state.pool)
         .await
         .context("reading shop.items")?;
-        return Ok(row.map(|(name, image, chain_id)| Found {
+        let Some((name, image, chain_id, possible, minted)) = row else {
+            return Ok(Local::Unknown);
+        };
+        if !possible {
+            return Ok(Local::Absent);
+        }
+        return Ok(Local::Found(Found {
             name: Value::String(name),
             image: string_or_null(image),
             metadata_url: Value::String(format!(
@@ -499,10 +548,11 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>
                 req.contract
             )),
             standard: "erc721",
+            provisional: !minted,
             ..Found::default()
         }));
     }
-    Ok(None)
+    Ok(Local::Unknown)
 }
 
 async fn cryptokitty(state: &Shared, req: &NftRequest) -> Option<Found> {
@@ -599,23 +649,22 @@ pub struct Resolved {
     pub cacheable: bool,
 }
 
-/// The resolver alone (no cache, no fallback), `Ok(None)` for "NFT not
-/// found".
-pub async fn resolve(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Resolved>> {
-    let resolved = |found: Found, source| Resolved {
+fn resolved(req: &NftRequest, found: Found, source: Source) -> Resolved {
+    Resolved {
         cacheable: !found.provisional,
         document: render(req, found),
         source,
-    };
-    if let Some(found) = local(state, req).await? {
-        return Ok(Some(resolved(found, Source::Local)));
     }
+}
+
+/// The remote legs, in order; `None` for "NFT not found".
+async fn remote(state: &Shared, req: &NftRequest) -> Option<Resolved> {
     if let Some(found) = cryptokitty(state, req).await {
-        return Ok(Some(resolved(found, Source::CryptoKitties)));
+        return Some(resolved(req, found, Source::CryptoKitties));
     }
-    Ok(on_chain(state, req)
+    on_chain(state, req)
         .await
-        .map(|found| resolved(found, Source::Chain)))
+        .map(|found| resolved(req, found, Source::Chain))
 }
 
 struct Cached {
@@ -658,6 +707,20 @@ async fn write_cache(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Stores an answer: this node's own (one row per existing token), or a remote
+/// one within `STORED_CAP` and the day's budget.
+async fn store(state: &Shared, req: &NftRequest, document: &str, source: Source) {
+    if source != Source::Local {
+        let kib = u32::try_from(document.len().div_ceil(1024)).unwrap_or(u32::MAX);
+        if document.len() > STORED_CAP || STORED.reserve(&state.pool, "node", kib).await.is_err() {
+            return;
+        }
+    }
+    if let Err(e) = write_cache(&state.pool, req, document, source).await {
+        tracing::warn!(error = %e, "writing explore.opensea_nft");
+    }
 }
 
 /// The expiry job: rows resolved before `now - KEEP_FOR`, in bounded batches.
@@ -754,6 +817,13 @@ fn errors(status: StatusCode, message: &str) -> Response {
     json_response(status, json!({ "errors": [message] }).to_string())
 }
 
+fn busy() -> Response {
+    let mut resp = errors(StatusCode::SERVICE_UNAVAILABLE, "the resolver is busy");
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    resp
+}
+
 /// The cache, one resolution per key at a time, the fallback, and the
 /// stale copy when both fail. `now` is the request clock.
 pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Response {
@@ -782,7 +852,21 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
         {
             return json_response(StatusCode::OK, c.document);
         }
-        let resolved = resolve(state, req).await;
+        let (_slot, resolved) = match local(state, req).await {
+            Ok(Local::Found(found)) => (None, Ok(Some(resolved(req, found, Source::Local)))),
+            Ok(Local::Absent) => return errors(StatusCode::NOT_FOUND, "NFT not found"),
+            own => {
+                let slot = slots(&[&state.opensea.remote], REMOTE_WAIT).await;
+                if slot.is_none() {
+                    return cached.map_or_else(busy, |c| json_response(StatusCode::OK, c.document));
+                }
+                let resolved = match own {
+                    Err(e) => Err(e),
+                    Ok(_) => Ok(remote(state, req).await),
+                };
+                (slot, resolved)
+            }
+        };
         if let Ok(Some(r)) = &resolved {
             if !r.cacheable {
                 // A stored answer, even stale, was built from every fact.
@@ -793,9 +877,7 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
                 )
                     .into_response();
             }
-            if let Err(e) = write_cache(&state.pool, req, &r.document, r.source).await {
-                tracing::warn!(error = %e, "writing explore.opensea_nft");
-            }
+            store(state, req, &r.document, r.source).await;
             return json_response(StatusCode::OK, r.document.clone());
         }
         if let Err(e) = &resolved {
@@ -806,9 +888,7 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
         }
         match fallback(state, req).await {
             FallbackOutcome::Found(doc) => {
-                if let Err(e) = write_cache(&state.pool, req, &doc, Source::Fallback).await {
-                    tracing::warn!(error = %e, "writing explore.opensea_nft");
-                }
+                store(state, req, &doc, Source::Fallback).await;
                 json_response(StatusCode::OK, doc)
             }
             FallbackOutcome::NotFound(body) => {
@@ -873,7 +953,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             (ok.chain.as_str(), ok.contract.as_str(), ok.id.as_str()),
-            ("matic", "0xabcdef0123456789abcdef0123456789abcdef01", "007")
+            ("matic", "0xabcdef0123456789abcdef0123456789abcdef01", "7"),
+            "one spelling of an id"
         );
         assert!(
             NftRequest::parse("polygon", "0x06012c8cf97bead5deae237070f9587f8e7a266d", "1")
@@ -897,7 +978,7 @@ mod tests {
             (
                 "ethereum",
                 "0x06012c8cf97bead5deae237070f9587f8e7a266d",
-                &"9".repeat(79),
+                &"9".repeat(78),
             ),
         ] {
             assert!(NftRequest::parse(c, a, i).is_none(), "{c} {a} {i}");
@@ -1062,7 +1143,9 @@ mod tests {
             ));
         let req =
             NftRequest::parse("ethereum", &state.settings.estate_contract_address, "500").unwrap();
-        let found = local(&state, &req).await.unwrap().unwrap();
+        let Local::Found(found) = local(&state, &req).await.unwrap() else {
+            panic!("the grid holds the Estate");
+        };
         assert_eq!(found.name, json!("Estate name"));
         assert_eq!(found.description, json!("Estate description"));
         assert!(!found.provisional);
@@ -1072,7 +1155,9 @@ mod tests {
             2,
             chrono::Utc::now().naive_utc(),
         ));
-        let found = local(&state, &req).await.unwrap().unwrap();
+        let Local::Found(found) = local(&state, &req).await.unwrap() else {
+            panic!("the grid holds the Estate");
+        };
         assert_eq!(found.description, Value::Null);
         assert!(found.provisional);
     }
