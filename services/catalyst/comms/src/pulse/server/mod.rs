@@ -3,6 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use bytes::Bytes;
 use prost::Message as _;
 use sha2::{Digest, Sha256};
 
@@ -1689,8 +1690,14 @@ impl PulseServer {
                 PacketMode::UnreliableSequenced => channel::UNRELIABLE_SEQUENCED,
                 PacketMode::UnreliableUnsequenced => channel::UNRELIABLE_UNSEQUENCED,
             };
-            self.send(transports, out.target, channel, &out.message)
-                .await?;
+            self.send_encoded(
+                transports,
+                out.target,
+                channel,
+                &out.message,
+                out.message.bytes(),
+            )
+            .await?;
         }
         transports.flush();
         if let Some(started) = drain_started {
@@ -2587,7 +2594,18 @@ impl PulseServer {
         channel: u8,
         msg: &ServerMessage,
     ) -> anyhow::Result<()> {
-        let bytes = msg.encode_to_vec();
+        self.send_encoded(transports, peer, channel, msg, msg.encode_to_vec().into())
+            .await
+    }
+
+    async fn send_encoded(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+        channel: u8,
+        msg: &ServerMessage,
+        bytes: Bytes,
+    ) -> anyhow::Result<()> {
         let packet = if channel == channel::RELIABLE {
             Packet::reliable(channel, bytes)
         } else if channel == channel::UNRELIABLE_UNSEQUENCED {
