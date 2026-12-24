@@ -56,14 +56,14 @@ export type EthereumChainId = typeof CHAIN.ETHEREUM | typeof CHAIN.SEPOLIA;
 export const MAX_PRIORITY_FEE_PER_GAS = 3_000_000_000n;
 
 /**
- * The most tip a transfer may offer, per gas, or an offer's acceptance: one that takes the place of a lost send of the same
+ * The most tip a transfer may offer, per gas, a rent, or an offer's acceptance: one that takes the place of a lost send of the same
  * token has to offer an eighth more than it did (`feeFloor` in the sender), and more than one may be lost.
  */
 export const MAX_TRANSFER_PRIORITY_FEE_PER_GAS = 2n * MAX_PRIORITY_FEE_PER_GAS;
 
 /** The most tip a send of `venue` may offer, per gas. */
 export const maxPriorityFee = (venue: EthereumVenue): bigint =>
-  venue.kind === "transfer" || (venue.kind === "action" && venue.action.name === "acceptOffer") ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS;
+  venue.kind === "transfer" || venue.kind === "rent" || (venue.kind === "action" && venue.action.name === "acceptOffer") ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS;
 
 /** The most gas a transfer may take: a contract that gets the token runs code of its own with it. */
 export const TRANSFER_GAS_CEILING = 500_000n;
@@ -351,6 +351,15 @@ function isRecipient(to: string, account: string): boolean {
   return ADDRESS.test(to) && to === to.toLowerCase() && !isBurnAddress(to) && to !== account.toLowerCase() && !isRefusedContract(to);
 }
 
+/**
+ * Whether `operator`, lowercase, may be named for a LAND the account rents: the account itself, or an address a token may be
+ * given to. Nothing of value goes to an operator, so refusing what is known to be lost is enough here; the page warns of a
+ * contract.
+ */
+export function isOperator(operator: string, account: string): boolean {
+  return operator === account.toLowerCase() || isRecipient(operator, account);
+}
+
 function checkTransfer(venue: Extract<EthereumVenue, { kind: "transfer" }>, chainId: EthereumChainId, account: string): void {
   if (!ADDRESS.test(venue.contract) || !isSendable(venue.contract, chainId)) mismatch("contract");
   if (venue.tokenId < 0n || venue.tokenId >= 2n ** 256n) mismatch("intent");
@@ -383,7 +392,7 @@ function checkRent(venue: Extract<EthereumVenue, { kind: "rent" }>, chainId: Eth
   // In seconds, as the listing is signed and sent, against the chain's time as the review read it.
   if (listing.expiration <= now || listing.expiration > 10n ** 11n) mismatch("intent");
   if (!HEX.test(listing.signature) || listing.signature.length < 4) mismatch("message");
-  if (!isRecipient(venue.operator, account) && venue.operator !== account.toLowerCase()) mismatch("to");
+  if (!isOperator(venue.operator, account)) mismatch("to");
   if (estate) {
     if (!WORD.test(venue.fingerprint) || BigInt(venue.fingerprint) === 0n || venue.parcels < 1n || venue.parcels > RENT_PARCELS_CEILING) mismatch("intent");
   } else if (BigInt(venue.fingerprint) !== 0n || venue.parcels !== 0n || !WORD.test(venue.fingerprint)) mismatch("intent");

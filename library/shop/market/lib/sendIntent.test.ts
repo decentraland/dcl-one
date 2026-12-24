@@ -11,6 +11,7 @@ import {
   approveCallData,
   checkEthereumPurchaseIntent,
   checkSendIntent,
+  isOperator,
   isRefusedContract,
   MAX_PRIORITY_FEE_PER_GAS,
   MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
@@ -750,7 +751,7 @@ describe("a transfer", () => {
 
 it("should let only what takes a token out offer the higher tip", () => {
   const action = (name: string) => maxPriorityFee({ kind: "action", action: { name } } as never);
-  expect([maxPriorityFee({ kind: "transfer" } as never), action("acceptOffer")]).toEqual([MAX_TRANSFER_PRIORITY_FEE_PER_GAS, MAX_TRANSFER_PRIORITY_FEE_PER_GAS]);
+  expect([maxPriorityFee({ kind: "transfer" } as never), maxPriorityFee({ kind: "rent" } as never), action("acceptOffer")]).toEqual(Array(3).fill(MAX_TRANSFER_PRIORITY_FEE_PER_GAS));
   expect([maxPriorityFee({ kind: "trade" } as never), action("allowSales"), action("unlist")]).toEqual(Array(3).fill(MAX_PRIORITY_FEE_PER_GAS));
 });
 
@@ -831,12 +832,22 @@ describe("a rent", () => {
     ["no clock to hold its expiry to", {}, {}, { clock: null }, "intent"],
     ["no signature", {}, { signature: "0x" }, {}, "message"],
     ["a burn address as operator", { operator: "0x000000000000000000000000000000000000dead" }, {}, {}, "to"],
+    ["the zero address as operator", { operator: "0x0000000000000000000000000000000000000000" }, {}, {}, "to"],
+    ["an operator in capitals", { operator: OTHER.toUpperCase().replace("0X", "0x") }, {}, {}, "to"],
     ["the Rentals contract as operator", { operator: RENTALS }, {}, {}, "to"],
+    ["the LAND registry as operator", { operator: NET.land.toLowerCase() }, {}, {}, "to"],
+    ["a marketplace as operator", { operator: latestOffChainMarketplace(CHAIN_ID).address.toLowerCase() }, {}, {}, "to"],
+    ["a wearable's contract as operator", { operator: "0x32b7495895264ac9d0b12d32afd435453458b1c6" }, {}, {}, "to"],
     ["LAND with a fingerprint", { fingerprint: FINGERPRINT }, {}, {}, "intent"],
     ["an Estate without its fingerprint", { parcels: 2n }, { contractAddress: ESTATE as Hex }, {}, "intent"],
     ["an Estate without its size", { fingerprint: FINGERPRINT }, { contractAddress: ESTATE as Hex }, {}, "intent"],
   ])("should refuse %s", (_, over, list, intentOver, why) => {
     expect(check(rent(over, list, intentOver))).toBe(why);
+  });
+
+  it("should name as operator the account or an address a token may be given to, written in small letters", () => {
+    expect([isOperator(ACCOUNT, ACCOUNT), isOperator(OTHER.toLowerCase(), ACCOUNT), isOperator(ACCOUNT, ACCOUNT.toUpperCase().replace("0X", "0x"))]).toEqual([true, true, true]);
+    expect([isOperator(OTHER.toUpperCase().replace("0X", "0x"), ACCOUNT), isOperator("0x000000000000000000000000000000000000dead", ACCOUNT), isOperator(RENTALS, ACCOUNT), isOperator("not an address", ACCOUNT)]).toEqual([false, false, false, false]);
   });
 
   it("should refuse an approve that isn't the days' MANA", () => {
