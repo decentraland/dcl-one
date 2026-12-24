@@ -382,6 +382,15 @@ describe('ShopLatestSales', () => {
     expect(second).toHaveTextContent('2 MANA on Polygon')
   })
 
+  it('should show a price with two decimals at most, and keep the exact amount in its title', () => {
+    const exact = 64_080_587_747_150_816_867n as ManaWei
+    render(<ShopLatestSales rows={[{ ...sale, mana: exact }]} total={1} failed={null} {...paging} {...routing} />)
+    const row = screen.getByTestId('sale-row')
+    expect(row).toHaveTextContent('64.09')
+    expect(row).not.toHaveTextContent('64.0805')
+    expect(within(row).getAllByTitle('64.080587747150816867 MANA').length).toBeGreaterThan(0)
+  })
+
   it("should draw a dash for a price it can't read, and count by the page's own size", () => {
     render(
       <ShopLatestSales
@@ -479,13 +488,24 @@ describe('ShopUserCell', () => {
 describe('ShopItemActivity', () => {
   it('should draw only the tabs it is given', () => {
     render(
-      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['listings', 'owners']}>
         <p>owners</p>
       </ShopItemActivity>
     )
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Owners'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Listings', 'Owners'])
   })
 
+  it('should title the block with a tab that stands alone, as there is nothing to switch to', () => {
+    render(
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+        <p>rows</p>
+      </ShopItemActivity>
+    )
+    expect(screen.getByRole('heading', { level: 2, name: 'Owners' })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Owners' })).getByText('rows')).toBeInTheDocument()
+    expect(screen.queryByRole('tab')).toBeNull()
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+  })
 
   it('should give each block its own tab and panel ids, so two blocks never point at each other', () => {
     render(

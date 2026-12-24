@@ -2,10 +2,11 @@
 //! The notification dispatcher runs the waitlist's trigger and sender.
 //! The transactional outbox keeps the two handlers independent.
 //!
-//! - [`watch_pass`] reads each pending item's availability from `shop.items`
-//!   and records the result in `shop.item_availability_watch`. The first
-//!   observation establishes a baseline. A later transition to available
-//!   enqueues one outbox row per subscriber in the same transaction. An
+//! - [`watch_pass`] asks the catalogue which pending items their creator
+//!   sells ([`Sales`]) and records the result in
+//!   `shop.item_availability_watch`. The first observation establishes a
+//!   baseline. A later transition to available enqueues one outbox row per
+//!   subscriber, with its inbox notice, in the same transaction. An
 //!   indexer can also call [`item_on_sale`] to enqueue a known transition.
 //! - `shop-notify-deliveries` claims due rows under a lease
 //!   (`FOR UPDATE SKIP LOCKED`, `attempts + 1`, `next_attempt_at = now + LEASE`).
@@ -20,13 +21,22 @@
 //!   with a configured mailer compete for this handler's lease.
 
 use crate::shared::now_utc;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
+use futures::future::BoxFuture;
 use serde_json::json;
 use sqlx::PgPool;
+use uuid::Uuid;
 
-use crate::shared::notifications::{KEY_REFUSED, MAX_UNANSWERED_ATTEMPTS, SendFailure};
+use crate::email::{self, BODY, CONTENT_WIDTH, FONT, HEADING};
+use crate::market::MarketplaceState;
+use crate::shared::identity::Address;
+use crate::shared::notifications::{
+    KEY_REFUSED, MAX_UNANSWERED_ATTEMPTS, NewNotification, SendFailure, insert_in_app_notifications,
+};
 
 pub const BATCH: i64 = 100;
 pub const LEASE: Duration = Duration::from_secs(300);
@@ -38,6 +48,8 @@ const BACKOFF_BASE: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(3600);
 /// The row a refused key was tried on is due again after this, attempt uncounted.
 const HOLD: Duration = LEASE;
+/// The fan-out's bound on notices per insert.
+const NOTICES_PER_STATEMENT: usize = 500;
 const GENERIC_ITEM_NAME: &str = "An item you wanted";
 
 /// An item a signal says is (again) available, normalised for the waitlist lookup.
@@ -48,6 +60,79 @@ pub struct OnSaleItem {
     pub item_id: String,
     /// The item name when the signal carried one (the email falls back to a generic name).
     pub item_name: Option<String>,
+}
+
+/// The inbox type of the notice: the event upstream's waitlist listens to.
+pub const KIND: &str = "item_published";
+
+/// An item its creator sells now, as its notice shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemOnSale {
+    pub name: String,
+    pub image: String,
+    pub rarity: String,
+    pub network: String,
+}
+
+/// Those of the asked (contract, item ID) keys their creator sells now (the
+/// catalogue's rule; a fake in tests). A failed look decides nothing.
+pub type Sales<'a> = &'a (
+        dyn Fn(
+    Vec<(String, String)>,
+) -> BoxFuture<'static, anyhow::Result<HashMap<(String, String), ItemOnSale>>>
+            + Send
+            + Sync
+    );
+
+/// The catalogue as [`Sales`]: what the item page sells, a creator's v3
+/// order included.
+pub async fn catalogue_sales(
+    state: Arc<MarketplaceState>,
+    keys: Vec<(String, String)>,
+) -> anyhow::Result<HashMap<(String, String), ItemOnSale>> {
+    let ids = keys.iter().map(|(c, i)| format!("{c}-{i}")).collect();
+    let items = crate::market::catalog::items_sold_by_creator(&state, ids)
+        .await
+        .map_err(|refused| {
+            anyhow::anyhow!(
+                "the shop catalogue cannot tell what is on sale yet ({})",
+                refused.status()
+            )
+        })?;
+    Ok(items
+        .into_iter()
+        .map(|item| {
+            (
+                (item.contract_address, item.item_id),
+                ItemOnSale {
+                    name: item.name,
+                    image: item.thumbnail,
+                    rarity: item.rarity,
+                    network: item.network.wire().to_string(),
+                },
+            )
+        })
+        .collect())
+}
+
+/// Where an alert's links and pictures point.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Links {
+    /// `SHOP_BASE_URL`.
+    pub shop_url: String,
+    /// The email images' base, no trailing slash.
+    pub assets_url: String,
+    /// The account's notification preferences.
+    pub preferences_url: String,
+}
+
+/// One alert to send.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Alert {
+    pub item_name: Option<String>,
+    pub image: Option<String>,
+    pub item_url: String,
+    pub outbox_id: i64,
 }
 
 /// What the deliveries worker sends with. `serve` plugs in the notifications
@@ -67,26 +152,20 @@ pub trait AvailabilityMailer: Send + Sync {
         custom_args: &serde_json::Value,
     ) -> Result<Option<String>, SendFailure>;
 
-    /// Sends the "your item is available again" email; the provider's message id when it gives one.
+    /// Sends the "your item is available" email; the provider's message id when it gives one.
     async fn send_item_available(
         &self,
         to: &str,
-        item_name: Option<&str>,
-        item_url: &str,
-        unsubscribe_url: &str,
-        outbox_id: i64,
+        alert: &Alert,
+        links: &Links,
     ) -> Result<Option<String>, SendFailure> {
-        let name = item_name
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .unwrap_or(GENERIC_ITEM_NAME);
-        let email = render_item_available_email(name, item_url, Some(unsubscribe_url));
+        let email = render_item_available_email(alert, links);
         self.send_html(
             to,
             &email.subject,
             &email.html,
             &email.text,
-            &json!({ "shop_notify_outbox_id": outbox_id.to_string() }),
+            &json!({ "shop_notify_outbox_id": alert.outbox_id.to_string() }),
         )
         .await
     }
@@ -109,7 +188,7 @@ pub fn escape_html(value: &str) -> String {
     out
 }
 
-pub const ITEM_AVAILABLE_SUBJECT: &str = "An item you asked about is available again";
+pub const ITEM_AVAILABLE_SUBJECT: &str = "An item you asked about is now available";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedEmail {
@@ -118,64 +197,75 @@ pub struct RenderedEmail {
     pub text: String,
 }
 
-/// The "your item is available again" email: web2 copy only (no wallets,
-/// chains or MANA), inline styles, one call to action deep-linking the item,
-/// every interpolated value HTML-escaped; the subject is fixed text (the item
-/// name is the creator's) and the text is plain.
-pub fn render_item_available_email(
-    item_name: &str,
-    item_url: &str,
-    unsubscribe_url: Option<&str>,
-) -> RenderedEmail {
+const PICTURE: u32 = 240;
+/// Behind a picture still loading, blocked or with transparency.
+const PICTURE_FALLBACK: &str = "#ECEBED";
+
+/// The "your item is available" email, in the Shop's email frame: web2 copy
+/// only (no wallets, chains or MANA), the item's picture when it has one, one
+/// call to action deep-linking the item, every interpolated value
+/// HTML-escaped; the subject is fixed text (the item name is the creator's)
+/// and the text is plain. The alert is sent once, so it has nothing to
+/// unsubscribe from.
+pub fn render_item_available_email(alert: &Alert, links: &Links) -> RenderedEmail {
+    let name = alert
+        .item_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(GENERIC_ITEM_NAME);
     let subject = ITEM_AVAILABLE_SUBJECT.to_string();
-    let mut text = format!(
-        "Good news — {item_name} is available again in the Decentraland shop.\n\nView it here: {item_url}\n\nYou are receiving this because you asked to be notified when it came back. There is nothing else you need to do."
+    let note = "You asked for this email on the item's page. We only send it once.";
+    let text = format!(
+        "{name} is now available in the Decentraland Shop.\n\n\
+         You asked us to tell you. It could sell out, so take a look while it's there.\n\n\
+         View item: {url}\n\n\
+         {note}\n\
+         Manage your notifications: {preferences}",
+        url = alert.item_url,
+        preferences = links.preferences_url,
     );
-    if let Some(u) = unsubscribe_url {
-        text.push_str(&format!("\n\nStop these alerts: {u}"));
-    }
-    let safe_name = escape_html(item_name);
-    let safe_url = escape_html(item_url);
-    let unsubscribe_html = unsubscribe_url
-        .map(|u| format!(r#"<p style="margin:8px 0 0 0;">Don't want these alerts? <a href="{}" style="color:#8f8b96;text-decoration:underline;">Unsubscribe</a>.</p>"#, escape_html(u)))
+    let safe_name = escape_html(name);
+    let picture = alert
+        .image
+        .as_deref()
+        .filter(|image| image.starts_with("https://"))
+        .map(|image| {
+            let (src, href) = (escape_html(image), escape_html(&alert.item_url));
+            format!(
+                r#"<tr><td align="center" style="padding:24px 0 0 0;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
+<tr><td width="{PICTURE}" height="{PICTURE}" align="center" valign="middle" bgcolor="{PICTURE_FALLBACK}" style="width:{PICTURE}px;height:{PICTURE}px;background-color:{PICTURE_FALLBACK};border-radius:12px;">
+<a href="{href}" target="_blank" style="text-decoration:none;"><img src="{src}" width="{PICTURE}" height="{PICTURE}" alt="{safe_name}" style="display:block;width:{PICTURE}px;height:{PICTURE}px;border:0;border-radius:12px;" /></a>
+</td></tr>
+</table>
+</td></tr>
+
+"#
+            )
+        })
         .unwrap_or_default();
-    let html = format!(
-        r#"<!doctype html>
-<html>
-  <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Helvetica,Arial,sans-serif;color:#16141a;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f7;padding:24px 0;">
-      <tr>
-        <td align="center">
-          <table role="presentation" width="480" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:12px;overflow:hidden;">
-            <tr>
-              <td style="padding:32px 32px 8px 32px;">
-                <h1 style="margin:0;font-size:22px;line-height:28px;color:#16141a;">Good news — it's back</h1>
-              </td>
-            </tr>
-            <tr>
-              <td style="padding:8px 32px 0 32px;font-size:15px;line-height:22px;color:#43404a;">
-                <p style="margin:0 0 16px 0;"><strong>{safe_name}</strong> is available again in the Decentraland shop.</p>
-                <p style="margin:0 0 24px 0;">You asked to be notified when it came back, so here it is. There's nothing else you need to do.</p>
-              </td>
-            </tr>
-            <tr>
-              <td style="padding:0 32px 32px 32px;" align="left">
-                <a href="{safe_url}" style="display:inline-block;background-color:#ff2d55;color:#ffffff;text-decoration:none;font-size:15px;font-weight:bold;padding:14px 28px;border-radius:8px;">View item</a>
-              </td>
-            </tr>
-            <tr>
-              <td style="padding:0 32px 32px 32px;font-size:12px;line-height:18px;color:#8f8b96;border-top:1px solid #ece9f1;">
-                <p style="margin:16px 0 0 0;">You're receiving this email because you signed up for an availability alert in the Decentraland shop.</p>
-                {unsubscribe_html}
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    </table>
-  </body>
-</html>"#
+    let content = format!(
+        r#"<tr><td align="center" width="{CONTENT_WIDTH}" style="padding:24px 0 0 0;font-family:{FONT};font-size:20px;line-height:24px;font-weight:700;color:{HEADING};">
+{safe_name} is now available
+</td></tr>
+
+{picture}<tr><td align="center" style="padding:24px 0 0 0;font-family:{FONT};font-size:14px;line-height:24px;font-weight:400;color:{BODY};">
+You asked us to tell you. It could sell out, so take a look while it's there.
+</td></tr>
+
+"#
     );
+    let html = email::frame(&email::Frame {
+        title: &subject,
+        preheader: &format!("{name} is in the Decentraland Shop."),
+        assets_url: &links.assets_url,
+        content: &content,
+        button: ("view item", &alert.item_url),
+        note,
+        footer: ("Manage your notifications", &links.preferences_url),
+        narrows: true,
+    });
     RenderedEmail {
         subject,
         html,
@@ -191,48 +281,103 @@ pub fn item_url(shop_base_url: &str, contract: &str, item_id: &str) -> String {
     )
 }
 
-/// The opt-out link of the footer (the page calls `DELETE /v1/notify-requests` for the item).
-pub fn unsubscribe_url(shop_base_url: &str, contract: &str, item_id: &str) -> String {
-    format!(
-        "{}/unsubscribe?contractAddress={contract}&itemId={item_id}",
-        shop_base_url.trim_end_matches('/')
-    )
-}
-
 /// The wait after the `attempts`-th failure: 30 s, 60 s, 120 s ... capped at an hour.
 pub fn backoff(attempts: i32) -> Duration {
     let factor = 1u32 << u32::try_from(attempts.clamp(1, 16).saturating_sub(1)).unwrap_or(0);
     BACKOFF_BASE.saturating_mul(factor).min(BACKOFF_MAX)
 }
 
-/// Enqueues one delivery per pending subscriber of the item (the
-/// `pending_once` unique makes a duplicate trigger a no-op) on the given
-/// executor, so a caller can make it part of the transaction that records
-/// the signal. Returns the rows enqueued.
-pub async fn enqueue_on<'e, E>(executor: E, item: &OnSaleItem, trigger: &str) -> sqlx::Result<u64>
-where
-    E: sqlx::PgExecutor<'e>,
-{
-    let res = sqlx::query(
-        "INSERT INTO shop.item_notify_outbox (request_id, contract_address, item_id, item_name, trigger) \
-         SELECT r.id, r.contract_address, r.item_id, $3, $4 \
-         FROM shop.item_notify_requests r \
-         WHERE r.contract_address = $1 AND r.item_id = $2 AND r.status = 'pending' \
-         ON CONFLICT (request_id) WHERE status = 'pending' DO NOTHING",
+/// Enqueues one delivery per pending subscriber of the item, each with its
+/// inbox notice (the `pending_once` unique makes a duplicate trigger a no-op
+/// for both), in the caller's transaction, so both commit with the signal.
+/// The inbox keeps each wallet's own preferences. Returns the rows enqueued.
+pub async fn enqueue_on(
+    conn: &mut sqlx::PgConnection,
+    item: &OnSaleItem,
+    sale: &ItemOnSale,
+    shop_base_url: &str,
+    trigger: &str,
+) -> sqlx::Result<u64> {
+    let queued: Vec<(i64, String)> = sqlx::query_as(
+        "WITH queued AS ( \
+             INSERT INTO shop.item_notify_outbox (request_id, contract_address, item_id, item_name, trigger) \
+             SELECT r.id, r.contract_address, r.item_id, $3, $4 \
+             FROM shop.item_notify_requests r \
+             WHERE r.contract_address = $1 AND r.item_id = $2 AND r.status = 'pending' \
+             ON CONFLICT (request_id) WHERE status = 'pending' DO NOTHING \
+             RETURNING id, request_id \
+         ) \
+         SELECT q.id, r.address::text FROM queued q JOIN shop.item_notify_requests r ON r.id = q.request_id \
+         ORDER BY q.id",
     )
     .bind(&item.contract_address)
     .bind(&item.item_id)
     .bind(&item.item_name)
     .bind(trigger)
-    .execute(executor)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(res.rows_affected())
+    let metadata = notice_metadata(item, sale, shop_base_url);
+    let now = now_utc();
+    for page in queued.chunks(NOTICES_PER_STATEMENT) {
+        let batch: Vec<NewNotification> = page
+            .iter()
+            .filter_map(|(outbox_id, address)| {
+                Some(NewNotification {
+                    id: Uuid::new_v5(
+                        &Uuid::NAMESPACE_OID,
+                        format!("item-available:{outbox_id}").as_bytes(),
+                    ),
+                    address: Address::parse(address).ok()?,
+                    kind: KIND.into(),
+                    metadata: metadata.clone(),
+                    occurred_at: now,
+                })
+            })
+            .collect();
+        insert_in_app_notifications(&mut *conn, &batch).await?;
+    }
+    Ok(crate::shared::casts::len_u64(queued.len()))
+}
+
+/// The notice in the shape the Shop's other notices store.
+fn notice_metadata(item: &OnSaleItem, sale: &ItemOnSale, shop_base_url: &str) -> serde_json::Value {
+    let name = item
+        .item_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let mut metadata = json!({
+        "title": "Now available",
+        "description": format!("{} is now available in the Shop.", name.unwrap_or(GENERIC_ITEM_NAME)),
+        "link": item_url(shop_base_url, &item.contract_address, &item.item_id),
+        "contractAddress": item.contract_address,
+        "itemId": item.item_id,
+    });
+    for (key, value) in [
+        ("nftName", name.unwrap_or_default()),
+        ("image", &sale.image),
+        ("rarity", &sale.rarity),
+        ("network", &sale.network),
+    ] {
+        if !value.is_empty() {
+            metadata[key] = json!(value);
+        }
+    }
+    metadata
 }
 
 /// Queue an item's waitlist for the dispatcher. Repeated calls for a pending
 /// item are idempotent.
-pub async fn item_on_sale(pool: &PgPool, item: &OnSaleItem, trigger: &str) -> sqlx::Result<u64> {
-    let enqueued = enqueue_on(pool, item, trigger).await?;
+pub async fn item_on_sale(
+    pool: &PgPool,
+    item: &OnSaleItem,
+    shop_base_url: &str,
+    trigger: &str,
+) -> sqlx::Result<u64> {
+    let mut tx = pool.begin().await?;
+    let sale = ItemOnSale::default();
+    let enqueued = enqueue_on(&mut tx, item, &sale, shop_base_url, trigger).await?;
+    tx.commit().await?;
     if enqueued > 0 {
         crate::jobs::notify(pool, WAKE).await;
         tracing::info!(contract = %item.contract_address, item_id = %item.item_id, enqueued, trigger, "item on sale: waitlist deliveries enqueued");
@@ -248,14 +393,24 @@ pub struct WatchSummary {
     pub enqueued: u64,
 }
 
-/// Check a bounded page in one read. Both the watch and the waitlist key
-/// are (contract, item), so preserve one catalogue verdict per key even
-/// when a contract appears on more than one network. Missing items have
-/// no verdict. Only a candidate for a change needs a write transaction.
-async fn observations(
-    pool: &PgPool,
-    keys: Vec<(String, String)>,
-) -> sqlx::Result<Vec<(String, String, bool)>> {
+/// One item of the page the catalogue knows, before this pass's verdict.
+#[derive(sqlx::FromRow)]
+struct Known {
+    contract: String,
+    /// The waitlist's spelling of the item ID, which keys the watch.
+    id: String,
+    /// The catalogue's: canonical decimal.
+    item_id: String,
+    name: String,
+    /// The last recorded observation.
+    on_sale: Option<bool>,
+}
+
+/// The page's items the catalogue holds, with their last observation. Both the
+/// watch and the waitlist key are (contract, item), so preserve one catalogue
+/// row per key even when a contract appears on more than one network. Missing
+/// items have no verdict.
+async fn known(pool: &PgPool, keys: Vec<(String, String)>) -> sqlx::Result<Vec<Known>> {
     let (contracts, ids): (Vec<_>, Vec<_>) = keys
         .into_iter()
         .filter(|(_, id)| {
@@ -266,10 +421,10 @@ async fn observations(
         return Ok(Vec::new());
     }
     sqlx::query_as(
-        "SELECT k.contract, k.id, w.on_sale IS DISTINCT FROM i.sale
+        "SELECT k.contract, k.id, i.item_id, i.name, w.on_sale
          FROM unnest($1::text[], $2::text[]) AS k(contract, id)
          CROSS JOIN LATERAL (
-             SELECT available > 0 AND search_is_store_minter AND search_is_collection_approved AS sale
+             SELECT item_id::text AS item_id, name
              FROM shop.items WHERE contract_address = k.contract AND item_id = k.id::numeric
              LIMIT 1
          ) i
@@ -282,18 +437,41 @@ async fn observations(
 }
 
 /// One watcher pass over the distinct items with a pending subscriber
-/// (bounded): record the observation and, on a false -> true transition,
-/// enqueue the waitlist in the same transaction.
-pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
+/// (bounded): ask once which of them their creator sells, record each change
+/// and, on a false -> true transition, enqueue the waitlist in the same
+/// transaction. Only a change needs a write transaction, and it is recorded
+/// only over the observation it was decided against.
+pub async fn watch_pass(
+    pool: &PgPool,
+    sales: Sales<'_>,
+    shop_base_url: &str,
+) -> anyhow::Result<WatchSummary> {
     let items = watch_batch(pool).await?;
     let mut summary = WatchSummary {
         items: items.len(),
         ..Default::default()
     };
-    let observed = observations(pool, items).await?;
+    let observed = known(pool, items).await?;
     summary.observed = observed.len();
-    for (contract, item_id, changed) in observed {
-        if !changed {
+    if observed.is_empty() {
+        return Ok(summary);
+    }
+    let keys = observed
+        .iter()
+        .map(|k| (k.contract.clone(), k.item_id.clone()))
+        .collect();
+    let on_sale_now = sales(keys).await?;
+    for Known {
+        contract,
+        id: item_id,
+        item_id: canonical,
+        name,
+        on_sale: decided_against,
+    } in observed
+    {
+        let sale = on_sale_now.get(&(contract.clone(), canonical));
+        let on_sale = sale.is_some();
+        if decided_against == Some(on_sale) {
             continue;
         }
         let mut tx = pool.begin().await?;
@@ -314,23 +492,11 @@ pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
         .bind(&item_id)
         .fetch_one(&mut *tx)
         .await?;
-        let current: Option<(bool, String)> = sqlx::query_as(
-            "SELECT (available > 0 AND search_is_store_minter AND search_is_collection_approved), name
-             FROM shop.items WHERE contract_address = $1 AND item_id = $2::numeric LIMIT 1",
-        )
-        .bind(&contract)
-        .bind(&item_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((on_sale, name)) = current else {
+        if previous != decided_against {
+            // Another pass observed the item meanwhile: the next one decides.
             tx.rollback().await?;
             continue;
-        };
-        if previous == Some(on_sale) {
-            tx.commit().await?;
-            continue;
         }
-        let transition = previous == Some(false) && on_sale;
         let now = now_utc();
         sqlx::query(
             "UPDATE shop.item_availability_watch SET on_sale = $3, observed_at = $4,
@@ -343,18 +509,14 @@ pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
         .bind(now)
         .execute(&mut *tx)
         .await?;
-        if transition {
+        if let (Some(false), Some(sale)) = (previous, sale) {
             let item = OnSaleItem {
                 contract_address: contract.clone(),
                 item_id: item_id.clone(),
                 item_name: Some(name),
             };
-            let enqueued = enqueue_on(
-                &mut *tx,
-                &item,
-                &format!("items-mirror:{}", now.format("%Y-%m-%dT%H:%M:%SZ")),
-            )
-            .await?;
+            let trigger = format!("catalogue:{}", now.format("%Y-%m-%dT%H:%M:%SZ"));
+            let enqueued = enqueue_on(&mut tx, &item, sale, shop_base_url, &trigger).await?;
             summary.transitions += 1;
             summary.enqueued += enqueued;
             tracing::info!(contract = %contract, item_id = %item_id, enqueued, "item on sale again: waitlist deliveries enqueued");
@@ -381,6 +543,8 @@ pub struct Claimed {
     pub contract_address: String,
     pub item_id: String,
     pub item_name: Option<String>,
+    /// The catalogue's picture of the item now.
+    pub image: Option<String>,
     pub email: String,
     /// Whether the request is still pending: an unsubscribed or already
     /// notified request makes the row `skipped` without a send.
@@ -400,6 +564,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
         String,
         String,
         Option<String>,
+        Option<String>,
         String,
         String,
     );
@@ -413,7 +578,10 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
          SET attempts = o.attempts + 1, next_attempt_at = $3, updated_at = $1 \
          FROM due JOIN shop.item_notify_requests r ON r.id = due.request_id \
          WHERE o.id = due.id \
-         RETURNING o.id, o.request_id, o.attempts, o.next_attempt_at, o.contract_address, o.item_id, o.item_name, r.email, r.status",
+         RETURNING o.id, o.request_id, o.attempts, o.next_attempt_at, o.contract_address, o.item_id, o.item_name, \
+             (SELECT i.image FROM shop.items i WHERE i.contract_address = o.contract_address \
+                AND i.item_id = CASE WHEN o.item_id ~ '^[0-9]{1,78}$' THEN o.item_id::numeric END LIMIT 1), \
+             r.email, r.status",
     )
     .bind(now)
     .bind(limit)
@@ -431,6 +599,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
                 contract_address,
                 item_id,
                 item_name,
+                image,
                 email,
                 status,
             )| {
@@ -440,6 +609,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
                     attempts,
                     lease_until,
                     contract_address,
+                    image: image.map(|i| crate::market::catalog::fix_thumbnail(&i, &item_id)),
                     item_id,
                     item_name,
                     email,
@@ -717,10 +887,10 @@ impl DeliveryPolicy {
 pub async fn run_pass(
     pool: &PgPool,
     mailer: &dyn AvailabilityMailer,
-    shop_base_url: &str,
+    links: &Links,
 ) -> anyhow::Result<PassSummary> {
     match DeliveryPolicy::for_replica(mailer, false) {
-        Some(policy) => run_eligible_pass(pool, mailer, shop_base_url, policy).await,
+        Some(policy) => run_eligible_pass(pool, mailer, links, policy).await,
         None => Ok(PassSummary::default()),
     }
 }
@@ -729,7 +899,7 @@ pub async fn run_pass(
 pub(super) async fn run_eligible_pass(
     pool: &PgPool,
     mailer: &dyn AvailabilityMailer,
-    shop_base_url: &str,
+    links: &Links,
     policy: DeliveryPolicy,
 ) -> anyhow::Result<PassSummary> {
     let claimed = claim(pool, now_utc(), BATCH).await?;
@@ -754,18 +924,13 @@ pub(super) async fn run_eligible_pass(
                 }
                 Some(Some(reason)) => Outcome::Skipped(reason),
                 Some(None) => {
-                    let url = item_url(shop_base_url, &row.contract_address, &row.item_id);
-                    let opt_out =
-                        unsubscribe_url(shop_base_url, &row.contract_address, &row.item_id);
-                    let result = mailer
-                        .send_item_available(
-                            &row.email,
-                            row.item_name.as_deref(),
-                            &url,
-                            &opt_out,
-                            row.id,
-                        )
-                        .await;
+                    let alert = Alert {
+                        item_name: row.item_name.clone(),
+                        image: row.image.clone(),
+                        item_url: item_url(&links.shop_url, &row.contract_address, &row.item_id),
+                        outbox_id: row.id,
+                    };
+                    let result = mailer.send_item_available(&row.email, &alert, links).await;
                     outcome_of(row, result)
                 }
             }
