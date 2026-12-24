@@ -64,6 +64,8 @@ export type PlacesState = {
   /** The Worlds and LAND the wallet holds with nothing published on them. */
   emptyHoldings: EmptyHolding[];
   holdings: Part;
+  /** Whether a read of the empty holdings has ended for this account; reading them again keeps it. */
+  holdingsSettled: boolean;
   /**
    * Whether the last read listed the Worlds the wallet may only stream to. When it could not,
    * `places` lacks their scenes and the page offers to read again.
@@ -93,6 +95,7 @@ export const initialState: Async<PlacesState> = {
   catalogue: idle(),
   emptyHoldings: [],
   holdings: idle(),
+  holdingsSettled: false,
   streamOnlyListed: true,
   adminsListed: true,
   window: MetricsWindow.LAST_30_DAYS,
@@ -427,10 +430,12 @@ const slice = createSlice({
         if (action.meta.requestId !== state.holdings.requestId) return;
         state.emptyHoldings = action.payload;
         state.holdings = { ...state.holdings, status: 'succeeded', error: null };
+        state.holdingsSettled = true;
       })
       .addCase(fetchEmptyHoldings.rejected, (state, action) => {
         if (action.meta.requestId !== state.holdings.requestId) return;
         // A failed read keeps the rows it had.
+        state.holdingsSettled = true;
         state.holdings = {
           ...state.holdings,
           status: 'failed',

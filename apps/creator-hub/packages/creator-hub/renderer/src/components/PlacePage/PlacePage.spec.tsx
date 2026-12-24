@@ -1,6 +1,6 @@
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Place } from '/@/lib/places';
@@ -16,6 +16,7 @@ import {
 } from '/@/lib/sceneTools';
 import { fetchFeatureFlags } from '/@/modules/store/featureFlags';
 import { fetchPlaces } from '/@/modules/store/places';
+import type * as PlacesStore from '/@/modules/store/places';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
@@ -49,6 +50,18 @@ vi.mock('/@/lib/sceneInsights', async importOriginal => ({
   fetchLogs: vi.fn(),
   countErrorsSince: vi.fn(async () => ({ count: 0, capped: false })),
 }));
+// What a read of the place list the page starts answers: a list, or an error to reject with.
+const reread = vi.hoisted(() => ({ answer: new Error('No connected account found') as unknown }));
+vi.mock('/@/modules/store/places', async importOriginal => {
+  const real = await importOriginal<typeof PlacesStore>();
+  const { createAsyncThunk } = await import('@reduxjs/toolkit');
+  // The slice's own action type, so its reducers handle this read as the real one.
+  const fetchPlaces = createAsyncThunk('places/fetchPlaces', async (_args: unknown) => {
+    if (reread.answer instanceof Error) throw reread.answer;
+    return reread.answer as Place[];
+  });
+  return { ...real, actions: { ...real.actions, fetchPlaces } };
+});
 vi.mock('/@/lib/sceneScreens', async importOriginal => ({
   ...((await importOriginal()) as object),
   fetchSceneScreens: vi.fn(async () => []),
@@ -169,6 +182,7 @@ describe('PlacePage', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    reread.answer = new Error('No connected account found');
   });
 
   describe('when signed out', () => {
@@ -182,6 +196,7 @@ describe('PlacePage', () => {
 
   describe('when the place is not one of the wallet', () => {
     it('should read the list once more, then say it was not found and offer the way back', async () => {
+      reread.answer = [GATE];
       renderPage('/places/uuid-unknown');
 
       // A loaded list can predate a publish: the page waits for one more read before deciding.
@@ -200,16 +215,24 @@ describe('PlacePage', () => {
         name: 'Fresh',
         world: 'fresh.dcl.eth',
       };
-      const store = renderPage('/places/uuid-fresh');
+      reread.answer = [GATE, fresh];
+      renderPage('/places/uuid-fresh');
 
-      expect(store.getState().places.requestId).not.toBe('seed');
       expect(screen.queryByRole('heading', { name: 'Place not found' })).toBeNull();
-      act(() => {
-        store.dispatch(fetchPlaces.pending('newer'));
-        store.dispatch(fetchPlaces.fulfilled([GATE, fresh], 'newer'));
-      });
-
       expect(await screen.findByRole('heading', { level: 1, name: 'Fresh' })).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: 'Place not found' })).toBeNull();
+    });
+  });
+
+  describe('when the place is missing and the list cannot be read again', () => {
+    it('should say the places could not be read, not that the place is gone', async () => {
+      reread.answer = new Error('places down');
+      renderPage('/places/uuid-unknown');
+
+      expect(
+        await screen.findByRole('heading', { name: 'Your places could not be loaded' }),
+      ).toBeTruthy();
+      expect(screen.getByText('places down')).toBeTruthy();
       expect(screen.queryByRole('heading', { name: 'Place not found' })).toBeNull();
     });
   });

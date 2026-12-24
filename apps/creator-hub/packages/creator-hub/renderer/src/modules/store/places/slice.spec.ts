@@ -281,6 +281,14 @@ describe('places slice', () => {
       expect(store.getState().places.places).toHaveLength(2);
       expect(store.getState().places.streamOnlyListed).toBe(false);
     });
+
+    it('should ask for the NAME permissions strictly, so a failed read is not taken for none', async () => {
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      expect(fetchContributableNames).toHaveBeenCalledWith(
+        expect.objectContaining({ strict: true }),
+      );
+    });
   });
 
   describe('when the network has no gatekeeper', () => {

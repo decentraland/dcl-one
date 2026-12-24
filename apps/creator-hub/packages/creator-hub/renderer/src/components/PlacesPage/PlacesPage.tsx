@@ -247,6 +247,7 @@ export function PlacesPage() {
   );
   const holdingCount = useSelector(state => state.places.emptyHoldings.length);
   const holdingsStatus = useSelector(state => state.places.holdings.status);
+  const holdingsSettled = useSelector(state => state.places.holdingsSettled);
   const streamOnlyListed = useSelector(state => state.places.streamOnlyListed);
   const adminsListed = useSelector(state => state.places.adminsListed);
   const adminsNotice = !adminsListed && (
@@ -383,10 +384,9 @@ export function PlacesPage() {
                 onClick: () => dispatch(placesActions.fetchPlaces()),
               }}
             />
-          ) : rows.length === 0 &&
-            holdingCount === 0 &&
-            (holdingsStatus === 'idle' || holdingsStatus === 'loading') ? (
-            // The empty Worlds and LAND may still fill the list.
+          ) : rows.length === 0 && holdingCount === 0 && !holdingsSettled ? (
+            // The empty Worlds and LAND may still fill the list. Once read, reading them again
+            // (a visit, Try again) keeps the empty state on screen.
             <Loader size={70} />
           ) : rows.length === 0 && holdingCount === 0 ? (
             <>

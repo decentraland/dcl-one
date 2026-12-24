@@ -1652,10 +1652,6 @@
         "label": "Concurrent Users",
         "tooltip": "Average number of users in your place at the same time."
       },
-      "revenue": {
-        "label": "Revenue",
-        "tooltip": "MANA earned in your place."
-      },
       "day_3_retention": {
         "label": "Day 3 Retention",
         "tooltip": "The percentage of new users who returned to your place within 3 days of their first visit."
@@ -1689,9 +1685,7 @@
         "tooltip": "The highest number of users in your place at the same time."
       }
     },
-    "list": {
-      "minutes": "{value} min"
-    },
+    "list": {},
     "no_data_yet": "No data yet",
     "no_data_yet_description": "This scene has no numbers in the latest export. If it was published recently, check back after the next one.",
     "exported_at": "Data as of {date}"

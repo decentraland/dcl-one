@@ -189,7 +189,15 @@ impl Moderation {
         // The CASE casts only a key shaped like a UUID, so a parcel key never
         // reaches `::uuid`.
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT a.place_id, a.added_by, a.added_at, p.world_name, p.entity_id, p.parcels              FROM social.scene_admins a              LEFT JOIN explore.world_scene_place p ON p.active AND p.identity = CASE                WHEN a.place_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'                THEN a.place_id::uuid END              WHERE a.active AND a.admin_address = $1                AND (p.identity IS NOT NULL                  OR a.place_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')              ORDER BY a.added_at DESC, a.place_id LIMIT $2",
+            "SELECT a.place_id, a.added_by, a.added_at, p.world_name, p.entity_id, p.parcels \
+             FROM social.scene_admins a \
+             LEFT JOIN explore.world_scene_place p ON p.active AND p.identity = CASE \
+               WHEN a.place_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+               THEN a.place_id::uuid END \
+             WHERE a.active AND a.admin_address = $1 \
+               AND (p.identity IS NOT NULL \
+                 OR a.place_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') \
+             ORDER BY a.added_at DESC, a.place_id LIMIT $2",
         )
         .bind(admin.as_str())
         .bind(MAX_OWN_ADMIN_GRANTS)

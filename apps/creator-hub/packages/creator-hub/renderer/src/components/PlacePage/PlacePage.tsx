@@ -154,19 +154,27 @@ export function PlacePage() {
 
   // A loaded list can predate a publish: a place missing from it is read once more before the page
   // says it does not exist.
-  const [reread, setReread] = useState<{ id: string; done: boolean } | null>(null);
+  const [reread, setReread] = useState<{ id: string; done: boolean; error?: string } | null>(null);
   useEffect(() => {
     if (!isSignedIn) return;
     if (status === 'idle') {
       dispatch(placesActions.fetchPlaces());
     } else if (status === 'succeeded' && !place && reread?.id !== placeId) {
       setReread({ id: placeId, done: false });
-      const settle = () =>
-        setReread(current => (current?.id === placeId ? { id: placeId, done: true } : current));
-      void dispatch(placesActions.fetchPlaces({ fresh: true })).then(settle, settle);
+      void dispatch(placesActions.fetchPlaces({ fresh: true })).then(action => {
+        const error = placesActions.fetchPlaces.rejected.match(action)
+          ? action.error.message || t('places.error')
+          : undefined;
+        setReread(current =>
+          current?.id === placeId ? { id: placeId, done: true, error } : current,
+        );
+      });
     }
   }, [isSignedIn, status, place, placeId, reread?.id, dispatch]);
   const rereading = status === 'succeeded' && !(reread?.id === placeId && reread.done);
+  // The read again failed: the place may exist, so the page says it could not read, not that it
+  // is gone.
+  const rereadError = reread?.id === placeId ? reread.error : undefined;
 
   /** After a stale-scene answer: read the place list again and hand back this place's deployment. */
   const refresh = useCallback(async (): Promise<SceneTarget | null> => {
@@ -200,10 +208,13 @@ export function PlacePage() {
   } else if (!place && (status === 'idle' || status === 'loading' || rereading)) {
     body = <Loader size={70} />;
   } else if (!place) {
+    const failed = status === 'failed' || rereadError !== undefined;
     body = (
       <DetailMissing
-        message={status === 'failed' ? t('places.error') : t('place.not_found.title')}
-        description={status === 'failed' ? (error ?? undefined) : t('place.not_found.description')}
+        message={failed ? t('places.error') : t('place.not_found.title')}
+        description={
+          failed ? (rereadError ?? error ?? undefined) : t('place.not_found.description')
+        }
       />
     );
   } else if (!sections.includes(section) && section === 'analytics' && !flagsSettled) {

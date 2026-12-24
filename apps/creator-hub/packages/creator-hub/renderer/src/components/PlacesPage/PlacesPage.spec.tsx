@@ -83,11 +83,15 @@ const EMPTY_LAND: EmptyHolding = {
   path: '/places/land/5,5',
 };
 
-function renderPage(places: Place[] = [GATE, MARKET, FARM], holdings: EmptyHolding[] = []) {
+function renderPage(
+  places: Place[] = [GATE, MARKET, FARM],
+  holdings: EmptyHolding[] = [],
+  { holdingsRead = true } = {},
+) {
   const store = createTestStore();
   const args = { address: '0xdead', places, lands: [] };
   store.dispatch(fetchEmptyHoldings.pending('seed', args));
-  store.dispatch(fetchEmptyHoldings.fulfilled(holdings, 'seed', args));
+  if (holdingsRead) store.dispatch(fetchEmptyHoldings.fulfilled(holdings, 'seed', args));
   store.dispatch(fetchPlaces.pending('seed'));
   store.dispatch(fetchPlaces.fulfilled(places, 'seed'));
   store.dispatch(fetchCatalogue.pending('seed', places));
@@ -167,13 +171,33 @@ describe('PlacesPage', () => {
 
   describe('when the wallet has no published scene and its Worlds and LAND are still read', () => {
     it('should wait for them before saying it has no places', () => {
+      renderPage([], [], { holdingsRead: false });
+
+      expect(screen.queryByText('No places yet')).toBeNull();
+    });
+  });
+
+  describe('when the wallet has no published scene and its Worlds and LAND are read again', () => {
+    it('should keep the empty state on screen instead of the loader', () => {
       const store = renderPage([]);
       const args = { address: '0xdead', places: [], lands: [] };
       act(() => {
-        store.dispatch(fetchEmptyHoldings.pending('later', args));
+        store.dispatch(fetchEmptyHoldings.pending('again', args));
       });
 
-      expect(screen.queryByText('No places yet')).toBeNull();
+      expect(screen.getByText('No places yet')).toBeTruthy();
+    });
+  });
+
+  describe('when the Worlds the wallet may only stream to cannot be read', () => {
+    it('should keep the places and say some could not be listed', () => {
+      const store = renderPage([GATE]);
+      act(() => {
+        store.dispatch(placesActions.streamOnlyRead(false));
+      });
+
+      expect(rowNames()).toEqual(['Gate']);
+      expect(screen.getByText('Some Worlds and LAND could not be listed.')).toBeTruthy();
     });
   });
 

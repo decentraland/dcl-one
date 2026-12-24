@@ -1652,10 +1652,6 @@
         "label": "Usuarios Simultáneos",
         "tooltip": "Número promedio de usuarios en tu place al mismo tiempo."
       },
-      "revenue": {
-        "label": "Ingresos",
-        "tooltip": "MANA ganado en tu place."
-      },
       "day_3_retention": {
         "label": "Retención Día 3",
         "tooltip": "El porcentaje de usuarios nuevos que volvieron a tu place dentro de los 3 días posteriores a su primera visita."
@@ -1689,9 +1685,7 @@
         "tooltip": "La mayor cantidad de usuarios en tu place al mismo tiempo."
       }
     },
-    "list": {
-      "minutes": "{value} min"
-    },
+    "list": {},
     "no_data_yet": "Aún no hay datos",
     "no_data_yet_description": "Esta escena no tiene datos en la última exportación. Si se publicó hace poco, vuelve a revisar después de la próxima.",
     "exported_at": "Datos al {date}"
