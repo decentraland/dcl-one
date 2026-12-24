@@ -1235,7 +1235,7 @@ describe("a permission still confirming", () => {
       };
       await expect(ask()).rejects.toMatchObject({ code: 4900 });
       Object.assign(state.counts, { latest: 7, pending: 8 });
-      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: false });
       expect(sends).toBe(1);
       // Nothing of the owner's waits any more, and the permission doesn't show: it is asked for again.
       state.counts.latest = 8;
