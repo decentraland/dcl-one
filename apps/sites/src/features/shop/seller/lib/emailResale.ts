@@ -22,7 +22,7 @@ export type ListedToken = { contractAddress: string; tokenId: string; chainId: n
 /** A listing as read and matched, with its trade as the node served it, frozen: what a cancellation sends. */
 export type PreparedListing = { id: string; trade: Trade; reviewed: ReviewedListing };
 
-/** `usdPegged`: a price in dollars, paid in MANA at the rate when it sells, is taken too. Only for taking a listing down where its screen shows that price. */
+/** `usdPegged`: a price in dollars, paid in MANA at the rate when it sells, is taken too. Only where the screen that takes the listing down, or replaces it with one in MANA, shows that price. */
 export type ListingTerms = { usdPegged?: boolean };
 
 /** The signed listing isn't exactly the one its list shows, or is gone: nothing was confirmed or signed. */
@@ -64,6 +64,7 @@ export async function matchListing(trade: Trade, order: SellerOrder, token: List
     reviewed: {
       venue: venue.address.toLowerCase(),
       priceWei,
+      usdPegged: paid.assetType === TRADE_ASSET.USD_PEGGED_MANA,
       expiration: onChain.checks.expiration,
       cancellation: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChain]] }),
     },
