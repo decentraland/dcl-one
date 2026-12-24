@@ -1,5 +1,5 @@
 //! The wallet routes of the worlds content server: `GET /wallet/contribute`
-//! (signed: the worlds the signer holds a deployment or streaming grant in)
+//! (signed: the worlds where a deployment or streaming grant of the signer stands)
 //! and `GET /wallet/{wallet}/stats` (the wallet's worlds, the space its DCL
 //! NAME worlds use, its storage allowance and its quota block).
 
@@ -7,10 +7,12 @@ use axum::Json;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Uri};
 use chrono::NaiveDateTime;
+use futures::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 use sqlx::Row;
 
 use crate::auth::is_eth_address;
+use crate::comms::world_identity::WorldName;
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::SignedPath;
 
@@ -37,6 +39,22 @@ pub struct ContributableDomains {
     pub domains: Vec<ContributorDomain>,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub count: usize,
+}
+
+/// The worlds of one list whose holder is read at a time.
+const HOLDER_READS: usize = 8;
+
+/// Whether the grants of `domain` still apply (`Policy::grants_stand`); 503 while the
+/// holder is unknown, as in the permission routes.
+async fn grants_stand(state: &SharedState, domain: &ContributorDomain) -> Result<bool, ApiError> {
+    let Ok(world) = WorldName::parse(&domain.name) else {
+        return Ok(true);
+    };
+    let stored = domain.owner.as_deref();
+    Ok(state
+        .policy
+        .grants_stand(None, &world, stored, false)
+        .await?)
 }
 
 /// GET /wallet/contribute
@@ -75,7 +93,7 @@ pub async fn get_contributable_domains(
     .bind(auth.signer.as_str())
     .fetch_all(&state.pool)
     .await?;
-    let domains: Vec<ContributorDomain> = rows
+    let granted: Vec<ContributorDomain> = rows
         .iter()
         .map(|r| ContributorDomain {
             name: r.get("name"),
@@ -85,6 +103,16 @@ pub async fn get_contributable_domains(
             parcel_count: r.get("parcel_count"),
         })
         .collect();
+    let state = &state;
+    let domains: Vec<ContributorDomain> = futures::stream::iter(granted)
+        .map(|domain| async move {
+            let stand = grants_stand(state, &domain).await?;
+            Ok::<_, ApiError>(stand.then_some(domain))
+        })
+        .buffered(HOLDER_READS)
+        .try_filter_map(|domain| async move { Ok(domain) })
+        .try_collect()
+        .await?;
     Ok(Json(ContributableDomains {
         count: domains.len(),
         domains,

@@ -101,10 +101,10 @@ async fn a_publish_the_names_index_cannot_answer_now_is_a_retryable_503() {
     }
 }
 
-/// The two parcel routes cannot say whose grants they list while the holder
-/// is unknown.
+/// The two parcel routes and the wallet's list of worlds cannot say whose
+/// grants they list while the holder is unknown.
 #[tokio::test]
-async fn the_parcel_routes_are_a_503_while_the_holder_is_unknown() {
+async fn the_grant_lists_are_a_503_while_the_holder_is_unknown() {
     let Some(pool) = crate::db::scratch::pool(2).await else {
         return;
     };
@@ -125,6 +125,8 @@ async fn the_parcel_routes_are_a_503_while_the_holder_is_unknown() {
         .await
         .unwrap();
     grant_parcels(&f.pool, &world, &grantee.address, &["0,0"]).await;
+    let of_wallet = Case::new("get", "/wallet/contribute").signed(&grantee);
+    expect(&f.app, of_wallet.await, 503).await;
     let route = format!("/world/{}/permissions/deployment", world.display());
     let of_address = format!("{route}/address/{}/parcels", grantee.address.as_str());
     expect(&f.app, Case::new("get", of_address), 503).await;

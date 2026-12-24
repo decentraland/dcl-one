@@ -1289,7 +1289,7 @@ impl Policy {
     /// holds. `admission` reads the holder as admission does
     /// ([`Self::admission_owner`]), else as [`Self::is_owner`] does, on
     /// `conn` when given.
-    async fn grants_stand(
+    pub(crate) async fn grants_stand(
         &self,
         conn: Option<&mut sqlx::PgConnection>,
         world: &WorldName,

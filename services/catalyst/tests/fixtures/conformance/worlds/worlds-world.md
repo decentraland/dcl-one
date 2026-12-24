@@ -423,12 +423,14 @@ NAMEs the wallet holds now, drops mirrored, personal and bare-name worlds, and c
 | trigger | status | body | upstream | dcl-one | verdict |
 |---|---|---|---|---|---|
 | Signed-fetch failure | 400/401 | crypto-middleware shape | `routes.ts:252` | `wallet.rs:48-56` | MATCH (WW-24) |
-| Success | 200 | `{"domains":[{"name","user_permissions":[…],"size":"<n>","owner","parcelCount":<n>}],"count":<n>}` | `contributor-handler.ts:5-16`, `worlds-manager.ts:893-939` | `wallet.rs:42-91` | MATCH except `owner` (WW-36) |
+| Success | 200 | `{"domains":[{"name","user_permissions":[…],"size":"<n>","owner","parcelCount":<n>}],"count":<n>}` | `contributor-handler.ts:5-16`, `worlds-manager.ts:893-939` | `wallet.rs:42-91` | MATCH except `owner` (WW-36) and ended grants |
 
 Both select the worlds where the signer holds a grant, with `user_permissions` sorted distinct,
 `size` the deployed size as text, and `parcelCount` 0 when any grant is world-wide, else the smallest grant.
 dcl-one restricts `permission IN ('deployment','streaming')`, the only two types the table holds in either
 tree, and orders by name (upstream: group order). `owner` is `null` for worlds with no stored owner.
+A world whose NAME moved to another holder is left out until that holder grants again, and an unknown holder
+is a 503 (worlds-compatibility.md, "Grants end with the owner"); upstream lists the old grants.
 
 ---
 

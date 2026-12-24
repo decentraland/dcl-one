@@ -339,10 +339,13 @@ A difference not listed here is a gap, not a decision.
   apply, and they are deleted when the new holder is recorded: by its
   publish, its first permission edit, the owner reconcile, or the mirror's
   access copy. The access type, a shared secret and an NFT setting are
-  kept. `GET /world/{name}/permissions` and the two parcel routes under it
-  (`…/address/{address}/parcels`, then 404, and `POST …/parcels`) leave the
-  previous owner's grants out from the transfer on, and answer 503 while the
-  authority cannot name the holder. The previous owner's deployment and
+  kept. `GET /world/{name}/permissions`, the two parcel routes under it
+  (`…/address/{address}/parcels`, then 404, and `POST …/parcels`) and
+  `GET /wallet/contribute` leave the previous owner's grants out from the
+  transfer on. While the authority cannot name the holder,
+  `GET /world/{name}/permissions` answers 503, and the others do when they
+  have a grant to list: a parcel route a matching one, `/wallet/contribute`
+  one in a world with a stored owner. The previous owner's deployment and
   streaming grantees are no longer scene admins of the world's rooms or kept
   from the new holder's scene bans. A mirror pass asks the authority for the
   holder of a mirrored world that stores an owner, so the source's

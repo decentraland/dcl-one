@@ -878,6 +878,26 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
         expect(&f.app, deployers(), 200).await,
         json!({ "total": 1, "addresses": [deployer.address.as_str()] })
     );
+    // A world of another owner, who keeps its NAME.
+    let (other, keeper) = (world_name(), Wallet::random());
+    f.names.set(&keeper.address, other.label());
+    grant_parcels(&f.pool, &other, &deployer.address, &[]).await;
+    sqlx::query("UPDATE worlds.worlds SET owner = $2 WHERE name = $1")
+        .bind(other.key())
+        .bind(&keeper.address)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let contributes = async || {
+        let case = Case::new("get", "/wallet/contribute").signed(&deployer);
+        let body = expect(&f.app, case.await, 200).await;
+        let domains = body["domains"].as_array().unwrap();
+        assert_eq!(body["count"], domains.len());
+        let names = domains.iter().map(|d| d["name"].as_str().unwrap().into());
+        names.collect::<std::collections::BTreeSet<String>>()
+    };
+    let both = std::collections::BTreeSet::from([world.key().into(), other.key().into()]);
+    assert_eq!(contributes().await, both);
 
     f.names.forget(&old.address);
     f.names.set(&new.address, world.label());
@@ -889,6 +909,10 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     assert_eq!(
         expect(&f.app, deployers(), 200).await,
         json!({ "total": 0, "addresses": [] })
+    );
+    assert_eq!(
+        contributes().await,
+        std::collections::BTreeSet::from([other.key().into()])
     );
     assert_eq!(
         stored_owner(&f.pool, &world).await.as_deref(),
@@ -968,6 +992,7 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     assert!(holds(Permission::Deployment, &deployer).await);
     expect(&f.app, Case::new("get", &deployer_parcels), 200).await;
     assert_eq!(expect(&f.app, deployers(), 200).await["total"], 1);
+    assert_eq!(contributes().await, both);
     assert_eq!(
         policy
             .world_grantees(&world, &parcels(&["0,0"]))
