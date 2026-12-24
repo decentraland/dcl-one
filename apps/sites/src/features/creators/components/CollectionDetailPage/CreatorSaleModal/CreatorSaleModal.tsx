@@ -302,7 +302,15 @@ export function CreatorSaleModal({
     const el = strip.current
     if (el) el.scrollBy({ left: direction * el.clientWidth * 0.8, behavior: 'smooth' })
   }
-  useEffect(measureStrip, [previewItems, step])
+  useEffect(() => {
+    measureStrip()
+    const el = strip.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    // The strip has no size until its dialog opens, after this effect.
+    const observer = new ResizeObserver(measureStrip)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [previewItems, step])
 
   function releaseBackedOut(run: number) {
     if (backedOut.current !== run) return false

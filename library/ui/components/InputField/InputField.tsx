@@ -33,6 +33,8 @@ export type InputFieldProps = Omit<
   /** The line under the label: text, or elements such as a form's own styled note. */
   description?: ReactNode
   error?: string
+  /** Announces the error as it appears, for one that shows once the focus has left the field. */
+  announceError?: boolean
   counter?: string
   suffix?: string
   leadingIcon?: ReactNode
@@ -53,6 +55,7 @@ export function InputField({
   action,
   description,
   error,
+  announceError,
   counter,
   suffix,
   leadingIcon,
@@ -127,6 +130,7 @@ export function InputField({
       ids={messageIds}
       description={description}
       error={error}
+      announceError={announceError}
       counter={counter}
       hint={hint}
       hintIcon={hintIcon}
@@ -229,6 +233,7 @@ export function FieldChrome({
   labelHidden,
   description,
   error,
+  announceError,
   counter,
   hint,
   hintIcon,
@@ -242,6 +247,7 @@ export function FieldChrome({
   label?: ReactNode
   labelHidden?: boolean
   hintIcon?: ReactNode
+  announceError?: boolean
   className?: string
   children: ReactNode
 }) {
@@ -263,7 +269,7 @@ export function FieldChrome({
         <div className={styles.status}>
           {counterId ? <span id={counterId}>{counter}</span> : null}
           {errorId ? (
-            <FieldError id={errorId} surface={surface}>
+            <FieldError id={errorId} surface={surface} announce={announceError}>
               {error}
             </FieldError>
           ) : null}
@@ -290,18 +296,20 @@ export type FieldErrorProps = {
   id?: string
   /** The field look it matches: the web fields' (the default) or the Explorer fields'. */
   surface?: 'explorer' | 'web'
+  /** Makes the message an alert, read out as it appears. */
+  announce?: boolean
 }
 
 /**
  * A field's error line, the warning icon beside the message, as every shared field draws its own. It is for a
  * control without a shared field around it, such as a file picker or a checkbox, so its error reads as theirs.
  */
-export function FieldError({ children, id, surface = 'web' }: FieldErrorProps) {
+export function FieldError({ children, id, surface = 'web', announce }: FieldErrorProps) {
   if (!children?.trim()) return null
   return (
     <div className={styles.errorRow} data-surface={surface}>
       <InputErrorIcon surface={surface} className={styles.errorIcon} />
-      <div id={id} className={styles.error}>
+      <div id={id} className={styles.error} role={announce ? 'alert' : undefined}>
         {children}
       </div>
     </div>

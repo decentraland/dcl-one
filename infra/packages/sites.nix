@@ -27,7 +27,7 @@ let
     src = depsSrc;
     sourceRoot = depsSourceRoot;
     fetcherVersion = 4;
-    hash = "sha256-VlxmfB29gWU9NZffzOWBoZz+Q3WG0V2ulyrVJYO9g6Y=";
+    hash = "sha256-uVsOw2y8pyk3kgR+hr21Blo5ZoIRANoObFc4a3DZLH0=";
   };
   pnpmDepsKey = builtins.substring 0 12
     (builtins.hashString "sha256" (fetchPnpmDeps (pnpmDepsArgs // { pname = "foundation-sites"; })).drvPath);

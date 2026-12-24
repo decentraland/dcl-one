@@ -98,7 +98,7 @@ const tagVariants: TagVariant[] = [
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
 const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
-type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'actionsLayout' | 'layout'> & {
+type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'actionsLayout' | 'layout' | 'panelRef'> & {
   layout?: Exclude<ModalProps['layout'], 'bare'>
   open?: boolean
   trigger: string

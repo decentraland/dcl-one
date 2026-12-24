@@ -43,6 +43,7 @@ export function Select<T extends string>({
       value={value}
       options={options}
       onChange={onChange}
+      confirmsChoice
       placeholder={placeholder}
       disabled={disabled}
       portalTarget={portalRoot}

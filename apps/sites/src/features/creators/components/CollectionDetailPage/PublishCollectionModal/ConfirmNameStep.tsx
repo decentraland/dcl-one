@@ -98,6 +98,7 @@ export function ConfirmNameStep({
           placeholder={t('publish_collection_modal.name_step.email_placeholder')}
           disabled={isSaving}
           error={showEmailError ? t('publish_collection_modal.name_step.invalid_email') : undefined}
+          announceError
           data-testid="publish-email-input"
           onChange={event => setEmail(event.target.value)}
           onFocus={() => setEmailBlurred(false)}

@@ -81,6 +81,7 @@ import { Tooltip } from '../../Tooltip'
 import addItemsArt from '../../../assets/add-items.png'
 import { AddItemsModal } from '../AddItemsModal'
 import detail from '../CollectionDetailPage.module.css'
+import touch from '../../../styles/touch.module.css'
 import styles from './LinkedCollectionView.module.css'
 import shared from '../../../styles/shared.module.css'
 import { LinkedItemActionsMenu } from './LinkedItemActionsMenu'
@@ -559,6 +560,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
             <span className={styles.contractValue} data-testid="linked-contract-address" title={contractAddress}>
               {shortenAddress(contractAddress)}
               <Button
+                className={touch.target}
                 variant="transparentLight"
                 square="sm"
                 iconOnly
@@ -713,6 +715,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                       <Button
                         variant="text"
                         size="sm"
+                        viewport="responsive"
                         data-testid="linked-item-status-retry"
                         disabled={curations.isFetching}
                         onClick={() => void curations.refetch()}

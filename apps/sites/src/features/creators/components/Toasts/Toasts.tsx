@@ -44,7 +44,13 @@ function ToastStack({ toasts }: { toasts: Toast[] }) {
   const [host] = useState(() => document.createElement('div'))
   useLayoutEffect(() => {
     const parent = layer ?? home.current
-    parent?.append(host)
+    if (!parent || host.parentElement === parent) return
+    parent.append(host)
+    // A moved toast gets no leave or blur event, and would keep waiting for a reader who is no longer on it.
+    for (const toast of host.querySelectorAll('[data-testid="toast"] > *')) {
+      toast.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }))
+      toast.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    }
   }, [host, layer])
   useLayoutEffect(() => () => host.remove(), [host])
   return (

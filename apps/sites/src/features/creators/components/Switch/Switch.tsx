@@ -18,6 +18,12 @@ export function Switch({ checked, onChange, disabled, label, testId }: Props) {
       disabled={disabled}
       data-testid={testId}
       onCheckedChange={onChange}
+      onKeyDown={event => {
+        if (event.key !== 'Enter') return
+        // Enter on a native checkbox submits its form, such as a sale whose terms are still being set.
+        event.preventDefault()
+        event.currentTarget.click()
+      }}
     />
   )
 }

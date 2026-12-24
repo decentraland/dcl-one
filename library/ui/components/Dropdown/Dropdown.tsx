@@ -100,12 +100,15 @@ type DropdownCommon<T extends string> = Omit<
 export type DropdownSingleProps<T extends string> = DropdownCommon<T> & {
   multiple?: false
   valueText?: never
+  /** Also calls `onChange` when the chosen option is picked again, for a value that was only suggested until then. */
+  confirmsChoice?: boolean
   value: T | null
   onChange: (value: T) => void
 }
 
 export type DropdownMultipleProps<T extends string> = DropdownCommon<T> & {
   multiple: true
+  confirmsChoice?: never
   value: readonly T[]
   /** Selected options follow list order. Selected values absent from the list keep their order at the end. */
   onChange: (value: T[]) => void
@@ -181,6 +184,8 @@ function useInViewport(
       const viewport = document.documentElement
       element.style.setProperty('--dropdown-shift', '0px')
       delete element.dataset.side
+      // Without its limit the list is taller, and the browser would lose how far it is scrolled.
+      const { scrollTop } = element
       if (box) element.style.maxHeight = ''
       const below = element.getBoundingClientRect()
       const at = from.getBoundingClientRect()
@@ -194,6 +199,7 @@ function useInViewport(
         const space = element.dataset.side ? at.top : viewport.clientHeight - at.bottom
         const room = space - Math.max(below.top - at.bottom, 0) - GUTTER
         if (below.height > room) element.style.maxHeight = `${Math.max(room, 0)}px`
+        element.scrollTop = scrollTop
       }
       element.style.setProperty('--dropdown-shift', `${viewportShift(below, GUTTER)}px`)
     }
@@ -318,6 +324,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     value,
     onChange,
     valueText,
+    confirmsChoice = false,
     className,
     ...rest
   } = props
@@ -384,7 +391,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       }
       onChange([...visible, ...remaining])
     } else {
-      if (picked !== value) onChange(picked)
+      if (picked !== value || confirmsChoice) onChange(picked)
       close()
     }
   }

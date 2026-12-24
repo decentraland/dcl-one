@@ -16,6 +16,8 @@
   }
   :where([data-creators]) button {
     font-family: inherit;
+  }
+  :where([data-creators]) button:where(:not(:disabled, [aria-disabled="true"])) {
     cursor: pointer;
   }
   :where([data-creators]) :is(h1, h2) {

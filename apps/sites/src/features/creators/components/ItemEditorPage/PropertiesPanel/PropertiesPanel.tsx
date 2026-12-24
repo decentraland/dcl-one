@@ -459,6 +459,7 @@ export function PropertiesPanel({
           value={draft.description}
           maxLength={ITEM_DESCRIPTION_MAX_LENGTH}
           disabled={disabled}
+          fixedSize
           error={descriptionInvalid ? t('item_editor.basics.invalid_description') : undefined}
           testId={`${testId}-description`}
           onChange={value => dispatch({ type: 'setText', field: 'description', value })}

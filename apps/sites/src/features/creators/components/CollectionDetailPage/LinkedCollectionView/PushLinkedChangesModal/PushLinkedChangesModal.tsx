@@ -124,6 +124,7 @@ export function PushLinkedChangesModal({ collection, session, items, onClose, on
               value={currentEmail}
               placeholder={t('publish_collection_modal.name_step.email_placeholder')}
               error={showEmailError ? t('publish_collection_modal.name_step.invalid_email') : undefined}
+              announceError
               data-testid="push-linked-email"
               onChange={event => setEmail(event.target.value)}
               onFocus={() => setEmailBlurred(false)}

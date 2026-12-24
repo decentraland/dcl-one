@@ -1118,6 +1118,58 @@ describe('a list drawn outside its container (portalTarget)', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('keeps a limited list scrolled where it was when a choice places it again', async () => {
+    function Reasons() {
+      const [value, setValue] = useState<string[]>([])
+      return (
+        <Dropdown
+          multiple
+          label="Reasons"
+          options={WALLETS}
+          value={value}
+          onChange={setValue}
+          testId="reasons"
+          portalTarget={() => document.body}
+        />
+      )
+    }
+    render(<Reasons />)
+    await userEvent.click(screen.getByTestId('reasons'))
+    const list = screen.getByTestId('reasons-listbox')
+    // A browser clamps the scroll as the list grows; here lifting the limit drops it.
+    let scrolled = 120
+    Object.defineProperty(list, 'scrollTop', {
+      get: () => scrolled,
+      set: (next) => (scrolled = next)
+    })
+    const style = list.style
+    Object.defineProperty(style, 'maxHeight', { get: () => '', set: () => (scrolled = 0) })
+    await userEvent.click(screen.getByTestId('reasons-option-credits'))
+    expect(scrolled).toBe(120)
+  })
+
+  it.each([
+    [undefined, 0],
+    [true, 1]
+  ])(
+    'with confirmsChoice %s, picking the chosen option again calls onChange %i times',
+    async (confirms, calls) => {
+      const onChange = vi.fn()
+      render(
+        <Dropdown
+          label="Currency"
+          options={WALLETS}
+          value="mana"
+          confirmsChoice={confirms}
+          onChange={onChange}
+        />
+      )
+      await userEvent.click(screen.getByRole('combobox'))
+      await userEvent.click(screen.getByRole('option', { name: /MANA/ }))
+      expect(onChange).toHaveBeenCalledTimes(calls)
+    }
+  )
+
   it('holds a list taller than the room it has to the window', async () => {
     const boxes = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')

@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { Item } from '@/data/lib/creators/items'
 import type { LinkedItemStatus } from '@/data/lib/creators/linkedItemStatus'
-import { areMappingsEqual, buildItemMappings, getItemMapping, type Mapping, type Mappings } from '@/data/lib/creators/mappings'
+import {
+  areMappingsEqual,
+  buildItemMappings,
+  getItemMapping,
+  type Mapping,
+  type Mappings
+} from '@/data/lib/creators/mappings'
 import { decodeLinkedUrn, type LinkedContract } from '@/data/lib/creators/thirdParty'
 import { CategoryIcon } from '../../ItemIcons'
 import { Button, Checkbox, ItemThumb, Spinner } from '@dcl/one-ui'
@@ -224,6 +230,7 @@ export function LinkedItemRow({
           <Button
             variant="text"
             size="sm"
+            viewport="responsive"
             aria-label={t('linked_collection.mapping_retry_for', { name: item.name })}
             data-testid="linked-item-mapping-retry"
             onClick={() => {

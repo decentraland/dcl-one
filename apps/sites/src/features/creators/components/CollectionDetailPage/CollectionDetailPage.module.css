@@ -392,6 +392,7 @@
 }
 
 .skeletonListHeader {
+  width: 100%;
   height: 39px;
   border-radius: var(--dcl-radius-md);
 
@@ -401,6 +402,7 @@
 }
 
 .skeletonRow {
+  width: 100%;
   height: 84px;
   border-radius: var(--dcl-radius-md);
 

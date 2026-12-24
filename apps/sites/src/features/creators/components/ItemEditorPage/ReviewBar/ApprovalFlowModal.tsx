@@ -34,6 +34,7 @@ import { getItemBodyShapeType, type Item } from '@/data/lib/creators/items'
 import { formatItemBytes } from './formatSize'
 import { cx } from '@/data/lib/creators/cx'
 import publishModal from '../../CollectionDetailPage/PublishCollectionModal/PublishCollectionModal.module.css'
+import touch from '../../../styles/touch.module.css'
 import styles from './ApprovalFlowModal.module.css'
 
 type Props = {
@@ -346,6 +347,7 @@ function ErrorDetail({ text, collectionId }: { text: string; collectionId: strin
         <span>{t('approval_flow.error.details')}</span>
         <Tooltip content={label} asChild placement="top">
           <Button
+            className={touch.target}
             variant="transparentLight"
             square="sm"
             iconOnly

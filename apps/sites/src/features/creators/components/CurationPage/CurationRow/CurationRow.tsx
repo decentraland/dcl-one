@@ -24,6 +24,7 @@ import {
   VALIDATOR_REVIEWER
 } from '@/data/lib/creators/curation'
 import { formatTimeAgo } from '@/data/lib/creators/time'
+import touch from '../../../styles/touch.module.css'
 import styles from './CurationRow.module.css'
 
 type Props = {
@@ -134,6 +135,7 @@ export function CurationRow({ collection, curation, address, onAssign }: Props) 
             className={styles.forumLink}
             variant="text"
             size="sm"
+            viewport="responsive"
             data-testid="curation-row-forum-link"
             onClick={() => openForumPost(collection, 'curation_list')}
           >
@@ -153,6 +155,7 @@ export function CurationRow({ collection, curation, address, onAssign }: Props) 
             <ProfileBadge address={assignee} self={assignee === address.toLowerCase()} testId="curation-row-curator" />
             {canAssign && (
               <Button
+                className={touch.target}
                 variant="transparentLight"
                 square="sm"
                 iconOnly
@@ -171,6 +174,7 @@ export function CurationRow({ collection, curation, address, onAssign }: Props) 
               <Button
                 variant="text"
                 size="sm"
+                viewport="responsive"
                 data-testid="curation-row-assign-me"
                 onClick={() => onAssign(collection, curation, 'self')}
               >

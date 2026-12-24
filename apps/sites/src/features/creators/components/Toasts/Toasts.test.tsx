@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@/data/lib/creators/test/setup'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { useNotifications } from '@/data/lib/creators/notifications'
@@ -42,7 +42,7 @@ describe('Toasts', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Failed')
   })
 
-  it('moves into a dialog that opens and out again, with the toast keeping its time', () => {
+  it.each([false, true])('moves into a dialog and out again, keeping its time (pointed at: %s)', pointed => {
     vi.useFakeTimers()
     try {
       useNotifications.getState().showToast('Saved', { durationMs: 5000 })
@@ -61,6 +61,7 @@ describe('Toasts', () => {
       act(() => void vi.advanceTimersByTime(3000))
       rerender(page(true))
       expect(screen.getByRole('dialog')).toContainElement(toast)
+      if (pointed) fireEvent.pointerEnter(screen.getByText('Saved'))
       rerender(page(false))
       expect(screen.getByTestId('toast')).toBe(toast)
       act(() => void vi.advanceTimersByTime(2100))
