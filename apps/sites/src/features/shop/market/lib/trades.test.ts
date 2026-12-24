@@ -514,7 +514,7 @@ describe("cancelling a listing", () => {
     }
     const stranger = fakeWallet({ key: `0x${"5".repeat(64)}` });
     const refused = await cancelTrade({ review: reviewAttempt(), provider: stranger, trade, wait: noWait }).catch((e: unknown) => e);
-    expect(refused).toEqual(new Error("This account isn't the one that signed it."));
+    expect(refused).toBeInstanceOf(WalletAccountChangedError);
     // No wallet was asked: it never reads as its owner's no.
     expect(friendlyError(refused, "Try again in a moment.")).toBe("Try again in a moment.");
   });

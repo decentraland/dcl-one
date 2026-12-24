@@ -116,17 +116,6 @@ export class OfferMismatchError extends Error {
   }
 }
 
-/** What an account that didn't make the offer reads when it would cancel it. */
-export const NOT_THE_BIDDER_TEXT = "This account isn't the one that made the offer.";
-
-/** The wallet that would cancel the offer isn't the one that made it. Nothing was asked of it. */
-export class OfferAccountError extends Error {
-  override name = "OfferAccountError";
-  constructor() {
-    super(NOT_THE_BIDDER_TEXT);
-  }
-}
-
 /** What the bidder reads when their offer can't be confirmed as the one they signed. */
 export const OFFER_UNCONFIRMED_TEXT = "We couldn't confirm that this is the offer you signed. Refresh to check it again.";
 
@@ -643,7 +632,7 @@ export async function cancelBid(opts: {
 }): Promise<string> {
   const { bid } = opts;
   const bidder = await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
-  if (bidder !== bid.bidder.toLowerCase()) throw new OfferAccountError();
+  if (bidder !== bid.bidder.toLowerCase()) throw new WalletAccountChangedError();
   if (isBidTrade(bid)) {
     const trade =
       opts.reviewed ??

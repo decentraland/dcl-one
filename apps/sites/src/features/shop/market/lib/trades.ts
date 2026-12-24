@@ -734,7 +734,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   const { provider, trade, mode = "auto" } = opts;
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const signer = await bounded(walletAccount(provider), readTimeoutMs);
-  if (signer !== trade.signer.toLowerCase()) throw new Error("This account isn't the one that signed it.");
+  if (signer !== trade.signer.toLowerCase()) throw new WalletAccountChangedError();
   // Each send is that signer's, read again right before it: a wallet that moves to another account sends nothing.
   const bound = { account: signer, readTimeoutMs };
   const marketplace = tradeMarketplace(trade);
