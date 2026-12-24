@@ -160,6 +160,7 @@ mod tests {
                 },
                 grounded: Some(!self.airborne),
                 jump_count: 0,
+                fall: Default::default(),
                 glide_state: GlideState::PropClosed,
                 jumping: false,
                 // the top of the range, a run
