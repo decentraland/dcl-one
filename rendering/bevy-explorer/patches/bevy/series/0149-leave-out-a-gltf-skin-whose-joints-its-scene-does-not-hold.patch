@@ -1,88 +1,127 @@
 From 0000000000000000000000000000000000000000
 Subject: Leave out a glTF skin whose joints its scene does not hold
-Date: 2026-12-23T23:57:47+00:00
+Date: 2026-12-24T20:01:16+00:00
 
 ---
 diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
-index b158800476db50f350014113a23063e7ba26e5ff..b546a153767dd84d720cbfcc4e6f4661a912596f 100644
+index b158800476db50f350014113a23063e7ba26e5ff..542f5332094295eeca83e52d47917665901ebc24 100644
 --- a/crates/bevy_gltf/src/loader/mod.rs
 +++ b/crates/bevy_gltf/src/loader/mod.rs
-@@ -924,10 +924,24 @@ async fn load_gltf<'b, 'c>(
+@@ -924,6 +924,7 @@ async fn load_gltf<'b, 'c>(
      }
      let mut meshes = vec![];
      let mut named_meshes = <HashMap<_, _>>::default();
-+    let incomplete_skins = incomplete_skins(&gltf);
-+    for skin in gltf
-+        .skins()
-+        .filter(|s| incomplete_skins.contains(&s.index()))
-+    {
-+        warn!(
-+            "{}: skin {} has joints that a scene using it does not hold; its meshes load without it",
-+            load_context.path().display(),
-+            skin.index()
-+        );
-+    }
++    let meshes_without_skin = meshes_without_skin(&gltf, load_context.path());
      let mut meshes_on_skinned_nodes = <HashSet<_>>::default();
      let mut meshes_on_non_skinned_nodes = <HashSet<_>>::default();
      for gltf_node in gltf.nodes() {
--        if gltf_node.skin().is_some() {
-+        if gltf_node
-+            .skin()
-+            .is_some_and(|skin| !incomplete_skins.contains(&skin.index()))
-+        {
-             if let Some(mesh) = gltf_node.mesh() {
-                 meshes_on_skinned_nodes.insert(mesh.index());
+@@ -949,6 +950,9 @@ async fn load_gltf<'b, 'c>(
+             // Read vertex attributes
+             for (semantic, accessor) in primitive.attributes() {
+                 if [Semantic::Joints(0), Semantic::Weights(0)].contains(&semantic) {
++                    if meshes_without_skin.contains(&gltf_mesh.index()) {
++                        continue;
++                    }
+                     if !meshes_on_skinned_nodes.contains(&gltf_mesh.index()) {
+                         warn!(
+                         "Ignoring attribute {:?} for skinned mesh {} used on non skinned nodes (NODE_SKINNED_MESH_WITHOUT_SKIN)",
+@@ -1255,7 +1259,10 @@ async fn load_gltf<'b, 'c>(
              }
-@@ -1256,6 +1270,9 @@ async fn load_gltf<'b, 'c>(
          }
  
-         for (&entity, &skin_index) in &entity_to_skin_index_map {
-+            if incomplete_skins.contains(&skin_index) {
+-        for (&entity, &skin_index) in &entity_to_skin_index_map {
++        for (&entity, &(mesh_index, skin_index)) in &entity_to_skin_index_map {
++            if meshes_without_skin.contains(&mesh_index) {
 +                continue;
 +            }
              let mut entity = world.entity_mut(entity);
              let skin = gltf.skins().nth(skin_index).unwrap();
              let joint_entities: Vec<_> = skin
-@@ -2235,6 +2252,33 @@ fn load_node(
+@@ -1931,7 +1938,7 @@ fn load_node(
+     load_context: &mut LoadContext,
+     settings: &GltfLoaderSettings,
+     node_index_to_entity_map: &mut HashMap<usize, Entity>,
+-    entity_to_skin_index_map: &mut EntityHashMap<usize>,
++    entity_to_skin_index_map: &mut EntityHashMap<(usize, usize)>,
+     active_camera_found: &mut bool,
+     parent_transform: &Transform,
+     #[cfg(feature = "bevy_animation")] animation_roots: &HashSet<usize>,
+@@ -2115,7 +2122,8 @@ fn load_node(
+                     mesh_entity.insert(Name::new(primitive_name(&mesh, &primitive)));
+                     // Mark for adding skinned mesh
+                     if let Some(skin) = gltf_node.skin() {
+-                        entity_to_skin_index_map.insert(mesh_entity.id(), skin.index());
++                        entity_to_skin_index_map
++                            .insert(mesh_entity.id(), (mesh.index(), skin.index()));
+                     }
+                 }
+             }
+@@ -2235,6 +2243,49 @@ fn load_node(
      }
  }
  
-+/// The skins with a joint that a scene using them does not hold. glTF forbids it and `gltf` does not
-+/// check it, and such a joint has no entity.
-+fn incomplete_skins(gltf: &gltf::Gltf) -> HashSet<usize> {
-+    let mut incomplete = <HashSet<_>>::default();
++/// The meshes that a scene draws with a skin whose joints it does not all hold, with one warning
++/// for each such skin. glTF forbids it and `gltf` does not check it, and a joint outside the scene
++/// has no entity. Such a mesh is skinned on no node: its nodes share its joint data, and the
++/// renderer needs a mesh to have it exactly when its entity has a skin.
++fn meshes_without_skin(gltf: &gltf::Gltf, path: &Path) -> HashSet<usize> {
++    let mut meshes = <HashSet<_>>::default();
 +    if gltf.skins().len() == 0 {
-+        return incomplete;
++        return meshes;
 +    }
++    let mut incomplete_skins = <HashSet<_>>::default();
 +    for scene in gltf.scenes() {
 +        let mut held = <HashSet<_>>::default();
-+        let mut used = vec![];
++        // each skin once, with the meshes the scene draws with it
++        let mut used = <HashMap<_, _>>::default();
 +        let mut nodes: Vec<_> = scene.nodes().collect();
 +        while let Some(node) = nodes.pop() {
 +            // cycles are refused later
 +            if held.insert(node.index()) {
-+                used.extend(node.skin());
++                if let (Some(skin), Some(mesh)) = (node.skin(), node.mesh()) {
++                    let (_, skin_meshes) = used
++                        .entry(skin.index())
++                        .or_insert_with(|| (skin, <HashSet<_>>::default()));
++                    skin_meshes.insert(mesh.index());
++                }
 +                nodes.extend(node.children());
 +            }
 +        }
-+        incomplete.extend(
-+            used.iter()
-+                .filter(|skin| skin.joints().any(|joint| !held.contains(&joint.index())))
-+                .map(gltf::Skin::index),
-+        );
++        for (index, (skin, skin_meshes)) in used {
++            if skin.joints().all(|joint| held.contains(&joint.index())) {
++                continue;
++            }
++            if incomplete_skins.insert(index) {
++                warn!(
++                    "{}: skin {index} has joints that a scene using it does not hold; the meshes that scene draws with it load without joints",
++                    path.display()
++                );
++            }
++            meshes.extend(skin_meshes);
++        }
 +    }
-+    incomplete
++    meshes
 +}
 +
  /// Loads the raw glTF buffer data for a specific glTF file.
  async fn load_buffers(
      gltf: &mut gltf::Gltf,
-@@ -3119,6 +3163,74 @@ mod test {
+@@ -2403,7 +2454,7 @@ mod test {
+         },
+         AssetApp, AssetPlugin, AssetServer, Assets, Handle, LoadState,
+     };
+-    use bevy_ecs::{resource::Resource, world::World};
++    use bevy_ecs::{hierarchy::ChildOf, name::Name, resource::Resource, world::World};
+     use bevy_log::LogPlugin;
+     use bevy_mesh::skinning::SkinnedMeshInverseBindposes;
+     use bevy_render::mesh::MeshPlugin;
+@@ -3119,6 +3170,139 @@ mod test {
          assert!(load_state.is_failed());
      }
  
-+    /// Whether each mesh node of a scene has joints: in its mesh, and as a component.
-+    fn skinned_meshes(scene_nodes: &str) -> Vec<(bool, bool)> {
++    /// Whether each mesh node of each scene has joints, by the node's name: in its mesh, and as a
++    /// component. Nodes 0 and 1 are joints, and `nodes` are the next ones.
++    fn skinned_meshes(nodes: &str, skins: &str, scenes: &str) -> Vec<Vec<(String, bool, bool)>> {
 +        use bevy_mesh::{skinning::SkinnedMesh, Mesh};
 +        use bevy_render::mesh::Mesh3d;
 +        use bevy_scene::Scene;
@@ -92,13 +131,12 @@ index b158800476db50f350014113a23063e7ba26e5ff..b546a153767dd84d720cbfcc4e6f4661
 +            &r#"
 +{
 +    "asset": { "version": "2.0" },
-+    "nodes": [
-+        { "name": "skinned", "mesh": 0, "skin": 0 },
-+        { "name": "joint1" },
-+        { "name": "joint2" }
++    "nodes": [{ "name": "joint0" }, { "name": "joint1" }, NODES],
++    "meshes": [
++        { "primitives": [{ "attributes": { "POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2 } }] },
++        { "primitives": [{ "attributes": { "POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2 } }] }
 +    ],
-+    "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2 } }] }],
-+    "skins": [{ "joints": [1, 2] }],
++    "skins": SKINS,
 +    "buffers": [{
 +        "uri": "data:application/gltf-buffer;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAEAAAABAAAAAQAAAAAAPwAAAD8AAAAAAAAAAAAAAD8AAAA/AAAAAAAAAAAAAAA/AAAAPwAAAAAAAAAA",
 +        "byteLength": 96
@@ -114,39 +152,104 @@ index b158800476db50f350014113a23063e7ba26e5ff..b546a153767dd84d720cbfcc4e6f4661
 +        { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4" }
 +    ],
 +    "scene": 0,
-+    "scenes": [{ "nodes": SCENE_NODES }]
++    "scenes": SCENES
 +}
 +"#
-+            .replace("SCENE_NODES", scene_nodes),
++            .replace("NODES", nodes)
++            .replace("SKINS", skins)
++            .replace("SCENES", scenes),
 +        );
 +        let handle = app.world().resource::<AssetServer>().load("test.gltf");
 +        let gltf = app.world().resource::<Assets<Gltf>>().get(&handle).unwrap();
 +        let scenes = app.world().resource::<Assets<Scene>>();
 +        let meshes = app.world().resource::<Assets<Mesh>>();
-+        let scene = scenes.get(&gltf.scenes[0]).unwrap();
-+        scene
-+            .world
-+            .iter_entities()
-+            .filter_map(|entity| {
-+                let mesh = meshes.get(entity.get::<Mesh3d>()?).unwrap();
-+                Some((
-+                    mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
-+                    entity.contains::<SkinnedMesh>(),
-+                ))
++        gltf.scenes
++            .iter()
++            .map(|scene| {
++                let world = &scenes.get(scene).unwrap().world;
++                let mut found: Vec<_> = world
++                    .iter_entities()
++                    .filter_map(|entity| {
++                        let mesh = meshes.get(entity.get::<Mesh3d>()?).unwrap();
++                        let node = entity.get::<ChildOf>().unwrap().parent();
++                        Some((
++                            world.get::<Name>(node).unwrap().to_string(),
++                            mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
++                            entity.contains::<SkinnedMesh>(),
++                        ))
++                    })
++                    .collect();
++                found.sort();
++                found
 +            })
 +            .collect()
 +    }
 +
++    /// What [`skinned_meshes`] finds for a node.
++    fn found(node: &str, joints: bool, skinned: bool) -> (String, bool, bool) {
++        (node.to_owned(), joints, skinned)
++    }
++
 +    #[test]
 +    fn a_skin_whose_joints_the_scene_holds_is_kept() {
-+        assert_eq!(skinned_meshes("[0, 1, 2]"), [(true, true)]);
++        let node = r#"{ "name": "a", "mesh": 0, "skin": 0 }"#;
++        assert_eq!(
++            skinned_meshes(
++                node,
++                r#"[{ "joints": [0, 1] }]"#,
++                r#"[{ "nodes": [0, 1, 2] }]"#
++            ),
++            [[found("a", true, true)]]
++        );
 +    }
 +
 +    #[test]
 +    fn a_mesh_loads_without_a_skin_whose_joints_are_outside_the_scene() {
-+        assert_eq!(skinned_meshes("[0]"), [(false, false)]);
-+        // one of the two joints is there
-+        assert_eq!(skinned_meshes("[0, 1]"), [(false, false)]);
++        let node = r#"{ "name": "a", "mesh": 0, "skin": 0 }"#;
++        let skins = r#"[{ "joints": [0, 1] }]"#;
++        for scenes in [r#"[{ "nodes": [2] }]"#, r#"[{ "nodes": [0, 2] }]"#] {
++            assert_eq!(
++                skinned_meshes(node, skins, scenes),
++                [[found("a", false, false)]],
++                "{scenes}"
++            );
++        }
++    }
++
++    #[test]
++    fn a_mesh_with_a_whole_and_an_incomplete_skin_loads_without_either() {
++        let nodes = r#"
++            { "name": "a", "mesh": 0, "skin": 0 },
++            { "name": "b", "mesh": 0, "skin": 1 },
++            { "name": "c", "mesh": 1, "skin": 0 }"#;
++        let skins = r#"[{ "joints": [0] }, { "joints": [1] }]"#;
++        assert_eq!(
++            skinned_meshes(nodes, skins, r#"[{ "nodes": [0, 2, 3, 4] }]"#),
++            [[
++                found("a", false, false),
++                found("b", false, false),
++                // the whole skin stays on a mesh of its own
++                found("c", true, true),
++            ]]
++        );
++    }
++
++    #[test]
++    fn a_skin_that_one_of_two_scenes_holds_is_kept_on_the_meshes_of_that_scene_alone() {
++        let nodes = r#"
++            { "name": "a", "mesh": 0, "skin": 0 },
++            { "name": "b", "mesh": 1, "skin": 0 }"#;
++        assert_eq!(
++            skinned_meshes(
++                nodes,
++                r#"[{ "joints": [0, 1] }]"#,
++                r#"[{ "nodes": [0, 1, 2, 3] }, { "nodes": [2] }]"#
++            ),
++            [
++                vec![found("a", false, false), found("b", true, true)],
++                vec![found("a", false, false)],
++            ]
++        );
 +    }
 +
      #[test]
