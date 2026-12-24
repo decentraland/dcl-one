@@ -726,6 +726,10 @@
           "kind": "regular"
         },
         {
+          "name": "externalStore.ts",
+          "kind": "regular"
+        },
+        {
           "name": "gateway.ts",
           "kind": "regular"
         },
@@ -15283,11 +15287,11 @@
     },
     {
       "path": "library/explorer-core/features/map/mapPeople.ts",
-      "sha256": "3c01e4922142605aead8a0e42a1e68c95898ef0a6a58d3f20b804590343bc9a1"
+      "sha256": "503d264ceda56d76b11d5b2b8a6dfecabfd74f2f7ba140a03b3d25e3e214422c"
     },
     {
       "path": "library/explorer-core/features/map/mapPins.ts",
-      "sha256": "45cb1c03cb54410778bff82aea549731622b8d674d2863dcc1df4f58c7172a0d"
+      "sha256": "2f814d66cd5af8630953efef02fa495c32d448a28bf29e74f726a7a001c7360c"
     },
     {
       "path": "library/explorer-core/features/map/mapZoom.ts",
@@ -15311,7 +15315,7 @@
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "3f6679049b4005a5d96f38db31f450e322f56028447efd42ec65f64aefdb45a8"
+      "sha256": "3a8c4973baab54013b84a071efc1f61ba72a03bc6a4c2bd1c12b92a2016ca390"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -15424,6 +15428,10 @@
     {
       "path": "library/explorer-core/lib/enginePreload.ts",
       "sha256": "1ff447d1d329346e7a29f1ed825d95e8f219261ec358256d5376d983e8e83501"
+    },
+    {
+      "path": "library/explorer-core/lib/externalStore.ts",
+      "sha256": "1bdb6e019ec839e15bf0e8957330a3733a0c3672c76b5ef31d1565df2ff48154"
     },
     {
       "path": "library/explorer-core/lib/gateway.ts",
@@ -15767,7 +15775,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "677ca2d4ef98f6a4685e7cc7d88b911856546cca691a0d40c0654714126d2479"
+      "sha256": "2f75e1765bb7b9089f2c77a508ede4c8cdb85049dd72bc9586eeead06af425cc"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",
@@ -18523,7 +18531,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/useMapCamera.ts",
-      "sha256": "5b7700e5a77aeabcad4cff9ec54e08b3794d4d715fb761f95312edd1338ca43d"
+      "sha256": "190eca53f43d726fb52a2a6a1c31656053ab0b9afc9c2be827cc81244d4bf1ca"
     },
     {
       "path": "library/ui/apps/hud/features/map/useMapGridAge.ts",
@@ -18571,7 +18579,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "054028f96e465babaf073e01e9ed0b5967ec84ab1a9956c2a4170db224f9cf04"
+      "sha256": "9b88825af42239bc6ccd5469dbb8dabbcbde2ac368c675337f30352b0d6246f2"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -18583,7 +18591,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
-      "sha256": "75d7f280babe9ac7feecbd317ef7792f933d0eab610da5214f75d77a55985dd4"
+      "sha256": "b8fc1dc53bb22b916137e0a4e239bdeac02987f50fc8a73138949a894632e530"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/SceneRestrictions.module.css",
@@ -25006,6 +25014,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/features/map/mapPeople.ts",
+      "to": "library/explorer-core/lib/externalStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/mapPeople.ts",
+      "to": "library/explorer-core/lib/externalStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/mapPeople.ts",
+      "to": "library/explorer-core/lib/externalStore.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/features/map/mapPins.ts",
       "to": "library/explorer-core/features/map/mapCoords.ts",
       "kind": "native:runtime"
@@ -25022,17 +25045,17 @@
     },
     {
       "from": "library/explorer-core/features/map/mapPins.ts",
-      "to": "library/explorer-core/features/map/mapPeople.ts",
+      "to": "library/explorer-core/lib/externalStore.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/explorer-core/features/map/mapPins.ts",
-      "to": "library/explorer-core/features/map/mapPeople.ts",
+      "to": "library/explorer-core/lib/externalStore.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/explorer-core/features/map/mapPins.ts",
-      "to": "library/explorer-core/features/map/mapPeople.ts",
+      "to": "library/explorer-core/lib/externalStore.ts",
       "kind": "test:runtime"
     },
     {
@@ -46592,21 +46615,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "to": "library/explorer-core/features/map/mapPeople.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "to": "library/explorer-core/features/map/mapPeople.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "to": "library/explorer-core/features/map/mapPeople.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
       "to": "library/explorer-core/features/map/navigation.ts",
       "kind": "native:runtime"
     },
@@ -46708,6 +46716,21 @@
     {
       "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
       "to": "library/explorer-core/lib/cancelLayers.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/explorer-core/lib/externalStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/explorer-core/lib/externalStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/explorer-core/lib/externalStore.ts",
       "kind": "test:runtime"
     },
     {
@@ -98688,6 +98711,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/enginePreload.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/externalStore.ts",
       "kind": "type"
     },
     {

@@ -25,6 +25,12 @@ export interface DetailView {
   pxPerParcel: number
 }
 
+/** The view a map last reported, for the layer that draws its detail tiles: null until it reports one. */
+export interface DetailViewSource {
+  subscribe: (listener: () => void) => () => void
+  getSnapshot: () => DetailView | null
+}
+
 /** Share of a view's own size its reported rect reaches past it on each side. */
 const DETAIL_MARGIN = 0.25
 

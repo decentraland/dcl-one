@@ -381,10 +381,14 @@ describe('SatelliteDetail', () => {
     expect(requests[2].url).toBe(requests[0].url)
     requests[0].reject()
     await settle()
-    // still loading: neither asked for twice nor put off as failed
+    // still loading, so not asked for twice
     store.setView(centre)
     expect(requests).toHaveLength(3)
-    requests[2].resolve()
+    // the dropped load did not count as a failure: the first real one waits the first delay
+    requests[2].reject()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(requests).toHaveLength(4)
+    requests[3].resolve()
     await settle()
     expect(store.getSnapshot().map((t) => t.url)).toEqual([centreUrl('v1')])
     store.setView(null)

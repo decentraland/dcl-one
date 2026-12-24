@@ -11,9 +11,8 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { DETAIL_BASE_LEVEL, PARCEL_METERS, atlasPx, baseChunkUrl, tileRect, type Chunk, type ParcelRect, type ParcelTile } from '@explorer-core/features/map/atlas'
 import { layerBox } from '@explorer-core/features/minimap/minimapLayers'
 import { useOptionalSession } from '../session/SessionContext'
-import { satelliteDetailForHost } from '@explorer-core/features/map/satelliteTiles'
+import { satelliteDetailForHost, type DetailViewSource } from '@explorer-core/features/map/satelliteTiles'
 import { useBaseChunkSource } from '../map/useBaseChunkSource'
-import type { MapCamera } from '../map/useMapCamera'
 import styles from './Minimap.module.css'
 
 /**
@@ -34,7 +33,7 @@ function LayerImage({ rect, src }: { rect: ParcelRect; src: string }): React.JSX
  * for a finer level as the full map does. Until it reports, no tiles. The store plans one level:
  * while a finer tile loads, the area shows a coarser tile it already holds, else the base chunk.
  */
-export function SatelliteTiles({ chunks, detail }: { chunks: Chunk[]; detail: MapCamera['detail'] }): React.JSX.Element {
+export function SatelliteTiles({ chunks, detail }: { chunks: Chunk[]; detail: DetailViewSource }): React.JSX.Element {
   const reader = useOptionalSession()?.fetchSatelliteTile
   const store = useMemo(() => satelliteDetailForHost(reader), [reader])
   const baseSource = useBaseChunkSource()
