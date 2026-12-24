@@ -92,6 +92,15 @@ describe("blog telemetry", () => {
     vi.unstubAllGlobals();
   });
 
+  describe("when the reader opens the last page directly", () => {
+    it("should show both pages without a further pagination link", async () => {
+      renderAt("/blog?page=2");
+      await screen.findByRole("heading", { level: 3, name: "News 9" });
+      expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(10);
+      expect(screen.queryByRole("link", { name: "Load more" })).toBeNull();
+    });
+  });
+
   describe("when the blog home is viewed", () => {
     beforeEach(async () => {
       renderAt("/blog");
@@ -112,7 +121,10 @@ describe("blog telemetry", () => {
     describe("and the reader loads more and then searches", () => {
       beforeEach(async () => {
         await waitFor(() => expect(calls("lp_blog_viewed")).toHaveLength(1));
-        await user.click(screen.getByRole("link", { name: "Load more" }));
+        const more = screen.getByRole("link", { name: "Load more" });
+        expect(more.getAttribute("href")).toBe("/blog?page=2");
+        expect(more.getAttribute("data-variant")).toBe("text");
+        await user.click(more);
         await screen.findByRole("heading", { level: 3, name: "News 9" });
       });
 
@@ -121,7 +133,8 @@ describe("blog telemetry", () => {
 
         const boxes = screen.getAllByRole("combobox", { name: "Search articles" });
         expect(boxes).toHaveLength(2);
-        const box = boxes[viewport === "desktop" ? 0 : 1];
+        const nav = screen.getByRole("navigation", { name: "Blog categories" });
+        const box = boxes.find((input) => nav.contains(input) === (viewport === "desktop"))!;
         vi.mocked(fetch).mockResolvedValueOnce(Response.json({
           query: "news",
           total: 1,

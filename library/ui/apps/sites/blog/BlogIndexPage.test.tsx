@@ -224,6 +224,13 @@ describe('BlogIndexPage', () => {
       renderIndex({ total: 9, nextHref: '/blog?page=2' })
     })
 
+    it('should use the text button for the pagination link', () => {
+      expect(screen.getByRole('link', { name: 'Load more' })).toHaveAttribute(
+        'data-variant',
+        'text'
+      )
+    })
+
     it('should show Load more linking to it', () => {
       expect(screen.getByRole('link', { name: 'Load more' })).toHaveAttribute(
         'href',
@@ -265,6 +272,27 @@ describe('BlogIndexPage', () => {
 
     it('should not render a combobox', () => {
       expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('when a search returns no results', () => {
+    beforeEach(() => {
+      renderIndex({ searched: true, query: 'missing', posts: [], total: 0 })
+    })
+
+    it('should put the phone search before the categories and keep desktop search in the bar', () => {
+      const nav = screen.getByRole('navigation', { name: 'Blog categories' })
+      const forms = screen.getAllByRole('search')
+      expect(forms).toHaveLength(2)
+      expect(forms[0]!.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(nav).toContainElement(forms[1]!)
+    })
+
+    it('should keep the empty action separate from pagination', () => {
+      const home = screen.getByRole('link', { name: 'View all articles' })
+      expect(home).toHaveAttribute('href', '/blog')
+      expect(home).not.toHaveAttribute('data-variant', 'text')
+      expect(screen.queryByRole('link', { name: 'Load more' })).not.toBeInTheDocument()
     })
   })
 
