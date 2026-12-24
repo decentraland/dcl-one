@@ -1890,7 +1890,8 @@ pub async fn on_publisher_joined(
     Ok(())
 }
 
-/// The join guards of `participant_joined`: a publisher of a revoked key
+/// The join guards of `participant_joined`: a wallet that may no longer be in
+/// the room ([`refuse_player`]), a publisher of a revoked key
 /// ([`refuse_revoked_publisher`]), and a `watcher` (its wallet, from the
 /// token's attribute) banned or deny-listed since its token ([`super::barred`]),
 /// or banned from the room's scene. The removal of a banned wallet reads each room once, and
@@ -1907,7 +1908,8 @@ pub async fn refuse_on_join(
         return Ok(false);
     }
     if !audience && !identity.starts_with("watch:") {
-        return refuse_revoked_publisher(state, room, identity).await;
+        return Ok(refuse_player(state, room, identity).await?
+            || refuse_revoked_publisher(state, room, identity).await?);
     }
     let banned = if !audience && crate::rooms::parse_room(room).is_some() {
         // During rollout, do not let previously issued watcher tokens rejoin a scene.
@@ -1938,6 +1940,42 @@ pub async fn refuse_on_join(
         tracing::info!(room, identity, "Cast viewer refused on join");
     }
     Ok(banned)
+}
+
+/// Removes a wallet that `/get-scene-adapter` would refuse now in a Genesis
+/// scene room. `revocation::sweep` covers the rooms of a World.
+async fn refuse_player(state: &CommsState, room: &str, identity: &str) -> Result<bool, ApiError> {
+    let Some(wallet) = crate::shared::livekit::address_from_identity(identity)
+        .and_then(|wallet| Address::parse(&wallet).ok())
+    else {
+        return Ok(false);
+    };
+    let refused = match crate::rooms::parse_room(room) {
+        Some(ParsedRoom::Local(scene)) => {
+            let key = match scene_ban_key(state, &scene).await? {
+                RoomBans::Key(key) => Some(key),
+                // A replaced scene has no place left to read scene bans under.
+                RoomBans::Lobby | RoomBans::Unresolved => None,
+            };
+            let now = chrono::Utc::now().naive_utc();
+            state.deny_list.is_denied(wallet.as_str()).await
+                || state
+                    .bans
+                    .ban(&wallet, key.as_ref(), None, now)
+                    .await?
+                    .is_some()
+        }
+        _ => false,
+    };
+    if refused {
+        state
+            .room_service()
+            .remove_participant(room, identity)
+            .await
+            .map_err(|e| ApiError::internal(format!("player join guard: {e}")))?;
+        tracing::info!(room, identity, "player refused on join");
+    }
+    Ok(refused)
 }
 
 /// Whether `identity`, a `stream:` or `presentation-bot:` publisher of

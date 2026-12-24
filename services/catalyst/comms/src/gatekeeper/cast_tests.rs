@@ -5146,6 +5146,116 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
     }
 }
 
+// ── the join guard of a player ──
+
+/// The join of a Genesis scene room reads the current bans: a wallet banned from
+/// the scene or from the platform leaves, also on a repeated join. Anyone else
+/// stays, and so does a wallet whose ban ended before its join is processed.
+#[tokio::test]
+async fn a_player_banned_since_their_token_is_refused_on_join() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let key = room.ban_key().unwrap();
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    let players: Vec<Address> = (0..3)
+        .map(|_| Address::parse(&address_of(&random_key())).unwrap())
+        .collect();
+    let moderation = &h.state.moderation;
+    moderation
+        .create_ban(CreateBan {
+            banned_address: players[1].clone(),
+            banned_by: wallet().as_str().into(),
+            reason: "house rules".into(),
+            custom_message: None,
+            banned_device_id: None,
+            duration_ms: None,
+        })
+        .await
+        .unwrap();
+    moderation
+        .scene_ban(key.as_str(), &players[2], &wallet(), &[], "Scene", None)
+        .await
+        .unwrap();
+    for (player, stays) in players.iter().zip([true, false, false]) {
+        for sid in ["PA_a", "PA_b"] {
+            assert_eq!(
+                participant_joins(&h, &scene.room, player.as_str(), json!({}), sid).await,
+                (StatusCode::OK, stays),
+                "{player} {sid}"
+            );
+        }
+    }
+
+    moderation.lift_ban(&players[1], "moderator").await.unwrap();
+    moderation
+        .scene_unban(key.as_str(), &players[2], "Scene", None)
+        .await
+        .unwrap();
+    for player in &players {
+        assert_eq!(
+            participant_joins(&h, &scene.room, player.as_str(), json!({}), "PA_c").await,
+            (StatusCode::OK, true),
+            "{player}"
+        );
+    }
+}
+
+/// A scene this node no longer holds has no place to read scene bans under, so
+/// only the platform's bans apply there. Bans that cannot be read refuse
+/// nobody: the webhook fails and is processed again.
+#[tokio::test]
+async fn a_players_join_is_not_refused_without_a_ban_to_read() {
+    let Some(pool) = scratch().await else { return };
+    let player = Address::parse(&address_of(&random_key())).unwrap();
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let h = harness(
+        pool.clone(),
+        Some(room.clone()),
+        PermissionDecision::Allowed,
+        None,
+    )
+    .await;
+    let moderation = &h.state.moderation;
+    let old = genesis_scene();
+    moderation
+        .scene_ban(&old.id, &player, &wallet(), &[], "Scene", None)
+        .await
+        .unwrap();
+    let replaced = |sid| participant_joins(&h, &old.room, player.as_str(), json!({}), sid);
+    assert_eq!(replaced("PA_a").await, (StatusCode::OK, true));
+    moderation
+        .create_ban(CreateBan {
+            banned_address: player.clone(),
+            banned_by: wallet().as_str().into(),
+            reason: "house rules".into(),
+            custom_message: None,
+            banned_device_id: None,
+            duration_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(replaced("PA_b").await, (StatusCode::OK, false));
+
+    let unread = crate::AuthorityNotEstablished::store_unavailable(
+        "social.user_bans",
+        &sqlx::Error::PoolTimedOut,
+    );
+    let bans = Some(StubBanStatus(Err(unread)));
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, bans).await;
+    let (status, stays) =
+        participant_joins(&h, &scene.room, player.as_str(), json!({}), "PA_a").await;
+    assert_eq!((status, stays), (StatusCode::SERVICE_UNAVAILABLE, true));
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.livekit_webhook_effects f JOIN social.livekit_webhook_events e USING(event_id) \
+         WHERE f.effect='cast_join' AND NOT f.completed AND e.payload->>'room'=$1",
+    )
+    .bind(&scene.room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, 1);
+}
+
 /// A platform-banned wallet holds no Cast authority: the presenter routes
 /// refuse a banned scene admin as the stream link does, before the admin
 /// decision, and change nothing.
