@@ -14,9 +14,10 @@
 //!
 //! The answer comes once every model under the entity is loaded or has failed and that frame has
 //! been presented, or after `timeout_ms` (10 s unless given, 30 s at most). It is JSON:
-//! `{"models":3,"failed":1,"loading":0}`, `loading` above 0 only after the timeout. A refused
-//! command changes nothing. If the entity goes, as when its scene reloads, the view stays plain
-//! until the next command.
+//! `{"models":3,"failed":1,"loading":0}`, `loading` above 0 only after the timeout. `off` answers
+//! once the world has been presented, or at once when nothing is shown alone. A refused command
+//! changes nothing. If the entity goes, as when its scene reloads, the view stays plain until the
+//! next command.
 //!
 //! Registered for preview and editor runs only.
 
@@ -57,6 +58,8 @@ const BACKGROUND: Color = Color::srgb(0.125, 0.125, 0.15);
 /// world draws a frame while the main world runs the next one.
 const PRESENT_FRAMES: u32 = 2;
 const DEFAULT_WAIT_MS: u64 = 10_000;
+/// The answer to `off`.
+const OFF: &str = "off";
 
 pub(crate) struct EditorIsolatePlugin;
 
@@ -198,11 +201,23 @@ fn editor_isolate_cmd(
             if let Some(before) = isolation.camera.take() {
                 camera.restore(before);
             }
-            isolation.round += 1;
-            if view.0 {
-                view.0 = false;
+            if !view.0 {
+                input.reply_ok(OFF);
+                continue;
             }
-            input.reply_ok("off");
+            view.0 = false;
+            isolation.round += 1;
+            waits.push(
+                IsolateWait {
+                    root: None,
+                    round: isolation.round,
+                    deadline: f64::MAX,
+                },
+                None,
+                time.elapsed_secs_f64(),
+                &mut pending,
+                input.take_responder(),
+            );
             continue;
         }
 
@@ -240,7 +255,7 @@ fn editor_isolate_cmd(
         let now = time.elapsed_secs_f64();
         waits.push(
             IsolateWait {
-                root: shown.root,
+                root: Some(shown.root),
                 round: isolation.round,
                 deadline: now + ms as f64 / 1000.0,
             },
@@ -367,7 +382,8 @@ fn filter_raycasts(
 }
 
 struct IsolateWait {
-    root: Entity,
+    /// what is to be shown alone, or none for the world
+    root: Option<Entity>,
     round: u32,
     deadline: f64,
 }
@@ -440,7 +456,10 @@ fn answer_isolate_waits(
             if wait.round != isolation.round {
                 return Some(Err("another /editor_isolate followed".into()));
             }
-            if scene.is_none() || !roots.contains(wait.root) {
+            let Some(root) = wait.root else {
+                return ready.then(|| Ok(OFF.into()));
+            };
+            if scene.is_none() || !roots.contains(root) {
                 return Some(Err("the entity is gone".into()));
             }
             (ready || now >= wait.deadline).then(|| {
@@ -598,6 +617,33 @@ mod tests {
         app.world_mut().entity_mut(part).insert(ChildOf(elsewhere));
         app.update();
         assert_eq!(layers(&app, part), RenderLayers::default());
+    }
+
+    #[test]
+    fn off_answers_once_the_world_has_been_presented() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Isolation>()
+            .init_resource::<PendingConsoleResponses>()
+            .init_resource::<Waits<IsolateWait>>()
+            .add_systems(Last, answer_isolate_waits);
+        let off = IsolateWait {
+            root: None,
+            round: 0,
+            deadline: f64::MAX,
+        };
+        app.world_mut()
+            .resource_scope(|world, mut waits: Mut<Waits<IsolateWait>>| {
+                let mut pending = world.resource_mut::<PendingConsoleResponses>();
+                waits.push(off, None, 0.0, &mut pending, None);
+            });
+        let waiting = |app: &App| !app.world().resource::<Waits<IsolateWait>>().is_empty();
+        for _ in 0..PRESENT_FRAMES {
+            app.update();
+            assert!(waiting(&app));
+        }
+        app.update();
+        assert!(!waiting(&app));
     }
 
     #[test]
