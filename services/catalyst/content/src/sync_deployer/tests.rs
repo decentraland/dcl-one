@@ -257,11 +257,17 @@ async fn an_entity_the_database_refuses_leaves_the_rest_of_its_batch_stored() {
 
 /// No retry can store a NUL, so it is refused before it reaches a batch.
 #[tokio::test]
-async fn metadata_with_a_nul_is_refused_before_it_is_buffered() {
-    for metadata in [json!({"a": ["b\0"]}), json!({"a": {"b\0": 1}})] {
-        let raw = json!({
-            "type": "profile", "pointers": ["p"], "timestamp": 1, "metadata": metadata
-        });
+async fn text_with_a_nul_is_refused_before_it_is_buffered() {
+    let mut accepted = Vec::new();
+    for (field, text) in [
+        ("metadata", json!({"a": ["b\0"]})),
+        ("metadata", json!({"a": {"b\0": 1}})),
+        ("pointers", json!(["p", "q\0"])),
+        ("content", json!([{"file": "a\0.glb", "hash": "Qm"}])),
+        ("version", json!("v3\0")),
+    ] {
+        let mut raw = json!({"type": "profile", "pointers": ["p"], "timestamp": 1});
+        raw[field] = text;
         let deployer = lazy_deployer();
         let refused = deployer
             .deploy_entity(
@@ -273,12 +279,12 @@ async fn metadata_with_a_nul_is_refused_before_it_is_buffered() {
                 None,
             )
             .await;
-        assert!(
-            matches!(refused, Err(SyncError::DeploymentRejected(_))),
-            "{refused:?}"
-        );
-        assert_eq!(deployer.flush_backlog(), 0);
+        if !matches!(refused, Err(SyncError::DeploymentRejected(_))) || deployer.flush_backlog() > 0
+        {
+            accepted.push(raw[field].to_string());
+        }
     }
+    assert_eq!(accepted, Vec::<String>::new());
 }
 
 #[tokio::test]

@@ -282,13 +282,27 @@ async fn verify_peer_entity_chain(
         })
 }
 
-/// Whether a string or a key of `value` holds a NUL, which `jsonb` cannot store.
-fn holds_nul(value: &crate::OrderedJson) -> bool {
+impl ParsedEntity {
+    /// Whether text of the entity file holds a NUL, which the database cannot store.
+    fn holds_nul(&self) -> bool {
+        let file_names = self.content.iter().map(|(file, _)| file);
+        [&self.version, &self.entity_type]
+            .into_iter()
+            .chain(&self.entity_pointers)
+            .chain(file_names)
+            .any(|text| text.contains('\0'))
+            || json_holds_nul(&self.entity_metadata)
+    }
+}
+
+fn json_holds_nul(value: &crate::OrderedJson) -> bool {
     use crate::OrderedJson;
     match value {
         OrderedJson::String(s) => s.contains('\0'),
-        OrderedJson::Array(items) => items.iter().any(holds_nul),
-        OrderedJson::Object(fields) => fields.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+        OrderedJson::Array(items) => items.iter().any(json_holds_nul),
+        OrderedJson::Object(fields) => fields
+            .iter()
+            .any(|(k, v)| k.contains('\0') || json_holds_nul(v)),
         _ => false,
     }
 }
@@ -1426,7 +1440,7 @@ impl LiveSyncDeployer {
         files: Option<DownloadedFiles<'_>>,
     ) -> Result<(), SyncError> {
         let mut parsed = parse_entity_for_deploy(entity_data, entity_id, auth_chain)?;
-        if holds_nul(&parsed.entity_metadata) {
+        if parsed.holds_nul() {
             return Err(SyncError::DeploymentRejected(format!(
                 "{entity_id}: {}",
                 crate::write_deployer::UNSTORABLE_TEXT_MESSAGE
@@ -1513,7 +1527,9 @@ impl LiveSyncDeployer {
         const POSTGRES_TIMESTAMP_MS: std::ops::Range<f64> =
             -210_866_803_200_000.0..9_224_318_016_000_000.0;
         let entity = parse_entity_for_deploy(entity_data, entity_id, &Vec::new())?;
-        if entity.entity_pointers.is_empty()
+        // Text the database cannot compare is left to the refusal of the deployment.
+        if entity.holds_nul()
+            || entity.entity_pointers.is_empty()
             || !POSTGRES_TIMESTAMP_MS.contains(&entity.entity_timestamp)
         {
             return Ok(false);

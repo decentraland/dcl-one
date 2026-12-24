@@ -482,6 +482,25 @@ async fn a_timestamp_postgres_cannot_hold_is_left_to_validation() {
     }
 }
 
+/// The database cannot compare such a pointer, so the entity is refused, not retried.
+#[tokio::test]
+async fn a_failure_with_a_nul_in_a_pointer_is_refused() {
+    let Some(node) = Node::new().await else {
+        return;
+    };
+    let (body, id) = scene(&["10,10\0"], chrono::Utc::now().timestamp_millis());
+
+    let stats = node.retry(&[(body, id.clone(), "scene")], true).await;
+    assert_eq!(counts(&stats), (0, 0, 1));
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM content.failed_deployments WHERE entity_id = $1")
+            .bind(&id)
+            .fetch_one(&node.pool)
+            .await
+            .unwrap();
+    assert_eq!(reason, "Deployment rejected");
+}
+
 #[tokio::test]
 async fn a_stored_file_that_cannot_be_hash_checked_is_not_discarded() {
     let Some(node) = Node::new().await else {
