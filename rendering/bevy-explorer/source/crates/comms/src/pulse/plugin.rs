@@ -24,6 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
@@ -247,19 +248,43 @@ struct OverrunsRecorded {
     next_at: f64,
 }
 
-/// An uplink report as [`observe_uplink`] saw it, and the plugin-clock times of the stall and the
-/// input hold it shows going on.
+/// An uplink report as [`observe_uplink`] saw it, and what was recorded of the connection's so far.
 #[derive(Clone, Copy, Default)]
 struct UplinkSeen {
     report: UplinkSnapshot,
-    /// When the uplink stalled, while the report shows it stalled.
+    /// When the uplink stalled, on the plugin's clock, while the report shows it stalled.
     stalled_since: f64,
-    /// When an input began to wait for the uplink, while the report shows one held.
-    input_held_since: f64,
-    /// The driver's count of input holds before that one began.
-    input_holds_before: u64,
+    /// The driver's count of input holds, and their total length, when last recorded.
+    input_holds: u64,
+    input_held_for: Duration,
     /// The input budget's overruns, then the discrete budget's.
     overruns: [OverrunsRecorded; 2],
+}
+
+impl UplinkSeen {
+    /// Records each budget whose overruns rose past the count last recorded, if at `now` the last
+    /// record is [`OVERRUN_RECORD_SPACING_SECS`] old.
+    fn record_overruns(&mut self, sink: &DiagnosticsSink, now: f64) {
+        let counts = [
+            ("input", self.report.input_budget_overruns),
+            ("discrete", self.report.discrete_budget_overruns),
+        ];
+        for (recorded, (budget, count)) in self.overruns.iter_mut().zip(counts) {
+            if count > recorded.count && now >= recorded.next_at {
+                *recorded = OverrunsRecorded {
+                    count,
+                    next_at: now + OVERRUN_RECORD_SPACING_SECS,
+                };
+                sink.record(
+                    None,
+                    EventKind::PulseServerBudgetOverrun {
+                        budget,
+                        overruns: count,
+                    },
+                );
+            }
+        }
+    }
 }
 
 /// Where the LSD realm key for the realm we're on is at — see `resolve_lsd_realm`.
@@ -2042,41 +2067,27 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
     let Some(latest) = session.link.as_ref().and_then(|link| link.uplink()) else {
         return;
     };
-    let seen = session.last_uplink.unwrap_or_default();
-    let previous = seen.report;
-    let mut stalled_since = seen.stalled_since;
-    let mut input_held_since = seen.input_held_since;
-    let mut input_holds_before = seen.input_holds_before;
-    let mut overruns = seen.overruns;
     let sink = &session.diagnostics;
-    let counts = [
-        ("input", latest.input_budget_overruns),
-        ("discrete", latest.discrete_budget_overruns),
-    ];
-    for (recorded, (budget, count)) in overruns.iter_mut().zip(counts) {
-        if count > recorded.count && now >= recorded.next_at {
-            *recorded = OverrunsRecorded {
-                count,
-                next_at: now + OVERRUN_RECORD_SPACING_SECS,
-            };
-            sink.record(
-                None,
-                EventKind::PulseServerBudgetOverrun {
-                    budget,
-                    overruns: count,
-                },
-            );
-        }
-    }
-    // A stall's or an input hold's start is noted whether or not detail is on, so its end is
-    // timed from it. The native driver counts a hold from its start, so the hold is recorded at
-    // its end, with the holds the driver counted meanwhile.
+    let seen = session.last_uplink.get_or_insert_default();
+    let previous = std::mem::replace(&mut seen.report, latest);
+    seen.record_overruns(sink, now);
+    // A stall's start is noted whether or not detail is on, so its end is timed from it.
     if !previous.stalled && latest.stalled {
-        stalled_since = now;
+        seen.stalled_since = now;
     }
-    if !previous.held_input && latest.held_input {
-        input_held_since = now;
-        input_holds_before = previous.input_holds;
+    // The driver counts a hold from its start, so holds are recorded once none goes on; those that
+    // ended while detail was off are passed over. The web's driver counts none.
+    if !latest.held_input && latest.input_holds > seen.input_holds {
+        let held_for = latest.input_held_for.saturating_sub(seen.input_held_for);
+        sink.record(
+            None,
+            EventKind::UplinkInputHeld {
+                holds: latest.input_holds - seen.input_holds,
+                held_ms: held_for.as_millis() as u64,
+            },
+        );
+        seen.input_holds = latest.input_holds;
+        seen.input_held_for = latest.input_held_for;
     }
     if sink.detail_enabled() {
         match (previous.stalled, latest.stalled) {
@@ -2092,7 +2103,7 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
             (true, false) => sink.record(
                 None,
                 EventKind::UplinkResumed {
-                    stalled_ms: ((now - stalled_since).max(0.0) * 1000.0).round() as u64,
+                    stalled_ms: ((now - seen.stalled_since).max(0.0) * 1000.0).round() as u64,
                 },
             ),
             _ => {}
@@ -2115,25 +2126,7 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
                 },
             );
         }
-        // A driver that counts no holds (the web's) records none.
-        let holds = latest.input_holds.saturating_sub(input_holds_before);
-        if previous.held_input && !latest.held_input && holds > 0 {
-            sink.record(
-                None,
-                EventKind::UplinkInputHeld {
-                    holds,
-                    held_ms: ((now - input_held_since).max(0.0) * 1000.0).round() as u64,
-                },
-            );
-        }
     }
-    session.last_uplink = Some(UplinkSeen {
-        report: latest,
-        stalled_since,
-        input_held_since,
-        input_holds_before,
-        overruns,
-    });
 }
 
 /// Drop the link (the driver closes with GRACEFUL), report every held peer as left, reset the
@@ -2182,14 +2175,19 @@ fn lost_connection(
 /// [`lost_connection`]'s teardown, without choosing what comes next: drop the link, report every
 /// held peer as left and reset the decoder. Whether there was a live link to drop.
 fn close_connection(session: &mut PulseSession, sinks: &Query<&PulseSink>) -> bool {
-    if session.link.is_none() {
+    let Some(link) = &session.link else {
         return false;
+    };
+    // The driver's last word on this connection, with whatever rise the spacing held back.
+    let mut seen = session.last_uplink.take().unwrap_or_default();
+    if let Some(report) = link.uplink() {
+        seen.report = report;
     }
+    seen.record_overruns(&session.diagnostics, f64::INFINITY);
     // The link goes first: its drop is what ends the driver, even mid DNS lookup, so the handle's
     // drop that follows joins the thread promptly.
     session.link = None;
     session._driver = None;
-    session.last_uplink = None;
 
     // Whatever the next connection announces is the whole truth; nothing held from this one is. The
     // peers go now rather than freeze until it does, and anyone who left meanwhile stays gone.
@@ -2866,7 +2864,7 @@ fn send_teleport_at(session: &mut PulseSession, realm: &CurrentRealm, world: Vec
         }
         None => {
             super::warn_out_of_grid(super::OutOfGrid::Teleport, dcl);
-            if !session.teleport_owed {
+            if !session.teleport_owed && session.diagnostics.detail_enabled() {
                 session.diagnostics.record(
                     None,
                     EventKind::PulseTeleportOwed {

@@ -1911,7 +1911,7 @@ fn receive_new_voice_message_senders(
 }
 
 /// Room for any collectible or scene-emote urn, not for a peer to fill scene crdt with.
-pub(crate) const MAX_EMOTE_URN_BYTES: usize = 256;
+const MAX_EMOTE_URN_BYTES: usize = 256;
 
 /// Whether a peer's emote urn may reach scenes: it lands verbatim in `AvatarEmoteCommand`, and
 /// nothing upstream bounds it (Pulse validates an emote's duration and position, not its id).

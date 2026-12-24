@@ -70,12 +70,6 @@ impl Rings {
         Some(self.next_seq)
     }
 
-    /// Leaves a gap of `lost` seqs for events that could not be recorded, so a read across it is
-    /// truncated.
-    pub(crate) fn skip(&mut self, lost: u64) {
-        self.next_seq += lost;
-    }
-
     /// Reads both rings merged, each event once, oldest first.
     pub(crate) fn read(&self, query: &EventQuery) -> EventPage {
         let limit = match query.limit {
@@ -87,8 +81,8 @@ impl Rings {
         merged.sort_by_key(|e| e.seq);
         merged.dedup_by_key(|e| e.seq);
 
-        // Seqs go only to kept and lost events, so with none evicted or lost the ones above
-        // `since` are contiguous: fewer than that means the history is partial.
+        // Seqs go only to kept events, so with nothing evicted the ones above
+        // `since` are contiguous: fewer than that means some were evicted.
         let expected = self.next_seq.saturating_sub(query.since);
         let truncated = (merged.len() as u64) < expected;
 
@@ -110,7 +104,7 @@ impl Rings {
         }
     }
 
-    /// The newest seq given out, 0 when none has been.
+    /// The seq of the newest event recorded, 0 when none has been.
     pub(crate) fn latest_seq(&self) -> u64 {
         self.next_seq
     }

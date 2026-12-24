@@ -8,7 +8,7 @@ use bevy::platform::time::Instant;
 use dcl_component::proto_components::pulse;
 
 use crate::{
-    diagnostics::{event::Tier, DiagnosticsSink},
+    diagnostics::{event::Tier, ring::MAIN_CAPACITY, DiagnosticsSink},
     pulse::{PulseDecoder, PulseEvent, PulseParcelGrid},
 };
 
@@ -26,7 +26,6 @@ const ANSWER_DELAY_FRAMES: u32 = 4;
 const PARCEL_INDEX: i32 = 54858;
 const RUNS: usize = 3;
 const BUDGET_MS: f64 = 0.1;
-const MAIN_RING_CAPACITY: usize = 20_000;
 
 fn wallet_of(peer: u32) -> String {
     format!("0x{:040x}", peer + 1)
@@ -271,7 +270,7 @@ fn a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame() {
         milliseconds(on),
         difference,
         main_events,
-        MAIN_RING_CAPACITY,
+        MAIN_CAPACITY,
     );
 
     assert!(
@@ -279,7 +278,7 @@ fn a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame() {
         "diagnostics on costs {difference:.4} ms a frame over off"
     );
     assert!(
-        main_events < MAIN_RING_CAPACITY,
+        main_events < MAIN_CAPACITY,
         "the main ring overflowed within {SECONDS} s: {main_events} events"
     );
 }

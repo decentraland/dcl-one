@@ -32,8 +32,8 @@ const DEPARTED_KEEP: Duration = Duration::from_secs(600);
 const MAX_DEPARTED: usize = 1024;
 
 /// What the decoder made of one wallet's messages. A movement state counts once, by the kind of
-/// state it came out as ([`PulseSampleKind`]): a delta that lets a held one land counts as a
-/// replay, not as a delta.
+/// state it came out as ([`PulseSampleKind`]): a delta, a resync reply or a full state that lets a
+/// held delta land counts as a replay alone.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PeerCounters {
@@ -41,7 +41,8 @@ pub(crate) struct PeerCounters {
     /// announced downstream like a join, counts as a teleport.
     pub joins: u32,
     /// Times the wallet stopped being held: its leave, or its subject id handed to another wallet.
-    /// A newer session replacing its subject is no leave.
+    /// A newer session replacing its subject is no leave, nor is the end of the connection: a peer
+    /// still there after a reconnect joins again without having left.
     pub leaves: u32,
     pub teleports: u32,
     pub emote_starts: u32,

@@ -9,9 +9,6 @@ use common::util::AsH160;
 
 use super::{DiagnosticsSink, EventQuery, Layer};
 
-/// The longest note a mark keeps, in characters.
-const MAX_NOTE_CHARS: usize = 200;
-
 pub(super) fn add_console(app: &mut App) {
     app.add_console_command::<MultiplayerDiagnostics, _>(multiplayer_diagnostics)
         .add_console_command::<MultiplayerEvents, _>(multiplayer_events)
@@ -23,7 +20,6 @@ pub(super) fn add_console(app: &mut App) {
                 ("Latest event", "latestSeq"),
                 ("Black box events", "blackBoxEvents"),
                 ("Recorded events", "mainEvents"),
-                ("Events dropped (web lock busy)", "dropped"),
             ],
             actions: &[],
             inputs: &[DebugInput {
@@ -52,7 +48,7 @@ enum Action {
 #[command(name = "/multiplayer_diagnostics")]
 struct MultiplayerDiagnostics {
     action: Action,
-    /// The note for `mark`, cut to 200 characters.
+    /// The note for `mark`, cut to 256 characters.
     note: Vec<String>,
 }
 
@@ -81,13 +77,12 @@ fn multiplayer_diagnostics(
             Err(error) => input.reply_failed(format!("status does not serialize: {error}")),
         },
         Action::Mark => {
-            let note: String = command
-                .note
-                .join(" ")
-                .chars()
-                .take(MAX_NOTE_CHARS)
-                .collect();
-            sink.record(None, super::EventKind::Mark { note });
+            sink.record(
+                None,
+                super::EventKind::Mark {
+                    note: command.note.join(" ").into(),
+                },
+            );
             input.reply_ok("Marked");
         }
     }
@@ -211,13 +206,13 @@ mod tests {
     }
 
     #[test]
-    fn a_long_mark_is_cut_to_200_characters() {
+    fn a_long_mark_is_cut() {
         let mut app = app();
         let long = "é".repeat(300);
         console(&mut app, "/multiplayer_diagnostics", &["mark", &long]).unwrap();
         let page = json(&mut app, "/multiplayer_events", &[]);
         let note = page["events"][0]["note"].as_str().unwrap();
-        assert_eq!(note.chars().count(), 200);
+        assert_eq!(note, format!("{}…", "é".repeat(256)));
     }
 
     #[test]

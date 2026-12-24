@@ -3192,6 +3192,30 @@ fn overruns_that_go_on_are_recorded_once_a_second() {
     assert_eq!(last["overruns"], 60);
 }
 
+/// A rise the spacing held back is recorded as the connection ends, so the history has the count
+/// it ended with.
+#[test]
+fn the_last_overruns_are_recorded_as_the_connection_ends() {
+    let mut harness = Harness::established(1.0);
+    let overruns = |input_budget_overruns| UplinkSnapshot {
+        input_budget_overruns,
+        ..default()
+    };
+    report_uplink(&mut harness, overruns(1));
+    harness.pump_at(2.0);
+    report_uplink(&mut harness, overruns(40));
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::InputRateExceeded,
+    ));
+    harness.pump_at(2.5);
+
+    let counts: Vec<_> = events_of(&harness, "pulseServerBudgetOverrun")
+        .iter()
+        .map(|event| event["overruns"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [1, 40]);
+}
+
 /// A new connection's driver counts from zero: its first report is not compared with the last
 /// connection's, which a pause dropped without a failure.
 #[test]
@@ -3261,8 +3285,8 @@ fn a_stall_and_its_end_are_recorded_with_its_length() {
     assert_eq!(resumed["stalledMs"], 2500);
 }
 
-/// The native driver counts a hold from its start, so its length is timed on the plugin's clock,
-/// from the report that shows the input held to the one that shows it let go, and recorded then.
+/// The native driver counts a hold from its start, so it is recorded once the input goes, with the
+/// length the driver measured rather than the time between the plugin's passes.
 #[test]
 fn held_changes_and_input_holds_are_recorded() {
     let mut harness = Harness::established(1.0);
@@ -3298,7 +3322,7 @@ fn held_changes_and_input_holds_are_recorded() {
         &mut harness,
         UplinkSnapshot {
             input_holds: 1,
-            input_held_for: Duration::from_millis(450),
+            input_held_for: Duration::from_millis(430),
             ..default()
         },
     );
@@ -3309,12 +3333,50 @@ fn held_changes_and_input_holds_are_recorded() {
         panic!("{holds:#?}")
     };
     assert_eq!(holds["holds"], 1);
-    assert_eq!(holds["heldMs"], 450);
+    assert_eq!(holds["heldMs"], 430);
 
     // The same report again is no change.
     harness.pump_at(11.0);
     assert_eq!(events_of(&harness, "uplinkHeld").len(), 2);
     assert_eq!(events_of(&harness, "uplinkInputHeld").len(), 1);
+}
+
+/// Holds are counted and timed by the driver, so one that starts and ends between two passes is
+/// recorded, and two with no pass between them are two holds, without the time between them.
+#[test]
+fn input_holds_are_recorded_as_the_driver_counted_them() {
+    let mut harness = Harness::established(1.0);
+    let report = |harness: &mut Harness, held_input, input_holds, held_ms, now| {
+        report_uplink(
+            harness,
+            UplinkSnapshot {
+                held_input,
+                input_holds,
+                input_held_for: Duration::from_millis(held_ms),
+                ..default()
+            },
+        );
+        harness.pump_at(now);
+        events_of(harness, "uplinkInputHeld")
+            .iter()
+            .map(|event| {
+                let number = |key| event[key].as_u64().unwrap();
+                (number("holds"), number("heldMs"))
+            })
+            .collect::<Vec<_>>()
+    };
+    // One that ends while detail is off is not recorded, then or later.
+    assert!(report(&mut harness, false, 1, 100, 10.0).is_empty());
+    harness.session().diagnostics.set_detail(true);
+
+    assert_eq!(report(&mut harness, false, 2, 130, 11.0), [(1, 30)]);
+
+    assert_eq!(report(&mut harness, true, 3, 150, 12.0), [(1, 30)]);
+    assert_eq!(report(&mut harness, true, 4, 230, 12.1), [(1, 30)]);
+    assert_eq!(
+        report(&mut harness, false, 4, 280, 12.2),
+        [(1, 30), (2, 150)]
+    );
 }
 
 /// The web driver reports a waiting input but counts no holds: its holds are shown as held

@@ -2,9 +2,8 @@
 
 use alloy_core::primitives::Address;
 use clap::ValueEnum;
+use common::text::{capped, unbroken};
 use serde::{Serialize, Serializer};
-
-use crate::global_crdt::MAX_EMOTE_URN_BYTES;
 
 /// How an event is kept: lifecycle events are always recorded, detail events
 /// only while detailed diagnostics are on.
@@ -23,37 +22,24 @@ pub(crate) enum Layer {
     Diagnostics,
 }
 
-/// The longest text an event keeps: the longest emote id the engine takes from a peer.
-const MAX_TEXT_BYTES: usize = MAX_EMOTE_URN_BYTES;
+/// The most characters an event keeps of text it did not word.
+const MAX_TEXT_CHARS: usize = 256;
 
-/// Text of an event that a peer, a server or a library worded. It comes at any length, and the
-/// rings bound how many events they keep, not their bytes, so text over [`MAX_TEXT_BYTES`] is cut
-/// to fit, ending in an ellipsis.
+/// Text of an event that a peer, a server, a library or the user worded. It comes at any length,
+/// and the rings bound how many events they keep, not their bytes, so it is [`capped`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct EventText(String);
 
 impl From<&str> for EventText {
     fn from(text: &str) -> Self {
-        const ELLIPSIS: &str = "\u{2026}";
-        if text.len() <= MAX_TEXT_BYTES {
-            return Self(text.to_owned());
-        }
-        let mut end = MAX_TEXT_BYTES - ELLIPSIS.len();
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        Self([&text[..end], ELLIPSIS].concat())
+        Self(capped(text, MAX_TEXT_CHARS, unbroken))
     }
 }
 
 impl From<String> for EventText {
     fn from(text: String) -> Self {
-        if text.len() <= MAX_TEXT_BYTES {
-            Self(text)
-        } else {
-            text.as_str().into()
-        }
+        text.as_str().into()
     }
 }
 
@@ -126,9 +112,8 @@ pub enum EventKind {
     DiagnosticsToggled {
         enabled: bool,
     },
-    /// A note of the user's, which the console command cuts.
     Mark {
-        note: String,
+        note: EventText,
     },
     PeerJoined {
         subject_id: u32,
@@ -154,6 +139,8 @@ pub enum EventKind {
         known_seq: u32,
         attempt: u32,
     },
+    /// The gap a resync was asked for closed: with the server's answer, a delta or a `full` state,
+    /// or with a late datagram that came before it.
     ResyncAnswered {
         subject_id: u32,
         sequence: u32,
@@ -200,6 +187,8 @@ pub enum EventKind {
         emote: bool,
         input: bool,
     },
+    /// No input is held any more: how many were since this was last recorded, and for how long in
+    /// all, as the driver measured.
     UplinkInputHeld {
         holds: u64,
         held_ms: u64,
@@ -307,7 +296,7 @@ pub(crate) struct EventQuery {
 pub(crate) struct EventPage {
     /// The seq of the newest event recorded so far (0 when none).
     pub latest_seq: u64,
-    /// Events after `since` were already dropped, so the history is partial.
+    /// Events after `since` were already evicted, so the history is partial.
     pub truncated: bool,
     /// More events match the query after the last one returned: read on from its seq.
     pub more: bool,
@@ -410,7 +399,12 @@ mod tests {
                 "pulsePeersHeldForRenewal",
             ),
             (DiagnosticsToggled { enabled: true }, "diagnosticsToggled"),
-            (Mark { note: text() }, "mark"),
+            (
+                Mark {
+                    note: text().into(),
+                },
+                "mark",
+            ),
             (
                 PeerJoined {
                     subject_id: 1,
@@ -565,11 +559,11 @@ mod tests {
         }
     }
 
-    /// A peer's emote id and a server's error come at any length, and the rings bound events, not
-    /// bytes: such text is cut, at a character's boundary, and shows that it was.
+    /// A peer's emote id and a server's error come at any length and with any characters, and the
+    /// rings bound events, not bytes: such text is cut, shows that it was, and stays on its line.
     #[test]
-    fn long_text_is_cut_and_marked() {
-        let urn = |text: String| {
+    fn foreign_text_is_cut_and_kept_on_one_line() {
+        let urn = |text: &str| {
             let kind = EventKind::EmoteStarted {
                 subject_id: 1,
                 urn: text.into(),
@@ -579,16 +573,10 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
-        let longest = "x".repeat(MAX_TEXT_BYTES);
-        assert_eq!(urn(longest.clone()), longest);
-
-        let cut = urn("x".repeat(5000));
-        assert_eq!(cut.len(), MAX_TEXT_BYTES);
-        assert!(cut.ends_with("x\u{2026}"), "{cut}");
-
-        let cut = urn("\u{44f}".repeat(5000));
-        assert!(cut.len() <= MAX_TEXT_BYTES, "{}", cut.len());
-        assert!(cut.ends_with("\u{44f}\u{2026}"), "{cut}");
+        let longest = "\u{44f}".repeat(256);
+        assert_eq!(urn(&longest), longest);
+        assert_eq!(urn(&"\u{44f}".repeat(5000)), format!("{longest}\u{2026}"));
+        assert_eq!(urn("a\u{202E}b\nc"), "a b c");
     }
 
     /// The arms of [`tag_of`].

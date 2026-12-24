@@ -332,10 +332,8 @@ layer is doing, in every build.
   20 000 events; `off` stops. While it is off, detail costs nothing: recording one is a single
   atomic check, with no lock and no allocation.
 - `/multiplayer_diagnostics status` replies with JSON:
-  `{enabled, latestSeq, blackBoxEvents, mainEvents, dropped}`. `dropped` counts events lost on
-  the web because the lock was busy; each leaves a gap in `seq`, and a read across it is
-  `truncated`.
-- `/multiplayer_diagnostics mark <note>` records a note (cut to 200 characters), to line up
+  `{enabled, latestSeq, blackBoxEvents, mainEvents}`.
+- `/multiplayer_diagnostics mark <note>` records a note, to line up
   what you saw with the stream.
 - `/multiplayer_events [--since N] [--wallet 0x...] [--layer pulse|diagnostics] [--limit N]`
   replies with JSON: `{latestSeq, truncated, more, events}`. Events come oldest first, each with
@@ -343,8 +341,8 @@ layer is doing, in every build.
   that kind's fields. The default limit is 500 and the most is 5 000. A read returns the oldest
   matching events after `--since`, so `more: true` means more match after the last one
   returned: pass the `seq` of the last event received as the next `--since`, and stop once
-  `more` is false. `truncated: true` means events after `--since` are missing, so the history is
-  partial.
+  `more` is false. `truncated: true` means events after `--since` have already been evicted,
+  so the history is partial.
 - `/pulse_peers` replies with `{clockEpoch, connection, peers}`. `connection` holds the counters
   of the current connection (see [Counters](#counters)). `peers` lists every peer held, then
   every peer that left within the last 10 minutes (at most 1 024 of them are kept), each group
@@ -384,16 +382,16 @@ A peer's counters, in `counters`, follow its wallet across subject ids and conne
 | Counter | Counts |
 | --- | --- |
 | `joins` | joins announced, a newer session's included; not a teleport into another realm |
-| `leaves` | times the wallet stopped being held: its leave, or its id handed to another wallet |
+| `leaves` | times the wallet stopped being held: its leave, or its id handed to another wallet; not the end of the connection, so a peer still there after a reconnect shows two joins and no leave |
 | `teleports` | teleports, into another realm or within one |
 | `emoteStarts` | emotes started |
 | `emoteStops` | emotes stopped |
 | `fullStatesApplied` | full states that replaced the held state, emote events' included; not stale ones |
 | `deltasApplied` | regular deltas applied; not resync replies, replays, duplicates or deltas held behind a gap |
 | `resyncReplies` | deltas that answered a resync or a probe |
-| `replays` | held deltas that landed once their baseline came |
+| `replays` | held deltas that landed once their baseline came; the state that let one land counts here alone, not under `deltasApplied`, `resyncReplies` or `fullStatesApplied` (a teleport stays under `teleports`) |
 | `sequenceGaps` | deltas whose baseline was ahead of the sequence held |
-| `resyncsRequested` | resync requests the decoder asked for, retries included; `resyncs` in `/pulse_state` counts only those handed to the driver |
+| `resyncsRequested` | resync requests the decoder asked for, retries included; `resyncs` in `/pulse_state` counts what was handed to the driver in the last minute, probes too |
 | `probesSent` | probes sent to ask a silent peer for a newer state |
 | `profileAnnouncements` | profile versions announced |
 
@@ -401,8 +399,9 @@ A peer's counters, in `counters`, follow its wallet across subject ids and conne
 
 Every event has `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional `wallet` and `kind`.
 Lifecycle events are always recorded; detail events only while `/multiplayer_diagnostics on`.
-Events carry no connection strings, tokens or handshake bytes. Text a peer, the server or a
-library worded (`realm`, `urn`, `error`, `reason`, `host`) is cut to 256 bytes, ending in `…`.
+Events carry no connection strings, tokens or handshake bytes. Text the event did
+not word itself (`realm`, `urn`, `error`, `reason`, `host`, `note`) is cut to 256 characters, then
+ends in `…`, and a character that would break or reorder its line becomes a space.
 
 Lifecycle events (layer `pulse` unless noted):
 
@@ -422,7 +421,7 @@ Lifecycle events (layer `pulse` unless noted):
 | `pulseGrantRefused` | none |
 | `pulseConnectionToggled` | `enabled` |
 | `pulseRealmAnnounced` | `realm`, `by` (`handshake` or `teleport`): recorded when the message goes to the driver |
-| `pulseServerBudgetOverrun` | `budget` (`input` or `discrete`), `overruns` (this connection's so far): at most once a second for each budget |
+| `pulseServerBudgetOverrun` | `budget` (`input` or `discrete`), `overruns` (this connection's so far): at most once a second for each budget, and as the connection ends |
 | `pulsePeersHeldForRenewal` | `count` |
 | `diagnosticsToggled` (layer `diagnostics`) | `enabled` |
 | `mark` (layer `diagnostics`) | `note` |
@@ -436,7 +435,7 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `peerTeleported` | `subjectId`, `realm` |
 | `sequenceGap` | `subjectId`, `heldSeq`, `baselineSeq`, `newSeq` |
 | `resyncRequested` | `subjectId`, `knownSeq`, `attempt` |
-| `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full` |
+| `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full`: the gap closed, with the server's answer or with a late datagram that came before it, so `waitedMs` can be shorter than the server took |
 | `probeSent` | `subjectId`, `knownSeq` |
 | `probeAnswered` | `subjectId`, `sequence`, `waitedMs` |
 | `emoteStarted` | `subjectId`, `urn` |
@@ -447,7 +446,7 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `uplinkStalled` | `unacknowledged`, `roundTripMs` |
 | `uplinkResumed` | `stalledMs` |
 | `uplinkHeld` | `teleport`, `emote`, `input` |
-| `uplinkInputHeld` | `holds`, `heldMs`: recorded when a held input goes; `heldMs` is how long it was held, `holds` the holds the driver counted in that time |
+| `uplinkInputHeld` | `holds`, `heldMs`: recorded once no input is held any more; how many were since the last such event, and for how long in all, as the driver measured |
 
 The web build produces no `uplinkStalled`, `uplinkResumed` or `uplinkInputHeld`: WebTransport
 exposes no acknowledgements, so its uplink report measures no stall and counts no input holds.
