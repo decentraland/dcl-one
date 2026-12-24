@@ -1548,10 +1548,6 @@ const RECLAIM_BATCH: usize = 20;
 /// leaves wait for the next run.
 const CLEANUP_BUDGET: Duration = Duration::from_secs(60);
 
-/// The pause between two holds of a batch. Another taker of the exclusive side tries at least every
-/// 50 ms, so it finds the lock free once.
-const HOLD_GAP: Duration = Duration::from_millis(75);
-
 #[derive(Debug, thiserror::Error)]
 enum ReclaimError {
     #[error("{0}")]
@@ -1818,7 +1814,7 @@ async fn reclaim(
         if entity_ids.is_empty() || !again() {
             return Ok(());
         }
-        if (cancel.run_until_cancelled(tokio::time::sleep(HOLD_GAP)))
+        if (cancel.run_until_cancelled(tokio::time::sleep(catalyst_storage::gc::HOLD_GAP)))
             .await
             .is_none()
         {
@@ -1879,12 +1875,6 @@ async fn reclaim_hold(
         Err(e) => return Err(failed(&e)),
     };
     let started = Instant::now();
-    // Without candidates only the uploads with no file left to check go.
-    let unchecked: HashSet<&String> = match batch {
-        None => files.unchecked.iter().map(|(id, _)| id).collect(),
-        Some(_) => HashSet::new(),
-    };
-    let ids = entity_ids.iter().filter(|id| !unchecked.contains(id));
     let delete = |ids: Vec<String>| {
         sqlx::query_scalar::<_, String>(
             "DELETE FROM worlds.pending_scenes WHERE entity_id = ANY($1::text[]) \
@@ -1899,13 +1889,13 @@ async fn reclaim_hold(
         .await
         .map_err(|e| failed(&e))?;
     // Deleted first, in the lock's transaction, so the reference check below no longer counts them.
-    let gone: Vec<String> = delete(ids.cloned().collect())
+    let gone: Vec<String> = delete(entity_ids.clone())
         .fetch_all(&mut *lock)
         .await
         .map_err(|e| failed(&e))?;
     let Some(batch) = batch else {
         lock.commit().await.map_err(|e| failed(&e))?;
-        entity_ids.retain(|id| unchecked.contains(id));
+        entity_ids.clear();
         report.reclaimed(gone.len());
         return Ok(0);
     };

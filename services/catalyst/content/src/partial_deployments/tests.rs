@@ -1262,10 +1262,15 @@ async fn cleanup_until_gone(
 
 /// Expires an upload that wrote one file more than a hold takes; answers the keys, in the order
 /// the holds take them.
-async fn insert_many_files(pool: &PgPool, storage: &Storage, ids: &[String]) -> Vec<String> {
+async fn insert_many_files(
+    pool: &PgPool,
+    storage: &Storage,
+    ids: &[String],
+    files: usize,
+) -> Vec<String> {
     insert_expired(pool, ids).await;
     let mut keys = Vec::new();
-    for i in 0..=gc::UNLINK_BATCH {
+    for i in 0..files {
         let bytes = Bytes::from(format!("file-{i}"));
         let key = hash_bytes_v1(&bytes);
         storage.store(&key, bytes).await.unwrap();
@@ -1328,7 +1333,7 @@ async fn later_holds_keep_the_files_that_scenes_name() {
     let older = hash_bytes_v1(recorded_later);
     name_in_scene("older", &older).await;
     let ids = vec!["many-files".to_string()];
-    let keys = insert_many_files(&pool, &storage, &ids).await;
+    let keys = insert_many_files(&pool, &storage, &ids, gc::UNLINK_BATCH + 1).await;
     let (last, others) = keys.split_last().unwrap();
     let (mut done, _) = hold(&ids).await;
     assert_eq!((done.removed, &done.unsettled), (0, &ids));
@@ -1376,7 +1381,7 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     ));
     let storage = Storage::from_config(&tmp).await.unwrap();
     let ids = vec!["many-files".to_string()];
-    let keys = insert_many_files(&pool, &storage, &ids).await;
+    let keys = insert_many_files(&pool, &storage, &ids, gc::UNLINK_BATCH + 1).await;
 
     let stopped = CancellationToken::new();
     stopped.cancel();
@@ -1408,6 +1413,57 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     for key in &keys {
         assert!(!storage.exist(key).await.unwrap(), "{key}");
     }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The exclusive store lock is free while a run pauses between two holds, and a stopped job ends
+/// the pause.
+#[tokio::test]
+async fn a_run_leaves_the_store_lock_free_between_its_holds() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(6).await);
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-gap-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let ids = vec!["many-files".to_string()];
+    let files = insert_many_files(&pool, &storage, &ids, gc::UNLINK_BATCH + 1)
+        .await
+        .len();
+    let limits = Limits {
+        hold_gap: Duration::from_secs(3600),
+        ..Limits::default()
+    };
+    let cancel = CancellationToken::new();
+    let taker = async {
+        // The first hold commits what it settled.
+        loop {
+            let written: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM content.pending_deployment_files WHERE written",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if usize::try_from(written).unwrap() < files {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let lock = gc::lock_store_exclusive_uncounted(&pool, Duration::from_secs(5)).await;
+        lock.unwrap().rollback().await.unwrap();
+        // Time enough for the last file, had the run not paused.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let left = pending_among(&pool, &ids).await;
+        cancel.cancel();
+        left
+    };
+    let run = cleanup_expired(&pool, &storage, &limits, cancel.clone());
+    let (removed, left) = tokio::join!(run, taker);
+    assert_eq!((removed.unwrap(), left), (0, 1));
+
+    let limits = Limits::default();
+    let rest = cleanup_expired(&pool, &storage, &limits, CancellationToken::new());
+    assert_eq!(rest.await.unwrap(), 1);
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

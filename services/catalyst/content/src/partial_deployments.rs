@@ -145,6 +145,8 @@ pub struct Limits {
     pub store_lock_wait: Duration,
     /// How long a cleanup run goes on taking further holds ([`CLEANUP_BUDGET`]).
     pub cleanup_budget: Duration,
+    /// How long a run pauses before a batch's next hold ([`gc::HOLD_GAP`]).
+    pub hold_gap: Duration,
 }
 
 impl Default for Limits {
@@ -160,6 +162,7 @@ impl Default for Limits {
             global_scenes_urn: Vec::new(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
             cleanup_budget: CLEANUP_BUDGET,
+            hold_gap: gc::HOLD_GAP,
         }
     }
 }
@@ -186,6 +189,7 @@ impl Limits {
                 .collect(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
             cleanup_budget: CLEANUP_BUDGET,
+            hold_gap: gc::HOLD_GAP,
         }
     }
 }
@@ -2213,6 +2217,13 @@ async fn reclaim_expired(
                 if started.elapsed() >= limits.cleanup_budget {
                     run.deferred = true;
                     break;
+                }
+                if (cancel.run_until_cancelled(tokio::time::sleep(limits.hold_gap)))
+                    .await
+                    .is_none()
+                {
+                    run.deferred = true;
+                    return Ok(());
                 }
             }
         }
