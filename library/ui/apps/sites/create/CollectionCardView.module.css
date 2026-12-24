@@ -1,0 +1,119 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  height: 262px;
+  overflow: hidden;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+  text-decoration: none;
+  transition: background 0.15s ease-out;
+
+  &:hover,
+  &:active {
+    background: var(--dcl-transparencies-black-60);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 768px) {
+    flex-direction: row;
+    gap: var(--dcl-space-12);
+    height: 120px;
+  }
+}
+
+.media {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+
+  @media (max-width: 768px) {
+    flex: none;
+    width: 120px;
+    height: 100%;
+  }
+}
+
+.roleBadge {
+  position: absolute;
+  right: var(--dcl-space-8);
+  bottom: var(--dcl-space-8);
+
+  @media (max-width: 768px) {
+    right: var(--dcl-space-4);
+    bottom: var(--dcl-space-4);
+    padding-inline: 6px;
+    letter-spacing: 0;
+  }
+}
+
+.replyBadge {
+  position: absolute;
+  top: var(--dcl-space-8);
+  left: var(--dcl-space-8);
+  /* The mosaic behind is arbitrary art: the tint alone would not keep the label readable. */
+  --reply-badge-background: var(--dcl-transparencies-black-60);
+}
+
+.body {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--dcl-space-4);
+  padding: var(--dcl-space-12);
+
+  @media (max-width: 768px) {
+    flex: 1;
+    justify-content: center;
+    min-width: 0;
+    padding-left: 0;
+
+    /* A phone stacks name, items, status and update. */
+    & .items {
+      order: 1;
+    }
+    & .status {
+      order: 2;
+      align-self: flex-start;
+    }
+    & .updated {
+      order: 3;
+    }
+  }
+}
+
+.nameRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-8);
+  min-width: 0;
+
+  @media (max-width: 768px) {
+    display: contents;
+  }
+}
+
+.name {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--dcl-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  overflow: hidden;
+  color: var(--dcl-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status {
+  display: flex;
+  flex: none;
+}

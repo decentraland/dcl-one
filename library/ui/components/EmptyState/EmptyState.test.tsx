@@ -23,6 +23,15 @@ describe('EmptyState', () => {
     })
   })
 
+  it('marks the panel variant and keeps the caller\'s own actions', () => {
+    const { container } = render(
+      <EmptyState variant="panel" titleAs="h2" title="Sign in" actions={<button type="button">Go</button>} />
+    )
+    expect(container.firstElementChild).toHaveAttribute('data-variant', 'panel')
+    expect(container.firstElementChild!.className).toMatch(/panel/)
+    expect(screen.getByRole('button', { name: 'Go' })).toBeInTheDocument()
+  })
+
   describe('when it is the design system\'s large empty state', () => {
     it('marks its size and keeps its icon, title, subtitle and action', async () => {
       const onClick = vi.fn()

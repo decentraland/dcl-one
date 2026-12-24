@@ -5,11 +5,11 @@
   grid-template-rows: repeat(2, minmax(0, 1fr));
   width: 100%;
   height: 100%;
-  background: var(--dcl-neutrals-pearl);
+  gap: 2px;
   overflow: hidden;
 
-  &[data-empty] {
-    background-image: var(--gradient-media-empty);
+  &[data-count="0"] {
+    background: var(--dcl-transparencies-white-10);
   }
 
   &[data-count="1"] > * {
@@ -27,7 +27,6 @@
 .cell {
   min-width: 0;
   min-height: 0;
-  border: 0.25px solid var(--color-card-line);
 }
 
 .loading {
@@ -44,11 +43,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: var(--dcl-neutrals-cloudy-sky);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--dcl-text-secondary);
 
   & svg {
     width: min(54px, 25%);

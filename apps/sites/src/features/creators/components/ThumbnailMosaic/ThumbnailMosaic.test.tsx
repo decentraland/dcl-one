@@ -22,24 +22,29 @@ describe('ThumbnailMosaic', () => {
     expect(screen.getByTestId('thumbnail-mosaic')).toHaveAttribute('data-count', '4')
   })
 
-  it('tints each cell with its item rarity', () => {
+  it('marks each cell with its item rarity', () => {
     render(<ThumbnailMosaic thumbnails={[published('a', 'mythic'), published('b')]} />)
-    const [mythic, plain] = screen.getAllByTestId('thumbnail-mosaic-thumbnail')
-    expect(mythic.style.backgroundImage).toContain('radial-gradient')
-    expect(plain.style.backgroundImage).toBe('')
+    const [mythic, plain] = screen.getAllByTestId('thumbnail-mosaic-cell')
+    expect(mythic.firstElementChild).toHaveAttribute('data-rarity', 'mythic')
+    expect(plain.firstElementChild).not.toHaveAttribute('data-rarity')
+  })
+
+  it('gives the public URL to a published image only, not to one with changes not sent to review', () => {
+    const unsent = { item: { isPublished: true, unsentChanges: 'visible' as const }, hash: 'b' }
+    render(<ThumbnailMosaic thumbnails={[published('a'), unsent]} />)
+    const [sent, held] = screen.getAllByTestId('thumbnail-mosaic-cell')
+    expect(sent.querySelector('img')).toHaveAttribute('src', expect.stringContaining('/storage/contents/a'))
+    expect(held.querySelector('img')).toBeNull()
   })
 
   it('labels an empty collection, but not one that is still loading or just has no thumbnails', () => {
     const { rerender } = render(<ThumbnailMosaic thumbnails={[]} empty />)
-    expect(screen.getByTestId('thumbnail-mosaic')).toHaveAttribute('data-empty')
     expect(screen.getByTestId('thumbnail-mosaic-empty')).toHaveTextContent('No items')
 
     rerender(<ThumbnailMosaic thumbnails={[]} empty loading />)
-    expect(screen.getByTestId('thumbnail-mosaic')).not.toHaveAttribute('data-empty')
     expect(screen.queryByTestId('thumbnail-mosaic-empty')).not.toBeInTheDocument()
 
     rerender(<ThumbnailMosaic thumbnails={[]} />)
-    expect(screen.getByTestId('thumbnail-mosaic')).not.toHaveAttribute('data-empty')
     expect(screen.queryByTestId('thumbnail-mosaic-empty')).not.toBeInTheDocument()
   })
 

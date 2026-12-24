@@ -10,13 +10,14 @@
   "collections_page": {
     "title": "Mes collections",
     "search_placeholder": "Rechercher une collection",
+    "clear_search": "Effacer la recherche",
     "new_collection": "Nouvelle collection",
     "filter": {
       "all": "Toutes ({count})",
       "published": "Publiées ({count})",
       "draft": "Brouillons ({count})",
       "under_review": "En cours d’examen ({count})",
-      "rejected": "Corrections requises ({count})",
+      "rejected": "Corrections requises{count, plural, =0 { (0)} other {}}",
       "disabled": "En pause ({count})",
       "linked": "Liées ({count})",
       "all_uncounted": "Toutes",
@@ -27,7 +28,6 @@
     "view_list": "Vue en liste",
     "item_count": "{count, plural, one {# objet} other {# objets}}",
     "updated_ago": "Mise à jour {timeAgo}",
-    "manage": "Gérer",
     "list": {
       "collection": "Collection",
       "items": "Objets",
@@ -40,6 +40,7 @@
     "showing": "Affichage de {range} sur {total} {total, plural, one {collection} other {collections}}",
     "sign_in": {
       "title": "Connectez-vous pour voir vos collections",
+      "description": "Vos collections, objets et brouillons s’afficheront ici.",
       "action": "Se connecter"
     },
     "empty": {
@@ -85,6 +86,8 @@
     "linked": "Liée"
   },
   "pagination": {
+    "label": "Pages",
+    "page_of": "Page {page} sur {count}",
     "previous": "Page précédente",
     "next": "Page suivante"
   },

@@ -274,3 +274,4 @@ export { default as weeklyRitualsTuesdayUrl } from './assets/weekly-rituals/tues
 export { default as weeklyRitualsWednesdayUrl } from './assets/weekly-rituals/wednesday.webp'
 
 export { CreatorFund } from './creator-hub/CreatorFund'
+export { CollectionCardView, type CollectionCardViewProps } from './create/CollectionCardView'

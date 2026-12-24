@@ -47,6 +47,9 @@ export type ContextMenuItem =
       label: ReactNode
       icon?: ReactNode
       danger?: boolean
+      /** A native tip, such as why a `creators` row is disabled. */
+      title?: string
+      testId?: string
       onClick?: () => void
       items?: ContextMenuItem[]
       disabled?: boolean
@@ -59,6 +62,10 @@ export interface ContextMenuProps {
   focusFirst?: boolean
   items: ContextMenuItem[]
   'aria-label'?: string
+  /** The web look of the creators pages: a Brand/Purple Dark surface, or with `tone="dark"` the editor's. */
+  appearance?: 'creators'
+  tone?: 'dark'
+  testId?: string
   /** Scroll past a long list's maximum height (a submenu's list of names). */
   scroll?: boolean
   /** The surface's width in px. Unset, it fits its rows, from 180 to 280px. */
@@ -90,17 +97,19 @@ function classes(...names: (string | false | undefined)[]): string {
   return names.filter(Boolean).join(' ')
 }
 
-/** Whether an item is a row the keyboard moves to: not a separator, a title, a caption, a header or a disabled row. */
+/** Whether an item can be the menu's Tab stop: not a separator, a title, a caption, a header or a disabled row. */
 function isRow(item: ContextMenuItem): boolean {
   if (item.kind === 'separator' || item.kind === 'title' || item.kind === 'caption' || item.kind === 'header') return false
   if ((item.kind == null || item.kind === 'item' || item.kind === 'submenu') && item.disabledReason != null) return false
   return item.disabled !== true
 }
 
-/** A menu's own enabled rows, in order, without those of a list open beside one of them. */
+/** A menu's own rows the arrow keys reach, in order, without those of a list open beside one of them. */
 function rowsOf(menu: HTMLElement): HTMLElement[] {
   return Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')).filter(
-    (row) => row.closest('[role="menu"]') === menu && !row.matches(':disabled, [aria-disabled="true"]')
+    (row) =>
+      row.closest('[role="menu"]') === menu &&
+      !row.matches(':disabled, [aria-disabled="true"]:not([data-focusable])')
   )
 }
 
@@ -144,7 +153,7 @@ function groupOptions(items: ContextMenuItem[], rows: ReactNode[], prefix: strin
 
 /**
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
- * a list. It is one Tab stop: Up and Down move between its enabled rows and wrap, Home and End go to the first and the
+ * a list. It is one Tab stop: Up and Down move between its enabled rows (a creators menu's disabled ones too) and wrap, Home and End go to the first and the
  * last, Right opens a row's list and Left closes it. Those keys go no further, their keyups included, even where one
  * does nothing, so a host that forwards the page's keys elsewhere never receives them.
  */
@@ -157,7 +166,10 @@ export function ContextMenu({
   onBack,
   surface = 'menu',
   footer,
-  'aria-label': ariaLabel
+  'aria-label': ariaLabel,
+  appearance,
+  tone,
+  testId
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
   const root = useRef<HTMLDivElement>(null)
@@ -169,14 +181,16 @@ export function ContextMenu({
   const [current, setCurrent] = useState<number | null>(null)
   const stop = current != null && items[current] != null && isRow(items[current]) ? current : items.findIndex(isRow)
   const tabIndex = (index: number): number => (index === stop ? 0 : -1)
-  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, surface === 'user' && styles.user, scroll && styles.scroll)
+  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, surface === 'user' && styles.user, appearance === 'creators' && styles.creators, scroll && styles.scroll)
   const surfaceStyle = width != null ? ({ '--menu-width': `${width}px` } as CSSProperties) : undefined
+  const creators = appearance === 'creators'
   const menu = (
       <div
-        {...(footer == null ? { className: surfaceClass, style: surfaceStyle } : {})}
+        {...(footer == null ? { className: surfaceClass, style: surfaceStyle, 'data-tone': tone } : {})}
         ref={root}
         role="menu"
         aria-label={ariaLabel}
+        data-testid={testId}
         onFocus={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-menu-row]')
           if (row != null && row.closest('[role="menu"]') === event.currentTarget) setCurrent(Number(row.dataset.menuRow))
@@ -285,10 +299,16 @@ export function ContextMenu({
               key={index}
               tabIndex={tabIndex(index)}
               data-menu-row={index}
-              disabled={item.disabled}
-              onClick={item.onClick}
+              // The arrow keys reach a disabled creators row, so a keyboard reader learns of it and of its `title`.
+              disabled={creators ? undefined : item.disabled}
+              aria-disabled={creators && item.disabled ? true : undefined}
+              data-focusable={creators && item.disabled ? '' : undefined}
+              title={item.title}
+              data-testid={item.testId}
+              data-tone={creators && item.danger ? 'danger' : undefined}
+              onClick={item.disabled ? undefined : item.onClick}
               onKeyDown={
-                item.kind === 'submenu'
+                item.kind === 'submenu' && !item.disabled
                   ? (event) => {
                       if (event.key !== 'ArrowRight') return
                       item.onClick?.()
@@ -312,7 +332,7 @@ export function ContextMenu({
         menu
       ) : (
         // the footer is no row: it sits beside the menu on the same surface, outside the arrow keys' reach
-        <div className={surfaceClass} style={surfaceStyle}>
+        <div className={surfaceClass} style={surfaceStyle} data-tone={tone}>
           {menu}
           <div className={styles.footer}>{footer}</div>
         </div>

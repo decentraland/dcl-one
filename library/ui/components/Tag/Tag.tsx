@@ -15,7 +15,9 @@ import styles from './Tag.module.css'
  * `location` (coordinates or a World's name). Community: `public`, `private` and `role` (owner,
  * moderator). `realm`. Age rating: `teen`, `adult`, `restricted`. `category`: a post's category as a
  * coloured pill. `item`: Figma's item-category-tag, a 26px translucent pill in capitals with the caller's 16px `icon`
- * (a LAND's kind and network).
+ * (a LAND's kind and network). `outlined`: a 22px pill in label/xs-caps under a 1px rule in its text colour, which the
+ * caller sets per state through `--outlined-tag-color`, `--outlined-tag-border` and `--outlined-tag-background` (a
+ * collection's status on the creators pages).
  */
 export type TagVariant =
   | 'live'
@@ -35,6 +37,7 @@ export type TagVariant =
   | 'category'
   | 'label'
   | 'item'
+  | 'outlined'
 
 /**
  * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
@@ -76,6 +79,7 @@ export type TagProps = TagCommon &
         emphasis?: never
         icon?: never
         viewport?: never
+        trailing?: never
       }
     | {
         /** Figma's generic `tag` (3742:28456): a short status or value, such as a purchase's "Processing". */
@@ -97,6 +101,7 @@ export type TagProps = TagCommon &
         size?: 'md' | 'sm' | 'xs'
         tone?: never
         viewport?: never
+        trailing?: never
       }
     | {
         variant: 'item'
@@ -108,6 +113,7 @@ export type TagProps = TagCommon &
         size?: never
         container?: never
         emphasis?: never
+        trailing?: never
       }
     | {
         /** Figma's `community-type` (9803:3828): who can see something, with a lock or a globe before the word. */
@@ -119,15 +125,29 @@ export type TagProps = TagCommon &
         emphasis?: never
         icon?: never
         viewport?: never
+        trailing?: never
       }
     | {
-        variant: Exclude<TagVariant, 'category' | 'label' | 'item' | 'public' | 'private'>
+        variant: 'outlined'
+        /** A decorative mark before the text, in the text's colour. */
+        icon?: ReactNode
+        /** After the text, such as a help trigger. */
+        trailing?: ReactNode
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+        viewport?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'label' | 'item' | 'public' | 'private' | 'outlined'>
         tone?: never
         size?: never
         container?: never
         emphasis?: never
         icon?: never
         viewport?: never
+        trailing?: never
       }
   )
 
@@ -233,6 +253,7 @@ export function Tag({
   emphasis,
   icon,
   viewport,
+  trailing,
   className,
   ...rest
 }: TagProps) {
@@ -256,7 +277,7 @@ export function Tag({
       {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
       {...(variant === 'label' && (size === 'sm' || size === 'xs') ? { 'data-size': size } : null)}
     >
-      {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
+      {variant === 'item' || variant === 'label' || variant === 'outlined' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>
@@ -275,6 +296,7 @@ export function Tag({
           )}
         </span>
       ) : null}
+      {trailing}
     </span>
   )
 }

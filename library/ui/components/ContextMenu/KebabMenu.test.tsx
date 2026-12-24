@@ -328,4 +328,111 @@ describe('KebabMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Options' }))
     expect(submit).not.toHaveBeenCalled()
   })
+
+  describe('when a web page gives it a portal', () => {
+    function renderCreators(run = vi.fn()) {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      render(
+        <KebabMenu
+          label="Options"
+          appearance="creators"
+          portalTarget={() => host}
+          menuTestId="options-menu"
+          items={(close) => [
+            { label: 'Copy', testId: 'copy', onClick: () => { close(); run() } },
+            { label: 'Soon', testId: 'soon', disabled: true, title: 'Coming soon', onClick: run },
+            { label: 'Delete', testId: 'delete', danger: true }
+          ]}
+        />
+      )
+      return { host, run }
+    }
+
+    it("draws the menu in the portal, with its own and its rows' test ids", () => {
+      const { host } = renderCreators()
+      fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+      expect(host).toContainElement(screen.getByTestId('options-menu'))
+      expect(screen.getByTestId('copy')).toHaveAttribute('role', 'menuitem')
+      expect(screen.getByTestId('delete')).toHaveAttribute('data-tone', 'danger')
+    })
+
+    it('keeps a disabled row focusable, with its tip, and runs nothing from it', () => {
+      const { run } = renderCreators()
+      fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+      const soon = screen.getByTestId('soon')
+      expect(soon).not.toBeDisabled()
+      expect(soon).toHaveAttribute('aria-disabled', 'true')
+      expect(soon).toHaveAttribute('title', 'Coming soon')
+      fireEvent.click(soon)
+      expect(run).not.toHaveBeenCalled()
+    })
+
+    it('reaches a disabled row with the arrow keys', () => {
+      renderCreators()
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Options' }), { key: 'ArrowDown' })
+      expect(screen.getByTestId('copy')).toHaveFocus()
+      fireEvent.keyDown(screen.getByTestId('copy'), { key: 'ArrowDown' })
+      expect(screen.getByTestId('soon')).toHaveFocus()
+      fireEvent.keyDown(screen.getByTestId('soon'), { key: 'ArrowDown' })
+      expect(screen.getByTestId('delete')).toHaveFocus()
+    })
+
+    it.each(['ArrowDown', 'Tab'])('moves the focus to a disabled row with %s when none is enabled', (key) => {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      render(
+        <KebabMenu
+          label="Options"
+          appearance="creators"
+          portalTarget={() => host}
+          items={() => [{ label: 'Download', testId: 'download', disabled: true }]}
+        />
+      )
+      const button = screen.getByRole('button', { name: 'Options' })
+      if (key === 'Tab') fireEvent.click(button, { detail: 1 })
+      fireEvent.keyDown(button, { key })
+      expect(screen.getByTestId('download')).toHaveFocus()
+    })
+
+    it.each([
+      { placed: 'below the button when it fits', button: 100, menu: 300, top: '146px' },
+      { placed: 'above the button without room below', button: 500, menu: 300, top: '192px' },
+      { placed: 'at the top of the screen when it fits on neither side', button: 200, menu: 553, top: '4px' }
+    ])('opens $placed', ({ button, menu, top }) => {
+      vi.stubGlobal('innerHeight', 660)
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(menu)
+      const box = vi
+        .spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(400, button, 46, 46))
+      try {
+        renderCreators()
+        fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+        expect(screen.getByTestId('options-menu').parentElement).toHaveStyle({ top })
+      } finally {
+        box.mockRestore()
+        height.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('closes on Escape once the focus has left the menu, and gives it back to the button', () => {
+      renderCreators()
+      const button = screen.getByRole('button', { name: 'Options' })
+      fireEvent.click(button)
+      act(() => (document.activeElement as HTMLElement).blur())
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(screen.queryByTestId('options-menu')).toBeNull()
+      expect(button).toHaveFocus()
+    })
+
+    it('closes on Escape in the menu and gives the focus back to the button', () => {
+      renderCreators()
+      const button = screen.getByRole('button', { name: 'Options' })
+      fireEvent.click(button)
+      fireEvent.keyDown(screen.getByTestId('copy'), { key: 'Escape' })
+      expect(screen.queryByTestId('options-menu')).toBeNull()
+      expect(button).toHaveFocus()
+    })
+  })
 })

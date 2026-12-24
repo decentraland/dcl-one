@@ -100,6 +100,24 @@
     background: transparent;
   }
 
+  .root > img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: contain;
+  }
+
+  /* Figma collection-thumbnail: the card or the grid around it rounds and clips it. */
+  .root[data-layout='fill'] {
+    inline-size: 100%;
+    block-size: 100%;
+    border-radius: 0;
+  }
+
+  .root[data-layout='fill']::after {
+    content: none;
+  }
+
   /* Figma item-card's category flap (size=regular): the rarity's 45px corner over the image and the shine, its glyph 16px
      at 4px from the corner. Exotic keeps the rarity itself here, as Figma's flap does. */
   .flap {

@@ -22,8 +22,12 @@ export type EmptyStateProps = Omit<ComponentPropsWithoutRef<'div'>, 'children' |
   subtitle?: ReactNode
   /** A list of action descriptors, or the caller's own action nodes. */
   actions?: EmptyStateAction[] | ReactNode
-  /** `inline` sits inside a list, `card` is a bordered box and `screen` fills its page. */
-  variant?: 'inline' | 'screen' | 'card'
+  /**
+   * `inline` sits inside a list, `card` is a bordered box and `screen` fills its page. `panel` is Figma's
+   * builder-empty-state: a Transparencies/Black 40 panel as wide as its page, with a picture up to 360px wide as its
+   * `icon`; on a phone its actions take the panel's width.
+   */
+  variant?: 'inline' | 'screen' | 'card' | 'panel'
   /** `error` enlarges the title and moves the actions 40px away. */
   tone?: 'error'
   /**
