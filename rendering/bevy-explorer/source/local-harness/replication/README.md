@@ -43,12 +43,16 @@ recorder's own; a live run plays `s62` for it). `model_gap` says what the rig an
 cannot model of a case; one that still runs is read with that limit, which the recorder writes into
 the recording's `.meta.json`. A field the file does not define fails the parse.
 
-A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
-case has one. A script's step presses `keys`, taps one (down for the file's `tap_ms`, which every layer
-reads), waits `ms`, plays steps `during` it, or moves the
-player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
-speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
-(world metres, `z` north).
+A stall holds what it blocks and lets it out at its end, one send right behind the other; an outage
+that loses it is another fault, and no case has one. A script's step presses `keys`, taps one (down
+for the file's `tap_ms`, which every layer reads), waits `ms`, plays steps `during` it, or moves the
+player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at
+one speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its
+own begins (world metres, `z` north).
+
+A step with `until_farther_m` or `until_closer_m` lasts until the sender is that far from the observer,
+or that close, for at most `max_ms`. The live runner puts the observer 12 m to the side of the sender's
+way, so a sender that runs past it never comes closer than that: `until_closer_m` has to be larger.
 
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
@@ -268,6 +272,10 @@ The source plays under the movement scene, its clips on
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
 movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.
+A case with a hold is played twice over on one connection, its hold in each play, and the second play
+is written, its times counted from its start: live sessions repeat such a case, so their observer has
+measured the player's delay well before the hold. An observer new to the player halves its delay as the
+jog starts and is still growing it back when the hold comes.
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
 model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport
@@ -311,6 +319,11 @@ as_the_local_sessions_do`). Over the production reference's path it is held in t
 A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's
 refresh, and its player moves by each frame's own length, as a live client's does. With the player kept on
 the exact frames and only the sends spaced by that clock, the observer jumps twice as often as a live one.
+Both clients refresh at a period of their own, 16.640 to 16.726 ms as the recorded clients' do, so their
+frames slide against the server's 50 ms ticks and a run meets many phases between them. The player sets out
+from standing between frames, so the runs end their legs at different points of the 6.3 cm position grid. The movement scene's clip goes out a frame ahead of the velocity it belongs to: a start
+sends two inputs a frame apart, and a walk's stop sends its last velocity from the place it rests at, then its
+rest a pace of 0.1 s later. The cells' own scenarios do none of this.
 
 ### The self replica
 

@@ -76,7 +76,7 @@
       { "mark": "stand", "ms": 3000 },
       { "mark": "out", "keys": ["ShiftLeft", "KeyS"], "until_farther_m": 225, "max_ms": 60000 },
       { "mark": "outside", "ms": 10000 },
-      { "mark": "back", "keys": ["ShiftLeft", "KeyW"], "until_closer_m": 12, "max_ms": 60000 },
+      { "mark": "back", "keys": ["ShiftLeft", "KeyW"], "until_closer_m": 17, "max_ms": 60000 },
       { "mark": "stop-back", "ms": 1000 },
       { "mark": "run-out", "keys": ["ShiftLeft", "KeyW"], "ms": 3000 },
       { "mark": "stop1", "ms": 2000 },
