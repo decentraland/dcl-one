@@ -8,12 +8,12 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { Gait, ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, dustSheet, Emitter, FOOT_DUST, FootDust,
-  JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait,
+  JOG_DUST, LocomotionVfx, MovementEvents, RING, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait,
   StepsAhead,
 } from '../src/locomotion-vfx'
 import { DUST_FRAMES, DUST_SIDES, DUST_TILES, RING_SIDES } from '../src/lump-sheets'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { AIR_JUMP_SOUND, AvatarSounds, Foot, Footstep, SoundTick, STEP_MARKS, stepAllowed, STEPS } from '../src/sounds'
+import { AIR_JUMP_SOUND, AvatarSounds, Foot, Footstep, LEAD_FRAME, SoundTick, STEP_MARKS, stepAllowed, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'

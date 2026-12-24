@@ -12,7 +12,7 @@ import { LOCOMOTION } from './character-animator'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
 import { DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, RING_SIDES, ringFile } from './lump-sheets'
 import {
-  type AvatarSounds, type Foot, type Footstep, MARK_FEET, marksCrossed, STEP_MARKS, stepAllowed, STEPS, type SoundTick,
+  type AvatarSounds, ClipTracker, type Foot, type Footstep, MARK_FEET, markTime, STEP_MARKS, stepAllowed, STEPS, type SoundTick,
 } from './sounds'
 
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
@@ -398,9 +398,8 @@ export class LocomotionVfx {
 // up to STEP_LEAD frames. A tick reads the engine's report of a frame, and a burst it writes shows STEP_LEAD frames
 // after that report, so a step heard on the tick its clip crosses a mark would puff that long after the foot landed, a
 // long way behind a running avatar. A tick here takes every step whose mark the clip reaches by the frame its burst
-// shows on, at the pace it played since the last report, so a burst shows about as the foot lands. The frames to come
-// count as long as the last one, up to LEAD_FRAME: a longer tick is a hitch or a frame rate too low to lead by, and a
-// lead it stretched would take a step long before its foot lands. It holds the steps apart by the sounds' step rule
+// shows on, from the sounds' clip tracker with a lead of STEP_LEAD frames (ClipTracker), so a burst shows about as the
+// foot lands. It holds the steps apart by the sounds' step rule
 // (stepAllowed): each gait's least time between the marks, none in the air or in a creep. A step comes here before its
 // sound by up to STEP_LEAD × LEAD_FRAME s and the frame over which the sounds may hear it late, or with it. A step the
 // sounds hear is the one taken for its foot to land within half the gait's least time of it, on whichever clip took it:
@@ -409,15 +408,10 @@ export class LocomotionVfx {
 // it leaves, and holds the next one back) is taken on the tick its sound plays, unless a step was taken less than half
 // the gait's least time before.
 export const STEP_LEAD = 2;
-// s: the longest frame the lead counts on
-export const LEAD_FRAME = 0.1;
 // A step taken: its clip, its foot and the time (s, the scene's clock) it lands.
 type Taken = Footstep & { time: number };
 export class StepsAhead {
-  private src: string | undefined = undefined;
-  // s into the clip: the last report's playback time, and how far past it the marks are taken
-  private last = 0;
-  private taken = 0;
+  private readonly clip = new ClipTracker(STEP_LEAD);
   // s, the scene's clock: the time the last step taken lands
   private stepTime = -Infinity;
   // the steps taken that the sounds have not heard yet, oldest first, and the clock when the last step was taken
@@ -449,52 +443,16 @@ export class StepsAhead {
     return steps;
   }
 
+  // The steps of the marks the tracker takes on the tick, those the sounds' step rule lets through.
   private ahead(t: SoundTick): Taken[] {
-    const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
-    if (marks === undefined) {
-      // a pose without marks ends the clip's run: a clip resumed after it counts from its start, not where it was left
-      this.src = undefined;
-      return [];
-    }
-    const { locomotion: { src }, start, played } = t;
-    if (played === undefined || played.src !== src || this.src !== src || start !== undefined) {
-      // a clip starts, or restarts while it plays: its marks count from where it starts, as the sounds count them. The
-      // engine's next report is of the restart, not a loop's wrap. Until the engine reports the clip, the ticks that
-      // publish no start keep the start it was published at.
-      const lagging = this.src === src;
-      this.src = src;
-      this.last = start ?? (played?.src === src ? played.playbackTime : (lagging ? this.last : 0));
-      this.taken = 0;
-      return [];
-    }
-    const { playbackTime: cur, duration, speed } = played;
-    const last = this.last;
-    this.last = cur;
-    // the playback since the last report: forward, across the loop, or none when it went back
-    const wrapped = cur < last && last - cur > duration / 2;
-    const advance = wrapped ? cur + duration - last : cur - last;
-    if (advance <= 0) {
-      if (advance < 0) this.taken = 0;
-      return [];
-    }
-    const lead = STEP_LEAD * Math.min(advance, LEAD_FRAME * Math.max(speed, 0));
-    // from the last report's playback, how far the marks are taken and how far the clip reaches by the frame the bursts
-    // show on: a slower pace may reach less far than the last tick took the marks, and they stay taken that far
-    const from = this.taken;
-    const to = advance + lead;
-    if (to <= from) {
-      this.taken = from - advance;
-      return [];
-    }
-    this.taken = lead;
     const steps: Taken[] = [];
-    for (const { mark, at } of marksCrossed(last + from, last + to, duration, marks)) {
-      // the time the foot lands, from the report's: the playback to the mark at the clip's speed
-      const time = speed > 0 ? t.time + (at - last - advance) / speed : t.time;
-      // the sounds' step rule
+    for (const crossed of this.clip.crossed(t)) {
+      // the slide's marks are no steps
+      if (STEP_MARKS[crossed.src] === undefined) continue;
+      const time = markTime(t, crossed);
       if (!stepAllowed(t, time, this.stepTime)) continue;
       this.stepTime = time;
-      steps.push({ src, foot: MARK_FEET[mark], time });
+      steps.push({ src: crossed.src, foot: MARK_FEET[crossed.mark], time });
     }
     return steps;
   }

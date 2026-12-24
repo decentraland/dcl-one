@@ -6,9 +6,10 @@ import {
 } from '../src/animation-parameters'
 import { CHARACTER_ANIMATOR, LOCOMOTION, SLIDE, SLIDE_LEADS } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
-import { AvatarSounds, latestMarkCrossed, SLIDE_MARKS } from '../src/sounds'
+import { AvatarSounds, SLIDE_MARKS } from '../src/sounds'
 import { DT, model, on, Player } from './player'
 import { Heard, hold, name, Scene, STEP } from './scene'
+import { latestMarkCrossed } from './tracker'
 
 const frames = (n: number) => n / 60
 
