@@ -3832,6 +3832,71 @@ async fn on_an_owned_network_an_item_order_needs_an_authorizing_publication() {
     assert!(open_item_order_ids(&pool).await.contains(&id));
 }
 
+/// A creator's item order may set its price in USD-pegged MANA; a new resale
+/// may not, while one already stored is still read with its own price asset.
+#[tokio::test]
+async fn an_item_order_is_priced_in_dollars_and_a_stored_dollar_resale_is_still_read() {
+    let Some(state) = state_with_db(Settings {
+        data_writes_enabled: true,
+        ..Settings::for_tests()
+    })
+    .await
+    else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let contract = contract_of(&tag(), 9);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let mut primary = listings::test_support::parse(
+        &item_order_json(
+            &listings::test_support::signer().address().to_checksum(None),
+            &contract,
+        )
+        .replace(r#""assetType": 1"#, r#""assetType": 2"#),
+    );
+    listings::test_support::sign(&mut primary, &marketplace);
+    let signer = primary.signer.clone();
+    seed_item_row(&pool, &contract, "1", &signer).await;
+    sqlx::query("UPDATE shop.items SET creator = lower($2) WHERE contract_address = $1")
+        .bind(&contract)
+        .bind(&signer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let primary_id = listings::create_trade(&pool, None, &primary, &signer, 1_000)
+        .await
+        .unwrap();
+
+    let mut resale = listings::test_support::parse(
+        &item_order_json(&signer, &contract)
+            .replace("public_item_order", "public_nft_order")
+            .replace(r#""assetType": 1"#, r#""assetType": 2"#)
+            .replace(r#""assetType": 4"#, r#""assetType": 3"#)
+            .replace("itemId", "tokenId"),
+    );
+    listings::test_support::sign(&mut resale, &marketplace);
+    assert!(matches!(
+        listings::create_trade(&pool, None, &resale, &signer, 1_000)
+            .await
+            .unwrap_err(),
+        listings::TradeCreationError::DollarPrice
+    ));
+    let resale_id = listings::insert_trade(&pool, &resale, "MATIC", marketplace.address)
+        .await
+        .unwrap();
+    for (id, kind) in [
+        (&primary_id, "public_item_order"),
+        (&resale_id, "public_nft_order"),
+    ] {
+        let (status, body) = get(market_router(state.clone()), &format!("/v1/trades/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["type"], kind);
+        assert_eq!(body["data"]["received"][0]["assetType"], 2, "{body}");
+        delete_trade(&pool, id).await;
+    }
+}
+
 #[tokio::test]
 async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
     use alloy::signers::SignerSync;
