@@ -6,11 +6,12 @@
 //! `delivery.rs` drains. The time is always a bind parameter.
 
 use crate::shared::now_utc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -19,6 +20,7 @@ use super::errors::ApiError;
 use super::seen::SeenDebounce;
 use super::types::{NotificationItem, Subscription, normalize_details};
 use crate::identity::Address;
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
 pub(super) use crate::shared::notifications::{DELIVERY_ROWS_SQL, insert_event_notifications};
@@ -174,6 +176,41 @@ type ListRow = (
 pub enum SetEmailOutcome {
     NoEmailSent,
     SendConfirmation { source: EmailSource, code: String },
+}
+
+/// The confirmation mails a wallet may ask for, and an email address may be sent; the address
+/// is kept as its hash. Each is one budget for the node.
+static CONFIRMATIONS_OF_WALLET: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.email_confirmations_wallet", 5, HOUR));
+static CONFIRMATIONS_TO_EMAIL: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email", 3, HOUR));
+static CONFIRMATIONS_TO_EMAIL_DAILY: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email_daily", 10, 24 * HOUR));
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// Spends one confirmation mail of `wallet` to `email` (lower-cased), or nothing.
+async fn spend_confirmation(pool: &PgPool, wallet: &Address, email: &str) -> Result<(), ApiError> {
+    let email = hex::encode(Sha256::digest(email));
+    let mut spent = Vec::new();
+    for (limiter, key) in [
+        (&CONFIRMATIONS_OF_WALLET, wallet.as_str()),
+        (&CONFIRMATIONS_TO_EMAIL, &email),
+        (&CONFIRMATIONS_TO_EMAIL_DAILY, &email),
+    ] {
+        match limiter.reserve(pool, key, 1).await {
+            Ok(receipt) => spent.push(receipt),
+            Err(_) => {
+                for receipt in spent {
+                    receipt.refund(pool).await;
+                }
+                return Err(ApiError::http(
+                    429,
+                    "Too many confirmation emails. Please try again later",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -575,6 +612,7 @@ impl NotificationsStore {
             return Err(ApiError::bad_request(super::email::INVALID_EMAIL));
         }
 
+        spend_confirmation(&self.pool, address, &email_lc).await?;
         let source = EmailSource::from_credits_workflow(is_credits_workflow);
         let code = make_code();
         sqlx::query(
@@ -1051,6 +1089,60 @@ mod pg_tests {
                 .unwrap();
         assert_eq!(pending, 0);
         assert_eq!(c.confirm_email(&a, "right-code").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn confirmation_mails_are_limited_per_wallet_and_per_address() {
+        let Some(c) = store().await else { return };
+        let sent = |outcome: Result<SetEmailOutcome, ApiError>| match outcome {
+            Ok(SetEmailOutcome::SendConfirmation { .. }) => 204,
+            Ok(SetEmailOutcome::NoEmailSent) => panic!("no mail"),
+            Err(error) => error.wire().0,
+        };
+        let email = || format!("Foo-{}@Example.com", Uuid::new_v4().simple());
+
+        let wallet = fresh_address();
+        for _ in 0..5 {
+            assert_eq!(
+                sent(c.set_email(&wallet, &email(), false, false).await),
+                204
+            );
+        }
+        let refused = email();
+        assert_eq!(
+            sent(c.set_email(&wallet, &refused, false, false).await),
+            429
+        );
+        assert_ne!(
+            c.find_unconfirmed_email(&wallet).await.unwrap().unwrap().0,
+            refused,
+            "a refused set-email writes nothing"
+        );
+        assert!(
+            matches!(
+                c.set_email(&wallet, "", false, false).await.unwrap(),
+                SetEmailOutcome::NoEmailSent
+            ),
+            "clearing sends no mail"
+        );
+
+        let shared = email();
+        for spelled in [shared.clone(), shared.to_lowercase(), shared.to_uppercase()] {
+            assert_eq!(
+                sent(c.set_email(&fresh_address(), &spelled, false, false).await),
+                204
+            );
+        }
+        let wallet = fresh_address();
+        assert_eq!(sent(c.set_email(&wallet, &shared, false, false).await), 429);
+        assert_eq!(c.find_unconfirmed_email(&wallet).await.unwrap(), None);
+        for _ in 0..5 {
+            assert_eq!(
+                sent(c.set_email(&wallet, &email(), false, false).await),
+                204,
+                "the refused call left the wallet's budget as it was"
+            );
+        }
     }
 
     #[tokio::test]
