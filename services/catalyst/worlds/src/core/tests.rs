@@ -862,12 +862,34 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     )
     .await;
 
+    let deployer_parcels = format!(
+        "/world/{w}/permissions/deployment/address/{}/parcels",
+        deployer.address.as_str()
+    );
+    let deployers = || {
+        Case::new("post", format!("/world/{w}/permissions/deployment/parcels"))
+            .json(&json!({ "parcels": ["0,0"] }))
+    };
+    assert_eq!(
+        expect(&f.app, Case::new("get", &deployer_parcels), 200).await,
+        json!({ "total": 0, "parcels": [] })
+    );
+    assert_eq!(
+        expect(&f.app, deployers(), 200).await,
+        json!({ "total": 1, "addresses": [deployer.address.as_str()] })
+    );
+
     f.names.forget(&old.address);
     f.names.set(&new.address, world.label());
     f.market.graph.names.clear();
     f.market.graph.name_owner.clear();
 
     // Before any write records the new holder.
+    expect(&f.app, Case::new("get", &deployer_parcels), 404).await;
+    assert_eq!(
+        expect(&f.app, deployers(), 200).await,
+        json!({ "total": 0, "addresses": [] })
+    );
     assert_eq!(
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(old.address.as_str())
@@ -944,6 +966,8 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     )
     .await;
     assert!(holds(Permission::Deployment, &deployer).await);
+    expect(&f.app, Case::new("get", &deployer_parcels), 200).await;
+    assert_eq!(expect(&f.app, deployers(), 200).await["total"], 1);
     assert_eq!(
         policy
             .world_grantees(&world, &parcels(&["0,0"]))

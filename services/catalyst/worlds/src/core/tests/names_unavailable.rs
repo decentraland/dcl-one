@@ -101,6 +101,38 @@ async fn a_publish_the_names_index_cannot_answer_now_is_a_retryable_503() {
     }
 }
 
+/// The two parcel routes cannot say whose grants they list while the holder
+/// is unknown.
+#[tokio::test]
+async fn the_parcel_routes_are_a_503_while_the_holder_is_unknown() {
+    let Some(pool) = crate::db::scratch::pool(2).await else {
+        return;
+    };
+    let f = fixture_with_names(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+        Some(Arc::new(Unanswered(NamesError::NotEstablished))),
+    )
+    .await;
+    let (world, owner, grantee) = (world_name(), Wallet::random(), Wallet::random());
+    sqlx::query("INSERT INTO worlds.worlds (name, owner) VALUES ($1, $2)")
+        .bind(world.key())
+        .bind(&owner.address)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    grant_parcels(&f.pool, &world, &grantee.address, &["0,0"]).await;
+    let route = format!("/world/{}/permissions/deployment", world.display());
+    let of_address = format!("{route}/address/{}/parcels", grantee.address.as_str());
+    expect(&f.app, Case::new("get", of_address), 503).await;
+    let of_parcels =
+        Case::new("post", format!("{route}/parcels")).json(&json!({ "parcels": ["0,0"] }));
+    expect(&f.app, of_parcels, 503).await;
+}
+
 /// A NAME source whose first owner answer is `holder` and every later one
 /// `error`: the holder the permission check reads, then a lookup that
 /// changes.
