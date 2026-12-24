@@ -37,6 +37,7 @@ import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookA
 import { rentalsAbi } from "./rentals";
 import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
+import { sentRentals } from "./sentRentals";
 import { MapNotReadyError } from "./tiles";
 import { reportShopFailure } from "../market/lib/failureReport";
 import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
@@ -85,6 +86,7 @@ async function enabledButton(name: string) {
 
 afterEach(() => {
   resetUnconfirmedAllowancesForTests();
+  sentRentals.clear();
   vi.restoreAllMocks();
 });
 
@@ -1145,21 +1147,35 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  /** What the network says of what was sent, asked by the page that holds it. */
+  const network = (look: TxEnd) => {
+    vi.mocked(lookAtReceipt).mockImplementation(async () => look);
+    onTestFinished(() => void vi.mocked(lookAtReceipt).mockImplementation(async () => "waiting"));
+  };
+  const claimLeft = async (wallet: ReturnType<typeof fakeWallet>, routes: Parameters<typeof renderManage>[2] = {}) => {
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), routes, wallet);
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
+    await within(dialog).findByText(/still confirming/);
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(await screen.findByText(/Your claim was sent, and this page doesn't show it yet/)).toBeInTheDocument();
+  };
+
   it("holds a listing whose removal is still confirming, and lets it go once the network reverts it", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi], autoMine: false });
-    const waits = { ...timing, wait: { pollMs: 5, timeoutMs: 50 } };
-    const editor = await openEdit(wallet, {}, waits);
+    const editor = await openEdit(wallet);
     await within(editor).findByText(/still confirming/);
-    // The page's own watch, from here on, outlasts the test.
-    waits.wait.timeoutMs = 20_000;
     fireEvent.click(within(editor).getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(await screen.findByText(/listing's removal was sent, and this page doesn't show it yet/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View transaction" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit listing" })).toBeDisabled();
-    for (const hash of wallet.receipts.keys()) wallet.receipts.set(hash, 0);
+    vi.mocked(reportShopFailure).mockClear();
+    network("reverted");
     expect(await screen.findByText(/The network reverted the transaction/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit listing" })).toBeEnabled();
     expect(wallet.sent).toHaveLength(1);
+    expect(reportShopFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ flow: "remove_land_rental", error: expect.objectContaining({ name: "TxRevertedError" }) }));
   });
 
   it("offers a claim the network reverted again, in its dialog", async () => {
@@ -1189,6 +1205,53 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(await screen.findByText(/Your claim was sent, and this page doesn't show it yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Claim Parcel" })).toBeDisabled();
+  });
+
+  it("lets a claim go once it confirms and the LAND shows back in its account, though the page was left meanwhile", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
+    await claimLeft(wallet);
+    cleanup();
+    let back = false;
+    const held = parcelResult({ owner: NET.rentals, rental: endedRental() });
+    renderManage(
+      "web3",
+      held,
+      {
+        "GET /shop-api/v1/nfts": () => ({ body: { data: [back ? parcelResult() : held], total: 1 } }),
+        "PATCH /shop-api/v1/rentals-listings/rental-1": () => ({ body: { ok: true, data: { ...endedRental(), status: "claimed" } } }),
+      },
+      wallet,
+    );
+    expect(await screen.findByText(/Your claim was sent, and this page doesn't show it yet/)).toBeInTheDocument();
+    back = true;
+    network("confirmed");
+    expect(await screen.findByRole("button", { name: "List for rent" })).toBeEnabled();
+    expect(screen.queryByText(/Your claim was sent/)).toBeNull();
+  });
+
+  it("still holds a claim after leaving the page and coming back", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
+    await claimLeft(wallet);
+    cleanup();
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, wallet);
+    expect(await screen.findByText(/Your claim was sent, and this page doesn't show it yet/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Claim Parcel" })).toBeDisabled();
+  });
+
+  it("holds a claim whose wallet changed account and came back", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, wallet, OWNER, { ...timing, wait: { pollMs: 5, timeoutMs: 20_000 } });
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
+    await within(dialog).findByRole("link", { name: "View transaction" });
+    act(() => wallet.emit("accountsChanged", [TENANT]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => wallet.emit("accountsChanged", [OWNER]));
+    expect(await screen.findByText(/Your claim was sent, and this page doesn't show it yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Claim Parcel" })).toBeDisabled();
+    expect(wallet.sent).toHaveLength(1);
   });
 
   it("shows a LAND back in its account as free, though its rental doesn't show as claimed yet", async () => {
