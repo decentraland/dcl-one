@@ -4973,6 +4973,26 @@ fn a_trial_for_every_wallet_drops_only_the_relays_buyer_gate() {
         "a trial still needs its buyers for the credits"
     );
     assert!(Settings::for_tests().relay_only_for().is_none());
+    // A trial whose credits go to every wallet needs the relay open to every wallet too.
+    let all_buyers = Settings {
+        trial_all_buyers: true,
+        ..gated.clone()
+    };
+    let refusal = all_buyers.refuse_an_open_trial_relay().unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("CREDITS_TRIAL_RELAY_ALL_WALLETS"),
+        "{refusal}"
+    );
+    assert!(
+        Settings {
+            trial_relay_all_wallets: true,
+            ..all_buyers
+        }
+        .refuse_an_open_trial_relay()
+        .is_ok()
+    );
 }
 
 /// With `CREDITS_TRIAL_RELAY_ALL_WALLETS` a trial's relayer pays gas for a wallet that is not
