@@ -7,13 +7,17 @@
     forward_io::FragmentOutput,
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{lights, view},
-    pbr_functions,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT,
     shadows,
     view_transformations::position_world_to_view,
 }
 #import boimp::{shared::ImposterVertexOut, fragment::imposter_surface}
+#ifdef RANKED_LANDSCAPE
+#import "embedded://visuals/landscape_dither.wgsl"::landscape_dither
+#else
+#import bevy_pbr::pbr_functions
+#endif
 #import "embedded://shaders/shadow_softening.wgsl"::soften_directional_shadow
 
 override fn shadows::fetch_directional_shadow(light_id: u32, frag_position: vec4<f32>, surface_normal: vec3<f32>, view_z: f32) -> f32 {
@@ -48,7 +52,11 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
 @fragment
 fn fragment(in: ImposterVertexOut) -> FragmentOutput {
 #ifdef VISIBILITY_RANGE_DITHER
+#ifdef RANKED_LANDSCAPE
+    landscape_dither(in.position.xy, in.visibility_range_dither);
+#else
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+#endif
 #endif
     let surface = imposter_surface(in);
     var pbr_input = surface.pbr_input;

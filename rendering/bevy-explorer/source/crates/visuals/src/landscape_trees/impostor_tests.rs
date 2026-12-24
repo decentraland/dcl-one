@@ -113,6 +113,32 @@ fn screen_height_follows_the_view() {
     assert!((screen_height(5, 2.0, 200.0) - screen_height(5, 1.0, 100.0)).abs() < 1e-6);
 }
 
+/// The impostor begins as the wind settles. Its fade overlaps the model's fade,
+/// has the same width and finishes two percent of the model's range earlier.
+#[test]
+fn every_scale_covers_the_handoff() {
+    use super::lod::{wind_rest, FADE};
+
+    let (fading, still) = wind_rest();
+    assert!(fading < still);
+    for prototype in baked_prototypes() {
+        for bucket in 0..IMPOSTOR_SCALES {
+            let scale = impostor_step_scale(prototype, bucket);
+            let model = model_range(prototype, scale);
+            let impostor = impostor_range(prototype, scale);
+            assert!(!model.use_aabb && !impostor.use_aabb);
+            let incoming = impostor.start_margin;
+            let outgoing = model.end_margin;
+            assert!(incoming.start < outgoing.start && outgoing.start < incoming.end);
+            let width = outgoing.end - outgoing.start;
+            assert!((width - outgoing.end * FADE).abs() < 1e-3);
+            assert!((incoming.end - incoming.start - width).abs() < 1e-3);
+            assert!((incoming.start - still * outgoing.end).abs() < 1e-3);
+            assert!((incoming.end - 0.98 * outgoing.end).abs() < 1e-3);
+        }
+    }
+}
+
 /// An impostor scale step is never more than half a step from the instance's scale.
 #[test]
 fn impostor_scale_steps_cover_the_range() {
@@ -401,12 +427,10 @@ fn impostors_off_culls_past_the_mesh() {
 
 /// Walking out past a tree's switch and back, a step at a time, the tree has spawned each child
 /// wherever that child's range shows it, measured from the tree's origin as the renderer measures
-/// it: the model through its fade, the impostor from the start of its own. The two fades are the
-/// same distances, the impostor's a little nearer, the model's sway still before either, and both
-/// children carry their ranges.
+/// it. Both children carry their ranges.
 #[test]
 fn the_children_are_spawned_wherever_their_ranges_show() {
-    use super::lod::{ModelRange, FADE};
+    use super::lod::ModelRange;
     use bevy::render::view::VisibilityRange;
 
     let mut app = open_land(6, Vec3::ZERO);
@@ -420,15 +444,6 @@ fn the_children_are_spawned_wherever_their_ranges_show() {
         .scale
         .y;
     let (model, impostor) = (model_range(5, scale), impostor_range(5, scale));
-    let fade = model.end_margin.end - model.end_margin.start;
-    assert!((fade - model.end_margin.end * FADE).abs() < 1e-3);
-    assert!((impostor.start_margin.end - impostor.start_margin.start - fade).abs() < 1e-3);
-    assert!(impostor.start_margin.end < model.end_margin.end);
-    assert!(impostor.start_margin.start < model.end_margin.start);
-    // the model's sway is still by where the impostor starts to dither in
-    let (fading, still) = super::lod::wind_rest();
-    assert!((still * model.end_margin.end - impostor.start_margin.start).abs() < 1e-3);
-    assert!(fading < still);
 
     let far = model.end_margin.end * 1.5;
     let steps = (10..far as i32).chain((10..far as i32).rev());
@@ -797,7 +812,7 @@ fn tree_bake_shader_compiles() {
             .resource_mut::<Assets<TreeImpostor>>()
             .add(TreeImpostor {
                 base,
-                extension: super::material::ImpostorLight {},
+                extension: super::material::ImpostorLight::default(),
             });
         world.spawn((
             Mesh3d(unit.clone()),
