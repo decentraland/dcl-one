@@ -1,13 +1,23 @@
-import { sitesLanguage, type SitesLocale } from "@dcl/one-ui";
-
-import { parseCookies } from "@/core/lib/telemetry/session";
+import { type SitesLocale, sitesLanguage } from "@dcl/one-ui";
 
 import type { publicBase } from "./social-meta";
 
-/** The language for a localized route's head. */
+// Another tab may have saved a different language in the cookie, so the title follows this tab's choice.
+let pickedInTab: SitesLocale | undefined;
+
+export function notePickedLocale(locale: SitesLocale): void {
+  pickedInTab = locale;
+}
+
+/** The language for a localized route's head, resolved in the same order as the root layout's body. */
 export function metaLocale(matches: Parameters<typeof publicBase>[0]): SitesLocale {
-  const root = matches.find((match) => match?.id === "root")?.loaderData as { locale?: SitesLocale } | undefined;
-  // The footer saves a new language without reloading the root loader.
-  const selected = typeof document === "undefined" ? undefined : parseCookies(document.cookie).lang;
-  return sitesLanguage(selected ?? root?.locale).code;
+  const loaderLocale = (id: string) =>
+    (matches.find((match) => match?.id === id)?.loaderData as { locale?: SitesLocale } | undefined)?.locale;
+  return sitesLanguage(
+    loaderLocale("routes/download_success") ??
+      pickedInTab ??
+      loaderLocale("routes/_index") ??
+      loaderLocale("root") ??
+      "en",
+  ).code;
 }
