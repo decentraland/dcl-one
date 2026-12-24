@@ -52,13 +52,14 @@ It installs with pnpm as one workspace with a single lockfile
   other scenes' colliders), which the movement scene's ground casts use. The rest of that layer
   (react-ecs scroll and render-to-texture, `setGltfMesh`) has no helper here; its fields stay in
   `library/protocol` and the generated components.
-- The SDK exports every component `library/protocol` defines, including those only the Bevy
-  Explorer implements (`GltfNode`, `GltfNodeState`, `UiScrollResult`, `UiCanvas`, `GlobalLight`,
-  `PostProcessing`, `AvatarMovement`, `AvatarMovementInfo`, `UiLayoutFeedback`,
-  `ExplorerConfiguration`) and `MapPin`, so a scene that uses one builds with the SDK from here.
-  The movement scene, which reads `AvatarMovementInfo` and replies with `AvatarMovement`, and the
-  bridge scene, which sets `PostProcessing`, build with pull request previews of it (the
-  `@dcl-regenesislabs/sdk` version in their `package.json`).
+- Ten components only the Bevy Explorer implements are not exported by the SDK: `GltfNode`,
+  `GltfNodeState`, `UiScrollResult`, `UiCanvas`, `GlobalLight`, `PostProcessing`,
+  `AvatarMovement`, `AvatarMovementInfo`, `UiLayoutFeedback` and `ExplorerConfiguration`. Their
+  ids are in `NON_EXPOSED_LIST` (`scripts/protocol-buffer-generation/index.ts`), beside `MapPin`;
+  the protocol still defines them. A scene that needs one builds with an SDK that exports it: the
+  movement scene, which reads `AvatarMovementInfo` and replies with `AvatarMovement`, and the
+  bridge scene, which sets `PostProcessing`, with pull request previews of the SDK here built with
+  that list empty (the `@dcl-regenesislabs/sdk` version in their `package.json`).
 - `protoc` comes from `SDK_PROTOC` when set: a name on `PATH` (`SDK_PROTOC=protoc` in the Nix
   shell, or brew's on a Mac without Rosetta) or a path, resolved to an absolute path. It is not
   `PROTOC`, which prost reads for the Rust crates. CI leaves it unset and uses the SDK's download

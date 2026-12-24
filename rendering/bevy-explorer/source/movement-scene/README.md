@@ -25,7 +25,9 @@ The scene builds with an SDK preview this repository publishes
 repository that changes the SDK, the protocol or another path its `pull_request` trigger lists, and
 `package.json` aliases `@dcl/sdk` and `@dcl/js-runtime` to one such version. The scene needs a
 version that exports `AvatarMovement` and `AvatarMovementInfo`, the latter with `hidden`, and whose
-`raycastSystem` takes `shape` and `includeWorld`.
+`raycastSystem` takes `shape` and `includeWorld`. The SDK in `library/js-sdk-toolchain` leaves those
+two components out of its exports (`NON_EXPOSED_LIST`), so the version has to come from a pull
+request that empties that list.
 
 ## Tests
 
