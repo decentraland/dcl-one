@@ -42,7 +42,7 @@ describe('the purchase dialog', () => {
     vi.useRealTimers()
   })
 
-  it('a mainnet NAME on its way: its phase, step, spinner and own words, its links, and CLOSE alone', () => {
+  it('a mainnet NAME on its way: its phase, step, spinner and own words, its Etherscan link, then CLOSE and CHECK AGAIN', () => {
     const hash = '0x' + 'ab'.repeat(32)
     const handlers = { onClose: vi.fn(), onCheckAgain: vi.fn() }
     render(<ShopPurchaseDialog view={{ step: 'namePending', nameTransaction: { step: 'approve', hash, name: 'Mojito', buyer: '0x' + '11'.repeat(20), total: 2 } }} txUrl={h => `https://etherscan.io/tx/${h}`} {...handlers} />)
@@ -58,7 +58,7 @@ describe('the purchase dialog', () => {
   })
 
   it.each([
-    [false, 'End checkout', 'You can check again, or end this checkout. Ending it doesn’t cancel a request your wallet already sent.'],
+    [false, 'End checkout', 'You can check again, or end this checkout. Ending it doesn’t cancel a request that is open in your wallet or already sent.'],
     [true, 'Buy on web', 'You can check again, or buy this NAME on the web instead.']
   ] as const)('a mainnet NAME whose request is unknown (ended: %s): CLOSE, %s and CHECK AGAIN in its button row, and what each does', (ended, exit, words) => {
     const handlers = { onClose: vi.fn(), onCheckAgain: vi.fn(), onEndCheckout: vi.fn() }

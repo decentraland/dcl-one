@@ -728,6 +728,8 @@ impl TransactionComponent {
         }
         check_refused_method(settings, tx)
             .inspect_err(|_| super::metrics::validation("refused_method"))?;
+        check_reported_tokens(settings, tx)
+            .inspect_err(|_| super::metrics::validation("reported_token"))?;
         self.check_self_relay(sender)
             .await
             .inspect_err(|_| super::metrics::validation("self_relay"))?;
@@ -1164,6 +1166,22 @@ fn check_refused_method(settings: &Settings, tx: &TransactionData) -> Result<(),
         ))),
         None => Ok(()),
     }
+}
+
+/// Refuses to relay a sale of, or an offer on, a token reported as stolen
+/// (`crate::reported`), before any simulation or quota.
+fn check_reported_tokens(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return Ok(());
+    };
+    let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
+    if crate::reported::relays_a_reported_sale(settings.collections_chain_id, contract, &full_data)
+    {
+        return Err(ApiError::Forbidden(
+            crate::reported::Refusal::Reported.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The minimum sale price, on every registered sale target of the relay's

@@ -8097,10 +8097,6 @@
           "kind": "regular"
         },
         {
-          "name": "polygon-mana-color.svg",
-          "kind": "regular"
-        },
-        {
           "name": "price-credit.svg",
           "kind": "regular"
         },
@@ -23571,7 +23567,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "989038834fc93b2d663bf78420722500a02d94a141622d4541bfbde4d91b52d4"
+      "sha256": "b949e161049aeea8e756d44cc251462339376bbff538ac1860bb6576714a0bb6"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -23639,7 +23635,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "5c3347e043518b826c6c71fad32a586ed1bef28e4ee68821c066ecb6757f7a32"
+      "sha256": "d3351093fcfab5ac5a2401530d7f57a0a81bf059d9598057b5cf9b59bf21c221"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
