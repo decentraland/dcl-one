@@ -77,6 +77,20 @@ describe('going into a blueprint and back', () => {
     expect(calls).toEqual([expect.stringMatching(/^fly [1-9]/), 'swap']);
   });
 
+  it('should end where the scene was seen from when it goes back before it arrived', async () => {
+    const { move, renderer } = setUp();
+    const { flyTo } = renderer.camera;
+    await move({});
+    await move({ from: 'gate', to: null, document: null, way: 'out' });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(flyTo).toHaveBeenLastCalledWith(POSE.position, POSE.target, expect.any(Number));
+
+    // The blueprint is seen from where the camera was on its way to, not from the scene.
+    await move({});
+    await vi.waitFor(() => expect(flyTo).toHaveBeenCalledTimes(2));
+    expect(flyTo.mock.lastCall?.[0]).not.toEqual(POSE.position);
+  });
+
   it('should let the copies that changed grow, and leave them as big as they are', async () => {
     const { move, previews, renderer } = setUp();
     await move({ from: 'gate', to: null, document: null, way: 'out', changed: COPIES });

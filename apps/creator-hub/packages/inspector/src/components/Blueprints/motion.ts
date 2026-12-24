@@ -147,12 +147,23 @@ export function createMotion(scene: SdkContextValue): Motion {
   const poses = new Map<string | null, Pose>();
   let veil: ReturnType<typeof dropVeil> = null;
   let growing = 0;
+  let takeOff: ReturnType<typeof setTimeout> | undefined;
+  let flight: { pose: Pose; end: number } | null = null;
 
   // The camera of the player goes with the player.
   const canFly = () => !!camera.flyTo && (renderer.editorCamera?.getMode() ?? 'free') === 'free';
   const fly = ({ position, target }: Pose, ms: number) => {
-    if (canFly()) camera.flyTo?.(position, target, ms);
+    if (!canFly()) return;
+    flight = { pose: { position, target }, end: performance.now() + ms };
+    camera.flyTo?.(position, target, ms);
   };
+  const flyAfter = (delay: number, pose: Pose, ms: number) => {
+    flight = { pose, end: performance.now() + delay + ms };
+    takeOff = setTimeout(() => fly(pose, ms), delay);
+  };
+  /** Where the camera is, or where it is on its way to. */
+  const getPose = (): Pose =>
+    flight && performance.now() < flight.end ? flight.pose : camera.getPose();
   const cover = () => {
     veil?.remove();
     veil = dropVeil(renderer);
@@ -221,7 +232,9 @@ export function createMotion(scene: SdkContextValue): Motion {
     async present(move, swap) {
       if (grown.length) stopGrowing(grown);
       grown = [];
-      if (canFly()) poses.set(move.from, camera.getPose());
+      if (canFly()) poses.set(move.from, getPose());
+      // It may go back before it left for the blueprint.
+      clearTimeout(takeOff);
       const { way, to, changed } = move;
       const isReduced = isMotionReduced();
       const back = poses.get(to);
@@ -242,7 +255,7 @@ export function createMotion(scene: SdkContextValue): Motion {
       }
       if (isReduced) return veil?.remove();
       veil?.fade();
-      if (way === 'in' && pose) setTimeout(() => fly(pose, FLY_IN), FLY_AFTER);
+      if (way === 'in' && pose) flyAfter(FLY_AFTER, pose, FLY_IN);
       if (to === null && changed.length) {
         grown = changed;
         setTimeout(() => void grow(changed), FADE);
@@ -253,14 +266,15 @@ export function createMotion(scene: SdkContextValue): Motion {
       if (!canFly() || !renderer.getCanvas) return null;
       const bounds = await getBounds(document);
       if (!bounds) return null;
-      const before = camera.getPose();
+      const before = getPose();
+      const { fov } = camera.getPose();
       const { Transform } = document.sdk.components;
       const { rotation } = getWorldTransform(document.top, entity => Transform.getOrNull(entity));
       const side = Vector3.rotate(PICTURE_SIDE, Quaternion.normalize(rotation));
       cover();
       try {
         renderer.setSelectionVisible?.(false);
-        fly(frame(bounds, Vector3.negate(side), before.fov), 0);
+        fly(frame(bounds, Vector3.negate(side), fov), 0);
         await waitFrames(FRAMES_TO_DRAW);
         return await crop(renderer.getCanvas());
       } finally {
