@@ -566,6 +566,25 @@ impl Spawner {
     /// cycle that has ended and whose particles have died; a paused emitter keeps its particles
     /// and still asks for them.
     pub fn demand(&self, config: &EmitterConfig) -> f32 {
+        self.asked(config).min(capacity(config) as f32)
+    }
+
+    /// The share of its rate and of each burst the emitter fires in a scene thinned to `scale`:
+    /// the scale times the share of what it asks for that its capacity holds, so a thinned
+    /// emitter never fills and stops. At a scale of 1 it emits as configured.
+    pub fn thinning(&self, config: &EmitterConfig, scale: f32) -> f32 {
+        let asked = self.asked(config);
+        if scale >= 1. {
+            1.
+        } else if asked > 0. {
+            scale * self.demand(config) / asked
+        } else {
+            scale
+        }
+    }
+
+    /// [`Self::demand`] before the capacity holds it.
+    fn asked(&self, config: &EmitterConfig) -> f32 {
         if !config.active || config.playback == PlaybackState::PsStopped {
             return 0.;
         }
@@ -593,19 +612,16 @@ impl Spawner {
                 burst.config.count as f32 * burst.config.probability * firings
             })
             .sum();
-        (rate + bursts).min(capacity(config) as f32)
+        rate + bursts
     }
 
-    /// One step. At a `scale` under 1 the emitter is thinned: its rate is first held to what its
-    /// capacity can keep alive, so it never fills and stops, then scaled, and each burst fires
-    /// that share of its count, at least one particle. At 1 it emits as configured.
-    pub fn tick(&mut self, dt: f32, config: &EmitterConfig, scale: f32) -> Spawn {
-        let thinned = scale < 1.;
+    /// One step. At a `thinning` under 1 (see [`Self::thinning`]) the emitter fires that share
+    /// of its rate, and of each burst's count, at least one particle. At 1 it emits as
+    /// configured.
+    pub fn tick(&mut self, dt: f32, config: &EmitterConfig, thinning: f32) -> Spawn {
+        let thinned = thinning < 1.;
         let rate = if thinned {
-            config
-                .rate
-                .min(capacity(config) as f32 / config.sim.lifetime)
-                * scale
+            config.rate * thinning
         } else {
             config.rate
         };
@@ -639,7 +655,7 @@ impl Spawner {
                     || rand::random::<f32>() < burst.config.probability
                 {
                     count += if thinned && burst.config.count > 0 {
-                        ((burst.config.count as f32 * scale).round() as u32).max(1)
+                        ((burst.config.count as f32 * thinning).round() as u32).max(1)
                     } else {
                         burst.config.count
                     };
@@ -1123,9 +1139,45 @@ mod tests {
         // 1000 a second, but 100 slots that live a second: held to 100 a second, then halved
         let config = emitter(1000., 1., 100);
         let mut spawner = Spawner::new(&config);
-        assert_eq!(spawner.tick(1., &config, 0.5).rate_count, 50);
+        let thinning = spawner.thinning(&config, 0.5);
+        assert_near(thinning, 0.05);
+        assert_eq!(spawner.tick(1., &config, thinning).rate_count, 50);
         // whole, it emits as configured
+        assert_near(spawner.thinning(&config, 1.), 1.);
         assert_eq!(spawner.tick(1., &config, 1.).rate_count, 1000);
+    }
+
+    #[test]
+    fn a_thinned_one_shot_emitter_keeps_the_scenes_share_of_its_one_cycle() {
+        // 200 a second for its one-second cycle, living 3 s in 200 slots: it holds all it emits
+        let mut config = emitter(200., 3., 200);
+        config.looping = false;
+        let mut spawner = Spawner::new(&config);
+        let thinning = spawner.thinning(&config, 0.96);
+        assert_near(thinning, 0.96);
+        let emitted: u32 = (0..20)
+            .map(|_| spawner.tick(0.1, &config, thinning).count)
+            .sum();
+        assert!(emitted.abs_diff(192) <= 1, "{emitted}");
+    }
+
+    #[test]
+    fn a_thinned_emitter_bursts_no_more_than_its_capacity_holds() {
+        // 100 every quarter second for 5 s asks for 2000 alive at once, in 1000 slots
+        let mut config = emitter(0., 5., 1000);
+        config.bursts = vec![BurstConfig {
+            time: 0.,
+            count: 100,
+            cycles: None,
+            interval: 0.25,
+            probability: 1.,
+        }];
+        let mut spawner = Spawner::new(&config);
+        let thinning = spawner.thinning(&config, 0.5);
+        assert_near(thinning, 0.25);
+        assert_eq!(spawner.tick(0.1, &config, thinning).count, 25);
+        // whole, it bursts as configured
+        assert_near(spawner.thinning(&config, 1.), 1.);
     }
 
     #[test]

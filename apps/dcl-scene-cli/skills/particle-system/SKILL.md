@@ -17,7 +17,7 @@ Players viewing the scene from outside its parcels see nothing. Particles are no
 
 ## RULE: A scene gets about 5000 particles
 
-The engine adds up what the scene's particle systems ask for: each one's `rate` × `lifetime` (up to its `maxParticles`) plus its bursts, paused systems included. When the total is over 5000, every system but the smallest (10 particles or fewer) is thinned by the same factor, so that together they hold about 5000: rates and bursts are scaled down, and every burst still fires. Within 5000 nothing changes. Cap each system with `maxParticles`, stop or deactivate systems you don't need (a paused one still counts), and prefer fewer impactful systems over many small ones.
+The engine adds up what the scene's particle systems ask for: the particles each one's `rate` × `lifetime` and bursts keep alive, up to its `maxParticles`, paused systems included. When the total is over 5000, every system but the smallest (10 particles or fewer) is thinned by the same factor, so that together they hold about 5000: rates and bursts are scaled down, and every burst still fires. Within 5000 nothing changes. Cap each system with `maxParticles`, stop or deactivate systems you don't need (a paused one still counts), and prefer fewer impactful systems over many small ones.
 
 ## RULE: prewarm requires loop = true
 

@@ -392,6 +392,7 @@ fn tick_emitters(
             .get(&emitter.scene_root)
             .map_or(SceneScale::WHOLE, SceneDemand::scale)
             .of(emitter.spawner.demand(&emitter.config));
+        let thinning = emitter.spawner.thinning(&emitter.config, scale);
         let ParticleEmitter {
             capacity,
             config,
@@ -451,13 +452,13 @@ fn tick_emitters(
             let step = config.sim.lifetime / count as f32;
             for _ in 0..count {
                 // prewarmed particles are as if emitted where the emitter is now
-                push(step, spawner.tick(step, config, scale), Vec3::ZERO);
+                push(step, spawner.tick(step, config, thinning), Vec3::ZERO);
             }
         }
 
         if playing {
             let spawn = if emitting {
-                spawner.tick(dt, config, scale)
+                spawner.tick(dt, config, thinning)
             } else {
                 Spawn::default()
             };
@@ -713,7 +714,7 @@ mod tests {
             spawn_emitter(&mut app, scene, &paused),
             spawn_emitter(&mut app, scene, &asking(limit)),
         ];
-        // 3000 asked for in all, the paused emitter's included: the other emits a third
+        // 15,000 asked for in all, the paused emitter's included: the other emits a third
         for _ in 0..10 {
             let frame = second(&mut app, &emitters);
             assert!(near(frame[1].0, limit / 15.), "{frame:?}");
@@ -746,13 +747,43 @@ mod tests {
             spawn_emitter(&mut app, scene, &burst),
             spawn_emitter(&mut app, scene, &asking(2. * limit)),
         ];
-        // 5 + 2000 + 2000 asked for: the small emitter keeps its rate, the two large ones share
+        // 5 + 10,000 + 10,000 asked for: the small emitter keeps its rate, the two large ones share
         // what it leaves of the limit
         let scale = (limit - 5.) / (4. * limit);
         let frame = second(&mut app, &emitters);
         assert_eq!(frame[0].0, 1, "{frame:?}");
         assert!(near(frame[1].1, 2. * limit * scale), "{frame:?}");
         assert!(near(frame[2].0, 2. * limit / 5. * scale), "{frame:?}");
+    }
+
+    #[test]
+    fn a_thinned_scene_of_bursting_emitters_holds_its_limit() {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        let mut app = tick_app();
+        let scene = active_scene(&mut app);
+        // each bursts 100 every quarter second for 5 s: 2000 alive at once, in 1000 slots
+        let mut bursting = asking(0.);
+        bursting.max_particles = Some(1000);
+        bursting.bursts = Some(pb_particle_system::BurstConfiguration {
+            values: vec![pb_particle_system::Burst {
+                time: 0.,
+                count: 100,
+                cycles: Some(0),
+                interval: Some(0.25),
+                probability: None,
+            }],
+        });
+        let emitters: Vec<_> = (0..20)
+            .map(|_| spawn_emitter(&mut app, scene, &bursting))
+            .collect();
+        for _ in 0..5 {
+            second(&mut app, &emitters);
+        }
+        for _ in 0..10 {
+            let frame = second(&mut app, &emitters);
+            let held = live(&frame) as f32;
+            assert!((held - limit).abs() <= 0.05 * limit, "{held}");
+        }
     }
 
     #[test]
