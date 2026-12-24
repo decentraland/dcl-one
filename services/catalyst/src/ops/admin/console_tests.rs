@@ -285,7 +285,13 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         let cookie = session_cookie(&api, &signer).await;
         assert_eq!(post(&api, &cookie, path, request.clone()).await.0, expected);
     }
-    assert!(console_rows(&pool, &actor).await.is_empty());
+    let refused = audit_rows(&pool, &actor).await;
+    assert_eq!(refused.len(), 4);
+    assert!(
+        refused
+            .iter()
+            .all(|r| r.action == "credits.grant" && r.result == "error" && r.target.is_none())
+    );
     let app = self::app(
         pool.clone(),
         true,
@@ -370,6 +376,33 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     );
 
     let rows = console_rows(&pool, &actor).await;
+    let refused: Vec<_> = rows.iter().filter(|r| r.1 == "credits.grant").collect();
+    // Four configuration refusals, six malformed submissions, self and budget.
+    assert_eq!(refused.len(), 12);
+    assert!(refused.iter().all(|r| r.2.is_none() && r.3 == "error"));
+    let details: Vec<Value> = sqlx::query_scalar(
+        "SELECT detail FROM ops.admin_audit
+        WHERE actor=$1 AND action='credits.grant'",
+    )
+    .bind(&actor)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(details.len(), 12);
+    assert!(details.iter().all(|v| {
+        v.as_object()
+            .is_some_and(|o| o.len() == 1 && o["status"].is_number())
+    }));
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.1 == "grant" && r.3 == "ok")
+            .count(),
+        1
+    );
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|r| r.1 != "credits.grant")
+        .collect();
     let console_only: Vec<_> = rows
         .iter()
         .filter(|r| r.1.starts_with("credits."))

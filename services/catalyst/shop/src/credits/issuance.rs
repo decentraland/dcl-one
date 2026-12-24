@@ -13,7 +13,6 @@ use crate::shared::{audit, identity::Address, js::is_js_whitespace, notification
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     Invalid,
-    Unauthorized,
     Forbidden,
     Conflict,
     Exhausted,
@@ -21,8 +20,29 @@ pub enum Refusal {
 }
 
 impl From<sqlx::Error> for Refusal {
-    fn from(_: sqlx::Error) -> Self {
+    fn from(error: sqlx::Error) -> Self {
+        // Driver messages and database details can contain account data.
+        tracing::warn!(
+            class = database_failure(&error),
+            "credit grant database error"
+        );
         Self::Unavailable
+    }
+}
+
+fn database_failure(error: &sqlx::Error) -> &'static str {
+    match error {
+        sqlx::Error::Database(db) => match db.code().as_deref() {
+            Some("55P03") => "lock_timeout",
+            Some("57014") => "cancelled",
+            Some("40P01") => "deadlock",
+            Some(code) if code.starts_with("23") => "constraint",
+            Some(code) if code.starts_with("08") => "connection",
+            _ => "database",
+        },
+        sqlx::Error::Io(_) | sqlx::Error::Tls(_) => "connection",
+        sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => "pool",
+        _ => "driver",
     }
 }
 
@@ -142,8 +162,9 @@ impl State {
             "SELECT current_day FROM credits.grant_policy WHERE singleton AND enabled AND limit_cents=$1 FOR UPDATE",
         )
         .bind(limit)
-        .fetch_one(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Refusal::Unavailable)?;
         let now: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
             .fetch_one(&mut *tx)
             .await?;
@@ -286,7 +307,6 @@ impl axum::response::IntoResponse for Refusal {
         use axum::{Json, http::StatusCode};
         let (status, error) = match self {
             Self::Invalid => (StatusCode::BAD_REQUEST, "Invalid grant"),
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "Unauthorized"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "Grant refused"),
             Self::Conflict => (StatusCode::CONFLICT, "Grant refused"),
             Self::Exhausted => (StatusCode::TOO_MANY_REQUESTS, "Daily limit exceeded"),
@@ -312,6 +332,17 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn diagnostic_categories_do_not_include_driver_details() {
+        let lost = sqlx::Error::Io(std::io::Error::other("private marker"));
+        assert_eq!(database_failure(&lost), "connection");
+        assert_eq!(database_failure(&sqlx::Error::PoolTimedOut), "pool");
+        assert_eq!(
+            database_failure(&sqlx::Error::Protocol("private marker".into())),
+            "driver"
+        );
     }
 
     #[test]

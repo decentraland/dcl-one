@@ -7353,7 +7353,21 @@ console write access and Credits write administrator membership.
 Bearer routes have no discretionary issuance authority.
 
 Install the schema before switching writers. On an existing database the
-object pass creates the empty tables. An absent policy refuses all new
+object pass creates the empty tables. Create the receipt table last,
+after view replacements. Take SHARE ROW EXCLUSIVE on
+`credits.ledger` with NOWAIT immediately before installing the foreign key.
+An active writer aborts the migration with SQLSTATE 55P03. Retry the
+whole migration after it drains. An existing receipt table needs no
+such lock. The foreign key has no historical receipts to validate.
+Numbered steps run before new tables and commit with the object pass.
+Splitting validation across those steps cannot release the parent lock.
+
+A successful grant has one transactional audit. A rejected console
+attempt after service admission uses a separate best-effort audit with
+the session actor and status only. Keep the reason, recipient and body
+out of rejection telemetry.
+
+An absent policy refuses all new
 grants. Before enabling the issuer, stop other writers, reconcile the
 UTC opening spend and insert its day and policy in one audited transaction.
 Take the initial limit from `DAILY_GRANTER_LIMIT_CENTS` in the approved
