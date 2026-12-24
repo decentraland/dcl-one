@@ -773,7 +773,8 @@ impl PeerSimulation {
                 false
             };
 
-            if self.observer_views[&observer_id].len() < collector.count() {
+            let views = &self.observer_views[&observer_id];
+            if (collector.entries.iter()).any(|entry| !views.contains_key(&entry.subject)) {
                 // The nearest first: there may not be room for every new one.
                 collector.entries.sort_by_key(|entry| entry.tier.value());
             }

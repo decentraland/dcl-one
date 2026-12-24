@@ -467,12 +467,16 @@ once, the last players appear a few seconds later.
 
 Positions are not reliable messages. Over WebTransport they wait in a buffer of their own, which is
 not in the limits above: 512 KiB for a session, room for every other player to move in one tick
-(`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). While more than 16 KiB of earlier
-ticks still wait (`LINK_BEHIND_BYTES`), the session is sent no new positions; emotes, teleports,
-joins and resync answers still go out. The next position starts from the state last sent, so a slow
-link gets fewer positions, recent ones, and no resync is needed. The first tick that sends again also
-covers the far players whose turn came while the session waited. A session therefore holds at most
-16 KiB and one tick of its own crowd.
+(`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). While any of an earlier tick still
+waits (`link_behind`), the session is sent no new positions; emotes, teleports, joins and resync
+answers are still queued. The next position starts from the state last sent, so a slow link gets
+fewer positions, recent ones, and no resync is needed. The first tick that sends again also covers
+the far players whose turn came while the session waited. A session therefore holds at most one tick
+of its own crowd.
+
+QUIC sends the positions that wait before reliable messages, which get the link once none does. On a
+link too slow for its crowd a reliable message is therefore late too: about 2 s in a measurement at
+40 KiB/s with 40 to 100 players moving.
 
 On either transport a peer may ask for 4,096 resyncs at once and 500 a second after that; the rest
 are dropped (`pulse/hardening.rs`, `RESYNC_BURST`). A request for a subject the peer was not sent

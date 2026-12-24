@@ -54,9 +54,6 @@ pub(crate) const DATAGRAM_SEND_BUFFER: usize = DEFAULT_MAX_PEERS * 128;
 /// What quinn counts for a queued datagram besides its payload, and the session id ahead of it.
 #[cfg(test)]
 pub(crate) const QUEUED_DATAGRAM_OVERHEAD: usize = size_of::<Bytes>() + 1;
-/// Datagram bytes left from earlier ticks past which a session is sent no new positions, so a slow
-/// link gets fewer of them instead of old ones.
-const LINK_BEHIND_BYTES: usize = 16 * 1024;
 /// How long a connection may stay silent before it is closed (the QUIC default, stated
 /// explicitly).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -159,6 +156,8 @@ pub(crate) const QUEUED_FRAME_OVERHEAD: usize = size_of::<Queued<Bytes>>() + 16;
 struct PeerHandle {
     /// A clone of the session, used for the sync send-datagram / rtt / close paths.
     session: Session,
+    /// Its datagram space while nothing waits.
+    datagram_space: usize,
     /// Channel into the connection's writer task for the async reliable-stream path.
     cmd_tx: UnboundedSender<PeerCommand>,
     queue: Arc<PeerQueue>,
@@ -207,12 +206,12 @@ impl SessionQueues {
             .map_or(0, |peer| peer.queue.bytes())
     }
 
-    /// Whether more than [`LINK_BEHIND_BYTES`] of datagrams still wait for a session's link.
+    /// Whether a datagram still waits for a session's link. Until none does, the reliable stream
+    /// gets only the room they leave in a packet.
     pub(crate) fn link_behind(&self, peer_id: u64) -> bool {
-        self.peers.get(&peer_id).is_some_and(|peer| {
-            let free = peer.session.datagram_send_buffer_space();
-            DATAGRAM_SEND_BUFFER.saturating_sub(free) > LINK_BEHIND_BYTES
-        })
+        self.peers
+            .get(&peer_id)
+            .is_some_and(|peer| peer.session.datagram_send_buffer_space() < peer.datagram_space)
     }
 
     /// The bytes queued for each session that has not been ended.
@@ -445,6 +444,7 @@ async fn serve_connection(
     peers.insert(
         peer_id,
         PeerHandle {
+            datagram_space: session.datagram_send_buffer_space(),
             session: session.clone(),
             cmd_tx,
             queue,
@@ -840,6 +840,7 @@ mod tests {
         );
         let queues = SessionQueues::empty();
         let peer = PeerHandle {
+            datagram_space: session.datagram_send_buffer_space(),
             session: session.clone(),
             cmd_tx: unbounded_channel().0,
             queue: PeerQueue::new(Arc::default(), QUEUED_FRAME_OVERHEAD),
@@ -854,10 +855,10 @@ mod tests {
         let free = session.datagram_send_buffer_space();
         for _ in 0..others {
             session.send_datagram(position.clone().into()).unwrap();
+            assert!(queues.link_behind(1), "from the first one on");
         }
         let waiting = free - session.datagram_send_buffer_space();
         assert_eq!(waiting, others * 128, "some were dropped");
-        assert!(queues.link_behind(1));
 
         let caught_up = async {
             while queues.link_behind(1) {

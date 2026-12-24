@@ -52,12 +52,21 @@ fn the_nearest_new_players_come_into_view_first() {
     let mut w = World::new();
     w.connect(0, "0xobserver");
     w.teleport(0, 20, v3(8.0, 8.0), "realm-a");
+    let mut sim = PeerSimulation::new(&[50, 100, 200], false);
+    // A larger crowd that has just left keeps its place among the observer's views.
+    for id in 7..=15 {
+        w.connect(id, &format!("0x{id:040x}"));
+        w.teleport(id, 20, v3(8.0, 8.0), "realm-a");
+    }
+    tick(&mut sim, &mut w, 1);
+    for id in 7..=15 {
+        w.teleport(id, 20, v3(8.0, 8.0), "realm-b");
+    }
     // Each a parcel nearer than the one before.
     for (id, parcel) in (1..=6).zip(14..) {
         w.connect(id, &format!("0x{id:040x}"));
         w.teleport(id, parcel, v3(8.0, 8.0), "realm-a");
     }
-    let mut sim = PeerSimulation::new(&[50, 100, 200], false);
     // Room for one new player a tick.
     w.peers.retain(|id, _| *id == 0);
     let mut order = vec![];
@@ -66,6 +75,7 @@ fn the_nearest_new_players_come_into_view_first() {
         order.extend(joined(&tick(&mut sim, &mut w, 4 * t)));
     }
     assert_eq!(order.len(), 6);
+    assert!(sim.observer_views[&0].len() > 6);
     let tiers: Vec<u8> = order
         .iter()
         .map(|id| sim.observer_views[&0][id].last_sent_tier.value())
