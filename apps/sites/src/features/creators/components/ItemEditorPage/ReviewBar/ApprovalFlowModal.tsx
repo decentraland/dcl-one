@@ -219,7 +219,7 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
             <Button
               size="md"
               viewport="responsive"
-              trailingIcon={!isLast ? <ChevronRightIcon /> : undefined}
+              trailingIcon={!isLast ? <ChevronRightIcon fontSize="small" /> : undefined}
               loading={phase.kind !== 'idle'}
               data-testid={`approval-${step}`}
               onClick={() => void run()}

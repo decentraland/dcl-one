@@ -36,7 +36,7 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
           data-compact={variant === 'row' || undefined}
           data-testid={testId}
         >
-          <MoreHorizIcon />
+          <MoreHorizIcon fontSize={variant === 'row' ? 'small' : 'medium'} />
         </Button>
       )}
       items={close =>

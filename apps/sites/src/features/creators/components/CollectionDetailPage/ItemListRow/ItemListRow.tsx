@@ -31,11 +31,7 @@ import { cx } from '@/data/lib/creators/cx'
 import { isRarity } from '@/data/lib/creators/rarities'
 import styles from './ItemListRow.module.css'
 
-const EMPTY = (
-  <span className={styles.empty}>
-    -
-  </span>
-)
+const EMPTY = <span className={styles.empty}>-</span>
 
 type Props = {
   item: Item
@@ -295,7 +291,7 @@ export function ItemListRow({
               data-testid="item-row-name-cancel"
               onClick={stopEditing}
             >
-              <CloseIcon />
+              <CloseIcon fontSize="small" />
             </Button>
             <Button
               variant="primary"
@@ -308,7 +304,7 @@ export function ItemListRow({
               data-testid="item-row-name-save"
               onClick={() => void saveName()}
             >
-              <CheckIcon />
+              <CheckIcon fontSize="small" />
             </Button>
           </div>
         ) : (

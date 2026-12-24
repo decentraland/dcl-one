@@ -600,7 +600,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
             variant="outline"
             size="md"
             viewport="responsive"
-            leadingIcon={<OpenEditorIcon />}
+            leadingIcon={<OpenEditorIcon fontSize="small" />}
             data-testid="open-editor"
             onClick={() => navigate(`/create/collections/editor?collection=${collection.id}`)}
           >
@@ -611,7 +611,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
               variant="outline"
               size="md"
               viewport="responsive"
-              leadingIcon={<AddIcon />}
+              leadingIcon={<AddIcon fontSize="small" />}
               data-testid="add-items"
               onClick={() => filesInputRef.current?.click()}
             >
@@ -646,7 +646,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
             <Button
               size="md"
               viewport="responsive"
-              leadingIcon={<AddIcon />}
+              leadingIcon={<AddIcon fontSize="small" />}
               data-testid="add-first-items"
               onClick={() => filesInputRef.current?.click()}
             >

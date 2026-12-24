@@ -137,7 +137,7 @@ export function TransferOwnershipModal({
             variant="outline"
             size="md"
             viewport="responsive"
-            leadingIcon={<ChevronLeftIcon />}
+            leadingIcon={<ChevronLeftIcon fontSize="small" />}
             disabled={busy}
             data-testid="transfer-back"
             onClick={() => onStep('details')}
@@ -149,7 +149,7 @@ export function TransferOwnershipModal({
           <Button
             size="md"
             viewport="responsive"
-            trailingIcon={<ChevronRightIcon />}
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             disabled={!canContinue}
             data-testid="transfer-continue"
             onClick={() => onStep('confirm')}

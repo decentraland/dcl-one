@@ -99,7 +99,7 @@ export function AssignCuratorModal({ collection, curation, address, mode, onClos
           <Button
             size="md"
             viewport="responsive"
-            trailingIcon={onAssigned ? <ChevronRightIcon /> : undefined}
+            trailingIcon={onAssigned ? <ChevronRightIcon fontSize="small" /> : undefined}
             type="submit"
             loading={assign.isPending}
             data-testid="assign-curator-submit"

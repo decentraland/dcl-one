@@ -61,12 +61,7 @@ export function ManageRolesModal({
       testId="manage-roles-modal"
     >
       <hr className={sell.divider} />
-      <div
-        className={send.body}
-        data-busy={busy || undefined}
-        aria-busy={busy || undefined}
-        inert={busy}
-      >
+      <div className={send.body} data-busy={busy || undefined} aria-busy={busy || undefined} inert={busy}>
         <p className={styles.description} data-testid="manage-roles-description">
           {t(`manage_roles_modal.${kind}.description`)}
         </p>
@@ -107,7 +102,7 @@ export function ManageRolesModal({
           className={styles.addRole}
           variant="text"
           size="sm"
-          leadingIcon={<AddIcon />}
+          leadingIcon={<AddIcon fontSize="small" />}
           disabled={showInput}
           data-testid="role-add"
           onClick={() => setAdding(true)}

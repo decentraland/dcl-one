@@ -1,10 +1,6 @@
 import { useMemo } from 'react'
 import { Button } from '@dcl/one-ui'
-import {
-  ChevronRightIcon,
-  ErrorOutlineIcon as WarningIcon,
-  ReportProblemOutlinedIcon as ErrorIcon
-} from '../../Icons'
+import { ChevronRightIcon, ErrorOutlineIcon as WarningIcon, ReportProblemOutlinedIcon as ErrorIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { hasErrors as anyErrors, type ItemCheck } from '@/data/lib/creators/validation'
 import { Modal, ModalFooter } from '../../Modal'
@@ -74,7 +70,7 @@ export function ValidationIssuesView({ checks, flow, blockOnErrors, onRerun, onB
             <Button
               size="md"
               viewport="responsive"
-              trailingIcon={<ChevronRightIcon />}
+              trailingIcon={<ChevronRightIcon fontSize="small" />}
               data-testid="publish-validation-continue"
               onClick={onContinue}
             >

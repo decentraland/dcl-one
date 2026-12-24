@@ -695,7 +695,7 @@ const CollectionDetailPage = () => {
                 <Button
                   variant="dark"
                   size="md"
-                  leadingIcon={<ForumIcon />}
+                  leadingIcon={<ForumIcon fontSize="small" />}
                   data-desktop-only
                   data-testid="forum-post"
                   onClick={() => openForumPost(collection, 'detail')}

@@ -161,7 +161,7 @@ export function PublishItemRow({
                 data-testid="publish-item-cancel"
                 onClick={onCancelEdit}
               >
-                <CloseIcon />
+                <CloseIcon fontSize="small" />
               </Button>
               <Button
                 variant="primary"
@@ -174,7 +174,7 @@ export function PublishItemRow({
                 data-testid="publish-item-save"
                 onClick={save}
               >
-                <CheckIcon />
+                <CheckIcon fontSize="small" />
               </Button>
             </>
           ) : (
@@ -190,7 +190,7 @@ export function PublishItemRow({
                   data-testid="publish-item-edit"
                   onClick={startEditing}
                 >
-                  <EditIcon />
+                  <EditIcon fontSize="small" />
                 </Button>
               )}
               {canDelete && (
@@ -204,7 +204,7 @@ export function PublishItemRow({
                   data-testid="publish-item-delete"
                   onClick={onDelete}
                 >
-                  <TrashIcon />
+                  <TrashIcon fontSize="small" />
                 </Button>
               )}
             </>

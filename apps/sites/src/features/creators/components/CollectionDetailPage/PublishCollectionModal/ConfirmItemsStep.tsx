@@ -158,7 +158,7 @@ export function ConfirmItemsStep({
           variant="outline"
           size="md"
           viewport="responsive"
-          leadingIcon={<ChevronLeftIcon />}
+          leadingIcon={<ChevronLeftIcon fontSize="small" />}
           data-testid="publish-back"
           onClick={onBack}
         >
@@ -167,7 +167,7 @@ export function ConfirmItemsStep({
         <Button
           size="md"
           viewport="responsive"
-          trailingIcon={<ChevronRightIcon />}
+          trailingIcon={<ChevronRightIcon fontSize="small" />}
           disabled={!canContinue}
           data-testid="publish-items-confirm"
           onClick={onConfirm}

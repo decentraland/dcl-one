@@ -48,14 +48,14 @@ export function SuccessModal({
               variant="outline"
               size="md"
               viewport="responsive"
-              trailingIcon={action.external ? <OpenInNewIcon /> : undefined}
+              trailingIcon={action.external ? <OpenInNewIcon fontSize="small" /> : undefined}
               data-testid={action.testId}
               onClick={action.onClick}
             >
               {action.label}
             </Button>
           )}
-          <ModalDismissButton trailingIcon={<CheckIcon />} testId={`${testId}-done`}>
+          <ModalDismissButton trailingIcon={<CheckIcon fontSize="small" />} testId={`${testId}-done`}>
             {t('success_modal.done')}
           </ModalDismissButton>
         </div>

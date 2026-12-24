@@ -168,14 +168,8 @@ export function DiscountFlow({ collection, session, sale, onClose }: Props) {
                 pct: discountPct(unconfirmed.payload),
                 date: intl.formatDate(unconfirmed.payload.checks.expiration, { month: 'short', day: 'numeric' })
               })}{' '}
-              <Button
-                variant="text"
-                size="sm"
-                viewport="responsive"
-                data-testid="discount-unconfirmed-discard"
-                onClick={discardUnconfirmed}
-              >
-                {t('collection_discount.unconfirmed.discard')}
+              <Button variant="inline" data-testid="discount-unconfirmed-discard" onClick={discardUnconfirmed}>
+                <u>{t('collection_discount.unconfirmed.discard')}</u>
               </Button>{' '}
               {t(
                 social

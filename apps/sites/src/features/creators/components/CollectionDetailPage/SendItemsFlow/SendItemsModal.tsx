@@ -86,13 +86,7 @@ export function SendItemsModal({
       }
     >
       {/* Keyed by step so the body remounts and the confirm step opens at the top, not where the list was scrolled. */}
-      <div
-        className={styles.body}
-        key={step}
-        data-busy={busy || undefined}
-        aria-busy={busy || undefined}
-        inert={busy}
-      >
+      <div className={styles.body} key={step} data-busy={busy || undefined} aria-busy={busy || undefined} inert={busy}>
         {step === 'select' ? (
           <>
             {transfers.map((transfer, index) => (
@@ -114,7 +108,7 @@ export function SendItemsModal({
                 variant="outline"
                 size="md"
                 viewport="responsive"
-                leadingIcon={<AddIcon />}
+                leadingIcon={<AddIcon fontSize="small" />}
                 className={styles.addTransfer}
                 data-testid="send-add-transfer"
                 onClick={() => onTransfers([...transfers, createTransfer()])}
@@ -155,7 +149,7 @@ export function SendItemsModal({
             variant="outline"
             size="md"
             viewport="responsive"
-            leadingIcon={<ChevronLeftIcon />}
+            leadingIcon={<ChevronLeftIcon fontSize="small" />}
             disabled={busy}
             data-testid="send-back"
             onClick={() => onStep('select')}
@@ -167,7 +161,7 @@ export function SendItemsModal({
           <Button
             size="md"
             viewport="responsive"
-            trailingIcon={<ChevronRightIcon />}
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             disabled={total === 0 || over}
             data-testid="send-continue"
             onClick={() => onStep('confirm')}

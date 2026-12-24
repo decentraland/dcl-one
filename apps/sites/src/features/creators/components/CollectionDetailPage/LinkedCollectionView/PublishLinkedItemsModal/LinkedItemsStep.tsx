@@ -103,7 +103,7 @@ export function LinkedItemsStep({
           variant="outline"
           size="md"
           viewport="responsive"
-          leadingIcon={<ChevronLeftIcon />}
+          leadingIcon={<ChevronLeftIcon fontSize="small" />}
           disabled={isSigning}
           data-testid="publish-back"
           onClick={onBack}
@@ -113,7 +113,7 @@ export function LinkedItemsStep({
         <Button
           size="md"
           viewport="responsive"
-          trailingIcon={<ChevronRightIcon />}
+          trailingIcon={<ChevronRightIcon fontSize="small" />}
           disabled={!accepted}
           loading={isSigning}
           data-testid="publish-linked-items-confirm"

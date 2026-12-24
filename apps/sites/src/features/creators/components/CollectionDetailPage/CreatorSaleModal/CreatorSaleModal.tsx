@@ -651,7 +651,7 @@ export function CreatorSaleModal({
               variant="outline"
               size="md"
               viewport="responsive"
-              leadingIcon={<ChevronLeftIcon />}
+              leadingIcon={<ChevronLeftIcon fontSize="small" />}
               onClick={() => {
                 // A rejected signature left its notice on screen when the creator came back to change
                 // something — the message then belonged to an attempt that no longer exists.
@@ -977,7 +977,7 @@ export function CreatorSaleModal({
           <Button
             size="md"
             viewport="responsive"
-            trailingIcon={<ChevronRightIcon />}
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             data-testid="creator-sale-continue"
             onClick={() => {
               setTouched(true)

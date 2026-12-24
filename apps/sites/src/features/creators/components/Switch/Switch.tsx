@@ -14,6 +14,8 @@ export function Switch({ checked, onChange, disabled, label, testId }: Props) {
     <SharedSwitch
       label={label}
       labelHidden
+      // Replaces the name a caller's own <label> around the switch would add to.
+      aria-label={label}
       checked={checked}
       disabled={disabled}
       data-testid={testId}

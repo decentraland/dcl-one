@@ -122,7 +122,7 @@ export function ConfirmNameStep({
         <Button
           size="md"
           viewport="responsive"
-          trailingIcon={<ChevronRightIcon />}
+          trailingIcon={<ChevronRightIcon fontSize="small" />}
           type="submit"
           loading={isSaving}
           disabled={!canContinue}

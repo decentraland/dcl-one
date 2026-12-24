@@ -76,7 +76,7 @@ export function LinkedKindStep({ value, price, priceError, onRetryPrice, onChang
           variant="outline"
           size="md"
           viewport="responsive"
-          leadingIcon={<ChevronLeftIcon />}
+          leadingIcon={<ChevronLeftIcon fontSize="small" />}
           data-testid="publish-back"
           onClick={onBack}
         >
@@ -85,7 +85,7 @@ export function LinkedKindStep({ value, price, priceError, onRetryPrice, onChang
         <Button
           size="md"
           viewport="responsive"
-          trailingIcon={<ChevronRightIcon />}
+          trailingIcon={<ChevronRightIcon fontSize="small" />}
           disabled={!price}
           data-testid="publish-linked-kind-confirm"
           onClick={onConfirm}

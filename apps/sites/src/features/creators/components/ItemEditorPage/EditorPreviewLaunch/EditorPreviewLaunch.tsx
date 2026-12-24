@@ -23,7 +23,7 @@ export function EditorPreviewLaunch({ collectionId, itemCount, reviewing }: Prop
       variant="dark"
       size="md"
       viewport="responsive"
-      trailingIcon={<JumpInIcon />}
+      trailingIcon={<JumpInIcon fontSize="small" />}
       className={styles.launch}
       disabled={itemCount === 0}
       loading={isLaunching}

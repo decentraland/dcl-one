@@ -231,7 +231,7 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
             <Button
               size="md"
               viewport="responsive"
-              trailingIcon={!isLast ? <ChevronRightIcon /> : undefined}
+              trailingIcon={!isLast ? <ChevronRightIcon fontSize="small" /> : undefined}
               loading={busy}
               data-testid={`approval-${step}`}
               onClick={() => void (step === 'root' ? flow.runRoot() : flow.runDeploy())}

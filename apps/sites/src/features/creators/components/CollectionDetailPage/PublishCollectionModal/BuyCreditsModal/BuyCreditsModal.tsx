@@ -203,7 +203,7 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
           <Button
             size="md"
             viewport="responsive"
-            trailingIcon={<ChevronRightIcon />}
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             loading={isBuying}
             disabled={!canBuy}
             data-testid="buy-credits-submit"

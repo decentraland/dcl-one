@@ -20,3 +20,13 @@ it('toggles on Enter without submitting the form it is in', async () => {
   expect(onChange).toHaveBeenCalledExactlyOnceWith(true)
   expect(onSubmit).not.toHaveBeenCalled()
 })
+
+it('takes its name once inside a label that shows the same text', () => {
+  render(
+    <label>
+      <Switch checked={false} onChange={vi.fn()} label="Summer campaign" testId="campaign" />
+      <span>Summer campaign</span>
+    </label>
+  )
+  expect(screen.getByRole('switch', { name: 'Summer campaign' })).toBeInTheDocument()
+})

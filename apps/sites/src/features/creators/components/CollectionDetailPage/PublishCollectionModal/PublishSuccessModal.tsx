@@ -27,7 +27,7 @@ export function PublishSuccessModal({ onDone }: Props) {
         <Button
           size="md"
           viewport="responsive"
-          trailingIcon={<CheckIcon />}
+          trailingIcon={<CheckIcon fontSize="small" />}
           data-testid="publish-success-done"
           onClick={onDone}
         >

@@ -449,7 +449,7 @@ const LivePreviewPage = () => {
                         variant="dark"
                         size="sm"
                         viewport="responsive"
-                        leadingIcon={<RefreshIcon />}
+                        leadingIcon={<RefreshIcon fontSize="small" />}
                         loading={bridge.isRefreshing}
                         data-testid="live-preview-refresh"
                         onClick={bridge.refresh}
@@ -534,7 +534,7 @@ const LivePreviewPage = () => {
                   <Button
                     size="md"
                     viewport="responsive"
-                    leadingIcon={<AddToCollectionIcon />}
+                    leadingIcon={<AddToCollectionIcon fontSize="small" />}
                     className={styles.addButton}
                     disabled={!definition}
                     data-testid="live-preview-add"

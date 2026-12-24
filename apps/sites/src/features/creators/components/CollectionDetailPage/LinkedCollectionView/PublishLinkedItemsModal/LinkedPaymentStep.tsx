@@ -219,7 +219,7 @@ export function LinkedPaymentStep({
           variant="outline"
           size="md"
           viewport="responsive"
-          leadingIcon={<ChevronLeftIcon />}
+          leadingIcon={<ChevronLeftIcon fontSize="small" />}
           data-testid="publish-back"
           onClick={onBack}
         >

@@ -96,10 +96,7 @@ export function PaymentStep({
   const mana = useManaBalance(address)
   const fee = useMemo(() => getPublicationFee(rarities.data ?? [], items.length), [rarities.data, items.length])
 
-  const methods = useMemo(
-    () => getAvailablePaymentMethods(mana.data, creditsOffered),
-    [mana.data, creditsOffered]
-  )
+  const methods = useMemo(() => getAvailablePaymentMethods(mana.data, creditsOffered), [mana.data, creditsOffered])
   const approve = useApproveMana(session)
   const publish = usePublishCollection(session)
 
@@ -206,10 +203,7 @@ export function PaymentStep({
   }
 
   const thumbnails = useMemo(
-    () =>
-      items
-        .slice(0, 4)
-        .map(item => ({ item, hash: item.contents[item.thumbnail], rarity: item.rarity })),
+    () => items.slice(0, 4).map(item => ({ item, hash: item.contents[item.thumbnail], rarity: item.rarity })),
     [items]
   )
 
@@ -354,7 +348,7 @@ export function PaymentStep({
           variant="outline"
           size="md"
           viewport="responsive"
-          leadingIcon={<ChevronLeftIcon />}
+          leadingIcon={<ChevronLeftIcon fontSize="small" />}
           disabled={isSubmitting}
           data-testid="publish-back"
           onClick={onBack}

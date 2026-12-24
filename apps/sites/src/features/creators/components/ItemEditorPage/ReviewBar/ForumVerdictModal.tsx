@@ -31,7 +31,7 @@ export function ForumVerdictModal({ collection, onClose }: Props) {
           <Button
             size="md"
             viewport="responsive"
-            trailingIcon={<OpenInNewIcon />}
+            trailingIcon={<OpenInNewIcon fontSize="small" />}
             data-testid="review-verdict-forum-link"
             onClick={() => openForumPost(collection, 'review_verdict')}
           >

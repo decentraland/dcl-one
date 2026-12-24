@@ -35,7 +35,7 @@ export function ZoomControls({ controller, className, testId = 'zoom-controls' }
         data-testid={`${testId}-in`}
         onClick={() => void step(ZOOM_STEP)}
       >
-        <ZoomInIcon />
+        <ZoomInIcon fontSize="small" />
       </Button>
       <Button
         iconOnly
@@ -45,7 +45,7 @@ export function ZoomControls({ controller, className, testId = 'zoom-controls' }
         data-testid={`${testId}-out`}
         onClick={() => void step(-ZOOM_STEP)}
       >
-        <ZoomOutIcon />
+        <ZoomOutIcon fontSize="small" />
       </Button>
     </div>
   )

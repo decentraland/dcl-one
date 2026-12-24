@@ -221,7 +221,7 @@ export function AvatarCustomizerDrawer({ catalog, onClose, testId = 'avatar-cust
           variant="outline"
           size="sm"
           viewport="responsive"
-          leadingIcon={<RandomIcon />}
+          leadingIcon={<RandomIcon fontSize="small" />}
           disabled={!catalog}
           data-testid={`${testId}-randomize`}
           onClick={() => catalog && randomize(catalog)}

@@ -76,7 +76,7 @@ export function CollectionPicker({ address, onPick, testId = 'collection-picker'
           variant="outline"
           size="sm"
           viewport="responsive"
-          leadingIcon={<AddIcon />}
+          leadingIcon={<AddIcon fontSize="small" />}
           data-testid={`${testId}-create`}
           onClick={() => setCreateOpen(true)}
         >

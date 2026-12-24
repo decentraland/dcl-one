@@ -322,7 +322,7 @@ export function ItemsSidebar({
                     data-testid={`${testId}-add-items`}
                     onClick={onAddItems}
                   >
-                    <AddIcon />
+                    <AddIcon fontSize="small" />
                   </Button>
                 </Tooltip>
               ) : (
@@ -330,7 +330,7 @@ export function ItemsSidebar({
                   variant="outline"
                   size="md"
                   viewport="responsive"
-                  leadingIcon={<AddIcon />}
+                  leadingIcon={<AddIcon fontSize="small" />}
                   data-testid={`${testId}-add-items`}
                   onClick={onAddItems}
                 >
