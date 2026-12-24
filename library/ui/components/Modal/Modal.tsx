@@ -520,7 +520,8 @@ export function Modal({
         }
       }}
       // A close the browser forces (a repeated Escape, a back gesture) cannot be refused: show the
-      // dialog again while it must stay open, otherwise let the caller follow.
+      // dialog again and dismiss it as Escape does, so a caller that keeps it open (one that asks
+      // before discarding a draft) does not leave it hidden.
       onClose={(event) => {
         if (event.target !== event.currentTarget) return
         const dialog = event.currentTarget
@@ -529,10 +530,10 @@ export function Modal({
         // The event arrives a task later: a dialog already shown again has nothing to follow.
         if (!open || dialog.open) return
         nativeDialogs.delete(dialog)
+        show(dialog, mobileBackRef.current)
         // A forced close that only dismissed an overlay keeps the dialog open.
         if (!reopen && dismissible && closeOnEscape) dismiss()
         else {
-          show(dialog, mobileBackRef.current)
           // Showing again moves focus to the dialog's first control; put it back where it was.
           const focus = reopen?.focus
           if (focus?.isConnected && dialog.contains(focus)) focus.focus()

@@ -179,6 +179,27 @@ describe('Modal', () => {
       expect(onClose).toHaveBeenCalledTimes(1)
     })
 
+    it('is shown under the confirm a caller opens instead of closing, after a close the browser forces', () => {
+      function Draft() {
+        const [asking, setAsking] = useState(false)
+        return (
+          <>
+            <Modal title="Draft" onClose={() => setAsking(true)} />
+            {asking ? <Modal title="Discard changes?" onClose={() => setAsking(false)} /> : null}
+          </>
+        )
+      }
+      render(<Draft />)
+      const draft = screen.getByRole('dialog', { name: 'Draft' }) as HTMLDialogElement
+      draft.open = false
+      fireEvent(draft, new Event('close'))
+      const confirm = screen.getByRole('dialog', { name: 'Discard changes?' })
+      expect(showModal.mock.instances).toEqual([draft, draft, confirm])
+      fireEvent.keyDown(confirm, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).toBeNull()
+      expect(draft.open).toBe(true)
+    })
+
     it('stops the browser from closing the dialog by itself, so the caller decides', () => {
       render(<Modal title="Saved" onClose={() => {}} />)
       const cancel = new Event('cancel', { cancelable: true })
