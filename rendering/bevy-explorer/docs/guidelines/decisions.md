@@ -2082,7 +2082,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     take, as a clip changes under it, puffs with its sound.
   - The puff starts at the sole under the foot's bone as last reported, moved on by the avatar's
     speed until the foot lands, and not below the player's feet, where unity-explorer's starts at
-    the animated foot.
+    the ground a cast finds under the animated foot.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
