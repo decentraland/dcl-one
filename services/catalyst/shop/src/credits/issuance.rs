@@ -8,13 +8,12 @@ use uuid::Uuid;
 
 use super::State;
 use super::admin_store::{GrantNotice, credits_granted_notification};
-use crate::shared::{audit, feature_flags, identity::Address, js::is_js_whitespace, notifications};
+use crate::shared::{audit, identity::Address, js::is_js_whitespace, notifications};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     Invalid,
     Unauthorized,
-    Disabled,
     Forbidden,
     Conflict,
     Exhausted,
@@ -111,7 +110,7 @@ impl State {
         if reason.is_empty() {
             return Err(Refusal::Invalid);
         }
-        if !self.settings.writes_enabled || !self.settings.goal_flags_source.enabled {
+        if !self.settings.writes_enabled {
             return Err(Refusal::Unavailable);
         }
         if !self
@@ -150,20 +149,6 @@ impl State {
             .await?;
         if current > now.date() {
             return Err(Refusal::Unavailable);
-        }
-        let flags = feature_flags::published_on(&mut *tx, "core")
-            .await?
-            .ok_or(Refusal::Unavailable)?;
-        if !flags.healthy
-            || feature_flags::validate(&flags.document).is_err()
-            || flags.age > self.settings.goal_flags_source.refresh.saturating_mul(2)
-        {
-            return Err(Refusal::Unavailable);
-        }
-        match flags.document["flags"]["core-shop-usd-credits"].as_bool() {
-            Some(true) => (),
-            Some(false) => return Err(Refusal::Disabled),
-            None => return Err(Refusal::Unavailable),
         }
         if operator == recipient {
             return Err(Refusal::Forbidden);
@@ -302,7 +287,6 @@ impl axum::response::IntoResponse for Refusal {
         let (status, error) = match self {
             Self::Invalid => (StatusCode::BAD_REQUEST, "Invalid grant"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "Unauthorized"),
-            Self::Disabled => (StatusCode::NOT_FOUND, "Unavailable"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "Grant refused"),
             Self::Conflict => (StatusCode::CONFLICT, "Grant refused"),
             Self::Exhausted => (StatusCode::TOO_MANY_REQUESTS, "Daily limit exceeded"),
@@ -323,10 +307,7 @@ mod tests {
             "INSERT INTO credits.grant_days(utc_day,opening_cents,spent_cents,provenance)
           VALUES ((now() AT TIME ZONE 'utc')::date,20,20,'fixture');
           INSERT INTO credits.grant_policy(enabled,limit_cents,opening_day,current_day)
-          SELECT true,70,utc_day,utc_day FROM credits.grant_days;
-          INSERT INTO explore_api.feature_flags (app,document,fetched_at,published_at)
-          VALUES ('core','{\"flags\":{\"core-shop-usd-credits\":true},\"variants\":{}}',
-          timezone('UTC',now()),timezone('UTC',now()))",
+          SELECT true,70,utc_day,utc_day FROM credits.grant_days",
         )
         .execute(pool)
         .await
@@ -374,10 +355,8 @@ mod tests {
         let other = scratch_wallet().address;
         let mut state = test_state(pool.clone(), StateCfg::default());
         let settings = &mut std::sync::Arc::get_mut(&mut state).unwrap().settings;
-        settings.goal_flags_source.enabled = true;
         settings.write_admin_addresses = vec![actor.clone(), other.clone()];
         settings.daily_granter_limit_cents = Some(70);
-        settings.goal_flags_source.refresh = std::time::Duration::from_secs(60);
         let id = Uuid::new_v4();
         let request = || Grant {
             operator: &actor,
@@ -533,7 +512,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn policy_clock_and_publication_bound_new_issuance() {
+    async fn policy_clock_bounds_new_issuance() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
@@ -542,8 +521,6 @@ mod tests {
         let actor = scratch_wallet().address;
         let settings = &mut std::sync::Arc::get_mut(&mut state).unwrap().settings;
         settings.write_admin_addresses = vec![actor.clone()];
-        settings.goal_flags_source.enabled = true;
-        settings.goal_flags_source.refresh = std::time::Duration::from_secs(60);
         let user = scratch_wallet().address;
         let request = || Grant {
             operator: &actor,
@@ -561,37 +538,6 @@ mod tests {
             .unwrap()
             .settings
             .daily_granter_limit_cents = Some(70);
-        for (sql, expected) in [
-            (
-                "UPDATE explore_api.feature_flags SET failed=true",
-                Refusal::Unavailable,
-            ),
-            (
-                "UPDATE explore_api.feature_flags SET failed=false, fetched_at=fetched_at-interval '1 hour', published_at=published_at-interval '1 hour'",
-                Refusal::Unavailable,
-            ),
-            (
-                "UPDATE explore_api.feature_flags SET fetched_at=timezone('UTC',now()),published_at=timezone('UTC',now()),document=jsonb_set(document,'{flags,core-shop-usd-credits}','false')",
-                Refusal::Disabled,
-            ),
-            (
-                "UPDATE explore_api.feature_flags SET document='{}'",
-                Refusal::Unavailable,
-            ),
-            (
-                "DELETE FROM explore_api.feature_flags",
-                Refusal::Unavailable,
-            ),
-        ] {
-            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
-            assert_eq!(state.console_grant(request()).await.unwrap_err(), expected);
-        }
-        assert_eq!(counts(&pool).await, (20, 0, 0, 0));
-        sqlx::raw_sql("DELETE FROM credits.grant_policy; DELETE FROM credits.grant_days")
-            .execute(&pool)
-            .await
-            .unwrap();
-        policy(&pool).await;
         sqlx::raw_sql("INSERT INTO credits.grant_days SELECT utc_day-1,100,100,'prior' FROM credits.grant_days;
             UPDATE credits.grant_policy SET opening_day=opening_day-1,current_day=current_day-1;
             DELETE FROM credits.grant_days WHERE provenance='fixture'").execute(&pool).await.unwrap();
@@ -608,5 +554,75 @@ mod tests {
             Refusal::Unavailable
         );
         assert_eq!(counts(&pool).await, (170, 1, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn console_uses_the_locked_policy_even_when_core_is_missing_off_or_stale() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        policy(&pool).await;
+        let actor = scratch_wallet().address;
+        let user = scratch_wallet().address;
+        let mut state = test_state(pool.clone(), StateCfg::default());
+        let settings = &mut std::sync::Arc::get_mut(&mut state).unwrap().settings;
+        settings.write_admin_addresses = vec![actor.clone()];
+        settings.daily_granter_limit_cents = Some(70);
+        settings.goal_flags_source.enabled = true;
+        settings.goal_flags_source.refresh = std::time::Duration::from_secs(60);
+        let request = |operation| Grant {
+            operator: &actor,
+            recipient: &user,
+            operation,
+            credits: 1,
+            reason: "test",
+            annotation: None,
+        };
+        let first = Uuid::new_v4();
+        state.console_grant(request(first)).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO explore_api.feature_flags(app,document,fetched_at,published_at)
+            VALUES ('core','{"flags":{"core-shop-usd-credits":false},"variants":{}}',
+            timezone('UTC', now()),timezone('UTC', now()))"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        state.console_grant(request(Uuid::new_v4())).await.unwrap();
+        sqlx::query("UPDATE explore_api.feature_flags SET fetched_at=fetched_at-interval '1 hour',
+            published_at=published_at-interval '1 hour', document=jsonb_set(document,'{flags,core-shop-usd-credits}','true')
+            WHERE app='core'").execute(&pool).await.unwrap();
+        state.console_grant(request(Uuid::new_v4())).await.unwrap();
+
+        // A waiter must see the pause that held the row when it arrived.
+        let mut pause = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("UPDATE credits.grant_policy SET enabled=false WHERE singleton AND enabled RETURNING pg_backend_pid()")
+            .fetch_one(&mut *pause).await.unwrap();
+        let (waiting, ()) = tokio::join!(state.console_grant(request(Uuid::new_v4())), async {
+            crate::credits::tests::wait_until_blocked_by(&pool, pid).await;
+            audit::record(
+                &mut *pause,
+                &audit::Entry::new("operator", "credits", "grant_policy_pause")
+                    .detail(json!({"previous":true,"enabled":false,"reason":"test"})),
+            )
+            .await
+            .unwrap();
+            pause.commit().await.unwrap();
+        });
+        assert_eq!(waiting.unwrap_err(), Refusal::Unavailable);
+        for id in [first, Uuid::new_v4()] {
+            assert_eq!(
+                state.console_grant(request(id)).await.unwrap_err(),
+                Refusal::Unavailable
+            );
+        }
+        assert_eq!(counts(&pool).await, (50, 3, 3, 3));
+        let pauses: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.admin_audit WHERE action='grant_policy_pause'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pauses, 1);
     }
 }

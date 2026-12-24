@@ -153,10 +153,7 @@ async fn grant_database() -> Option<PgPool> {
         "INSERT INTO credits.grant_days(utc_day,opening_cents,spent_cents,provenance)
           VALUES ((now() AT TIME ZONE 'utc')::date,0,0,'fixture');
           INSERT INTO credits.grant_policy(enabled,limit_cents,opening_day,current_day)
-          SELECT true,50,utc_day,utc_day FROM credits.grant_days;
-          INSERT INTO explore_api.feature_flags (app,document,fetched_at,published_at)
-          VALUES ('core','{\"flags\":{\"core-shop-usd-credits\":true},\"variants\":{}}',
-          timezone('UTC',now()),timezone('UTC',now()))",
+          SELECT true,50,utc_day,utc_day FROM credits.grant_days",
     )
     .execute(&pool)
     .await
@@ -178,10 +175,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
             writes_enabled: writes,
             write_admin_addresses: admins,
             daily_granter_limit_cents: limit,
-            goal_flags_source: crate::shop::credits::goals::flags::Source {
-                enabled: true,
-                refresh: std::time::Duration::from_secs(60),
-            },
             admin_token: Some("credits-tok".into()),
             ..crate::shop::credits::Settings::for_tests()
         };

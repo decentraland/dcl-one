@@ -236,7 +236,7 @@ impl Config {
                 },
                 FlagSource {
                     base: &shop.credits_feature_flags_url,
-                    apps: &["dapps", "explorer", "core"],
+                    apps: &["dapps", "explorer"],
                     interval: Duration::from_secs(shop.credits_feature_flags_refresh_secs),
                     audience: Some(("CREDITS_SERVER_URL", &shop.credits_server_url)),
                     timeout: None,

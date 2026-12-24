@@ -2014,7 +2014,7 @@ establish a speedup from enabling triggers or predict production latency.
 
 One deployment uses one site origin and one row per enabled app in
 `explore_api.feature_flags`. The [shared publisher](docs/adr/2026-12-15-shared-feature-flags.md)
-can request five JSON documents per round, each capped at 4 MiB on input.
+can request four JSON documents per round, each capped at 4 MiB on input.
 The leased `feature-flags-publish` job requests the distinct documents in
 parallel at the shortest configured interval, floored at ten seconds. With the default intervals
 this is 60 seconds when Shop or Credits is enabled, 240 seconds for Social
@@ -2028,7 +2028,6 @@ Shop before deployment. See the [rollout checks](docs/adr/2026-12-15-shared-feat
 | App key | Source and consumers |
 | --- | --- |
 | `dapps` | `FF_URL`, `SHOP_FEATURE_FLAGS_URL` and `CREDITS_FEATURE_FLAGS_URL` select the same file for Social, Shop and Credits when enabled. |
-| `core` | `CREDITS_FEATURE_FLAGS_URL` publishes the policy for on-demand grants. Each grant checks `core-shop-usd-credits` on its own transaction after the policy lock. Missing, stale, malformed or failed evidence stops issuance. |
 | `explorer` | `EXPLORER_FEATURE_FLAGS_SOURCE_URL` with Explorer mirrors enabled, or the Explorer file under `CREDITS_FEATURE_FLAGS_URL`. |
 | `builder` | The sibling of the Explorer mirror source, when configured. Builder reads it on the caller's connection. |
 | `events` | `EVENTS_FEATURE_FLAGS_URL` enables this file independently of Explorer mirrors. Event reads refresh Foundation names from this row every five minutes when in use. |
@@ -7320,7 +7319,8 @@ studio grants, scene rewards and earned Credits have separate accounting.
 
 Use a short READ COMMITTED transaction on the primary. Serialize the
 operation ID first, then lock the singleton issuer policy. After waiting,
-check authorization freshness, USD availability and issuer readiness.
+check issuer readiness and authorization. The console uses the locked
+issuer policy independently of the remote USD feature flag.
 Use one UTC instant for the decision, paid ledger movement and receipt.
 A matching authorized retry reads the original receipt before checking
 remaining room. Changing the actor, recipient, service, operation or
@@ -7328,7 +7328,7 @@ request bytes invalidates reuse. For a new operation a multi-account flag
 visible at the decision refuses issuance. Later flags affect future
 decisions. A claim block alone leaves this check unchanged.
 
-Read the policy, day, operation, publication and recipient by key.
+Read the policy, day, operation and recipient by key.
 Charge integer USD cents with one guarded update against the stored
 ceiling. Allow an exact fit. Lock the wallet only after admission. The
 paid balance, grant ledger movement, operator audit, player notification,
@@ -7367,6 +7367,13 @@ A QA deployment needs its own authorized opening and finite ceiling.
 Policy changes must record the approving actor, source and previous and
 new values in `ops.admin_audit` under the same policy lock. Preserve
 opening evidence and previous receipts during rollback.
+
+The release owner approves a pause. An authorized database operator
+disables the singleton policy and records the action in `ops.admin_audit`
+in one transaction on the primary. A grant already holding the lock
+can finish first. After commit, every replica refuses both new grants
+and retries until an audited resume. No deployment is required.
+Record evidence that clients display and spend USD Credits before opening.
 
 Keep historical purchases, their wallet balances, ledger entries, audit
 links and idempotency records, including records for payments in MANA.

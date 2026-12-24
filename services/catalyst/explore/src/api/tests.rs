@@ -7962,13 +7962,13 @@ fn flag_plan(state: &Shared) -> flag_publisher::Publisher {
 }
 
 #[tokio::test]
-async fn flag_publisher_shares_five_parallel_requests_and_isolates_failure() {
+async fn flag_publisher_shares_four_parallel_requests_and_isolates_failure() {
     let Some(db) = scratch_database().await else {
         return;
     };
     let seen = Arc::new(Mutex::new(Vec::new()));
     let requests = seen.clone();
-    let barrier = Arc::new(tokio::sync::Barrier::new(5));
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let failing = fail.clone();
     let server = Router::new().route(
@@ -8012,20 +8012,14 @@ async fn flag_publisher_shares_five_parallel_requests_and_isolates_failure() {
         .unwrap();
     {
         let calls = seen.lock();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 4);
         let names = calls
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<BTreeSet<_>>();
         assert_eq!(
             names,
-            BTreeSet::from([
-                "builder.json",
-                "core.json",
-                "dapps.json",
-                "events.json",
-                "explorer.json"
-            ])
+            BTreeSet::from(["builder.json", "dapps.json", "events.json", "explorer.json"])
         );
         for (name, headers) in calls.iter() {
             assert_eq!(headers[header::REFERER], "https://example.org");
@@ -8046,7 +8040,6 @@ async fn flag_publisher_shares_five_parallel_requests_and_isolates_failure() {
     let stale = published("dapps").await.unwrap().unwrap();
     assert!(!stale.healthy);
     assert_eq!(&stale.document, &*before);
-    assert!(published("core").await.unwrap().unwrap().healthy);
     assert!(published("explorer").await.unwrap().unwrap().healthy);
     feature_flags::store(&db.pool, "dapps", &before, None)
         .await
