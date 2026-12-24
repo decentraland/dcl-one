@@ -30,7 +30,7 @@
 import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
+import { Button, GeneralDecentralandColor, GeneralPolygonMana, GeneralPolygonManaColor, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
@@ -41,7 +41,6 @@ import illustrationSignIn from '../assets/modal/illustration-sign-in.png'
 import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
-import polygonManaColor from '../assets/modal/polygon-mana-color.svg'
 import priceCredit from '../assets/modal/price-credit.svg'
 import { ShopItemCard } from './ShopItemCard'
 import { ShopNameTile } from './ShopNameTile'
@@ -317,7 +316,7 @@ export function ShopPurchaseDialog({
         ? `Ethereum takes about 15 minutes to confirm it. Then you’ll register ${t.name}.dcl.eth. You can close this window: we keep checking.`
         : `Ethereum takes about 15 minutes to confirm your registration of ${t.name}.dcl.eth. You can close this window: we keep checking.`)
       const etherscan = txLink(t.hash, 'View on Etherscan')
-      // What each choice does, where both are offered: checking again only asks, and ending stops nothing already sent.
+      // What each choice does, where both are offered: checking again only asks, and ending stops no request open in the wallet or already sent.
       const choices = onCheckAgain && onEndCheckout
         ? view.ended ? 'You can check again, or buy this NAME on the web instead.' : 'You can check again, or end this checkout. Ending it doesn’t cancel a request that is open in your wallet or already sent.'
         : null
@@ -1013,7 +1012,7 @@ function PaymentOptions({
         disabled={manaOff}
         short={manaOff && mana.balance < mana.price ? 'Not enough MANA' : undefined}
         onChange={() => onPick?.('mana')}
-        mark={ethereum ? <GeneralDecentralandColor size={32} aria-hidden="true" /> : <img src={polygonManaColor} alt="" aria-hidden="true" width={32} height={32} />}
+        mark={ethereum ? <GeneralDecentralandColor size={32} aria-hidden="true" /> : <GeneralPolygonManaColor size={32} aria-hidden="true" />}
         balance={
           <>
             MANA Balance:
