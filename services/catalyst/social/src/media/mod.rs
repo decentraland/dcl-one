@@ -261,6 +261,13 @@ impl ConvertSources {
 
 pub type SharedState = Arc<MediaState>;
 
+/// `http` without a read timeout, which would count the time a slow client takes: `/convert`
+/// limits each read itself.
+fn convert_client(http: Outbound) -> Outbound {
+    let connect = Some(Duration::from_secs(8));
+    http.provider_profile(connect, None).unwrap_or(http)
+}
+
 impl MediaState {
     /// The engine is operator-configured (like `ETH_RPC_URL`, a loopback
     /// LibreTranslate is a normal deployment), so it is called through the
@@ -272,7 +279,7 @@ impl MediaState {
             translate_limits: translate::Limits::new(&settings),
             settings,
             backend,
-            http,
+            http: convert_client(http),
             convert_cache: convert::cache(),
             convert_slots: convert::slots(),
             originals: Default::default(),
@@ -316,7 +323,7 @@ impl MediaState {
 
     /// Tests: `/convert` through `http` (a guarded client, or one admitting a loopback stub).
     pub fn with_http(mut self, http: Outbound) -> Self {
-        self.http = http;
+        self.http = convert_client(http);
         self
     }
 
