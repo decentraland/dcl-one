@@ -53,16 +53,13 @@ export function createDrafts(fs: FileSystemInterface) {
       };
       timers.set(id, setTimeout(run, WRITE_DELAY_MS));
     },
+    /** Null when there is none. Throws when it can't be read. */
     async read({ id, path }: Pick<Blueprint, 'id' | 'path'>): Promise<Draft | null> {
       const file = getPath(id);
       if (!(await fs.existFile(file))) return null;
-      try {
-        const { base, blueprint } = JSON.parse((await fs.readFile(file)).toString());
-        return { base, blueprint: readBlueprint(path, new TextEncoder().encode(blueprint)) };
-      } catch (error) {
-        console.error('Failed to read the edits of a blueprint that were not saved:', error);
-        return null;
-      }
+      // The host hands over plain bytes, whose `toString` is not their text.
+      const { base, blueprint } = JSON.parse(new TextDecoder().decode(await fs.readFile(file)));
+      return { base, blueprint: readBlueprint(path, new TextEncoder().encode(blueprint)) };
     },
   };
 }

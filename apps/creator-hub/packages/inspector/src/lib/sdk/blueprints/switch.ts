@@ -13,8 +13,8 @@ export const areBlueprintsEnabled = (): boolean =>
   getConfig().experimentalTools.includes(BLUEPRINTS_TOOL);
 
 /**
- * The scenes that have their blueprints open. In any other, such as one whose SDK is too old for
- * them, the parts of a copy are ordinary entities: nothing there could unlink the copy.
+ * The scenes that have their blueprints loaded. In any other, the parts of a copy are ordinary
+ * entities: nothing there could unlink the copy.
  */
 const guarded = new WeakSet<IEngine>();
 

@@ -90,7 +90,7 @@ import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
 import { SdkScope } from '../SdkProvider';
-import { DocumentBar, useBlueprints } from '../Blueprints';
+import { DocumentBar, OpenHint, useBlueprints } from '../Blueprints';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -581,6 +581,7 @@ const Renderer: React.FC = () => {
       <Warnings />
       <CameraSpeed />
       <TransformInput key={blueprints?.tabs?.active ?? 'scene'} />
+      <OpenHint />
       <SdkScope sdk={scene}>
         {!hiddenPanels[PanelName.METRICS] && <Metrics />}
         <SceneMinimap />

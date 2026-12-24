@@ -27,6 +27,36 @@
   flex: none;
 }
 
+/* Looks like the readout of a value that is typed for a move, and gives way to it. */
+.hint {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  z-index: 2;
+  max-width: calc(100% - 240px);
+  padding: 6px 12px;
+  overflow: hidden;
+  border: 1px solid var(--base-13);
+  border-radius: 6px;
+  background-color: var(--base-19);
+  color: var(--base-03);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+:global(.TransformInput) ~ .hint {
+  display: none;
+}
+
+.hint kbd {
+  color: var(--base-01);
+  font: inherit;
+}
+
 @keyframes arrive {
   from {
     opacity: 0;

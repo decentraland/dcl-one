@@ -17,15 +17,15 @@ import { createInspectorEngine } from '../inspector-engine';
 import { createOperations } from '../operations';
 import { isSceneEntity, isStaged } from '../stage';
 import { ROOT } from '../tree';
-import type { DocumentEvent } from './documents';
+import type { DocumentEvent, Motion, Move } from './documents';
 import { createDocuments } from './documents';
 import { getNames, getTransforms } from './parts';
 import { createBlueprintSession } from './session';
 
 const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
 
-const createStorage = () =>
-  createInMemoryStorage({
+function createStorage() {
+  const storage = createInMemoryStorage({
     'assets/scene/main.composite': Buffer.from(
       JSON.stringify(generateMinimalComposite(createTempEngineContext())),
     ),
@@ -33,8 +33,13 @@ const createStorage = () =>
       JSON.stringify({ main: 'bin/index.js', scene: { base: '0,0', parcels: ['0,0'] } }),
     ),
   });
+  // A folder is there on a disk once something is in it.
+  const { exists } = storage;
+  storage.exists = async path => (await exists(path)) || (await storage.list(path)).length > 0;
+  return storage;
+}
 
-async function openEditor(storage = createStorage()) {
+async function openEditor(storage = createStorage(), motion?: Motion) {
   const dataLayer = (await createLocalDataLayer(
     createFileSystemInterface(storage),
   )) as LocalDataLayer;
@@ -63,6 +68,7 @@ async function openEditor(storage = createStorage()) {
     dataLayer,
     rendererEngine,
     onActivate,
+    motion,
     onEvent: event => events.push(event),
   });
   const find = (name: string, own = engine) =>
@@ -206,6 +212,55 @@ describe('the open blueprints', () => {
     await next.documents.close(id);
     await next.documents.open(id);
     expect(next.documents.getState().tabs[0].isDirty).toBe(false);
+  });
+
+  it('should open what was not saved behind the scene, from a host that gives plain bytes', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    await moveWheel(editor, 3);
+    await settle(1200);
+    await editor.dataLayer.save({});
+
+    const { storage } = editor;
+    const { readFile } = storage;
+    storage.readFile = async path => new Uint8Array(await readFile(path)) as Buffer;
+    const next = await openEditor(storage);
+    await next.documents.restore();
+    expect(next.documents.getState()).toMatchObject({ active: null, tabs: [{ isDirty: true }] });
+    expect(next.events).toEqual([{ kind: 'restored', name: 'Gate', isOutdated: false }]);
+  });
+
+  it('should tell the creator when what was not saved can’t be read', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await editor.storage.writeFile(`.editor/blueprints/${id}.json`, Buffer.from('{"base'));
+    await editor.documents.restore();
+    expect(editor.events).toEqual([{ kind: 'unreadable', name: 'Gate' }]);
+    expect(editor.documents.getState().tabs).toMatchObject([{ isDirty: false }]);
+  });
+
+  it('should show the changed copies once the creator is back at them, and keep a picture', async () => {
+    const present = vi.fn(async (_move: Move, swap: () => Promise<void>) => swap());
+    const takePicture = vi.fn(async () => new Uint8Array([1, 2, 3]));
+    vi.stubGlobal('URL', { ...URL, createObjectURL: () => 'blob:1', revokeObjectURL: () => {} });
+    const editor = await openEditor(createStorage(), { present, takePicture, forget: () => {} });
+    const { id, first, second } = await addGates(editor);
+    await editor.documents.open(id, first);
+    expect(present.mock.lastCall![0]).toMatchObject({ from: null, to: id, way: 'in', changed: [] });
+    await moveWheel(editor, 3);
+    await editor.documents.save(id);
+    expect(editor.documents.getState().pictures.get(id)).toBe('blob:1');
+    expect(await editor.storage.readFile(`.editor/blueprints/${id}.jpg`)).toHaveLength(3);
+    await editor.documents.close(id);
+    expect(present.mock.lastCall![0]).toMatchObject({
+      from: id,
+      to: null,
+      way: 'out',
+      changed: [first, second],
+    });
+    vi.unstubAllGlobals();
   });
 
   it('should take an edit from outside, but never over its own', async () => {

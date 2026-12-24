@@ -39,6 +39,8 @@ export type DocumentEvent =
   | { kind: 'saved'; name: string; updated: Entity[]; kept: string[] }
   /** It opened with the edits that were not saved when the editor closed. */
   | { kind: 'restored'; name: string; isOutdated: boolean }
+  /** The edits that were not saved when the editor closed can't be read. */
+  | { kind: 'unreadable'; name: string }
   /** Its file was changed or deleted by another program, while it has edits of its own. */
   | { kind: 'conflict'; name: string; isGone: boolean };
 
@@ -186,7 +188,11 @@ export function createDocuments(options: Options) {
     const blueprint = session.getState().blueprints.get(id);
     if (!blueprint) throw new Error('This blueprint is not in the scene');
     if (!canStage(scene.engine)) throw new Error('The scene is too big to open a blueprint in it');
-    const draft = await drafts.read(blueprint);
+    const draft = await drafts.read(blueprint).catch(error => {
+      console.error('Failed to read the edits of a blueprint that were not saved:', error);
+      onEvent({ kind: 'unreadable', name: blueprint.name });
+      return null;
+    });
     const document = await openDocument({
       scene,
       rendererEngine,

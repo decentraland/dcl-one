@@ -65,6 +65,12 @@ export function describeEvent(event: DocumentEvent): Notice {
           ? 'Its file changed since. Saving replaces what is in it.'
           : undefined,
       };
+    case 'unreadable':
+      return {
+        severity: 'error',
+        message: `The changes to ${name} that were not saved can’t be read`,
+        description: 'It is as it was when it was last saved.',
+      };
     case 'conflict':
       return {
         severity: 'warning',
