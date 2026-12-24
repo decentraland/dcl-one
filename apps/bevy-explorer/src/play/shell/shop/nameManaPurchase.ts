@@ -272,7 +272,13 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       ? `Your wallet answered with a transaction that belongs to another checkout (${last.ambiguous}). We can’t tell whether this request was sent${saved.released ? ', so you can’t start another checkout of this NAME here yet' : ''}.`
       : undefined
     if (saved.released) {
-      if (saved.ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(saved.ownership.height)}, this NAME was registered to your address.`
+      const ownership = saved.ownership
+      if (ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(ownership.height)}, this NAME was registered to your address.`
+      // An approval moves no MANA. A registration may have gone through and charged before the NAME moved on (its answer
+      // lost, or its transaction replaced), so whether it did isn't known here.
+      if (ownership && registeredName(saved)) return `At finalized Ethereum block ${BigInt(ownership.height)}, this NAME was registered to another address. ${last.step === 'approve'
+        ? 'Your MANA approval can still go through and cost gas, but it won’t take your MANA or get you this NAME.'
+        : `We can’t confirm whether your original registration went through. Check your wallet for a ${NAME_PRICE_WEI / 10n ** 18n} MANA charge and any gas fees.`}`
       if (journal.allowsWeb(saved)) return 'You can buy this NAME on the website. We keep following the original request here.'
       return ambiguous ?? 'You ended this checkout, but the original request can still go through. Until we know, you can’t start another checkout of this NAME here.'
     }
