@@ -2102,6 +2102,8 @@ fn add_land(block: u64, index: u32, estate: &str, land: &str) -> Log {
 /// holding more than `cap` logs with the public endpoints' hint (the range
 /// that fits) and a range wider than `max_span` blocks without a hint.
 struct FakeChain {
+    /// `eth_getLogs` refuses a filter naming both registries.
+    one_address: AtomicBool,
     chain_id: AtomicU64,
     identity_calls: AtomicUsize,
     head: AtomicU64,
@@ -2147,6 +2149,7 @@ struct FakeChain {
 impl FakeChain {
     fn new(head: u64, logs: Vec<Log>, cap: usize, max_span: u64) -> Arc<Self> {
         Arc::new(Self {
+            one_address: AtomicBool::new(false),
             chain_id: AtomicU64::new(1),
             identity_calls: AtomicUsize::new(0),
             head: AtomicU64::new(head),
@@ -2338,7 +2341,16 @@ async fn rpc(
                 16,
             )
             .unwrap();
-            assert_eq!(filter["address"], json!([LAND, ESTATE]));
+            let one_address = chain.one_address.load(Ordering::SeqCst);
+            if one_address && filter["address"].is_array() {
+                return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32602, "message": "too many addresses in the filter" } }))
+                    .into_response();
+            }
+            assert!(
+                filter["address"] == json!([LAND, ESTATE])
+                    || one_address && [json!(LAND), json!(ESTATE)].contains(&filter["address"]),
+                "{filter}"
+            );
             // The walk asks for every topic, the transfer repair for the
             // three `Transfer` shapes.
             let topics: Vec<String> = filter["topics"][0]
@@ -2361,6 +2373,7 @@ async fn rpc(
                 .iter()
                 .filter(|l| (from..=to).contains(&block_of(l)))
                 .filter(|l| topics.iter().any(|t| l["topics"][0] == json!(t)))
+                .filter(|l| !one_address || l["address"] == filter["address"])
                 .collect();
             hits.sort_by_key(|l| (block_of(l), l["logIndex"].as_str().unwrap().to_string()));
             if hits.len() > chain.cap {
@@ -4473,7 +4486,7 @@ async fn a_supplied_time_must_match_the_header_of_a_shortened_range() {
     );
     let (_jobs, ctx) = job_ctx().await;
     let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
-    assert!(format!("{error:#}").contains("changed while its logs were read"));
+    assert!(format!("{error:#}").contains("end log timestamp mismatch"));
     assert_eq!(chain.answered_logs(), [(START, START)]);
     assert_eq!(event_count(&db.pool).await, 0);
     let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
@@ -4537,6 +4550,54 @@ async fn timestamp_batches_bound_prefixes_and_minimum_budget_retries_make_progre
     assert!(progressed, "refusal hints must survive budget pauses");
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
+}
+
+/// An endpoint that takes one address per filter is asked once with both.
+/// Later passes read each registry on its own from the start, so the
+/// smallest allowance reaches the head, with and without supplied times.
+#[tokio::test]
+async fn a_one_address_endpoint_progresses_at_the_minimum_budget() {
+    let token = land_token(1, 1);
+    let untimed = vec![
+        transfer(START + 10, 0, LAND, ZERO_ADDR, ALICE, &token),
+        transfer(START + 20, 0, ESTATE, ZERO_ADDR, ALICE, "5"),
+    ];
+    for (logs, needed) in [(vec![], 2), (untimed, 3)] {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let events = logs.len() as i64;
+        let chain = FakeChain::new(START + 300, logs, 1000, u64::MAX);
+        for log in chain.logs.lock().iter_mut() {
+            log.as_object_mut().unwrap().remove("blockTimestamp");
+        }
+        chain.one_address.store(true, Ordering::SeqCst);
+        let mut settings = Settings::for_tests();
+        settings.rpc_url = Some(serve(chain.clone()).await);
+        settings.requests_per_pass = 2;
+        let state = state_over(db.pool.clone(), settings);
+        let (jobs, ctx) = job_ctx().await;
+        let read = |upper| vec![(START, upper)];
+
+        // The refusal and LAND's logs spend the first pass.
+        let out = indexer::run_pass(&state, &ctx).await.unwrap();
+        assert!(out.paused && !out.published, "{out:?}");
+        assert_eq!((out.requests, out.indexed_to), (2, START as i64 - 1));
+        assert_eq!(chain.answered_logs(), read(START + 300));
+        assert_eq!(event_count(&db.pool).await, 0);
+
+        let out = indexer::run_pass(&state, &ctx).await.unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!((out.requests, out.indexed_to), (needed, START as i64 + 300));
+        assert_eq!(chain.answered_logs(), read(START + 300).repeat(3));
+        assert_eq!(event_count(&db.pool).await, events);
+
+        chain.head.store(START + 301, Ordering::SeqCst);
+        let out = indexer::run_pass(&state, &ctx).await.unwrap();
+        assert!(out.published && out.requests == 2, "{out:?}");
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+        db.drop().await;
+    }
 }
 
 #[tokio::test]
@@ -5419,6 +5480,50 @@ async fn unordered_headers_and_logs_commit_only_before_the_earliest_missing_or_m
     assert_eq!(event_count(&db.pool).await, 3);
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_filled_time_needs_every_kept_hash_and_agreement_with_supplied_times() {
+    let token = land_token(1, 1);
+    for (field, fault) in [
+        ("blockHash", Value::Null),
+        ("blockTimestamp", json!("0x2a")),
+    ] {
+        for omitted in [Value::Null, json!("0x0"), json!("invalid")] {
+            let Some(db) = ScratchDb::create().await else {
+                return;
+            };
+            let chain = FakeChain::new(
+                START + 2,
+                vec![
+                    data_update(START, 0, LAND, &token, "0,\"a\",\"b\",\"\""),
+                    transfer(START + 1, 0, LAND, ZERO_ADDR, ALICE, &token),
+                    transfer(START + 1, 1, LAND, ALICE, BOB, &token),
+                ],
+                1000,
+                u64::MAX,
+            );
+            let sound = {
+                let mut logs = chain.logs.lock();
+                // LAND drops this parcel document, so its time is never read.
+                logs[0]["blockTimestamp"] = Value::Null;
+                logs[1]["blockTimestamp"] = omitted;
+                std::mem::replace(&mut logs[2][field], fault.clone())
+            };
+            let mut settings = Settings::for_tests();
+            settings.rpc_url = Some(serve(chain.clone()).await);
+            settings.requests_per_pass = 1_000;
+            let state = state_over(db.pool.clone(), settings);
+            let (_jobs, ctx) = job_ctx().await;
+            let held = indexer::run_pass(&state, &ctx).await.unwrap();
+            assert!(held.paused && held.events_written == 0, "{held:?}");
+            assert_eq!(held.indexed_to, START as i64);
+            chain.logs.lock()[2][field] = sound;
+            let out = indexer::run_pass(&state, &ctx).await.unwrap();
+            assert!(out.published && out.events_written == 2, "{out:?}");
+            db.drop().await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -7453,6 +7558,53 @@ async fn transfer_repair_retries_the_same_missing_row_with_a_smaller_window() {
     assert!(repair.transfer_retry.lock().is_none());
     let answered = limited.answered_logs();
     assert_eq!(answered, [(START, previous)]);
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
+/// The repair needs both checkpoint reads and one log request per registry
+/// on an endpoint that takes one address per filter.
+#[tokio::test]
+async fn transfer_repair_reads_each_registry_on_a_one_address_endpoint() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let logs = vec![
+        transfer(START, 0, LAND, ZERO_ADDR, ALICE, &land_token(1, 1)),
+        transfer(START + 1, 0, ESTATE, ZERO_ADDR, ALICE, "5"),
+    ];
+    let chain = FakeChain::new(START + 300, logs, 1000, u64::MAX);
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    settings.requests_per_pass = 4;
+    let (jobs, ctx) = job_ctx().await;
+    let state = state_over(db.pool.clone(), settings.clone());
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    sqlx::query("UPDATE land_authz.authz_event SET from_address = NULL, tx_hash = NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    chain.one_address.store(true, Ordering::SeqCst);
+    // The first checkpoint read, the refusal and LAND's logs.
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published && out.requests == 3, "{out:?}");
+    assert!(parties(&db.pool, START).await.0.is_none());
+    // Too little for both registries: no request is wasted on starting.
+    settings.requests_per_pass = 3;
+    let short = state_over(db.pool.clone(), settings);
+    short.filter_addresses.store(1, Ordering::SeqCst);
+    let out = indexer::run_pass(&short, &ctx).await.unwrap();
+    assert!(out.published && out.requests == 0, "{out:?}");
+
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published && out.requests == 4, "{out:?}");
+    for block in [START, START + 1] {
+        assert_eq!(
+            parties(&db.pool, block).await,
+            (Some(ZERO_ADDR.to_string()), Some(tx_hash(block, 0)))
+        );
+    }
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
 }

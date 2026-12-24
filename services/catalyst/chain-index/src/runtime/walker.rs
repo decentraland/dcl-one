@@ -55,7 +55,7 @@ pub async fn window_times(
 }
 
 /// Evidence supplied for one height. The ordered walker needs just one
-/// accumulator. Readers of unordered logs keep one per height. Callers
+/// accumulator. LAND checks one height at a time before filling its times. Callers
 /// decide which timestamps are missing before merging observations.
 #[derive(Default)]
 pub struct BlockEvidence<'a> {

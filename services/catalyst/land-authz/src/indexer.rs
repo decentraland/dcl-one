@@ -31,11 +31,16 @@
 //! only the keys an event past the previous `folded_block` touched, and
 //! arrives at the same rows because each key's history is read whole.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::chain_index::runtime::walker::BlockEvidence;
-use crate::chain_index::runtime::{Budget, ScanRange};
+use crate::chain_index::logs::{
+    LogGroup, LogSource, Read, RpcSource, Window, log_position, requests_for,
+};
+use crate::chain_index::runtime::Budget;
+use crate::chain_index::runtime::walker::{
+    BlockEvidence, check_coverage, check_end_evidence, read_window,
+};
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde_json::json;
@@ -327,15 +332,6 @@ fn valid_header_time(time: i64) -> bool {
     time > 0 && time <= Utc::now().timestamp() + HEADER_CLOCK_SKEW_SECONDS
 }
 
-/// LAND receives unsorted logs. Keep the evidence for each height until the
-/// final prefix and its header are known, before filling any missing time.
-#[derive(Default)]
-struct LogBlock<'a> {
-    evidence: BlockEvidence<'a>,
-    missing_time: bool,
-    missing_hash: bool,
-}
-
 fn log_time(log: &RpcLog) -> Option<i64> {
     log.block_timestamp
         .as_deref()
@@ -343,101 +339,200 @@ fn log_time(log: &RpcLog) -> Option<i64> {
         .filter(|time| *time > 0)
 }
 
-fn log_blocks<'a>(
-    request: ScanRange,
-    read_end: u64,
-    estate_registry: &str,
-    logs: &'a [RpcLog],
-) -> Result<BTreeMap<u64, LogBlock<'a>>, IndexError> {
-    request
-        .check_prefix(read_end)
-        .map_err(|e| IndexError::Rpc(e.to_string()))?;
-    let mut blocks = BTreeMap::<u64, LogBlock<'_>>::new();
-    for log in logs {
-        let block = hex_to_i64(&log.block_number)
-            .and_then(|n| u64::try_from(n).ok())
-            .filter(|n| (request.from..=read_end).contains(n))
-            .ok_or_else(|| {
-                IndexError::Rpc(format!(
-                    "invalid blockNumber {:?} for read {}..={read_end}",
-                    log.block_number.chars().take(32).collect::<String>(),
-                    request.from
-                ))
-            })?;
-        // A discarded parcel Update still supplies evidence about its block.
-        let entry = blocks.entry(block).or_default();
-        let time = log_time(log);
-        entry
-            .evidence
-            .observe(row_block(block), log.block_hash.as_deref(), time)
-            .map_err(|error| IndexError::Rpc(error.to_string()))?;
-        if kept_log(log, estate_registry) {
-            entry.missing_time |= time.is_none();
-            entry.missing_hash |= log.block_hash.is_none();
-        }
-    }
-    Ok(blocks)
+fn height(log: &RpcLog) -> u64 {
+    u64::try_from(log_position(log).0).unwrap_or(u64::MAX)
 }
 
-/// The opening header already witnesses its own height. Reserve the batch
-/// for the first distinct missing times below it, in block order.
-fn timestamp_window(
-    mut read: ScanRange,
-    blocks: &BTreeMap<u64, LogBlock<'_>>,
-    opening: u64,
-) -> (ScanRange, Vec<u64>) {
-    let mut missing = Vec::new();
-    for (&number, block) in blocks {
-        if block.missing_time && number != opening {
-            if missing.len() == HEADER_BATCH {
-                read.to = number - 1;
+fn registry_logs(settings: &Settings, topics: &[&str]) -> LogGroup {
+    LogGroup {
+        addresses: vec![
+            settings.land_registry.clone(),
+            settings.estate_registry.clone(),
+        ],
+        topics: json!([topics]),
+    }
+}
+
+/// Both registries' logs from at most `budget` requests, with their coverage
+/// checked. A time LAND cannot use is dropped, so it counts as omitted.
+async fn checked_logs(
+    rpc: &Rpc<'_>,
+    from: u64,
+    to: u64,
+    groups: &[LogGroup],
+    chunk: &mut usize,
+    budget: usize,
+) -> Result<Window, RpcError> {
+    let mut window = RpcSource::new(*rpc)
+        .archive_window(from, to, groups, chunk, budget)
+        .await?;
+    for log in &mut window.logs {
+        if log_time(log).is_none() {
+            log.block_timestamp = None;
+        }
+    }
+    check_coverage(from, to, window.reached, &window.logs)
+        .map_err(|error| RpcError::Malformed(error.to_string()))?;
+    Ok(window)
+}
+
+fn invalid_coverage(error: &RpcError) -> bool {
+    match error {
+        RpcError::Counted { source, .. } => invalid_coverage(source),
+        error => matches!(error, RpcError::Malformed(_)),
+    }
+}
+
+/// Whether `header` can time a block's logs: it agrees with every hash and
+/// time they supply, and each log LAND keeps names its hash.
+fn witnesses(header: &BlockHeader, logs: &[RpcLog], estate_registry: &str) -> bool {
+    let mut evidence = BlockEvidence::default();
+    let agree = valid_header_time(header.timestamp)
+        && logs.iter().all(|log| {
+            (log.block_hash.is_some() || !kept_log(log, estate_registry))
+                && evidence
+                    .observe(
+                        log_position(log).0,
+                        log.block_hash.as_deref(),
+                        log_time(log),
+                    )
+                    .is_ok()
+        })
+        && evidence.matches(header);
+    if !agree {
+        tracing::warn!(
+            block = header.number,
+            "land-authz: inconsistent timestamp evidence, retaining verified prefix"
+        );
+    }
+    agree
+}
+
+/// LAND's source for [`read_window`]. A window spends at most `allowance`
+/// requests and ends before the first kept log without a verified time.
+/// [`RpcError::Budget`] pauses the pass and bounds the next read.
+struct LandSource<'a> {
+    state: &'a LandAuthzState,
+    rpc: Rpc<'a>,
+    opening: &'a BlockHeader,
+    allowance: usize,
+}
+
+#[async_trait::async_trait]
+impl LogSource for LandSource<'_> {
+    async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
+        RpcSource::new(self.rpc).chain_id().await
+    }
+
+    async fn head(&self) -> Result<Read<u64>, RpcError> {
+        RpcSource::new(self.rpc).head().await
+    }
+
+    async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
+        RpcSource::new(self.rpc).finalized().await
+    }
+
+    async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
+        RpcSource::new(self.rpc).header(number).await
+    }
+
+    async fn window(
+        &self,
+        from: u64,
+        to: u64,
+        groups: &[LogGroup],
+        chunk: &mut usize,
+    ) -> Result<Window, RpcError> {
+        let mut window = checked_logs(&self.rpc, from, to, groups, chunk, self.allowance)
+            .await
+            .inspect_err(|error| {
+                if invalid_coverage(error) {
+                    crate::chain_index::rpc::invalid_land_log_coverage();
+                    // Paths and query strings can contain provider credentials.
+                    let endpoint = url::Url::parse(self.rpc.url()).ok();
+                    tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), %error,
+                        "land-authz: invalid log coverage");
+                }
+            })?;
+        let estate = &self.state.settings.estate_registry;
+        let untimed = |log: &RpcLog| log.block_timestamp.is_none() && kept_log(log, estate);
+        // The opening header already witnesses its own height. Reserve the
+        // batch for the first distinct missing times below it.
+        let mut missing: Vec<u64> = window
+            .logs
+            .iter()
+            .filter(|log| untimed(log))
+            .map(height)
+            .filter(|number| *number != to)
+            .collect();
+        missing.dedup();
+        if let Some(next) = missing.get(HEADER_BATCH) {
+            window.reached = next - 1;
+            missing.truncate(HEADER_BATCH);
+        }
+        let allowance = self.allowance.saturating_sub(window.requests);
+        if !missing.is_empty() && allowance == 0 {
+            return Err(RpcError::Budget {
+                upper: window.reached,
+                requests: window.requests,
+            });
+        }
+        let mut headers = timestamp_headers(
+            &self.rpc,
+            &missing,
+            &self.state.single_timestamp_headers,
+            allowance,
+            &mut window.requests,
+        )
+        .await;
+        headers.insert(to, self.opening.clone());
+        for logs in window.logs.chunk_by_mut(|a, b| height(a) == height(b)) {
+            let number = height(&logs[0]);
+            if number > window.reached {
                 break;
             }
-            missing.push(number);
+            if !logs.iter().any(untimed) {
+                continue;
+            }
+            let header = headers.get(&number);
+            let Some(header) = header.filter(|header| witnesses(header, logs, estate)) else {
+                if number == from {
+                    return Err(RpcError::Budget {
+                        upper: from,
+                        requests: window.requests,
+                    });
+                }
+                window.reached = number - 1;
+                self.state
+                    .retry_upper
+                    .store(window.reached, Ordering::SeqCst);
+                break;
+            };
+            for log in logs {
+                log.block_timestamp
+                    .get_or_insert_with(|| format!("0x{:x}", header.timestamp));
+            }
         }
+        let reached = window.reached;
+        window.logs.retain(|log| height(log) <= reached);
+        window.charge = window.requests;
+        Ok(window)
     }
-    (read, missing)
+
+    /// [`Self::window`] already timed every log LAND keeps.
+    async fn block_times(&self, _: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
+        Ok(Read {
+            value: HashMap::new(),
+            requests: 0,
+        })
+    }
 }
 
-fn hydrated_end(read: ScanRange, unresolved: Option<u64>) -> Result<Option<u64>, IndexError> {
-    if unresolved == Some(read.from) {
-        return Ok(None);
+fn read_error(error: anyhow::Error) -> IndexError {
+    match error.downcast::<RpcError>() {
+        Ok(error) => error.into(),
+        Err(error) => IndexError::Rpc(format!("{error:#}")),
     }
-    let reached = unresolved.map_or(read.to, |block| block.saturating_sub(1));
-    read.check_prefix(reached).map_err(|e| {
-        IndexError::Rpc(format!(
-            "internal hydration barrier {unresolved:?} outside read {read:?}: {e}"
-        ))
-    })?;
-    Ok(Some(reached))
-}
-
-/// Stop at the first unresolved height. A fetched time must agree with
-/// every supplied time and every retained log must name the header's hash.
-fn timestamp_barrier(
-    read: ScanRange,
-    blocks: &BTreeMap<u64, LogBlock<'_>>,
-    headers: &HashMap<u64, BlockHeader>,
-) -> Option<u64> {
-    for (&number, block) in blocks.range(..=read.to) {
-        if !block.missing_time {
-            continue;
-        }
-        let Some(header) = headers.get(&number) else {
-            return Some(number);
-        };
-        if block.missing_hash
-            || !valid_header_time(header.timestamp)
-            || !block.evidence.matches(header)
-        {
-            tracing::warn!(
-                block = number,
-                "land-authz: inconsistent timestamp evidence, retaining verified prefix"
-            );
-            return Some(number);
-        }
-    }
-    None
 }
 
 /// Repair only this network's configured registries after live ingest. Apply
@@ -661,6 +756,8 @@ async fn repair_transfer_parties(
     let pool = &state.pool;
     let settings = &state.settings;
     let start = *requests;
+    let group = registry_logs(settings, &TRANSFER_TOPICS);
+    let mut chunk = state.filter_addresses.load(Ordering::SeqCst);
     loop {
         let Some((ceiling, checkpoint)): Option<(i64, String)> = sqlx::query_as(
             "SELECT checkpoint_block, checkpoint_hash FROM land_authz.index_cursor \
@@ -685,9 +782,9 @@ async fn repair_transfer_parties(
         let Some(first) = first else {
             return Ok(());
         };
-        // Two reads of the checkpoint block around at least one getLogs.
+        // Two reads of the checkpoint block around the registries' logs.
         let left = budget.saturating_sub(*requests - start);
-        if left < 3 {
+        if left < 2 + requests_for(std::slice::from_ref(&group), chunk) {
             return Ok(());
         }
         let first = u64::try_from(first)
@@ -712,17 +809,18 @@ async fn repair_transfer_parties(
         // returns its budget hint. Keep a smaller retry ready for that case.
         // Only a committed repair clears the hint and advances durable work.
         *state.transfer_retry.lock() = Some((first, first + (upper - first) / 2));
-        let (logs, reached, used) = match rpc
-            .get_logs_bounded(
-                first,
-                upper,
-                &json!([settings.land_registry, settings.estate_registry]),
-                &json!([TRANSFER_TOPICS]),
-                left - 2,
-            )
-            .await
-        {
-            Ok(read) => read,
+        let window = checked_logs(
+            rpc,
+            first,
+            upper,
+            std::slice::from_ref(&group),
+            &mut chunk,
+            left - 2,
+        )
+        .await;
+        state.filter_addresses.store(chunk, Ordering::SeqCst);
+        let window = match window {
+            Ok(window) => window,
             Err(RpcError::Budget {
                 upper,
                 requests: used,
@@ -733,21 +831,10 @@ async fn repair_transfer_parties(
             }
             Err(error) => return Err(error.into()),
         };
-        *requests += used + 1;
+        let (logs, reached) = (window.logs, window.reached);
+        *requests += window.requests + 1;
         let after = rpc.block_header(ceiling_block).await?;
-        let blocks = log_blocks(
-            ScanRange {
-                from: first,
-                to: upper,
-            },
-            reached,
-            &settings.estate_registry,
-            &logs,
-        )?;
-        if !before.same_block(&after)
-            || blocks
-                .get(&ceiling_block)
-                .is_some_and(|block| !block.evidence.matches(&after))
+        if !before.same_block(&after) || check_end_evidence(&logs, &HashMap::new(), &after).is_err()
         {
             return Err(IndexError::Rpc(format!(
                 "checkpoint block {ceiling} changed while blocks {first}..={reached} were read"
@@ -1915,8 +2002,9 @@ fn land_rpc_cost(network: &str, phase: &'static str) -> RpcCost {
     RpcCost::new("land_authz", label, phase)
 }
 
-/// Indexes `[from, to]` with at most `max(request_budget, 2)` log and
-/// timestamp requests. Fork checks are counted outside that allowance.
+/// Indexes `[from, to]` with at most `request_budget` log and timestamp
+/// requests, or the few one range needs if that is more. Fork checks are
+/// counted outside that allowance.
 /// Each answered range commits with its cursor advance.
 pub async fn sync_range(
     state: &LandAuthzState,
@@ -1928,9 +2016,12 @@ pub async fn sync_range(
     outcome: &mut PassOutcome,
 ) -> Result<(), IndexError> {
     let network = &state.settings.network;
-    // Two calls are the smallest useful range: getLogs plus omitted timestamps.
+    let group = registry_logs(&state.settings, &ALL_TOPICS);
+    let mut chunk = state.filter_addresses.load(Ordering::SeqCst);
+    // The smallest useful range takes its log requests plus omitted timestamps.
     // The RPC reader reserves usize::MAX for calls without a retry budget.
-    let request_budget = request_budget.clamp(2, usize::MAX - 1);
+    let smallest = requests_for(std::slice::from_ref(&group), chunk) + 1;
+    let request_budget = request_budget.clamp(smallest, usize::MAX - 1);
     // The hash the block before `from` was committed with: each range
     // checks that it still builds on it.
     let mut committed: Option<String> = sqlx::query_scalar(
@@ -1977,27 +2068,28 @@ pub async fn sync_range(
         // the hash it was committed with: a reorg between two ranges (or
         // after the pass checked the cursor) would otherwise leave the
         // committed tail of the abandoned fork under a canonical hash.
-        if let Some(committed) = committed.as_deref() {
-            let previous = rpc.block_header(next - 1).await?;
-            if !previous.hash.eq_ignore_ascii_case(committed) {
-                return Err(IndexError::Rpc(format!(
-                    "block {} changed since it was indexed",
-                    next - 1
-                )));
-            }
-        }
-        let (mut logs, read_end, used) = match rpc
-            .get_logs_bounded(
-                next,
-                upper,
-                &json!([state.settings.land_registry, state.settings.estate_registry]),
-                &json!([ALL_TOPICS]),
-                budget.remaining(),
-            )
-            .await
-            .map_err(IndexError::from)
-        {
-            Ok(result) => result,
+        let checkpoint = committed.as_deref().map(|hash| (row_block(next) - 1, hash));
+        let source = LandSource {
+            state,
+            rpc: *rpc,
+            opening: &before,
+            allowance: budget.remaining(),
+        };
+        let read = read_window(
+            &source,
+            next,
+            upper,
+            std::slice::from_ref(&group),
+            &mut chunk,
+            &mut Some(before.clone()),
+            checkpoint,
+        )
+        .await
+        .with_context(|| format!("reading blocks {next}..={upper}"))
+        .map_err(read_error);
+        state.filter_addresses.store(chunk, Ordering::SeqCst);
+        let read = match read {
+            Ok(read) => read,
             Err(IndexError::Budget { upper, requests }) => {
                 state.retry_upper.store(upper, Ordering::SeqCst);
                 outcome.requests += requests;
@@ -2006,103 +2098,17 @@ pub async fn sync_range(
             }
             Err(error) => return Err(error),
         };
-        outcome.requests += used;
-        let blocks = log_blocks(
-            ScanRange {
-                from: next,
-                to: upper,
-            },
-            read_end,
-            &state.settings.estate_registry,
-            &logs,
-        )
-        .inspect_err(|error| {
-            crate::chain_index::rpc::invalid_land_log_coverage();
-            // Paths and query strings can contain provider credentials.
-            let endpoint = url::Url::parse(rpc.url()).ok();
-            tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), %error,
-                "land-authz: invalid log coverage");
-        })?;
-        let (read, missing) = timestamp_window(
-            ScanRange {
-                from: next,
-                to: read_end,
-            },
-            &blocks,
-            upper,
-        );
-        let allowance = Budget::strict(request_budget, outcome.requests);
-        if !missing.is_empty() && !allowance.admits(1) {
-            state.retry_upper.store(read.to, Ordering::SeqCst);
-            outcome.paused = true;
-            return Ok(());
-        }
-        let mut headers = timestamp_headers(
-            rpc,
-            &missing,
-            &state.single_timestamp_headers,
-            allowance.remaining(),
-            &mut outcome.requests,
-        )
-        .await;
-        if read.to == upper && blocks.get(&upper).is_some_and(|block| block.missing_time) {
-            headers.insert(upper, before.clone());
-        }
-        let unresolved = timestamp_barrier(read, &blocks, &headers);
-        let Some(reached) = hydrated_end(read, unresolved)? else {
-            state.retry_upper.store(next, Ordering::SeqCst);
-            outcome.paused = true;
-            return Ok(());
-        };
-        if reached < read.to {
-            state.retry_upper.store(reached, Ordering::SeqCst);
+        outcome.requests += read.window.requests;
+        if read.diverged {
+            return Err(IndexError::Rpc(format!(
+                "block {} changed since it was indexed",
+                next - 1
+            )));
         }
         // The cursor block's hash, recorded with the advance: the next pass
-        // compares it with the chain ([`check_cursor_block`]). A changed
-        // last block, or a log of the cursor block from another fork, means
-        // the chain moved under this read: nothing is committed.
-        let reached_header = if reached == upper {
-            None
-        } else {
-            Some(rpc.block_header(reached).await?)
-        };
-        let after = rpc.block_header(upper).await?;
-        if !before.same_block(&after) {
-            return Err(IndexError::Rpc(format!(
-                "block {upper} changed while blocks {next}..={upper} were read"
-            )));
-        }
-        let header = reached_header.unwrap_or(after);
-        if blocks
-            .get(&reached)
-            .is_some_and(|block| !block.evidence.matches(&header))
-            || headers
-                .get(&reached)
-                .is_some_and(|time| !time.same_block(&header))
-        {
-            return Err(IndexError::Rpc(format!(
-                "block {reached} changed while its logs were read"
-            )));
-        }
-        drop(blocks);
-        logs.retain_mut(|log| {
-            if !kept_log(log, &state.settings.estate_registry) {
-                return false;
-            }
-            let Some(number) = hex_to_i64(&log.block_number).and_then(|n| u64::try_from(n).ok())
-            else {
-                return false;
-            };
-            if number > reached {
-                return false;
-            }
-            if log_time(log).is_none()
-                && let Some(header) = headers.get(&number)
-            {
-                log.block_timestamp = Some(format!("0x{:x}", header.timestamp));
-            }
-            true
-        });
+        // compares it with the chain ([`check_cursor_block`]).
+        let (header, reached, mut logs) = (read.header, read.window.reached, read.window.logs);
+        logs.retain(|log| kept_log(log, &state.settings.estate_registry));
         let events = decode_logs(&logs)?;
         let documents = decode_estate_data_logs(&logs, &state.settings.estate_registry);
         let reached_row = row_block(reached);
@@ -2727,121 +2733,6 @@ pub const ESTATE_KINDS: [&str; 2] = [KIND_ADD_LAND, KIND_REMOVE_LAND];
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rpc_log(number: u64) -> RpcLog {
-        serde_json::from_value(json!({
-            "address": "", "topics": [], "data": "",
-            "blockNumber": format!("0x{number:x}"), "logIndex": "0x0"
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn timestamp_window_checks_the_provider_prefix_and_each_log() {
-        let request = ScanRange { from: 100, to: 200 };
-        for end in [99, 201] {
-            assert!(log_blocks(request, end, "estate", &[]).is_err());
-        }
-        let log = rpc_log(180);
-        assert!(log_blocks(request, 150, "estate", std::slice::from_ref(&log)).is_err());
-        let read = ScanRange { from: 100, to: 180 };
-        let blocks = log_blocks(request, 180, "estate", std::slice::from_ref(&log)).unwrap();
-        assert_eq!(timestamp_window(read, &blocks, 200).1, [180]);
-
-        let parcels = [RpcLog {
-            topics: vec![crate::events::TOPIC_UPDATE.into()],
-            ..log
-        }];
-        let Err(error) = log_blocks(request, 150, "estate", &parcels) else {
-            panic!("accepted out-of-range parcel")
-        };
-        assert!(error.to_string().contains("0xb4"));
-        let blocks = log_blocks(request, 180, "estate", &parcels).unwrap();
-        assert!(timestamp_window(read, &blocks, 200).1.is_empty());
-
-        let end = u64::try_from(HEADER_BATCH).unwrap();
-        let logs: Vec<_> = (0..=end).rev().map(rpc_log).collect();
-        let read = ScanRange { from: 0, to: end };
-        let blocks = log_blocks(read, end, "estate", &logs).unwrap();
-        let (short, missing) = timestamp_window(read, &blocks, end + 1);
-        assert_eq!(missing.len(), HEADER_BATCH);
-        assert_eq!(short.to, end - 1);
-        assert_eq!(hydrated_end(short, Some(0)).unwrap(), None);
-        // A matching opening witness frees one slot in the batch.
-        let (full, missing) = timestamp_window(read, &blocks, end);
-        assert_eq!(full.to, end);
-        assert_eq!(missing.len(), HEADER_BATCH);
-        assert!(!missing.contains(&end));
-    }
-
-    #[test]
-    fn hydration_can_only_shorten_the_actual_log_read() {
-        let read = ScanRange { from: 100, to: 150 };
-        assert!(hydrated_end(read, Some(180)).is_err());
-        assert_eq!(hydrated_end(read, None).unwrap(), Some(150));
-        assert_eq!(hydrated_end(read, Some(120)).unwrap(), Some(119));
-        assert_eq!(hydrated_end(read, Some(100)).unwrap(), None);
-    }
-
-    #[test]
-    fn unordered_block_evidence_survives_omissions_and_discarded_parcels() {
-        let read = ScanRange { from: 100, to: 102 };
-        let first = RpcLog {
-            block_hash: Some("0xAA".into()),
-            block_timestamp: Some("0x10".into()),
-            ..rpc_log(101)
-        };
-        let parcel = RpcLog {
-            block_hash: Some("0xaa".into()),
-            block_timestamp: Some("0x010".into()),
-            topics: vec![crate::events::TOPIC_UPDATE.into()],
-            ..rpc_log(101)
-        };
-        let mut logs = [first, rpc_log(102), rpc_log(101), rpc_log(100), parcel];
-        assert!(log_blocks(read, 102, "estate", &logs).is_ok());
-        logs[4].block_timestamp = Some("0x11".into());
-        assert!(log_blocks(read, 102, "estate", &logs).is_err());
-        logs[4].block_timestamp = None;
-        logs[4].block_hash = Some("0xbb".into());
-        assert!(log_blocks(read, 102, "estate", &logs).is_err());
-    }
-
-    #[test]
-    fn hydration_requires_all_hashes_and_agreement_with_supplied_times() {
-        let read = ScanRange { from: 100, to: 102 };
-        let timed = RpcLog {
-            block_hash: Some("0xaa".into()),
-            block_timestamp: Some("0x10".into()),
-            ..rpc_log(101)
-        };
-        let headers = HashMap::from([(
-            101,
-            BlockHeader {
-                number: 101,
-                hash: "0xAA".into(),
-                timestamp: 16,
-            },
-        )]);
-        for missing in [None, Some("0x0".into()), Some("invalid".into())] {
-            let mut logs = [
-                RpcLog {
-                    block_timestamp: missing,
-                    ..timed.clone()
-                },
-                timed.clone(),
-            ];
-            let barrier = |logs: &[RpcLog]| {
-                let blocks = log_blocks(read, 102, "estate", logs).unwrap();
-                timestamp_barrier(read, &blocks, &headers)
-            };
-            assert_eq!(barrier(&logs), None);
-            logs[1].block_timestamp = Some("0x11".into());
-            assert_eq!(barrier(&logs), Some(101));
-            logs[1].block_timestamp = Some("0x10".into());
-            logs[0].block_hash = None;
-            assert_eq!(barrier(&logs), Some(101));
-        }
-    }
 
     #[tokio::test(start_paused = true)]
     async fn a_live_pass_has_a_deadline_but_bootstrap_can_take_longer() {

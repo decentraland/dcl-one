@@ -1,20 +1,4 @@
-//! Prefix validation and request budgets for bounded chain scans.
-
-use super::ScanRange;
-
-impl ScanRange {
-    /// An empty log set can prove coverage. A missing or overextended
-    /// prefix cannot, even when the source returns a valid header for it.
-    pub fn check_prefix(self, reached: u64) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            (self.from..=self.to).contains(&reached),
-            "source ended at {reached} outside requested range [{}..={}]",
-            self.from,
-            self.to
-        );
-        Ok(())
-    }
-}
+//! Request budgets for bounded chain scans.
 
 /// Remaining allowance for log reads. A `fresh` budget may be exceeded
 /// on the first paid window. A `strict` budget is always a hard cap.
@@ -62,7 +46,8 @@ impl Budget {
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, ScanRange};
+    use super::Budget;
+    use crate::runtime::ScanRange;
 
     #[test]
     fn strict_budget_counts_earlier_work_and_never_overspends() {
@@ -102,10 +87,7 @@ mod tests {
     fn shortened_windows_resume_from_the_committed_prefix() {
         let request = ScanRange::after(4, 20, 10).unwrap();
         assert_eq!(request, ScanRange { from: 5, to: 14 });
-        assert!(request.check_prefix(4).is_err());
-        assert!(request.check_prefix(15).is_err());
         for end in [5, 9, 14] {
-            request.check_prefix(end).unwrap();
             let next = ScanRange::after(i64::try_from(end).unwrap(), 20, 10).unwrap();
             assert_eq!(next.from, end + 1);
             assert_eq!(next.to, (end + 10).min(20));
