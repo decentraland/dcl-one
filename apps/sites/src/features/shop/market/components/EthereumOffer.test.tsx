@@ -285,7 +285,7 @@ describe("the wallet an offer is held to", () => {
 describe("EthereumOffer", () => {
   it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {
     await mount();
-    expect(await screen.findByLabelText("Expiration Date")).toHaveValue("2026-12-23");
+    expect(await screen.findByLabelText("Expiration Date")).toHaveValue(dateInputValue(NOW + 7 * 86_400_000));
     expect(screen.getByText(/Offers last 7 days unless you pick another date/)).toHaveTextContent("Cancelling sooner costs a network fee.");
   });
 

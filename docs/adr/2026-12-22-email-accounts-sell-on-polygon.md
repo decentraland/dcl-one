@@ -122,7 +122,8 @@ operation, and one that comes back late is discarded. The screen says what
 happened:
 
 - Nothing sent yet: nothing was listed. A price change says the item is still
-  for sale at its current price, when this attempt read that listing on sale.
+  for sale at its current price, when this attempt read that listing on sale and
+  its own date is still ahead.
 - The permission went through: it stays on, and the same holds.
 - The old listing came down: it stays down, nothing new is listed, and the
   screen points to My items for any other listings.
