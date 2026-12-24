@@ -260,7 +260,7 @@ struct Found {
 
 /// What this node's own data says of a token.
 enum Local {
-    Found(Found),
+    Found(Box<Found>),
     /// No such token exists.
     Absent,
     Unknown,
@@ -518,7 +518,7 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Local> {
             provisional: !resolved,
             ..Found::default()
         });
-        return Ok(found.map_or(missing, Local::Found));
+        return Ok(found.map_or(missing, |f| Local::Found(Box::new(f))));
     }
     if req.is_polygon() {
         let token = U256::from_str_radix(&req.id, 10).context("the token id")?;
@@ -540,7 +540,7 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Local> {
         if !possible {
             return Ok(Local::Absent);
         }
-        return Ok(Local::Found(Found {
+        return Ok(Local::Found(Box::new(Found {
             name: Value::String(name),
             image: string_or_null(image),
             metadata_url: Value::String(format!(
@@ -550,7 +550,7 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Local> {
             standard: "erc721",
             provisional: !minted,
             ..Found::default()
-        }));
+        })));
     }
     Ok(Local::Unknown)
 }
@@ -853,7 +853,7 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
             return json_response(StatusCode::OK, c.document);
         }
         let (_slot, resolved) = match local(state, req).await {
-            Ok(Local::Found(found)) => (None, Ok(Some(resolved(req, found, Source::Local)))),
+            Ok(Local::Found(found)) => (None, Ok(Some(resolved(req, *found, Source::Local)))),
             Ok(Local::Absent) => return errors(StatusCode::NOT_FOUND, "NFT not found"),
             own => {
                 let slot = slots(&[&state.opensea.remote], REMOTE_WAIT).await;
