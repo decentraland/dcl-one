@@ -317,11 +317,12 @@ pub async fn invalidate(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<
 }
 
 /// Whether a stored row of a testnet was written for another chain: under its
-/// URN, or without this chain's store among those that sell it. A resume
-/// writes only the collections its events touch, so such rows need a
-/// rebuild. Checked on every publication rather than by clearing
-/// `projected_through` once: readers refuse a catalogue without it, and an
-/// older binary still indexing could write the rows again.
+/// URN, or marked for the store otherwise than its minters say (a global
+/// minter of the collection sells each of its items). A resume writes only
+/// the collections its events touch, so such rows need a rebuild. Checked on
+/// every publication rather than by clearing `projected_through` once:
+/// readers refuse a catalogue without it, and an older binary still indexing
+/// could write the rows again.
 async fn written_for_another_chain(
     conn: &mut PgConnection,
     net: ChainNet,
@@ -332,8 +333,9 @@ async fn written_for_another_chain(
     }
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM shop.collections WHERE network = $1 \
-              AND (NOT starts_with(urn, $2) OR (NOT search_is_store_minter AND $3 = ANY(minters)))) \
-           OR EXISTS (SELECT 1 FROM shop.items WHERE network = $1 AND NOT search_is_store_minter AND $3 = ANY(minters))",
+              AND (NOT starts_with(urn, $2) OR search_is_store_minter <> ($3 = ANY(minters)))) \
+           OR EXISTS (SELECT 1 FROM shop.items i JOIN shop.collections c USING (network, contract_address) \
+              WHERE i.network = $1 AND i.search_is_store_minter <> (c.search_is_store_minter OR $3 = ANY(i.minters)))",
     )
     .bind(net.db_name())
     .bind(factories.urn_prefix())
@@ -1379,8 +1381,9 @@ mod tests {
     }
 
     /// Amoy's rows follow Amoy's own store: an item it may mint is on sale
-    /// there, and its mint dates the sale. Rows folded without it are rebuilt
-    /// by the next publication, and the one after resumes.
+    /// there, and its mint dates the sale. Rows marked otherwise than their
+    /// minters say are rebuilt by the next publication, and the one after
+    /// resumes.
     #[tokio::test]
     async fn an_amoy_projection_follows_amoys_store() {
         let Some((pool, owner)) = setup(true).await else {
@@ -1425,6 +1428,48 @@ mod tests {
         assert_eq!(sale().await, expected);
         let next = project(&pool, &owner, NET, amoy, 97_895_002).await.unwrap();
         assert!(!next.rebuilt);
+
+        let mut upto = 97_895_002;
+        let mut resumes = async |rebuilds: &[bool]| {
+            for rebuilt in rebuilds {
+                upto += 1;
+                let out = project(&pool, &owner, NET, amoy, upto).await.unwrap();
+                assert_eq!(out.rebuilt, *rebuilt, "through {upto}");
+            }
+        };
+        let log = async |event: CollectionEvent| {
+            let mut conn = pool.acquire().await.unwrap();
+            collections_index::insert_events(&mut conn, NET, &[event])
+                .await
+                .unwrap();
+        };
+        // The store stops minting the item: the row keeps the mark of a fold
+        // that doesn't know the store.
+        log(by_store(97_895_003, KIND_SET_ITEM_MINTER, "0".into())).await;
+        resumes(&[false]).await;
+        assert!(!sale().await.0);
+        sqlx::query("UPDATE shop.items SET search_is_store_minter = true WHERE network = 'matic'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        resumes(&[true, false]).await;
+        assert!(!sale().await.0);
+        // A global minter sells an item that doesn't list it.
+        log(CollectionEvent {
+            item_id: None,
+            amount: None,
+            flag: Some(true),
+            ..by_store(97_895_006, KIND_SET_GLOBAL_MINTER, String::new())
+        })
+        .await;
+        resumes(&[false, false]).await;
+        assert!(sale().await.0);
+        sqlx::query("UPDATE shop.collections SET minters = '{}' WHERE network = 'matic'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        resumes(&[true, false]).await;
+        assert!(sale().await.0);
     }
 
     /// Mainnet's rows keep their URNs, and its projection never rebuilds
