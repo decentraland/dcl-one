@@ -3,6 +3,7 @@ import "@/features/shop/test-setup";
 import { cancellationTarget, useRemovalBlock } from "@/features/shop/seller/components/listingCancellation";
 import { withCancellation } from "@/features/shop/market/store/cancellationAttempts";
 import { signedMarket, emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
+import { onlineManager } from "@tanstack/react-query";
 import { act, renderHook, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
@@ -502,6 +503,44 @@ describe("List a token for sale: a resale, MANA only", () => {
       const changed = await screen.findByTestId("shop-sell-changed");
       expect(within(changed).queryByRole("button", { name: "Try again" })).toBeNull();
       nothingSent(wallet);
+    });
+
+    it("should say that its price can't be read when it is that listing, at more than one price", async () => {
+      const wallet = fakeWallet();
+      const trade = await signedAs(wallet, "dollars");
+      open(wallet, [{ ...trade, received: [...trade.received, ...trade.received] } as Trade]);
+      const blocked = within(await screen.findByTestId("shop-sell-blocked"));
+      expect(blocked.getByText("We couldn't read the price of this listing, so it can't be changed right now.")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: /^Price unavailable/ })).toBeInTheDocument();
+      expect(blocked.queryByRole("button", { name: "Try again" })).toBeNull();
+      nothingSent(wallet);
+    });
+
+    it("should wait for the signed listing while the browser is offline, with no price to change", async () => {
+      const wallet = fakeWallet();
+      const trade = await signedAs(wallet, "dollars");
+      onTestFinished(() => onlineManager.setOnline(true));
+      let reads = 0;
+      const answer: FakeRoute = { method: "GET", path: /^\/v1\/trades\/[^/]+$/, reply: () => (reads++, { body: { ok: true, data: trade } }) };
+      const list = book(row(wallet));
+      // The connection drops as the seller's list arrives, with the dialog open: the read of the signed listing comes after.
+      let dropped = false;
+      const last: FakeRoute = { ...list, reply: async (...asked) => {
+        if (!dropped) {
+          await screen.findByText("Checking active listings…", undefined, { timeout: 4_000 });
+          dropped = true;
+          onlineManager.setOnline(false);
+        }
+        return list.reply(...asked);
+      } };
+      const { client } = mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row(wallet)), last, answer] });
+      const waiting = () => client.getQueryCache().getAll().some((query) => query.queryKey.includes("listing-amount") && query.state.fetchStatus === "paused");
+      await waitFor(() => expect(waiting()).toBe(true), { timeout: 4_000 });
+      expect(screen.getByText("Checking active listings…")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "Price" })).toBeNull();
+      expect(reads).toBe(0);
+      act(() => onlineManager.setOnline(true));
+      expect(await dialog().findByText("$12.50")).toBeInTheDocument();
     });
 
     it("should say that the listing changed when the seller's list names another one", async () => {

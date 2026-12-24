@@ -16,7 +16,7 @@ import { setShopClient } from "@shop/api/document-client";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { toMyAsset, type Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
-import { CHAIN } from "@shop/model/chain";
+import { CHAIN, type ChainId } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
@@ -97,13 +97,14 @@ afterEach(() => {
 
 const bidderWallet = () => fakeWallet({ key: `0x${"7".repeat(64)}` });
 /** A signed offer of `bidder`'s of `mana` for token 105312, and its trade as the server has it (`over`, or what it makes of it). */
-async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | ((trade: Trade) => Trade) | null = {}, mana = 8): Promise<Bid> {
-  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(MANA(mana)), expiresAtMs: Date.now() + 86_400_000 });
+async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | ((trade: Trade) => Trade) | null = {}, mana = 8, chainId: ChainId = CHAIN.POLYGON): Promise<Bid> {
+  const market = latestOffChainMarketplace(chainId).address;
+  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId, tokenId: "105312" }, priceWei: BigInt(MANA(mana)), expiresAtMs: Date.now() + 86_400_000 });
   bidder.signed.length = 0;
-  const own = { ...trade, id: "t-1", contract: MARKET };
+  const own = { ...trade, id: "t-1", contract: market };
   const stored = typeof over === "function" ? over(own) : { ...own, ...over };
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => (over === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: stored } }) }], { signer: bidder.address }).client);
-  return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, price: MANA(mana), contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, expiresAt: Date.now() + 86_400_000, fingerprint: "0x" };
+  return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: market, bidder: bidder.address, price: MANA(mana), contractAddress: BOOK.collection, tokenId: "105312", chainId, expiresAt: Date.now() + 86_400_000, fingerprint: "0x" };
 }
 
 /** `client`: the page's query cache, kept across dialogs; a new one by default. */
@@ -323,11 +324,27 @@ describe("AcceptOfferDialog", () => {
       relay = answer;
       const { wallet, locked } = await review();
       await accept();
-      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted.");
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Wait a few minutes before you try again.");
+      // The relay had it: the wallet's activity shows nothing of it.
+      expect(screen.getByRole("dialog", { name: /^Permission not confirmed/ })).toBeInTheDocument();
       expect(buttons()).toEqual(["Close", "Close"]);
       expect([posts, wallet.sent.length]).toEqual([1, 0]);
       // No acceptance went out: the page may still accept an offer on the token.
       expect(locked()).toBe(false);
+    });
+
+    it("should send its owner to the wallet's activity when the wallet sent it itself, on Ethereum", async () => {
+      const chainId = CHAIN.ETHEREUM;
+      setChain({}, { [latestOffChainMarketplace(chainId).address]: { abi: MARKETPLACE_ABI, answer: () => 0n }, [manaToken(chainId).address]: { abi: ERC20_ABI, answer: () => BigInt(MANA(1000)) } });
+      const wallet = fakeWallet({ chainId });
+      const bid = await signedOffer(fakeWallet({ key: `0x${"7".repeat(64)}`, chainId }), {}, 8, chainId);
+      const token = { ...toMyAsset({ ...nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address }) }), chainId, owner: wallet.address };
+      mount(wallet, <AcceptOfferDialog token={token} bid={bid} onClose={vi.fn()} wait={noWait} />);
+      wallet.failNext("eth_sendTransaction", new Error("The wallet closed the connection."));
+      await accept();
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Check your wallet's activity before you try again.");
+      expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
+      expect(posts).toBe(0);
     });
 
     it.each(LOST)("should ask again for a permission after %s from the relay, and accept, with no reload", async (_what, answer) => {
