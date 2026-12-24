@@ -699,6 +699,8 @@ One `/social-rpc` socket holds at most 8 ports and runs at most 32 unary calls
 at once; `DestroyPort` and a finished call make room again. One more of either
 is answered at once with a `RemoteError` of code 6. It is not made to wait: the
 socket's stream acknowledgements come behind it on the same connection.
+`social_rpc_limit_refusals_total` counts the refusals
+([metrics](../metrics/social.md)).
 Subscriptions are not calls and are not counted. A call that started runs to
 its end when the socket closes. At most 32 frames of a socket wait for its
 receiver and 32 for the server loop, which every socket shares and which never

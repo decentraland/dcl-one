@@ -10,6 +10,7 @@ use super::{
     service_module_definition::{ProcedureContext, ProcedureDefinition, ServiceModuleDefinition},
     transport::{Transport, TransportError, TransportMessage},
 };
+use dcl_metrics::{CounterFamily, Descriptor, Unit};
 use prost::{Message, alloc::vec::Vec};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{
@@ -22,6 +23,14 @@ use tracing::{debug, error};
 const MAX_PORTS: usize = 8;
 /// Frames of one connection waiting for the server loop. Past them its transport is not read.
 const MAX_WAITING_FRAMES: usize = 32;
+
+const LIMIT_REFUSALS: CounterFamily<1> = CounterFamily::new(
+    "social_rpc_limit_refusals_total",
+    "Social RPC requests refused because their connection was at a limit, by limit.",
+    Some(Unit::Count),
+    &["limit"],
+);
+pub const FAMILIES: &[Descriptor] = &[LIMIT_REFUSALS.descriptor];
 
 /// Handler that runs each time that a port is created
 type PortHandlerFn<Context> = dyn Fn(&mut RpcServerPort<Context>) + Send + Sync + 'static;
@@ -51,7 +60,8 @@ pub enum ServerError {
     ProcedureNotFound(u32),
     /// A [`Transport::send`] failed; the send is worth retrying.
     UnexpectedErrorOnTransport,
-    /// The connection already holds as many of these as it may.
+    /// The connection already holds as many of these as it may. The name goes to the client
+    /// and is the metric's label.
     ConnectionLimit(&'static str),
 }
 
@@ -259,11 +269,11 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                                 Ok(_) => debug!("> RpcServer > Transport message handled!"),
                                 Err(server_error) => match server_error {
                                     ServerResultError::External(server_external_error) => {
-                                        if matches!(
-                                            server_external_error,
-                                            ServerError::ConnectionLimit(_)
-                                        ) {
-                                            debug!(transport_id, ?server_external_error);
+                                        if let ServerError::ConnectionLimit(limit) =
+                                            server_external_error
+                                        {
+                                            LIMIT_REFUSALS.handle([limit]).increment(1);
+                                            debug!(transport_id, limit, "RPC request refused");
                                         } else {
                                             error!(
                                                 "> RpcServer > Server External Error {server_external_error:?}"
@@ -542,7 +552,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         let ports = self.ports.entry(transport_id).or_default();
         if ports.len() >= MAX_PORTS {
             return Err(ServerResultError::External(ServerError::ConnectionLimit(
-                "open ports",
+                "ports",
             )));
         }
         let port_name = create_port.port_name;

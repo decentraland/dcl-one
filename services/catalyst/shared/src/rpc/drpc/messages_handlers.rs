@@ -72,9 +72,11 @@ impl ServerMessagesHandler {
         message_number: u32,
         procedure_handler: UnaryResponse,
     ) -> ServerResult<()> {
-        let call = self.calls.clone().try_acquire_owned().map_err(|_| {
-            ServerResultError::External(ServerError::ConnectionLimit("calls in progress"))
-        })?;
+        let call = self
+            .calls
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ServerResultError::External(ServerError::ConnectionLimit("calls")))?;
         tokio::spawn(async move {
             let result = procedure_handler.await;
             // Before the answer, so the client that reads it can call again.

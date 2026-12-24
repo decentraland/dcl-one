@@ -92,7 +92,7 @@ async fn wait_for(counter: &AtomicUsize, expected: usize) {
         }
     })
     .await
-    .expect("the stalled client reached its stalled send");
+    .expect("the counter reached the expected number");
 }
 
 /// The healthy client attaches, creates a port and loads a module while `stalled` is stuck.
@@ -262,8 +262,25 @@ async fn closing_a_connection_removes_only_its_ports() {
     assert!(!server.ports.contains_key(&closed));
 }
 
+fn recorder() -> dcl_metrics::PrometheusRecorder {
+    dcl_metrics::Registry::new(&[super::FAMILIES])
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+}
+
+/// One refusal was counted, under `limit` alone.
+fn assert_one_refusal(recorder: &dcl_metrics::PrometheusRecorder, limit: &str) {
+    let rendered = recorder.handle().render();
+    let samples: Vec<_> = rendered.lines().filter(|l| !l.starts_with('#')).collect();
+    let expected = format!("social_rpc_limit_refusals_total{{limit=\"{limit}\"}} 1");
+    assert_eq!(samples.join("\n").trim(), expected);
+}
+
 #[tokio::test]
 async fn a_connection_holds_a_bounded_number_of_ports() {
+    let recorder = recorder();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let mut server = server();
     let events = server.get_server_events_sender();
     tokio::spawn(async move { server.run().await });
@@ -289,6 +306,7 @@ async fn a_connection_holds_a_bounded_number_of_ports() {
     }
     let refused = Some((RpcMessageTypes::RemoteErrorResponse, 9));
     assert_eq!(parse_header(&create(9).await), refused);
+    assert_one_refusal(&recorder, "ports");
 
     healthy_client_is_served(&events).await;
     let destroy = DestroyPort {
@@ -309,28 +327,37 @@ impl ServiceClient<MemoryTransport> for Loaded {
 }
 
 /// `Module` with a call that waits for `gate`, counted in `started` and `finished`, and a
-/// stream of the numbers 1 to 3.
+/// stream of the numbers 1 to 3 that waits for `items`. `closed` counts the closed connections.
 #[derive(Clone)]
 struct Gated {
     gate: Arc<Semaphore>,
+    items: Arc<Semaphore>,
     started: Arc<AtomicUsize>,
     finished: Arc<AtomicUsize>,
+    closed: Arc<AtomicUsize>,
 }
 
 impl Gated {
     fn new() -> Self {
         Self {
             gate: Arc::new(Semaphore::new(0)),
+            items: Arc::new(Semaphore::new(0)),
             started: Arc::default(),
             finished: Arc::default(),
+            closed: Arc::default(),
         }
     }
 
     fn serve(&self) -> super::ServerEventsSender<dyn Transport> {
         let mut server = RpcServer::<(), dyn Transport>::create(());
+        let closed = self.closed.clone();
+        server.set_on_transport_closes_handler(move |_, _| {
+            closed.fetch_add(1, Ordering::SeqCst);
+        });
         let state = self.clone();
         server.set_module_registrator_handler(move |port| {
             let mut module = ServiceModuleDefinition::new();
+            let items = state.items.clone();
             let state = state.clone();
             module.add_unary("wait", move |_, _| {
                 let state = state.clone();
@@ -341,8 +368,10 @@ impl Gated {
                     Ok(vec![])
                 })
             });
-            module.add_server_streams("count", |_, _| {
-                Box::pin(async {
+            module.add_server_streams("count", move |_, _| {
+                let items = items.clone();
+                Box::pin(async move {
+                    items.acquire().await.unwrap().forget();
                     let (generator, source) = Generator::create();
                     for number in 1..=3 {
                         let _ = source.r#yield(number.to_string().encode_to_vec()).await;
@@ -371,6 +400,8 @@ async fn connect_loaded(
 
 #[tokio::test]
 async fn calls_past_the_connection_limit_are_refused_and_hold_up_nothing_else() {
+    let recorder = recorder();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let state = Gated::new();
     let events = state.serve();
     let (_client, module) = connect_loaded(&events).await;
@@ -392,7 +423,9 @@ async fn calls_past_the_connection_limit_are_refused_and_hold_up_nothing_else() 
         refused.unwrap(),
         Err(ClientResultError::Remote(error)) if error.error_code == 6
     ));
-    // Each item is sent only after the acknowledgement of the one before it.
+    assert_one_refusal(&recorder, "calls");
+    // The items come only now, each after the acknowledgement of the one before it.
+    state.items.add_permits(1);
     for number in ["1", "2", "3"] {
         let item = tokio::time::timeout(Duration::from_secs(5), stream.next());
         assert_eq!(item.await.unwrap().as_deref(), Some(number));
@@ -417,7 +450,7 @@ async fn a_running_call_finishes_after_its_connection_closes() {
     wait_for(&state.started, 1).await;
     drop(client);
     call.abort();
-    healthy_client_is_served(&events).await;
+    wait_for(&state.closed, 1).await;
     state.gate.add_permits(1);
     wait_for(&state.finished, 1).await;
 }
