@@ -983,6 +983,47 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     .await;
 }
 
+/// With the only blocking thread taken, a request that sets a secret waits
+/// for it to hash the secret.
+#[test]
+fn a_new_secret_is_hashed_on_a_blocking_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let Some(f) = fixture().await else { return };
+        let (world, owner) = (world_name(), Wallet::random());
+        f.names.set(&owner.address, world.label());
+        let request = Case::new(
+            "post",
+            format!("/world/{}/permissions/access", world.display()),
+        )
+        .signed_meta(
+            &owner,
+            &json!({ "type": "shared-secret", "secret": "MySecret" }).to_string(),
+        )
+        .await;
+        let started = std::time::Instant::now();
+        bcrypt::hash("MySecret", bcrypt::DEFAULT_COST).unwrap();
+        let hashing = started.elapsed();
+
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let taken = tokio::task::spawn_blocking(move || held.recv().ok());
+        let mut setting = std::pin::pin!(expect(&f.app, request, 204));
+        assert!(
+            tokio::time::timeout(hashing * 5, &mut setting)
+                .await
+                .is_err(),
+            "the secret was hashed on the async worker"
+        );
+        release.send(()).unwrap();
+        setting.await;
+        taken.await.unwrap();
+    });
+}
+
 /// A mirrored row that stores an owner and carries no "set here" mark
 /// follows a NAME transfer on the next mirror pass: the pass asks for the
 /// holder, records it, drops the previous owner's grants and copies the

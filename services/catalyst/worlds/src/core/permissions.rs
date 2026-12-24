@@ -331,7 +331,11 @@ pub async fn post_permissions(
                 .await?;
         }
         "access" => {
-            let access = access_from_metadata(meta, state.settings.access_caps)?;
+            let (meta, caps) = (meta.clone(), state.settings.access_caps);
+            // The secret's bcrypt hash is CPU-bound: keep it off the async workers.
+            let access = tokio::task::spawn_blocking(move || access_from_metadata(&meta, caps))
+                .await
+                .map_err(|e| ApiError::internal(format!("read access: {e}")))??;
             if let AccessSetting::AllowList { communities, .. } = &access {
                 require_community_member(&state, &auth.signer, communities).await?;
             }
