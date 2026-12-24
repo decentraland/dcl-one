@@ -248,7 +248,6 @@ export function SpringBonesEditor({
             value={null}
             options={addable}
             placeholder={t('item_editor.spring_bones.add')}
-            tone="dark"
             ariaLabel={t('item_editor.spring_bones.add')}
             testId={`${testId}-add`}
             onChange={name => onChange({ ...params, [name]: getDefaultSpringBoneParams() })}

@@ -114,11 +114,6 @@
   }
 }
 
-.validationSpinner {
-  width: 20px;
-  height: 20px;
-}
-
 .headerActions {
   display: flex;
   align-items: center;

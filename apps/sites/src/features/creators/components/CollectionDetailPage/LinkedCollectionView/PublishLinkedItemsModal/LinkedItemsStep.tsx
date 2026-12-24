@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { ChevronLeftIcon, ChevronRightIcon } from '../../../Icons'
 import type { ContractNetwork } from '@dcl/schemas'
+import { Button } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { Collection } from '@/data/lib/creators/collections'
 import type { Item } from '@/data/lib/creators/items'
 import { getMappingLabels } from '@/data/lib/creators/mappings'
-import { Button } from '../../../Button'
 import { Checkbox } from '../../../Checkbox'
 import { CategoryIcon } from '../../../ItemIcons'
 import { ItemFileThumbnail } from '../../../ItemThumbnail'
@@ -99,12 +99,21 @@ export function LinkedItemsStep({
         </p>
       )}
       <ModalFooter className={publishModal.footer}>
-        <Button type="button" variant="secondary" disabled={isSigning} data-testid="publish-back" onClick={onBack}>
-          <ChevronLeftIcon fontSize="small" />
+        <Button
+          variant="outline"
+          size="md"
+          viewport="responsive"
+          leadingIcon={<ChevronLeftIcon />}
+          disabled={isSigning}
+          data-testid="publish-back"
+          onClick={onBack}
+        >
           {t('publish_collection_modal.back')}
         </Button>
         <Button
-          type="button"
+          size="md"
+          viewport="responsive"
+          trailingIcon={<ChevronRightIcon />}
           disabled={!accepted}
           loading={isSigning}
           data-testid="publish-linked-items-confirm"
@@ -115,7 +124,6 @@ export function LinkedItemsStep({
               ? 'publish_linked_modal.items_step.sign'
               : 'publish_collection_modal.items_step.confirm'
           )}
-          <ChevronRightIcon fontSize="small" />
         </Button>
       </ModalFooter>
     </div>

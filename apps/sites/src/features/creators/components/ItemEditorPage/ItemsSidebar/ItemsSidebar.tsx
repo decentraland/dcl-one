@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { BodyShape } from '@dcl/schemas'
-import { Button } from '../../Button'
 import { CollectionStatusPill } from '../../CollectionStatusPill'
 import {
   EmoteIcon,
@@ -28,9 +27,9 @@ import { isLinkedCollection, type Collection, type CollectionDisplayStatus } fro
 import { groupItemsByType, hasRepresentationFor, type EditorMode } from '@/data/lib/creators/itemEditor'
 import { BodyShapeType, ItemType, getItemBodyShapeType, isSmartWearable, type Item } from '@/data/lib/creators/items'
 import { EditorSection } from '../EditorSection'
-import { cx } from '@/data/lib/creators/cx'
 import styles from './ItemsSidebar.module.css'
 import { Link } from 'react-router'
+import { Button, Skeleton } from '@dcl/one-ui'
 
 export type EditorBack = { to: string; label: string }
 
@@ -315,25 +314,26 @@ export function ItemsSidebar({
                   testId={`${testId}-add-items-tooltip`}
                 >
                   <Button
-                    type="button"
-                    variant="secondary"
-                    size="icon"
+                    variant="outline"
+                    iconOnly
+                    size="md"
+                    iconSize={20}
                     aria-label={t('item_editor.sidebar.add_items')}
                     data-testid={`${testId}-add-items`}
                     onClick={onAddItems}
                   >
-                    <AddIcon fontSize="small" />
+                    <AddIcon />
                   </Button>
                 </Tooltip>
               ) : (
                 <Button
-                  type="button"
-                  variant="secondary"
+                  variant="outline"
                   size="md"
+                  viewport="responsive"
+                  leadingIcon={<AddIcon />}
                   data-testid={`${testId}-add-items`}
                   onClick={onAddItems}
                 >
-                  <AddIcon fontSize="small" />
                   {t('item_editor.sidebar.add_items')}
                 </Button>
               )}
@@ -344,7 +344,7 @@ export function ItemsSidebar({
           {isLoading ? (
             <div className={styles.rows} aria-busy="true" data-testid={`${testId}-loading`}>
               {Array.from({ length: 5 }, (_, index) => (
-                <div className={cx(styles.skeletonRow, 'skeleton')} key={index} />
+                <Skeleton className={styles.skeletonRow} key={index} />
               ))}
             </div>
           ) : items.length === 0 ? (

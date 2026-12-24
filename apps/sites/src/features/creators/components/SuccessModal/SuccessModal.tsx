@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
+import { Button } from '@dcl/one-ui'
 import { CheckIcon, OpenInNewIcon } from '../Icons'
 import successArt from '../../assets/sale-success.png'
-import { Button } from '../Button'
 import { Modal } from '../Modal'
 import { useTranslation } from '@/data/lib/creators/intl'
 import styles from './SuccessModal.module.css'
@@ -44,14 +44,25 @@ export function SuccessModal({
         </div>
         <div className={styles.actions}>
           {action && (
-            <Button type="button" variant="secondary" data-testid={action.testId} onClick={action.onClick}>
+            <Button
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              trailingIcon={action.external ? <OpenInNewIcon /> : undefined}
+              data-testid={action.testId}
+              onClick={action.onClick}
+            >
               {action.label}
-              {action.external && <OpenInNewIcon fontSize="small" aria-hidden />}
             </Button>
           )}
-          <Button type="button" data-testid={`${testId}-done`} onClick={onDone}>
+          <Button
+            size="md"
+            viewport="responsive"
+            trailingIcon={<CheckIcon />}
+            data-testid={`${testId}-done`}
+            onClick={onDone}
+          >
             {t('success_modal.done')}
-            <CheckIcon fontSize="small" />
           </Button>
         </div>
       </div>

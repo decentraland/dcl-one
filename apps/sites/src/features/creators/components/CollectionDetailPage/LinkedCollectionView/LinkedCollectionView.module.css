@@ -40,25 +40,6 @@
   color: var(--dcl-neutrals-snow);
 }
 
-.copyButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  margin: -10px -10px -10px 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: inherit;
-  cursor: pointer;
-
-  &:hover,
-  &:focus-visible {
-    background: var(--dcl-transparencies-white-10);
-  }
-}
-
 .banner {
   display: flex;
   align-items: center;
@@ -241,21 +222,5 @@
 
   @media (max-width: 900px) {
     flex: 1 1 100%;
-  }
-}
-
-.statusRetry {
-  min-height: 44px;
-  padding: 0 8px;
-  border: 0;
-  background: none;
-  color: var(--dcl-neutrals-snow);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.6;
-    cursor: progress;
   }
 }

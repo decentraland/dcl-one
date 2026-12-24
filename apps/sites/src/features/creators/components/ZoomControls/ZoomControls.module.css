@@ -5,32 +5,6 @@
     right: 12px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-  }
-
-  .zoomButton {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    border: 1px solid var(--editor-line);
-    background: var(--editor-surface);
-    color: var(--dcl-neutrals-white);
-    cursor: pointer;
-
-    &:first-of-type {
-      border-radius: var(--dcl-radius-sm) var(--dcl-radius-sm) 0 0;
-    }
-    &:last-of-type {
-      border-radius: 0 0 var(--dcl-radius-sm) var(--dcl-radius-sm);
-    }
-    &:hover:not(:disabled) {
-      background: var(--editor-surface-hover);
-    }
-    &:disabled {
-      opacity: 0.4;
-      cursor: default;
-    }
+    gap: 4px;
   }
 }

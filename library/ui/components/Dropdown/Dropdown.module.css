@@ -157,6 +157,77 @@
     overflow-wrap: anywhere;
   }
 
+  /* Not in Figma: an option's icon, note and group line, which the creators' category and rarity choices show. */
+  .visual {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    font-size: 24px;
+  }
+
+  .visual > * {
+    max-width: 100%;
+    max-height: 100%;
+  }
+
+  .value:has(> .visual) {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-8);
+  }
+
+  .text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .option:has(> .visual) {
+    justify-content: flex-start;
+    gap: var(--dcl-space-8);
+  }
+
+  .trailing {
+    flex: none;
+    margin-inline-start: auto;
+    font-size: var(--dcl-font-size-body-sm);
+    opacity: 0.7;
+  }
+
+  .option[data-divider] {
+    position: relative;
+    margin-top: 9px;
+  }
+
+  .option[data-divider]::before {
+    content: '';
+    position: absolute;
+    inset: -5px 0 auto;
+    height: 1px;
+    background: currentColor;
+    opacity: 0.2;
+  }
+
+  /* A portaled list's stand-in for its trigger, set over it by the script. It takes no pointer; its list does. */
+  .root.frame {
+    position: fixed;
+    z-index: 1;
+    display: block;
+    max-width: none;
+    pointer-events: none;
+  }
+
+  /* Over the creators pages' own overlays (= their --creators-z-tooltip). */
+  .frame[data-page] {
+    z-index: 10010;
+  }
+
+  .frame > .list {
+    pointer-events: auto;
+  }
+
   .check {
     flex: none;
     overflow: visible;
@@ -241,8 +312,22 @@
     }
   }
 
-  .root[data-variant='dark'] .value[data-placeholder] {
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .value[data-placeholder] {
     color: var(--dcl-text-secondary);
+  }
+
+  /* Not in Figma: only the chosen option's icon and the chevron, inside another field. */
+  .root[data-icon-only] {
+    flex: none;
+    width: auto;
+  }
+
+  .root[data-icon-only] .control {
+    gap: var(--dcl-space-4);
+    height: 32px;
+    padding: 0 var(--dcl-space-4);
+    border: 0;
+    border-radius: var(--dcl-radius-sm);
   }
 
   .caret {

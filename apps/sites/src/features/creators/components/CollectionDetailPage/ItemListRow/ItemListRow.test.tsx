@@ -307,7 +307,7 @@ describe('ItemListRow', () => {
     await userEvent.click(screen.getByTestId('item-row-edit-name'))
     const input = screen.getByTestId('item-row-name-input')
     await userEvent.type(input, ': the sequel{Enter}')
-    expect(input).toHaveAttribute('data-invalid')
+    expect(input).toBeInvalid()
     expect(screen.getByTestId('item-row-name-save')).toBeDisabled()
     expect(onRename).not.toHaveBeenCalled()
 

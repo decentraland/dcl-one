@@ -38,7 +38,7 @@ describe('MultiSelect', () => {
   it('counts the picks beyond the first on the compact trigger', () => {
     renderSelect(['to_review', 'approved', 'rejected'], 'compact')
     expect(screen.getByTestId('status')).toHaveTextContent('To review +2')
-    expect(screen.getByTestId('status')).toHaveAttribute('aria-label', 'Status: To review +2')
+    expect(screen.getByRole('combobox', { name: 'Status' })).toBe(screen.getByTestId('status'))
   })
 
   it('shows the placeholder with nothing picked', () => {

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { InfoOutlinedIcon as InfoIcon, ReportProblemOutlinedIcon as ErrorIcon } from '../../Icons'
 import reviewArt from '../../../assets/publish-success.png'
 import limitArt from '../../../assets/review-limit.png'
-import { Button } from '../../Button'
 import { ConfirmModal } from '../../ConfirmModal'
 import { Modal, ModalFooter } from '../../Modal'
 import { NoteField } from '../../NoteField'
@@ -213,15 +213,16 @@ export function AutomatedIssuesModal({ results, onRequestReview, onClose }: Issu
         <ModalFooter className={issues.footer} data-single={onRequestReview ? undefined : ''}>
           {onRequestReview && (
             <Button
-              type="button"
-              variant="secondary"
+              variant="outline"
+              size="md"
+              viewport="responsive"
               data-testid="automated-issues-request-review"
               onClick={onRequestReview}
             >
               {t('review_flow.issues.request')}
             </Button>
           )}
-          <Button type="button" variant="primary" data-testid="automated-issues-back" onClick={onClose}>
+          <Button size="md" viewport="responsive" data-testid="automated-issues-back" onClick={onClose}>
             {t('review_flow.issues.back')}
           </Button>
         </ModalFooter>

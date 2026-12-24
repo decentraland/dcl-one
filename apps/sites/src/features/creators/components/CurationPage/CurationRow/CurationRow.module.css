@@ -196,42 +196,6 @@
   font-weight: 400;
 }
 
-.iconAction {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  margin: -10px -10px -10px 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--dcl-neutrals-white);
-
-  &:hover,
-  &:focus-visible {
-    background: var(--dcl-transparencies-white-10);
-  }
-}
-
-.textAction {
-  min-height: 44px;
-  padding: 0 8px;
-  border: 0;
-  background: transparent;
-  color: var(--dcl-neutrals-white);
-  font-size: 14px;
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  white-space: nowrap;
-
-  @media not all and (max-width: 991px) {
-    /* Flush with the column's right edge despite the button's own padding. */
-    margin-right: -8px;
-  }
-}
-
 /* Shares TextAction's look; on cards its tap area overhangs the line instead of making the row taller. */
 .forumLink {
   @media not all and (max-width: 991px) {

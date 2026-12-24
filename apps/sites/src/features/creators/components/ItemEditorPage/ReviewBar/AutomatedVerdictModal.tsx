@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Alert } from '@dcl/one-ui'
 import { ItemFileImage } from '../../ItemThumbnail'
 import { useIntl } from '@/data/lib/creators/intl'
 import {
@@ -59,30 +60,26 @@ export function AutomatedVerdictModal({ verdict, requestedByCreator = false, ite
       testId="automated-verdict-modal"
     >
       <div className={styles.body}>
-        <div className={styles.banner} data-outcome={outcome} data-testid="automated-verdict-headline">
-          <p className={styles.bannerLine}>
-            {outcome === 'passed' ? (
-              <PassedIcon aria-hidden />
-            ) : outcome === 'rejected' ? (
-              <IssuesIcon aria-hidden />
-            ) : (
-              <UncheckedIcon aria-hidden />
-            )}
-            <span>
-              {outcome === 'passed'
-                ? t('automated_verdict.banner_passed')
-                : outcome === 'rejected'
-                  ? t('automated_verdict.banner_issues', { failed: countFailedItems(results), total: results.length })
-                  : t('automated_verdict.status_unsupported')}
-            </span>
-            <span className={styles.time}>{formatTimeAgo(verdict.createdAt, intl.locale)}</span>
-          </p>
+        <Alert
+          tone={outcome === 'passed' ? 'success' : outcome === 'rejected' ? 'error' : 'warning'}
+          role="status"
+          title={
+            outcome === 'passed'
+              ? t('automated_verdict.banner_passed')
+              : outcome === 'rejected'
+                ? t('automated_verdict.banner_issues', { failed: countFailedItems(results), total: results.length })
+                : t('automated_verdict.status_unsupported')
+          }
+          data-outcome={outcome}
+          data-testid="automated-verdict-headline"
+        >
+          {formatTimeAgo(verdict.createdAt, intl.locale)}
           {requestedByCreator && (
-            <p className={styles.reason} data-testid="automated-verdict-reason">
+            <span className={styles.reason} data-testid="automated-verdict-reason">
               {t('automated_verdict.reason_requested')}
-            </p>
+            </span>
           )}
-        </div>
+        </Alert>
         <div className={styles.items} data-testid="automated-verdict-items">
           {flat ? (
             results.map(row)

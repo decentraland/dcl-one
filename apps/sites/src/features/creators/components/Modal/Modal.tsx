@@ -1,52 +1,10 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { OverlayLayer, useMobileDialogMotion, useOverlayLayer } from '@dcl/one-ui'
-import { portalRoot } from '../../portalRoot'
-import { CloseIcon } from '../Icons'
+import { useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from 'react'
+import { CloseButton, useModalDismiss } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
 import { cx } from '@/data/lib/creators/cx'
+import { ModalOverlay } from './ModalOverlay'
 import styles from './Modal.module.css'
-
-// Refcounted scroll lock: modals can stack (add-items + its confirm dialogs), and a
-// last-writer-wins restore would leave the page locked after closing both. The lock goes on <html>:
-// with `overflow-x: clip` on the root, a body overflow no longer propagates to the viewport.
-// `savedOverflow` is captured only when the first modal opens: nothing else touches the root
-// overflow while a modal is up, so a value set mid-stack would be clobbered on release.
-let scrollLocks = 0
-let savedOverflow = ''
-
-// Every modal listens on the document, so without a notion of "topmost" a parent would treat focus
-// inside a stacked child as "outside" and drag it back on every Tab. Topmost is the deepest dialog
-// in the React tree (nesting depth via context) and, among equals, the latest mounted; neither
-// depends on effect order, which runs children before parents.
-type OpenDialog = { element: HTMLElement; depth: number; order: number }
-const openDialogs: OpenDialog[] = []
-let mountCounter = 0
-const ModalDepthContext = createContext(0)
-
-function topmostDialog(): HTMLElement | undefined {
-  return openDialogs.reduce<OpenDialog | undefined>(
-    (top, entry) =>
-      !top || entry.depth > top.depth || (entry.depth === top.depth && entry.order > top.order) ? entry : top,
-    undefined
-  )?.element
-}
-
-function acquireScrollLock() {
-  if (scrollLocks === 0) {
-    savedOverflow = document.documentElement.style.overflow
-    document.documentElement.style.overflow = 'hidden'
-  }
-  scrollLocks++
-}
-
-function releaseScrollLock() {
-  scrollLocks--
-  if (scrollLocks === 0) {
-    document.documentElement.style.overflow = savedOverflow
-  }
-}
 
 type Props = {
   title: string
@@ -91,71 +49,12 @@ export function Modal({
   stepKey,
   testId = 'modal'
 }: Props) {
-  const dialogRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const leave = useMobileDialogMotion(dialogRef, true, closeDisabled)
-  const dismiss = () => leave(onClose)
-  const depth = useContext(ModalDepthContext)
-  // The tips inside draw into the scrim, above the page; Escape closes an open one before the dialog.
-  const [scrim, setScrim] = useState<HTMLDivElement | null>(null)
-  const { layer, dismissTop } = useOverlayLayer(scrim)
-
-  // Latest-value refs so the document-level listeners never rebind mid-interaction.
-  const closeRef = useRef(onClose)
-  closeRef.current = dismiss
-  const closeDisabledRef = useRef(closeDisabled)
-  closeDisabledRef.current = closeDisabled
 
   useEffect(() => {
-    const dialog = dialogRef.current
-    const entry: OpenDialog | null = dialog ? { element: dialog, depth, order: ++mountCounter } : null
-    if (entry) openDialogs.push(entry)
-    dialog?.focus()
-
     track('bd_modal_opened', { name: testId })
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (topmostDialog() !== dialog) return
-      if (event.key === 'Escape') {
-        if (dismissTop()) event.preventDefault()
-        else if (!closeDisabledRef.current) closeRef.current()
-        return
-      }
-
-      // aria-modal alone doesn't stop Tab from reaching the page behind the scrim.
-      if (event.key !== 'Tab' || !dialogRef.current) return
-      const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      )
-      if (focusables.length === 0) {
-        event.preventDefault()
-        return
-      }
-      const first = focusables[0]
-      const last = focusables[focusables.length - 1]
-      const active = document.activeElement
-      const isInside = dialogRef.current.contains(active)
-      if (event.shiftKey && (active === first || !isInside)) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && (active === last || !isInside)) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
-
-    // The page must not scroll behind the scrim.
-    acquireScrollLock()
-
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      if (entry) openDialogs.splice(openDialogs.indexOf(entry), 1)
-      releaseScrollLock()
-      // Hand focus back to the dialog underneath, if any.
-      topmostDialog()?.focus()
-      track('bd_modal_closed', { name: testId })
-    }
+    return () => track('bd_modal_closed', { name: testId })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -164,59 +63,64 @@ export function Modal({
     if (bodyRef.current) bodyRef.current.scrollTop = 0
   }, [stepKey])
 
-  const { t } = useTranslation()
+  const closeButton = <ModalCloseButton disabled={closeDisabled} testId={`${testId}-close`} />
 
-  const closeButton = (
-    <button
-      className={styles.closeButton}
-      type="button"
-      aria-label={t('modal.close')}
-      data-testid={`${testId}-close`}
-      disabled={closeDisabled}
-      onClick={dismiss}
+  return (
+    <ModalOverlay
+      title={title}
+      onClose={onClose}
+      closeDisabled={closeDisabled}
+      panelRef={panelRef}
+      scrimTestId={`${testId}-scrim`}
     >
-      <CloseIcon fontSize="small" />
-    </button>
-  )
-
-  return createPortal(
-    <div
-      className={styles.scrim}
-      ref={setScrim}
-      data-testid={`${testId}-scrim`}
-      onClick={() => !closeDisabled && dismiss()}
-    >
-      <OverlayLayer layer={layer}>
-        <div
-          className={styles.dialog}
-          ref={dialogRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label={title}
-          tabIndex={-1}
-          data-testid={testId}
-          data-size={size}
-          data-compact={compact || undefined}
-          data-flush={flush || undefined}
-          data-steps={steps != null || undefined}
-          data-flat={flat || steps != null || undefined}
-          onClick={event => event.stopPropagation()}
-        >
-          {!hideTitle && (
-            <div className={styles.titleBar}>
-              <h2 className={styles.title}>{title}</h2>
-              {!hideClose && closeButton}
-            </div>
-          )}
-          {hideTitle && showClose && <div className={styles.floatingClose}>{closeButton}</div>}
-          {steps != null && <div className={styles.steps}>{steps}</div>}
-          <div className={styles.body} ref={bodyRef} data-titleless={hideTitle || undefined}>
-            <ModalDepthContext.Provider value={depth + 1}>{children}</ModalDepthContext.Provider>
+      <div
+        className={styles.dialog}
+        ref={panelRef}
+        tabIndex={-1}
+        data-testid={testId}
+        data-size={size}
+        data-compact={compact || undefined}
+        data-flush={flush || undefined}
+        data-steps={steps != null || undefined}
+        data-flat={flat || steps != null || undefined}
+      >
+        {!hideTitle && (
+          <div className={styles.titleBar}>
+            <ModalTitle>{title}</ModalTitle>
+            {!hideClose && closeButton}
           </div>
+        )}
+        {hideTitle && showClose && <div className={styles.floatingClose}>{closeButton}</div>}
+        {steps != null && <div className={styles.steps}>{steps}</div>}
+        <div className={styles.body} ref={bodyRef} data-titleless={hideTitle || undefined}>
+          {children}
         </div>
-      </OverlayLayer>
-    </div>,
-    portalRoot()
+      </div>
+    </ModalOverlay>
+  )
+}
+
+/** A panel's visible title. The dialog's own heading, out of view, is the one that is read. */
+export function ModalTitle({ children }: { children: ReactNode }) {
+  return (
+    <span className={styles.title} aria-hidden>
+      {children}
+    </span>
+  )
+}
+
+/** Closes the dialog it is drawn in, as Escape and the scrim do. */
+export function ModalCloseButton({ disabled, testId }: { disabled?: boolean; testId?: string }) {
+  const { t } = useTranslation()
+  const dismiss = useModalDismiss()
+  return (
+    <CloseButton
+      variant="thick"
+      aria-label={t('modal.close')}
+      disabled={disabled}
+      data-testid={testId}
+      onClick={dismiss}
+    />
   )
 }
 

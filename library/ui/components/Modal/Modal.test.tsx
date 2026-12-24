@@ -8,7 +8,7 @@ import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Modal } from './Modal'
+import { Modal, useModalDismiss } from './Modal'
 
 // jsdom has no modal dialogs: opening and closing only toggle `open`, so the dialog's role shows.
 const showModal = vi.fn(function (this: HTMLDialogElement) {
@@ -1014,6 +1014,29 @@ describe('when the layout is bare (the Play host shell dialog)', () => {
     pressBackdrop(dialog)
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('lets what its children draw dismiss it, but not while it may not be dismissed', () => {
+    const onClose = vi.fn()
+    const Done = () => (
+      <button type="button" onClick={useModalDismiss()}>
+        Done
+      </button>
+    )
+    const { rerender } = render(
+      <Modal layout="bare" title="Publish" onClose={onClose} dismissible={false}>
+        <Done />
+      </Modal>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).not.toHaveBeenCalled()
+    rerender(
+      <Modal layout="bare" title="Publish" onClose={onClose}>
+        <Done />
+      </Modal>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(onClose).toHaveBeenCalledOnce()
   })
 

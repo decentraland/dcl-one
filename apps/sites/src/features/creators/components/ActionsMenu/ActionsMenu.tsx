@@ -1,7 +1,5 @@
-import type { ForwardedRef } from 'react'
-import { KebabMenu, type ContextMenuItem } from '@dcl/one-ui'
+import { Button, KebabMenu, type ContextMenuItem } from '@dcl/one-ui'
 import { portalRoot } from '../../portalRoot'
-import { Button } from '../Button'
 import { MoreHorizIcon } from '../Icons'
 import styles from './ActionsMenu.module.css'
 
@@ -30,17 +28,15 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
       trigger={trigger => (
         <Button
           {...trigger}
-          // The creators Button types its ref as any element's; the KebabMenu reads a button.
-          ref={trigger.ref as ForwardedRef<Element>}
-          type="button"
+          iconOnly
+          variant={variant === 'row' && tone === 'dark' ? 'outline' : 'secondary'}
+          size={variant === 'row' ? 'sm' : 'md'}
+          iconSize={variant === 'row' ? 20 : 24}
           className={styles.trigger}
-          variant={variant === 'row' && tone === 'dark' ? 'secondary' : 'glass'}
-          size="icon"
           data-compact={variant === 'row' || undefined}
-          data-tone={tone}
           data-testid={testId}
         >
-          <MoreHorizIcon fontSize={variant === 'row' ? 'small' : 'medium'} />
+          <MoreHorizIcon />
         </Button>
       )}
       items={close =>

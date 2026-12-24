@@ -126,10 +126,6 @@
   &:last-of-type {
     margin-bottom: 12px;
   }
-
-  & [role="combobox"] {
-    height: 46px;
-  }
 }
 
 .sectionHeader {
@@ -260,44 +256,6 @@
   &[data-invalid] {
     border-color: var(--dcl-system-red);
   }
-}
-
-.textArea {
-  min-height: 88px;
-  resize: none;
-
-  width: 100%;
-  padding: 0 12px;
-  border: 1px solid var(--editor-line);
-  border-radius: var(--dcl-radius-xs);
-  background: var(--editor-bg);
-  color: var(--dcl-neutrals-white);
-  font: inherit;
-  font-size: 16px;
-  line-height: 24px;
-
-  &::placeholder {
-    color: var(--editor-label);
-  }
-
-  &:focus {
-    outline: 0;
-    border-color: var(--editor-label);
-  }
-
-  &:disabled {
-    opacity: 0.6;
-  }
-
-  &[data-invalid] {
-    border-color: var(--dcl-system-red);
-  }
-}
-
-.charCount {
-  font-size: 11px;
-  color: var(--editor-label);
-  margin-left: auto;
 }
 
 .errorText {

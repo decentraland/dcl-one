@@ -1,9 +1,8 @@
 import { useMemo, type ReactNode } from 'react'
 import { ItemThumbnail } from '../ItemThumbnail'
-import { Tag } from '@dcl/one-ui'
+import { Tag, Skeleton, Alert } from '@dcl/one-ui'
 import {
   CameraAltIcon as CameraIcon,
-  ReportProblemOutlinedIcon as WarningIcon,
   SentimentSatisfiedAltIcon as SmileIcon
 } from '../Icons'
 import { RequiredPermissions } from '../RequiredPermissions'
@@ -13,7 +12,6 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import { THUMBNAIL_PATH, hasFacialExpressions } from '@/data/lib/creators/itemFiles'
 import { ItemType } from '@/data/lib/creators/items'
 import { isThumbnailGenerating, type PreviewDraft } from '@/data/lib/creators/draftPreview'
-import { cx } from '@/data/lib/creators/cx'
 import styles from './ItemDraftModal.module.css'
 
 type Props = {
@@ -121,7 +119,7 @@ export function DraftPreviewPane({ draft, thumbnailLocked = false, onOpenThumbna
         ))}
         {!metrics &&
           [0, 1, 2].map(i => (
-            <span className={cx(styles.metricSkeleton, 'skeleton')} key={i} data-testid="draft-metrics-loading" />
+            <Skeleton className={styles.metricSkeleton} key={i} data-testid="draft-metrics-loading" />
           ))}
       </div>
       {isSmart && <RequiredPermissions permissions={draft.requiredPermissions} testId="draft-permissions" />}
@@ -129,10 +127,9 @@ export function DraftPreviewPane({ draft, thumbnailLocked = false, onOpenThumbna
       {warnings.length > 0 && (
         <div className={styles.warningsList} data-testid="draft-warnings">
           {warnings.map(warning => (
-            <div className={styles.warningCard} key={warning.key}>
-              <WarningIcon />
+            <Alert tone="warning" key={warning.key}>
               {warning.text}
-            </div>
+            </Alert>
           ))}
         </div>
       )}

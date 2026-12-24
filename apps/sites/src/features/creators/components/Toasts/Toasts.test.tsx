@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import '@/data/lib/creators/test/setup'
-import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { useNotifications } from '@/data/lib/creators/notifications'
+import { Modal } from '../Modal'
 import { Toasts } from './Toasts'
 
 beforeEach(() => {
@@ -31,8 +32,42 @@ describe('Toasts', () => {
 
     const cards = screen.getAllByTestId('toast')
     expect(cards.map(card => card.getAttribute('data-type'))).toEqual(['success', 'error', 'warn', 'info', null])
-    expect(screen.getAllByTestId('toast-icon')).toHaveLength(4)
-    expect(screen.getByText('Failed')).toHaveAttribute('role', 'alert')
+    expect(cards.map(card => [...card.querySelectorAll('svg')].some(icon => !icon.closest('button')))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false
+    ])
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed')
+  })
+
+  it('moves into a dialog that opens and out again, with the toast keeping its time', () => {
+    vi.useFakeTimers()
+    try {
+      useNotifications.getState().showToast('Saved', { durationMs: 5000 })
+      const page = (dialog: boolean) => (
+        <TranslationProvider>
+          <Toasts />
+          {dialog && (
+            <Modal title="Sell" onClose={() => {}} testId="sell">
+              <p>Price</p>
+            </Modal>
+          )}
+        </TranslationProvider>
+      )
+      const { rerender } = render(page(false))
+      const toast = screen.getByTestId('toast')
+      act(() => void vi.advanceTimersByTime(3000))
+      rerender(page(true))
+      expect(screen.getByRole('dialog')).toContainElement(toast)
+      rerender(page(false))
+      expect(screen.getByTestId('toast')).toBe(toast)
+      act(() => void vi.advanceTimersByTime(2100))
+      expect(screen.queryByTestId('toast')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('dismisses a toast from its close button', async () => {

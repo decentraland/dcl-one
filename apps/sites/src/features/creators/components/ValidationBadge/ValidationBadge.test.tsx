@@ -60,7 +60,7 @@ describe('ValidationBadge', () => {
       { wrapper: TranslationProvider }
     )
     await userEvent.click(screen.getByTestId('validation-badge'))
-    expect(screen.getByTestId('item-thumbnail').style.backgroundImage).not.toBe('')
+    expect(screen.getByTestId('item-thumbnail').querySelector('[data-rarity="legendary"]')).not.toBeNull()
   })
 
   it('marks issues found in only one body shape model', async () => {

@@ -5,23 +5,6 @@
   min-width: 0;
 }
 
-.face {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--color-glass-hover);
-}
-
-.faceFallback {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--dcl-gradient-amethyst);
-}
-
 .name {
   min-width: 0;
   overflow: hidden;

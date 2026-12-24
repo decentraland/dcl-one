@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react'
+import { createContext, Fragment, useContext, useEffect, useId, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
@@ -61,6 +61,7 @@ type FramedLayout =
   'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
 
 type FramedParts = {
+  panelRef?: never
   /**
    * `gallery` fills the screen on a phone and is a centered media surface on a desktop. `drawer`
    * is a side panel at the right edge, full height and up to 360px wide (85% of a phone), its
@@ -158,6 +159,11 @@ type BareProps = {
    * It fades in as it opens, except under reduced motion.
    */
   layout: 'bare'
+  /**
+   * The panel the children draw. On a phone it slides in and out alone, over a scrim that stays still; without it the
+   * whole dialog slides.
+   */
+  panelRef?: RefObject<HTMLElement | null>
   pageContent?: never
   titleHidden?: never
   description?: never
@@ -200,6 +206,16 @@ function orderedPair(
   return mainFirst ? pair.reverse() : pair
 }
 const nativeDialogs = new Set<HTMLDialogElement>()
+
+const ModalDismissContext = createContext<() => void>(() => {})
+
+/**
+ * Closes the shared Modal this renders inside as its own close button does: with its exit motion, and not at all while
+ * it may not be dismissed. For the scrim and the close button a `bare` dialog's children draw.
+ */
+export function useModalDismiss(): () => void {
+  return useContext(ModalDismissContext)
+}
 
 // Nested dialogs can unmount in either order. Only the first lock owns the original page styles.
 const scrollLocks = new WeakMap<
@@ -293,6 +309,7 @@ export function Modal({
   initialFocusRef,
   quietFocus = false,
   variant,
+  panelRef,
   className,
   onKeyDown,
   'aria-describedby': describedBy,
@@ -439,7 +456,7 @@ export function Modal({
     return () => document.removeEventListener('keydown', dismissFromOutside)
   }, [dialog, open, dismissOverlay, inPage])
 
-  const leave = useMobileDialogMotion(dialog, open, !dismissible)
+  const leave = useMobileDialogMotion(panelRef ?? dialog, open, !dismissible)
   const mobileBackProps = {
     ref: mobileBackRef,
     viewport: 'mobile' as const,
@@ -535,36 +552,19 @@ export function Modal({
       }}
     >
       <ModalPortalContext.Provider value={modal}>
-        <InsideModalProvider value>
-          {desktopCoverClose ? heading : null}
-          {titled ? (
-            <div className={styles.titleBar}>
-              {hasSubtitle ? (
-                <div className={styles.titleGroup}>
-                  {heading}
-                  <div className={styles.subtitle}>{subtitle}</div>
-                </div>
-              ) : (
-                heading
-              )}
-              {closeButton ? (
-                <CloseButton
-                  variant="thick"
-                  aria-label={closeLabel}
-                  onClick={dismiss}
-                  disabled={!dismissible}
-                />
-              ) : null}
-            </div>
-          ) : purchase ? (
-            <div className={styles.purchaseHeader}>
-              <div className={styles.titleRow}>
-                {titleIcon != null ? (
-                  <span className={styles.titleIcon} aria-hidden="true">
-                    {titleIcon}
-                  </span>
-                ) : null}
-                {heading}
+        <ModalDismissContext.Provider value={dismiss}>
+          <InsideModalProvider value>
+            {desktopCoverClose ? heading : null}
+            {titled ? (
+              <div className={styles.titleBar}>
+                {hasSubtitle ? (
+                  <div className={styles.titleGroup}>
+                    {heading}
+                    <div className={styles.subtitle}>{subtitle}</div>
+                  </div>
+                ) : (
+                  heading
+                )}
                 {closeButton ? (
                   <CloseButton
                     variant="thick"
@@ -574,62 +574,81 @@ export function Modal({
                   />
                 ) : null}
               </div>
-              {hasSubtitle ? <div className={styles.subtitle}>{subtitle}</div> : null}
-            </div>
-          ) : closeButton && !bare ? (
-            <CloseButton
-              {...(detailed
-                ? ({
-                    variant: 'filled',
-                    appearance: desktopCoverClose ? 'desktop-cover' : undefined
-                  } as const)
-                : layout === 'sheet'
-                  ? ({ variant: 'thick', size: 'lg' } as const)
-                  : layout === 'message'
-                    ? ({ variant: 'thick' } as const)
-                    : ({ variant: 'plain' } as const))}
-              className={styles.close}
-              aria-label={closeLabel}
-              onClick={dismiss}
-              disabled={!dismissible}
-            />
-          ) : null}
-          {layout === 'detail' && mobileBackLabel && closeButton ? (
-            showMobileBackLabel ? (
-              <TextArrow as="button" arrow="start" label={mobileBackLabel} {...mobileBackProps} />
-            ) : (
-              <NavArrow
-                direction="left"
-                appearance="none"
-                aria-label={mobileBackLabel}
-                {...mobileBackProps}
+            ) : purchase ? (
+              <div className={styles.purchaseHeader}>
+                <div className={styles.titleRow}>
+                  {titleIcon != null ? (
+                    <span className={styles.titleIcon} aria-hidden="true">
+                      {titleIcon}
+                    </span>
+                  ) : null}
+                  {heading}
+                  {closeButton ? (
+                    <CloseButton
+                      variant="thick"
+                      aria-label={closeLabel}
+                      onClick={dismiss}
+                      disabled={!dismissible}
+                    />
+                  ) : null}
+                </div>
+                {hasSubtitle ? <div className={styles.subtitle}>{subtitle}</div> : null}
+              </div>
+            ) : closeButton && !bare ? (
+              <CloseButton
+                {...(detailed
+                  ? ({
+                      variant: 'filled',
+                      appearance: desktopCoverClose ? 'desktop-cover' : undefined
+                    } as const)
+                  : layout === 'sheet'
+                    ? ({ variant: 'thick', size: 'lg' } as const)
+                    : layout === 'message'
+                      ? ({ variant: 'thick' } as const)
+                      : ({ variant: 'plain' } as const))}
+                className={styles.close}
+                aria-label={closeLabel}
+                onClick={dismiss}
+                disabled={!dismissible}
               />
-            )
-          ) : null}
-          {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
-          {detailed && !desktopCoverClose ? heading : null}
-          {image != null ? <div className={styles.image}>{image}</div> : null}
-          <div className={styles.body}>
-            {(detailed || titled || purchase) && description == null ? null : (
-              <div className={styles.text}>
-                {detailed || titled || purchase ? null : heading}
-                {description != null ? (
-                  <div id={descriptionId} className={styles.description}>
-                    {description}
-                  </div>
-                ) : null}
-              </div>
-            )}
-            {children != null ? <div className={styles.content}>{children}</div> : null}
-            {checkbox ? (
-              <div className={styles.checkbox}>
-                <CheckboxLabel {...checkbox} />
-              </div>
             ) : null}
-            {titled ? actionRow : null}
-          </div>
-          {titled ? null : actionRow}
-        </InsideModalProvider>
+            {layout === 'detail' && mobileBackLabel && closeButton ? (
+              showMobileBackLabel ? (
+                <TextArrow as="button" arrow="start" label={mobileBackLabel} {...mobileBackProps} />
+              ) : (
+                <NavArrow
+                  direction="left"
+                  appearance="none"
+                  aria-label={mobileBackLabel}
+                  {...mobileBackProps}
+                />
+              )
+            ) : null}
+            {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
+            {detailed && !desktopCoverClose ? heading : null}
+            {image != null ? <div className={styles.image}>{image}</div> : null}
+            <div className={styles.body}>
+              {(detailed || titled || purchase) && description == null ? null : (
+                <div className={styles.text}>
+                  {detailed || titled || purchase ? null : heading}
+                  {description != null ? (
+                    <div id={descriptionId} className={styles.description}>
+                      {description}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              {children != null ? <div className={styles.content}>{children}</div> : null}
+              {checkbox ? (
+                <div className={styles.checkbox}>
+                  <CheckboxLabel {...checkbox} />
+                </div>
+              ) : null}
+              {titled ? actionRow : null}
+            </div>
+            {titled ? null : actionRow}
+          </InsideModalProvider>
+        </ModalDismissContext.Provider>
       </ModalPortalContext.Provider>
     </dialog>
   )

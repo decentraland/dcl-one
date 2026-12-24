@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { Alert, Button } from '@dcl/one-ui'
 import errorArt from '../../../assets/modal-error.png'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -19,8 +20,6 @@ import { ConfirmModal } from '../../ConfirmModal'
 import { PendingModal } from '../../PendingModal'
 import { SuccessModal } from '../../SuccessModal'
 import { CreatorSaleModal, type SaleTerms } from '../CreatorSaleModal'
-import sell from '../SellItemFlow/SellItemModal.module.css'
-import styles from './DiscountFlow.module.css'
 
 type View = 'form' | 'settling' | 'success' | 'error' | 'unconfirmed'
 
@@ -164,27 +163,20 @@ export function DiscountFlow({ collection, session, sale, onClose }: Props) {
           testId="discount-unconfirmed-modal"
         >
           {unconfirmed && (
-            <div className={sell.note} data-testid="discount-unconfirmed-terms">
-              <p>
-                {t('collection_discount.unconfirmed.terms', {
-                  pct: discountPct(unconfirmed.payload),
-                  date: intl.formatDate(unconfirmed.payload.checks.expiration, { month: 'short', day: 'numeric' })
-                })}{' '}
-                <button
-                  className={styles.textButton}
-                  type="button"
-                  data-testid="discount-unconfirmed-discard"
-                  onClick={discardUnconfirmed}
-                >
-                  {t('collection_discount.unconfirmed.discard')}
-                </button>{' '}
-                {t(
-                  social
-                    ? 'collection_discount.unconfirmed.discard_hint_social'
-                    : 'collection_discount.unconfirmed.discard_hint'
-                )}
-              </p>
-            </div>
+            <Alert data-testid="discount-unconfirmed-terms">
+              {t('collection_discount.unconfirmed.terms', {
+                pct: discountPct(unconfirmed.payload),
+                date: intl.formatDate(unconfirmed.payload.checks.expiration, { month: 'short', day: 'numeric' })
+              })}{' '}
+              <Button variant="text" size="sm" data-testid="discount-unconfirmed-discard" onClick={discardUnconfirmed}>
+                {t('collection_discount.unconfirmed.discard')}
+              </Button>{' '}
+              {t(
+                social
+                  ? 'collection_discount.unconfirmed.discard_hint_social'
+                  : 'collection_discount.unconfirmed.discard_hint'
+              )}
+            </Alert>
           )}
         </ConfirmModal>
       )

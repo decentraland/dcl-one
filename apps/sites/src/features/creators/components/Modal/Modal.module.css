@@ -1,7 +1,10 @@
+.overlay {
+  font-family: var(--creators-font);
+}
+
 .scrim {
   position: fixed;
   inset: 0;
-  z-index: var(--creators-z-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -103,26 +106,6 @@
 
   [data-flat] & {
     line-height: 1.25;
-  }
-}
-
-.closeButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  background: none;
-  color: var(--dcl-neutrals-white);
-
-  &:hover {
-    background: var(--dcl-transparencies-white-10);
-  }
-  &:disabled {
-    opacity: 0.4;
-    cursor: default;
   }
 }
 

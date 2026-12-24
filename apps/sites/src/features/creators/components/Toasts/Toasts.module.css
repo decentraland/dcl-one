@@ -11,58 +11,18 @@
   width: max-content;
   max-width: min(450px, calc(100vw - 48px));
 
-  body[data-fullscreen] & {
+  body[data-fullscreen] &,
+  dialog & {
     top: 16px;
   }
 }
 
-.toastCard {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px;
-  border-radius: var(--dcl-radius-lg);
-  background: var(--color-text2);
-  color: var(--dcl-neutrals-white);
-  font-size: 16px;
-  font-weight: 400;
-  line-height: 1.5;
-}
-
-.typeIcon {
-  display: flex;
-  flex-shrink: 0;
-
-  &[data-type="success"] {
-    color: var(--dcl-system-green-dark-1);
-  }
-
-  &[data-type="error"] {
-    color: var(--dcl-system-red);
-  }
-
-  &[data-type="warn"] {
-    color: var(--color-amber);
-  }
+.icon {
+  flex: none;
+  font-size: 24px;
+  color: var(--dcl-feedback-warning);
 
   &[data-type="info"] {
-    color: var(--dcl-system-blue-light-1);
-  }
-}
-
-.dismissButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-left: auto;
-  padding: 4px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: var(--dcl-neutrals-white);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--dcl-transparencies-white-10);
+    color: var(--dcl-feedback-info-subtle);
   }
 }

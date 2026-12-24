@@ -308,7 +308,7 @@ export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/Result
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
 export { useMobileDialogMotion } from './components/Modal/useMobileDialogMotion'
-export { Modal } from './components/Modal/Modal'
+export { Modal, useModalDismiss } from './components/Modal/Modal'
 export type { ModalProps } from './components/Modal/Modal'
 export * from './components/ModalCard/ModalCard'
 
@@ -316,7 +316,11 @@ export { Toast } from './components/Toast/Toast'
 export type { ToastProps, ToastVariant } from './components/Toast/Toast'
 export { Tooltip } from './components/Tooltip/Tooltip'
 export { useInsideModal } from './components/Tooltip/ModalPortalContext'
-export { OverlayLayer, useOverlayLayer } from './components/Tooltip/ModalPortalContext'
+export {
+  OverlayLayer,
+  useModalEscape,
+  useOverlayLayer
+} from './components/Tooltip/ModalPortalContext'
 export type { OverlayLayerValue } from './components/Tooltip/ModalPortalContext'
 export {
   CurrencyTip,

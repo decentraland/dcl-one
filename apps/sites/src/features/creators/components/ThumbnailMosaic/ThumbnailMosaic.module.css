@@ -1,43 +1,18 @@
-/* minmax(0, 1fr) tracks so object-fit can shrink images instead of the intrinsic size blowing the grid. */
-.mosaic {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
+.cover {
   width: 100%;
   height: 100%;
-  gap: 2px;
   overflow: hidden;
-
-  &[data-count="0"] {
-    background: var(--dcl-transparencies-white-10);
-  }
-
-  &[data-count="1"] > * {
-    grid-column: 1 / -1;
-    grid-row: 1 / -1;
-  }
-  &[data-count="2"] > * {
-    grid-row: 1 / -1;
-  }
-  &[data-count="3"] > *:first-of-type {
-    grid-row: 1 / -1;
-  }
-}
-
-.cell {
-  min-width: 0;
-  min-height: 0;
+  background: var(--dcl-transparencies-white-10);
 }
 
 .loading {
-  grid-column: 1 / -1;
-  grid-row: 1 / -1;
+  width: 100%;
+  height: 100%;
   border-radius: 0;
 }
 
 .empty {
-  grid-column: 1 / -1;
-  grid-row: 1 / -1;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;

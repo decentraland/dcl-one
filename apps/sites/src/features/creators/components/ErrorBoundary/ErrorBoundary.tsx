@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Button } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
 import { captureError } from '@/data/lib/creators/monitoring'
@@ -32,14 +33,14 @@ function ErrorFallback() {
     <section className={styles.panel} data-testid="error-boundary">
       <h2 className={styles.title}>{t('error_boundary.title')}</h2>
       <p className={styles.text}>{t('error_boundary.description')}</p>
-      <button
-        className={styles.retryButton}
-        type="button"
+      <Button
+        size="md"
+        viewport="responsive"
         data-testid="error-boundary-retry"
         onClick={() => window.location.reload()}
       >
         {t('error_boundary.retry')}
-      </button>
+      </Button>
     </section>
   )
 }

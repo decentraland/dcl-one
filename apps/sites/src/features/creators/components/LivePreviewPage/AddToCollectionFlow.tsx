@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Button } from '../Button'
+import { Button } from '@dcl/one-ui'
 import { AddItemsModal, type AddItemsPrefill } from '../CollectionDetailPage/AddItemsModal'
 import { CollectionNameModal } from '../CollectionNameModal'
 import { Modal, ModalFooter } from '../Modal'
@@ -46,7 +46,7 @@ export function AddToCollectionFlow({ file, prefill, onClose, onDone }: Props) {
         <div className={styles.modalBody}>
           <p className={styles.modalText}>{t('live_preview.sign_in.description')}</p>
           <ModalFooter className={shared.modalActions}>
-            <Button type="button" variant="primary" data-testid="live-preview-sign-in-action" onClick={() => signIn()}>
+            <Button size="md" viewport="responsive" data-testid="live-preview-sign-in-action" onClick={() => signIn()}>
               {t('collection_detail_page.sign_in.action')}
             </Button>
           </ModalFooter>
@@ -99,28 +99,29 @@ export function AddToCollectionFlow({ file, prefill, onClose, onDone }: Props) {
             {t('live_preview.add.empty')}
           </p>
         ) : (
-          <label className={styles.modalField}>
-            {t('collection_detail_page.item_actions.move_modal.collection')}
-            <Select
-              value={targetId}
-              options={options}
-              placeholder={t('collection_detail_page.item_actions.move_modal.placeholder')}
-              onChange={setTargetId}
-              testId="live-preview-pick-target"
-            />
-          </label>
+          <Select
+            ariaLabel={t('collection_detail_page.item_actions.move_modal.collection')}
+            labelShown
+            value={targetId}
+            options={options}
+            placeholder={t('collection_detail_page.item_actions.move_modal.placeholder')}
+            onChange={setTargetId}
+            testId="live-preview-pick-target"
+          />
         )}
         <ModalFooter className={shared.modalActions}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             data-testid="live-preview-pick-create"
             onClick={() => setStep({ kind: 'create' })}
           >
             {t('live_preview.add.new_collection')}
           </Button>
           <Button
-            type="button"
+            size="md"
+            viewport="responsive"
             disabled={!targetId}
             data-testid="live-preview-pick-confirm"
             onClick={() => {

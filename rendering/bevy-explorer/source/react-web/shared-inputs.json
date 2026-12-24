@@ -22711,11 +22711,11 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.module.css",
-      "sha256": "41f4da034feec8f7ebb67dd61880fe8db57cb68719b3479e684dfe9a4cfaf8a3"
+      "sha256": "96267e8f2c9d981d8973c4dd59fa84c9c37af13125df9b529b75d10b48dcef24"
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "87d5e28f9e33abc8590c64b40edc3765c9586c8c30fa7d9c8ed56eef0e99ae67"
+      "sha256": "f8ccb4a24808f0e883b76b0aad750630b9151b229ec71f3f56c294dad184cb0b"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -22931,7 +22931,7 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "53a47c1b74d5e680e209917d34dcfdd0a83237c7d44105b1d8615abd4770bcdc"
+      "sha256": "8f59e4c711c24d38758fa5932016d721ac1135a3ecf5b186c9d3ad760779dd66"
     },
     {
       "path": "library/ui/components/Modal/useMobileDialogMotion.ts",
@@ -23627,7 +23627,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0164600f0dafa68694298a78639ad60484109226bf7885e83be0ef4a56274423"
+      "sha256": "525632bab40b4ae347f04e871599e52d6f8659c8076956d2b0fc7c0550903217"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -89804,6 +89804,21 @@
     {
       "from": "library/ui/components/Dropdown/Dropdown.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Dropdown/Dropdown.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Dropdown/Dropdown.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Dropdown/Dropdown.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {

@@ -15,8 +15,6 @@ vi.mock('@/data/lib/creators/credits', async importOriginal => ({
   pollCreditsOrder: vi.fn()
 }))
 vi.mock('@/data/lib/creators/analytics', () => ({ track: vi.fn() }))
-// lottie-web draws on a canvas, which jsdom lacks.
-vi.mock('../../Confetti/LottieBurst', () => ({ default: () => null }))
 
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)

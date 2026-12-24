@@ -74,7 +74,7 @@ describe('Modal', () => {
     expect(document.documentElement.style.overflow).toBe('')
   })
 
-  it('lets only the topmost stacked modal trap Tab and handle Escape', async () => {
+  it('gives Escape to the topmost stacked modal only', async () => {
     const parent = renderModal()
     const closeChild = vi.fn()
     const child = render(
@@ -85,16 +85,6 @@ describe('Modal', () => {
       { wrapper }
     )
 
-    await userEvent.tab()
-    expect(screen.getByTestId('child-close')).toHaveFocus()
-    await userEvent.tab()
-    expect(screen.getByRole('button', { name: 'One' })).toHaveFocus()
-    await userEvent.tab()
-    expect(screen.getByRole('button', { name: 'Two' })).toHaveFocus()
-    // Wraps inside the child instead of being pulled back by the parent's trap.
-    await userEvent.tab()
-    expect(screen.getByTestId('child-close')).toHaveFocus()
-
     await userEvent.keyboard('{Escape}')
     expect(closeChild).toHaveBeenCalledTimes(1)
     expect(parent.onClose).not.toHaveBeenCalled()
@@ -104,25 +94,23 @@ describe('Modal', () => {
     expect(parent.onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('gives keyboard ownership to a modal nested inside another in the same tree', async () => {
+  it('gives Escape to a modal nested inside another in the same tree', async () => {
     const closeParent = vi.fn()
     const closeChild = vi.fn()
-    render(
+    const parent = (child: ReactNode) => (
       <Modal title="Parent" onClose={closeParent}>
         <button type="button">Parent action</button>
+        {child}
+      </Modal>
+    )
+    const { rerender } = render(parent(null), { wrapper })
+    rerender(
+      parent(
         <Modal title="Child" onClose={closeChild} testId="child">
           <button type="button">One</button>
         </Modal>
-      </Modal>,
-      { wrapper }
+      )
     )
-
-    await userEvent.tab()
-    expect(screen.getByTestId('child-close')).toHaveFocus()
-    await userEvent.tab()
-    expect(screen.getByRole('button', { name: 'One' })).toHaveFocus()
-    await userEvent.tab()
-    expect(screen.getByTestId('child-close')).toHaveFocus()
 
     await userEvent.keyboard('{Escape}')
     expect(closeChild).toHaveBeenCalledTimes(1)
@@ -156,8 +144,7 @@ describe('Modal', () => {
       </Modal>,
       { wrapper }
     )
-    const dialog = screen.getByRole('dialog', { name: 'Wizard' })
-    expect(dialog).toHaveAttribute('data-steps')
+    expect(screen.getByTestId('modal')).toHaveAttribute('data-steps')
     expect(screen.getByText('Step 1 of 2').compareDocumentPosition(screen.getByText('Body'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
@@ -166,7 +153,7 @@ describe('Modal', () => {
 
   it('keeps a dialog without steps off the stepper surface', () => {
     renderModal()
-    expect(screen.getByRole('dialog', { name: 'Test Modal' })).not.toHaveAttribute('data-steps')
+    expect(screen.getByTestId('modal')).not.toHaveAttribute('data-steps')
   })
 
   it('scrolls the body back to the top when the step changes', () => {

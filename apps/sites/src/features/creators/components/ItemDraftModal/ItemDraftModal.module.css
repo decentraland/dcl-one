@@ -274,20 +274,6 @@
   }
 }
 
-/* The design's semi-transparent dropdown trigger: 48px, a 1.5px white-40 rule over 5% white. */
-.formPane [role='combobox'][data-variant='default'] {
-  height: 48px;
-  border: 1.5px solid var(--dcl-transparencies-white-40);
-  border-radius: var(--dcl-radius-md);
-  background: color-mix(in srgb, var(--dcl-neutrals-white) 5%, transparent);
-  font-weight: 400;
-
-  &:focus-visible,
-  &[aria-expanded='true'] {
-    border-color: var(--dcl-neutrals-white);
-  }
-}
-
 .errorText {
   margin: 0;
   font-size: 13px;
@@ -362,15 +348,6 @@
   max-width: 100%;
 }
 
-.processingSpinner {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  border: 3px solid var(--dcl-transparencies-white-10);
-  border-top-color: var(--dcl-brand-ruby);
-  animation: spin 0.8s linear infinite;
-}
-
 .hiddenPreview {
   position: absolute;
   top: 0;
@@ -380,10 +357,4 @@
   height: 1024px;
   pointer-events: none;
   opacity: 0.01;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }

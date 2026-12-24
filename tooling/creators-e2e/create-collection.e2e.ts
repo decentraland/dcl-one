@@ -40,7 +40,7 @@ describe('create a collection', () => {
 
     await submitName(app, 'neon streetwear')
 
-    await waitForTestId(app.page, 'collection-name-error')
+    await app.page.waitForSelector('[data-testid="collection-name-input"][aria-invalid="true"]')
     expect(await app.page.$(byTestId('collection-name-modal'))).not.toBeNull()
     expect(app.builder.collections.size).toBe(1)
   })

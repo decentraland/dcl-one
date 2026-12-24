@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { ChevronLeftIcon, ChevronRightIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useDeleteItem } from '../../../hooks/usePublishCollection'
@@ -9,7 +10,6 @@ import type { Collection } from '@/data/lib/creators/collections'
 import { isItemTooBigError } from '@/data/lib/creators/itemSize'
 import { canDeleteItem, type Item } from '@/data/lib/creators/items'
 import { useNotifications } from '@/data/lib/creators/notifications'
-import { Button } from '../../Button'
 import type { ThumbnailPatch } from '../../ThumbnailModal'
 import { Checkbox } from '../../Checkbox'
 import { DeleteItemModal } from '../DeleteItemModal'
@@ -154,13 +154,25 @@ export function ConfirmItemsStep({
         {t('publish_collection_modal.items_step.checkbox')}
       </Checkbox>
       <ModalFooter className={publishModal.footer}>
-        <Button type="button" variant="secondary" data-testid="publish-back" onClick={onBack}>
-          <ChevronLeftIcon fontSize="small" />
+        <Button
+          variant="outline"
+          size="md"
+          viewport="responsive"
+          leadingIcon={<ChevronLeftIcon />}
+          data-testid="publish-back"
+          onClick={onBack}
+        >
           {t('publish_collection_modal.back')}
         </Button>
-        <Button type="button" disabled={!canContinue} data-testid="publish-items-confirm" onClick={onConfirm}>
+        <Button
+          size="md"
+          viewport="responsive"
+          trailingIcon={<ChevronRightIcon />}
+          disabled={!canContinue}
+          data-testid="publish-items-confirm"
+          onClick={onConfirm}
+        >
           {t('publish_collection_modal.items_step.confirm')}
-          <ChevronRightIcon fontSize="small" />
         </Button>
       </ModalFooter>
 

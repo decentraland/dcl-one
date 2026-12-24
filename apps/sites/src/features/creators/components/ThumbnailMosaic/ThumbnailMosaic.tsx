@@ -1,9 +1,8 @@
-import { ItemThumb, textClasses } from '@dcl/one-ui'
+import { ShopCollectionMosaic, Skeleton, textClasses } from '@dcl/one-ui'
 import { SparklesIcon } from '../Icons'
 import { useItemFileSrc } from '../../hooks/useItemFileSrc'
 import type { ItemFileAccess } from '@/data/lib/creators/items'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { isRarity } from '@/data/lib/creators/rarities'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './ThumbnailMosaic.module.css'
 
@@ -25,16 +24,12 @@ type Props = {
   testId?: string
 }
 
-function MosaicCell({ item, hash, rarity }: MosaicThumbnail) {
+function MosaicPicture({ item, hash }: MosaicThumbnail) {
   const src = useItemFileSrc(item, hash)
-  return (
-    <ItemThumb layout="fill" rarity={isRarity(rarity) ? rarity : undefined}>
-      {src ? <img src={src} alt="" loading="lazy" /> : false}
-    </ItemThumb>
-  )
+  return src ? <img src={src} alt="" loading="lazy" /> : null
 }
 
-/** 2x2 thumbnail grid: fewer than 4 images stretch to fill; `empty` shows a "No items" state, otherwise zero images leave its faint field bare. */
+/** The Shop's collection mosaic, with the collection's own states: loading, and "No items" while it is `empty`. */
 export function ThumbnailMosaic({
   thumbnails,
   loading = false,
@@ -44,28 +39,24 @@ export function ThumbnailMosaic({
   testId = 'thumbnail-mosaic'
 }: Props) {
   const { t } = useTranslation()
-  const urls = thumbnails.slice(0, 4)
-  const isEmpty = empty && !loading
   return (
-    <div
-      className={cx(styles.mosaic, className)}
-      data-testid={testId}
-      data-count={urls.length}
-    >
-      {isEmpty ? (
+    <div className={cx(styles.cover, className)} data-testid={testId}>
+      {loading ? (
+        <Skeleton className={styles.loading} data-testid={`${testId}-loading`} aria-hidden />
+      ) : empty ? (
         <div className={cx(textClasses.labelXsCaps, styles.empty)} data-testid={`${testId}-empty`}>
           <SparklesIcon />
           {showEmptyLabel && t('thumbnail_mosaic.no_items')}
         </div>
-      ) : loading ? (
-        <div className={cx(styles.loading, 'skeleton')} data-testid={`${testId}-loading`} aria-hidden />
-      ) : (
-        urls.map(({ item, hash, rarity }, index) => (
-          <div className={styles.cell} key={`${index}-${hash}`} data-testid={`${testId}-cell`}>
-            <MosaicCell item={item} hash={hash} rarity={rarity} />
-          </div>
-        ))
-      )}
+      ) : thumbnails.length > 0 ? (
+        <ShopCollectionMosaic
+          cells={thumbnails.map((thumbnail, index) => ({
+            id: `${index}-${thumbnail.hash}`,
+            rarity: thumbnail.rarity,
+            picture: <MosaicPicture {...thumbnail} />
+          }))}
+        />
+      ) : null}
     </div>
   )
 }

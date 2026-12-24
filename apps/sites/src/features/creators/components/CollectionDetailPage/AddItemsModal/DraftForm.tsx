@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { SegmentedSwitchText } from '@dcl/one-ui'
+import { SegmentedSwitchText, InputWebCreatorTools, WebSelect } from '@dcl/one-ui'
 import { CategorySelect } from '../../CategorySelect'
 import {
-  ExpandMoreIcon,
   LoopIcon,
   PlayOnceIcon,
   ErrorOutlineIcon as HintIcon,
@@ -111,23 +110,16 @@ export function DraftForm({
         )}
 
         {showItemFields && (
-          <label className={draftModal.field} data-titled>
-            {t('add_items_modal.item_name')}
-            <div className={styles.textInputBox} data-invalid={nameInvalid || undefined}>
-              <input
-                value={draft.name}
-                maxLength={ITEM_NAME_MAX_LENGTH}
-                placeholder={t('add_items_modal.item_name_placeholder')}
-                data-testid="item-name"
-                data-invalid={nameInvalid || undefined}
-                onChange={event => onUpdate(draft.id, { name: event.target.value })}
-              />
-              <span className={styles.charCount} data-testid="item-name-count">
-                {t('add_items_modal.char_count', { count: draft.name.length, max: ITEM_NAME_MAX_LENGTH })}
-              </span>
-            </div>
-            {nameInvalid && <p className={draftModal.errorText}>{t('add_items_modal.invalid_name')}</p>}
-          </label>
+          <InputWebCreatorTools
+            label={t('add_items_modal.item_name')}
+            value={draft.name}
+            maxLength={ITEM_NAME_MAX_LENGTH}
+            placeholder={t('add_items_modal.item_name_placeholder')}
+            error={nameInvalid ? t('add_items_modal.invalid_name') : undefined}
+            counter={t('add_items_modal.char_count', { count: draft.name.length, max: ITEM_NAME_MAX_LENGTH })}
+            data-testid="item-name"
+            onChange={event => onUpdate(draft.id, { name: event.target.value })}
+          />
         )}
 
         {(isWearable || isEmote) && (
@@ -188,26 +180,22 @@ export function DraftForm({
 
         {draft.isVariant && variantTargets.length > 0 && (
           <div className={draftModal.field}>
-            <div className={styles.selectField}>
-              <select
-                className={styles.select}
-                value={draft.variantTargetId ?? ''}
-                aria-label={t('add_items_modal.select_item')}
-                data-testid="variant-target"
-                onChange={event => onUpdate(draft.id, { variantTargetId: event.target.value || null })}
-              >
-                <option value="">{t('add_items_modal.select_item')}</option>
-                {variantTargets.map(target => (
-                  <option key={target.id} value={target.id}>
-                    {t('add_items_modal.variant_target_label', {
-                      name: target.label,
-                      bodyShape: t(`add_items_modal.body_shape_option.${target.bodyShape}`)
-                    })}
-                  </option>
-                ))}
-              </select>
-              <ExpandMoreIcon className={styles.selectChevron} />
-            </div>
+            <WebSelect
+              value={draft.variantTargetId ?? ''}
+              aria-label={t('add_items_modal.select_item')}
+              data-testid="variant-target"
+              onChange={event => onUpdate(draft.id, { variantTargetId: event.target.value || null })}
+            >
+              <option value="">{t('add_items_modal.select_item')}</option>
+              {variantTargets.map(target => (
+                <option key={target.id} value={target.id}>
+                  {t('add_items_modal.variant_target_label', {
+                    name: target.label,
+                    bodyShape: t(`add_items_modal.body_shape_option.${target.bodyShape}`)
+                  })}
+                </option>
+              ))}
+            </WebSelect>
           </div>
         )}
 

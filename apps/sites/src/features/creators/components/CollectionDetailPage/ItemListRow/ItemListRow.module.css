@@ -164,65 +164,6 @@
 .nameInput {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 4px 8px;
-  border: 1px solid var(--dcl-neutrals-snow);
-  border-radius: var(--radius-chip);
-  background: var(--dcl-transparencies-white-10);
-  color: var(--dcl-neutrals-snow);
-  font-size: 14px;
-  font-weight: 700;
-  outline: none;
-
-  &[data-invalid] {
-    border-color: var(--dcl-system-red);
-  }
-  &:disabled {
-    opacity: 0.6;
-  }
-}
-
-.editorButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  margin-left: 8px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dcl-radius-sm);
-  background: none;
-  color: var(--dcl-neutrals-white);
-  cursor: pointer;
-
-  & svg {
-    font-size: 20px;
-  }
-  &[data-variant="cancel"] {
-    background: var(--dcl-transparencies-black-40);
-    border: 1px solid var(--dcl-neutrals-graffito);
-
-    &:hover {
-      border-color: var(--dcl-neutrals-silver);
-    }
-  }
-  &[data-variant="save"] {
-    background: var(--dcl-brand-ruby);
-
-    &:hover {
-      background: var(--color-dcl-red-hover);
-    }
-  }
-  &:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  &:focus-visible {
-    outline: 2px solid var(--dcl-neutrals-white);
-    outline-offset: 2px;
-  }
 }
 
 .thumbButton {

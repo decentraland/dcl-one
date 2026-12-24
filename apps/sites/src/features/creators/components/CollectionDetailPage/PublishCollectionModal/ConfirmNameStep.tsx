@@ -1,10 +1,10 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
+import { Button, InputWebCreatorTools } from '@dcl/one-ui'
 import { ChevronRightIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { NAME_ALREADY_IN_USE_ERROR, validateCollectionName } from '@/data/lib/creators/collections'
 import { validateLinkedCollectionName } from '@/data/lib/creators/thirdParty'
 import { EMAIL_MAX_LENGTH, isValidEmail } from '@/data/lib/creators/email'
-import { Button } from '../../Button'
 import { CollectionNameInput } from '../../CollectionNameInput'
 import { Checkbox } from '../../Checkbox'
 import styles from './PublishCollectionModal.module.css'
@@ -37,7 +37,6 @@ export function ConfirmNameStep({
   onConfirm
 }: Props) {
   const { t } = useTranslation()
-  const emailErrorId = useId()
   const [name, setName] = useState(initialName)
   const [email, setEmail] = useState(initialEmail)
   const [emailBlurred, setEmailBlurred] = useState(false)
@@ -88,44 +87,47 @@ export function ConfirmNameStep({
             setEditedSinceSubmit(true)
           }}
         />
-        <label className={styles.emailField}>
-          {t('publish_collection_modal.name_step.email_label')}
-          <input
-            className={styles.emailInput}
-            type="text"
-            inputMode="email"
-            spellCheck={false}
-            autoComplete="email"
-            maxLength={EMAIL_MAX_LENGTH}
-            aria-required
-            value={email}
-            placeholder={t('publish_collection_modal.name_step.email_placeholder')}
-            disabled={isSaving}
-            aria-invalid={showEmailError}
-            aria-describedby={showEmailError ? emailErrorId : undefined}
-            data-invalid={showEmailError ? true : undefined}
-            data-testid="publish-email-input"
-            onChange={event => setEmail(event.target.value)}
-            onFocus={() => setEmailBlurred(false)}
-            onBlur={() => setEmailBlurred(true)}
-          />
-          {showEmailError && (
-            <p className={styles.errorText} id={emailErrorId} role="alert" data-testid="publish-email-error">
-              {t('publish_collection_modal.name_step.invalid_email')}
-            </p>
-          )}
-        </label>
+        <InputWebCreatorTools
+          label={t('publish_collection_modal.name_step.email_label')}
+          inputMode="email"
+          spellCheck={false}
+          autoComplete="email"
+          maxLength={EMAIL_MAX_LENGTH}
+          aria-required
+          value={email}
+          placeholder={t('publish_collection_modal.name_step.email_placeholder')}
+          disabled={isSaving}
+          error={showEmailError ? t('publish_collection_modal.name_step.invalid_email') : undefined}
+          data-testid="publish-email-input"
+          onChange={event => setEmail(event.target.value)}
+          onFocus={() => setEmailBlurred(false)}
+          onBlur={() => setEmailBlurred(true)}
+        />
       </div>
       <Checkbox checked={accepted} disabled={isSaving} onChange={setAccepted} testId="publish-name-accept">
         {t('publish_collection_modal.name_step.checkbox', { name: trimmed || initialName })}
       </Checkbox>
       <ModalFooter className={styles.footer}>
-        <Button type="button" variant="secondary" disabled={isSaving} data-testid="publish-cancel" onClick={onCancel}>
+        <Button
+          variant="outline"
+          size="md"
+          viewport="responsive"
+          disabled={isSaving}
+          data-testid="publish-cancel"
+          onClick={onCancel}
+        >
           {t('publish_collection_modal.cancel')}
         </Button>
-        <Button type="submit" loading={isSaving} disabled={!canContinue} data-testid="publish-name-confirm">
+        <Button
+          size="md"
+          viewport="responsive"
+          trailingIcon={<ChevronRightIcon />}
+          type="submit"
+          loading={isSaving}
+          disabled={!canContinue}
+          data-testid="publish-name-confirm"
+        >
           {t('publish_collection_modal.name_step.confirm')}
-          <ChevronRightIcon fontSize="small" />
         </Button>
       </ModalFooter>
     </form>

@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Button } from '@dcl/one-ui'
 import {
   ChevronRightIcon,
   ErrorOutlineIcon as WarningIcon,
@@ -6,7 +7,6 @@ import {
 } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { hasErrors as anyErrors, type ItemCheck } from '@/data/lib/creators/validation'
-import { Button } from '../../Button'
 import { Modal, ModalFooter } from '../../Modal'
 import { ItemValidationCard, toValidationSubject } from '../../ValidationBadge'
 import type { ValidationFlow } from './ValidationGate'
@@ -62,17 +62,23 @@ export function ValidationIssuesView({ checks, flow, blockOnErrors, onRerun, onB
         </div>
         <ModalFooter className={styles.footer} data-single={canContinue ? undefined : ''}>
           <Button
-            type="button"
-            variant={canContinue ? 'secondary' : 'primary'}
+            variant={canContinue ? 'outline' : 'primary'}
+            size="md"
+            viewport="responsive"
             data-testid="publish-validation-back"
             onClick={onBack}
           >
             {t('item_validation.issues.back')}
           </Button>
           {canContinue && (
-            <Button type="button" variant="primary" data-testid="publish-validation-continue" onClick={onContinue}>
+            <Button
+              size="md"
+              viewport="responsive"
+              trailingIcon={<ChevronRightIcon />}
+              data-testid="publish-validation-continue"
+              onClick={onContinue}
+            >
               {t('item_validation.issues.continue')}
-              <ChevronRightIcon />
             </Button>
           )}
         </ModalFooter>

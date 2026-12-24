@@ -3,6 +3,7 @@ import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { Modal } from '../Modal/Modal'
 import { Dropdown, type DropdownOption } from './Dropdown'
 
 const SORTS: DropdownOption[] = [
@@ -73,7 +74,10 @@ describe('Dropdown', () => {
       expect(control).toHaveTextContent('Newest')
       expect(control).toHaveAttribute('aria-expanded', 'false')
       expect(control).toHaveAttribute('aria-haspopup', 'listbox')
-      expect(document.getElementById(control.getAttribute('aria-controls')!)).toHaveAttribute('role', 'listbox')
+      expect(document.getElementById(control.getAttribute('aria-controls')!)).toHaveAttribute(
+        'role',
+        'listbox'
+      )
       expect(screen.queryByRole('listbox')).toBeNull()
       expect(screen.getByText('Sort by')).toBeVisible()
     })
@@ -84,7 +88,9 @@ describe('Dropdown', () => {
     })
 
     it('keeps the name when the label is visually hidden', () => {
-      render(<Dropdown label="Sort by" labelHidden options={SORTS} value="name" onChange={() => {}} />)
+      render(
+        <Dropdown label="Sort by" labelHidden options={SORTS} value="name" onChange={() => {}} />
+      )
       expect(combobox()).toHaveTextContent('Name')
     })
 
@@ -92,7 +98,14 @@ describe('Dropdown', () => {
       render(
         <>
           <label htmlFor="sort">Order</label>
-          <Dropdown label="Sort by" labelHidden controlId="sort" options={SORTS} value="name" onChange={() => {}} />
+          <Dropdown
+            label="Sort by"
+            labelHidden
+            controlId="sort"
+            options={SORTS}
+            value="name"
+            onChange={() => {}}
+          />
         </>
       )
       const control = screen.getByRole('combobox', { name: 'Sort by' })
@@ -102,7 +115,9 @@ describe('Dropdown', () => {
     })
 
     it('renders on the server without a browser', () => {
-      const html = renderToString(<Dropdown label="Sort by" options={SORTS} value="name" onChange={() => {}} />)
+      const html = renderToString(
+        <Dropdown label="Sort by" options={SORTS} value="name" onChange={() => {}} />
+      )
       expect(html).toContain('role="combobox"')
       expect(html).toContain('role="listbox"')
     })
@@ -110,7 +125,14 @@ describe('Dropdown', () => {
     it('submits the choice with a form under its name', () => {
       render(
         <form data-testid="form">
-          <Dropdown multiple name="rarity" label="Rarity" options={RARITIES} value={['rare', 'epic']} onChange={() => {}} />
+          <Dropdown
+            multiple
+            name="rarity"
+            label="Rarity"
+            options={RARITIES}
+            value={['rare', 'epic']}
+            onChange={() => {}}
+          />
         </form>
       )
       const data = new FormData(screen.getByTestId('form') as HTMLFormElement)
@@ -125,7 +147,9 @@ describe('Dropdown', () => {
       render(<Single onChange={change} />)
       await user.click(combobox())
       expect(combobox()).toHaveAttribute('aria-expanded', 'true')
-      expect(within(screen.getByRole('listbox', { name: 'Sort by' })).getAllByRole('option')).toHaveLength(4)
+      expect(
+        within(screen.getByRole('listbox', { name: 'Sort by' })).getAllByRole('option')
+      ).toHaveLength(4)
       expect(option('Newest')).toHaveAttribute('aria-selected', 'true')
       await user.click(option('Cheapest'))
       expect(change).toHaveBeenCalledWith('cheapest')
@@ -165,7 +189,12 @@ describe('Dropdown', () => {
     it('does not choose an option that is disabled', async () => {
       const user = userEvent.setup()
       const change = vi.fn()
-      render(<Single onChange={change} options={[...SORTS, { value: 'rarest', label: 'Rarest', disabled: true }]} />)
+      render(
+        <Single
+          onChange={change}
+          options={[...SORTS, { value: 'rarest', label: 'Rarest', disabled: true }]}
+        />
+      )
       await user.click(combobox())
       expect(option('Rarest')).toHaveAttribute('aria-disabled', 'true')
       await user.click(option('Rarest'))
@@ -224,7 +253,9 @@ describe('Dropdown', () => {
       const user = userEvent.setup()
       render(
         <Single
-          options={SORTS.map((entry) => (entry.value === 'cheapest' ? { ...entry, disabled: true } : entry))}
+          options={SORTS.map((entry) =>
+            entry.value === 'cheapest' ? { ...entry, disabled: true } : entry
+          )}
         />
       )
       await user.tab()
@@ -249,7 +280,11 @@ describe('Dropdown', () => {
 
     it('cycles through repeated initials, skipping disabled options and wrapping', async () => {
       const user = userEvent.setup()
-      render(<Single options={[SORTS[0]!, { value: 'none', label: 'None', disabled: true }, SORTS[3]!]} />)
+      render(
+        <Single
+          options={[SORTS[0]!, { value: 'none', label: 'None', disabled: true }, SORTS[3]!]}
+        />
+      )
       await user.tab()
       await user.keyboard('n')
       expect(active()).toBe(option('Newest'))
@@ -262,7 +297,15 @@ describe('Dropdown', () => {
     it('includes a space in a multi-word search without committing the choice', async () => {
       const user = userEvent.setup()
       const change = vi.fn()
-      render(<Single onChange={change} options={[{ value: 'ny', label: 'New York' }, { value: 'nd', label: 'New Delhi' }]} />)
+      render(
+        <Single
+          onChange={change}
+          options={[
+            { value: 'ny', label: 'New York' },
+            { value: 'nd', label: 'New Delhi' }
+          ]}
+        />
+      )
       await user.tab()
       await user.keyboard('new d')
       expect(active()).toBe(option('New Delhi'))
@@ -307,7 +350,7 @@ describe('Dropdown', () => {
       const change = vi.fn()
       render(<Single onChange={change} />)
       await user.click(screen.getByRole('button', { name: 'Outside' }))
-      combobox().addEventListener('mousedown', event => event.preventDefault(), { once: true })
+      combobox().addEventListener('mousedown', (event) => event.preventDefault(), { once: true })
       await user.click(combobox())
       expect(combobox()).toHaveFocus()
       await user.keyboard('{ArrowDown}{Enter}')
@@ -422,18 +465,34 @@ describe('Dropdown', () => {
 
   describe('when dark', () => {
     it('marks the variant, which is light unless asked', () => {
-      const { container, rerender } = render(<Dropdown label="Sort by" options={SORTS} value="name" onChange={() => {}} />)
+      const { container, rerender } = render(
+        <Dropdown label="Sort by" options={SORTS} value="name" onChange={() => {}} />
+      )
       expect(container.firstElementChild).toHaveAttribute('data-variant', 'light')
-      rerender(<Dropdown variant="dark" label="Sort by" options={SORTS} value="name" onChange={() => {}} />)
+      rerender(
+        <Dropdown variant="dark" label="Sort by" options={SORTS} value="name" onChange={() => {}} />
+      )
       expect(container.firstElementChild).toHaveAttribute('data-variant', 'dark')
     })
 
     it('keeps the listbox, the chosen option and the keyboard of the light one', async () => {
       const user = userEvent.setup()
       const onChange = vi.fn()
-      render(<Dropdown variant="dark" label="Sort by" labelHidden options={SORTS} value="newest" onChange={onChange} />)
+      render(
+        <Dropdown
+          variant="dark"
+          label="Sort by"
+          labelHidden
+          options={SORTS}
+          value="newest"
+          onChange={onChange}
+        />
+      )
       await user.click(combobox())
-      expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      )
       await user.keyboard('{ArrowDown}{Enter}')
       expect(onChange).toHaveBeenCalledWith('cheapest')
       expect(screen.queryByRole('listbox')).toBeNull()
@@ -442,7 +501,15 @@ describe('Dropdown', () => {
     it('closes on Escape without a choice', async () => {
       const user = userEvent.setup()
       const onChange = vi.fn()
-      render(<Dropdown variant="dark" label="Sort by" options={SORTS} value="newest" onChange={onChange} />)
+      render(
+        <Dropdown
+          variant="dark"
+          label="Sort by"
+          options={SORTS}
+          value="newest"
+          onChange={onChange}
+        />
+      )
       await user.click(combobox())
       await user.keyboard('{ArrowDown}{Escape}')
       expect(screen.queryByRole('listbox')).toBeNull()
@@ -454,7 +521,13 @@ describe('Dropdown', () => {
   describe('when secondary', () => {
     it('shows its label inside the trigger, before the value, and keeps it as the field name', () => {
       const { container } = render(
-        <Dropdown variant="secondary" label="Sort by" options={SORTS} value="cheapest" onChange={() => {}} />
+        <Dropdown
+          variant="secondary"
+          label="Sort by"
+          options={SORTS}
+          value="cheapest"
+          onChange={() => {}}
+        />
       )
       expect(container.firstElementChild).toHaveAttribute('data-variant', 'secondary')
       expect(combobox('Sort by')).toHaveTextContent('Sort byCheapest')
@@ -463,7 +536,15 @@ describe('Dropdown', () => {
     it('keeps the listbox and the keyboard of the other variants, with a check on the chosen option', async () => {
       const user = userEvent.setup()
       const onChange = vi.fn()
-      render(<Dropdown variant="secondary" label="Sort by" options={SORTS} value="newest" onChange={onChange} />)
+      render(
+        <Dropdown
+          variant="secondary"
+          label="Sort by"
+          options={SORTS}
+          value="newest"
+          onChange={onChange}
+        />
+      )
       await user.click(combobox('Sort by'))
       const chosen = screen.getByRole('option', { name: 'Newest' })
       expect(chosen).toHaveAttribute('aria-selected', 'true')
@@ -474,13 +555,29 @@ describe('Dropdown', () => {
     })
 
     it('hides the label inside the trigger with labelHidden and keeps it as the accessible name', () => {
-      render(<Dropdown variant="secondary" label="Sort by" labelHidden options={SORTS} value="cheapest" onChange={() => {}} />)
+      render(
+        <Dropdown
+          variant="secondary"
+          label="Sort by"
+          labelHidden
+          options={SORTS}
+          value="cheapest"
+          onChange={() => {}}
+        />
+      )
       expect(combobox('Sort by')).toHaveTextContent(/^Cheapest$/)
     })
 
     it('shows the chosen value, not the placeholder, once a value is chosen', () => {
       render(
-        <Dropdown variant="secondary" label="Sort by" placeholder="Choose" options={SORTS} value="cheapest" onChange={() => {}} />
+        <Dropdown
+          variant="secondary"
+          label="Sort by"
+          placeholder="Choose"
+          options={SORTS}
+          value="cheapest"
+          onChange={() => {}}
+        />
       )
       expect(combobox('Sort by')).toHaveTextContent('Sort byCheapest')
       expect(combobox('Sort by')).not.toHaveTextContent('Choose')
@@ -490,7 +587,13 @@ describe('Dropdown', () => {
       const user = userEvent.setup()
       render(
         <>
-          <Dropdown variant="secondary" label="Sort by" options={SORTS} value="newest" onChange={() => {}} />
+          <Dropdown
+            variant="secondary"
+            label="Sort by"
+            options={SORTS}
+            value="newest"
+            onChange={() => {}}
+          />
           <button type="button">Outside</button>
         </>
       )
@@ -516,13 +619,23 @@ describe('Dropdown', () => {
       const user = userEvent.setup()
       const onChange = vi.fn()
       const { container } = render(
-        <Dropdown variant="semiTransparent" label="Sort listings" labelHidden options={SORTS} value="newest" onChange={onChange} />
+        <Dropdown
+          variant="semiTransparent"
+          label="Sort listings"
+          labelHidden
+          options={SORTS}
+          value="newest"
+          onChange={onChange}
+        />
       )
       expect(container.firstElementChild).toHaveAttribute('data-variant', 'semiTransparent')
       // Figma's 16px chevron, not the dark variant's caret.
       expect(combobox('Sort listings').querySelector('svg[viewBox="0 0 16 16"]')).not.toBeNull()
       await user.click(combobox('Sort listings'))
-      expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      )
       await user.keyboard('{ArrowDown}{Enter}')
       expect(onChange).toHaveBeenCalledWith('cheapest')
     })
@@ -533,7 +646,14 @@ describe('Dropdown', () => {
       const user = userEvent.setup()
       const field = (disabled: boolean) => (
         <form aria-label="Preferences">
-          <Dropdown name="sort" label="Sort by" options={SORTS} value="newest" disabled={disabled} onChange={() => {}} />
+          <Dropdown
+            name="sort"
+            label="Sort by"
+            options={SORTS}
+            value="newest"
+            disabled={disabled}
+            onChange={() => {}}
+          />
         </form>
       )
       const { rerender } = render(field(false))
@@ -548,7 +668,9 @@ describe('Dropdown', () => {
 
     it('is a disabled native control that does not open', async () => {
       const user = userEvent.setup()
-      render(<Dropdown label="Sort by" options={SORTS} value="newest" disabled onChange={() => {}} />)
+      render(
+        <Dropdown label="Sort by" options={SORTS} value="newest" disabled onChange={() => {}} />
+      )
       expect(combobox()).toBeDisabled()
       await user.click(combobox())
       expect(combobox()).toHaveAttribute('aria-expanded', 'false')
@@ -604,7 +726,14 @@ describe('Dropdown', () => {
     it('describes the control, and shows the text from the help button until Escape', async () => {
       const user = userEvent.setup()
       render(
-        <Dropdown label="Sort by" help="Items not for sale have no price." options={SORTS} value="newest" disabled onChange={() => {}} />
+        <Dropdown
+          label="Sort by"
+          help="Items not for sale have no price."
+          options={SORTS}
+          value="newest"
+          disabled
+          onChange={() => {}}
+        />
       )
       expect(combobox()).toHaveAccessibleDescription('Items not for sale have no price.')
       const help = screen.getByRole('button', { name: 'More information' })
@@ -623,7 +752,13 @@ describe('Dropdown', () => {
       const user = userEvent.setup()
       render(
         <>
-          <Dropdown label="Sort by" help="Items not for sale have no price." options={SORTS} value="newest" onChange={() => {}} />
+          <Dropdown
+            label="Sort by"
+            help="Items not for sale have no price."
+            options={SORTS}
+            value="newest"
+            onChange={() => {}}
+          />
           <button type="button">Outside</button>
         </>
       )
@@ -640,9 +775,25 @@ describe('Dropdown', () => {
     it('moves the list back inside, a gutter from the edge', async () => {
       const user = userEvent.setup()
       const rect = (left: number, width: number) =>
-        ({ left, right: left + width, top: 0, bottom: 40, width, height: 40, x: left, y: 0, toJSON: () => ({}) }) as DOMRect
-      Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 390 })
-      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+        ({
+          left,
+          right: left + width,
+          top: 0,
+          bottom: 40,
+          width,
+          height: 40,
+          x: left,
+          y: 0,
+          toJSON: () => ({})
+        }) as DOMRect
+      Object.defineProperty(document.documentElement, 'clientWidth', {
+        configurable: true,
+        value: 390
+      })
+      Object.defineProperty(document.documentElement, 'clientHeight', {
+        configurable: true,
+        value: 800
+      })
       const measure = vi
         .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
         .mockImplementation(function (this: HTMLElement) {
@@ -659,17 +810,43 @@ describe('Dropdown', () => {
 
 describe('when the Dropdown is the white dropdown-field', () => {
   it('keeps the chosen value visible and the control disabled when disabled', () => {
-    render(<Dropdown variant="white" label="Sort by" options={SORTS} value="cheapest" disabled onChange={() => {}} />)
+    render(
+      <Dropdown
+        variant="white"
+        label="Sort by"
+        options={SORTS}
+        value="cheapest"
+        disabled
+        onChange={() => {}}
+      />
+    )
     expect(combobox('Sort by')).toBeDisabled()
     expect(combobox('Sort by')).toHaveTextContent('Cheapest')
   })
 
   it('shows the placeholder only while nothing is chosen, and nothing when no placeholder is given', () => {
     const { rerender } = render(
-      <Dropdown variant="white" label="Sort by" placeholder="Choose" options={SORTS} value={null} disabled onChange={() => {}} />
+      <Dropdown
+        variant="white"
+        label="Sort by"
+        placeholder="Choose"
+        options={SORTS}
+        value={null}
+        disabled
+        onChange={() => {}}
+      />
     )
     expect(combobox('Sort by')).toHaveTextContent('Choose')
-    rerender(<Dropdown variant="white" label="Sort by" options={SORTS} value={null} disabled onChange={() => {}} />)
+    rerender(
+      <Dropdown
+        variant="white"
+        label="Sort by"
+        options={SORTS}
+        value={null}
+        disabled
+        onChange={() => {}}
+      />
+    )
     expect(combobox('Sort by')).toHaveTextContent(/^$/)
   })
 
@@ -700,7 +877,15 @@ describe('when the Dropdown is the white dropdown-field', () => {
 
   it('should list each option with its detail and choose one', async () => {
     const onChange = vi.fn()
-    render(<Dropdown variant="white" label="Membership" options={MEMBERSHIP} value="public" onChange={onChange} />)
+    render(
+      <Dropdown
+        variant="white"
+        label="Membership"
+        options={MEMBERSHIP}
+        value="public"
+        onChange={onChange}
+      />
+    )
     await userEvent.click(screen.getByRole('combobox', { name: 'Membership' }))
     const list = screen.getByRole('listbox')
     const option = within(list).getByRole('option', { name: /^Private/ })
@@ -716,7 +901,15 @@ describe('when the Dropdown is the white dropdown-field', () => {
   })
 
   it("should scroll the options inside the panel, beside the panel's small dark scrollbar", async () => {
-    render(<Dropdown variant="white" label="Sort by" options={SORTS} value="newest" onChange={() => {}} />)
+    render(
+      <Dropdown
+        variant="white"
+        label="Sort by"
+        options={SORTS}
+        value="newest"
+        onChange={() => {}}
+      />
+    )
     await userEvent.click(combobox('Sort by'))
     const list = screen.getByRole('listbox')
     expect(list.classList.contains('options')).toBe(true)
@@ -730,14 +923,26 @@ describe('when the Dropdown is the white dropdown-field', () => {
   })
 
   it('should keep room for the scrollbar while the options overflow the panel', async () => {
-    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.getAttribute('role') === 'listbox' ? 900 : 0
-    })
-    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.getAttribute('role') === 'listbox' ? 214 : 0
-    })
+    const height = vi
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'listbox' ? 900 : 0
+      })
+    const client = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'listbox' ? 214 : 0
+      })
     try {
-      render(<Dropdown variant="white" label="Sort by" options={SORTS} value="newest" onChange={() => {}} />)
+      render(
+        <Dropdown
+          variant="white"
+          label="Sort by"
+          options={SORTS}
+          value="newest"
+          onChange={() => {}}
+        />
+      )
       await userEvent.click(combobox('Sort by'))
       expect(screen.getByRole('listbox').parentElement).toHaveAttribute('data-scrolls')
     } finally {
@@ -747,7 +952,15 @@ describe('when the Dropdown is the white dropdown-field', () => {
   })
 
   it('should keep the focus on the trigger when the panel beside the options is pressed', async () => {
-    render(<Dropdown variant="white" label="Sort by" options={SORTS} value="newest" onChange={() => {}} />)
+    render(
+      <Dropdown
+        variant="white"
+        label="Sort by"
+        options={SORTS}
+        value="newest"
+        onChange={() => {}}
+      />
+    )
     await userEvent.click(combobox('Sort by'))
     await userEvent.click(screen.getByRole('listbox').parentElement!)
     expect(combobox('Sort by')).toHaveFocus()
@@ -761,7 +974,16 @@ describe('when the Dropdown is the white dropdown-field', () => {
       close = shut
       return closed
     })
-    render(<Dropdown variant="white" label="Sort by" options={SORTS} value="newest" onChange={() => {}} whileOpen={whileOpen} />)
+    render(
+      <Dropdown
+        variant="white"
+        label="Sort by"
+        options={SORTS}
+        value="newest"
+        onChange={() => {}}
+        whileOpen={whileOpen}
+      />
+    )
     expect(whileOpen).not.toHaveBeenCalled()
     await userEvent.click(combobox('Sort by'))
     expect(whileOpen).toHaveBeenCalledTimes(1)
@@ -775,7 +997,16 @@ describe('when the Dropdown is the white dropdown-field', () => {
     const page = vi.fn()
     document.addEventListener('keydown', page)
     try {
-      render(<Dropdown variant="white" label="Sort by" options={SORTS} value="newest" onChange={() => {}} whileOpen={() => () => {}} />)
+      render(
+        <Dropdown
+          variant="white"
+          label="Sort by"
+          options={SORTS}
+          value="newest"
+          onChange={() => {}}
+          whileOpen={() => () => {}}
+        />
+      )
       await userEvent.click(combobox('Sort by'))
       await userEvent.keyboard('{Escape}')
       expect(combobox('Sort by')).toHaveAttribute('aria-expanded', 'true')
@@ -788,12 +1019,126 @@ describe('when the Dropdown is the white dropdown-field', () => {
 
   it('should mark the compact trigger on the white variant alone', () => {
     const { container, rerender } = render(
-      <Dropdown variant="white" size="compact" label="Country" labelHidden options={SORTS} value={null} onChange={() => {}} />
+      <Dropdown
+        variant="white"
+        size="compact"
+        label="Country"
+        labelHidden
+        options={SORTS}
+        value={null}
+        onChange={() => {}}
+      />
     )
     expect(container.firstElementChild).toHaveAttribute('data-size', 'compact')
-    rerender(<Dropdown variant="white" label="Country" labelHidden options={SORTS} value={null} onChange={() => {}} />)
+    rerender(
+      <Dropdown
+        variant="white"
+        label="Country"
+        labelHidden
+        options={SORTS}
+        value={null}
+        onChange={() => {}}
+      />
+    )
     expect(container.firstElementChild).not.toHaveAttribute('data-size')
-    rerender(<Dropdown label="Country" labelHidden options={SORTS} value={null} onChange={() => {}} />)
+    rerender(
+      <Dropdown label="Country" labelHidden options={SORTS} value={null} onChange={() => {}} />
+    )
     expect(container.firstElementChild).not.toHaveAttribute('data-size')
+  })
+})
+
+describe('a list drawn outside its container (portalTarget)', () => {
+  const WALLETS: DropdownOption[] = [
+    { value: 'mana', label: 'MANA', icon: <svg data-testid="mana-icon" />, triggerLabel: 'M' },
+    { value: 'credits', label: 'Credits', trailing: '1,000', dividerBefore: true }
+  ]
+  function Portaled(props: { onChange?: (next: string) => void; iconOnly?: boolean }) {
+    const [value, setValue] = useState('mana')
+    return (
+      <Dropdown
+        label="Currency"
+        labelHidden
+        options={WALLETS}
+        value={value}
+        iconOnly={props.iconOnly}
+        testId="currency"
+        portalTarget={() => document.body}
+        onChange={(next) => {
+          setValue(next)
+          props.onChange?.(next)
+        }}
+      />
+    )
+  }
+
+  it('mounts the list in the target only while it is open, and picks from it', async () => {
+    const onChange = vi.fn()
+    const { container } = render(<Portaled onChange={onChange} />)
+    const trigger = screen.getByTestId('currency')
+    expect(trigger).toHaveTextContent('M')
+    expect(trigger).not.toHaveAttribute('aria-controls')
+    expect(screen.queryByTestId('currency-listbox')).toBeNull()
+
+    await userEvent.click(trigger)
+    const list = screen.getByTestId('currency-listbox')
+    expect(container).not.toContainElement(list)
+    expect(trigger).toHaveAttribute('aria-controls', list.id)
+    expect(screen.getByTestId('currency-option-credits')).toHaveTextContent('1,000')
+
+    await userEvent.click(screen.getByTestId('currency-option-credits'))
+    expect(onChange).toHaveBeenCalledWith('credits')
+    expect(screen.queryByTestId('currency-listbox')).toBeNull()
+  })
+
+  it('closes on a press outside and on Escape', async () => {
+    render(<Portaled />)
+    await userEvent.click(screen.getByTestId('currency'))
+    await userEvent.click(document.body)
+    expect(screen.queryByTestId('currency-listbox')).toBeNull()
+
+    await userEvent.click(screen.getByTestId('currency'))
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByTestId('currency-listbox')).toBeNull()
+  })
+
+  it('draws inside the shared Modal it is in, whose Escape closes the list first', async () => {
+    const onClose = vi.fn()
+    render(
+      <Modal title="Price" onClose={onClose}>
+        <Portaled />
+      </Modal>
+    )
+    await userEvent.click(screen.getByTestId('currency'))
+    expect(screen.getByRole('dialog', { hidden: true })).toContainElement(
+      screen.getByTestId('currency-listbox')
+    )
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByTestId('currency-listbox')).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('holds a list taller than the room it has to the window', async () => {
+    const boxes = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'listbox'
+          ? new DOMRect(0, 300, 200, 560)
+          : new DOMRect(0, 252, 200, 48)
+      })
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(700)
+    render(<Portaled />)
+    await userEvent.click(screen.getByTestId('currency'))
+    // 700 less the trigger's bottom (300) and the 16px gutter.
+    expect(screen.getByTestId('currency-listbox')).toHaveStyle({ maxHeight: '384px' })
+    boxes.mockRestore()
+    height.mockRestore()
+  })
+
+  it('keeps the name of a trigger that shows only the chosen icon', () => {
+    render(<Portaled iconOnly />)
+    const trigger = screen.getByTestId('currency')
+    expect(trigger).toHaveAccessibleName(/Currency/)
+    expect(within(trigger).getByTestId('mana-icon')).toBeInTheDocument()
   })
 })

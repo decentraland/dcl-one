@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Button, Spinner } from '@dcl/one-ui'
 import { ChevronLeftIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { config } from '@/data/lib/creators/config'
@@ -31,7 +32,6 @@ import {
   type PublishResult
 } from '@/data/lib/creators/publishCollection'
 import { formatCredits, formatMana, getPublicationFee } from '@/data/lib/creators/publishFee'
-import { Button } from '../../Button'
 import { InfoTooltip } from '../../Tooltip'
 import { Checkbox } from '../../Checkbox'
 import { ThumbnailMosaic } from '../../ThumbnailMosaic'
@@ -39,7 +39,6 @@ import { CurrencyAmount } from '../../CurrencyAmount'
 import { BuyCreditsModal } from './BuyCreditsModal'
 import { PaymentMethodCard } from './PaymentMethodCard'
 import publishModal from './PublishCollectionModal.module.css'
-import shared from '../../../styles/shared.module.css'
 import method from './PaymentMethodCard.module.css'
 import { ModalFooter } from '../../Modal'
 
@@ -285,13 +284,13 @@ export function PaymentStep({
           {rarities.isError ? (
             <p className={publishModal.inlineNote} data-testid="publish-fee-error">
               {t('publish_collection_modal.payment_step.fee_error')}
-              <Button type="button" variant="secondary" size="sm" onClick={() => void rarities.refetch()}>
+              <Button variant="outline" size="sm" viewport="responsive" onClick={() => void rarities.refetch()}>
                 {t('publish_collection_modal.payment_step.retry')}
               </Button>
             </p>
           ) : !fee || creditsFlag.isLoading ? (
             <p className={publishModal.inlineNote} data-testid="publish-fee-loading">
-              <span className={shared.spinner} aria-hidden />
+              <Spinner variant="light" size={16} aria-hidden />
             </p>
           ) : (
             <div className={method.methods} data-testid="payment-methods" data-disabled={isSubmitting || undefined}>
@@ -314,7 +313,6 @@ export function PaymentStep({
                   }
                   onGetMore={method === 'credits' && creditsBuyable ? openBuyCredits : undefined}
                   selected={paymentMethod === method}
-                  showCheckbox={methods.length > 1}
                   compactBuy={methods.length > 1}
                   disabled={isSubmitting}
                   onSelect={() => onPaymentMethodChange(method)}
@@ -352,12 +350,20 @@ export function PaymentStep({
         </Checkbox>
       </div>
       <ModalFooter className={publishModal.footer}>
-        <Button type="button" variant="secondary" disabled={isSubmitting} data-testid="publish-back" onClick={onBack}>
-          <ChevronLeftIcon fontSize="small" />
+        <Button
+          variant="outline"
+          size="md"
+          viewport="responsive"
+          leadingIcon={<ChevronLeftIcon />}
+          disabled={isSubmitting}
+          data-testid="publish-back"
+          onClick={onBack}
+        >
           {t('publish_collection_modal.back')}
         </Button>
         <Button
-          type="button"
+          size="md"
+          viewport="responsive"
           loading={isSubmitting}
           disabled={!canSubmit}
           data-testid="publish-submit"

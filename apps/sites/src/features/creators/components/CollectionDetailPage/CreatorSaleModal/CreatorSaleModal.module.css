@@ -22,13 +22,6 @@
   & [data-inline] {
     color: var(--dcl-neutrals-snow);
   }
-
-  /* The shared notice is drawn for white surfaces: dark red text that disappears on this card. */
-  & [data-testid="creator-sale-error"] {
-    border-color: rgba(255, 45, 85, 0.5);
-    background: rgba(255, 45, 85, 0.16);
-    color: var(--dcl-brand-ruby);
-  }
   & [data-testid="creator-sale-error"] > span {
     color: var(--dcl-neutrals-white);
   }
@@ -256,7 +249,7 @@
 
 .whenAnchor {
   position: fixed;
-  z-index: calc(var(--creators-z-overlay) + 1);
+  z-index: 1;
   pointer-events: none;
 
   & > * {
@@ -319,54 +312,6 @@
     & [data-sale-icon] {
       transition: none;
     }
-  }
-}
-
-.capLabel {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.5;
-  color: var(--dcl-neutrals-snow);
-}
-
-.capInput {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 48px;
-  padding: 0 16px;
-  border: 1.5px solid var(--dcl-transparencies-white-40);
-  border-radius: var(--dcl-radius-md);
-  background: color-mix(in srgb, var(--dcl-neutrals-white) 5%, transparent);
-
-  &:focus-within {
-    border-color: var(--dcl-neutrals-white);
-  }
-
-  & input {
-    flex: 1;
-    min-width: 0;
-    height: 100%;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--dcl-neutrals-snow);
-    font-family: var(--creators-font);
-    font-size: 14px;
-    outline: 0;
-  }
-  & input::placeholder {
-    color: var(--dcl-neutrals-gray);
-    opacity: 1;
-  }
-  & > span {
-    flex: none;
-    font-size: 12px;
-    color: var(--dcl-neutrals-gray);
-    font-variant-numeric: tabular-nums;
-  }
-  &[data-disabled] {
-    opacity: 0.6;
   }
 }
 
@@ -545,7 +490,7 @@
     & > button {
       flex-basis: 100%;
     }
-    & > button[data-variant="secondary"] {
+    & > button[data-variant="outline"] {
       order: 1;
     }
   }

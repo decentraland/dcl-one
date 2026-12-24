@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Alert, Button } from '@dcl/one-ui'
 import { config } from '@/data/lib/creators/config'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { openExternal } from '@/data/lib/creators/navigation'
@@ -9,11 +10,9 @@ import {
   validateLinkedCollectionName,
   type LinkedContract
 } from '@/data/lib/creators/thirdParty'
-import { Button } from '../../Button'
 import { CollectionNameInput } from '../../CollectionNameInput'
 import { EMPTY_LINKED_CONTRACT, LinkedContractFields } from '../../LinkedContractFields'
 import { Modal, ModalFooter } from '../../Modal'
-import nameInput from '../../CollectionNameInput/CollectionNameInput.module.css'
 import styles from './CreateLinkedCollectionModal.module.css'
 import nameModal from '../../CollectionNameModal/CollectionNameModal.module.css'
 import shared from '../../../styles/shared.module.css'
@@ -106,22 +105,30 @@ export function CreateLinkedCollectionModal({ isPending, error, onSubmit, onClos
             }}
           />
           {serverError && (
-            <p className={nameInput.errorText} data-testid="linked-collection-error">
+            <Alert tone="error" data-testid="linked-collection-error">
               {serverError}
-            </p>
+            </Alert>
           )}
         </div>
         <ModalFooter className={shared.modalActions}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             data-testid="linked-collection-cancel"
             disabled={isPending}
             onClick={onClose}
           >
             {t('collection_name_modal.cancel')}
           </Button>
-          <Button type="submit" data-testid="linked-collection-submit" loading={isPending} disabled={!canSubmit}>
+          <Button
+            size="md"
+            viewport="responsive"
+            type="submit"
+            data-testid="linked-collection-submit"
+            loading={isPending}
+            disabled={!canSubmit}
+          >
             {t('create_linked_collection_modal.submit')}
           </Button>
         </ModalFooter>

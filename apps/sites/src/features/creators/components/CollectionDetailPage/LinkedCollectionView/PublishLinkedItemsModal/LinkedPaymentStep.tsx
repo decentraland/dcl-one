@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Button, Spinner } from '@dcl/one-ui'
 import { ChevronLeftIcon } from '../../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { config } from '@/data/lib/creators/config'
@@ -13,11 +14,9 @@ import { formatMana, weiToUsdCents } from '@/data/lib/creators/publishFee'
 import { getLinkedPublishQuote, type LinkedSlots } from '@/data/lib/creators/publishLinkedItems'
 import type { ThirdPartyPrice } from '@/data/lib/creators/thirdPartyRegistry'
 import type { ThirdParty } from '@/data/lib/creators/thirdParty'
-import { Button } from '../../../Button'
 import { Checkbox } from '../../../Checkbox'
 import { PaymentMethodCard } from '../../PublishCollectionModal/PaymentMethodCard'
 import styles from '../../PublishCollectionModal/PublishCollectionModal.module.css'
-import shared from '../../../../styles/shared.module.css'
 import { ModalFooter } from '../../../Modal'
 
 const SUMMARY_COLUMNS = 'minmax(0, 2fr) minmax(80px, 1fr) minmax(90px, 1fr) minmax(120px, 1fr)'
@@ -116,9 +115,9 @@ export function LinkedPaymentStep({
           <p className={styles.inlineNote} data-testid="publish-linked-fee-error">
             {t('publish_linked_modal.payment_step.price_error')}
             <Button
-              type="button"
-              variant="secondary"
+              variant="outline"
               size="sm"
+              viewport="responsive"
               onClick={() => {
                 if (priceError) onRetryPrice()
                 if (slotsError) onRetrySlots()
@@ -129,7 +128,7 @@ export function LinkedPaymentStep({
           </p>
         ) : !fee || slotsToBuy === null ? (
           <p className={styles.inlineNote} data-testid="publish-linked-fee-loading">
-            <span className={shared.spinner} aria-hidden />
+            <Spinner variant="light" size={16} aria-hidden />
           </p>
         ) : (
           <>
@@ -188,7 +187,6 @@ export function LinkedPaymentStep({
                   hasEnough={hasEnough}
                   getMoreUrl={siteUrl('/account')}
                   selected
-                  showCheckbox={false}
                   compactBuy={false}
                   disabled={false}
                   onSelect={() => undefined}
@@ -217,11 +215,23 @@ export function LinkedPaymentStep({
         </Checkbox>
       </div>
       <ModalFooter className={styles.footer}>
-        <Button type="button" variant="secondary" data-testid="publish-back" onClick={onBack}>
-          <ChevronLeftIcon fontSize="small" />
+        <Button
+          variant="outline"
+          size="md"
+          viewport="responsive"
+          leadingIcon={<ChevronLeftIcon />}
+          data-testid="publish-back"
+          onClick={onBack}
+        >
           {t('publish_collection_modal.back')}
         </Button>
-        <Button type="button" disabled={!canSubmit} data-testid="publish-linked-submit" onClick={onSubmit}>
+        <Button
+          size="md"
+          viewport="responsive"
+          disabled={!canSubmit}
+          data-testid="publish-linked-submit"
+          onClick={onSubmit}
+        >
           {t(
             resuming
               ? 'publish_linked_modal.payment_step.submit_resume'

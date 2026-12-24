@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ItemThumb } from '@dcl/one-ui'
+import { Button, InputWebCreatorTools, ItemThumb } from '@dcl/one-ui'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { ITEM_NAME_MAX_LENGTH, isValidItemName } from '@/data/lib/creators/itemFactory'
@@ -30,7 +30,6 @@ import { SaleTag } from '../SaleTag'
 import { cx } from '@/data/lib/creators/cx'
 import { isRarity } from '@/data/lib/creators/rarities'
 import styles from './ItemListRow.module.css'
-import shared from '../../../styles/shared.module.css'
 
 const EMPTY = (
   <span className={styles.empty}>
@@ -272,23 +271,24 @@ export function ItemListRow({
       <div className={styles.content}>
         {isEditingName ? (
           <div className={styles.nameEditor} data-testid="item-row-name-editor">
-            <input
+            <InputWebCreatorTools
+              label={t('collection_detail_page.item_row.name_placeholder')}
+              labelHidden
               className={styles.nameInput}
               value={draftName}
               maxLength={ITEM_NAME_MAX_LENGTH}
               disabled={isSaving}
               autoFocus
-              aria-label={t('collection_detail_page.item_row.name_placeholder')}
               placeholder={t('collection_detail_page.item_row.name_placeholder')}
-              data-invalid={draftName && !draftValid ? true : undefined}
+              aria-invalid={draftName && !draftValid ? true : undefined}
               data-testid="item-row-name-input"
               onChange={event => setDraftName(event.target.value)}
               onKeyDown={onNameKeyDown}
             />
-            <button
-              className={styles.editorButton}
-              type="button"
-              data-variant="cancel"
+            <Button
+              variant="translucent"
+              square="md"
+              iconOnly
               title={t('collection_detail_page.item_row.cancel_edit')}
               aria-label={t('collection_detail_page.item_row.cancel_edit')}
               disabled={isSaving}
@@ -296,20 +296,20 @@ export function ItemListRow({
               onClick={stopEditing}
             >
               <CloseIcon />
-            </button>
-            <button
-              className={styles.editorButton}
-              type="button"
-              data-variant="save"
+            </Button>
+            <Button
+              variant="primary"
+              square="md"
+              iconOnly
+              loading={isSaving}
               title={t('collection_detail_page.item_row.save')}
               aria-label={t('collection_detail_page.item_row.save')}
-              disabled={!draftValid || isSaving}
-              aria-busy={isSaving || undefined}
+              disabled={!draftValid}
               data-testid="item-row-name-save"
               onClick={() => void saveName()}
             >
-              {isSaving ? <span className={shared.spinner} aria-hidden /> : <CheckIcon />}
-            </button>
+              <CheckIcon />
+            </Button>
           </div>
         ) : (
           <span className={styles.name}>

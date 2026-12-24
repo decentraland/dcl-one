@@ -40,13 +40,3 @@
   align-items: baseline;
   gap: 4px 10px;
 }
-
-.textButton {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: var(--dcl-neutrals-snow);
-  text-decoration: underline;
-  cursor: pointer;
-}

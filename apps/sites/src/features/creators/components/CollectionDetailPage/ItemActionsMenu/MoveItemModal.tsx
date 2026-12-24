@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
+import { Button, Spinner } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { isCollectionLocked, type Collection } from '@/data/lib/creators/collections'
 import type { Item } from '@/data/lib/creators/items'
-import { Button } from '../../Button'
 import { Modal, ModalFooter } from '../../Modal'
 import { Select } from '../../Select'
 import styles from './MoveItemModal.module.css'
@@ -42,7 +42,7 @@ export function MoveItemModal({ item, collections, isMoving, isLoading, onConfir
         </p>
         {isLoading ? (
           <div className={styles.loading} role="status" data-testid="move-item-loading">
-            <span className={shared.spinner} aria-hidden />
+            <Spinner variant="light" size={16} aria-hidden />
             {t('collection_detail_page.item_actions.move_modal.loading')}
           </div>
         ) : targets.length === 0 ? (
@@ -50,21 +50,21 @@ export function MoveItemModal({ item, collections, isMoving, isLoading, onConfir
             {t('collection_detail_page.item_actions.move_modal.empty')}
           </p>
         ) : (
-          <label className={styles.field}>
-            {t('collection_detail_page.item_actions.move_modal.collection')}
-            <Select
-              value={targetId}
-              options={options}
-              placeholder={t('collection_detail_page.item_actions.move_modal.placeholder')}
-              onChange={setTargetId}
-              testId="move-item-target"
-            />
-          </label>
+          <Select
+            ariaLabel={t('collection_detail_page.item_actions.move_modal.collection')}
+            labelShown
+            value={targetId}
+            options={options}
+            placeholder={t('collection_detail_page.item_actions.move_modal.placeholder')}
+            onChange={setTargetId}
+            testId="move-item-target"
+          />
         )}
         <ModalFooter className={shared.modalActions}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             disabled={isMoving}
             data-testid="move-item-cancel"
             onClick={onClose}
@@ -72,7 +72,8 @@ export function MoveItemModal({ item, collections, isMoving, isLoading, onConfir
             {t('collection_detail_page.item_actions.move_modal.cancel')}
           </Button>
           <Button
-            type="button"
+            size="md"
+            viewport="responsive"
             loading={isMoving}
             disabled={!targetId}
             data-testid="move-item-confirm"

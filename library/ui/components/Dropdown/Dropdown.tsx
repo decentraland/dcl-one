@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { HTMLAttributes, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { GeneralCheck, GeneralInfoButton } from '../../foundations/icons/general'
 import {
   HudDropdown,
@@ -8,6 +9,7 @@ import {
   type HudSortDropdownProps
 } from './HudDropdown'
 import { viewportShift } from '../../hooks/viewportShift'
+import { useModalEscape } from '../Tooltip/ModalPortalContext'
 import { ScrollThumb } from '../ScrollThumb/ScrollThumb'
 import styles from './Dropdown.module.css'
 
@@ -17,8 +19,17 @@ export type DropdownOption<T extends string = string> = {
   /** `white` only: a note after the label, in smaller regular type, in the trigger and the list. */
   detail?: string
   disabled?: boolean
-  /** A decorative 16px picture before the label, in the option and in the trigger once chosen, such as a flag. */
-  icon?: string
+  /**
+   * A decorative picture before the label, in the option and in the trigger once chosen: a 16px image's URL, such as a
+   * flag, or a 24px icon.
+   */
+  icon?: ReactNode
+  /** A short note at the option's end, such as a rarity's supply. */
+  trailing?: string
+  /** The trigger's text once chosen, in place of the label. */
+  triggerLabel?: string
+  /** Draws a line above the option, where a new group starts. */
+  dividerBefore?: boolean
 }
 
 type DropdownCommon<T extends string> = Omit<
@@ -75,6 +86,15 @@ type DropdownCommon<T extends string> = Omit<
    * leaves the key alone, since closing on it too would let the host's Cancel fall through to what is behind.
    */
   whileOpen?: (close: () => void) => () => void
+  /** The trigger shows only the chosen option's icon, for a choice inside another field, such as a price's currency. */
+  iconOnly?: boolean
+  /**
+   * Where a web page draws the open list, fixed at the trigger, so a scrolling container does not clip it. Inside the
+   * shared Modal, or another overlay layer, the list goes to that layer. Such a list is mounted only while open.
+   */
+  portalTarget?: () => HTMLElement
+  /** The trigger's test id, and the prefix of the list's (`-listbox`) and the options' (`-option-<value>`). */
+  testId?: string
 }
 
 export type DropdownSingleProps<T extends string> = DropdownCommon<T> & {
@@ -92,7 +112,9 @@ export type DropdownMultipleProps<T extends string> = DropdownCommon<T> & {
   valueText?: (chosen: readonly DropdownOption<T>[]) => string
 }
 
-export type DropdownProps<T extends string = string> = (DropdownSingleProps<T> | DropdownMultipleProps<T>) & {
+export type DropdownProps<T extends string = string> = (
+  DropdownSingleProps<T> | DropdownMultipleProps<T>
+) & {
   appearance?: 'default'
 }
 
@@ -105,12 +127,15 @@ function useDismiss(
   root: RefObject<HTMLElement | null>,
   focus: RefObject<HTMLElement | null>,
   close: () => void,
-  hosted = false
+  hosted = false,
+  portaled?: RefObject<HTMLElement | null>
 ) {
   useEffect(() => {
     if (!open) return
     const press = (event: PointerEvent) => {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) close()
+      if (!(event.target instanceof Node)) return
+      if (!root.current?.contains(event.target) && !portaled?.current?.contains(event.target))
+        close()
     }
     // Escape closes this only: consumed before an enclosing dialog or page handler sees it.
     const escape = (event: globalThis.KeyboardEvent) => {
@@ -126,13 +151,16 @@ function useDismiss(
       document.removeEventListener('pointerdown', press)
       document.removeEventListener('keydown', escape, true)
     }
-  }, [open, root, focus, hosted])
+  }, [open, root, focus, hosted, portaled])
 }
 
 function useInViewport(
   open: boolean,
   popup: RefObject<HTMLElement | null>,
-  anchor: RefObject<HTMLElement | null>
+  anchor: RefObject<HTMLElement | null>,
+  frame?: RefObject<HTMLElement | null>,
+  /** Places the popup again when it changes: choosing can move the trigger, as a form growing around it does. */
+  choice?: string
 ) {
   useLayoutEffect(() => {
     if (!open) return
@@ -140,22 +168,61 @@ function useInViewport(
       const element = popup.current
       const from = anchor.current
       if (!element || !from) return
+      const box = frame?.current
+      if (box) {
+        const { top, left, width, height } = from.getBoundingClientRect()
+        Object.assign(box.style, {
+          top: `${top}px`,
+          left: `${left}px`,
+          width: `${width}px`,
+          height: `${height}px`
+        })
+      }
       const viewport = document.documentElement
       element.style.setProperty('--dropdown-shift', '0px')
       delete element.dataset.side
+      if (box) element.style.maxHeight = ''
       const below = element.getBoundingClientRect()
       const at = from.getBoundingClientRect()
-      if (below.bottom > viewport.clientHeight - GUTTER && at.top > viewport.clientHeight - at.bottom)
+      if (
+        below.bottom > viewport.clientHeight - GUTTER &&
+        at.top > viewport.clientHeight - at.bottom
+      )
         element.dataset.side = 'top'
+      // Fixed at the trigger, a list past the window's edge could not be scrolled to: it scrolls inside the room it has.
+      if (box) {
+        const space = element.dataset.side ? at.top : viewport.clientHeight - at.bottom
+        const room = space - Math.max(below.top - at.bottom, 0) - GUTTER
+        if (below.height > room) element.style.maxHeight = `${Math.max(room, 0)}px`
+      }
       element.style.setProperty('--dropdown-shift', `${viewportShift(below, GUTTER)}px`)
     }
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
-  }, [open, popup, anchor])
+    // A list outside the trigger's scrolling container follows it; scrolling the list itself moves nothing.
+    const follow = (event: Event) => {
+      if (frame?.current && !(event.target instanceof Node && frame.current.contains(event.target)))
+        place()
+    }
+    window.addEventListener('scroll', follow, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', follow, true)
+    }
+  }, [open, popup, anchor, frame, choice])
 }
 
-function Help({ id, text, label, onActivate }: { id: string; text: string; label: string; onActivate: () => void }) {
+function Help({
+  id,
+  text,
+  label,
+  onActivate
+}: {
+  id: string
+  text: string
+  label: string
+  onActivate: () => void
+}) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -191,6 +258,16 @@ function Help({ id, text, label, onActivate }: { id: string; text: string; label
   )
 }
 
+function OptionIcon({ icon }: { icon: ReactNode }) {
+  if (typeof icon === 'string')
+    return <img className={styles.icon} src={icon} alt="" width={16} height={16} />
+  return (
+    <span className={styles.visual} aria-hidden="true">
+      {icon}
+    </span>
+  )
+}
+
 /**
  * A labelled choice from a list, one option or several: a button with the `combobox` role that
  * opens a `listbox`. The focus stays on the button. Arrow keys, Home, End and typed letters move
@@ -208,7 +285,10 @@ export function Dropdown<T extends string = string>({
   ...props
 }: DropdownProps<T> | HudDropdownProps | HudSortDropdownProps) {
   if (appearance === 'hud') {
-    const { kind = 'field', ...hud } = props as Omit<HudDropdownProps | HudSortDropdownProps, 'appearance'>
+    const { kind = 'field', ...hud } = props as Omit<
+      HudDropdownProps | HudSortDropdownProps,
+      'appearance'
+    >
     if (kind === 'sort')
       return <HudSortDropdown {...(hud as Omit<HudSortDropdownProps, 'appearance' | 'kind'>)} />
     return <HudDropdown {...(hud as Omit<HudDropdownProps, 'appearance' | 'kind'>)} />
@@ -231,6 +311,9 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     size = 'default',
     controlId,
     whileOpen,
+    iconOnly = false,
+    portalTarget,
+    testId,
     multiple,
     value,
     onChange,
@@ -247,6 +330,8 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  // A portaled list's frame: a box over the trigger, so the list is placed around it as it is around the trigger.
+  const frame = useRef<HTMLDivElement>(null)
   const typed = useRef({ text: '', at: 0 })
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
@@ -257,11 +342,12 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
   const icon = multiple ? undefined : chosenOptions[0]?.icon
   const text = multiple
     ? (valueText?.(chosenOptions) ?? chosenOptions.map((option) => option.label).join(', '))
-    : (chosenOptions[0]?.label ?? '')
+    : (chosenOptions[0]?.triggerLabel ?? chosenOptions[0]?.label ?? '')
   const white = variant === 'white'
   const detail = white && !multiple ? chosenOptions[0]?.detail : undefined
   const descriptionId = `${id}-description`
-  const hasDescription = white && description != null && typeof description !== 'boolean' && description !== ''
+  const hasDescription =
+    white && description != null && typeof description !== 'boolean' && description !== ''
 
   const enabled = (index: number) => options[index] !== undefined && !options[index].disabled
   const seek = (index: number, step: 1 | -1) => {
@@ -276,7 +362,9 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     return wraps ? seek(by === 1 ? 0 : options.length - 1, by) : at
   }
   const show = (at?: number) => {
-    const first = options.findIndex((option, index) => chosen.includes(option.value) && enabled(index))
+    const first = options.findIndex(
+      (option, index) => chosen.includes(option.value) && enabled(index)
+    )
     setActive(at ?? (first >= 0 ? first : seek(0, 1)))
     setOpen(true)
   }
@@ -301,8 +389,10 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     }
   }
 
-  useDismiss(open, root, trigger, close, whileOpen != null)
-  useInViewport(open, list, trigger)
+  const modal = useModalEscape(open && portalTarget != null && whileOpen == null, close)
+  const portal = open && portalTarget ? (modal?.portal ?? portalTarget()) : null
+  useDismiss(open, root, trigger, close, whileOpen != null, frame)
+  useInViewport(open, list, trigger, frame, chosen.join())
   const opened = useRef(whileOpen)
   useEffect(() => {
     opened.current = whileOpen
@@ -318,14 +408,17 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     if (open && el != null) setScrolls(el.scrollHeight > el.clientHeight + 1)
   }, [open, options.length])
   useEffect(() => {
-    if (open && active >= 0) document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
+    if (open && active >= 0)
+      document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
   }, [open, active, id, scrolls])
 
   const typeahead = (buffer: string) => {
     // One repeated letter steps through the options that start with it.
     const start = buffer.length === 1 && open ? active + 1 : 0
     const order = [...options.keys()].slice(start).concat([...options.keys()].slice(0, start))
-    const match = order.find((index) => enabled(index) && options[index]?.label.toLowerCase().startsWith(buffer))
+    const match = order.find(
+      (index) => enabled(index) && options[index]?.label.toLowerCase().startsWith(buffer)
+    )
     return match
   }
 
@@ -358,7 +451,8 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       ArrowDown: () => (open ? setActive((at) => step(at, 1)) : show()),
       ArrowUp: () => (open ? setActive((at) => step(at, -1)) : show()),
       Home: () => (open ? setActive(seek(0, 1)) : show(seek(0, 1))),
-      End: () => (open ? setActive(seek(options.length - 1, -1)) : show(seek(options.length - 1, -1))),
+      End: () =>
+        open ? setActive(seek(options.length - 1, -1)) : show(seek(options.length - 1, -1)),
       Enter: () => (open ? choose(active) : show()),
       ' ': () => (open ? choose(active) : show())
     }
@@ -382,18 +476,31 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       aria-selected={chosen.includes(option.value)}
       aria-disabled={option.disabled || undefined}
       data-active={index === active || undefined}
+      data-divider={option.dividerBefore || undefined}
+      data-testid={testId && `${testId}-option-${option.value}`}
       onPointerMove={() => enabled(index) && index !== active && setActive(index)}
       onClick={() => choose(index)}
     >
-      {option.icon && <img className={styles.icon} src={option.icon} alt="" width={16} height={16} />}
+      {option.icon && <OptionIcon icon={option.icon} />}
       <span className={styles.optionLabel}>
         {option.label}
         {white && option.detail && <span className={styles.detail}>{` ${option.detail}`}</span>}
       </span>
+      {option.trailing && <span className={styles.trailing}>{option.trailing}</span>}
       {white ? (
-        <GeneralCheck className={styles.whiteCheck} size={24} aria-hidden="true" focusable="false" />
+        <GeneralCheck
+          className={styles.whiteCheck}
+          size={24}
+          aria-hidden="true"
+          focusable="false"
+        />
       ) : variant === 'secondary' ? (
-        <svg className={styles.secondaryCheck} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <svg
+          className={styles.secondaryCheck}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+        >
           <path
             fillRule="evenodd"
             clipRule="evenodd"
@@ -408,6 +515,56 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     </div>
   ))
 
+  const panel = white ? (
+    // The panel keeps its padding and its scrollbar still while the options scroll inside it.
+    <div
+      ref={list}
+      className={styles.list}
+      hidden={!open}
+      data-scrolls={scrolls || undefined}
+      {...keepFocus}
+    >
+      <div
+        ref={scroller}
+        id={listId}
+        data-testid={testId && `${testId}-listbox`}
+        role="listbox"
+        className={styles.options}
+        aria-labelledby={labelId}
+        aria-multiselectable={multiple || undefined}
+        tabIndex={-1}
+      >
+        {entries}
+      </div>
+      <ScrollThumb target={scroller} tone="dark" size="sm" className={styles.listThumb} />
+    </div>
+  ) : (
+    <div
+      ref={list}
+      id={listId}
+      data-testid={testId && `${testId}-listbox`}
+      role="listbox"
+      className={styles.list}
+      aria-labelledby={labelId}
+      aria-multiselectable={multiple || undefined}
+      tabIndex={-1}
+      hidden={!open}
+      {...keepFocus}
+    >
+      {entries}
+    </div>
+  )
+  const framed = (
+    <div
+      ref={frame}
+      className={`${styles.root} ${styles.frame}`}
+      data-variant={variant}
+      data-page={modal?.portal ? undefined : ''}
+    >
+      {panel}
+    </div>
+  )
+
   return (
     <div
       {...rest}
@@ -416,10 +573,19 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       data-disabled={disabled || undefined}
       data-variant={variant}
       data-size={white && size === 'compact' ? 'compact' : undefined}
+      data-icon-only={iconOnly || undefined}
     >
       {/* A secondary dropdown shows its label inside the trigger, so the one above it only names the field. */}
-      <span className={(labelHidden || variant === 'secondary') && !help ? styles.hidden : styles.header}>
-        <span id={labelId} className={labelHidden ? styles.hidden : styles.label} onClick={() => trigger.current?.focus()}>
+      <span
+        className={
+          (labelHidden || variant === 'secondary') && !help ? styles.hidden : styles.header
+        }
+      >
+        <span
+          id={labelId}
+          className={labelHidden ? styles.hidden : styles.label}
+          onClick={() => trigger.current?.focus()}
+        >
           {label}
         </span>
         {help && <Help id={`${id}-bubble`} text={help} label={helpLabel} onActivate={close} />}
@@ -440,14 +606,18 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         type="button"
         role="combobox"
         className={styles.control}
+        data-testid={testId}
+        data-value={testId && !multiple ? (value ?? undefined) : undefined}
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listId}
+        aria-controls={portalTarget && !open ? undefined : listId}
         aria-labelledby={labelId}
-        aria-describedby={[hasDescription && descriptionId, help && helpId].filter(Boolean).join(' ') || undefined}
+        aria-describedby={
+          [hasDescription && descriptionId, help && helpId].filter(Boolean).join(' ') || undefined
+        }
         aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
-        onClick={event => {
+        onClick={(event) => {
           event.currentTarget.focus()
           if (open) close()
           else show()
@@ -461,12 +631,25 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
           </span>
         )}
         <span className={styles.value} data-placeholder={text === '' || undefined}>
-          {icon && <img className={styles.icon} src={icon} alt="" width={16} height={16} />}
-          {text === '' ? placeholder : text}
+          {icon && <OptionIcon icon={icon} />}
+          {iconOnly && icon ? (
+            <span className={styles.hidden}>{text}</span>
+          ) : typeof icon === 'object' ? (
+            <span className={styles.text}>{text}</span>
+          ) : text === '' ? (
+            placeholder
+          ) : (
+            text
+          )}
           {detail && <span className={styles.detail}>{` ${detail}`}</span>}
         </span>
         {variant === 'language' ? (
-          <svg className={styles.languageChevron} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <svg
+            className={styles.languageChevron}
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+          >
             <path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41Z" />
           </svg>
         ) : white ? (
@@ -482,7 +665,12 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
             <path d="M4.10929 5.98338L4.69217 5.43597C4.83789 5.29912 5.07104 5.29912 5.21676 5.43597L7.73771 7.80352C7.88342 7.94037 8.11658 7.94037 8.26229 7.80352L10.7832 5.44966C10.929 5.31281 11.1621 5.31281 11.3078 5.44966L11.8907 5.99707C12.0364 6.13392 12.0364 6.35288 11.8907 6.48974L8.26229 9.89736C8.11658 10.0342 7.88342 10.0342 7.73771 9.89736L4.10929 6.48974C3.96357 6.35288 3.96357 6.13392 4.10929 5.98338Z" />
           </svg>
         ) : variant === 'secondary' ? (
-          <svg className={styles.secondaryChevron} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <svg
+            className={styles.secondaryChevron}
+            viewBox="0 0 16 16"
+            aria-hidden="true"
+            focusable="false"
+          >
             <path d="M4.10929 5.98338L4.69217 5.43597C4.83789 5.29912 5.07104 5.29912 5.21676 5.43597L7.73771 7.80352C7.88342 7.94037 8.11658 7.94037 8.26229 7.80352L10.7832 5.44966C10.929 5.31281 11.1621 5.31281 11.3078 5.44966L11.8907 5.99707C12.0364 6.13392 12.0364 6.35288 11.8907 6.48974L8.26229 9.89736C8.11658 10.0342 7.88342 10.0342 7.73771 9.89736L4.10929 6.48974C3.96357 6.35288 3.96357 6.13392 4.10929 5.98338Z" />
           </svg>
         ) : (
@@ -491,39 +679,11 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
           </svg>
         )}
       </button>
-      {white ? (
-        // The panel keeps its padding and its scrollbar still while the options scroll inside it.
-        <div ref={list} className={styles.list} hidden={!open} data-scrolls={scrolls || undefined} {...keepFocus}>
-          <div
-            ref={scroller}
-            id={listId}
-            role="listbox"
-            className={styles.options}
-            aria-labelledby={labelId}
-            aria-multiselectable={multiple || undefined}
-            tabIndex={-1}
-          >
-            {entries}
-          </div>
-          <ScrollThumb target={scroller} tone="dark" size="sm" className={styles.listThumb} />
-        </div>
-      ) : (
-        <div
-          ref={list}
-          id={listId}
-          role="listbox"
-          className={styles.list}
-          aria-labelledby={labelId}
-          aria-multiselectable={multiple || undefined}
-          tabIndex={-1}
-          hidden={!open}
-          {...keepFocus}
-        >
-          {entries}
-        </div>
-      )}
+      {portalTarget ? portal && createPortal(framed, portal) : panel}
       {name !== undefined &&
-        chosen.map((entry) => <input key={entry} type="hidden" name={name} value={entry} disabled={disabled} />)}
+        chosen.map((entry) => (
+          <input key={entry} type="hidden" name={name} value={entry} disabled={disabled} />
+        ))}
     </div>
   )
 }

@@ -77,7 +77,9 @@ import {
   GeneralSale,
   Pager,
   textClasses,
-  useMediaQuery
+  useMediaQuery,
+  Spinner,
+  Skeleton
 } from '@dcl/one-ui'
 import { useItemSyncs } from '../../hooks/useItemSync'
 import {
@@ -576,29 +578,29 @@ const CollectionDetailPage = () => {
         <div className={styles.loading} aria-hidden data-testid="collection-detail-loading">
           <div className={styles.header}>
             <div className={styles.headerLeft}>
-              <div className={cx(styles.skeletonTitle, 'skeleton')} />
+              <Skeleton className={styles.skeletonTitle} />
             </div>
             <div className={styles.headerActions}>
-              <div className={cx(styles.skeletonButton, 'skeleton')} data-desktop-only />
-              <div className={cx(styles.skeletonButton, 'skeleton')} data-desktop-only />
-              <div className={cx(styles.skeletonButton, 'skeleton')} data-icon />
+              <Skeleton className={styles.skeletonButton} data-desktop-only />
+              <Skeleton className={styles.skeletonButton} data-desktop-only />
+              <Skeleton className={styles.skeletonButton} data-icon />
             </div>
           </div>
           <div className={styles.subHeader}>
             <div className={styles.filterChips}>
-              <div className={cx(styles.skeletonChip, 'skeleton')} />
-              <div className={cx(styles.skeletonChip, 'skeleton')} />
-              <div className={cx(styles.skeletonChip, 'skeleton')} />
+              <Skeleton className={styles.skeletonChip} />
+              <Skeleton className={styles.skeletonChip} />
+              <Skeleton className={styles.skeletonChip} />
             </div>
             <div className={styles.subActions}>
-              <div className={cx(styles.skeletonButton, 'skeleton')} data-compact />
-              <div className={cx(styles.skeletonButton, 'skeleton')} data-compact />
+              <Skeleton className={styles.skeletonButton} data-compact />
+              <Skeleton className={styles.skeletonButton} data-compact />
             </div>
           </div>
           <div className={styles.list}>
-            <div className={cx(styles.skeletonListHeader, 'skeleton')} />
+            <Skeleton className={styles.skeletonListHeader} />
             {Array.from({ length: 5 }, (_, i) => (
-              <div className={cx(styles.skeletonRow, 'skeleton')} key={i} />
+              <Skeleton className={styles.skeletonRow} key={i} />
             ))}
           </div>
         </div>
@@ -679,10 +681,10 @@ const CollectionDetailPage = () => {
             <div className={styles.headerActions}>
               {validation.isValidating && (
                 <Tooltip content={t('item_validation.checking')} asChild testId="validation-spinner-tooltip">
-                  <span
-                    className={cx(shared.spinner, styles.validationSpinner)}
-                    role="status"
-                    aria-label={t('item_validation.checking')}
+                  <Spinner
+                    variant="light"
+                    size={20}
+                    label={t('item_validation.checking')}
                     tabIndex={0}
                     data-desktop-only
                     data-testid="validation-spinner"

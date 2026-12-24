@@ -1,9 +1,9 @@
+import { Button } from '@dcl/one-ui'
 import { ChevronLeftIcon, ChevronRightIcon } from '../../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { weiToUsdCents } from '@/data/lib/creators/publishFee'
 import type { ThirdPartyPrice } from '@/data/lib/creators/thirdPartyRegistry'
-import { Button } from '../../../Button'
 import publishModal from '../../PublishCollectionModal/PublishCollectionModal.module.css'
 import publishRow from './LinkedPublishRow.module.css'
 import { ModalFooter } from '../../../Modal'
@@ -31,7 +31,7 @@ export function LinkedKindStep({ value, price, priceError, onRetryPrice, onChang
       {priceError ? (
         <p className={publishModal.inlineNote} data-testid="publish-linked-price-error">
           {t('publish_linked_modal.payment_step.price_error')}
-          <Button type="button" variant="secondary" size="sm" onClick={onRetryPrice}>
+          <Button variant="outline" size="sm" viewport="responsive" onClick={onRetryPrice}>
             {t('publish_collection_modal.payment_step.retry')}
           </Button>
         </p>
@@ -72,13 +72,25 @@ export function LinkedKindStep({ value, price, priceError, onRetryPrice, onChang
         </div>
       )}
       <ModalFooter className={publishModal.footer}>
-        <Button type="button" variant="secondary" data-testid="publish-back" onClick={onBack}>
-          <ChevronLeftIcon fontSize="small" />
+        <Button
+          variant="outline"
+          size="md"
+          viewport="responsive"
+          leadingIcon={<ChevronLeftIcon />}
+          data-testid="publish-back"
+          onClick={onBack}
+        >
           {t('publish_collection_modal.back')}
         </Button>
-        <Button type="button" disabled={!price} data-testid="publish-linked-kind-confirm" onClick={onConfirm}>
+        <Button
+          size="md"
+          viewport="responsive"
+          trailingIcon={<ChevronRightIcon />}
+          disabled={!price}
+          data-testid="publish-linked-kind-confirm"
+          onClick={onConfirm}
+        >
           {t('publish_linked_modal.kind_step.confirm')}
-          <ChevronRightIcon fontSize="small" />
         </Button>
       </ModalFooter>
     </div>
