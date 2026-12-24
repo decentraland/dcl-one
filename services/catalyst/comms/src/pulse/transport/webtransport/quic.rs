@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use web_transport_quinn::{Request, Session, quinn};
 
 use super::framing::STREAM_HEADER_SIZE;
+use crate::pulse::server::DEFAULT_MAX_PEERS;
 use crate::pulse::transport::send_queue::{PeerQueue, Queued};
 
 /// Buffer size for a single reliable-stream read. Raw chunks are forwarded as-is.
@@ -47,9 +48,12 @@ const CONNECTION_RECEIVE_WINDOW: u32 = 4 * STREAM_RECEIVE_WINDOW;
 /// Inbound datagrams buffered before the oldest is dropped: about fifty 1200-byte Pulse
 /// datagrams. The maximum datagram frame size it advertises stays at its 65535-byte cap.
 const DATAGRAM_RECEIVE_BUFFER: usize = 64 * 1024;
-/// Outbound datagrams buffered before the oldest is dropped. A link slower than its positions gets
-/// recent ones: at 50 KB/s the oldest queued is about a second old. A dropped one costs a resync.
-const DATAGRAM_SEND_BUFFER: usize = 64 * 1024;
+/// Outbound datagrams buffered before the oldest is dropped, which costs a resync: room for every
+/// other player to move in one tick (`simulation/tests/join_burst.rs`).
+pub(crate) const DATAGRAM_SEND_BUFFER: usize = DEFAULT_MAX_PEERS * 128;
+/// What quinn counts for a queued datagram besides its payload, and the session id ahead of it.
+#[cfg(test)]
+pub(crate) const QUEUED_DATAGRAM_OVERHEAD: usize = size_of::<Bytes>() + 1;
 /// How long a connection may stay silent before it is closed (the QUIC default, stated
 /// explicitly).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -804,10 +808,35 @@ mod tests {
             "stream_receive_window: 65536,",
             "receive_window: 262144,",
             "datagram_receive_buffer_size: Some(65536),",
-            "datagram_send_buffer_size: 65536,",
+            "datagram_send_buffer_size: 524160,",
         ] {
             assert!(config.contains(field), "missing `{field}` in {config}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_position_of_every_player_waits_for_the_link() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let hash = Sha256::digest(cert.cert.der()).to_vec();
+        let (certs, key) = parse_pem(&cert.cert.pem(), &cert.signing_key.serialize_pem()).unwrap();
+        let config = server_config(certs, key, IDLE_TIMEOUT).unwrap();
+        let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = endpoint.local_addr().unwrap();
+        let mut server = web_transport_quinn::Server::new(endpoint);
+        let (session, _client) = tokio::join!(
+            async { server.accept().await.unwrap().ok().await.unwrap() },
+            connect(address, hash)
+        );
+
+        // Nothing leaves in between: the connection runs on this thread.
+        let others = DEFAULT_MAX_PEERS - 1;
+        let position = vec![7; 128 - QUEUED_DATAGRAM_OVERHEAD];
+        let free = session.datagram_send_buffer_space();
+        for _ in 0..others {
+            session.send_datagram(position.clone().into()).unwrap();
+        }
+        let waiting = free - session.datagram_send_buffer_space();
+        assert_eq!(waiting, others * 128, "some were dropped");
     }
 
     fn listen() -> (Host, Vec<u8>) {

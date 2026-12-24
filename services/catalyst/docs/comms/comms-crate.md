@@ -465,9 +465,10 @@ of that limit less all that is queued; the rest follow on later ticks, the neare
 always allowed, so joins go on while many queues are long. In a crowd of hundreds that joins at
 once, the last players appear a few seconds later.
 
-Positions are not reliable messages. Over WebTransport at most 64 KiB of them wait for a slow link
-(`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). The oldest are dropped first, so
-the client asks for a resync instead of showing old positions.
+Positions are not reliable messages. Over WebTransport they wait in a buffer of their own, which is
+not in the limits above: 512 KiB for a session, room for every other player to move in one tick
+(`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). The oldest are dropped first. On a
+link of 50 KB/s with 200 players moving, positions arrive up to 6 s old.
 
 On either transport a peer may ask for 4,096 resyncs at once and 500 a second after that; the rest
 are dropped (`pulse/hardening.rs`, `RESYNC_BURST`). A request for a subject the peer was not sent
