@@ -231,9 +231,11 @@ async function launch(options: ScenarioCommand & Tools, scenario: Scenario, para
   const load = loadPerCore()
   tell(`${scenario.name}: opening ${options.app ?? 'https://dcl.dev/play'}`)
   const fresh = options.fresh || scenario.client?.profile === 'fresh'
-  let hear = (_: unknown): void => {}
+  // nobody else hears of it before the scenario runs, and the client may never open: it ends the launch
+  const broken = new AbortController()
+  let hear = (error: unknown): void => broken.abort(new Error(`something failed before the scenario began, with nobody waiting for it: ${message(error)}`, { cause: error }))
   const deafen = hearStrays((error) => hear(error))
-  return withClient({ ...options, fresh, windowSize: options.windowSize ?? scenario.client?.windowSize }, async (client, ending, open) => {
+  return withClient({ ...options, signal: broken.signal, fresh, windowSize: options.windowSize ?? scenario.client?.windowSize }, async (client, ending, open) => {
     const { facts } = client
     tell(`  ${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${seconds(Date.now() - startedAt)}`, client)
     if (options.app && !facts.versionChecked) tell('  the folder does not say which commit it was built from')
@@ -246,6 +248,7 @@ async function launch(options: ScenarioCommand & Tools, scenario: Scenario, para
     const probes = [...memoryProbes(client, note), ...(options.gpuObjects ? [gpuObjectsProbe(client, note)] : [])]
     const traceFile = explains ? path.join(privateFolder(), 'trace.json.gz') : undefined
     const tracing = traceFile ? new TraceMeasure(client, traceFile) : undefined
+    broken.signal.throwIfAborted()
     const result = await runScenario(scenario, tracing?.over(client) ?? client, {
       params,
       hold,
@@ -258,6 +261,7 @@ async function launch(options: ScenarioCommand & Tools, scenario: Scenario, para
       measure: tracing ?? (measures ? new PhaseMeasure(probes) : undefined),
       strays: (tell) => void (hear = tell)
     })
+    hear = (error) => say(`  something failed after the run, with nobody waiting for it: ${message(error)}`, client)
     if (ending.ended) return undefined
     const record = toRecord({
       kind: explains ? 'explain' : measures ? 'measure' : 'check',
@@ -294,7 +298,11 @@ async function launch(options: ScenarioCommand & Tools, scenario: Scenario, para
     }
     tell(`  results in ${out}`)
     return { record: kept, error }
-  }).finally(deafen)
+  })
+    .catch((error: unknown) => {
+      throw broken.signal.aborted ? broken.signal.reason : error
+    })
+    .finally(deafen)
 }
 
 async function keepTrace(file: string, out: string): Promise<void> {

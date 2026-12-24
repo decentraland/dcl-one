@@ -74,6 +74,10 @@ describe('when a slow frame is explained', () => {
       assert.deepEqual(shares(phase), { 'engine: scene_runner::update_ui': 95, 'nobody: nothing was working': 5 })
     })
 
+    it('should count the frame only for a cause with a tenth of it or more', () => {
+      assert.deepEqual(phase.causes.map(({ frames }) => frames), [1, 0])
+    })
+
     it('should follow it down while one function holds most of its time', () => {
       assert.deepEqual(phase.causes[0]!.inside, ['text::layout', 'font::load'])
     })
@@ -207,6 +211,17 @@ describe('when a slow frame is explained', () => {
 
       it('should charge that thread', () => {
         assert.deepEqual(shares(phase), { 'page: JavaScript garbage collection': 100 })
+      })
+    })
+
+    describe('and only the page of another process was', () => {
+      beforeEach(() => {
+        const other = { ...page(['(garbage collector)']), id: '2:9' }
+        phase = explain(run({ engine, renderer, others: [other, page(IDLE)] }), [{ name: 'a' }]).phases[0]!
+      })
+
+      it('should not charge it', () => {
+        assert.deepEqual(shares(phase), { 'nobody: nothing was working': 100 })
       })
     })
 

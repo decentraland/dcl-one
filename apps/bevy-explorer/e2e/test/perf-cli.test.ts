@@ -267,6 +267,22 @@ export default defineScenario({ name: 'case', async run({ explorer, enter, sleep
     })
   })
 
+  describe('and something nobody waits for fails while the client opens', () => {
+    beforeEach(async () => {
+      process.env.STRAY = '1'
+      perf('check', await scenario(''))
+    })
+
+    afterEach(() => {
+      delete process.env.STRAY
+    })
+
+    it('should end at once and say so, not wait for the client', () => {
+      assert.equal(result.status, 1)
+      assert.match(result.output, /^FAIL: something failed before the scenario began, with nobody waiting for it: nobody waited$/m)
+    })
+  })
+
   describe('and a step of it fails', () => {
     beforeEach(async () => perf('check', await scenario("throw new Error('the door is shut')")))
 

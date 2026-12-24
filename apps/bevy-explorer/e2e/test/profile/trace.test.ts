@@ -31,6 +31,7 @@ describe('when a trace is read', () => {
         event('FireAnimationFrame', 600),
         event('wasm.Outer', 200, { dur: 100, cat: 'v8.wasm' }),
         event('wasm.Inner', 220, { dur: 10, cat: 'v8.wasm' }),
+        event('Flush', 290, { dur: 5, cat: 'gpu', tid: 4 }),
         event('Submit', 300, { dur: 50, cat: 'gpu', tid: 3 }),
         event('RunTask', 300, { dur: 50 }),
         event('clock_sync', 900, { ph: 'c', args: { sync_id: 'the last event' } })
@@ -65,7 +66,8 @@ describe('when a trace is read', () => {
 
   it('should tell the innermost event at a moment, on the thread it was on', () => {
     assert.deepEqual([199, 200, 225, 230, 299, 300].map((at) => whatAt(trace.threads[0]!.compiling, at)), [undefined, 'wasm.Outer', 'wasm.Inner', 'wasm.Outer', 'wasm.Outer', undefined])
-    assert.deepEqual([299, 320, 350].map((at) => whatAt(trace.gpu, at)), [undefined, 'Submit', undefined])
+    // the flush was on another thread
+    assert.deepEqual([292, 299, 320, 350].map((at) => whatAt(trace.gpu, at)), [undefined, undefined, 'Submit', undefined])
   })
 })
 

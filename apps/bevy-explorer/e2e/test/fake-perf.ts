@@ -8,6 +8,10 @@ let launches = 0
 const code = await main(process.argv.slice(2), {
   slots: async (player) => fakeTools().slots!(player),
   openClient: async (options) => {
+    if (process.env.STRAY) {
+      void Promise.reject(new Error('nobody waited'))
+      return fakeTools({ openMs: 60_000 }).openClient!(options)
+    }
     const client = await fakeTools({ replies: MEASURED }).openClient!(options)
     const { close } = client
     process.env.LAUNCH = String(++launches)
