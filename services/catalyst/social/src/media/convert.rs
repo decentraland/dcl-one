@@ -18,7 +18,8 @@
 //! Without `width`, a stored file over 2 MiB is sent as it is read, under a
 //! handoff pin. Any other source is read whole first, within the limits of
 //! [`OriginalMemory`]; a request that waits [`THUMBNAIL_WAIT`] for that memory
-//! answers 503 `Retry-After: 1`.
+//! answers 503 `Retry-After: 1`. One of a stated size up to 2 MiB that takes
+//! longer than [`SMALL_ORIGINAL_READ`] to read answers 504.
 //! `width` (80, 160, 320, 640, 960) renders a bounded derivative with the
 //! content routes' renderer. At most [`THUMBNAIL_SLOTS`] thumbnail sources
 //! are in hand at once (the memory bound); up to [`THUMBNAIL_QUEUE`] more
@@ -63,6 +64,8 @@ pub const THUMBNAIL_SLOTS: usize = 16;
 pub const THUMBNAIL_QUEUE: usize = 256;
 /// The longest a queued thumbnail request waits for its slot.
 pub const THUMBNAIL_WAIT: Duration = Duration::from_secs(20);
+/// The longest an original of a stated size up to [`CONVERT_CACHE_MAX_BODY`] is read.
+const SMALL_ORIGINAL_READ: Duration = Duration::from_secs(20);
 const THUMBNAILS_BUSY: &str = "Thumbnail service busy";
 
 /// One converted answer: status, content type, body.
@@ -541,10 +544,11 @@ async fn original(state: &super::MediaState, ready: Ready) -> Result<Converted, 
         Ready::Remote(ref upstream) if !upstream.status().is_success() => 0,
         Ready::Remote(ref upstream) => upstream.content_length().unwrap_or(u64::MAX),
     };
-    let (memory, max_bytes) = if size <= CONVERT_CACHE_MAX_BODY as u64 {
-        (&state.original_memory.small, CONVERT_CACHE_MAX_BODY)
+    let budget = &state.original_memory;
+    let (memory, max_bytes, read_time) = if size <= CONVERT_CACHE_MAX_BODY as u64 {
+        (&budget.small, CONVERT_CACHE_MAX_BODY, SMALL_ORIGINAL_READ)
     } else {
-        (&state.original_memory.large, MAX_BODY_BYTES)
+        (&budget.large, MAX_BODY_BYTES, Duration::MAX)
     };
     let mib = usize::try_from(size).map_or(max_bytes, |size| size.min(max_bytes));
     let mib = u32::try_from(mib.div_ceil(MIB)).unwrap_or(u32::MAX);
@@ -552,7 +556,9 @@ async fn original(state: &super::MediaState, ready: Ready) -> Result<Converted, 
     let Ok(Ok(mut memory)) = tokio::time::timeout(THUMBNAIL_WAIT, memory).await else {
         return Err(busy_response("Media service busy"));
     };
-    let (status, content_type, mut body) = read_whole(ready, max_bytes).await?;
+    let read = tokio::time::timeout(read_time, read_whole(ready, max_bytes)).await;
+    let (status, content_type, mut body) =
+        read.map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "source too slow").into_response())??;
     if body.len() > CONVERT_CACHE_MAX_BODY {
         // A source of an unstated length held the most it could need.
         let held = body.len().div_ceil(MIB);
@@ -893,7 +899,8 @@ mod tests {
     /// A loopback source: `/img.png` and `/content/contents/{cid}` a 400x200
     /// PNG (the latter after 50 ms, as a peer across the network), `/unsized/{n}`
     /// a video of an unstated length, `/large/{n}` one of a stated length,
-    /// `/missing` 404, `/unsized-missing` the same without a length; counts hits.
+    /// `/stalled` a small one that never ends, `/missing` 404, `/unsized-missing`
+    /// the same without a length; counts hits.
     async fn source() -> (String, Arc<AtomicUsize>) {
         let hits = Arc::new(AtomicUsize::new(0));
         let png = png(400, 200);
@@ -1005,6 +1012,15 @@ mod tests {
                     let mut file = video("mp4").to_vec();
                     file.resize(CONVERT_CACHE_MAX_BODY + 1, 7);
                     file
+                }),
+            )
+            .route(
+                "/stalled",
+                axum::routing::get(|| async {
+                    use futures::StreamExt;
+                    let start = futures::stream::iter([Ok::<_, std::io::Error>(video("mp4"))]);
+                    let body = Body::from_stream(start.chain(futures::stream::pending()));
+                    ([(header::CONTENT_LENGTH, "1000")], body)
                 }),
             )
             .route(
@@ -1640,6 +1656,40 @@ mod tests {
         }
         drop(unread);
         assert_eq!(third.await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_small_original_is_read_for_a_bounded_time() {
+        let (base, _) = source().await;
+        let settings = Settings::for_tests(BackendKind::Disabled);
+        let backend = Backend::build(&settings, reqwest::Client::new());
+        let mut state = MediaState::with_backend(lazy_pool(), settings, backend)
+            .with_convert_sources(ConvertSources {
+                remote: true,
+                ..ConvertSources::default()
+            });
+        let memory = Arc::new(Semaphore::new(1));
+        state.original_memory.small = memory.clone();
+        let app = router(Arc::new(state));
+        let fetch = |path: &str| {
+            let uri = format!("/convert?url={}", q(&format!("{base}{path}")));
+            let request = Request::get(uri).body(Body::empty()).unwrap();
+            app.clone().oneshot(request)
+        };
+        let stalled = tokio::spawn(fetch("/stalled"));
+        while memory.available_permits() > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(20)).await;
+        tokio::time::resume();
+        let wait = Duration::from_secs(5);
+        let served = tokio::time::timeout(wait, fetch("/img.png")).await;
+        let served = served.expect("the stalled source gives its memory back");
+        assert_eq!(served.unwrap().status(), StatusCode::OK);
+        let stalled = tokio::time::timeout(wait, stalled).await.unwrap();
+        let stalled = stalled.unwrap().unwrap();
+        assert_eq!(stalled.status(), StatusCode::GATEWAY_TIMEOUT);
     }
 
     #[tokio::test]
