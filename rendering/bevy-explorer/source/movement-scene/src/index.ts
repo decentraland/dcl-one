@@ -92,6 +92,7 @@ function initFrame() {
 
   const movementInfo = AvatarMovementInfo.getOrNull(engine.PlayerEntity);
   activeAnimationState = movementInfo?.activeAnimationState;
+  controlled = movementInfo?.controlled === true;
   engineMoveVelocity = movementInfo?.requestedVelocity === undefined ? movementInfo?.actualVelocity : undefined;
   if (movementInfo !== null) {
     Vector3.copyFrom(movementInfo.requestedVelocity ?? VEC3_ZERO, prevRequestedVelocity);
@@ -141,6 +142,9 @@ const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
+// Whether the engine uses this scene's AvatarMovement, from its report read in initFrame: while another scene's moves
+// the avatar, the effects throw nothing.
+var controlled = false;
 
 // --- Animation state ---
 // The avatar animator's parameters from the movement model (animation-parameters.ts), and its base layer
@@ -221,7 +225,7 @@ function selectAnimation(): MovementAnimation {
   animation.sounds = soundsThenEffects(avatarSounds, dustSteps, vfx, {
     time, pose, locomotion, fall, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
-  });
+  }, controlled);
   return animation;
 }
 

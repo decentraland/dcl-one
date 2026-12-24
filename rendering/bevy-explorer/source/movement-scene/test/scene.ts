@@ -39,6 +39,8 @@ export class Scene {
   private readonly reports: (PlayedClip | undefined)[]
   time = 0
   heard: Heard[] = []
+  // whether this scene's AvatarMovement is the one the engine uses (AvatarMovementInfo.controlled)
+  controlled = true
 
   private events: MovementEvents = { jump: false, airJump: false, landing: false }
   private dust: Footstep[] = []
@@ -70,7 +72,7 @@ export class Scene {
       time: this.time - dt, pose, locomotion: tick.locomotion, fall, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
       glideProp: m.glideProp,
-    })
+    }, this.controlled)
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, clip: src,
       start,

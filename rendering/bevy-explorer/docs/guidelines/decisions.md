@@ -2133,7 +2133,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   them as lit meshes from its own movement model (`movement-scene/src/locomotion-vfx.ts`,
   `movement-scene/src/lumps.ts`), so only the local player has them; unity-explorer draws them over
   every visible avatar from each avatar's animation events. The scene cannot see when other players
-  jump or land. The comparison is against unity-explorer at
+  jump or land. They play only while the engine uses the scene's `AvatarMovement`
+  (`AvatarMovementInfo.controlled`); while another scene's moves the avatar, the model's jumps and
+  steps are not the avatar's, so the footstep dust stops too.
+  The comparison is against unity-explorer at
   [`646bc7d2ab`](https://github.com/decentraland/unity-explorer/tree/646bc7d2ab05028136dc762bee0a22120c8093a2)
   (`dev`). The mesh in `movement-scene/assets/models/dust-lump.glb` is unity-explorer's
   `Explorer/Assets/DCL/AvatarRendering/AvatarShape/Assets/Particles/ParicleDust.fbx` at that

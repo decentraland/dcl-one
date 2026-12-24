@@ -197,6 +197,29 @@ function ringAndSound(heard: Heard[]): [number[], number[]] {
   return [ticks((h) => h.events.airJump), ticks((h) => h.sounds.includes(name(AIR_JUMP_SOUND)))]
 }
 
+test("while another scene's AvatarMovement moves the avatar, the effects throw nothing and the pool still ticks", () => {
+  const recorder = new Recorder()
+  const player = new EventPlayer(recorder.vfx)
+  player.scene.controlled = false
+  player.moving = { gait: 'run', horizontalSpeed: 6 }
+  player.ticks(60, true)
+  player.press()
+  player.tick(true)
+  player.ticks(5, false)
+  player.release()
+  player.ticks(18, false)
+  player.press()
+  player.tick(false)
+  player.release()
+  player.ticks(60, false)
+  player.ticks(60, true)
+  assert.ok(player.ticksOf('jump').length === 0 && player.ticksOf('airJump').length === 0)
+  const heard = player.scene.heard.flatMap((h) => h.sounds)
+  assert.ok(heard.some((s) => STEP.test(s)) && heard.includes(name(AIR_JUMP_SOUND)), 'the sounds still hear the steps and the air jump')
+  assert.deepEqual(recorder.thrown, [])
+  assert.equal(recorder.ticks, player.scene.heard.length)
+})
+
 test('the ring plays on the ticks the air jump sound plays, and on no other', () => {
   const player = new EventPlayer()
   player.ticks(30, true)

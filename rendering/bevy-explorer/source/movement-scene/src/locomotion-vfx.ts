@@ -222,12 +222,16 @@ export class StepsAhead {
 }
 
 // The sounds update first, because the effects play on the jumps, air jumps and landings that the sounds heard on this
-// tick. Returns the sound clips to play.
+// tick. Returns the sound clips to play. `controlled`: this scene's AvatarMovement is the one the engine uses. While
+// another scene's is, the model's jumps and steps are not the avatar's, so the effects throw nothing; the sounds, the
+// steps and the pool still update, and the sounds go out in a reply the engine does not use.
 export function soundsThenEffects(
-  sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick,
+  sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, controlled: boolean,
 ): string[] {
   const clips = sounds.update(t);
-  const events = { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding };
-  vfx.update(t.time, events, steps.update(t, sounds.heardStep, sounds.stepTime));
+  const taken = steps.update(t, sounds.heardStep, sounds.stepTime);
+  const events = controlled ? { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding }
+    : { jump: false, airJump: false, landing: false };
+  vfx.update(t.time, events, controlled ? taken : []);
   return clips;
 }

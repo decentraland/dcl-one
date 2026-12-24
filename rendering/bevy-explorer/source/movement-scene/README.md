@@ -92,7 +92,9 @@ the capsule along the facing (1.3m) and a ray down onto the tread past the face 
 The scene draws the local player's jump, landing and footstep dust and the air jump's ring
 (`src/locomotion-vfx.ts`) from the events of its own movement model. All of them throw lumps of dust
 from one pool (`src/lumps.ts`). The counts, sizes, speeds, lives and pool size are the constants in
-those two files.
+those two files. They play only while the engine uses this scene's `AvatarMovement`
+(`AvatarMovementInfo.controlled`): while another scene's moves the avatar, the model's jumps and
+steps are not the avatar's, so nothing is thrown.
 
 - Dust where a jump leaves the ground and where the avatar lands, and a ring where an air jump
   starts, each on the tick its sound plays (`src/sounds.ts`): the sound and the effect share one
