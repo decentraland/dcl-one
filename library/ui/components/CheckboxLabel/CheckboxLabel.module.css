@@ -24,6 +24,8 @@
   .label {
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
     min-width: 0;
+    /* The Explorer loads Inter as its variable face, under a name of its own, and Sites as 'Inter'. */
+    font-family: 'Inter Variable', 'Inter', sans-serif;
     /* The design's H7 Regular sets the line height to normal, not body/sm's 1.5. */
     line-height: normal;
     overflow-wrap: anywhere;
