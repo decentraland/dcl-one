@@ -11,7 +11,7 @@ pub const UNKNOWN_SOURCE_COLLECTION: &str = "urn:decentraland:off-chain:unknown-
 
 /// The collection of an unpublished builder item, which only a self-preview session registers
 /// (`restricted_actions::self_preview`).
-pub const BUILDER_PREVIEW: &str = "builder-preview";
+const BUILDER_PREVIEW: &str = "builder-preview";
 
 /// The urn a builder item is equipped and listed by.
 pub fn builder_preview_urn(item_id: &str) -> String {

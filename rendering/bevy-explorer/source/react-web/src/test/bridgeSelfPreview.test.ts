@@ -104,7 +104,7 @@ describe('self-preview wearables', () => {
     expect(result.items.map((w) => w.urn)).toEqual(['urn:a'])
   })
 
-  it('keeps the randomizer on the owned and base catalogs', async () => {
+  it('keeps an owned-only read on the owned and base catalogs', async () => {
     const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a'] })
     getJson.mockResolvedValue({ elements: [], totalAmount: 0 })
     await wearables.fetchWearablesPage('0xme', { ...page, ownedOnly: true, collectionTypes: ['base-wearable'] })

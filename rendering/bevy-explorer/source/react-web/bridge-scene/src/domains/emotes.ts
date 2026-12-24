@@ -8,7 +8,7 @@
 import { getPlayer } from '@dcl/sdk/players'
 import { triggerEmote } from '~system/RestrictedActions'
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
+import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl, type ItemDef } from './collections'
 import { resolveShopUrls } from './marketplace'
 import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
@@ -18,7 +18,7 @@ import { currentLook, editLook } from './avatarDraft'
 import { identity } from '../identity'
 import { BASE_EMOTE_PREFIX, BASE_EMOTES, lookSlots } from './emoteSlots'
 import { previewBuilderCollections, previewEmoteUrns } from './selfPreview'
-import { builderDrafts, onDraftsChanged } from './builderPreview'
+import { builderDrafts, onDraftsChanged, type BuilderSession } from './builderPreview'
 
 // getPlayer().emotes stores base emotes by SHORT name ("handsair"), not the full off-chain urn:
 // the engine strips base emotes to their short form when it writes the profile (see the explorer's
@@ -103,6 +103,11 @@ function equipUrn(urn: string): string {
   return tokenUrnByItem.get(itemUrn(urn)) ?? urn
 }
 
+/** A collection emote as the catalyst describes it, by its item urn. */
+function collectionEmote(baseUrl: string, item: string, def: ItemDef | undefined): Pick<Emote, 'urn' | 'name' | 'rarity' | 'thumbnail'> {
+  return { urn: item, name: def?.name ?? '', rarity: def?.rarity ?? 'base', thumbnail: thumbnailUrl(baseUrl, item) }
+}
+
 // Resolve a profile's equipped-emotes list (deployed avatar.emotes: {slot, urn}[], from the catalyst
 // profile lambda) into displayable Emote[] — DECOUPLED from getPlayer(), so it works for any address
 // (self or another user's passport), not just nearby/local players. Base emotes resolve locally
@@ -121,15 +126,7 @@ export async function resolveEquippedEmotes(entries: Array<{ slot: number; urn: 
       return { slot: e.slot, urn: full, name: baseEmoteName(full), rarity: 'base', thumbnail: thumbnailUrl(baseUrl, full) }
     }
     const item = itemUrn(full)
-    const def = resolved.get(item)
-    return {
-      slot: e.slot,
-      urn: item,
-      name: def?.name ?? '',
-      rarity: def?.rarity ?? 'base',
-      thumbnail: thumbnailUrl(baseUrl, item),
-      shopUrl: shopUrls.get(item)
-    }
+    return { slot: e.slot, ...collectionEmote(baseUrl, item, resolved.get(item)), shopUrl: shopUrls.get(item) }
   })
 }
 
@@ -191,7 +188,7 @@ export function registerEmotes(ctx: Ctx): void {
     // An unanswered read or lookup still lists what there is, never the owned emotes a preview
     // replaces, then rejects: the page forgets the request and asks again the next time it opens.
     let previewUrns: string[] | null
-    let builderCollections: string[] | null
+    let builderCollections: BuilderSession | null
     try {
       previewUrns = await previewEmoteUrns()
       builderCollections = await previewBuilderCollections()
@@ -202,7 +199,7 @@ export function registerEmotes(ctx: Ctx): void {
     if (previewUrns != null || builderCollections != null) {
       const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
       const drafts = (builderCollections != null ? await builderDrafts(builderCollections, 'emote') : []).map(
-        (d): Emote => ({ urn: d.urn, name: d.name, description: d.description, rarity: d.rarity, thumbnail: d.def.thumbnailUrl, slot: slotByItem.get(d.urn) })
+        (d): Emote => ({ urn: d.urn, name: d.name, description: d.description, rarity: d.rarity, draft: true, thumbnail: d.def.thumbnailUrl, slot: slotByItem.get(d.urn) })
       )
       for (const draft of drafts) seen.add(draft.urn)
       // The slots keep the player's own emotes, which the wheel and the Backpack find in this list.
@@ -211,7 +208,7 @@ export function registerEmotes(ctx: Ctx): void {
       const previewed = items.flatMap((urn): Emote[] => {
         const def = defs.get(urn)
         if (def == null) return []
-        return [{ urn, name: def.name ?? baseEmoteName(urn), rarity: def.rarity ?? 'base', thumbnail: thumbnailUrl(base, urn), slot: slotByItem.get(urn) }]
+        return [{ ...collectionEmote(base, urn, def), slot: slotByItem.get(urn) }]
       })
       send([...baseEmotes, ...drafts, ...previewed])
       if (failed.size > 0) throw new Error(`no answer for ${failed.size} preview emotes`)

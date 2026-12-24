@@ -376,10 +376,32 @@ fn a_replaced_wearable_rebuilds_the_avatars_wearing_it_and_every_avatar_forgets_
         .wearables
         .clear();
 
+    // builds still loading: one wears the old hat, which would record it as failed
+    let build = |world: &mut World, worn: Vec<WearableUrn>| {
+        let mut render = render_definition(false, false);
+        render.wearables = worn
+            .into_iter()
+            .map(|urn| (urn, render.body.clone()))
+            .collect();
+        world
+            .spawn((
+                AvatarDefinition {
+                    render,
+                    emote: None,
+                },
+                ChildOf(wearing),
+            ))
+            .id()
+    };
+    let loading_hat = build(&mut world, vec![hat.clone(), boots.clone()]);
+    let loading_boots = build(&mut world, vec![boots.clone()]);
+
     world.send_event(CollectibleReplaced { urn: hat });
     world
         .run_system_once(rebuild_avatars_wearing_replaced)
         .unwrap();
+    assert!(world.get_entity(loading_hat).is_err());
+    assert!(world.get_entity(loading_boots).is_ok());
     assert!(world.get::<RetryRenderAvatar>(wearing).is_some());
     let [_, failed, _] = world.get::<AvatarLoadFailures>(wearing).unwrap().sorted();
     assert_eq!(failed, [boots.to_string()]);

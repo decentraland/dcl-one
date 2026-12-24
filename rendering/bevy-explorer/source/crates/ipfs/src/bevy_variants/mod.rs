@@ -705,14 +705,6 @@ impl Default for Route {
     }
 }
 
-/// `url` as a variants base: an http(s) url in its serialised form without a trailing slash,
-/// so a prefix match agrees with a re-serialised remote url. None for anything else.
-fn normalized_base(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url.trim()).ok()?;
-    matches!(parsed.scheme(), "http" | "https")
-        .then(|| parsed.as_str().trim_end_matches('/').to_owned())
-}
-
 #[derive(Default)]
 pub struct BevyVariants {
     route: watch::Sender<Route>,
@@ -780,7 +772,7 @@ impl BevyVariants {
 
     /// Settles the base: `url`, or off with None or a url that is not http(s).
     fn settle(&self, url: Option<&str>, source: &str) {
-        let (base, source) = match url.map(|url| (url, normalized_base(url))) {
+        let (base, source) = match url.map(|url| (url, crate::normalized_base(url))) {
             Some((_, Some(url))) => {
                 info!("bevy variants: on, from `{url}` ({source})");
                 (Base::On(url, web_time::Instant::now()), source.to_owned())
@@ -800,7 +792,7 @@ impl BevyVariants {
     /// Leaves the base to [`ENDPOINT_FLAG`], falling back to `fallback`: None, or a url that is
     /// not http(s), is off.
     fn wait_for_flag(&self, fallback: Option<&str>, source: &str) {
-        let (fallback, source) = match fallback.map(|url| (url, normalized_base(url))) {
+        let (fallback, source) = match fallback.map(|url| (url, crate::normalized_base(url))) {
             Some((_, Some(url))) => (Some(url), source.to_owned()),
             Some((url, None)) => {
                 warn!("bevy variants: the fallback `{url}` is not an http(s) url; off");

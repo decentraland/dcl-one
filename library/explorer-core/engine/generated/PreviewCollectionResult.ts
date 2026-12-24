@@ -4,4 +4,4 @@ import type { PreviewFailureReason } from "./PreviewFailureReason";
 /**
  * The engine's answer to a collection; an object so later fields can join it.
  */
-export type PreviewCollectionResult = { "status": "registered", urns: { [key in string]: string }, dropped: Array<string>, } | { "status": "failed", reason: PreviewFailureReason, };
+export type PreviewCollectionResult = { "status": "registered", urns: { [key in string]: string }, smart: Array<string>, dropped: Array<string>, } | { "status": "failed", reason: PreviewFailureReason, };

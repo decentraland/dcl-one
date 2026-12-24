@@ -17,7 +17,7 @@ pub struct SelfPreview(pub SelfPreviewOptions);
 /// Every file a builder serves for a collection sits under this path.
 pub const BUILDER_STORAGE_PATH: &str = "/v1/storage/";
 /// The path before a builder preview grant, which ends at the next `/`.
-pub const BUILDER_GRANT_PATH: &str = "/v1/storage/preview/";
+pub(crate) const BUILDER_GRANT_PATH: &str = "/v1/storage/preview/";
 
 /// The base of the files a builder serves without a grant.
 pub fn builder_unsigned_base(builder_api: &str) -> String {

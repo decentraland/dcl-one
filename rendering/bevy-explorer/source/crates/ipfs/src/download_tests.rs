@@ -1398,7 +1398,7 @@ async fn a_private_401_is_reported_once_and_not_remembered_for_the_session() {
             [server.url(&format!("v1/storage/preview/{GRANT}/contents/"))]
         );
         assert!(io.take_private_denied().is_empty());
-        assert_eq!(io.private_reads().denied, 2);
+        assert_eq!(io.private.counters()[1].1.load(Ordering::Relaxed), 2);
     })
     .await
     .expect("the private read did not finish");
@@ -1420,7 +1420,11 @@ async fn a_private_read_is_answered_and_counted() {
         let request = format!("v1/storage/preview/{GRANT}/contents/{MISSING}");
         let (read, ()) = tokio::join!(read_all(&io, &path), server.reply(&request, OK));
         assert_eq!(read.unwrap(), b"x");
-        assert_eq!(io.private_reads(), crate::PrivateReads { ok: 1, denied: 0 });
+        let [ok, denied] = io
+            .private
+            .counters()
+            .map(|(_, c)| c.load(Ordering::Relaxed));
+        assert_eq!((ok, denied), (1, 0));
         assert!(io.take_private_denied().is_empty());
     })
     .await
@@ -1514,4 +1518,33 @@ fn rebase_moves_every_collection_on_the_old_base() {
         context.contents_base_url("other").as_deref(),
         Some("https://peer.example.test/contents/")
     );
+}
+
+#[test]
+fn a_derived_collection_takes_its_parent_base_as_it_is_when_registered() {
+    let io = ipfs();
+    let old = "https://builder-api.example.test/v1/storage/preview/a/contents/";
+    let new = "https://builder-api.example.test/v1/storage/preview/b/contents/";
+    io.add_collection(
+        "builder-preview-item".to_owned(),
+        ContentMap::default(),
+        Some(IpfsModifier {
+            base_url: Some(old.to_owned()),
+        }),
+        None,
+    );
+    io.rebase(old, new);
+    let derive = |parent: &str, hash: &str| {
+        bevy::tasks::block_on(io.add_derived_collection(
+            parent,
+            hash.to_owned(),
+            ContentMap::default(),
+            None,
+        ))
+    };
+    assert!(derive("builder-preview-item", "sw"));
+    assert!(!derive("missing", "other"));
+    let context = io.context.blocking_read();
+    assert_eq!(context.contents_base_url("sw").as_deref(), Some(new));
+    assert!(!context.entities.contains_key("other"));
 }

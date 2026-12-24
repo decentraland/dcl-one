@@ -8109,10 +8109,6 @@
           "kind": "regular"
         },
         {
-          "name": "polygon-mana-color.svg",
-          "kind": "regular"
-        },
-        {
           "name": "price-credit.svg",
           "kind": "regular"
         },
@@ -14102,7 +14098,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "4f81baa63fd00e75842264b0de45d0c8c7a57c249c0f361845af9ef8f0f53eb2"
+      "sha256": "c0de50aac6e2805542f7d75c448741c59c2e936495b2617543555c04485e80f8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -14138,7 +14134,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "1abc6b50f4b5ef22b513c91ef5d4c373cc5f44891926d4fcbf653bd4955e6b1a"
+      "sha256": "bcfa552ff5d52818626924614e345941ead28e593b630ca8719f927a26b4880f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -14170,7 +14166,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "61f93ea6674745c4028642a7fad517395f2074cb42e7b4a36de4d1ef17848e7f"
+      "sha256": "2bc605fb5a15e7a8e68689c3b20cb5b5242cdb6557f8bdb87dc55d5284efaafc"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14218,7 +14214,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
-      "sha256": "782976b90d20c630fb8bf3e23d96357993beda09367f302e1f6ce49705498fac"
+      "sha256": "600046bca6d775efef1389fae05fd2ea3ffaa00cddafd4f2ac48fd8f1401448a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
@@ -14266,7 +14262,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/selfPreview.ts",
-      "sha256": "92c7a52aa404a3db018f0881c0ce85d1a6d2621928797635ea6f1fcdd5f20e0e"
+      "sha256": "18b62c17a2ffdea0138b202cb40b2e50a22cec1f0596d2983471376de28f48ec"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/session.ts",
@@ -14306,7 +14302,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "0d790598079d9bdc63c7bf173ba82b127c64f7049dd2d22b48618dc8b2e6e8fc"
+      "sha256": "97283b71bc894ce19bb19b0b17e31122f0cfbe35798ff85224b099f7bfe10247"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14494,7 +14490,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "8696adf14984b194af0bde297fdc06c84d94b289c08b876942d9a2cbc7cf37fc"
+      "sha256": "8b27e7629d2cd86e6aeade3e52298fe68f2c9f64373373179087c0317b138242"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -14566,7 +14562,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
-      "sha256": "21837bc0d29ec0e129bf291077bd1e593d0eca93a160682556ad91246f563935"
+      "sha256": "b3f2268377709a4ba3cf8885a8cae5fbbd136043f67cf79249eb4605950997ff"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
@@ -14606,7 +14602,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
-      "sha256": "0aa0638ddd34ca4c07eb269dcc9691e5826fb9683554f6a73e33877bed95ba35"
+      "sha256": "bee6ed95ebe9c12fa427c1bfa12cb9f2cea6ae771a6c96dd4eb46b9af720593f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizerTokens.test.ts",
@@ -14638,7 +14634,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSelfPreview.test.ts",
-      "sha256": "ca173d9f266c29d8f8a19466d26496ddc1d5e5f3dca2793e009c754254184c32"
+      "sha256": "80369b16d84a41060d966d72c3dc066427ad017004dd0b86cb0c3d01e2633b15"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
@@ -15049,7 +15045,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "f8152e8fd7166658b0d90239e8e283ccddf29a950d375838acdca4786f462dcd"
+      "sha256": "0644c36ccef5c4ac4ce5e3ec97980f45e70814c8cbe0d52971f20bea8bd59c6d"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -15093,7 +15089,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "4e69f20ff46ebc745ccea7c315c7b3793faeace374739c298d93ddd5570a3b9a"
+      "sha256": "6a03ad134526b73785f52e65ce5ae5fd84e37a9e530bc558e8e5c08ac8d818e1"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -17717,11 +17713,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "ef1990568c4b36710327ae23eee1f35d65ba4eeca6697b9f08b580eaa468f345"
+      "sha256": "02f9ea7b0044358e813536d04a216d03bd63fc3d121bd8f6c6e92f3f123c42ca"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "a2856d69d7bce7aecb2495f021ba16107a5a34221c8eca73c4b30cadf945dac0"
+      "sha256": "ede605434655e887acec7bcb49c8847a9f7700656798524fc62629852b89d312"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17737,7 +17733,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
-      "sha256": "b0bbb651f1c4e277aa3f3886fc5e098199f3ffd928392947295b3f7bb358cd19"
+      "sha256": "0cea729de545de870219335f0fb84a126158cafaedd6e00219880123dd2d5c00"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
@@ -17745,7 +17741,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/selfPreview.ts",
-      "sha256": "3f4ef4f86e20ebca0a6c1e253395a2d03d3e1bf3073a416edf32b616584168dc"
+      "sha256": "6e8432e84f70161e85f209cf7680484d4fc17ccb7de277e0c3ce3847d0be0ba3"
     },
     {
       "path": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
@@ -18901,7 +18897,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "9741a0722cb08995119cef7bdeb1562ba96e40d3cfb3d1cfb9c759db7124175a"
+      "sha256": "be45e1467de0d9cf11d29a1a70648f3c8cf8dfeb90bca104ae2856ab254dff1f"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19653,7 +19649,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emoteOrder.test.ts",
-      "sha256": "317aee91bdab4b000816c1dc1655a891630677716ab6c8f2dd27184c7b814605"
+      "sha256": "141969354eb1b54166d6c38af593c3581022a81a1a9e954970d7383cea45d3c1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
@@ -19961,7 +19957,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/selfPreview.test.tsx",
-      "sha256": "16f19ef5b2eef157898e5192b7eb4d32cf750fbb2b413e3806909606ae577543"
+      "sha256": "30c9fb0112f7566d60b5ccc4de3a9e8eed69425da76b1dcc35f535981bc0f95e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
@@ -23613,7 +23609,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "989038834fc93b2d663bf78420722500a02d94a141622d4541bfbde4d91b52d4"
+      "sha256": "b949e161049aeea8e756d44cc251462339376bbff538ac1860bb6576714a0bb6"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -23681,7 +23677,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "5c3347e043518b826c6c71fad32a586ed1bef28e4ee68821c066ecb6757f7a32"
+      "sha256": "d3351093fcfab5ac5a2401530d7f57a0a81bf059d9598057b5cf9b59bf21c221"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",

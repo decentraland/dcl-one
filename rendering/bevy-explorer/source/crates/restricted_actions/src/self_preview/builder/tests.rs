@@ -248,6 +248,11 @@ fn issued_follows_the_builders_clock() {
     assert_eq!(ahead, 120);
     assert_eq!(clock_offset(date, (server + 30) as f64), Some(-30));
     assert_eq!(clock_offset("yesterday", 0.0), None);
+    // a builder moves a grant's window an hour at most
+    assert_eq!(
+        clock_offset(date, (server - 86_400) as f64),
+        Some(MAX_CLOCK_OFFSET)
+    );
     let local = (server - 120) as f64 + 0.4;
     assert_eq!(
         grant_window(local, Some(ahead)),
@@ -293,12 +298,18 @@ fn a_refused_read_is_told_apart_by_its_body() {
         ProbeAction::Fail(PreviewFailureReason::Clock),
         "a grant signed after an expiry that should still hold: signing again would not help"
     );
+    // after a clock correction, or with a format the node can't read: signed once again
+    assert_eq!(after_probe(Probe::Invalid, false), ProbeAction::Recover);
     assert_eq!(
-        after_probe(Probe::Invalid, false),
-        ProbeAction::Fail(PreviewFailureReason::Clock),
-        "an invalid grant is never signed again"
+        after_probe(Probe::Invalid, true),
+        ProbeAction::Fail(PreviewFailureReason::Unavailable)
     );
     assert_eq!(after_probe(Probe::Other, false), ProbeAction::Nothing);
+    // the refusal stays unexplained, so the collection recovers later
+    assert_eq!(
+        after_probe(Probe::NoAnswer, false),
+        ProbeAction::RecoverLater
+    );
 }
 
 const EMOTE: &str = "22222222-3333-4444-8555-666666666666";
@@ -387,7 +398,8 @@ fn the_answer_names_only_the_items_that_registered() {
     };
     registered.items = vec![item(), unreadable];
     apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
-    let PreviewCollectionResult::Registered { urns, .. } = registered.registered_answer(Vec::new())
+    let PreviewCollectionResult::Registered { urns, smart, .. } =
+        registered.registered_answer(Vec::new())
     else {
         panic!("not registered");
     };
@@ -395,6 +407,36 @@ fn the_answer_names_only_the_items_that_registered() {
         urns.into_iter().collect::<Vec<_>>(),
         [(ITEM.to_owned(), builder_preview_urn(ITEM))]
     );
+    assert!(smart.is_empty());
+}
+
+#[test]
+fn the_answer_names_the_wearables_that_carry_a_scene() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let mut registered = entry(granted(), CollectionState::Registered, None);
+    let mut smart = numbered(2);
+    smart
+        .contents
+        .push(("Male/Scene.json".to_owned(), "bafkreiscene".to_owned()));
+    let emote_with_scene = PreviewItem {
+        id: numbered(3).id,
+        contents: smart.contents.clone(),
+        ..emote()
+    };
+    registered.items = vec![item(), smart.clone(), emote_with_scene];
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    // kept unchanged on a repeat
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    let PreviewCollectionResult::Registered {
+        urns, smart: named, ..
+    } = registered.registered_answer(Vec::new())
+    else {
+        panic!("not registered");
+    };
+    assert_eq!(urns.len(), 3);
+    assert_eq!(named, [smart.id]);
 }
 
 fn kinds(entry: &Registered) -> Vec<(PreviewItemKind, &str)> {
@@ -920,6 +962,7 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
             urns: [ITEM, &second.id]
                 .map(|id| (id.to_owned(), builder_preview_urn(id)))
                 .into(),
+            smart: Vec::new(),
             dropped: Vec::new(),
         })
     );
@@ -957,6 +1000,7 @@ fn diagnostics_hold_no_grant() {
         hash: item_hash(id),
         retired: None,
         failed: false,
+        smart: false,
     })
     .into();
     registered.updates = 2;
@@ -1352,6 +1396,7 @@ fn a_failed_collection_does_not_keep_an_item_held_for_another() {
         hash: item_hash(id),
         retired: None,
         failed: false,
+        smart: false,
     };
     let mut failed = entry(
         String::new(),

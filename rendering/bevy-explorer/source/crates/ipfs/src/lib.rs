@@ -14,7 +14,7 @@ use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
 pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
-pub use private_remotes::PrivateReads;
+pub use private_remotes::{PRIVATE_READS_DENIED, PRIVATE_READS_OK};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
 #[cfg(feature = "ipfs_debug")]
@@ -696,7 +696,12 @@ impl Plugin for IpfsIoPlugin {
             inner: ipfs_io.clone(),
         };
 
-        for (path, _) in ipfs_io.request_metrics.counters() {
+        for (path, _) in ipfs_io
+            .request_metrics
+            .counters()
+            .into_iter()
+            .chain(ipfs_io.private.counters())
+        {
             app.register_diagnostic(Diagnostic::new(path));
         }
         app.insert_resource(IpfsResource { inner: ipfs_io });
@@ -1183,6 +1188,15 @@ pub struct IpfsModifier {
 pub struct IpfsEntity {
     pub collection: ContentMap,
     pub metadata: Option<String>,
+}
+
+/// `url` as a base: an http(s) url in its serialised form (host case, default port) without a
+/// trailing slash, so a prefix match agrees with a re-serialised remote url. None for anything
+/// else.
+pub fn normalized_base(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    matches!(parsed.scheme(), "http" | "https")
+        .then(|| parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 #[derive(Default)]
@@ -1686,6 +1700,33 @@ impl IpfsIo {
         );
     }
 
+    /// Registers collection `hash`, read from wherever collection `parent` is read now. Both happen
+    /// under one lock, so a `rebase` of `parent` cannot land between them. False, and nothing
+    /// registered, when `parent` is not registered.
+    pub async fn add_derived_collection(
+        &self,
+        parent: &str,
+        hash: String,
+        collection: ContentMap,
+        metadata: Option<String>,
+    ) -> bool {
+        let mut context = self.context.write().await;
+        if !context.entities.contains_key(parent) {
+            return false;
+        }
+        let base_url = context.contents_base_url(parent).unwrap_or_default();
+        Self::insert_collection(
+            &mut context,
+            hash,
+            collection,
+            Some(IpfsModifier {
+                base_url: Some(base_url),
+            }),
+            metadata,
+        );
+        true
+    }
+
     fn insert_collection(
         context: &mut IpfsContext,
         hash: String,
@@ -1757,10 +1798,6 @@ impl IpfsIo {
     /// The URLs of private files that answered 404 since the last call.
     pub fn take_private_missing(&self) -> Vec<String> {
         self.private.take_missing()
-    }
-
-    pub fn private_reads(&self) -> PrivateReads {
-        self.private.reads()
     }
 
     /// Serves `bytes` for a file of collection `container` whose hash is `key`, from memory on
@@ -2875,7 +2912,13 @@ fn ipfs_diagnostics(mut diagnostics: ResMut<DiagnosticsStore>, ipfs: Res<IpfsRes
         &IPFS_NON_IPFS_DIAGNOSTIC_PATH,
         &IPFS_NON_IPFS,
     );
-    for (path, counter) in ipfs.inner.request_metrics.counters() {
+    for (path, counter) in ipfs
+        .inner
+        .request_metrics
+        .counters()
+        .into_iter()
+        .chain(ipfs.inner.private.counters())
+    {
         if let Some(diagnostic) = diagnostics.get_mut(&path) {
             diagnostic.add_measurement(DiagnosticMeasurement {
                 time,

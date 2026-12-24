@@ -197,8 +197,8 @@ pub enum SmartWearableSource {
     Preview,
 }
 
-/// The session's self-preview lists, checked at launch; inactive and empty outside a
-/// self-preview session.
+/// The session's self-preview lists, checked at launch. Outside a self-preview session it is
+/// inactive, its item lists null and the others empty.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -207,7 +207,7 @@ pub struct SelfPreviewOptions {
     pub active: bool,
     /// Builder collection ids, lowercase UUIDs, in launch order.
     pub builder_collections: Vec<String>,
-    /// The wearable list's valid item URNs, empty when every value was invalid; absent when the
+    /// The wearable list's valid item URNs, empty when every value was invalid; null when the
     /// launch named none. The check is of their form, not of their kind.
     pub wearables: Option<Vec<String>>,
     /// The emote list's valid item URNs, the same way.
@@ -249,6 +249,8 @@ pub enum PreviewFailureReason {
     Clock,
     /// The account's identity cannot sign a grant (a contract wallet, a multi-step delegation).
     WalletUnsupported,
+    /// The account's login has expired: signing in again lets it sign a grant.
+    LoginExpired,
 }
 
 /// The engine's answer to a collection; an object so later fields can join it.
@@ -257,10 +259,12 @@ pub enum PreviewFailureReason {
 #[ts(export)]
 pub enum PreviewCollectionResult {
     /// `urns` maps each item the engine kept, by id, to the urn it is equipped and listed by; an
-    /// item it can't load is left out. `dropped` names the urns it took out: whoever wears one
-    /// takes it off. One another collection still holds is kept, and not named.
+    /// item it can't load is left out. `smart` names the kept wearables that carry a scene.
+    /// `dropped` names the urns it took out: whoever wears one takes it off. One another
+    /// collection still holds is kept, and not named.
     Registered {
         urns: std::collections::BTreeMap<String, String>,
+        smart: Vec<String>,
         #[serde(default)]
         dropped: Vec<String>,
     },

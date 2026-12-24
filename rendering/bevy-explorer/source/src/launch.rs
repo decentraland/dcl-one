@@ -111,7 +111,7 @@ fn start_self_preview(
     }
     app.insert_resource(self_preview);
     if force_open_backpack {
-        app.insert_resource(restricted_actions::self_preview::ForceOpenBackpack::default());
+        app.insert_resource(restricted_actions::self_preview::ForceOpenBackpack::asked());
     }
 }
 

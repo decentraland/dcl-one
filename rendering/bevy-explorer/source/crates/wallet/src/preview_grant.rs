@@ -31,6 +31,8 @@ pub enum GrantError {
     /// The chain is not one login delegation to an ECDSA ephemeral key (a contract wallet, a
     /// multi-step delegation) or its payload fits no token form.
     Unsupported,
+    /// The login delegation has expired: the account signs in again.
+    LoginExpired,
     Sign(WalletError),
 }
 
@@ -39,6 +41,7 @@ impl std::fmt::Display for GrantError {
         match self {
             Self::NoDelegate => f.write_str("the account has no login delegation"),
             Self::Unsupported => f.write_str("the account's delegation fits no grant token"),
+            Self::LoginExpired => f.write_str("the account's login delegation has expired"),
             Self::Sign(e) => write!(f, "signing the grant failed: {e}"),
         }
     }
@@ -149,6 +152,16 @@ fn delegation(
     }
 }
 
+/// When a login delegation's payload says it expires, in Unix seconds.
+fn login_expiration(payload: &str) -> Option<i64> {
+    let at = payload
+        .lines()
+        .find_map(|line| line.strip_prefix("Expiration: "))?;
+    chrono::DateTime::parse_from_rfc3339(at.trim())
+        .ok()
+        .map(|at| at.timestamp())
+}
+
 /// Whether `wallet`'s identity has the shape a grant carries, before anything is asked or signed.
 pub async fn supported(wallet: &Wallet) -> Result<(), GrantError> {
     let read = wallet.0.read().await;
@@ -168,6 +181,10 @@ pub async fn build(
         let read = wallet.0.read().await;
         delegation(read.root_address, &read.delegates)?
     };
+    // the node would refuse it with the same answer as a grant out of its clock's window
+    if login_expiration(&delegate.payload).is_some_and(|at| at <= i64::from(issued)) {
+        return Err(GrantError::LoginExpired);
+    }
     let login_signature = signature_bytes(&delegate.signature).ok_or(GrantError::Unsupported)?;
     let message = grant_message(collection, issued, u64::from(issued) + u64::from(ttl));
     let chain = wallet
@@ -330,6 +347,23 @@ mod tests {
         let token = built(&wallet, collection, issued, ttl).unwrap();
         assert!(token.starts_with("Ag"), "{token}");
         assert!(token.len() <= MAX_TOKEN);
+    }
+
+    #[test]
+    fn an_expired_login_is_refused_before_anything_is_signed() {
+        let case = case("compact-lowercase");
+        let (root, ephemeral, collection, issued, ttl, _) = fields(&case);
+        let address = format!("{:#x}", ephemeral.address());
+        let payload = login_message(&address, "2020-01-01T00:00:00.000Z");
+        let wallet = wallet_with(
+            &root,
+            ephemeral,
+            vec![link(&root, "ECDSA_EPHEMERAL", &payload)],
+        );
+        assert!(matches!(
+            built(&wallet, collection, issued, ttl),
+            Err(GrantError::LoginExpired)
+        ));
     }
 
     #[test]

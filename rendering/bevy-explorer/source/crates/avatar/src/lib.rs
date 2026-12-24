@@ -258,7 +258,9 @@ impl Plugin for AvatarRenderPlugin {
                 spawn_scenes,
                 process_avatar.after(update_render_avatar),
                 retag_avatars_on_style_change,
-                rebuild_avatars_wearing_replaced,
+                rebuild_avatars_wearing_replaced
+                    .before(update_render_avatar)
+                    .before(process_avatar),
             ),
         );
         app.add_systems(
@@ -999,10 +1001,12 @@ fn retag_avatars_on_style_change(
 }
 
 /// Rebuilds each avatar wearing a wearable that was registered again or removed. Every avatar
-/// forgets that wearable's failures, so whichever outfit wears it next asks for its files again.
+/// forgets that wearable's failures, so whichever outfit wears it next asks for its files again,
+/// and a build still loading the old one is dropped before it can record it as failed.
 fn rebuild_avatars_wearing_replaced(
     mut replaced: EventReader<CollectibleReplaced<Wearable>>,
     mut avatars: Query<(Entity, &AvatarSelection, Option<&mut AvatarLoadFailures>)>,
+    builds: Query<(Entity, &AvatarDefinition, &ChildOf), Without<AvatarProcessed>>,
     mut commands: Commands,
     mut reports: EventWriter<AvatarLoadReport>,
 ) {
@@ -1010,6 +1014,20 @@ fn rebuild_avatars_wearing_replaced(
         return;
     }
     let urns: HashSet<_> = replaced.read().map(|event| event.urn.clone()).collect();
+    for (build, definition, avatar) in &builds {
+        if definition
+            .render
+            .wearables
+            .iter()
+            .any(|(urn, _)| urns.contains(urn))
+        {
+            commands.entity(build).try_despawn();
+            reports.write(AvatarLoadReport::now(
+                avatar.parent(),
+                AvatarLoadStage::Retry { build },
+            ));
+        }
+    }
     for (entity, selection, failures) in &mut avatars {
         if let Some(mut failures) = failures {
             let failed = |map: &HashMap<WearableUrn, bool>| map.keys().any(|u| urns.contains(u));

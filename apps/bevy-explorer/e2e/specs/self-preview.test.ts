@@ -13,8 +13,7 @@
 // Partial, both: a slot tile's thumbnail is not in the HUD's accessibility tree (see
 // wearable-visibility.test.ts), so the engine answers instead: once the Backpack closes,
 // `/avatar_state` renders the wearable. The session saves nothing, so the check adds that
-// `/self_preview_state` counts the change as a local edit and that `/profile_requests` keeps the
-// version peers read.
+// `/profile_requests` counts the change as a local edit and keeps the version peers read.
 //
 // The L1 and L2 wearables come from `DCL_E2E_SELF_PREVIEW_L1_URN` and `DCL_E2E_SELF_PREVIEW_L2_URN`,
 // published wearables on the configured backend that the account does not own; a scenario whose
@@ -66,22 +65,23 @@ scenario(
 /** What `/self_preview_state` replies that the scenarios read. */
 interface PreviewState {
   active: boolean
-  localEdits: number
 }
 
-/** What `/profile_requests` replies that the scenarios read: the local and the published version. */
+/** What `/profile_requests` replies that the scenarios read: the local and the published version,
+ *  and the edits a self-preview kept local. */
 interface ProfileVersions {
   ownVersion: number | null
   peerVersion: number | null
   deployPending: boolean
+  localEdits: number
 }
 
 /** Equip a launch wearable, found by its launch order in the grid (the first of `urns` that offers
  *  EQUIP when `urn` is not given), close the Backpack, and check the engine renders it, kept the
  *  change local and left the version peers read as it was. */
 async function equipPreviewWearable(explorer: Explorer, urns: readonly string[], urn?: string): Promise<void> {
-  const before = await explorer.json<PreviewState>('/self_preview_state')
-  assert.ok(before.active, 'the session should be a self-preview one')
+  const preview = await explorer.json<PreviewState>('/self_preview_state')
+  assert.ok(preview.active, 'the session should be a self-preview one')
   const published = await explorer.json<ProfileVersions>('/profile_requests')
   await openBackpack(explorer, 'wearables')
   const cards = await waitForCards(explorer, wearableCards)
@@ -109,9 +109,8 @@ async function equipPreviewWearable(explorer: Explorer, urns: readonly string[],
     EQUIP_TIMEOUT_MS * 4,
     `the engine to render ${equipped}`
   )
-  const after = await explorer.json<PreviewState>('/self_preview_state')
-  assert.ok(after.localEdits > before.localEdits, 'the look change should be applied locally, not deployed')
   const versions = await explorer.json<ProfileVersions>('/profile_requests')
+  assert.ok(versions.localEdits > published.localEdits, 'the look change should be applied locally, not deployed')
   assert.equal(versions.peerVersion, published.peerVersion, 'peers should keep reading the published version')
   assert.equal(versions.deployPending, published.deployPending, 'the look change should not be waiting for a deploy')
 }

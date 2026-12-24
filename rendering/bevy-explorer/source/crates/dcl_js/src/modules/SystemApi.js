@@ -144,10 +144,14 @@ module.exports.setAvatar = async function(avatar) {
 }
 
 // signs and deploys the local player's catalyst `outfits` entity; refused when `address` is not
-// the signed-in account
+// the signed-in account. A self-preview session's refusal carries `previewRefusal`.
 // outfits: { outfits: [{ slot, outfit: { bodyShape, eyes, hair, skin, wearables, forceRender } }], namesForExtraSlots }
 module.exports.deployOutfits = async function(address, outfits) {
-    return await Deno.core.ops.op_deploy_outfits(address, outfits)
+    const result = await Deno.core.ops.op_deploy_outfits(address, outfits)
+    if ('Err' in result) {
+        const { message, previewRefusal } = result.Err
+        throw Object.assign(new Error(message), { previewRefusal })
+    }
 }
 
 // any user's full profile (own, nearby or remote), resolved through the engine's profile cache
@@ -294,8 +298,9 @@ module.exports.getSelfPreview = async function() {
 //   items: PreviewItem[], // the collection's complete current list; repeating it replaces them, and registers again an unchanged item one of whose files answered 404
 //   failed?: 'no-access' | 'not-found' | ..., // the listing failed: the engine fails the collection instead
 // }
-// resolves { status: 'registered', urns: { [itemId]: urn } (only the items the engine kept), dropped: urn[] (the drafts it took out) } or { status: 'failed', reason: 'no-access' | 'not-found' |
-// 'unavailable' | 'clock' | 'wallet-unsupported' }; rejects when the engine refuses the call.
+// resolves { status: 'registered', urns: { [itemId]: urn } (only the items the engine kept), smart: itemId[] (the
+// wearables that carry a scene), dropped: urn[] (the drafts it took out) } or { status: 'failed', reason: 'no-access' |
+// 'not-found' | 'unavailable' | 'clock' | 'wallet-unsupported' | 'login-expired' }; rejects when the engine refuses the call.
 module.exports.setPreviewCollection = async function(collection) {
     return await Deno.core.ops.op_set_preview_collection(collection)
 }

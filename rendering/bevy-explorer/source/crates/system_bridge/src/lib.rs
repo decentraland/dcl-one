@@ -79,6 +79,25 @@ pub struct SetAvatarError {
 
 pub type SetAvatarResult = Result<u32, SetAvatarError>;
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DeployOutfitsError {
+    pub message: String,
+    /// A self-preview session refused the save; `message` is worded for the player.
+    #[serde(default, rename = "previewRefusal")]
+    pub preview_refusal: bool,
+}
+
+impl DeployOutfitsError {
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            preview_refusal: false,
+        }
+    }
+}
+
+pub type DeployOutfitsResult = Result<(), DeployOutfitsError>;
+
 // SetAvatar is a rare call, and boxing it only moves the lint to the enums that hold a SystemApi
 #[allow(clippy::large_enum_variant)]
 #[derive(Event, Clone, Debug, Serialize, Deserialize)]
@@ -144,7 +163,7 @@ pub enum SystemApi {
     SetAvatar(String, SetAvatarData, RpcResultSender<SetAvatarResult>),
     /// Signs and deploys the local player's `outfits` entity. The address is the account the
     /// caller expects; the engine refuses when another one is signed in.
-    DeployOutfits(String, OutfitsData, RpcResultSender<Result<(), String>>),
+    DeployOutfits(String, OutfitsData, RpcResultSender<DeployOutfitsResult>),
     GetNativeInput(RpcResultSender<InputIdentifier>),
     GetBindings(RpcResultSender<BindingsData>),
     SetBindings(BindingsData, RpcResultSender<()>),

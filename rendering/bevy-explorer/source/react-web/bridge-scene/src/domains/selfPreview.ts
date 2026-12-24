@@ -5,7 +5,7 @@
 //   to:   the page, as `selfPreview` and `selfPreviewUpdate`; ./wearables and ./emotes read the URN
 //         lists and the builder collections (./builderPreview)
 import { BevyApi } from '../bevy-api'
-import { builderFailures, loadBuilderCollections, nudgeBuilderCollection, pollBuilderCollections, registerBuilderPreview } from './builderPreview'
+import { builderFailures, loadBuilderCollections, nudgeBuilderCollection, pollBuilderCollections, registerBuilderPreview, type BuilderSession } from './builderPreview'
 import type { Ctx } from '../bridge'
 import { throttleByDt } from '../system-helpers'
 import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
@@ -40,11 +40,11 @@ export async function previewEmoteUrns(): Promise<string[] | null> {
   return (await selfPreview()).emotes
 }
 
-/** The builder collection ids the grids list, or null outside that mode. Rejects when the engine
+/** The builder collections the grids list, or null outside that mode. Rejects when the engine
  *  cannot answer now. */
-export async function previewBuilderCollections(): Promise<string[] | null> {
-  const { builderCollections } = await selfPreview()
-  return builderCollections.length > 0 ? builderCollections : null
+export async function previewBuilderCollections(): Promise<BuilderSession | null> {
+  const options = await selfPreview()
+  return options.builderCollections.length > 0 ? options : null
 }
 
 export function registerSelfPreview(ctx: Ctx): void {
@@ -54,7 +54,7 @@ export function registerSelfPreview(ctx: Ctx): void {
     // the notice shows at once; the builder's answers can take a while
     ctx.send({ kind: 'selfPreview', active: options.active, failures: builderFailures() })
     if (options.builderCollections.length === 0) return
-    await loadBuilderCollections(options.builderCollections)
+    await loadBuilderCollections(options)
     ctx.send({ kind: 'selfPreview', active: options.active, failures: builderFailures() })
   }
   registerBuilderPreview(

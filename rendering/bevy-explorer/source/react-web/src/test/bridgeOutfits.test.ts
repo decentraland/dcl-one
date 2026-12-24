@@ -11,11 +11,9 @@ let player: { userId: string; isGuest: boolean } | null = null
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player }))
 
 const deployOutfits = vi.fn<(address: string, outfits: OutfitsData) => Promise<void>>()
-let previewing = false
 vi.mock('../../bridge-scene/src/bevy-api', () => ({
   BevyApi: {
-    deployOutfits: (address: string, outfits: OutfitsData) => deployOutfits(address, outfits),
-    getSelfPreview: async () => ({ active: previewing, builderCollections: [], wearables: previewing ? [] : null, emotes: null, skipped: [] })
+    deployOutfits: (address: string, outfits: OutfitsData) => deployOutfits(address, outfits)
   }
 }))
 
@@ -188,9 +186,8 @@ describe('the bridge outfits domain', () => {
       deployOutfits.mockRejectedValue(new Error('failed to deploy'))
     })
 
-    it("should pass on the engine's words only in a self-preview session", async () => {
-      previewing = true
-      onTestFinished(() => { previewing = false })
+    it("should pass on the engine's words only for a self-preview refusal", async () => {
+      deployOutfits.mockRejectedValue(Object.assign(new Error('failed to deploy'), { previewRefusal: true }))
       const { request, failures } = await bridge()
       await request({ kind: 'saveOutfit', slot: 1 })
       expect(failures()).toEqual([

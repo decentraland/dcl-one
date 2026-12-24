@@ -3,4 +3,4 @@
 /**
  * Why the engine reads none of a collection's files.
  */
-export type PreviewFailureReason = "no-access" | "not-found" | "unavailable" | "clock" | "wallet-unsupported";
+export type PreviewFailureReason = "no-access" | "not-found" | "unavailable" | "clock" | "wallet-unsupported" | "login-expired";
