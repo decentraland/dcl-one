@@ -13,7 +13,7 @@ use common::{
     util::{TaskCompat, TaskExt},
 };
 use ipfs::IpfsAssetServer;
-use system_bridge::{OutfitsData, SystemApi};
+use system_bridge::{DeployOutfitsError, DeployOutfitsResult, OutfitsData, SystemApi};
 use wallet::Wallet;
 
 use super::{deploy_entity, CurrentUserProfile};
@@ -28,7 +28,7 @@ const PREVIEW_REFUSAL: &str = "Outfits are not saved while previewing unpublishe
 /// A deploy in flight, and who waits on its result.
 type PendingOutfitsDeploy = (
     Task<Result<(), String>>,
-    RpcResultSender<Result<(), String>>,
+    RpcResultSender<DeployOutfitsResult>,
 );
 
 #[derive(Resource, Default)]
@@ -37,7 +37,7 @@ pub struct OutfitsState {
     /// The outcome of the last deploy that settled, for the debug panel.
     pub last_deploy: Option<Result<(), String>>,
     /// Saves a self-preview session refused, for the debug panel.
-    pub refused: u32,
+    pub(crate) refused: u32,
 }
 
 impl OutfitsState {
@@ -106,24 +106,27 @@ pub fn process_outfits(
         if let SystemApi::DeployOutfits(expected, outfits, sender) = request {
             if previewing {
                 state.refused += 1;
-                sender.send(Err(PREVIEW_REFUSAL.to_owned()));
+                sender.send(Err(DeployOutfitsError {
+                    message: PREVIEW_REFUSAL.to_owned(),
+                    preview_refusal: true,
+                }));
                 continue;
             }
             let account = match expected_account(expected, &wallet, &current) {
                 Ok(account) => account,
                 Err(e) => {
-                    sender.send(Err(e));
+                    sender.send(Err(DeployOutfitsError::failed(e)));
                     continue;
                 }
             };
             if let Err(e) = check_outfits(outfits) {
-                sender.send(Err(e));
+                sender.send(Err(DeployOutfitsError::failed(e)));
                 continue;
             }
             let metadata = match serde_json::to_value(outfits) {
                 Ok(metadata) => metadata,
                 Err(e) => {
-                    sender.send(Err(e.to_string()));
+                    sender.send(Err(DeployOutfitsError::failed(e.to_string())));
                     continue;
                 }
             };
@@ -156,7 +159,7 @@ pub fn process_outfits(
             Err(e) => error!("failed to deploy outfits: {e}"),
         }
         state.last_deploy = Some(result.clone());
-        sender.send(result);
+        sender.send(result.map_err(DeployOutfitsError::failed));
     }
 }
 
@@ -254,7 +257,10 @@ mod tests {
         app.world_mut().run_system_once(process_outfits).unwrap();
         assert_eq!(
             reply.poll_once().unwrap().unwrap(),
-            Err(PREVIEW_REFUSAL.to_owned())
+            Err(DeployOutfitsError {
+                message: PREVIEW_REFUSAL.to_owned(),
+                preview_refusal: true,
+            })
         );
         let state = app.world().resource::<OutfitsState>();
         assert_eq!((state.refused, state.deploys_in_flight()), (1, 0));

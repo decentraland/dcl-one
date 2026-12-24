@@ -306,7 +306,8 @@ export type BevyApiInterface = {
   getSatelliteTile?: (path: string) => Promise<string>
   setAvatar: (data: SetAvatarData) => Promise<number>
   /** Signs and deploys the player's catalyst `outfits` entity; rejects for a guest, when `address`
-   *  is not the signed-in account, or when the catalyst refuses it. */
+   *  is not the signed-in account, or when the catalyst refuses it. A self-preview session's
+   *  refusal rejects with `previewRefusal: true`. */
   deployOutfits: (address: string, outfits: OutfitsData) => Promise<void>
   /** Any user's full deployed profile as the engine holds it (own, nearby and remote players,
    *  guests included), resolved through its profile cache and fetch cascade. Rejects once the

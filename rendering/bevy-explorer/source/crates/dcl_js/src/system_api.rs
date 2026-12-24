@@ -17,8 +17,8 @@ use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
     AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
     ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
-    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    DeployOutfitsResult, DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent,
+    FriendData, FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
     PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, RealmKind,
@@ -276,13 +276,13 @@ pub async fn op_deploy_outfits(
     state: Rc<RefCell<impl State>>,
     address: String,
     outfits: OutfitsData,
-) -> Result<(), anyhow::Error> {
+) -> Result<DeployOutfitsResult, anyhow::Error> {
     let (sx, rx) = RpcResultSender::channel();
     state
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::DeployOutfits(address, outfits, sx))?;
-    rx.await?.map_err(|e| anyhow::anyhow!(e))
+    Ok(rx.await?)
 }
 
 pub async fn op_native_input(state: Rc<RefCell<impl State>>) -> Result<String, anyhow::Error> {

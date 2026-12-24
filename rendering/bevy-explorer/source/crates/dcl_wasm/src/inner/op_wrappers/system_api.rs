@@ -1091,12 +1091,13 @@ pub async fn op_deploy_outfits(
     state: &WorkerContext,
     address: String,
     outfits: JsValue,
-) -> Result<(), WasmError> {
+) -> Result<JsValue, WasmError> {
     let outfits = serde_wasm_bindgen::from_value(outfits)
         .map_err(|e| WasmError::from(anyhow::anyhow!("deployOutfits: {e}")))?;
-    dcl_js::system_api::op_deploy_outfits(state.rc(), address, outfits)
-        .await
-        .map_err(WasmError::from)
+    let result = dcl_js::system_api::op_deploy_outfits(state.rc(), address, outfits).await?;
+    result
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|e| WasmError::from(anyhow::anyhow!("deployOutfits: {e}")))
 }
 
 #[wasm_bindgen]
