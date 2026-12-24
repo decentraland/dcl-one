@@ -573,7 +573,8 @@ async fn lists_inner(
     let p = Params::new(pairs);
     let sort_by = parse_sort_by(p.get_string("sortBy", None).as_deref())?;
     let sort_direction = parse_sort_direction(p.get_string("sortDirection", None).as_deref())?;
-    let item_id = p.get_string("itemId", None);
+    // The rows hold lower case, as in `pick_inner`.
+    let item_id = p.get_string("itemId", None).map(|id| id.to_lowercase());
     let q = p.get_string("q", None);
     let (results, total) = get_lists_rows(
         &state.pool,

@@ -13270,6 +13270,31 @@ async fn favorites_take_an_item_id_in_any_case() {
     let (status, body) = write("DELETE").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!((count(sent).await, count(lower).await), (0, 0));
+
+    // The routes of a list, as the picks routes above.
+    state.set_marketplace_features(true);
+    let picks = format!("/v1/lists/{}/picks", lists::DEFAULT_LIST_ID);
+    let listed = async |id: &str| {
+        let headers = signed_headers("get", "/v1/lists", "{}", true).await;
+        let uri = format!("/v1/lists?itemId={id}");
+        let (status, body) = call(market_router(state.clone()), "GET", &uri, headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"]["results"][0]["isItemInList"].as_bool()
+    };
+    let headers = signed_headers("post", &picks, "{}", true).await;
+    let pick = Some(json!({ "itemId": sent }));
+    let (status, body) = call(market_router(state.clone()), "POST", &picks, headers, pick).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["itemId"], lower);
+    assert_eq!(
+        (listed(sent).await, listed(lower).await),
+        (Some(true), Some(true))
+    );
+    let path = format!("{picks}/{sent}");
+    let headers = signed_headers("delete", &path, "{}", true).await;
+    let (status, body) = call(market_router(state.clone()), "DELETE", &path, headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed(sent).await, Some(false));
     own.drop().await;
 }
 
