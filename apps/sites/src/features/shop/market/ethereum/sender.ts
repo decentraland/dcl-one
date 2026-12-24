@@ -35,6 +35,7 @@ import { deployedOffChainMarketplaces, ERC20_ABI } from "@shop/market/lib/contra
 import { signedTradeTypedData } from "@shop/market/lib/resaleIntent";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
+import { sellsReported } from "../lib/reported";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
@@ -194,6 +195,7 @@ export function createEthereumSender(deps: SenderDeps) {
         const allowance = await readable(() => onceBlockIsThere(() => callAt(chainId, block, { address: ethereumMana(chainId), abi: ERC20_ABI, functionName: "allowance", args: [self as Hex, tx.to as Hex] }), deps.sleep));
         if ((allowance as bigint) > intent.venue.manaCap) throw new SendRefusedError("intent");
       }
+      if (await sellsReported({ chainId, to: tx.to, data: tx.data })) throw new SendRefusedError("simulation");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {

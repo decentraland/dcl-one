@@ -1,4 +1,6 @@
 import { decodeFunctionData, encodeFunctionResult, getAbiItem, keccak256, parseAbi, toFunctionSelector, type Hex } from "viem";
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WalletError } from "@/data/lib/auth/wallet";
@@ -572,6 +574,22 @@ describe("the Ethereum purchase sender", () => {
       expect(asked).toEqual([[3n, t.sent[0]!.extra]]);
       answer(true);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+    });
+
+    it("should not ask the wallet to sign for a token reported as stolen", async () => {
+      const reportedToken = vi.fn(async () => ({ ok: true, data: { reported: true } }));
+      setShopClient({ market: { reportedToken } } as unknown as ShopClient);
+      try {
+        const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
+        const asked = intentFor(signer.address, venue, 5n);
+        const intent = { ...asked, approve: null, fee: { ...asked.fee, gas: { ...asked.fee.gas, approve: null } } };
+        scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+        await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation" });
+        expect(reportedToken).toHaveBeenCalledWith({ chainId: TEST_CHAIN, contractAddress: net.land.toLowerCase(), tokenId: "7" });
+        expect(signer.signed).toEqual([]);
+      } finally {
+        setShopClient(null);
+      }
     });
 
     it("should name a gone legacy order as ended, never sold", async () => {

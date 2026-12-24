@@ -76,6 +76,7 @@ export function relayWaitText(e: unknown): string | undefined {
 
 /** A refusal of a token reported as stolen, or of an Estate whose parcels can't be checked now (the node's `code`). */
 export function reportedText(e: unknown): string | null {
+  if ((e as ErrLike | null)?.name === "ReportedTokenError") return ERROR_COPY.reported;
   if (!isShopApiError(e)) return null;
   const { code } = e;
   if (code === "token_reported") return ERROR_COPY.reported;

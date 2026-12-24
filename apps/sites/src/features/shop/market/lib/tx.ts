@@ -13,6 +13,7 @@ import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
+import { ReportedTokenError, sellsReported } from "./reported";
 import { rpc } from "./rpc";
 
 export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
@@ -180,6 +181,7 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args } as never);
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
+  if (await sellsReported({ chainId: call.chainId, to: call.to, data })) throw new ReportedTokenError();
   assertReviewLive(call.review);
   const hash = (await provider.request({ method: "eth_sendTransaction", params: [tx] })) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
