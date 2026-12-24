@@ -152,6 +152,8 @@ pub fn router(state: SharedState) -> Router {
 const MAX_OPAQUE_BYTES: usize = 256 * 1024;
 const MAX_KEY_PACKAGES: usize = 100;
 const MAX_COMMITS_PAGE: i64 = 500;
+/// The blob bytes that end a commits page; the client asks again from the epoch after its last.
+const MAX_COMMITS_PAGE_BYTES: usize = 8 * 1024 * 1024;
 /// Blob bytes (in KiB) a signer may store through group creates, commits and
 /// messages: 16 MiB per hour, one budget for the node.
 static BLOB_BUDGET: LazyLock<FleetLimiter> = LazyLock::new(|| {
@@ -1240,7 +1242,11 @@ pub async fn fetch_commits(
         return Err(forbidden("only group members may fetch commits"));
     }
     let mut commits = Vec::with_capacity(rows.len());
+    let mut loaded = 0;
     for (_, epoch, commit_cid, welcome_cid, hash, signed_at) in rows {
+        if loaded >= MAX_COMMITS_PAGE_BYTES {
+            break;
+        }
         let (Some(epoch), Some(commit_cid), Some(hash), Some(signed_at)) =
             (epoch, commit_cid, hash, signed_at)
         else {
@@ -1248,9 +1254,11 @@ pub async fn fetch_commits(
         };
         let commit = load_blob(&state, &commit_cid).await?;
         let welcome = match welcome_cid {
-            Some(cid) => Some(b64(&load_blob(&state, &cid).await?)),
+            Some(cid) => Some(load_blob(&state, &cid).await?),
             None => None,
         };
+        loaded += commit.len() + welcome.as_ref().map_or(0, Bytes::len);
+        let welcome = welcome.map(|welcome| b64(&welcome));
         commits.push(json!({ "epoch": epoch, "commit": b64(&commit), "welcome": welcome, "commit_hash": hash, "signed_at": signed_at }));
     }
     Ok(Json(json!({ "group_id": group_id, "commits": commits })))
@@ -1851,7 +1859,7 @@ mod tests {
             .unwrap_or_else(Body::empty);
         let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
         let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
         (
@@ -2701,6 +2709,83 @@ mod tests {
             .map(|c| c["epoch"].as_i64().unwrap())
             .collect();
         assert_eq!(epochs, [1, 2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_page_of_large_commits_ends_early_and_the_next_one_continues() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("mls-page-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        let here = router(Arc::new(MessagingState::new(
+            pool.clone(),
+            storage.clone(),
+            None,
+            Settings::default(),
+        )));
+        let reader = member();
+        let group_id = uuid::Uuid::new_v4().simple().to_string();
+        sqlx::query(
+            "WITH made AS (INSERT INTO social.mls_groups \
+                 (group_id, creator, group_kind, epoch_author, current_epoch, ciphersuite) \
+                 VALUES ($1, $2, 'channel', 'peer', 120, 1) RETURNING group_id) \
+             INSERT INTO social.mls_group_members (group_id, member, added_epoch) \
+             SELECT group_id, $2, 0 FROM made",
+        )
+        .bind(&group_id)
+        .bind(&reader.address)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (small, large) = ("a".repeat(52), "b".repeat(52));
+        let (small, large) = (format!("bafkrei{small}"), format!("bafkrei{large}"));
+        storage
+            .store(&small, Bytes::from_static(b"commit"))
+            .await
+            .unwrap();
+        storage
+            .store(&large, Bytes::from(vec![7; MAX_OPAQUE_BYTES]))
+            .await
+            .unwrap();
+        // 20 small commits, then 100 of 256 KiB: 25 MiB.
+        sqlx::query(
+            "INSERT INTO social.mls_commits \
+                 (group_id, epoch, commit_cid, committer, commit_hash, signed_at) \
+             SELECT $1, n, CASE WHEN n <= 20 THEN $3 ELSE $4 END, $2, 'hash', 0 \
+             FROM generate_series(1, 120) n",
+        )
+        .bind(&group_id)
+        .bind(&reader.address)
+        .bind(&small)
+        .bind(&large)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut epochs: Vec<i64> = Vec::new();
+        let mut pages = Vec::new();
+        loop {
+            let from = epochs.last().map_or(0, |last| last + 1);
+            let (status, page) = call(
+                &here,
+                &reader.key,
+                "GET",
+                &format!("/mls/groups/{group_id}/commits?from={from}"),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let page = page["commits"].as_array().unwrap();
+            if page.is_empty() {
+                break;
+            }
+            pages.push(page.len());
+            epochs.extend(page.iter().map(|commit| commit["epoch"].as_i64().unwrap()));
+        }
+        assert_eq!(epochs, (1..=120).collect::<Vec<_>>());
+        assert_eq!(pages, [52, 32, 32, 4], "8 MiB of blobs a page");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
