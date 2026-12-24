@@ -56,6 +56,7 @@ import {
   MenuRow,
   AnchoredMenu,
   ContextMenu,
+  type ContextMenuItem,
   KebabMenu,
   Submenu,
   OptionMenu
@@ -63,6 +64,13 @@ import {
 import type { GalleryEntry } from '../registry'
 import { covers, people, placeholderFace } from './data'
 import layout from './layout.module.css'
+
+const creatorsItems: ContextMenuItem[] = [
+  { label: 'Edit collection' },
+  { label: 'Transfer ownership', disabled: true, title: 'Publish the collection first' },
+  { kind: 'separator' },
+  { label: 'Delete collection', danger: true }
+]
 
 function AnchoredMenuExample() {
   const [opener, setOpener] = useState<HTMLSpanElement | null>(null)
@@ -977,6 +985,25 @@ export const navigationEntries: GalleryEntry[] = [
               size="sm"
               label="Participant options"
               items={(close) => [{ label: 'View profile', onClick: close }]}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'creators',
+        title: 'The menu of the creators pages, on their surface and on the dark one of the editor',
+        render: () => (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 24 }}>
+            <ContextMenu
+              appearance="creators"
+              aria-label="Collection actions"
+              items={creatorsItems}
+            />
+            <ContextMenu
+              appearance="creators"
+              tone="dark"
+              aria-label="Item actions"
+              items={creatorsItems}
             />
           </div>
         )

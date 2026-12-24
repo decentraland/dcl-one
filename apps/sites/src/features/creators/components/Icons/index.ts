@@ -53,7 +53,6 @@ export { KeyboardDoubleArrowLeftIcon } from './material/KeyboardDoubleArrowLeftI
 export { KeyboardDoubleArrowRightIcon } from './material/KeyboardDoubleArrowRightIcon'
 export { LibraryAddOutlinedIcon } from './material/LibraryAddOutlinedIcon'
 export { LinearScaleIcon } from './material/LinearScaleIcon'
-export { LinkIcon } from './material/LinkIcon'
 export { MaleIcon } from './material/MaleIcon'
 export { MicrosoftIcon } from './material/MicrosoftIcon'
 export { MoreHorizIcon } from './material/MoreHorizIcon'

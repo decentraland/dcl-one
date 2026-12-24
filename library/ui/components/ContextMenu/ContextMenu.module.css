@@ -319,6 +319,8 @@
   width: max-content;
   min-width: 240px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   background: var(--dcl-brand-purple-dark);
   border: 1px solid rgba(255, 255, 255, 0.5);
   box-shadow: 0 16px 48px var(--dcl-transparencies-black-60);

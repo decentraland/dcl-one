@@ -368,6 +368,47 @@ describe('KebabMenu', () => {
       expect(run).not.toHaveBeenCalled()
     })
 
+    it('reaches a disabled row with the arrow keys', () => {
+      renderCreators()
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Options' }), { key: 'ArrowDown' })
+      expect(screen.getByTestId('copy')).toHaveFocus()
+      fireEvent.keyDown(screen.getByTestId('copy'), { key: 'ArrowDown' })
+      expect(screen.getByTestId('soon')).toHaveFocus()
+      fireEvent.keyDown(screen.getByTestId('soon'), { key: 'ArrowDown' })
+      expect(screen.getByTestId('delete')).toHaveFocus()
+    })
+
+    it.each([
+      { placed: 'below the button when it fits', button: 100, menu: 300, top: '146px' },
+      { placed: 'above the button without room below', button: 500, menu: 300, top: '192px' },
+      { placed: 'at the top of the screen when it fits on neither side', button: 200, menu: 553, top: '4px' }
+    ])('opens $placed', ({ button, menu, top }) => {
+      vi.stubGlobal('innerHeight', 660)
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(menu)
+      const box = vi
+        .spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(400, button, 46, 46))
+      try {
+        renderCreators()
+        fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+        expect(screen.getByTestId('options-menu').parentElement).toHaveStyle({ top })
+      } finally {
+        box.mockRestore()
+        height.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('closes on Escape once the focus has left the menu, and gives it back to the button', () => {
+      renderCreators()
+      const button = screen.getByRole('button', { name: 'Options' })
+      fireEvent.click(button)
+      act(() => (document.activeElement as HTMLElement).blur())
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(screen.queryByTestId('options-menu')).toBeNull()
+      expect(button).toHaveFocus()
+    })
+
     it('closes on Escape in the menu and gives the focus back to the button', () => {
       renderCreators()
       const button = screen.getByRole('button', { name: 'Options' })
