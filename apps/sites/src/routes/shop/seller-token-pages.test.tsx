@@ -1234,12 +1234,20 @@ describe("Remove from sale", () => {
     };
   }
 
-  it("keeps watching the signed removal for a late receipt after an empty list replaces a failed read", async () => {
+  const removalInProgress = "A request to remove this listing may still be in progress. Check My items before trying again.";
+
+  it.each([
+    ["an empty list", false],
+    ["a different order", true],
+  ] as const)("keeps watching the pending signed removal when the list returns with %s", async (_result, hasOther) => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => void vi.useRealTimers());
-    const { refresh, checkSends } = await recoverSignedRemoval("pending");
-    await refresh([]);
-    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("This listing is no longer active. Check My items");
+    const { refresh, other, checkSends } = await recoverSignedRemoval("pending");
+    await refresh(hasOther ? [other] : []);
+    const blocked = await screen.findByTestId("shop-remove-blocked");
+    expect(blocked).toHaveTextContent(removalInProgress);
+    expect(blocked).not.toHaveTextContent(/no longer active|network rejected/);
+    expect(within(blocked).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
     expect(dialog().getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining("e".repeat(64)));
     expect(dialog().queryByText(/This listing was removed/)).toBeNull();
     setChain();
@@ -1251,9 +1259,11 @@ describe("Remove from sale", () => {
   it("never substitutes a different order when the list returns after an unanswered signed removal", async () => {
     const { refresh, other, checkSends } = await recoverSignedRemoval("unknown");
     await refresh([other]);
-    const inactive = await screen.findByTestId("shop-remove-blocked");
-    expect(inactive).toHaveTextContent("This listing is no longer active. Check My items");
-    expect(within(inactive).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    const blocked = await screen.findByTestId("shop-remove-blocked");
+    expect(blocked).toHaveTextContent(removalInProgress);
+    expect(blocked).not.toHaveTextContent("no longer active");
+    expect(within(blocked).queryByRole("link", { name: "View transaction" })).toBeNull();
+    expect(within(blocked).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
     expect(Object.values(localStorage).some((raw) => raw.includes('"status":"unknown"'))).toBe(true);
     checkSends();
   });

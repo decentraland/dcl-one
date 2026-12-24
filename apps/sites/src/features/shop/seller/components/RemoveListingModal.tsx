@@ -377,7 +377,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   // A signed Polygon listing can use the relay even if another choice needs a network switch.
   const canReselect = (phase.kind === "review" || phase.kind === "inactive") && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
   const blocked: Block | null = recovered
-    ? { text: selected ? inProgress : inactiveListing, closeLabel: "Close", action: viewTransaction }
+    ? { text: inProgress, closeLabel: "Close", action: viewTransaction }
     : phase.kind === "inactive" ? { text: inactiveListing } : phase.kind === "review" || phase.kind === "pays" ? block : null;
 
   return (
