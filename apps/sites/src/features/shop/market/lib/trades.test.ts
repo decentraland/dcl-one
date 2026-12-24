@@ -827,7 +827,7 @@ describe("a permission still confirming", () => {
           },
         });
       }
-      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
       expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
       down = false;
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
@@ -845,7 +845,7 @@ describe("a permission still confirming", () => {
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
       state.nonce = 4n;
-      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
       expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
       state.nonce = 5n;
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });

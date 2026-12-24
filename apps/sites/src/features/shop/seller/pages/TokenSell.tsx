@@ -101,7 +101,7 @@ type Phase =
   /** A step before the listing is still confirming: nothing was listed. */
   | { kind: "pending"; step: "cancel" | "approve"; txHash: string; stillOn?: boolean }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
-  | { kind: "unknown"; wait?: string; step: Step; stillOn?: boolean }
+  | { kind: "unknown"; wait?: string; step: Step; stillOn?: boolean; relayed?: boolean }
   | { kind: "changed" }
   /** `headline`: what failed, when it isn't the listing (a price change whose listing is still on). */
   | { kind: "error"; message: ReactNode; retry?: boolean; recovery?: RecoveryOrder; headline?: string }
@@ -187,7 +187,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   }
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillOn };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn, relayed: error.relayed };
   const throttle = relayThrottleText(error);
   // An email account's relay sent nothing of a step before the listing on sale came down: it is still on, at its price.
   if (throttle) return relaysOnly && stillUp ? unchanged(throttle, true) : failed(throttle);
@@ -573,14 +573,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const shownAmount = amount === null ? null : formatMana(amount, { group: true });
   const sellLabel = shownAmount !== null && fitsManaAction(shownAmount) ? <ShopManaAction action="Sell for" amount={shownAmount} network={network} /> : "Put up for sale";
   const heading = current ? "Edit price" : "Sell item";
+  // The step whose answer was lost was the relay's: no wallet's activity shows it.
+  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
   const title: Record<Phase["kind"], string> = {
     form: heading,
     review: "Check the price",
     working: heading,
     pays: heading,
     pending: "Still confirming",
-    // An email account's permission that may not have gone through: nothing was listed, or changed, yet.
-    unknown: phase.kind === "unknown" && phase.step === "approve" && relaysOnly ? (replaces ? "Price not changed yet" : "Not listed yet") : (phase.kind === "unknown" && phase.step === "publish") || relaysOnly ? "Check your listing" : "Check your wallet",
+    // A relayed permission that may not have gone through: nothing was listed, or changed, yet.
+    unknown: phase.kind === "unknown" && phase.step === "approve" && viaRelay ? (replaces ? "Price not changed yet" : "Not listed yet") : (phase.kind === "unknown" && phase.step === "publish") || viaRelay ? "Check your listing" : "Check your wallet",
     changed: "This listing changed",
     error: "Oops! Something went wrong",
     done: "Your item is on sale!",
@@ -810,17 +812,17 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             phase.step === "publish" ? (
               <>You signed the listing of {named}, and we couldn&apos;t tell whether it was published. Check whether it&apos;s on sale in My items before you list it again.</>
             ) : phase.step === "cancel" ? (
-              relaysOnly ? (
+              viaRelay ? (
                 <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check My items before you try again.</>
               ) : (
                 <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check your wallet&apos;s activity and My items before you try again.</>
               )
-            ) : relaysOnly && replaces ? (
+            ) : viaRelay && replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is still on.
               <>
                 We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Wait a few minutes before you try again.
               </>
-            ) : relaysOnly ? (
+            ) : viaRelay ? (
               <>
                 We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so {named} wasn&apos;t listed. Wait a few minutes before you try again.{gone}
               </>

@@ -578,7 +578,7 @@ async function decidePermission(
     // that nonce, tells neither, so it stays unknown, unless the permission shows.
     const read = await Promise.all([bounded(readNonce(collection, owner), readTimeoutMs), granted()]).catch(() => null);
     if (read === null) {
-      if (!(await granted().catch(() => false))) throw new OutcomeUnknownError();
+      if (!(await granted().catch(() => false))) throw new OutcomeUnknownError(undefined, true);
       forget();
       return null;
     }
@@ -587,7 +587,7 @@ async function decidePermission(
       forget();
       return null;
     }
-    if (current < lostAt && Date.now() - (earlier?.at ?? 0) < LOST_NONCE_TRUST_MS) throw new OutcomeUnknownError();
+    if (current < lostAt && Date.now() - (earlier?.at ?? 0) < LOST_NONCE_TRUST_MS) throw new OutcomeUnknownError(undefined, true);
     if (current === lostAt) again = lostAt;
     // Past it: it can never run, and the permission is asked for as any other.
     else if (current > lostAt) forget();

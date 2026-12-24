@@ -49,7 +49,7 @@ export async function guardStep<T>(provider: Eip1193Provider, run: (step: { prov
   } catch (thrown) {
     const error = thrown instanceof GaslessCancelFailedError ? thrown.original : thrown;
     if (isTxPending(error) || isTxReverted(error)) throw error;
-    if (posted) throw relayRefused(error) ? error : new OutcomeUnknownError(relayWaitText(error));
+    if (posted) throw relayRefused(error) ? error : new OutcomeUnknownError(relayWaitText(error), true);
     throw watched.outcome(error);
   }
 }
