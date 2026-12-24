@@ -24,3 +24,12 @@
     }
   }
 }
+
+.dots {
+  rotate: 90deg;
+
+  &:not([data-variant="row"]) {
+    width: 30px;
+    height: 30px;
+  }
+}

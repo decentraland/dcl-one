@@ -4,7 +4,7 @@
   --outlined-tag-background: var(--dcl-transparencies-black-60);
 
   &[data-status="sold_out"] {
-    opacity: 0.7;
+    --outlined-tag-color: var(--dcl-text-secondary);
   }
 
   & svg {
@@ -30,14 +30,15 @@
   }
 }
 
-/* Fixed-size slot at the end of the link pill: the dot at rest, the external-link glyph on hover/focus. */
+/* The dot's room at the end of the link pill; on hover/focus the external-link glyph takes its place, over the gap and
+   padding around it. */
 .trailing {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 14px;
+  width: 6px;
   height: 14px;
 
   & > svg {

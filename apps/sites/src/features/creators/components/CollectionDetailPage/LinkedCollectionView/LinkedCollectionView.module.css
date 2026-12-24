@@ -9,6 +9,7 @@
   background: var(--dcl-transparencies-black-40);
 
   @media (max-width: 768px) {
+    margin-bottom: 16px;
     padding: 12px 16px;
     gap: 8px 24px;
   }

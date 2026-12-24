@@ -426,7 +426,8 @@
     flex: none;
     gap: var(--dcl-space-4);
     min-height: 22px;
-    padding: 2px var(--dcl-space-8);
+    /* Figma's 2px and 8px run to the tag's edge, under its stroke. */
+    padding: 1px calc(var(--dcl-space-8) - 1px);
     border: 1px solid var(--outlined-tag-border, var(--outlined-tag-color, currentColor));
     border-radius: var(--dcl-radius-full);
     background: var(--outlined-tag-background, transparent);

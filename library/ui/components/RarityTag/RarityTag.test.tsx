@@ -126,6 +126,14 @@ describe('RarityTag', () => {
     })
   })
 
+  it('should show a supply beside the label, and a count instead of it', () => {
+    const { container, rerender } = render(<RarityTag rarity="legendary" label="Legendary" supply="(100)" />)
+    expect(container).toHaveTextContent(/^Legendary \(100\)$/)
+
+    rerender(<RarityTag rarity="legendary" label="Legendary" supply="(100)" count={{ minted: 1, total: 100 }} />)
+    expect(container).toHaveTextContent(/^Legendary 1\/100$/)
+  })
+
   describe('when supply is absent or invalid', () => {
     it.each([
       undefined,

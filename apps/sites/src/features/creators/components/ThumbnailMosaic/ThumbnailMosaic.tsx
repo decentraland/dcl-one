@@ -50,6 +50,7 @@ export function ThumbnailMosaic({
         </div>
       ) : thumbnails.length > 0 ? (
         <ShopCollectionMosaic
+          appearance="glow"
           cells={thumbnails.map((thumbnail, index) => ({
             id: `${index}-${thumbnail.hash}`,
             rarity: thumbnail.rarity,

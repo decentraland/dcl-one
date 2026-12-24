@@ -58,7 +58,7 @@ import {
   useItemCurations,
   useLinkedCollectionItems
 } from '../../../hooks/useLinkedCollection'
-import { Button, Checkbox, Chip, Pager, useMediaQuery } from '@dcl/one-ui'
+import { Button, Checkbox, Chip, EmptyState, Pager, useMediaQuery } from '@dcl/one-ui'
 import { useBeforeUnloadGuard } from '../../../hooks/useBeforeUnloadGuard'
 import { useSaveItem } from '../../../hooks/useSaveItem'
 import { useRefusalText } from '../../../hooks/useRefusalText'
@@ -622,43 +622,57 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
       </div>
 
       {loadFailed ? (
-        <section className={shared.panel} data-testid="linked-items-error">
-          <h2 className={shared.panelTitle}>{t('linked_collection.load_error.title')}</h2>
-          <p className={shared.panelText}>
-            {refusalText(boundRefusal(itemsPage.error)) ?? t('linked_collection.load_error.description')}
-          </p>
-          <Button
-            variant="outline"
-            size="md"
-            viewport="responsive"
-            data-testid="linked-items-retry"
-            onClick={() => void itemsPage.refetch()}
-          >
-            {t('linked_collection.load_error.retry')}
-          </Button>
-        </section>
-      ) : isEmpty && filter === LinkedItemFilter.ALL ? (
-        <section className={shared.panel} data-testid="collection-empty">
-          <img className={detail.dropArt} src={addItemsArt} alt="" />
-          <h2 className={shared.panelTitle}>{t('linked_collection.empty.title')}</h2>
-          <p className={shared.panelText}>{t('linked_collection.empty.description')}</p>
-          {canEdit && (
+        <EmptyState
+          variant="panel"
+          className={detail.fill}
+          data-testid="linked-items-error"
+          titleAs="h2"
+          title={t('linked_collection.load_error.title')}
+          subtitle={refusalText(boundRefusal(itemsPage.error)) ?? t('linked_collection.load_error.description')}
+          actions={
             <Button
+              variant="outline"
               size="md"
               viewport="responsive"
-              leadingIcon={<AddIcon fontSize="small" />}
-              data-testid="add-first-items"
-              onClick={() => filesInputRef.current?.click()}
+              data-testid="linked-items-retry"
+              onClick={() => void itemsPage.refetch()}
             >
-              {t('collection_detail_page.add_items')}
+              {t('linked_collection.load_error.retry')}
             </Button>
-          )}
-        </section>
+          }
+        />
+      ) : isEmpty && filter === LinkedItemFilter.ALL ? (
+        <EmptyState
+          variant="panel"
+          className={detail.fill}
+          data-testid="collection-empty"
+          icon={<img src={addItemsArt} alt="" />}
+          titleAs="h2"
+          title={t('linked_collection.empty.title')}
+          subtitle={t('linked_collection.empty.description')}
+          actions={
+            canEdit ? (
+              <Button
+                size="md"
+                viewport="responsive"
+                leadingIcon={<AddIcon fontSize="small" />}
+                data-testid="add-first-items"
+                onClick={() => filesInputRef.current?.click()}
+              >
+                {t('collection_detail_page.add_items')}
+              </Button>
+            ) : undefined
+          }
+        />
       ) : isEmpty ? (
-        <section className={`${shared.panel} ${detail.fill}`} data-testid="collection-no-items">
-          <h2 className={shared.panelTitle}>{t('linked_collection.no_results.title')}</h2>
-          <p className={shared.panelText}>{t('linked_collection.no_results.description')}</p>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={detail.fill}
+          data-testid="collection-no-items"
+          titleAs="h2"
+          title={t('linked_collection.no_results.title')}
+          subtitle={t('linked_collection.no_results.description')}
+        />
       ) : (
         <>
           <div className={styles.list} data-testid="items-list" aria-busy={itemsPage.isFetching || undefined}>

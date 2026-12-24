@@ -32,6 +32,8 @@ export type RarityTagProps = {
   appearance?: 'solid' | 'semi-transparent'
   /** Figma's viewport: `desktop` 26px, `mobile` 24px; `responsive` is the mobile tag below 768px or on a coarse pointer. */
   viewport?: 'desktop' | 'mobile' | 'responsive'
+  /** The rarity's whole supply, already formatted ("(100)"), beside the label where there is no `count`. */
+  supply?: string
   /** Supply counts as whole numbers. Invalid or incomplete counts are omitted. */
   count?: Readonly<{ minted: number; total: number; accessibleLabel?: string }>
 }
@@ -41,6 +43,7 @@ export function RarityTag({
   label,
   appearance = 'solid',
   viewport = 'desktop',
+  supply,
   count
 }: RarityTagProps) {
   const [fill, light] = rarityTagPalette(rarity)
@@ -63,6 +66,12 @@ export function RarityTag({
       style={palette}
     >
       <span>{label}</span>
+      {supply && !count && (
+        <>
+          {' '}
+          <span>{supply}</span>
+        </>
+      )}
       {validCount && (
         <>
           {' '}

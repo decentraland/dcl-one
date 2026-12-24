@@ -1,4 +1,4 @@
-import { Button, KebabMenu, type ContextMenuItem } from '@dcl/one-ui'
+import { Button, EditorKebabSmall, KebabMenu, type ContextMenuItem } from '@dcl/one-ui'
 import { portalRoot } from '../../portalRoot'
 import { MoreHorizIcon } from '../Icons'
 import styles from './ActionsMenu.module.css'
@@ -32,14 +32,18 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
         <Button
           {...trigger}
           iconOnly
-          variant={variant === 'row' && tone === 'dark' ? 'outline' : 'secondary'}
+          variant={tone !== 'dark' ? 'secondaryLight' : variant === 'row' ? 'outline' : 'secondary'}
           size={variant === 'row' ? 'sm' : 'md'}
-          iconSize={variant === 'row' ? 20 : 24}
+          iconSize={variant === 'row' && tone === 'dark' ? 20 : 24}
           className={styles.trigger}
           data-compact={variant === 'row' || undefined}
           data-testid={testId}
         >
-          <MoreHorizIcon fontSize={variant === 'row' ? 'small' : 'medium'} />
+          {tone === 'dark' ? (
+            <MoreHorizIcon fontSize={variant === 'row' ? 'small' : 'medium'} />
+          ) : (
+            <EditorKebabSmall className={styles.dots} data-variant={variant} />
+          )}
         </Button>
       )}
       items={close =>

@@ -17,7 +17,6 @@
   --color-warning-text: #ffe1b7;
   /* Inline validation errors on dark surfaces (Figma System/Error). */
   --color-error-overlay: rgba(233, 113, 119, 0.2);
-  --color-error-surface: rgba(24, 0, 0, 0.4);
   /* Translucent overlays for dark surfaces (panels, card footers, empty-state shells). */
   /* Full-screen modal scrim. */
   --color-scrim: rgba(0, 0, 0, 0.8);
@@ -31,11 +30,6 @@
   --color-glass-line: rgba(255, 255, 255, 0.5);
   /* Legendary's light gradient stop (#A657ED) is too close to the purple surfaces; lift it for the pill text. */
   --color-off-white-muted: rgba(240, 240, 240, 0.7); /* ui2 dark text.secondary: FAQ subtitle and questions */
-  /* Status pill fills: the pill's own color at low opacity. */
-  --color-green-tint: rgba(48, 205, 0, 0.2);
-  --color-orange-tint: rgba(244, 130, 33, 0.2);
-  --color-info-tint: rgba(23, 100, 192, 0.4);
-  --color-red-tint: rgba(204, 29, 44, 0.2);
   --color-violet-tint: rgba(165, 36, 179, 0.3);
   /* The blurred glows behind the collections pages; no foundation token carries them yet. */
   --color-glow-orchid: #dd56ff;

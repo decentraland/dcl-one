@@ -353,7 +353,7 @@ export function ItemListRow({
           </div>
         )}
         <div className={styles.cell} data-testid="item-row-rarity">
-          {item.rarity && <RarityPill rarity={item.rarity} />}
+          {item.rarity && <RarityPill rarity={item.rarity} viewport="responsive" />}
         </div>
         {withMarket && (
           <>
@@ -368,7 +368,12 @@ export function ItemListRow({
             <div className={styles.cell} data-testid="item-row-sales" data-empty={!sales || undefined}>
               {sales ? `${intl.formatNumber(sales.minted)}/${intl.formatNumber(sales.maxSupply)}` : EMPTY}
             </div>
-            <div className={styles.cell} data-testid="item-row-sale-status" data-empty={isSaleStatusEmpty || undefined}>
+            <div
+              className={styles.cell}
+              data-testid="item-row-sale-status"
+              data-align={withStatus ? undefined : 'end'}
+              data-empty={isSaleStatusEmpty || undefined}
+            >
               <ItemSaleStatus
                 sales={sales}
                 listing={listing}
@@ -380,7 +385,12 @@ export function ItemListRow({
           </>
         )}
         {withStatus && (
-          <div className={styles.cell} data-testid="item-row-status" data-empty={!syncStatus || undefined}>
+          <div
+            className={styles.cell}
+            data-testid="item-row-status"
+            data-align="end"
+            data-empty={!syncStatus || undefined}
+          >
             {syncStatus && <ItemSyncPill status={syncStatus} />}
           </div>
         )}

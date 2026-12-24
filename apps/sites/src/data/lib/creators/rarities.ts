@@ -31,10 +31,10 @@ export function formatSupply(supply: number): string {
   return String(supply)
 }
 
-/** "Legendary (100)" / "Epic (1K)" — the rarity label every list and form uses. */
-export function formatRarityLabel(label: string, rarity: string | null | undefined): string {
+/** "(100)" / "(1K)" — a rarity's max supply as every list shows it beside the rarity's name. */
+export function formatRaritySupply(rarity: string | null | undefined): string | undefined {
   const supply = getRarityMaxSupply(rarity)
-  return supply === undefined ? label : `${label} (${formatSupply(supply)})`
+  return supply === undefined ? undefined : `(${formatSupply(supply)})`
 }
 
 /**

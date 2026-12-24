@@ -73,8 +73,10 @@ import {
   Chip,
   EditorEdit,
   EmotesDance,
+  EmptyState,
   GeneralAdd,
   GeneralSale,
+  MenusEditProfile,
   Pager,
   textClasses,
   useMediaQuery,
@@ -120,13 +122,7 @@ import { media } from '@/data/lib/creators/theme'
 import { ConfirmModal } from '../ConfirmModal'
 import { NoteField } from '../NoteField'
 import { Tooltip } from '../Tooltip'
-import {
-  ArrowBackIosNewIcon as ArrowBackIcon,
-  EditIcon,
-  ForumOutlinedIcon as ForumIcon,
-  PersonOutlineIcon,
-  SyncIcon
-} from '../Icons'
+import { ArrowBackIosNewIcon as ArrowBackIcon, EditIcon, ForumOutlinedIcon as ForumIcon, SyncIcon } from '../Icons'
 import { CollectionNameModal } from '../CollectionNameModal'
 import { CollectionRolePill } from '../CollectionRolePill'
 import { CollectionStatusPill } from '../CollectionStatusPill'
@@ -150,7 +146,6 @@ import { CollectionDiscounts, DiscountFlow, EndDiscountFlow } from './DiscountFl
 import { cx } from '@/data/lib/creators/cx'
 import styles from './CollectionDetailPage.module.css'
 import row from './ItemListRow/ItemListRow.module.css'
-import shared from '../../styles/shared.module.css'
 
 const NO_ITEMS: Item[] = []
 
@@ -565,15 +560,19 @@ const CollectionDetailPage = () => {
   return (
     <div className={styles.page} data-testid="collection-detail-page">
       {restored && !session ? (
-        <section className={shared.panel} data-testid="sign-in-panel">
-          <div className={styles.signInIconWrap} aria-hidden>
-            <PersonOutlineIcon />
-          </div>
-          <h2 className={shared.panelTitle}>{t('collection_detail_page.sign_in.title')}</h2>
-          <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
-            {t('collection_detail_page.sign_in.action')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.fill}
+          data-testid="sign-in-panel"
+          icon={<MenusEditProfile size={64} />}
+          titleAs="h2"
+          title={t('collection_detail_page.sign_in.title')}
+          actions={
+            <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
+              {t('collection_detail_page.sign_in.action')}
+            </Button>
+          }
+        />
       ) : isLoading ? (
         <div className={styles.loading} aria-hidden data-testid="collection-detail-loading">
           <div className={styles.header}>
@@ -605,33 +604,45 @@ const CollectionDetailPage = () => {
           </div>
         </div>
       ) : isNotFound ? (
-        <section className={shared.panel} data-testid="collection-not-found">
-          <h2 className={shared.panelTitle}>{t('collection_detail_page.not_found.title')}</h2>
-          <p className={shared.panelText}>{t('collection_detail_page.not_found.description')}</p>
-          <Button variant="outline" size="md" viewport="responsive" onClick={() => navigate('/create/collections')}>
-            {t('collection_detail_page.not_found.back')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.fill}
+          data-testid="collection-not-found"
+          titleAs="h2"
+          title={t('collection_detail_page.not_found.title')}
+          subtitle={t('collection_detail_page.not_found.description')}
+          actions={
+            <Button variant="outline" size="md" viewport="responsive" onClick={() => navigate('/create/collections')}>
+              {t('collection_detail_page.not_found.back')}
+            </Button>
+          }
+        />
       ) : isError || !collection ? (
-        <section className={shared.panel} data-testid="collection-detail-error">
-          <h2 className={shared.panelTitle}>{t('collection_detail_page.error.title')}</h2>
-          <p className={shared.panelText}>
-            {refusalText(boundRefusal(collectionQuery.error ?? itemsQuery.error ?? thirdParty.error)) ??
-              t('collection_detail_page.error.description')}
-          </p>
-          <Button
-            variant="outline"
-            size="md"
-            viewport="responsive"
-            onClick={() => {
-              void collectionQuery.refetch()
-              void itemsQuery.refetch()
-              if (thirdParty.isError) void thirdParty.refetch()
-            }}
-          >
-            {t('collection_detail_page.error.retry')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.fill}
+          data-testid="collection-detail-error"
+          titleAs="h2"
+          title={t('collection_detail_page.error.title')}
+          subtitle={
+            refusalText(boundRefusal(collectionQuery.error ?? itemsQuery.error ?? thirdParty.error)) ??
+            t('collection_detail_page.error.description')
+          }
+          actions={
+            <Button
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              onClick={() => {
+                void collectionQuery.refetch()
+                void itemsQuery.refetch()
+                if (thirdParty.isError) void thirdParty.refetch()
+              }}
+            >
+              {t('collection_detail_page.error.retry')}
+            </Button>
+          }
+        />
       ) : isLinked && session ? (
         <LinkedCollectionView
           collection={collection}
@@ -859,25 +870,31 @@ const CollectionDetailPage = () => {
           )}
 
           <div className={styles.subHeader}>
-            <div className={styles.filterChips} data-testid="type-filters">
-              {ITEM_TYPE_FILTERS.map(filter => (
-                <Chip
-                  key={filter}
-                  variant="pill-text"
-                  selected={typeFilter === filter}
-                  icon={
-                    filter === ItemTypeFilter.WEARABLE ? (
-                      <BackpackUpperBody size={24} />
-                    ) : filter === ItemTypeFilter.EMOTE ? (
-                      <EmotesDance size={24} />
-                    ) : undefined
-                  }
-                  data-testid={`type-filter-${filter}`}
-                  label={t(`collection_detail_page.filter.${filter}`, { count: counts[filter] })}
-                  onClick={() => changeTypeFilter(filter)}
-                />
-              ))}
-            </div>
+            {counts[ItemTypeFilter.ALL] === 0 ? (
+              <h2 className={cx(textClasses.bodyMdStrong, styles.noItems)}>
+                {t('collection_detail_page.empty.toolbar')}
+              </h2>
+            ) : (
+              <div className={styles.filterChips} data-testid="type-filters">
+                {ITEM_TYPE_FILTERS.map(filter => (
+                  <Chip
+                    key={filter}
+                    variant="pill-text"
+                    selected={typeFilter === filter}
+                    icon={
+                      filter === ItemTypeFilter.WEARABLE ? (
+                        <BackpackUpperBody size={24} />
+                      ) : filter === ItemTypeFilter.EMOTE ? (
+                        <EmotesDance size={24} />
+                      ) : undefined
+                    }
+                    data-testid={`type-filter-${filter}`}
+                    label={t(`collection_detail_page.filter.${filter}`, { count: counts[filter] })}
+                    onClick={() => changeTypeFilter(filter)}
+                  />
+                ))}
+              </div>
+            )}
             <div className={styles.subActions}>
               <Button
                 variant="outline"
@@ -903,54 +920,54 @@ const CollectionDetailPage = () => {
           </div>
 
           {isEmpty && !canAddItems ? (
-            <section className={`${shared.panel} ${styles.fill}`} data-testid="collection-no-items">
-              <img className={styles.dropArt} src={addItemsArt} alt="" />
-              <h2 className={shared.panelTitle}>{t(`collection_detail_page.no_items.${typeFilter}`)}</h2>
-              <p className={shared.panelText}>{t('collection_detail_page.no_items.description')}</p>
-            </section>
+            <EmptyState
+              variant="panel"
+              className={styles.fill}
+              data-testid="collection-no-items"
+              icon={<img src={addItemsArt} alt="" />}
+              titleAs="h2"
+              title={t(`collection_detail_page.no_items.${typeFilter}`)}
+              subtitle={t('collection_detail_page.no_items.description')}
+            />
           ) : isEmpty ? (
-            <>
-              <section
-                className={styles.dropzone}
-                data-testid="collection-empty"
-                data-dragging={isDragging || undefined}
-                onDragOver={event => {
-                  event.preventDefault()
-                  if (canAddItems) setDragging(true)
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={onDropzoneDrop}
-              >
-                <img className={styles.dropArt} src={addItemsArt} alt="" />
-                <h3 className={styles.dropTitle} data-desktop>
-                  {t('collection_detail_page.empty.title')}
-                </h3>
-                <h3 className={styles.dropTitle} data-mobile>
-                  {t('collection_detail_page.empty.title_mobile')}
-                </h3>
-                <p className={styles.dropText} data-desktop>
-                  {intl.formatMessage(
-                    { id: 'collection_detail_page.empty.description' },
-                    {
-                      browse: chunks => (
-                        <button
-                          className={styles.browseLink}
-                          type="button"
-                          data-testid="browse-files"
-                          onClick={openFileBrowser}
-                        >
-                          {chunks}
-                        </button>
-                      )
-                    }
-                  )}
-                </p>
-                <p className={styles.dropText} data-mobile>
-                  {t('collection_detail_page.empty.description_mobile')}
-                </p>
-                <p className={styles.dropFormats}>{t('collection_detail_page.empty.formats')}</p>
-              </section>
-            </>
+            <EmptyState
+              variant="panel"
+              className={cx(styles.fill, !isPhone && styles.dropzone)}
+              data-testid="collection-empty"
+              data-dragging={isDragging || undefined}
+              onDragOver={event => {
+                event.preventDefault()
+                if (canAddItems) setDragging(true)
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDropzoneDrop}
+              icon={<img src={addItemsArt} alt="" />}
+              titleAs="h2"
+              title={t(isPhone ? 'collection_detail_page.empty.title_mobile' : 'collection_detail_page.empty.title')}
+              subtitle={
+                isPhone ? (
+                  t('collection_detail_page.empty.description_mobile')
+                ) : (
+                  <>
+                    {intl.formatMessage(
+                      { id: 'collection_detail_page.empty.description' },
+                      {
+                        browse: chunks => (
+                          <span className={styles.browseLink}>
+                            <Button variant="inline" data-testid="browse-files" onClick={openFileBrowser}>
+                              {chunks}
+                            </Button>
+                          </span>
+                        )
+                      }
+                    )}
+                    <span className={cx(textClasses.bodyXs, styles.dropFormats)}>
+                      {t('collection_detail_page.empty.formats')}
+                    </span>
+                  </>
+                )
+              }
+            />
           ) : (
             <>
               <div className={styles.list} data-testid="items-list">
@@ -971,13 +988,17 @@ const CollectionDetailPage = () => {
                     <>
                       <span data-testid="list-header-price">{t('collection_detail_page.list.price')}</span>
                       <span data-testid="list-header-sales">{t('collection_detail_page.list.sales')}</span>
-                      <span data-testid="list-header-sale-status">{t('collection_detail_page.list.sale_status')}</span>
+                      <span className={withStatus ? undefined : styles.alignEnd} data-testid="list-header-sale-status">
+                        {t('collection_detail_page.list.sale_status')}
+                      </span>
                     </>
                   )}
                   {withStatus && (
-                    <span data-testid="list-header-status">{t('collection_detail_page.list.status')}</span>
+                    <span className={styles.alignEnd} data-testid="list-header-status">
+                      {t('collection_detail_page.list.status')}
+                    </span>
                   )}
-                  <span className={styles.listHeaderActions}>{t('collection_detail_page.list.actions')}</span>
+                  <span className={styles.alignEnd}>{t('collection_detail_page.list.actions')}</span>
                 </div>
                 {results.map(item => (
                   <ItemListRow

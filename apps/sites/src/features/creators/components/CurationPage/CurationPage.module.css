@@ -1,3 +1,7 @@
+.panel {
+  min-height: 400px;
+}
+
 .search {
   width: 364px;
 }

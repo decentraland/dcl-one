@@ -10,6 +10,7 @@
 }
 
 .search {
+  flex: 0 1 364px;
   width: 364px;
 }
 
@@ -55,12 +56,12 @@
 }
 
 /* A page-level state fills the screen down to the page's bottom padding: the header, its gap and the two paddings
-   are 192px, and the filters with their gap 72px more when they show. */
+   are 200px, and the filters with their gap 64px more when they show. */
 .panel {
   min-height: max(400px, calc(100dvh - var(--nav-h) - var(--sub-nav-h) - 264px));
 
   &[data-testid='sign-in-panel'] {
-    min-height: max(400px, calc(100dvh - var(--nav-h) - var(--sub-nav-h) - 192px));
+    min-height: max(400px, calc(100dvh - var(--nav-h) - var(--sub-nav-h) - 200px));
   }
 
   @media (max-width: 768px) {
@@ -70,12 +71,11 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
   gap: var(--dcl-space-16);
 
   @media (max-width: 768px) {
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--dcl-space-12);
   }
 }
 
@@ -84,7 +84,7 @@
   --list-columns: minmax(200px, 280px) repeat(4, minmax(118px, 1fr)) 80px;
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-8);
+  gap: var(--dcl-space-12);
 
   @media not all and (max-width: 900px) {
     overflow-x: auto;
@@ -130,6 +130,10 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--dcl-space-16);
+
+  @media (max-width: 768px) {
+    margin-top: var(--dcl-space-8);
+  }
 }
 
 .pager {

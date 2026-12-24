@@ -42,6 +42,18 @@ describe('ShopCollectionMosaic', () => {
     ])
   })
 
+  it('should draw the glow look as rarity thumbnails holding the pictures', () => {
+    render(
+      <ShopCollectionMosaic
+        appearance="glow"
+        cells={[{ id: 'a', rarity: 'epic', picture: <img src="/small-a.png" alt="" data-host /> }]}
+      />
+    )
+    const cell = screen.getByTestId('coll-thumb-cell')
+    expect(cell.style.backgroundImage).toBe('')
+    expect(cell.querySelector('[data-rarity="epic"] img[data-host]')).toHaveAttribute('src', '/small-a.png')
+  })
+
   it('should not type-check with both items and cells', () => {
     // @ts-expect-error A mosaic draws items or the host's cells, not both.
     void (<ShopCollectionMosaic items={[]} cells={[]} />)

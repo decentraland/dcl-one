@@ -3,7 +3,11 @@
   flex-direction: column;
   gap: var(--dcl-space-24);
   /* One screen under the shell's padding, so an empty state grows to fill it. */
-  min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h) - 2 * var(--page-pad-y));
+  min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h) - var(--page-pad-y));
+
+  @media (max-width: 768px) {
+    gap: var(--dcl-space-16);
+  }
 }
 
 .fill {
@@ -21,14 +25,14 @@
 
   @media (max-width: 768px) {
     min-height: 44px;
-    margin-bottom: 0;
+    margin-bottom: var(--dcl-space-16);
   }
 }
 
 .headerLeft {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--dcl-space-12);
   min-width: 0;
 }
 
@@ -47,6 +51,11 @@
   & svg {
     width: 24px;
     height: 24px;
+
+    @media (max-width: 768px) {
+      width: 32px;
+      height: 32px;
+    }
   }
 
   &:hover {
@@ -146,6 +155,11 @@
   }
 }
 
+.noItems {
+  margin: 0;
+  color: var(--dcl-text-primary);
+}
+
 .filterChips {
   display: flex;
   align-items: center;
@@ -172,28 +186,13 @@
   @media not all and (max-width: 900px) {
     overflow-x: auto;
 
+    /* The columns' floors, gaps and padding: under it the list scrolls instead of squeezing its cells. */
     & > * {
-      min-width: 1000px;
+      min-width: min-content;
     }
-    /* One more column than the floor was sized for; the list scrolls sideways sooner instead of squeezing pills. */
-    & > [data-with-status] {
-      min-width: 1200px;
-    }
-    /* A discounted price holds the tag, the new price and the old one; the floors grow by what it takes. */
+    /* A discounted price holds the tag, the new price and the old one. */
     &:has([data-discounted]) > * {
       --price-min: 168px;
-
-      min-width: 1160px;
-
-      &[data-with-play-mode] {
-        min-width: 1250px;
-      }
-      &[data-with-status] {
-        min-width: 1310px;
-      }
-      &[data-with-play-mode][data-with-status] {
-        min-width: 1400px;
-      }
     }
   }
 }
@@ -220,7 +219,7 @@
   }
 }
 
-.listHeaderActions {
+.alignEnd {
   && {
     text-align: right;
   }
@@ -246,109 +245,36 @@
 }
 
 .dropzone {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  flex: 1;
-  min-height: 500px;
-  padding: 48px 24px;
-  border: 2px dashed var(--color-glass-line);
-  border-radius: var(--radius-dropzone);
+  position: relative;
   background: var(--dcl-transparencies-white-10);
-  text-align: center;
 
-  &[data-dragging] {
-    border-color: var(--dcl-neutrals-white);
-    background: var(--dcl-transparencies-white-20);
+  /* 8px dashes 8px apart: a dashed CSS border picks its own, much shorter. */
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--dcl-transparencies-white-40);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' rx='12' fill='none' stroke='%23000' stroke-width='2' stroke-dasharray='8'/%3E%3C/svg%3E");
+    pointer-events: none;
   }
 
-  @media (max-width: 768px) {
-    /* Mobile is a viewer: no drop affordance, plain overlay panel. */
-    min-height: 0;
-    padding: 48px 16px;
-    border: 0;
-    background: var(--dcl-transparencies-black-20);
+  &[data-dragging] {
+    background: var(--dcl-transparencies-white-20);
+
+    &::before {
+      background: var(--dcl-neutrals-white);
+    }
   }
 }
 
 .browseLink {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  font-weight: 700;
-  color: var(--dcl-neutrals-white);
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.dropArt {
-  width: 256px;
-  max-width: 60%;
-  height: auto;
-}
-
-.dropTitle {
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.5;
-  color: var(--dcl-neutrals-snow);
-  margin: 20px auto;
-
-  &[data-mobile] {
-    display: none;
-  }
-
-  @media (max-width: 768px) {
-    &[data-desktop] {
-      display: none;
-    }
-    &[data-mobile] {
-      display: block;
-      font-size: 16px;
-      font-weight: 700;
-      margin: 16px auto 0;
-    }
-  }
-}
-
-.dropText {
-  margin: 0;
-  font-size: 16px;
-  line-height: 1.6;
-  color: var(--dcl-neutrals-snow);
-
-  & u {
-    font-weight: 700;
-    color: var(--dcl-neutrals-white);
-  }
-
-  &[data-mobile] {
-    display: none;
-  }
-
-  @media (max-width: 768px) {
-    &[data-desktop] {
-      display: none;
-    }
-    &[data-mobile] {
-      display: block;
-      font-size: 14px;
-      max-width: 340px;
-    }
-  }
+  border-bottom: 1px solid currentcolor;
+  color: var(--dcl-text-primary);
 }
 
 .dropFormats {
-  margin: -8px 0 0;
-  font-size: 14px;
-  color: var(--dcl-neutrals-gray);
-
-  @media (max-width: 768px) {
-    display: none;
-  }
+  display: block;
+  margin-top: var(--dcl-space-16);
 }
 
 /* Loading placeholders mirror the loaded layout box-for-box so the page doesn't jump when data lands. */
@@ -408,15 +334,5 @@
 
   @media (max-width: 768px) {
     height: 100px;
-  }
-}
-
-.signInIconWrap {
-  display: flex;
-  color: var(--dcl-neutrals-white);
-
-  & svg {
-    width: 72px;
-    height: 72px;
   }
 }

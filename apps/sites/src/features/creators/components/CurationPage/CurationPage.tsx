@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { Button, Spinner, Skeleton, SearchBar, GeneralSearch } from '@dcl/one-ui'
-import { PersonOutlineIcon } from '../Icons'
+import { Button, EmptyState, GeneralSearch, MenusEditProfile, SearchBar, Skeleton, Spinner } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { AssignCuratorModal } from '../AssignCuratorModal'
 import NotFoundPage from '../../../not-found/NotFoundPage'
@@ -164,15 +163,19 @@ const CurationPage = () => {
   if (!session) {
     return (
       <div className={shared.page} data-testid="curation-page">
-        <section className={shared.panel} data-testid="sign-in-panel">
-          <div className={shared.signInIcon} aria-hidden>
-            <PersonOutlineIcon />
-          </div>
-          <h2 className={shared.panelTitle}>{t('curation_page.sign_in')}</h2>
-          <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
-            {t('collections_page.sign_in.action')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.panel}
+          data-testid="sign-in-panel"
+          icon={<MenusEditProfile size={64} />}
+          titleAs="h2"
+          title={t('curation_page.sign_in')}
+          actions={
+            <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
+              {t('collections_page.sign_in.action')}
+            </Button>
+          }
+        />
       </div>
     )
   }
@@ -287,30 +290,38 @@ const CurationPage = () => {
           ))}
         </div>
       ) : isError ? (
-        <section className={shared.panel} data-testid="curation-error">
-          <h2 className={shared.panelTitle}>{t('curation_page.error.title')}</h2>
-          <p className={shared.panelText}>
-            {refusalText(boundRefusal(collections.error ?? curations.error)) ?? t('curation_page.error.description')}
-          </p>
-          <Button
-            variant="outline"
-            size="md"
-            viewport="responsive"
-            data-testid="curation-retry"
-            onClick={() => {
-              if (collections.isError) void collections.refetch()
-              if (curations.isError) void curations.refetch()
-            }}
-          >
-            {t('curation_page.error.retry')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.panel}
+          data-testid="curation-error"
+          titleAs="h2"
+          title={t('curation_page.error.title')}
+          subtitle={
+            refusalText(boundRefusal(collections.error ?? curations.error)) ?? t('curation_page.error.description')
+          }
+          actions={
+            <Button
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              data-testid="curation-retry"
+              onClick={() => {
+                if (collections.isError) void collections.refetch()
+                if (curations.isError) void curations.refetch()
+              }}
+            >
+              {t('curation_page.error.retry')}
+            </Button>
+          }
+        />
       ) : total === 0 ? (
-        <section className={shared.panel} data-testid="curation-empty">
-          <h2 className={shared.panelTitle}>
-            {t(hasActiveFilters ? 'curation_page.no_results' : 'curation_page.empty')}
-          </h2>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.panel}
+          data-testid="curation-empty"
+          titleAs="h2"
+          title={t(hasActiveFilters ? 'curation_page.no_results' : 'curation_page.empty')}
+        />
       ) : (
         <>
           <div className={styles.list} data-testid="curation-list">

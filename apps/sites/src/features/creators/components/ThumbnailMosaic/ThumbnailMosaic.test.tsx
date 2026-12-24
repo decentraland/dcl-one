@@ -24,7 +24,8 @@ describe('ThumbnailMosaic', () => {
   it('marks each cell with its item rarity', () => {
     render(<ThumbnailMosaic thumbnails={[published('a', 'mythic'), published('b')]} />)
     const [mythic, plain] = screen.getAllByTestId('coll-thumb-cell')
-    expect(mythic.style.backgroundImage).not.toBe(plain.style.backgroundImage)
+    expect(mythic.firstElementChild).toHaveAttribute('data-rarity', 'mythic')
+    expect(plain.firstElementChild).not.toHaveAttribute('data-rarity')
   })
 
   it('gives the public URL to a published image only, not to one with changes not sent to review', () => {

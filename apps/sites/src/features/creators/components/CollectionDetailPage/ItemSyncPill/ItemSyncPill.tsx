@@ -1,3 +1,4 @@
+import { Tag } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { ItemRowStatus } from '@/data/lib/creators/itemSync'
 import { InfoTooltip } from '../../Tooltip'
@@ -12,9 +13,14 @@ export function ItemSyncPill({ status }: Props) {
   const { t } = useTranslation()
   const hint = status === ItemRowStatus.PUBLISHED ? null : t(`collection_detail_page.item_status.${status}_hint`)
   return (
-    <span className={styles.pill} data-testid="item-sync-status" data-status={status}>
+    <Tag
+      variant="outlined"
+      className={styles.pill}
+      data-testid="item-sync-status"
+      data-status={status}
+      trailing={hint && <InfoTooltip content={hint} testId="item-sync-status-hint" />}
+    >
       {t(`collection_detail_page.item_status.${status}`)}
-      {hint && <InfoTooltip content={hint} testId="item-sync-status-hint" />}
-    </span>
+    </Tag>
   )
 }
