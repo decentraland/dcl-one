@@ -24,9 +24,11 @@ const SECTIONS = ['Wearables', 'Emotes', 'NAMEs'] as const
 
 function FiltersExample({
   allClosed = false,
+  selected = false,
   fill = false
 }: {
   allClosed?: boolean
+  selected?: boolean
   fill?: boolean
 }) {
   const name = useId()
@@ -76,6 +78,7 @@ function FiltersExample({
         <FilterSection
           title="Status"
           open={open.status}
+          selected={selected}
           onToggle={() => setOpen((o) => ({ ...o, status: !o.status }))}
           divider
         >
@@ -135,6 +138,11 @@ export const shopFiltersEntry: GalleryEntry = {
       id: 'closed',
       title: 'Panel: every section closed',
       render: () => <FiltersExample allClosed />
+    },
+    {
+      id: 'selected',
+      title: 'Panel: a closed section whose choice filters the list',
+      render: () => <FiltersExample allClosed selected />
     },
     { id: 'sheet', title: 'Sheet: the filters on a phone', render: () => <SheetExample /> }
   ]
