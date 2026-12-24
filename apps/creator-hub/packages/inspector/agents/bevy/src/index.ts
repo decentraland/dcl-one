@@ -36,7 +36,7 @@ import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
 import { cleanErrorMessage, isDevWarning, sceneError } from './scene-errors';
-import { setToolCameraHeld, setToolOverlay, setToolPointer, setupToolSurface } from './tool';
+import { setCameraLockAllowed, setToolOverlay, setToolPointer, setupToolSurface } from './tool';
 
 /**
  * Super-user editor agent for the inspector's Bevy renderer.
@@ -231,8 +231,8 @@ export function main(): void {
       setToolPointer(msg.capture, msg.stream);
       return;
     }
-    if (msg.kind === 'set-tool-camera-held') {
-      setToolCameraHeld(msg.held);
+    if (msg.kind === 'set-camera-lock-allowed') {
+      setCameraLockAllowed(msg.allowed);
       return;
     }
     if (msg.kind === 'set-tool-overlay') {

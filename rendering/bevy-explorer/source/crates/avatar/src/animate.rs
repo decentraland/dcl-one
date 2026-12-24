@@ -1,3 +1,5 @@
+#[cfg(feature = "explorer")]
+pub mod remote_stance;
 mod scene_clips;
 
 use std::{
@@ -55,7 +57,7 @@ use console::DoAddConsoleCommand;
 use ipfs::partition::PartitionedEmoteDownloads;
 use ipfs::IpfsAssetServer;
 use scene_material::{
-    gltf_scene_material, highlight::Highlight, insert_gltf_scene_material, SceneBound,
+    gltf_scene_material, highlight::Highlight, insert_gltf_scene_material, SceneBound, SceneBounds,
     SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
@@ -65,11 +67,10 @@ use scene_runner::{
 };
 
 #[cfg(feature = "explorer")]
-use crate::foreign_dynamics::RemoteGait;
+use crate::foreign_dynamics::{RemoteGait, RemoteStance};
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
-    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
-    AVATAR_DITHER_BASE_OPACITY,
+    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarShape, AVATAR_DITHER_BASE_OPACITY,
 };
 
 #[derive(Component)]
@@ -137,6 +138,8 @@ pub(crate) const VELOCITY_DAMPING_SECS: f32 = 0.1;
 const FALLBACK_STILL_SPEED: f32 = 0.1;
 /// The velocity fallback walks up to this damped horizontal speed and runs beyond it, m/s.
 const FALLBACK_WALK_SPEED: f32 = 2.6;
+/// Where the jump clip holds the pose of a fall, seconds: its touchdown follows.
+const JUMP_CLIP_FALL_SECS: f32 = 0.5833;
 /// The transition into each clip the velocity fallback picks, seconds.
 pub(crate) const FALLBACK_TRANSITION: f32 = 0.4;
 /// The speeds the walk and run clips show at their own pace, m/s.
@@ -965,10 +968,16 @@ pub struct ActiveEmote {
     /// Source path from `MovementAnimation.src`; used to populate feedback and detect
     /// cross-fade boundaries between scene-driven animations.
     scene_anim_src: Option<String>,
-    /// Alternate state to play if the primary URN fails to resolve. Populated by
-    /// `animate` for scene-driven selections with the velocity-based choice;
-    /// `play_current_emote` swaps to it on resolution failure.
+    /// The velocity choice while a scene clip or a triggered emote's body loads.
+    /// A failed scene clip switches to it permanently.
     fallback: Option<Box<ActiveEmote>>,
+}
+
+impl ActiveEmote {
+    /// What may play instead of this, in the order it is tried.
+    fn fallbacks(&self) -> impl Iterator<Item = &ActiveEmote> {
+        std::iter::successors(self.fallback.as_deref(), |emote| emote.fallback.as_deref())
+    }
 }
 
 impl Default for ActiveEmote {
@@ -1076,7 +1085,9 @@ pub fn animate(
         ),
         Without<FrozenPose>,
     >,
-    #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
+    #[cfg(feature = "explorer")] remotes: Query<(&RemoteGait, &RemoteStance)>,
+    #[cfg(feature = "explorer")] movement_scenes: Query<&remote_stance::MovementSceneClips>,
+    #[cfg(feature = "explorer")] ghosts: Query<&crate::ghost::AvatarGhost>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -1088,6 +1099,8 @@ pub fn animate(
         .unwrap_or((-20.0, 1.25));
     let gravity = gravity.min(-0.1);
     let jump_height = jump_height.max(0.1);
+    #[cfg(feature = "explorer")]
+    let movement_scene = movement_scenes.iter().next();
 
     for (
         avatar_ent,
@@ -1280,9 +1293,45 @@ pub fn animate(
         // Precompute the velocity-based selection up-front so we can use it both as the
         // fallback for scene-driven anims (in case the URN fails to resolve) and as the
         // final default when nothing else claims the avatar.
+        let previous_emote = if active_emote.fallback.is_some()
+            && active_emote.source == ActiveEmoteSource::TriggeredEmote
+        {
+            // A ghost's queued emote is still waiting for the outfit. `play_slot`
+            // stamps the duration of the stand-in that has played.
+            active_emote
+                .fallbacks()
+                .find(|emote| emote.duration_ms.is_some())
+        } else {
+            Some(&*active_emote)
+        };
+        let was_mid_jump =
+            previous_emote.is_some_and(|emote| emote.urn == *URN_JUMP && !emote.finished);
         let time_to_peak = (jump_height * -gravity * 2.0).sqrt() / -gravity;
         let just_jumped = dynamic_state.jump_time
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
+        // The clip of the fall or hard landing a remote player sends, unless it sends a scene clip.
+        #[cfg(feature = "explorer")]
+        let stance = remotes
+            .get(avatar_ent)
+            .ok()
+            .and_then(|(_, stance)| stance.0)
+            .filter(|_| scene_anim.is_none())
+            .zip(movement_scene);
+        #[cfg(feature = "explorer")]
+        let left_fall = stance.is_none()
+            && scene_anim.is_none()
+            && movement_scene
+                .zip(previous_emote)
+                .is_some_and(|(clips, emote)| clips.is_falling_in(emote));
+        // The fall after a remote player's air jump: that jump took off long ago.
+        #[cfg(feature = "explorer")]
+        let left_air_jump = scene_anim.is_none()
+            && remotes.contains(avatar_ent)
+            && previous_emote.is_some_and(|emote| {
+                emote.source == ActiveEmoteSource::VelocitySelected && emote.urn == *URN_DOUBLE_JUMP
+            });
+        #[cfg(not(feature = "explorer"))]
+        let (left_fall, left_air_jump) = (false, false);
         let (velocity_emote, velocity_move_kind) =
             if dynamic_state.move_kind == MoveKind::DoubleJump {
                 // Set on foreign avatars while the state at their playhead has jump_count >= 2
@@ -1337,11 +1386,13 @@ pub fn animate(
                         speed: time_to_peak.recip() * 0.5,
                         transition_seconds: 0.1,
                         initial_audio_mark: if !just_jumped { Some(0.1) } else { None },
+                        pending_seek: ((left_fall || left_air_jump) && !just_jumped)
+                            .then_some(JUMP_CLIP_FALL_SECS),
                         ..Default::default()
                     },
                     move_kind,
                 )
-            } else if active_emote.urn == *URN_JUMP && !active_emote.finished {
+            } else if was_mid_jump || left_fall {
                 (
                     ActiveEmote {
                         playback: EmotePlayback {
@@ -1351,6 +1402,7 @@ pub fn animate(
                         speed: 1.5,
                         transition_seconds: 0.1,
                         initial_audio_mark: Some(0.1),
+                        pending_seek: left_fall.then_some(JUMP_CLIP_FALL_SECS),
                         ..Default::default()
                     },
                     dynamic_state.move_kind,
@@ -1361,10 +1413,10 @@ pub fn animate(
                 // A remote avatar shows the gait its sender sends; every other avatar, and a
                 // remote one without a sent gait, the gait of its speed.
                 #[cfg(feature = "explorer")]
-                let gait = remote_gaits
+                let gait = remotes
                     .get(avatar_ent)
                     .ok()
-                    .and_then(|gait| gait.move_kind())
+                    .and_then(|(gait, _)| gait.move_kind())
                     .unwrap_or_else(|| fallback_gait(damped_velocity_len));
                 #[cfg(not(feature = "explorer"))]
                 let gait = fallback_gait(damped_velocity_len);
@@ -1387,6 +1439,16 @@ pub fn animate(
                 )
             };
 
+        #[cfg(feature = "explorer")]
+        let (velocity_emote, velocity_move_kind) = match stance {
+            Some((stance, clips)) => clips.show(
+                stance,
+                previous_emote.unwrap_or(&*active_emote),
+                velocity_emote,
+            ),
+            None => (velocity_emote, velocity_move_kind),
+        };
+
         // play requested emote
         *active_emote = if let Some(requested_emote) = requested_emote {
             if emote_changed {
@@ -1405,6 +1467,13 @@ pub fn animate(
                     ..Default::default()
                 },
                 source: ActiveEmoteSource::TriggeredEmote,
+                // A ghost keeps following velocity while a triggered emote waits for
+                // the outfit's body shape. Keep the command and its lifecycle intact.
+                #[cfg(feature = "explorer")]
+                fallback: ghosts
+                    .get(avatar_ent)
+                    .is_ok_and(crate::ghost::AvatarGhost::showing)
+                    .then(|| Box::new(velocity_emote)),
                 ..Default::default()
             }
         } else if let Some(scene_anim_req) =
@@ -1858,16 +1927,16 @@ fn ensure_prop(
 fn show_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
-    render: &AvatarRenderDefinition,
+    (bounds, disable_dither): (&SceneBounds, bool),
     (wrapper, instance): (Entity, InstanceId),
 ) {
     let oob = params.config.graphics.oob;
-    let bound = SceneBound::new(&render.bounds, oob)
+    let bound = SceneBound::new(bounds, oob)
         .with_base_opacity(AVATAR_DITHER_BASE_OPACITY)
         .with_capsule_dither();
-    let bounds = bounds_bits(&render.bounds);
+    let bounds = bounds_bits(bounds);
     // the body's camera dither switch alone: a per-draw value, no pipeline of its own
-    let tag = if render.disable_dither {
+    let tag = if disable_dither {
         SCENE_MATERIAL_NO_DITHERING_MESH_TAG
     } else {
         0
@@ -2205,7 +2274,7 @@ fn play_slot(
     avatar: Entity,
     player_ent: Entity,
     bodyshape: &str,
-    render: &AvatarRenderDefinition,
+    prop_bounds: (&SceneBounds, bool),
     playback: &mut EmotePlayback,
     scene_clip: &mut scene_clips::SceneClipLoad,
     mut slot: Slot,
@@ -2376,8 +2445,11 @@ fn play_slot(
     if playback.urn == *URN_JUMP && active_animation.seek_time() >= 0.4 && playback.repeat {
         active_animation.set_speed(speed * 0.125);
     }
-    if playback.urn == *URN_JUMP && active_animation.seek_time() >= 0.5833 && playback.repeat {
-        active_animation.seek_to(0.5833);
+    if playback.urn == *URN_JUMP
+        && active_animation.seek_time() >= JUMP_CLIP_FALL_SECS
+        && playback.repeat
+    {
+        active_animation.seek_to(JUMP_CLIP_FALL_SECS);
         active_animation.set_speed(0.0);
     }
 
@@ -2400,7 +2472,7 @@ fn play_slot(
     if prop_fresh {
         if let Some(extras) = extras.get_mut(&avatar) {
             if let Some(prop) = extras.scene {
-                show_prop(commands, params, render, prop);
+                show_prop(commands, params, prop_bounds, prop);
             }
             extras.scene_initialized = true;
         }
@@ -2433,6 +2505,15 @@ fn play_slot(
     })
 }
 
+/// The scene clip load `avatar`'s full-body slot holds, dead once the slot lets go of it.
+#[cfg(test)]
+pub(crate) fn held_scene_clip(
+    world: &World,
+    avatar: Entity,
+) -> Option<std::sync::Weak<bevy::asset::StrongHandle>> {
+    world.get::<scene_clips::SceneClipLoad>(avatar)?.held()
+}
+
 fn play_current_emote(
     mut commands: Commands,
     mut q: Query<(
@@ -2445,6 +2526,11 @@ fn play_current_emote(
         Option<&mut EmoteControl>,
     )>,
     definitions: Query<&AvatarDefinition>,
+    #[cfg(feature = "explorer")] ghosts: Query<(
+        &crate::ghost::AvatarGhost,
+        &crate::AvatarSelection,
+        Option<&crate::AvatarSceneContext>,
+    )>,
     mut emote_loader: CollectibleManager<Emote>,
     mut gltfs: ResMut<Assets<Gltf>>,
     mut players: PlayerQuery,
@@ -2475,11 +2561,49 @@ fn play_current_emote(
         mut control,
     ) in q.iter_mut()
     {
-        scene_clip.retain_request(Some(&active_emote.playback));
+        let definition = children.iter().find_map(|c| definitions.get(c).ok());
+        // An emote that waits for the outfit asks for no clip: its stand-in does.
+        let asking = match active_emote.fallback.as_deref() {
+            Some(stand_in)
+                if definition.is_none()
+                    && active_emote.source == ActiveEmoteSource::TriggeredEmote =>
+            {
+                stand_in
+            }
+            _ => &*active_emote,
+        };
+        scene_clip.retain_request(Some(&asking.playback));
         debug!("emote {}", active_emote.urn);
-        let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
-            warn!("no definition");
-            continue;
+        #[cfg(feature = "explorer")]
+        let ghost_bounds;
+        let (bodyshape, prop_bounds) = match definition {
+            Some(definition) => {
+                // Triggered emotes use the velocity stand-in only until the body is known.
+                if active_emote.source == ActiveEmoteSource::TriggeredEmote {
+                    active_emote.fallback = None;
+                }
+                let render = &definition.render;
+                (
+                    render.body_shape.as_str(),
+                    (&render.bounds, render.disable_dither),
+                )
+            }
+            #[cfg(feature = "explorer")]
+            None => {
+                let Ok((ghost, selection, context)) = ghosts.get(entity) else {
+                    continue;
+                };
+                if !ghost.showing() {
+                    continue;
+                }
+                ghost_bounds = selection.render_bounds(context);
+                (
+                    collectibles::BASE_MALE_BODY_SHAPE,
+                    (&ghost_bounds.0, ghost_bounds.1),
+                )
+            }
+            #[cfg(not(feature = "explorer"))]
+            None => continue,
         };
 
         // clean up old extras. Last frame's stand-in (below) waits aside until we know whether
@@ -2488,11 +2612,7 @@ fn play_current_emote(
         if let Some(extras) = prev_spawned_extras.remove(&entity) {
             if extras.urn == active_emote.urn {
                 spawned_extras.insert(entity, extras);
-            } else if active_emote
-                .fallback
-                .as_ref()
-                .is_some_and(|fb| fb.urn == extras.urn)
-            {
+            } else if active_emote.fallbacks().any(|fb| fb.urn == extras.urn) {
                 stand_in_extras = Some(extras);
             } else {
                 retire_extras(
@@ -2506,19 +2626,20 @@ fn play_current_emote(
         }
 
         let ent = target_entity.0;
-        let bodyshape = &definition.render.body_shape;
-        let render = &definition.render;
         let active_emote = &mut *active_emote;
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
         }
         let paused = control.as_ref().is_some_and(|control| control.paused);
 
-        // Play. On permanent failure, if a fallback is present (populated by `animate` for
-        // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
-        // persists so downstream `SceneDrivenAnimationFeedback` publishing reports the
-        // fallback source, not the failed scene-driven one.
+        // A triggered emote waits for the outfit. Only a scene clip can switch to
+        // its velocity fallback permanently, so feedback then reports the new source.
+        let waiting_for_outfit =
+            definition.is_none() && active_emote.source == ActiveEmoteSource::TriggeredEmote;
         let played = loop {
+            if waiting_for_outfit {
+                break Err(Hold::Loading);
+            }
             match play_slot(
                 &mut commands,
                 &mut params,
@@ -2529,7 +2650,7 @@ fn play_current_emote(
                 entity,
                 ent,
                 bodyshape,
-                render,
+                prop_bounds,
                 &mut active_emote.playback,
                 &mut scene_clip,
                 Slot::FullBody {
@@ -2542,8 +2663,10 @@ fn play_current_emote(
                 Err(Hold::Failed) => {
                     if let Some(fb) = active_emote.fallback.take() {
                         *active_emote = *fb;
-                        // last frame's stand-in is this fallback: it keeps its extras
-                        if let Some(extras) = stand_in_extras.take() {
+                        // last frame's stand-in keeps its extras if it is this fallback
+                        if let Some(extras) =
+                            stand_in_extras.take_if(|extras| extras.urn == active_emote.urn)
+                        {
                             spawned_extras.insert(entity, extras);
                         }
                         continue;
@@ -2561,52 +2684,65 @@ fn play_current_emote(
                 Ok(played) => break Ok(Some(played)),
             }
         };
-        // While a scene's clip loads, play the velocity choice rather than gliding in the last
-        // pose. The scene's request stays active and starts once loaded; no feedback meanwhile.
+        // While a scene clip or a triggered emote's body loads, play the velocity choice.
+        // The request stays active and starts once loaded, with no feedback meanwhile.
         // A clip already under way (its prop or sound loading) holds as before.
         let stand_in = played.is_err()
             && active_emote.fallback.is_some()
             && !spawned_extras.contains_key(&entity);
-        if let Some(extras) = stand_in_extras {
-            if stand_in {
-                spawned_extras.insert(entity, extras);
-            } else {
-                retire_extras(
-                    &mut commands,
-                    &mut params.scene_spawner,
-                    &mut retiring_extras,
-                    entity,
-                    extras,
-                );
-            }
-        }
         let played = match played {
             Ok(played) => played,
             Err(_) if !stand_in => None,
-            Err(_) => active_emote.fallback.as_deref_mut().and_then(|fb| {
-                play_slot(
-                    &mut commands,
-                    &mut params,
-                    &mut emote_loader,
-                    &mut gltfs,
-                    &mut players,
-                    &mut spawned_extras,
-                    entity,
-                    ent,
-                    bodyshape,
-                    render,
-                    &mut fb.playback,
-                    &mut scene_clip,
-                    Slot::FullBody {
-                        transition_seconds: fb.transition_seconds,
-                    },
-                    fb.speed,
-                    &mut fb.pending_seek,
-                    fb.initial_audio_mark,
-                )
-                .ok()
-            }),
+            Err(_) => {
+                let mut next = active_emote.fallback.as_deref_mut();
+                loop {
+                    let Some(fb) = next else {
+                        break None;
+                    };
+                    if let Some(extras) = stand_in_extras.take_if(|extras| extras.urn == fb.urn) {
+                        spawned_extras.insert(entity, extras);
+                    }
+                    match play_slot(
+                        &mut commands,
+                        &mut params,
+                        &mut emote_loader,
+                        &mut gltfs,
+                        &mut players,
+                        &mut spawned_extras,
+                        entity,
+                        ent,
+                        bodyshape,
+                        prop_bounds,
+                        &mut fb.playback,
+                        &mut scene_clip,
+                        Slot::FullBody {
+                            transition_seconds: fb.transition_seconds,
+                        },
+                        fb.speed,
+                        &mut fb.pending_seek,
+                        fb.initial_audio_mark,
+                    ) {
+                        Ok(played) => break Some(played),
+                        // the next one, unless this one is under way
+                        Err(Hold::Failed | Hold::Loading)
+                            if !spawned_extras.contains_key(&entity) =>
+                        {
+                            next = fb.fallback.as_deref_mut();
+                        }
+                        Err(_) => break None,
+                    }
+                }
+            }
         };
+        if let Some(extras) = stand_in_extras {
+            retire_extras(
+                &mut commands,
+                &mut params.scene_spawner,
+                &mut retiring_extras,
+                entity,
+                extras,
+            );
+        }
         if let Some(control) = control.as_mut() {
             (control.elapsed, control.duration) = played
                 .as_ref()
@@ -2752,7 +2888,7 @@ fn play_masked_emote(
                 entity,
                 ent,
                 &definition.render.body_shape,
-                &definition.render,
+                (&definition.render.bounds, definition.render.disable_dither),
                 &mut request.playback,
                 scene_clip,
                 Slot::UpperBody {

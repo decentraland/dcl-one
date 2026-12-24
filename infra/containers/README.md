@@ -142,8 +142,11 @@ are external. Explorer images: pipeline.
   16 waiting readers make every other picture that is not stored answer 503, those the origin could serve
   included (a known gap, in the decision record). The warming of listed faces queues its jobs and does not
   wait. A drawn picture does not
-  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
-  keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
+  age out: `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds what is kept (5 GiB under any `NODE_POSTURE`; 0, the
+  default without one, sets no bound). Whatever it is, a replaced profile's pictures go once they and
+  the replacement are 30 days old, sooner where the history prune runs. Set it on the worker as well as
+  on `serve`:
+  each process evicts only after its own writes, the worker after the
   pictures it draws and `serve` after the origin's pictures it copies. Several workers on
   one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
   which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges

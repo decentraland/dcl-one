@@ -118,6 +118,7 @@ export const BidSchema = z.object({
   id: z.string(),
   bidder: z.string(),
   price: z.string(),
+  priceInUsd: z.boolean().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
   fingerprint: z.string(),

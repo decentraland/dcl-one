@@ -159,8 +159,12 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
     );
   };
 
-  // Returning to the viewport resumes movement without a deliberate focus click.
-  const onPointerDown = () => iframe?.focus();
+  // Returning to the viewport resumes movement without a deliberate focus click. An engine
+  // that already has the focus keeps it: focusing the iframe again can blur the engine in the
+  // middle of the press, which ends a held button (see tool-surface-bridge.ts).
+  const onPointerDown = () => {
+    if (!engineWindow.document?.hasFocus()) iframe?.focus();
+  };
   const onDoubleClick = () => options.onDoubleClick?.();
 
   for (const type of ['keydown', 'keyup'] as const) {

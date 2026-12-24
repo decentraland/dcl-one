@@ -440,11 +440,11 @@ export type PageToScene =
   // so it goes to the tool alone. The camera keeps working. Not persisted — the host
   // re-sends it on `editor-ready`.
   | { kind: 'set-tool-pointer'; capture: boolean; stream: boolean }
-  // Whether the camera button (right) is held over the viewport, as the host's DOM saw it.
-  // While a tool works in the viewport the camera turns only while it is held: the engine's
-  // own rules would keep turning it after a quick right click, until another one. Not
-  // persisted — the host re-sends it on `editor-ready`.
-  | { kind: 'set-tool-camera-held'; held: boolean }
+  // Whether the engine may lock the mouse to turn the camera. While the user edits, only as
+  // long as the camera button (right) is held, as the host's DOM saw it: the engine's own
+  // rules would keep turning it after a quick right click, until another one. Not persisted —
+  // the host re-sends it on `editor-ready`.
+  | { kind: 'set-camera-lock-allowed'; allowed: boolean }
   // Draw an editor tool's lines under an id it owns; an empty list removes them.
   | { kind: 'set-tool-overlay'; id: string; lines: ToolOverlayLine[] }
   // Answers an `onGround` gizmoPreview: how far the host lifted the dragged item to

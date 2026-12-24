@@ -1024,14 +1024,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 )
             })
             .transpose()?,
-        trial_relay_all_wallets: {
-            shop::credits::trial::refuse_all_buyers_without_relay(
-                config.shop.credits_trial_mode,
-                config.shop.credits_trial_all_buyers,
-                config.shop.credits_trial_relay_all_wallets,
-            )?;
-            config.shop.credits_trial_relay_all_wallets
-        },
+        trial_relay_all_wallets: config.shop.credits_trial_relay_all_wallets,
+        trial_all_buyers: config.shop.credits_trial_all_buyers,
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
         oz_relayer_id: Config::non_empty(&config.economy.oz_relayer_id),
         oz_relayer_api_key: Config::non_empty(&config.economy.oz_relayer_api_key),
@@ -1559,8 +1553,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let subscriptions = Arc::new(shop::subscriptions::State::new(
         pool.clone(),
         Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
+        market.clone(),
         shop::subscriptions::Settings {
-            shop_base_url: config.shop.shop_base_url.clone(),
+            links: shop::subscriptions::Links {
+                shop_url: config.shop.shop_base_url.clone(),
+                assets_url: config.shop_email_assets_url(),
+                preferences_url: config.social.account_base_url.clone(),
+            },
             delivery_interval: Duration::from_secs(config.shop.shop_notify_delivery_interval_secs),
             skip_delivery: config.shop.shop_notify_skip_delivery,
             watch_interval: Duration::from_secs(config.shop.shop_notify_watch_interval_secs),
@@ -1659,6 +1658,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .core
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
+        )));
+    comms_stage
+        .gatekeeper
+        .deny_list
+        .attach_operator_entries(Arc::new(adapters::ExplorerDenyListEntries(
+            explorer_api.denylist.clone(),
         )));
     // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
@@ -2270,8 +2275,9 @@ mod shop_cors_mount_tests {
         let subscriptions = Arc::new(shop::subscriptions::State::new(
             pool.clone(),
             Arc::new(UnconfiguredMailer),
+            market.clone(),
             shop::subscriptions::Settings {
-                shop_base_url: String::new(),
+                links: shop::subscriptions::Links::default(),
                 delivery_interval: std::time::Duration::from_secs(60),
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),

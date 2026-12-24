@@ -1,10 +1,9 @@
-// What the chain says about a MANA sale sent through the relay (shell/shop/manaEvidence): only an execution attributable
+// What the chain says about a MANA sale sent through the relay (chain/manaEvidence): only an execution attributable
 // to a signed send ends it as bought, and only a consumed nonce with no possible match ends it as not bought.
 import { describe, expect, it, vi } from 'vitest'
 import { encodeAbiParameters, encodeEventTopics, keccak256, parseAbiItem, type Hex } from 'viem'
-import { boundedReader, createManaEvidence, decodeExecution, manaIncluded, resolveMana, type ManaEvidence, type ManaExecution } from '../shell/shop/manaEvidence'
-import { createRpcReader } from '@dcl/one-ui/apps/shop/checkout/chain/rpc'
-import type { ManaAttemptRecord } from '../shell/shop/manaPurchase'
+import { boundedReader, createManaEvidence, decodeExecution, manaIncluded, resolveMana, type ManaAttempt, type ManaEvidence, type ManaExecution } from './manaEvidence'
+import { createRpcReader } from './rpc'
 
 const STORE = '0x214ffc0f0103735728dc66b61a22e4f163e275ae'
 const BUYER = '0x' + '0b'.repeat(20)
@@ -16,14 +15,11 @@ const RELAY_HASH = ('0x' + 'f1'.repeat(32)) as Hex
 const OTHER_HASH = ('0x' + 'a2'.repeat(32)) as Hex
 const F = 500n
 
-const record = (over: Partial<ManaAttemptRecord> = {}): ManaAttemptRecord => ({
-  venue: STORE,
-  terms: { kind: 'mints', venue: STORE, units: [{ contract: '0x' + 'c0'.repeat(20), itemId: '7' }], maxWei: '1' },
-  fingerprint: '0x' + '11'.repeat(32),
+const record = (over: Partial<ManaAttempt> = {}): ManaAttempt => ({
   nonce: '7',
   data: CALL,
   fromBlock: '100',
-  sends: [{ id: 's1', stage: 'dispatched', payload: keccak256(SIGNED), at: 1 }],
+  sends: [{ stage: 'dispatched', payload: keccak256(SIGNED) }],
   ...over
 })
 
@@ -54,12 +50,12 @@ function chain(opts: { now?: bigint; executions?: ManaExecution[] | Error; unlog
   return evidence
 }
 
-const resolve = (rec: ManaAttemptRecord, evidence: ManaEvidence) => resolveMana(rec, { chainId: 137, buyer: BUYER, venue: { address: STORE, metaTx: 'functionSignature' }, evidence })
+const resolve = (rec: ManaAttempt, evidence: ManaEvidence) => resolveMana(rec, { chainId: 137, buyer: BUYER, venue: { address: STORE, metaTx: 'functionSignature' }, evidence })
 const execution = (over: Partial<ManaExecution> = {}): ManaExecution => ({ user: BUYER, call: CALL, txHash: HASH, blockNumber: 200n, logIndex: 0, ...over })
 
 describe('a MANA sale on chain', () => {
   it('ends bought on the relay’s hash only when its transaction is a signed send of ours, finalized and successful', async () => {
-    const rec = record({ sends: [{ id: 's2', stage: 'dispatched', payload: keccak256(SIGNED), at: 1, hash: RELAY_HASH }] })
+    const rec = record({ sends: [{ stage: 'dispatched', payload: keccak256(SIGNED), hash: RELAY_HASH }] })
     expect(await resolve(rec, chain({ txs: { [RELAY_HASH]: { to: STORE, input: SIGNED } }, receipts: { [RELAY_HASH]: { status: 'success', blockNumber: 300n } } }))).toEqual({ kind: 'succeeded', txHash: RELAY_HASH })
     // Another signed payload, another contract, not finalized yet: not ours, or not final.
     expect(await resolve(rec, chain({ txs: { [RELAY_HASH]: { to: STORE, input: OTHER_SIGNED } }, receipts: { [RELAY_HASH]: { status: 'success', blockNumber: 300n } } }))).toMatchObject({ kind: 'waiting' })
@@ -69,7 +65,7 @@ describe('a MANA sale on chain', () => {
 
   it('takes the relay’s hash only past the checkpoint: the same signed bytes at or before it are another purchase', async () => {
     // A second identical mint signed at a stale nonce has the first one's bytes; the relay answers the first one's hash.
-    const rec = record({ sends: [{ id: 's7', stage: 'dispatched', payload: keccak256(SIGNED), at: 1, hash: RELAY_HASH }] })
+    const rec = record({ sends: [{ stage: 'dispatched', payload: keccak256(SIGNED), hash: RELAY_HASH }] })
     for (const [block, out] of [
       [99n, { kind: 'failed' }],
       [100n, { kind: 'failed' }],
@@ -81,12 +77,12 @@ describe('a MANA sale on chain', () => {
     // At a venue whose evidence isn't verified, a hash at or before the checkpoint ends nothing.
     const other = '0x' + '77'.repeat(20)
     const before = chain({ now: 8n, executions: [execution({ blockNumber: 100n, txHash: RELAY_HASH })], txs: { [RELAY_HASH]: { to: other, input: SIGNED } }, receipts: { [RELAY_HASH]: { status: 'success', blockNumber: 100n } } })
-    expect(await resolveMana(record({ venue: other, sends: rec.sends }), { chainId: 137, buyer: BUYER, venue: { address: other, metaTx: 'functionData' }, evidence: before })).toEqual({ kind: 'waiting', retry: false })
+    expect(await resolveMana(record({ sends: rec.sends }), { chainId: 137, buyer: BUYER, venue: { address: other, metaTx: 'functionData' }, evidence: before })).toEqual({ kind: 'waiting', retry: false })
   })
 
   it('keeps waiting while the nonce isn’t consumed at the finalized block, open to RETRY unless a send is on its way', async () => {
     expect(await resolve(record(), chain({ now: 7n }))).toEqual({ kind: 'waiting', retry: true })
-    expect(await resolve(record({ sends: [{ id: 's3', stage: 'dispatched', payload: keccak256(SIGNED), at: 1 }, { id: 's4', stage: 'signing' }] }), chain({ now: 7n }))).toEqual({ kind: 'waiting', retry: false })
+    expect(await resolve(record({ sends: [{ stage: 'dispatched', payload: keccak256(SIGNED) }, { stage: 'signing' }] }), chain({ now: 7n }))).toEqual({ kind: 'waiting', retry: false })
   })
 
   it('ends not bought when the execution that consumed the nonce is another call', async () => {
@@ -117,7 +113,7 @@ describe('a MANA sale on chain', () => {
   })
 
   it('ends bought on a forwarder’s transaction, by the execution that consumed N, and only that one', async () => {
-    const rec = record({ sends: [{ id: 's6', stage: 'dispatched', payload: keccak256(SIGNED), at: 1, hash: RELAY_HASH }] })
+    const rec = record({ sends: [{ stage: 'dispatched', payload: keccak256(SIGNED), hash: RELAY_HASH }] })
     const forwarded = { [RELAY_HASH]: { to: '0x' + '99'.repeat(20), input: OTHER_SIGNED } }
     const final = { [RELAY_HASH]: { status: 'success' as const, blockNumber: 300n } }
     // Another of the buyer's executions in that block first (N−1), then ours (N). One at 150 the node leaves out is
@@ -134,7 +130,7 @@ describe('a MANA sale on chain', () => {
     expect(await resolve(rec, chain({ now: 8n, executions: [block[1]], unlogged: [...unlogged, block[0]], txs: forwarded, receipts: final }))).toMatchObject({ kind: 'waiting' })
     // At an unverified venue, place proves nothing: only the signed execution itself would.
     const other = '0x' + '77'.repeat(20)
-    const out = await resolveMana(record({ venue: other, sends: rec.sends }), { chainId: 137, buyer: BUYER, venue: { address: other, metaTx: 'functionData' }, evidence: chain({ now: 8n, executions: block, unlogged, txs: forwarded, receipts: final }) })
+    const out = await resolveMana(record({ sends: rec.sends }), { chainId: 137, buyer: BUYER, venue: { address: other, metaTx: 'functionData' }, evidence: chain({ now: 8n, executions: block, unlogged, txs: forwarded, receipts: final }) })
     expect(out).toEqual({ kind: 'waiting', retry: false })
   })
 
@@ -195,7 +191,7 @@ describe('a MANA sale on chain', () => {
   it('never ends a sale as not bought at a venue whose evidence isn’t verified', async () => {
     const other = '0x' + '77'.repeat(20)
     const evidence = chain({ now: 8n, executions: [execution({ call: '0xbeef' })] })
-    const out = await resolveMana(record({ venue: other }), { chainId: 137, buyer: BUYER, venue: { address: other, metaTx: 'functionData' }, evidence })
+    const out = await resolveMana(record(), { chainId: 137, buyer: BUYER, venue: { address: other, metaTx: 'functionData' }, evidence })
     expect(out).toEqual({ kind: 'waiting', retry: false })
   })
 
@@ -205,7 +201,7 @@ describe('a MANA sale on chain', () => {
 
   it('keeps waiting for a record without what this needs, and for one that sent nothing', async () => {
     expect(await resolve(record({ fromBlock: undefined }), chain({ now: 8n }))).toMatchObject({ kind: 'waiting' })
-    expect(await resolve(record({ sends: [{ id: 's5', stage: 'refused', payload: keccak256(SIGNED), at: 1 }] }), chain({ now: 8n }))).toMatchObject({ kind: 'waiting' })
+    expect(await resolve(record({ sends: [{ stage: 'refused', payload: keccak256(SIGNED) }] }), chain({ now: 8n }))).toMatchObject({ kind: 'waiting' })
   })
 
   it('reads an execution in both layouts the venues log it in', () => {
@@ -268,8 +264,8 @@ describe('a MANA sale on chain', () => {
 })
 
 describe('a MANA sale on chain before it is final', () => {
-  const included = (rec: ManaAttemptRecord, evidence: ManaEvidence) => manaIncluded(rec, { chainId: 137, buyer: BUYER, venue: { address: STORE, metaTx: 'functionSignature' }, evidence })
-  const sent = record({ sends: [{ id: 's2', stage: 'dispatched', payload: keccak256(SIGNED), at: 1, hash: RELAY_HASH }] })
+  const included = (rec: ManaAttempt, evidence: ManaEvidence) => manaIncluded(rec, { chainId: 137, buyer: BUYER, venue: { address: STORE, metaTx: 'functionSignature' }, evidence })
+  const sent = record({ sends: [{ stage: 'dispatched', payload: keccak256(SIGNED), hash: RELAY_HASH }] })
 
   it('holds once the relay’s hash is this sale’s own signed execution past the checkpoint, final or not', async () => {
     expect(await included(sent, chain({ txs: { [RELAY_HASH]: { to: STORE, input: SIGNED } }, receipts: { [RELAY_HASH]: { status: 'success', blockNumber: F + 50n } } }))).toBe(true)
