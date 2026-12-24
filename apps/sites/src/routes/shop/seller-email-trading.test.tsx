@@ -657,6 +657,16 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Neon Jacket is on sale with an older kind of listing, so its price can't be changed from this account.");
   });
 
+  it("should say that the price can't be read, when the listing's can't", async () => {
+    const { wallet, host } = emailAccount();
+    const row = jacket(wallet);
+    row.order!.price = "not a price";
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(row)] });
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("We couldn't read the price of this listing, so it can't be changed right now.");
+    expect(await within(screen.getByTestId("shop-sell-blocked")).findByText("Price unavailable")).toBeInTheDocument();
+    expect([wallet.signed.length, relayed.length]).toEqual([0, 0]);
+  });
+
   it("should send it to the overview while the switch is off, and keep an open dialog once it goes off", async () => {
     const { wallet, host } = emailAccount();
     primeRemoteFlags({ [FLAG]: false });

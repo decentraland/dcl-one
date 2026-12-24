@@ -270,9 +270,11 @@ function checkCancel(venue: Extract<EthereumVenue, { kind: "cancel" }>, chainId:
   const { trade } = venue;
   if (!sameAddress(trade.signer, account)) mismatch("from");
   if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
-  // An offer gives MANA for one token: no listing is cancelled from here.
+  // An offer gives MANA for one token: no listing is cancelled from here. One priced in USD is charged in MANA whatever
+  // address it was signed with, and cancelling gives nothing, so it is cancelled as it was signed.
   const [gives, ...more] = trade.sent;
-  if (!gives || more.length > 0 || gives.assetType !== ASSET_TYPE.ERC20 || !sameAddress(gives.contractAddress, manaToken(chainId).address)) mismatch("sent");
+  if (!gives || more.length > 0) mismatch("sent");
+  if (gives.assetType !== ASSET_TYPE.USD_PEGGED_MANA && (gives.assetType !== ASSET_TYPE.ERC20 || !sameAddress(gives.contractAddress, manaToken(chainId).address))) mismatch("sent");
   if (trade.received.length !== 1 || trade.received[0]!.assetType !== ASSET_TYPE.ERC721) mismatch("received");
 }
 

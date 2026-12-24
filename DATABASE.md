@@ -7311,7 +7311,9 @@ retained data is not a supported application feature.
 
 ## Credits grant keys and purchase history
 
-Both operator interfaces write an ordinary grant. They use the supplied
+The operator console records a grant under the session wallet. The bearer
+admin routes can revoke Credits, block claims and manage wallet flags.
+They cannot issue discretionary grants. The console uses the supplied
 idempotency key after trimming, with no case folding or payment lookup.
 The unique grant key serializes retries. A matching wallet and amount
 return the original result without another balance change, ledger entry
@@ -17158,7 +17160,7 @@ subgraph there.
 
 A stored signed bid priced in dollars (USD-pegged MANA) is read only when the
 read names its bidder, and carries `priceInUsd`. Every other read, a seller's
-included, neither lists nor counts it, since nobody can accept it.
+included, neither lists nor counts it, since this Shop accepts none.
 
 Each read runs on one `REPEATABLE READ, READ ONLY` snapshot, at one instant
 taken once the snapshot is established: the trades mirror's bids are read on
