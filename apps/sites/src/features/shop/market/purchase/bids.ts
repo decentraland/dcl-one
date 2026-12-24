@@ -550,7 +550,8 @@ function isOffersTrade(trade: Trade, bid: Bid): boolean {
     !!paid &&
     morePaid.length === 0 &&
     paid.assetType === priceAsset(bid) &&
-    sameAddress(paid.contractAddress, manaToken(bid.chainId).address) &&
+    // The marketplace charges a price in dollars in MANA whatever address it was signed with; a cancellation keeps it as signed.
+    (bid.priceInUsd || sameAddress(paid.contractAddress, manaToken(bid.chainId).address)) &&
     (shown === null || parseManaWei(paid.amount) === shown);
   const gets =
     !!given &&

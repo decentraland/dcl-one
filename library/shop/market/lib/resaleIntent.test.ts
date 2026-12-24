@@ -71,7 +71,8 @@ describe("when the in-app signer classifies an email account's confirmed intent"
     it("should be an existing path for a bid: the chain's MANA, or a stored bid's MANA priced in USD, for one token or one item", () => {
       expect(intentClass(cancelOf(trade([leg(2n, MANA, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])))).toEqual({ kind: "existing" });
       expect(intentClass(cancelOf(trade([leg(2n, MANA, PRICE)], [leg(4n, COLLECTION, 7n, ACCOUNT)])))).toEqual({ kind: "existing" });
-      expect(() => intentClass(cancelOf(trade([leg(2n, OTHER, PRICE)], [leg(4n, COLLECTION, 7n, ACCOUNT)])))).toThrow();
+      expect(intentClass(cancelOf(trade([leg(2n, OTHER, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])))).toEqual({ kind: "existing" });
+      expect(() => intentClass(cancelOf(trade([leg(2n, OTHER, PRICE)], [leg(1n, MANA, PRICE)])))).toThrow(IntentMismatchError);
       expect(intentClass(cancelOf(trade([leg(1n, MANA, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])))).toEqual({ kind: "existing" });
       expect(intentClass(cancelOf(trade([leg(1n, MANA, PRICE)], [leg(4n, COLLECTION, 7n, ACCOUNT)])))).toEqual({ kind: "existing" });
     });

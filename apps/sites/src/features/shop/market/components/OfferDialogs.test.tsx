@@ -907,9 +907,9 @@ describe("an email account's cancellation of its own offer", () => {
   describe("when it is a stored offer in dollars", () => {
     const TEXT = "This offer is set in dollars. You pay that value in MANA.";
     /** The offer of `offer`, signed for 100 dollars, with its row as the server gives it to its bidder. */
-    async function dollarOffer(bidder: ReturnType<typeof fakeWallet>) {
+    async function dollarOffer(bidder: ReturnType<typeof fakeWallet>, signedAddress?: string) {
       const { stored, row } = await offer(bidder);
-      const unsigned: Trade = { ...stored, sent: [{ ...stored.sent[0]!, assetType: TRADE_ASSET.USD_PEGGED_MANA, amount: MANA(100) } as Trade["sent"][number]] };
+      const unsigned: Trade = { ...stored, sent: [{ ...stored.sent[0]!, assetType: TRADE_ASSET.USD_PEGGED_MANA, amount: MANA(100), ...(signedAddress && { contractAddress: signedAddress }) } as Trade["sent"][number]] };
       const typed = JSON.stringify(tradeTypedData(unsigned, latestOffChainMarketplace(CHAIN.POLYGON)), (_, value: unknown) => (typeof value === "bigint" ? value.toString() : value));
       const signature = (await bidder.request({ method: "eth_signTypedData_v4", params: [bidder.address, typed] })) as string;
       bidder.signed.length = 0;
@@ -930,6 +930,21 @@ describe("an email account's cancellation of its own offer", () => {
       expect(posts).toBe(1);
     });
 
+    it.each(["email", "browser"])("should be cancelled as signed from an %s wallet when its dollars name another address, which the marketplace never reads", async (kind) => {
+      const bidder = A();
+      const other = `0x${"de".padStart(40, "0")}`;
+      const { stored, row } = await dollarOffer(bidder, other);
+      serve(bidder, stored);
+      if (kind === "email") {
+        open(bidder, row);
+        await waitFor(() => expect(cancelButton()).toBeEnabled());
+        fireEvent.click(cancelButton());
+        expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+      } else await cancelBid({ review: reviewAttempt(), provider: bidder, bid: row, mode: "gasless-only", wait: noWait });
+      expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);
+      expect(JSON.stringify(bidder.signed)).toContain(other.slice(2));
+    });
+
     it.each<[string, (row: Bid) => Bid]>([
       ["the row says MANA", ({ priceInUsd: _, ...row }) => row],
       ["the row shows another amount", (row) => ({ ...row, price: MANA(99) })],
@@ -940,6 +955,14 @@ describe("an email account's cancellation of its own offer", () => {
       serve(bidder, stored);
       open(bidder, shown(row));
       expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+      expect([posts, bidder.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should cancel nothing when an offer in MANA was signed with another token", async () => {
+      const bidder = A();
+      const { stored, row } = await offer(bidder);
+      serve(bidder, { ...stored, sent: [{ ...stored.sent[0]!, contractAddress: `0x${"de".padStart(40, "0")}` }] } as Trade);
+      await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid: row, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
       expect([posts, bidder.signed.length]).toEqual([0, 0]);
     });
 
