@@ -211,7 +211,10 @@ pub struct MediaState {
     pub http: Outbound,
     pub convert_cache: crate::shared::cache::TtlMap<String, convert::Converted>,
     pub convert_slots: convert::Slots,
+    pub original_memory: convert::OriginalMemory,
     pub convert_sources: ConvertSources,
+    /// Keep a stored original in place while `/convert` sends it.
+    pub handoff_pins: crate::storage::gc::handoff::HandoffPins,
 }
 
 /// Where `/convert` reads a source from. The default reads nothing: every
@@ -272,7 +275,9 @@ impl MediaState {
             http,
             convert_cache: convert::cache(),
             convert_slots: convert::slots(),
+            original_memory: Default::default(),
             convert_sources: ConvertSources::default(),
+            handoff_pins: Default::default(),
         }
     }
 
@@ -286,7 +291,9 @@ impl MediaState {
             http: Outbound::for_tests(),
             convert_cache: convert::cache(),
             convert_slots: convert::slots(),
+            original_memory: Default::default(),
             convert_sources: ConvertSources::default(),
+            handoff_pins: Default::default(),
         }
     }
 

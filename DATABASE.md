@@ -1046,8 +1046,9 @@ importer does not read or write it.
 ## Blob handoff pins workload
 
 A blob route (`GET /contents/{hash}`, the worlds mount, the item thumbnail and
-image routes, the Builder's `/v1/storage/contents/{hash}`) serves a file of a
-tree the collector unlinks from. On the shared mount a delete by another pod
+image routes, the Builder's `/v1/storage/contents/{hash}`, `/convert` for a
+stored original of more than 2 MiB) serves a file of a tree the collector
+unlinks from. On the shared mount a delete by another pod
 fails the next read of a descriptor already open (`ESTALE`), so a file must
 stay stored until the transfer's last byte. `ops.blob_handoff_pins` keeps it
 (`storage/src/gc/handoff.rs`). Invariants: no unlink check misses a pin
@@ -1068,7 +1069,7 @@ database clock.
   served often costs one write per process per window, not one per request.
 - **A stream pin** covers a larger body the node streams itself (a ranged GET,
   a node without the gateway alias, a file too large to hand over, a Builder
-  file). Its row lives 5 minutes; a row with at least 4 minutes left is reused.
+  file, a `/convert` original). Its row lives 5 minutes; a row with at least 4 minutes left is reused.
   The file is opened again under the pin. One task per process renews the rows
   of the bodies still alive every 60 s, in one statement: an `UPDATE` joined
   to `unnest` of the keys, in key order, that extends only rows with more

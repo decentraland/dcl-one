@@ -12,16 +12,20 @@
 //! for many uncached files, and the sync sources are asked once per file.
 //! A source is capped at 64 MiB (8 MiB for a thumbnail source). PNG, JPEG, GIF,
 //! WebP, AVIF, MP4 and WebM are returned with a content type derived from their
-//! bytes and `public, max-age=86400`. Videos require no `width`; they are never
+//! first bytes and `public, max-age=86400`. Videos require no `width`; they are never
 //! transcoded. Upstream errors use local, non-cacheable text. HEAD follows the
 //! same bounded fetch and validation as GET, with the response body removed.
+//! Without `width`, a stored file over 2 MiB is sent as it is read, under a
+//! handoff pin. Any other source is read whole first, within the limits of
+//! [`OriginalMemory`]; a request that waits [`THUMBNAIL_WAIT`] for that memory
+//! answers 503 `Retry-After: 1`.
 //! `width` (80, 160, 320, 640, 960) renders a bounded derivative with the
 //! content routes' renderer. At most [`THUMBNAIL_SLOTS`] thumbnail sources
 //! are in hand at once (the memory bound); up to [`THUMBNAIL_QUEUE`] more
 //! wait in line for [`THUMBNAIL_WAIT`], so a page's burst is served rather
 //! than refused, and a request past the line, or one that waited out its
 //! turn, answers 503 `Retry-After: 1`. Successful answers up to 2 MiB are
-//! memoized for 5 minutes per representation and URL, 256 of them, and a memoized
+//! memoized for 5 minutes per representation and source, 256 of them, and a memoized
 //! answer never waits for a slot; concurrent misses of one key share one
 //! fetch. The native route serves a final JPEG or PNG for WebP and GIF event
 //! posters, using the same source limits and slots as a thumbnail.
@@ -29,17 +33,19 @@
 // Decodes untrusted input: malformed bytes must not panic.
 #![deny(clippy::indexing_slicing, clippy::expect_used)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use crate::http::read_body_capped;
 use crate::shared::cache::TtlMap;
+use crate::storage::gc::handoff::Served;
 
 use super::{ConvertSources, SharedState};
 
@@ -48,12 +54,16 @@ const MAX_THUMBNAIL_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub const CONVERT_CACHE_TTL: Duration = Duration::from_secs(300);
 pub const CONVERT_CACHE_MAX_BODY: usize = 2 * 1024 * 1024;
 const CONVERT_CACHE_MAX_ENTRIES: usize = 256;
+/// The first bytes of a stored file its type is read from.
+const TYPE_BYTES: u64 = 64 * 1024;
+const MIB: usize = 1024 * 1024;
 /// Thumbnail sources in hand at once, each up to 8 MiB.
 pub const THUMBNAIL_SLOTS: usize = 16;
 /// Thumbnail requests waiting for a slot beyond those holding one.
 pub const THUMBNAIL_QUEUE: usize = 256;
 /// The longest a queued thumbnail request waits for its slot.
 pub const THUMBNAIL_WAIT: Duration = Duration::from_secs(20);
+const THUMBNAILS_BUSY: &str = "Thumbnail service busy";
 
 /// One converted answer: status, content type, body.
 pub type Converted = (u16, String, Bytes);
@@ -66,13 +76,30 @@ pub fn slots() -> Slots {
     Slots::new(THUMBNAIL_SLOTS, THUMBNAIL_QUEUE)
 }
 
+/// The memory originals are read into, each counted in whole MiB.
+pub struct OriginalMemory {
+    /// For a stated size of at most [`CONVERT_CACHE_MAX_BODY`]; given back once read.
+    small: Arc<Semaphore>,
+    /// For any other size; held until the body is sent.
+    large: Arc<Semaphore>,
+}
+
+impl Default for OriginalMemory {
+    fn default() -> Self {
+        Self {
+            small: Arc::new(Semaphore::new(64)),
+            large: Arc::new(Semaphore::new(256)),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct ConvertParams {
     pub url: String,
     pub width: Option<u32>,
 }
 
-fn build_response(status: StatusCode, content_type: &str, body: Bytes) -> Response {
+fn build_response(status: StatusCode, content_type: &str, body: impl Into<Body>) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -83,7 +110,7 @@ fn build_response(status: StatusCode, content_type: &str, body: Bytes) -> Respon
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=86400"),
     );
-    (status, headers, body).into_response()
+    (status, headers, body.into()).into_response()
 }
 
 pub async fn response_headers(mut response: Response) -> Response {
@@ -273,11 +300,11 @@ impl Slots {
     }
 }
 
-fn busy_response() -> Response {
+fn busy_response(message: &'static str) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [(header::RETRY_AFTER, HeaderValue::from_static("1"))],
-        "Thumbnail service busy",
+        message,
     )
         .into_response()
 }
@@ -328,7 +355,10 @@ async fn serve(state: &SharedState, url: String, output: Output) -> Response {
             .into_response();
     }
     let source = match reqwest::Url::parse(&url) {
-        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+        Ok(mut u) if matches!(u.scheme(), "http" | "https") => {
+            u.set_fragment(None);
+            u
+        }
         _ => return (StatusCode::BAD_REQUEST, "url must be http(s)").into_response(),
     };
     let source = match state.convert_sources.own_content_hash(&source) {
@@ -363,10 +393,14 @@ async fn serve(state: &SharedState, url: String, output: Output) -> Response {
             Ok(false) => {}
         }
     }
+    let name = match &source {
+        Source::Own(hash) => hash.as_str(),
+        Source::Remote { url, .. } => url.as_str(),
+    };
     let key = match output {
-        Output::Original => url,
-        Output::Thumbnail(width) => format!("thumbnail:{width}:{url}"),
-        Output::EventPoster => format!("event-poster:{url}"),
+        Output::Original => name.to_string(),
+        Output::Thumbnail(width) => format!("thumbnail:{width}:{name}"),
+        Output::EventPoster => format!("event-poster:{name}"),
     };
     // Only a cacheable success is an Ok: an error or an oversized body is
     // answered to its own caller and the next caller fetches again.
@@ -402,7 +436,11 @@ async fn fetch_and_convert(
         Output::Thumbnail(_) | Output::EventPoster => Some(&state.convert_slots),
     };
     let _line = match slots {
-        Some(slots) => Some(slots.admit().ok_or_else(busy_response)?),
+        Some(slots) => Some(
+            slots
+                .admit()
+                .ok_or_else(|| busy_response(THUMBNAILS_BUSY))?,
+        ),
         None => None,
     };
     let max_bytes = if slots.is_some() {
@@ -411,30 +449,33 @@ async fn fetch_and_convert(
         MAX_BODY_BYTES
     };
     let ready = match source {
-        Source::Own(hash) => Ready::Stored(
-            open_stored(state, &hash, max_bytes)
+        Source::Own(hash) => {
+            let opened = open_stored(state, &hash, max_bytes)
                 .await?
-                .ok_or_else(|| (StatusCode::NOT_FOUND, "not found").into_response())?,
-        ),
+                .ok_or_else(|| (StatusCode::NOT_FOUND, "not found").into_response())?;
+            Ready::Stored(hash, opened)
+        }
         Source::Remote { url, hash } => {
             let stored = match hash {
-                Some(hash) => open_stored(state, &hash, max_bytes).await?,
+                Some(hash) => open_stored(state, &hash, max_bytes)
+                    .await?
+                    .map(|opened| Ready::Stored(hash, opened)),
                 None => None,
             };
             match stored {
-                Some(opened) => Ready::Stored(opened),
+                Some(stored) => stored,
                 None => Ready::Remote(send_remote(state, url).await?),
             }
         }
     };
-    let _slot = match slots {
-        Some(slots) => Some(slots.slot(THUMBNAIL_WAIT).await.ok_or_else(busy_response)?),
-        None => None,
+    let Some(slots) = slots else {
+        return original(state, ready).await;
     };
-    let (status, content_type, body) = match ready {
-        Ready::Stored(opened) => read_stored(opened).await?,
-        Ready::Remote(upstream) => read_remote(upstream, max_bytes).await?,
-    };
+    let _slot = slots
+        .slot(THUMBNAIL_WAIT)
+        .await
+        .ok_or_else(|| busy_response(THUMBNAILS_BUSY))?;
+    let (status, content_type, body) = read_whole(ready, max_bytes).await?;
     let rendered = match output {
         Output::Thumbnail(_) if content_type.starts_with("video/") => {
             return Err((
@@ -462,8 +503,104 @@ async fn fetch_and_convert(
 
 /// A source whose bytes are next to be read.
 enum Ready {
-    Stored(crate::storage::OpenedContent),
+    /// A blob of this node's store, under its hash.
+    Stored(String, crate::storage::OpenedContent),
     Remote(reqwest::Response),
+}
+
+async fn read_whole(
+    ready: Ready,
+    max_bytes: usize,
+) -> Result<(StatusCode, String, Bytes), Response> {
+    match ready {
+        Ready::Stored(_, opened) => read_stored(opened).await,
+        Ready::Remote(upstream) => read_remote(upstream, max_bytes).await,
+    }
+}
+
+/// An original too large to memoize, holding its part of the memory until it is sent.
+struct Held {
+    body: Bytes,
+    _memory: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+/// A source answered as it is.
+async fn original(state: &super::MediaState, ready: Ready) -> Result<Converted, Response> {
+    let size = match ready {
+        Ready::Stored(hash, opened) if opened.size > CONVERT_CACHE_MAX_BODY as u64 => {
+            return Err(send_stored(state, &hash, opened).await);
+        }
+        Ready::Stored(_, ref opened) => opened.size,
+        // Only the body of a success is read.
+        Ready::Remote(ref upstream) if !upstream.status().is_success() => 0,
+        Ready::Remote(ref upstream) => upstream.content_length().unwrap_or(u64::MAX),
+    };
+    let (memory, max_bytes) = if size <= CONVERT_CACHE_MAX_BODY as u64 {
+        (&state.original_memory.small, CONVERT_CACHE_MAX_BODY)
+    } else {
+        (&state.original_memory.large, MAX_BODY_BYTES)
+    };
+    let mib = usize::try_from(size).map_or(max_bytes, |size| size.min(max_bytes));
+    let mib = u32::try_from(mib.div_ceil(MIB)).unwrap_or(u32::MAX);
+    let memory = memory.clone().acquire_many_owned(mib);
+    let Ok(Ok(mut memory)) = tokio::time::timeout(THUMBNAIL_WAIT, memory).await else {
+        return Err(busy_response("Media service busy"));
+    };
+    let (status, content_type, mut body) = read_whole(ready, max_bytes).await?;
+    if body.len() > CONVERT_CACHE_MAX_BODY {
+        // A source of an unstated length held the most it could need.
+        let held = body.len().div_ceil(MIB);
+        drop(memory.split(memory.num_permits().saturating_sub(held)));
+        body = Bytes::from_owner(Held {
+            body,
+            _memory: memory,
+        });
+    }
+    cacheable(status, &content_type, body)
+}
+
+/// A stored file sent as it is read, once its first bytes name its type.
+async fn send_stored(
+    state: &super::MediaState,
+    hash: &str,
+    mut opened: crate::storage::OpenedContent,
+) -> Response {
+    let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
+    let size = opened.size;
+    let Ok(start) = opened.read_range(0, TYPE_BYTES - 1).await else {
+        return not_found();
+    };
+    let content_type = match media_content_type(&start) {
+        Ok(content_type) => content_type,
+        Err(refused) => return refused,
+    };
+    let Some(storage) = state.convert_sources.storage.as_ref() else {
+        return not_found();
+    };
+    let body = state
+        .handoff_pins
+        .body(&state.pool, storage, hash, opened, start, None)
+        .await;
+    match body {
+        Ok(Served::Body(body)) => {
+            let mut response = build_response(StatusCode::OK, &content_type, body);
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+            response
+        }
+        Ok(Served::Gone) => not_found(),
+        Err(error) => {
+            tracing::warn!(hash, %error, "no stream pin; the file is not served");
+            busy_response("Media service busy")
+        }
+    }
 }
 
 /// A content file from this node's store, filled through read-through first
@@ -668,7 +805,7 @@ mod tests {
             "the line is full: refused at once"
         );
         assert!(!queued.await.unwrap(), "the wait ran out");
-        let response = busy_response();
+        let response = busy_response(THUMBNAILS_BUSY);
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[header::RETRY_AFTER], "1");
     }
@@ -750,9 +887,13 @@ mod tests {
         }
     }
 
+    /// Lets `/unsized/0` to `/unsized/3` of the stub end.
+    static FINISH_UNSIZED: Semaphore = Semaphore::const_new(0);
+
     /// A loopback source: `/img.png` and `/content/contents/{cid}` a 400x200
-    /// PNG (the latter after 50 ms, as a peer across the network), `/missing`
-    /// 404; counts hits.
+    /// PNG (the latter after 50 ms, as a peer across the network), `/unsized/{n}`
+    /// a video of an unstated length, `/large/{n}` one of a stated length,
+    /// `/missing` 404, `/unsized-missing` the same without a length; counts hits.
     async fn source() -> (String, Arc<AtomicUsize>) {
         let hits = Arc::new(AtomicUsize::new(0));
         let png = png(400, 200);
@@ -841,6 +982,36 @@ mod tests {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                         ([(header::CONTENT_TYPE, "image/png")], png)
                     }
+                }),
+            )
+            .route(
+                "/unsized/{n}",
+                axum::routing::get(
+                    |axum::extract::Path(n): axum::extract::Path<usize>| async move {
+                        let mut file = video("mp4").to_vec();
+                        file.resize(CONVERT_CACHE_MAX_BODY + 1, 7);
+                        Body::from_stream(futures::stream::once(async move {
+                            if n < 4 {
+                                let _finish = FINISH_UNSIZED.acquire().await;
+                            }
+                            Ok::<_, std::io::Error>(file)
+                        }))
+                    },
+                ),
+            )
+            .route(
+                "/large/{n}",
+                axum::routing::get(|| async {
+                    let mut file = video("mp4").to_vec();
+                    file.resize(CONVERT_CACHE_MAX_BODY + 1, 7);
+                    file
+                }),
+            )
+            .route(
+                "/unsized-missing",
+                axum::routing::get(|| async {
+                    let gone = futures::stream::iter([Ok::<_, std::io::Error>("nope")]);
+                    (StatusCode::NOT_FOUND, Body::from_stream(gone))
                 }),
             )
             .route(
@@ -1327,6 +1498,178 @@ mod tests {
             assert_eq!(get(&app, uri).await.0, StatusCode::SERVICE_UNAVAILABLE);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The stored file of `n`, of `size` bytes that start with `head`, and an app that reads it.
+    async fn stored(pool: &sqlx::PgPool, n: usize, head: &[u8], size: usize) -> (Router, Bytes) {
+        let dir = std::env::temp_dir().join(format!("catalyst-convert-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        let mut file = head.to_vec();
+        file.resize(size, 7);
+        let file = Bytes::from(file);
+        storage.store(&cid(n), file.clone()).await.unwrap();
+        let settings = Settings::for_tests(BackendKind::Disabled);
+        let backend = Backend::build(&settings, reqwest::Client::new());
+        let app = router(Arc::new(
+            MediaState::with_backend(pool.clone(), settings, backend).with_convert_sources(
+                ConvertSources {
+                    own_url: Some(url::Url::parse("https://node.example.org").unwrap()),
+                    storage: Some(storage),
+                    ..ConvertSources::default()
+                },
+            ),
+        ));
+        (app, file)
+    }
+
+    fn stored_uri(n: usize) -> String {
+        format!(
+            "/convert?url={}",
+            q(&format!(
+                "https://node.example.org/content/contents/{}",
+                cid(n)
+            ))
+        )
+    }
+
+    #[tokio::test]
+    async fn a_large_stored_original_is_sent_as_it_is_read() {
+        use futures::StreamExt;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let size = CONVERT_CACHE_MAX_BODY + 1;
+        let (app, file) = stored(&pool, 1, &video("mp4"), size).await;
+        let request = |method: &str| {
+            Request::builder()
+                .method(method)
+                .uri(stored_uri(1))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = app.clone().oneshot(request("GET")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH],
+            size.to_string().as_str()
+        );
+        let pins = "SELECT count(*) FROM ops.blob_handoff_pins WHERE cid = $1";
+        let pinned: i64 = sqlx::query_scalar(pins)
+            .bind(cid(1))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(pinned, 1, "the file stays stored while it is sent");
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Some(part) = body.next().await {
+            let part = part.unwrap();
+            assert!(part.len() <= 64 * 1024, "{} bytes in one part", part.len());
+            sent.extend_from_slice(&part);
+        }
+        assert!(sent == file);
+
+        let head = app.oneshot(request("HEAD")).await.unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers()[header::CONTENT_LENGTH],
+            size.to_string().as_str()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_large_stored_file_of_another_type_is_refused() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (app, _) = stored(&pool, 2, b"glTF", CONVERT_CACHE_MAX_BODY + 1).await;
+        let (status, _, body) = get(&app, &stored_uri(2)).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_url_fragment_names_the_same_source() {
+        let (base, hits) = source().await;
+        let app = app(crate::http::Outbound::for_tests());
+        for fragment in ["", "#1", "#2"] {
+            let uri = format!("/convert?url={}", q(&format!("{base}/img.png{fragment}")));
+            assert_eq!(get(&app, &uri).await.0, StatusCode::OK);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// The large ones hold their memory until somebody reads them.
+    #[tokio::test]
+    async fn a_small_original_does_not_wait_for_large_ones_being_sent() {
+        let (base, _) = source().await;
+        let settings = Settings::for_tests(BackendKind::Disabled);
+        let backend = Backend::build(&settings, reqwest::Client::new());
+        let mut state = MediaState::with_backend(lazy_pool(), settings, backend)
+            .with_convert_sources(ConvertSources {
+                remote: true,
+                ..ConvertSources::default()
+            });
+        // Room for two of the large ones, 3 MiB each.
+        state.original_memory.large = Arc::new(Semaphore::new(6));
+        let app = router(Arc::new(state));
+        let fetch = |path: &str| {
+            let uri = format!("/convert?url={}", q(&format!("{base}{path}")));
+            let request = Request::get(uri).body(Body::empty()).unwrap();
+            app.clone().oneshot(request)
+        };
+        let unread = [
+            fetch("/large/0").await.unwrap(),
+            fetch("/large/1").await.unwrap(),
+        ];
+        let wait = Duration::from_millis(500);
+        let mut third = Box::pin(fetch("/large/2"));
+        assert!(
+            tokio::time::timeout(wait, &mut third).await.is_err(),
+            "the third large one waits"
+        );
+        for (path, status) in [
+            ("/img.png", StatusCode::OK),
+            ("/unsized-missing", StatusCode::NOT_FOUND),
+        ] {
+            let served = tokio::time::timeout(wait * 4, fetch(path)).await;
+            let served = served.unwrap_or_else(|_| panic!("{path} waits for a large one"));
+            assert_eq!(served.unwrap().status(), status, "{path}");
+        }
+        drop(unread);
+        assert_eq!(third.await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn fetched_originals_wait_for_the_memory_of_the_ones_being_read() {
+        let (base, _) = source().await;
+        let app = app(crate::http::Outbound::for_tests());
+        let fetch = |n: usize| {
+            let uri = format!("/convert?url={}", q(&format!("{base}/unsized/{n}")));
+            let request = Request::get(uri).body(Body::empty()).unwrap();
+            tokio::spawn(app.clone().oneshot(request))
+        };
+        let wait = Duration::from_millis(500);
+        // Each of an unstated length, so each may be as large as a source can be.
+        let mut reading = futures::future::join_all((0..4).map(fetch));
+        assert!(tokio::time::timeout(wait, &mut reading).await.is_err());
+        let mut fifth = fetch(4);
+        assert!(
+            tokio::time::timeout(wait, &mut fifth).await.is_err(),
+            "the fifth waits"
+        );
+        FINISH_UNSIZED.add_permits(4);
+        // Read whole, they hold their own size only while they are sent.
+        let sending = reading.await;
+        let response = fifth.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        for response in sending {
+            let body = response.unwrap().unwrap().into_body();
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            assert_eq!(body.len(), CONVERT_CACHE_MAX_BODY + 1);
+        }
     }
 
     /// A content URL: `bafkrei` and 52 base32 characters, the `n`th.
