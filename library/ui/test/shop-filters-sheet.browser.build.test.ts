@@ -137,9 +137,9 @@ describe('when a filter section is open', () => {
 })
 
 describe('when the filter sections draw their titles', () => {
-  it("should start every title, icon, field, slider handle, chip, ring and switch row on one line space/12 in, the labels after an icon on one line too, the slider's handles and ends on the fields' edges, and the chevron space/12 from the right", async () => {
+  it("should start every title, icon, field, slider handle, chip, ring and switch row on one line space/12 in, the labels after an icon on one line too, the slider's handles and ends on the fields' edges, the chevron space/12 from the right, and nothing under a closed section's header", async () => {
     await open()
-    // Rarity picks Epic and closes, so a closed section's summary shows too.
+    // Rarity picks Epic and closes: a closed section shows nothing of what it picked under its header.
     await browser.evaluate(`(async()=>{
       const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === name)
       head('Rarity').click()
@@ -152,7 +152,7 @@ describe('when the filter sections draw their titles', () => {
     const edges = await browser.evaluate<{
       titles: Record<string, number>
       chevrons: number[]
-      summary: { text: string; left: number }
+      closed: string[]
       min: number
       field: number
       handles: number[]
@@ -162,12 +162,12 @@ describe('when the filter sections draw their titles', () => {
     }>(`(()=>{
       const heads = [document.querySelector('[data-testid="shop-all"]'), ...document.querySelectorAll('section > button[aria-expanded]')]
       const left = (e) => Math.round(e.getBoundingClientRect().left)
-      // Where an element's text starts, its padding past: the summary's box starts at the edge either way.
+      // Where an element's text starts, its padding past.
       const textLeft = (e) => { const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.textContent.trim() ? 1 : 2) }); const r = document.createRange(); r.selectNodeContents(w.nextNode()); return Math.round(r.getBoundingClientRect().left) }
       const edge = left(heads[0].closest('section'))
       const chevron = (h) => { const s = h.querySelectorAll('svg'); return Math.round(h.getBoundingClientRect().right - s[s.length - 1].getBoundingClientRect().right) }
       const rarity = heads.find((h) => h.textContent.trim() === 'Rarity')
-      const summary = rarity.parentElement.querySelector('p')
+      const collapse = document.getElementById(rarity.getAttribute('aria-controls'))
       const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
       const label = input.labels[0]
       const field = [...input.closest('[data-surface]').children].find((c) => c !== label && c.contains(input))
@@ -181,7 +181,7 @@ describe('when the filter sections draw their titles', () => {
       return {
         titles: Object.fromEntries(heads.map((h) => [h.textContent.trim(), left(h.querySelector('span')) - edge])),
         chevrons: [...new Set(heads.filter((h) => h.hasAttribute('aria-expanded')).map(chevron))],
-        summary: { text: summary.textContent, left: textLeft(summary) - edge },
+        closed: [...rarity.parentElement.children].filter((c) => c !== rarity && c !== collapse).map((c) => c.textContent),
         min: left(label.firstElementChild ?? label) - edge,
         field: left(field) - edge,
         handles: [left(slider) + 4 - edge, edgeRight - (right(slider) - 4)],
@@ -199,7 +199,7 @@ describe('when the filter sections draw their titles', () => {
     expect(edges).toEqual({
       titles: { 'Shop All': 12, Price: 12, Rarity: 12, Status: 12 },
       chevrons: [12],
-      summary: { text: 'Epic', left: 12 },
+      closed: [],
       min: 12,
       field: 12,
       handles: [12, 12],
@@ -226,33 +226,19 @@ describe("when a section's title is longer than the 291px filters column", () =>
 })
 
 describe("when the host's own font differs", () => {
-  it("should draw the titles, the switch rows and a closed section's summary in their text styles, not the host's, the summary in the sheet's on-brand secondary (text/secondary outside a sheet), and the rest in the library's Inter", async () => {
+  it("should draw the titles and the switch rows in their text styles, not the host's, and the rest in the library's Inter", async () => {
     await open()
-    const fonts = await browser.evaluate<string[]>(`(async()=>{
+    const fonts = await browser.evaluate<string[]>(`(()=>{
       document.documentElement.style.setProperty('--shop-sans', 'monospace')
       const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim().startsWith(name))
-      const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '5')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      head('Price').click()
-      for (let n = 0; n < 50 && !head('Price').parentElement.querySelector('p'); n++) await new Promise((r) => setTimeout(r, 20))
       const font = (e) => { const cs = getComputedStyle(e); return [cs.fontFamily, cs.fontWeight, cs.fontSize, cs.lineHeight, cs.textTransform].join(' / ') }
       const row = document.querySelector('[role="switch"]').parentElement
       const panel = head('Rarity').closest('section').parentElement
-      // The same section outside the sheet, as the desktop panel draws it on the page.
-      const outside = document.body.appendChild(document.createElement('div'))
-      outside.appendChild(head('Price').closest('section').cloneNode(true))
-      const desktop = getComputedStyle(outside.querySelector('p')).color
-      outside.remove()
-
-      return [font(head('Rarity').querySelector('span')), font(row), font(head('Price').parentElement.querySelector('p')), getComputedStyle(head('Price').parentElement.querySelector('p')).color, 'desktop: ' + desktop, 'panel: ' + getComputedStyle(panel).fontFamily]
+      return [font(head('Rarity').querySelector('span')), font(row), 'panel: ' + getComputedStyle(panel).fontFamily]
     })()`)
     expect(fonts).toEqual([
       'Inter, sans-serif / 600 / 14px / 21px / none',
       'Inter, sans-serif / 600 / 14px / 21px / none',
-      'Inter, sans-serif / 400 / 12px / normal / capitalize',
-      'rgb(207, 205, 212)',
-      'desktop: rgb(160, 155, 168)',
       'panel: Inter, sans-serif'
     ])
   })

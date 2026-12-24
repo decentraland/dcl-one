@@ -1,7 +1,6 @@
 // Which CreditsManager an in-world purchase may spend through (shell/shop/config): the Shop address book's,
-// so the same one the web checkout spends through. The book names the deployment's own when the build names
-// it (VITE_SHOP_CREDITS_MANAGER on the chain VITE_SHOP_CHAIN_ID names), else the chain's registry one; none
-// on a chain without a manager.
+// so the same one the web checkout spends through. Sites can override the build pair at runtime.
+// Without a dedicated manager the book uses the registry entry for that chain.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chainContracts, requireContracts } from '@dcl/one-ui/apps/shop/checkout/chain/contracts'
 import { trustedCreditsManager } from '../shell/shop/config'
@@ -11,9 +10,17 @@ const registry = (chainId: number): string => chainContracts(chainId as never)!.
 
 afterEach(() => {
   vi.unstubAllEnvs()
+  delete window.__DCL_PUBLIC__
 })
 
 describe('the trusted CreditsManager', () => {
+  it('uses the Sites runtime settlement pair in the play shell', () => {
+    vi.stubEnv('VITE_SHOP_CHAIN_ID', '137')
+    window.__DCL_PUBLIC__ = { shopChainId: '80002', shopCreditsManager: DEDICATED }
+    expect(trustedCreditsManager()).toMatchObject({ chainId: 80002, address: DEDICATED.toLowerCase() })
+    expect(trustedCreditsManager(137)?.address).not.toBe(DEDICATED.toLowerCase())
+  })
+
   it('is the deployment’s on the chain the build names, lowercased, with the manager’s EIP-712 domain', () => {
     vi.stubEnv('VITE_SHOP_CHAIN_ID', '137')
     vi.stubEnv('VITE_SHOP_CREDITS_MANAGER', ` ${DEDICATED} `)

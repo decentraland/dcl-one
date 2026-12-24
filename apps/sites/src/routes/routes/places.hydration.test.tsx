@@ -88,7 +88,7 @@ async function documentData(url: string) {
   return { root, places: places.data };
 }
 
-function tree(data: Awaited<ReturnType<typeof documentData>>) {
+function tree(data: Awaited<ReturnType<typeof documentData>>, entry = "/places") {
   const client = new QueryClient(QUERY_CLIENT_CONFIG);
   clients.push(client);
   const router = createMemoryRouter(
@@ -102,7 +102,7 @@ function tree(data: Awaited<ReturnType<typeof documentData>>) {
         children: [{ id: "places", path: "places", Component: Page, loader: clientLoader }],
       },
     ],
-    { initialEntries: ["/places"], hydrationData: { loaderData: { root: data.root, places: data.places } } },
+    { initialEntries: [entry], hydrationData: { loaderData: { root: data.root, places: data.places } } },
   );
   routers.push(router);
   return {
@@ -244,6 +244,27 @@ describe("when hydrating the real Places document", () => {
     });
   });
 
+  it("renders and hydrates a direct minUsers=0 link without changing the document flag", async () => {
+    serveFlags("5");
+    const quiet = destination({ id: "quiet", title: "Quiet", user_count: 2 });
+    vi.mocked(fetchDestinations).mockResolvedValue({ data: [quiet], total: 1, received: 1, copy: null });
+    const entry = "/places?minUsers=0";
+    const data = await documentData("https://example.org" + entry);
+    expect(data.places.liveMinUsers).toBe(5);
+    const container = document.createElement("div");
+    container.innerHTML = renderToString(tree(data, entry).element);
+    document.body.append(container);
+    const quietLink = () => within(within(container).getByRole("group", { name: "Live Now" })).getByRole("link", { name: "Quiet" });
+    expect(quietLink()).toBeTruthy();
+    const recover = vi.fn();
+    const browser = tree(data, entry);
+    await act(async () => {
+      hydrated = hydrateRoot(container, browser.element, { onRecoverableError: recover });
+    });
+    expect(recover).not.toHaveBeenCalled();
+    expect(quietLink()).toBeTruthy();
+  });
+
   it("should hydrate Live Now under the flag's head count and keep it on a client navigation", async () => {
     serveFlags("5");
     const live = [destination({ id: "busy", title: "Busy", user_count: 6 }), destination({ id: "quiet", title: "Quiet", user_count: 2 })];
@@ -266,6 +287,10 @@ describe("when hydrating the real Places document", () => {
     });
     expect(recover).not.toHaveBeenCalled();
     expect(within(rail()).getByRole("link", { name: "Busy" })).toBeTruthy();
+    expect(within(rail()).queryByRole("link", { name: "Quiet" })).toBeNull();
+    await act(async () => browser.router.navigate("/places?minUsers=0"));
+    expect(within(rail()).getByRole("link", { name: "Quiet" })).toBeTruthy();
+    await act(async () => browser.router.navigate("/places?minUsers="));
     expect(within(rail()).queryByRole("link", { name: "Quiet" })).toBeNull();
     // This server's flags would now answer 0; the document keeps the head count it was rendered with.
     serveFlags("0");

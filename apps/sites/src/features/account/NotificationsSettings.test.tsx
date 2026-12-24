@@ -53,11 +53,11 @@ function show() {
 
 /** The groups render only once the subscription is read. */
 async function loaded() {
-  await screen.findByText("Marketplace");
+  await screen.findByText("Shop");
 }
 
-async function openMarketplace(user: User) {
-  await user.click(await screen.findByText("Marketplace"));
+async function openShop(user: User) {
+  await user.click(await screen.findByText("Shop"));
 }
 
 beforeEach(() => {
@@ -142,6 +142,21 @@ describe("NotificationsSettings", () => {
         await loaded();
       });
 
+      it("should keep one category open at a time", async () => {
+        const user = userEvent.setup();
+        const [first, second] = screen.getAllByRole("button").filter((button) => button.hasAttribute("aria-expanded"));
+
+        await user.click(first!);
+        expect(first!.getAttribute("aria-expanded")).toBe("true");
+
+        await user.click(second!);
+        expect(first!.getAttribute("aria-expanded")).toBe("false");
+        expect(second!.getAttribute("aria-expanded")).toBe("true");
+
+        await user.click(second!);
+        expect(second!.getAttribute("aria-expanded")).toBe("false");
+      });
+
       it("should show the address as confirmed", () => {
         expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("jane.doe@example.com");
         expect(screen.getByText("confirmed")).toBeTruthy();
@@ -151,9 +166,9 @@ describe("NotificationsSettings", () => {
         expect((screen.getByRole("switch", { name: "All email notifications" }) as HTMLInputElement).checked).toBe(true);
       });
 
-      describe("and the Marketplace group is opened", () => {
+      describe("and the Shop group is opened", () => {
         beforeEach(async () => {
-          await openMarketplace(user);
+          await openShop(user);
         });
 
         it("should show each type's switch with its setting", () => {
@@ -232,7 +247,7 @@ describe("NotificationsSettings", () => {
         });
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
 
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
         await waitFor(() => expect(api.putSubscription).toHaveBeenCalledTimes(1));
@@ -262,7 +277,7 @@ describe("NotificationsSettings", () => {
         api.putSubscription.mockResolvedValueOnce(undefined);
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
         await screen.findByRole("alert");
       });
@@ -280,7 +295,7 @@ describe("NotificationsSettings", () => {
         api.putSubscription.mockRejectedValue(new Error("500"));
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
 
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
       });
@@ -304,7 +319,7 @@ describe("NotificationsSettings", () => {
         api.putSubscription.mockImplementation(() => new Promise<void>((resolve) => writes.push(resolve)));
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
 
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
         await user.click(screen.getByRole("switch", { name: "Royalties Earned" }));
@@ -337,9 +352,9 @@ describe("NotificationsSettings", () => {
       expect(screen.getByText("Turn on email notifications to choose which ones you get.")).toBeTruthy();
     });
 
-    describe("and the Marketplace group is opened", () => {
+    describe("and the Shop group is opened", () => {
       beforeEach(async () => {
-        await openMarketplace(user);
+        await openShop(user);
       });
 
       it("should lock the type switches, so a type change cannot unmute it", () => {
@@ -404,6 +419,8 @@ describe("NotificationsSettings", () => {
       it("should offer a read retry without reporting the old save as a new one", async () => {
         expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
         expect(screen.queryByText("Your email settings were saved.")).toBeNull();
+        expect(screen.queryByRole("status")).toBeNull();
+        expect(screen.getByRole("textbox", { name: "Email address" })).toBeTruthy();
       });
     });
 
@@ -425,6 +442,56 @@ describe("NotificationsSettings", () => {
         expect(screen.queryByText("Confirmation email sent, check your inbox.")).toBeNull();
         reject(new Error("send failed"));
         await screen.findByText("We couldn't save your email. Please try again.");
+        expect(screen.getByText("This email address is awaiting confirmation.")).toBeTruthy();
+      });
+    });
+
+    describe("and the resend succeeds but reading the subscription again fails", () => {
+      beforeEach(async () => {
+        api.putEmail.mockResolvedValueOnce(undefined);
+        api.fetchSubscription.mockRejectedValueOnce(new Error("unavailable"));
+        await user.click(screen.getByRole("button", { name: "Resend" }));
+        await screen.findByRole("alert");
+      });
+
+      it("should report the sent confirmation next to the read failure, not a generic save", async () => {
+        expect((await screen.findByRole("status")).textContent).toBe("Confirmation email sent, check your inbox.");
+        expect(screen.queryByText("Your email settings were saved.")).toBeNull();
+        expect(screen.queryByText("We couldn't save your email. Please try again.")).toBeNull();
+        expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+        expect(api.putEmail).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe("and the member saves their confirmed address but reading the subscription again fails", () => {
+      beforeEach(async () => {
+        api.putEmail.mockResolvedValueOnce(undefined);
+        api.fetchSubscription.mockRejectedValueOnce(new Error("unavailable"));
+        const field = screen.getByRole("textbox", { name: "Email address" });
+        await user.clear(field);
+        await user.type(field, "jane.doe@example.com");
+        await user.click(screen.getByRole("button", { name: "Save" }));
+        await screen.findByRole("alert");
+      });
+
+      it("should report the save without claiming a confirmation email was sent", async () => {
+        expect((await screen.findByRole("status")).textContent).toBe("Your email settings were saved.");
+        expect(screen.queryByText("Confirmation email sent, check your inbox.")).toBeNull();
+      });
+    });
+
+    describe("and the member saves their confirmed address while the save is in flight", () => {
+      beforeEach(async () => {
+        api.putEmail.mockReturnValueOnce(new Promise<void>(() => undefined));
+        const field = screen.getByRole("textbox", { name: "Email address" });
+        await user.clear(field);
+        await user.type(field, "jane.doe@example.com");
+        await user.click(screen.getByRole("button", { name: "Save" }));
+      });
+
+      it("should not say a confirmation email is being sent", async () => {
+        await waitFor(() => expect(api.putEmail).toHaveBeenCalledTimes(1));
+        expect(screen.queryByText("Sending confirmation email…")).toBeNull();
         expect(screen.getByText("This email address is awaiting confirmation.")).toBeTruthy();
       });
     });
@@ -456,13 +523,15 @@ describe("NotificationsSettings", () => {
       });
     });
 
-    it("should hide the master switch", () => {
-      expect(screen.queryByRole("switch", { name: "All email notifications" })).toBeNull();
+    it("should show the master switch off and locked", () => {
+      const master = screen.getByRole("switch", { name: "All email notifications" }) as HTMLInputElement;
+      expect(master.disabled).toBe(true);
+      expect(master.checked).toBe(false);
     });
 
-    describe("and the Marketplace group is opened", () => {
+    describe("and the Shop group is opened", () => {
       beforeEach(async () => {
-        await openMarketplace(user);
+        await openShop(user);
       });
 
       it("should lock the types until it is confirmed", () => {
@@ -484,25 +553,27 @@ describe("NotificationsSettings", () => {
       });
 
       it("should ask for one", () => {
-        expect(screen.getByText(/Enter your email, then check your inbox/)).toBeTruthy();
+        expect(screen.getByText(/Don't miss any Decentraland notifications when you're AFK!/)).toBeTruthy();
       });
 
-      it("should show an empty field and keep Submit disabled", () => {
+      it("should show an empty field and keep Save disabled", () => {
         expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("");
-        expect((screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
       });
 
-      it("should show no master switch", () => {
-        expect(screen.queryByRole("switch", { name: "All email notifications" })).toBeNull();
+      it("should show the master switch off and locked", () => {
+        const master = screen.getByRole("switch", { name: "All email notifications" }) as HTMLInputElement;
+        expect(master.disabled).toBe(true);
+        expect(master.checked).toBe(false);
       });
 
       it("should explain that the email needs confirming", () => {
         expect(screen.getByText("Confirm your email to choose which notifications you get.")).toBeTruthy();
       });
 
-      describe("and the Marketplace group is opened", () => {
+      describe("and the Shop group is opened", () => {
         beforeEach(async () => {
-          await openMarketplace(user);
+          await openShop(user);
         });
 
         it("should lock the types", () => {
@@ -518,7 +589,7 @@ describe("NotificationsSettings", () => {
         await loaded();
 
         await user.type(screen.getByRole("textbox", { name: "Email address" }), "not-an-email");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       it("should reject it", () => {
@@ -539,7 +610,7 @@ describe("NotificationsSettings", () => {
         await loaded();
 
         await user.type(screen.getByRole("textbox", { name: "Email address" }), "  jane.doe@example.com ");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       it("should send the trimmed address", async () => {
@@ -564,7 +635,7 @@ describe("NotificationsSettings", () => {
         show();
         await loaded();
         await user.type(screen.getByRole("textbox", { name: "Email address" }), "new@example.com");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       describe("and the retry is still reading", () => {
@@ -572,7 +643,7 @@ describe("NotificationsSettings", () => {
         let retry: HTMLElement;
 
         beforeEach(async () => {
-          await screen.findByText("Your email settings were saved.");
+          await screen.findByText("Confirmation email sent, check your inbox.");
           api.fetchSubscription.mockReturnValueOnce(new Promise<SubscriptionResponse>((resolve) => (finish = resolve)));
           retry = screen.getByRole("button", { name: "Try again" });
           await user.click(retry);
@@ -590,8 +661,9 @@ describe("NotificationsSettings", () => {
 
       it("should show the read failure and recover without sending a second email", async () => {
         expect((await screen.findByRole("alert")).textContent).toContain("We couldn't load your notification settings");
-        expect(await screen.findByText("Your email settings were saved.")).toBeTruthy();
-        expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+        expect((await screen.findByRole("status")).textContent).toBe("Confirmation email sent, check your inbox.");
+        expect(screen.queryByText("Your email settings were saved.")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
         expect(screen.queryByText("We couldn't save your email. Please try again.")).toBeNull();
         api.fetchSubscription.mockResolvedValue({ address: SIGNER, unconfirmedEmail: "new@example.com", details });
         await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -603,7 +675,7 @@ describe("NotificationsSettings", () => {
 
       describe("and a later background read fails after recovery", () => {
         beforeEach(async () => {
-          await screen.findByText("Your email settings were saved.");
+          await screen.findByRole("status");
           api.fetchSubscription.mockResolvedValueOnce({ address: SIGNER, unconfirmedEmail: "new@example.com", details });
           await user.click(screen.getByRole("button", { name: "Try again" }));
           await screen.findByText("pending approval");
@@ -614,7 +686,7 @@ describe("NotificationsSettings", () => {
 
         it("should keep the recovered email and notification groups visible", () => {
           expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("new@example.com");
-          expect(screen.getByText("Marketplace")).toBeTruthy();
+          expect(screen.getByText("Shop")).toBeTruthy();
           expect(screen.queryByText("Your email settings were saved.")).toBeNull();
         });
       });
@@ -633,11 +705,15 @@ describe("NotificationsSettings", () => {
 
         field = screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement;
         await user.type(field, "jane.doe@example.com");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       it("should lock the field", async () => {
         await waitFor(() => expect(field.disabled).toBe(true));
+      });
+
+      it("should say the confirmation email is being sent", async () => {
+        expect(await screen.findByText("Sending confirmation email…")).toBeTruthy();
       });
 
       describe("and a subscription read finishes before the save is accepted", () => {
@@ -648,8 +724,8 @@ describe("NotificationsSettings", () => {
           await screen.findByRole("alert");
         });
 
-        it("should report the accepted save until a later read confirms it", async () => {
-          expect(await screen.findByText("Your email settings were saved.")).toBeTruthy();
+        it("should report the sent confirmation until a later read confirms it", async () => {
+          expect((await screen.findByRole("status")).textContent).toBe("Confirmation email sent, check your inbox.");
           expect(screen.queryByRole("textbox", { name: "Email address" })).toBeNull();
         });
       });
@@ -677,7 +753,7 @@ describe("NotificationsSettings", () => {
 
         field = screen.getByRole("textbox", { name: "Email address" });
         await user.type(field, "jane.doe@example.com");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
         await waitFor(() => expect(describedBy(field)).toBe("We couldn't save your email. Please try again."));
       });
 

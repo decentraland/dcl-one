@@ -2,11 +2,11 @@
 // help. Blocking before the world (no way past it but signing out); dismissible after a refused
 // in-world travel.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isNativeHud, siteUrl } from '@hud-host'
 import type { PlatformBanNotice } from '@explorer-core/engine/generated'
 import { track } from '@explorer-core/lib/analytics'
-import { ModalShell, openPopup } from '../../design'
+import { ExplorerDialog, openPopup } from '../../design'
 import type { SessionPhase } from './useEngineSession'
 import { Button } from '@dcl/one-ui'
 
@@ -67,16 +67,12 @@ export function openPlatformBanDialog(
   const openSupport = options.openSupport ?? openHelpPage
   const close = openPopup(
     (dismiss) => (
-      <ModalShell
+      <ExplorerDialog
         title={PLATFORM_BAN_TITLE}
-        width={460}
         role="alertdialog"
-        ariaLabel={PLATFORM_BAN_TITLE}
-        closeButton={false}
-        actionsAlign="center"
         actions={
           <>
-            <Button appearance="hud" variant="secondary" onClick={() => {
+            <Button appearance="hud" variant="dark" size="dialog" onClick={() => {
               track('open_support')
               openSupport()
             }}>
@@ -84,6 +80,7 @@ export function openPlatformBanDialog(
             </Button>
             {signOut != null ? (
               <Button appearance="hud"
+                size="dialog"
                 onClick={() => {
                   close()
                   signOut()
@@ -92,13 +89,13 @@ export function openPlatformBanDialog(
                 Sign Out
               </Button>
             ) : (
-              <Button appearance="hud" onClick={dismiss}>OK</Button>
+              <Button appearance="hud" size="dialog" onClick={dismiss}>OK</Button>
             )}
           </>
         }
       >
         <BanLines ban={ban} />
-      </ModalShell>
+      </ExplorerDialog>
     ),
     signOut != null ? { backdropClickCloses: false, confirmClose: () => false, onClose: options.onClose } : { onClose: options.onClose }
   )
@@ -121,6 +118,9 @@ export function usePlatformBanNotices(input: {
   openExternalUrl: (url: string) => Promise<boolean>
 }): void {
   const { phase, notice, travelRefused, confirmed = false } = input
+  // the notice stays open while the player goes from the lobby to the world, and how to sign out changes with it
+  const signOut = useRef(input.signOut)
+  signOut.current = input.signOut
   // the native HUD opens the help page through `openExternalUrl`
   const openSupport = isNativeHud() ? () => void input.openExternalUrl(helpUrl()) : undefined
   // tells an in-world travel's `entering` from the first entry since sign-in
@@ -139,7 +139,7 @@ export function usePlatformBanNotices(input: {
   const blockingKey = blocking ? JSON.stringify(notice) : null
   useEffect(() => {
     if (blockingKey == null || notice == null) return
-    return openPlatformBanDialog(notice, { signOut: input.signOut, openSupport })
+    return openPlatformBanDialog(notice, { signOut: () => signOut.current(), openSupport })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-open only when the notice changes
   }, [blockingKey])
 

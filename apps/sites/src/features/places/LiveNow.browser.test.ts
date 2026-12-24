@@ -19,29 +19,96 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(page.close);
 
+async function pressThroughDisabledArrow(selector: string, placeId: string) {
+  const errorStart = page.runtimeErrors.length;
+  const point = await page.center(selector);
+  const target = await page.evaluate<string>(`(() => {
+    const el = document.elementFromPoint(${point.x}, ${point.y});
+    if (!el) return "No element at the arrow center";
+    // The link that takes the click, not the card's first link: the card also links its creator and Jump in.
+    return el.closest("a")?.getAttribute("href") ?? el.tagName + "." + el.className;
+  })()`);
+  expect(target).toBe(`/places/${placeId}`);
+  await page.press(point);
+  await page.until(`window.opened.includes(${JSON.stringify(placeId)})`);
+  expect(page.runtimeErrors.slice(errorStart)).toEqual([]);
+}
+
 describe("the Places Live Now rail at 1280 px", () => {
   it("lets a click under the disabled previous arrow reach the first card", async () => {
     await page.evaluate(`${rail}.scrollLeft = 0`);
-    await page.until(`document.querySelector(${JSON.stringify(PREVIOUS)}).disabled`);
-    const point = await page.center(PREVIOUS);
-    const top = await page.evaluate<string>(`(() => {
-      const el = document.elementFromPoint(${point.x}, ${point.y});
-      return el.closest("li")?.querySelector("a")?.getAttribute("href") ?? el.tagName + "." + el.className;
-    })()`);
-    expect(top).toBe("/places/place-0");
-    await page.press(point);
-    await page.until(`window.opened.includes("place-0")`);
+    await page.until(`document.querySelector(${JSON.stringify(PREVIOUS)}).getAttribute("aria-disabled") === "true"`);
+    await pressThroughDisabledArrow(PREVIOUS, "place-0");
     await page.evaluate("window.opened.length = 0");
   }, 30_000);
 
   it("lets a click under the disabled next arrow reach the last card", async () => {
     await page.evaluate(`${rail}.scrollLeft = ${rail}.scrollWidth`);
-    await page.until(`document.querySelector(${JSON.stringify(NEXT)}).disabled`);
-    const point = await page.center(NEXT);
-    await page.press(point);
-    await page.until(`window.opened.includes("place-4")`);
+    await page.until(`document.querySelector(${JSON.stringify(NEXT)}).getAttribute("aria-disabled") === "true"`);
+    await pressThroughDisabledArrow(NEXT, "place-4");
     await page.evaluate(`(window.opened.length = 0, ${rail}.scrollLeft = 0)`);
-    await page.until(`!document.querySelector(${JSON.stringify(NEXT)}).disabled`);
+    await page.until(`document.querySelector(${JSON.stringify(NEXT)}).getAttribute("aria-disabled") !== "true"`);
+  }, 30_000);
+
+  it.each([
+    [NEXT, true],
+    [PREVIOUS, false],
+  ])("keeps keyboard focus on %s when it reaches the edge", async (selector, end) => {
+    const button = `document.querySelector(${JSON.stringify(selector)})`;
+    await page.evaluate(`(() => { const el = ${rail}; el.scrollLeft = ${end ? "el.scrollWidth - el.clientWidth - 60" : "60"} })()`);
+    await page.until(`${button}.getAttribute("aria-disabled") !== "true"`);
+    await page.send("Page.bringToFront");
+    await page.evaluate(`${button}.focus()`);
+    expect(await page.evaluate(`document.activeElement === ${button}`)).toBe(true);
+    for (const type of ["keyDown", "keyUp"]) {
+      await page.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : "" });
+    }
+    await page.until(`${button}.getAttribute("aria-disabled") === "true"`);
+    expect(await page.evaluate(`${button}.matches(":focus-visible")`)).toBe(true);
+    expect(await page.evaluate(`${button}.tabIndex`)).toBe(-1);
+    await page.evaluate(`${rail}.scrollLeft = 0`);
+    await page.until(`document.querySelector(${JSON.stringify(PREVIOUS)}).getAttribute("aria-disabled") === "true"`);
+  }, 30_000);
+
+  it("keeps the keyboard focus ring on a card clear of the edge fade", async () => {
+    await page.send("Page.bringToFront");
+    const card = `${rail}.querySelector("a[href]")`;
+    const mask = () => page.evaluate<string>(`getComputedStyle(${rail}).maskImage`);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await page.evaluate(`${card}.focus()`);
+    expect(await page.evaluate(`${card}.matches(":focus-visible")`)).toBe(true);
+    expect(await mask()).toBe("none");
+    await page.evaluate(`${card}.blur()`);
+    expect(await mask()).not.toBe("none");
+  });
+
+  it("drags the rail without opening a card and fades only edges with more content", async () => {
+    const errorStart = page.runtimeErrors.length;
+    const mask = () => page.evaluate<string>(`getComputedStyle(${rail}).maskImage`);
+    const start = await mask();
+    const point = await page.center('li:nth-child(2) a[href="/places/place-1"]');
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, ...point });
+    for (const dx of [12, 60, 110]) {
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, x: point.x - dx, y: point.y });
+    }
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: point.x - 110, y: point.y });
+    await page.until(`${rail}.scrollLeft > 90`);
+    expect(await page.evaluate("window.opened")).toEqual([]);
+    const middle = await mask();
+    expect(start).not.toBe("none");
+    expect(middle).not.toBe(start);
+    await page.evaluate(`${rail}.scrollLeft = ${rail}.scrollWidth`);
+    await page.until(`document.querySelector(${JSON.stringify(NEXT)}).getAttribute("aria-disabled") === "true"`);
+    const end = await mask();
+    expect(end).not.toBe(start);
+    expect(end).not.toBe(middle);
+    await page.evaluate(`${rail}.scrollLeft = 0`);
+    await page.until(`document.querySelector(${JSON.stringify(PREVIOUS)}).getAttribute("aria-disabled") === "true"`);
+    await page.press(point);
+    expect(await page.evaluate("window.opened")).toEqual(["place-1"]);
+    await page.evaluate("window.opened.length = 0");
+    expect(page.runtimeErrors.slice(errorStart)).toEqual([]);
   }, 30_000);
 
   it("draws the next arrow over a place card", async () => {

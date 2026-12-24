@@ -86,6 +86,29 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
+  it("draws a received request as a card of separate controls: the member's profile, REJECT, ACCEPT and the menu", async () => {
+    renderPage({
+      list: [community({ id: 'c8', name: 'Mine', role: 'owner' })],
+      invites: invites({ requestsReceived: [{ community: community({ id: 'c8', name: 'Mine', role: 'owner' }), requests: [person(1, { hasClaimedName: true })], total: 1 }] })
+    })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    const profile = screen.getByRole('button', { name: "View Person1's profile" })
+    const card = profile.parentElement!
+    // the picture is the shared 48px ProfilePic, decoration beside the name
+    expect(profile.querySelector('[data-size="48"]')).not.toBeNull()
+    expect(within(card).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(["View Person1's profile", 'REJECT', 'ACCEPT', 'More options for Person1'])
+    // no control sits inside another
+    expect(card.querySelector('button button')).toBeNull()
+    const menu = within(card).getByRole('button', { name: 'More options for Person1' })
+    expect(menu).toHaveAttribute('aria-haspopup', 'menu')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveAttribute('data-square', 'md')
+    expect(menu).toHaveAttribute('data-variant', 'transparentLight')
+    await userEvent.click(menu)
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('focuses Reject before Accept on an invitation card', async () => {
     renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
@@ -93,6 +116,7 @@ describe('the browser’s Invites & Requests', () => {
 
     await userEvent.tab()
     expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveTextContent('Reject')
     await userEvent.tab()
     expect(screen.getByRole('button', { name: 'Accept invite' })).toHaveFocus()
   })
@@ -103,9 +127,10 @@ describe('the browser’s Invites & Requests', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Accept invite' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'accepted')
     await userEvent.click(screen.getByRole('button', { name: 'Reject invite' }))
-    expect(screen.getByText('Are you sure you want to delete your invitation to the [Invited] Community?')).toBeInTheDocument()
+    expect(screen.getByText('Are you sure you want to delete your invitation to Invited?')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to Invited?' }).querySelector('img[data-rim]')).not.toBeNull()
     expect(vi.mocked(c.manageRequest)).not.toHaveBeenCalledWith('c3', 'i3', 'rejected')
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'rejected')
   })
 
@@ -160,7 +185,7 @@ describe('the browser’s Invites & Requests', () => {
 
 function renderCard(c: Community, sections: Partial<Record<'banned' | 'requests' | 'invites', CommunityMemberSectionMessage>> = {}) {
   const props = { onAcceptInvite: vi.fn(), onRejectInvite: vi.fn(), onLoadSection: vi.fn(), onManageRequest: vi.fn(), onUnban: vi.fn(), onJoin: vi.fn() }
-  const detail = { kind: 'communityDetail' as const, id: c.id, places: [], events: [], photos: [] }
+  const detail = { kind: 'communityDetail' as const, id: c.id, places: [] }
   render(
     <>
       <CommunityModal
@@ -189,7 +214,7 @@ describe("the community card's invite and Members sections", () => {
     await userEvent.click(screen.getByRole('button', { name: 'ACCEPT INVITE' }))
     expect(p.onAcceptInvite).toHaveBeenCalledWith('c3', 'i3')
     await userEvent.click(screen.getByRole('button', { name: 'REJECT INVITE' }))
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(p.onRejectInvite).toHaveBeenCalledWith('c3', 'i3')
   })
 
@@ -395,6 +420,7 @@ describe('the session’s invites and requests', () => {
   it("an accepted request reads that community's open card again", async () => {
     const h = renderSession()
     await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
     act(() => h.session().communities.loadDetail('c2'))
     const before = h.driver.sentOf('getCommunity').length
     act(() =>
@@ -405,6 +431,90 @@ describe('the session’s invites and requests', () => {
     )
     expect(h.driver.sentOf('getCommunity').slice(before)).toEqual([{ kind: 'getCommunity', id: 'c2' }])
     expect(h.driver.sentOf('getCommunityDetail').at(-1)).toEqual({ kind: 'getCommunityDetail', id: 'c2' })
+  })
+
+  const notice = (type: string, communityId: string): AppNotification => ({ id: `n-${type}-${communityId}`, type, read: false, timestamp: new Date().toISOString(), metadata: { communityId, communityName: 'Chiri' } })
+
+  // a private community's card has no detail while the user is outside: the community read again
+  // says they are in, and the card then asks for the rest
+  it('an accepted request reads the community of an open card that had no detail', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    const details = h.driver.sentOf('getCommunityDetail').length
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_request_to_join_accepted', 'c2')] }))
+    expect(h.driver.sentOf('getCommunity').at(-1)).toEqual({ kind: 'getCommunity', id: 'c2' })
+    expect(h.driver.sentOf('getCommunityDetail')).toHaveLength(details)
+  })
+
+  it("the ownership handed to the user reads that community's open card again", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    act(() => h.session().communities.loadDetail('c2'))
+    const before = { community: h.driver.sentOf('getCommunity').length, detail: h.driver.sentOf('getCommunityDetail').length }
+    // another community's: nothing is read
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_ownership_transferred', 'c3')] }))
+    expect(h.driver.sentOf('getCommunity')).toHaveLength(before.community)
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_ownership_transferred', 'c2')] }))
+    expect(h.driver.sentOf('getCommunity').slice(before.community)).toEqual([{ kind: 'getCommunity', id: 'c2' }])
+    expect(h.driver.sentOf('getCommunityDetail').slice(before.detail)).toEqual([{ kind: 'getCommunityDetail', id: 'c2' }])
+  })
+
+  it('reads nothing again once the card is closed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    act(() => h.session().communities.loadDetail('c2'))
+    act(() => h.session().communities.cardOpen(null))
+    const before = h.driver.sentOf('getCommunity').length
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_ownership_transferred', 'c2'), notice('community_deleted', 'c2')] }))
+    expect(h.driver.sentOf('getCommunity')).toHaveLength(before)
+    expect(h.session().communities.deleted).toBeNull()
+  })
+
+  it.each(['community_deleted', 'community_deleted_content_violation'])('a %s notification for the open card marks its community deleted', async (type) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice(type, 'c3')] }))
+    expect(h.session().communities.deleted).toBeNull()
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice(type, 'c2')] }))
+    expect(h.session().communities.deleted).toBe('c2')
+  })
+
+  const kept = (h: ReturnType<typeof renderSession>): void => {
+    const both = [community({ id: 'c2' }), community({ id: 'c3' })]
+    act(() => h.driver.emit({ kind: 'communities', communities: both }))
+    act(() => h.session().communities.loadBrowse(''))
+    act(() => h.driver.emit({ kind: 'communityBrowse', search: '', page: 1, communities: both, total: 2 }))
+    for (const c of both) act(() => h.driver.emit({ kind: 'community', community: c }))
+  }
+  const listedIn = (h: ReturnType<typeof renderSession>): { list: string[]; grid: string[]; total: number; cards: string[] } => {
+    const { list, browse, cards } = h.session().communities
+    return { list: list.map((c) => c.id), grid: browse.items.map((c) => c.id), total: browse.total, cards: Object.keys(cards) }
+  }
+
+  it.each(['community_deleted', 'community_deleted_content_violation'])('a %s notification takes the community out of My Communities, the grid and the cards', async (type) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    kept(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    const reads = h.driver.sentOf('getCommunities').length
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice(type, 'c2')] }))
+    expect(listedIn(h)).toEqual({ list: ['c3'], grid: ['c3'], total: 1, cards: ['c3'] })
+    expect(h.session().communities.deleted).toBe('c2')
+    expect(h.driver.sentOf('getCommunities')).toHaveLength(reads)
+  })
+
+  it('a deleted community leaves the lists with no card open and the Communities page closed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    kept(h)
+    expect(h.session().communities.open).toBe(false)
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_deleted', 'c2')] }))
+    expect(listedIn(h)).toEqual({ list: ['c3'], grid: ['c3'], total: 1, cards: ['c3'] })
+    expect(h.session().communities.deleted).toBeNull()
   })
 
   it('a sent join request shows on every copy of the community at once, and a cancel clears it', async () => {
@@ -501,6 +611,16 @@ describe('community notifications', () => {
     for (const type of ['community_invite_received', 'community_request_to_join_received', 'community_request_to_join_accepted']) {
       expect(communityTarget(n(type))).toBeTypeOf('function')
     }
-    expect(communityTarget(n('community_post_added'))).toBeUndefined()
+  })
+
+  it('a new announcement, the ownership handed over and a new event of a community open its card too', () => {
+    for (const type of ['community_post_added', 'community_ownership_transferred', 'event_created']) {
+      expect(communityTarget(n(type))).toBeTypeOf('function')
+    }
+    // a notification that names no community, and the other community ones, lead nowhere
+    expect(communityTarget({ ...n('event_created'), metadata: { eventId: 'e1' } })).toBeUndefined()
+    for (const type of ['community_deleted', 'community_deleted_content_violation', 'community_renamed', 'community_member_removed', 'events_started']) {
+      expect(communityTarget(n(type))).toBeUndefined()
+    }
   })
 })

@@ -3,7 +3,10 @@
 // leaves a community. Its titles ("My Communities", "Browse Communities (N)", "Results for '…'")
 // and its empty messages are text without a role, so the HUD commands cannot read them. Invites &
 // Requests is a button named "Invites & Requests", followed by ", <n> pending" when something waits
-// on the user; it opens the user's invites and requests in place of the grid, with Back. The card's cover or name opens its detail using the card's own button.
+// on the user, shown once My Communities is read; it opens the user's invites and requests in place of the grid, with Back. The card's cover or name opens its detail using the card's own button.
+// A private community the account is not in shows a notice in place of its `Community sections`
+// tabs; its card's action, the next button in the document, is `Request to join community: <name>`
+// or `Cancel request to join community: <name>`.
 // The grid holds 20 cards a page and reads the next as its end scrolls into view.
 // Search runs on the server a second after typing stops.
 //
@@ -11,7 +14,7 @@
 // | TestCommunitiesPanelContent   | CREATE A COMMUNITY, Invites & Requests, the search field and a card; not the two titles or the count | Partial |
 // | TestOpenInvitesAndRequests    | the view replaces the grid and Back returns to it; its titles are read only when the account has invites or requests | Partial |
 // | TestSearchCommunities         | the query is a word of the first card read, not "Decentraland"; a query nothing matches empties the grid; Back returns to every community; no readable results title or count | Partial |
-// | TestOpenCommunityDetail       | the detail's name is part of the card's name, not equal to it; the ANNOUNCEMENTS tab stands for the sections and there is no private notice | Partial |
+// | TestOpenCommunityDetail       | the detail's name is part of the card's name, not equal to it; the ANNOUNCEMENTS tab stands for the sections; a private community the account is not in is not tried, its detail showing a notice in their place | Partial |
 import assert from 'node:assert/strict'
 import { spec, until, type Explorer } from '../driver/index.ts'
 import { PAGES, closePage, openWithKey } from './pages.ts'
@@ -26,6 +29,8 @@ const CREATE = { name: '+ CREATE A COMMUNITY', role: 'button' } as const
 const DETAIL = { name: 'Community sections', role: 'tablist' } as const
 const ANNOUNCEMENTS = { name: 'ANNOUNCEMENTS', role: 'tab' } as const
 const CARD_PREFIX = 'Open community: '
+/** The action of a private community's card for an account that is not in it. */
+const OUTSIDER_ACTION = /^(?:Request to join|Cancel request to join) community: /
 const BACK = { name: 'Back to Browse Communities', role: 'button' } as const
 const INVITES = { name: 'Invites & Requests', role: 'button', exact: false } as const
 /** Unity tries up to five cards until one opens. */
@@ -47,14 +52,33 @@ function searchWordOf(cardName: string): string {
   return cardName.split(' ')[0]!
 }
 
-/** Click a card's cover and say whether the detail opened. */
+/** The cards whose detail shows its sections. */
+async function readableCards(explorer: Explorer): Promise<string[]> {
+  const names = (await explorer.hud.list('button')).map((button) => button.name)
+  return names.filter((name, i) => name.startsWith(CARD_PREFIX) && !OUTSIDER_ACTION.test(names[i + 1] ?? '')).map((name) => name.slice(CARD_PREFIX.length))
+}
+
+/** The page's Close button, and the detail's while it is open. */
+async function closeButtons(explorer: Explorer): Promise<number> {
+  return (await explorer.hud.list('button')).filter((button) => button.name === 'Close').length
+}
+
+/** Click a card's cover and say whether the detail opened with its sections; one that opened
+ *  without them is closed, since it covers the grid. */
 async function openCard(explorer: Explorer, card: string): Promise<string | undefined> {
+  const before = await closeButtons(explorer)
   try {
     await explorer.hud.click({ name: CARD_PREFIX + card, role: 'button' })
     await explorer.hud.wait(DETAIL, { timeoutMs: TEXT_TIMEOUT_MS })
     return undefined
   } catch (error) {
-    return error instanceof Error ? error.message : String(error)
+    const failure = error instanceof Error ? error.message : String(error)
+    const open = await closeButtons(explorer)
+    if (open > before) {
+      await explorer.hud.click({ name: 'Close', role: 'button', index: open - 1 })
+      await until(() => closeButtons(explorer), (count) => count < open, { timeoutMs: CONTROL_TIMEOUT_MS, what: `the detail of "${card}" to close` })
+    }
+    return failure
   }
 }
 
@@ -62,7 +86,8 @@ scenario('the Communities page shows its create button, search and community car
   await openWithKey(explorer, 'communities')
   assert.ok(await explorer.hud.isVisible(CREATE), 'Left column should offer the CREATE A COMMUNITY button')
   assert.ok(await explorer.hud.isVisible(SEARCH), 'The page should offer the community search')
-  assert.ok(await explorer.hud.isVisible(INVITES), 'Left column should offer Invites & Requests')
+  // the row comes once My Communities is read
+  await explorer.hud.wait(INVITES, { timeoutMs: CONTROL_TIMEOUT_MS })
   const cards = await waitForCards(explorer)
   assert.ok(cards[0]!.trim().length > 0, 'The browse grid should contain community cards with a name')
   await closePage(explorer, 'communities')
@@ -71,6 +96,7 @@ scenario('the Communities page shows its create button, search and community car
 scenario('the Invites & Requests view opens and Back returns to the grid', async ({ explorer }) => {
   await openWithKey(explorer, 'communities')
   const first = (await waitForCards(explorer))[0]!
+  await explorer.hud.wait(INVITES, { timeoutMs: CONTROL_TIMEOUT_MS })
   await explorer.hud.click(INVITES)
   await explorer.hud.wait(BACK, { timeoutMs: CONTROL_TIMEOUT_MS })
   // its titles show only when something is pending; with nothing, it shows one line of text
@@ -112,7 +138,9 @@ scenario('searching communities filters the cards and emptying the search restor
 
 scenario('a community card opens its detail with the same name', async ({ explorer }) => {
   await openWithKey(explorer, 'communities')
-  const cards = await waitForCards(explorer)
+  await waitForCards(explorer)
+  const cards = await readableCards(explorer)
+  assert.ok(cards.length > 0, 'The browse grid should hold a community whose detail the account can read')
 
   let opened: string | undefined
   const failures: string[] = []

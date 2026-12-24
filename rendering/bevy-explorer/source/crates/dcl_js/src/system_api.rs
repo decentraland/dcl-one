@@ -14,14 +14,14 @@ use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, marker::PhantomData, rc::Rc, sync::Arc};
 use strum::IntoEnumIterator;
 use system_bridge::{
-    settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
-    BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
-    CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
+    settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
+    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
+    ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
     DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
     FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, RealmKind,
     SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
     SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
     ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
@@ -499,6 +499,20 @@ pub async fn op_get_satellite_view(
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetSatelliteView(sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_realm_kind(
+    state: Rc<RefCell<impl State>>,
+) -> Result<Option<RealmKind>, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetRealmKind(sx))
         .unwrap();
 
     rx.await.map_err(|e| anyhow::anyhow!(e))
@@ -1130,6 +1144,26 @@ pub async fn op_read_platform_ban_stream(
     state: Rc<RefCell<impl State>>,
     rid: u32,
 ) -> Result<Option<PlatformBanNotice>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_get_auto_graphics_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetAutoGraphicsStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_auto_graphics_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<AutoGraphicsNotice>, anyhow::Error> {
     Ok(read_stream(state, rid).await)
 }
 

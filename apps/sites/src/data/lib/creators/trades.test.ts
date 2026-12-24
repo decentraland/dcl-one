@@ -120,13 +120,16 @@ describe('createTrade', () => {
     vi.mocked(signedFetch).mockResolvedValue(
       new Response(JSON.stringify({ ok: true, data: { id: 'trade-1' } }), { status: 201 })
     )
-    await expect(createTrade(SIGNER, signed)).resolves.toBe('trade-1')
+    const review = { live: () => true }
+    await expect(createTrade(SIGNER, signed, review)).resolves.toBe('trade-1')
+    // The review goes along, so each signed send (a clock retry's too) is made only while it lasts.
     expect(signedFetch).toHaveBeenCalledWith(
       SIGNER,
       `${window.location.origin}/marketplace-api`,
       '/v1/trades',
       expect.objectContaining({ method: 'POST' }),
-      { signer: 'dcl:builder', intent: 'dcl:create-trade' }
+      { signer: 'dcl:builder', intent: 'dcl:create-trade' },
+      review
     )
     // Amounts stay decimal strings on the wire.
     expect(vi.mocked(signedFetch).mock.calls[0][3]?.body).toBe(
@@ -235,18 +238,11 @@ describe('when choosing the marketplace API', () => {
 
     it("should be the marketplace-api of the node behind the page's origin", () => {
       expect(marketplaceUrl()).toBe(`${window.location.origin}/marketplace-api`)
-      expect(marketplaceUrl('dcl.example')).toBe(`${window.location.origin}/marketplace-api`)
     })
 
     it('should be the marketplace-api of the public node base the page names', () => {
       ;(window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__ = 'https://node.example/'
       expect(marketplaceUrl()).toBe('https://node.example/marketplace-api')
-    })
-  })
-
-  describe('and the page is on a Decentraland host', () => {
-    it("should be that environment's marketplace-api", () => {
-      expect(marketplaceUrl('decentraland.zone')).toBe('https://marketplace-api.decentraland.zone')
     })
   })
 })

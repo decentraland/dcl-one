@@ -33,6 +33,42 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+describe('a HUD surface opening the Shop on a section', () => {
+  it('opens the Shop on Names over the page it was asked from, with no answer to the engine and no entry surface recorded', async () => {
+    const h = await world()
+    const from = pending().length
+    h.driver.emit({ kind: 'systemAction', action: 'Places', pressed: true })
+    expect(h.session().places.open).toBe(true)
+    h.driver.clearSent()
+    act(() => h.session().shop.openSection?.('names'))
+    await waitFor(() => expect(h.driver.last('uiFocus')).toMatchObject({ kind: 'uiFocus', covered: true, menu: 'Shop' }))
+    expect(h.session().shop).toMatchObject({ open: true, request: { section: 'names' } })
+    expect(h.session().places.open).toBe(false)
+    expect(refusals(h.driver)).toEqual([])
+    expect(pending().slice(from).filter((entry) => entry.event === 'shop_section_opened')).toEqual([])
+  })
+
+  it('never closes a Shop that is open, and forgets the section when the Shop closes', async () => {
+    const h = await world()
+    act(() => h.session().shop.openSection?.('overview'))
+    expect(h.session().shop).toMatchObject({ open: true, request: { section: 'overview' } })
+    const first = h.session().shop.request
+    act(() => h.session().shop.openSection?.('overview'))
+    expect(h.session().shop.open).toBe(true)
+    // a new ask each time, so the Shop takes the same section again
+    expect(h.session().shop.request).not.toBe(first)
+    act(() => h.session().shop.toggle())
+    await waitFor(() => expect(h.session().shop.request).toBeNull())
+  })
+
+  it('is not offered where the host has no in-world Shop', async () => {
+    host.inWorldShop = false
+    const h = await world()
+    expect(h.session().shop.openSection).toBeUndefined()
+    expect(h.session().shop.openItem).toBeUndefined()
+  })
+})
+
 describe('shop request domain', () => {
   it('opens the Shop on the section asked for and reports it as the open menu page', async () => {
     const h = await world()
@@ -224,6 +260,15 @@ describe('shop opened on an item', () => {
     host.inWorldShop = false
     const h = await world()
     expect(h.session().shop.openItem).toBeUndefined()
+    expect(h.session().shop.show).toBeUndefined()
+  })
+
+  it("opens the Shop on its first page for a surface's own Shop button, and never closes it", async () => {
+    const h = await world()
+    act(() => h.session().shop.show?.())
+    await waitFor(() => expect(h.session().shop).toMatchObject({ open: true, item: null }))
+    act(() => h.session().shop.show?.())
+    expect(h.session().shop.open).toBe(true)
   })
 })
 
@@ -235,13 +280,14 @@ describe('shop item bought over the HUD', () => {
     const openItemPurchase = vi.fn(async () => 'opened' as const)
     const h = await world({ openItemPurchase })
     const onBackpack = vi.fn()
+    const life = new AbortController()
     let opening: unknown
     await act(async () => {
-      opening = await h.session().shop.buyItem?.(HAT.replace('0x1111111111111111111111111111111111111111', '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), 'keyboard', onBackpack)
+      opening = await h.session().shop.buyItem?.(HAT.replace('0x1111111111111111111111111111111111111111', '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), 'keyboard', onBackpack, life.signal)
     })
     expect(opening).toBe('opened')
-    // the surface's Go to backpack goes to the host with the purchase
-    expect(openItemPurchase).toHaveBeenCalledWith({ contract: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', itemId: '3' }, 'keyboard', onBackpack)
+    // the surface's Go to backpack goes to the host with the purchase, for as long as the surface lasts
+    expect(openItemPurchase).toHaveBeenCalledWith({ contract: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', itemId: '3' }, 'keyboard', onBackpack, life.signal)
     expect(h.session().shop).toMatchObject({ open: false, item: null })
   })
 

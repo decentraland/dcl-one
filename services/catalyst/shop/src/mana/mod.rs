@@ -52,6 +52,8 @@ pub struct Settings {
     pub writes_enabled: bool,
     /// Between two tracker passes (`MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS`).
     pub track_interval: Duration,
+    /// `MARKETPLACE_EXECUTIONS_IDLE_SECS` extends only empty passes. Committed submissions wake the owner.
+    pub idle_interval: Duration,
     /// `COLLECTIONS_CHAIN_ID`: which book of venues the process settles on
     /// ([`settlement_book`]).
     pub collections_chain_id: u64,
@@ -62,6 +64,7 @@ impl Default for Settings {
         Self {
             writes_enabled: false,
             track_interval: Duration::from_secs(15),
+            idle_interval: Duration::ZERO,
             collections_chain_id: ChainId::POLYGON.0,
         }
     }
@@ -132,6 +135,7 @@ fn settlement_book_for(
 }
 
 pub struct State {
+    execution_hint: Arc<tokio::sync::Notify>,
     pub pool: PgPool,
     pub http: Outbound,
     pub settings: Settings,
@@ -157,6 +161,7 @@ impl State {
     ) -> anyhow::Result<Self> {
         let venues = settlement_book(settings.collections_chain_id, &market)?;
         Ok(Self {
+            execution_hint: Arc::default(),
             pool,
             http,
             settings,
@@ -177,6 +182,7 @@ impl State {
         venues: venues::Book,
     ) -> Self {
         Self {
+            execution_hint: Arc::default(),
             pool,
             http,
             settings,

@@ -7,19 +7,13 @@
 //! alerts as that account), so a caller only ever reads, writes or cancels
 //! their own row (`shop.item_notify_requests`).
 //!
-//! The two hops shop-server made over the network are local here
-//! (`delivery`): the trigger is the `shop-notify-availability` job reading
-//! the pending items' state from the items mirror and recording an on-sale
-//! transition together with one outbox row per pending subscriber
-//! (`shop.item_notify_outbox`, the SQS hop); the sender is the
-//! `shop-notify-deliveries` job claiming due rows under a lease, mailing
-//! each through `social::notifications::email` (the upstream
-//! code-rendered template, web2 copy only) outside any transaction, and
-//! marking the row sent and the request notified in one statement, so a
-//! duplicate trigger or a redelivery never re-notifies. An in-process
-//! caller (an indexer that sees the ITEM_PUBLISHED event) may call
-//! [`item_on_sale`] directly: the upstream `POST /notify/item-on-sale`
-//! without the bearer.
+//! The notification dispatcher runs two handlers under separate leases.
+//! `shop-notify-availability` checks the catalogue and records an on-sale
+//! transition with one `shop.item_notify_outbox` row per pending subscriber.
+//! An in-process caller can also enqueue through [`item_on_sale`] directly.
+//! `shop-notify-deliveries` claims due rows, sends through
+//! `social::notifications::email` outside the transaction and records each
+//! sent row and its request's notified status in one statement.
 //!
 //! Routes (`shop_router`, under `/shop-api`, the writes behind
 //! `DATA_WRITES_ENABLED`): `POST|GET|DELETE /v1/notify-requests`, the
@@ -48,6 +42,7 @@ use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::notifications::KEY_REFUSED;
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedFetchError, SignedPath};
 use crate::shared::writes::DataWrites;
 
@@ -109,9 +104,11 @@ impl State {
     /// Only eligible replicas compete for the delivery lease.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_delivery(
             "shop-notify-availability",
             PeriodicCfg::every(self.settings.watch_interval.max(Duration::from_secs(1)))
+                .with_batched_wakes()
+                .with_wake(crate::shared::notifications::wake::CATALOGUE)
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(600)),
             move |ctx| {
@@ -139,9 +136,10 @@ impl State {
             );
         }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_delivery(
             "shop-notify-deliveries",
             PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)))
+                .with_wake(delivery::WAKE)
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {
@@ -158,6 +156,13 @@ impl State {
                         tracing::info!(?summary, "availability deliveries pass");
                         ctx.progress(format!("{summary:?}"));
                     }
+                    if summary.provider_down() {
+                        tracing::warn!(
+                            waiting = summary.retried,
+                            "the email provider took no availability alert of this pass; they wait for a retry"
+                        );
+                    }
+                    anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                     Ok(())
                 }
             },

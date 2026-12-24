@@ -48,7 +48,16 @@ fn scatter_is_deterministic() {
                     && placement.offset.cmple(Vec2::splat(16.0)).all(),
                 "{placement:?} outside {parcel}"
             );
-            assert!((1.0..=3.0).contains(&placement.scale), "{placement:?}");
+        }
+        for blade in &set.blades {
+            assert!((0.0..=1.0).contains(&blade.growth));
+            assert!(blade.scale.cmpge(scatter::PATCH_SCALE_MIN).all());
+            assert_eq!(blade.scale.x, blade.scale.z);
+            assert!(blade.scale.cmple(scatter::PATCH_SCALE_MAX * 2.0).all());
+        }
+        for plant in set.flowers.iter().flatten().chain(&set.reeds) {
+            assert!((1.0..=3.0).contains(&plant.scale.x));
+            assert_eq!(plant.scale, Vec3::splat(plant.scale.x));
         }
         let mut cells: Vec<IVec2> = set
             .blades
@@ -63,6 +72,48 @@ fn scatter_is_deterministic() {
         scatter(IVec2::ZERO, FULL_DENSITY, None).blades,
         scatter(IVec2::X, FULL_DENSITY, None).blades
     );
+}
+
+/// Across a field, a typical card is about 96 cm wide and 44 cm tall before
+/// the shader sinks its base. Check the sizes the mesh actually receives.
+#[test]
+fn patches_keep_average_card_size_at_each_density() {
+    let tuft = blade_mesh();
+    let width = tuft.positions[0].distance(tuft.positions[1]);
+    let height = tuft.positions[2].y;
+    for setting in [
+        ParcelGrassSetting::Low,
+        ParcelGrassSetting::Mid,
+        ParcelGrassSetting::High,
+    ] {
+        let mut sum = Vec2::ZERO;
+        let mut count = 0;
+        for x in -4..=4 {
+            for y in -4..=4 {
+                let set = scatter(IVec2::new(x, y), setting.per_parcel, None);
+                for blade in set.blades {
+                    sum += Vec2::new(width * blade.scale.x, height * blade.scale.y);
+                    count += 1;
+                }
+            }
+        }
+        let mean = sum / count as f32;
+        assert!((0.94..=0.98).contains(&mean.x), "{setting:?} width {mean}");
+        assert!((0.43..=0.46).contains(&mean.y), "{setting:?} height {mean}");
+    }
+}
+
+/// Thinning a parcel keeps the same size and tip brightness for every surviving tuft.
+#[test]
+fn patch_growth_survives_density_changes() {
+    let parcel = IVec2::new(-7, 12);
+    let dense = scatter(parcel, FULL_DENSITY, None);
+    let sparse = scatter(parcel, ParcelGrassSetting::Low.per_parcel, None);
+    assert!(dense.blades.iter().any(|blade| blade.growth < 0.25));
+    assert!(dense.blades.iter().any(|blade| blade.growth > 0.75));
+    for blade in sparse.blades {
+        assert!(dense.blades.contains(&blade));
+    }
 }
 
 /// High is 256 blades a parcel and 16 flowers of each kind, or 16 reeds on
@@ -104,6 +155,25 @@ fn scatter_counts_per_setting() {
     assert_eq!(set.flowers.each_ref().map(Vec::len), [8; 2]);
     assert_eq!(set.reeds.len(), 16);
     assert!(set.reeds.iter().all(|reed| reed.offset.x < 8.0));
+}
+
+/// Ground refreshes place only flowers and reeds, even above the density limit.
+#[test]
+fn ground_refresh_follows_density_without_placing_blades() {
+    let parcel = IVec2::new(-3, 7);
+    let grass = scatter_sparse(parcel, u32::MAX, Some(&grassland()));
+    assert!(grass.blades.is_empty());
+    assert_eq!(grass.flowers.each_ref().map(Vec::len), [16; 2]);
+
+    // Three slots distinguish the two axes. The third quadrant to fill is east of the first.
+    let sand = scatter_sparse(parcel, 48, Some(&beach()));
+    assert!(sand.blades.is_empty());
+    let cells: Vec<_> = sand
+        .reeds
+        .iter()
+        .map(|reed| (reed.offset / 4.0).as_ivec2())
+        .collect();
+    assert_eq!(cells, [IVec2::ZERO, IVec2::new(2, 0), IVec2::splat(2)]);
 }
 
 /// Reach is the Landscape Distance up to the distance grass is drawn at.
@@ -400,12 +470,30 @@ fn a_tuft_is_two_crossed_cards() {
     assert!((turn - 55.5).abs() < 0.1, "{turn}");
 
     let set = scatter(IVec2::ZERO, FULL_DENSITY, None);
-    let (mesh, _) = merged_mesh(&[(&tuft, &set.blades)]).unwrap();
+    let (mesh, bounds) = merged_mesh(&[(&tuft, &set.blades)]).unwrap();
     let Some(VertexAttributeValues::Float32x4(mask_uvs)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
     else {
         panic!("no mask positions")
     };
     assert_eq!(mask_uvs.len(), 256 * 8);
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        panic!("no positions")
+    };
+    let mut tallest = 0.0_f32;
+    for ((blade, card), colours) in set
+        .blades
+        .iter()
+        .zip(positions.as_chunks::<8>().0)
+        .zip(mask_uvs.as_chunks::<8>().0)
+    {
+        assert!(colours.iter().all(|colour| colour[2] == blade.growth));
+        let height = card[2][1];
+        assert!((height - 0.27 * blade.scale.y).abs() < 1e-5);
+        tallest = tallest.max(height);
+    }
+    assert!((bounds.max().y - (GROUND_MAX_Y + tallest + SWAY_PADDING)).abs() < 1e-5);
     for (carried, [u, v]) in mask_uvs.iter().zip(tuft.mask_uvs.iter().cycle()) {
         assert_eq!(carried[..2], [*u, *v]);
     }
@@ -421,7 +509,9 @@ fn a_tuft_is_two_crossed_cards() {
 #[test]
 #[ignore = "needs a GPU; run with --ignored"]
 fn grass_wind_compiles() {
-    use pipeline_test::{compile_pipelines, fragment_pipelines, spawn_prepass_cameras};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, spawn_prepass_cameras,
+    };
 
     use crate::landscape_textures::LandscapeTexturesPlugin;
 
@@ -469,6 +559,7 @@ fn grass_wind_compiles() {
 
     spawn_prepass_cameras(&mut app, Vec3::new(0.0, 2.0, 12.0), Vec3::ZERO);
     compile_pipelines(&mut app);
+    assert_web_binding_budget::<GrassMaterial>(&app);
     let ShaderRef::Path(path) = grass_shader() else {
         unreachable!("the grass shader is embedded");
     };

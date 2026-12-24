@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use bevy::{image::ImageLoaderSettings, prelude::*};
+use bevy::{ecs::system::SystemParam, image::ImageLoaderSettings, prelude::*};
 use bevy_dui::{DuiEntities, DuiEntityCommandsExt, DuiProps};
 use common::{
     rpc::RpcStreamSender,
@@ -62,17 +62,27 @@ pub struct OowUiPlugin;
 impl Plugin for OowUiPlugin {
     fn build(&self, app: &mut App) {
         if app.world().resource::<NativeUi>().loading_scene {
-            app.add_systems(
-                Update,
-                update_loading_scene_dialog.run_if(not(resource_exists::<WorldHold>)),
-            );
+            app.add_systems(Update, update_loading_scene_dialog);
         } else {
-            app.add_systems(
-                Update,
-                update_loading_backdrop.run_if(not(resource_exists::<WorldHold>)),
-            );
+            app.add_systems(Update, update_loading_backdrop);
         }
         app.add_systems(Update, (pipe_scene_loading_ui_stream, animate_logo_pulse));
+    }
+}
+
+#[derive(SystemParam)]
+struct LoadingScreen<'w, 's> {
+    oow: Query<'w, 's, &'static OutOfWorld>,
+    hold: Option<Res<'w, WorldHold>>,
+    link: Option<Res<'w, ipfs::HeldWorldLink>>,
+}
+
+impl LoadingScreen<'_, '_> {
+    fn visible(&self) -> bool {
+        // A lobby waits for a choice. A link is already entering its destination,
+        // including the time spent checking access and asking for a password.
+        self.link.is_some()
+            || (self.hold.is_none() && self.oow.iter().any(OutOfWorld::shows_loading_screen))
     }
 }
 
@@ -80,7 +90,7 @@ fn update_loading_scene_dialog(
     mut commands: Commands,
     time: Res<Time>,
     wallet: Res<Wallet>,
-    oow: Query<&OutOfWorld>,
+    loading: LoadingScreen,
     mut last_count: Local<usize>,
     mut dialog: Local<Option<Entity>>,
     dui: Res<bevy_dui::DuiRegistry>,
@@ -90,7 +100,7 @@ fn update_loading_scene_dialog(
     template: Query<&DuiEntities>,
     mut text: Query<&mut Text>,
 ) {
-    if wallet.address().is_none() || !oow.iter().any(OutOfWorld::shows_loading_screen) {
+    if wallet.address().is_none() || !loading.visible() {
         if let Some(ent) = dialog.take() {
             commands.entity(ent).despawn();
         }
@@ -158,14 +168,11 @@ fn animate_logo_pulse(mut logos: Query<&mut ImageNode, With<LogoPulse>>, time: R
 
 fn update_loading_backdrop(
     mut commands: Commands,
-    oow: Query<&OutOfWorld>,
+    loading: LoadingScreen,
     mut dialog: Local<Option<Entity>>,
     asset_server: Res<AssetServer>,
 ) {
-    match (
-        !oow.iter().any(OutOfWorld::shows_loading_screen),
-        dialog.is_some(),
-    ) {
+    match (!loading.visible(), dialog.is_some()) {
         (true, true) => {
             // in world, dialog is showing, remove it
             commands.entity(dialog.take().unwrap()).despawn();
@@ -241,14 +248,13 @@ fn pipe_scene_loading_ui_stream(
     mut requests: EventReader<SystemApi>,
     time: Res<Time>,
     wallet: Res<Wallet>,
-    oow: Query<&OutOfWorld>,
+    loading: LoadingScreen,
     player: Query<Entity, With<PrimaryUser>>,
     containing_scene: ContainingScene,
     scenes: Query<(&RendererSceneContext, Option<&GltfLoadingCount>)>,
     mut senders: Local<Vec<RpcStreamSender<SceneLoadingUi>>>,
     mut last_state: Local<Option<SceneLoadingUi>>,
     current_realm: Res<CurrentRealm>,
-    world_hold: Option<Res<WorldHold>>,
 ) {
     // Collect new stream subscribers
     senders.extend(requests.read().filter_map(|ev| {
@@ -268,10 +274,7 @@ fn pipe_scene_loading_ui_stream(
     }
 
     // Compute current state
-    // held for a lobby, the player waits out-of-world but nothing is loading
-    let visible = wallet.address().is_some()
-        && oow.iter().any(OutOfWorld::shows_loading_screen)
-        && world_hold.is_none();
+    let visible = wallet.address().is_some() && loading.visible();
 
     let current_state = if let (true, Ok(player)) = (visible, player.single()) {
         let (title, pending_assets) =
@@ -315,7 +318,7 @@ mod tests {
 
     use super::*;
 
-    fn loading_screen_shown(landing: Landing) -> bool {
+    fn loading_screen_shown(landing: Landing, hold: bool, link: bool) -> bool {
         let mut app = App::new();
         let mut wallet = Wallet::default();
         wallet.finalize_as_guest();
@@ -336,6 +339,16 @@ mod tests {
         app.world_mut()
             .send_event(SystemApi::GetSceneLoadingUiStream(sender));
 
+        if hold {
+            app.insert_resource(WorldHold);
+        }
+        if link {
+            app.add_plugins(ipfs::BootWorldPlugin {
+                realm: "club.dcl.eth".to_owned(),
+                parcel: None,
+            });
+            app.finish();
+        }
         app.update();
 
         receiver.try_recv().unwrap().visible
@@ -343,13 +356,30 @@ mod tests {
 
     #[test]
     fn an_arrival_shows_the_loading_screen() {
-        assert!(loading_screen_shown(Landing::SpawnPoint(None)));
+        assert!(loading_screen_shown(
+            Landing::SpawnPoint(None),
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn a_world_link_loads_while_a_lobby_waits_for_a_choice() {
+        assert!(!loading_screen_shown(
+            Landing::SpawnPoint(None),
+            true,
+            false
+        ));
+        assert!(loading_screen_shown(Landing::SpawnPoint(None), true, true));
+        assert!(loading_screen_shown(Landing::Stay(Vec3::ZERO), true, true));
     }
 
     #[test]
     fn a_reload_hold_shows_no_loading_screen() {
-        assert!(!loading_screen_shown(Landing::Stay(Vec3::new(
-            8.0, 3.0, -8.0
-        ))));
+        assert!(!loading_screen_shown(
+            Landing::Stay(Vec3::new(8.0, 3.0, -8.0)),
+            false,
+            false
+        ));
     }
 }

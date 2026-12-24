@@ -1,0 +1,20 @@
+.page {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--dcl-space-24);
+  min-height: 65vh;
+  padding: var(--dcl-space-64) var(--dcl-space-8);
+  text-align: center;
+}
+
+.page h1 {
+  font-size: clamp(2rem, 5vw, 3.5rem);
+  line-height: 1.1;
+}
+
+.page p {
+  max-width: 42ch;
+  font-size: var(--dcl-font-size-body-lg);
+  line-height: 1.5;
+}

@@ -51,7 +51,27 @@ deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"
 case $deadline in
   *[!0-9]*) echo "catalyst-test: CATALYST_TEST_BINARY_TIMEOUT must be whole seconds, not '$deadline'" >&2; exit 1 ;;
 esac
-rm -f "$overdue"
+alarm="$overdue.pipe"
+rm -f "$overdue" "$alarm"
+watchdog=
+launched=
+stop=
+# SIGKILL, because a child that has not yet reset the traps it inherited can lose a TERM.
+disarm() {
+  [ -z "$watchdog" ] || { kill -9 "$watchdog" "$nap" 2>/dev/null; wait "$watchdog" "$nap" 2>/dev/null; } || true
+  rm -f "$alarm"
+}
+# Set once: bash drops a signal that arrives while its trap is being replaced. Until every child's pid
+# is recorded, an interrupt only leaves a note.
+interrupted() {
+  stop=1
+  [ -n "$launched" ] || return 0
+  disarm
+  kill -9 "$running" 2>/dev/null || true
+  exit 130
+}
+trap interrupted INT TERM
+[ "$deadline" -eq 0 ] || mkfifo "$alarm"
 if [ -z "$slice" ]; then
   "$binary" > "$log" 2>&1 &
 else
@@ -91,16 +111,20 @@ os.execv(binary, [binary, "--exact", *selected])
 ' "$binary" "$slice_part" "$slice_total" > "$log" 2>&1 &
 fi
 running=$!
-watchdog=
 if [ "$deadline" -gt 0 ]; then
-  (nap=; trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$deadline" & nap=$!; wait "$nap"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &
+  # The sleep is this shell's own child, so its pid is always known; the watchdog reads its end as
+  # the end of the pipe.
+  sleep "$deadline" > "$alarm" 2>/dev/null &
+  nap=$!
+  (read -r _ < "$alarm" || :; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &
   watchdog=$!
 fi
-trap '[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null; kill -9 "$running" 2>/dev/null; exit 130' INT TERM
+launched=1
+[ -z "$stop" ] || interrupted
 status=0
 wait "$running" || status=$?
+disarm
 trap - INT TERM
-[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null || true
 if [ "$status" -eq 0 ]; then
   sed -n "s|^test result|$label|p" "$log"
   exit 0

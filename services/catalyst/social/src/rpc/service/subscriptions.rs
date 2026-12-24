@@ -94,7 +94,7 @@ impl SocialServiceImpl {
 
         let (generator, yielder) = Generator::bounded_with_frame_limit(
             1,
-            crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+            crate::comms::topology::STATUS_DELIVERY_DEADLINE,
             usize::MAX,
         );
         let closed = yielder.clone();
@@ -102,7 +102,7 @@ impl SocialServiceImpl {
             let mut after = String::new();
             loop {
                 let Ok(Ok(page)) = tokio::time::timeout(
-                    crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+                    crate::comms::topology::STATUS_DELIVERY_DEADLINE,
                     ctx.db().connectivity_friends_page(&me, &after, true),
                 )
                 .await
@@ -114,7 +114,7 @@ impl SocialServiceImpl {
                 };
                 after = last.clone();
                 let Ok(Ok(profiles)) = tokio::time::timeout(
-                    crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+                    crate::comms::topology::STATUS_DELIVERY_DEADLINE,
                     ctx.profiles().get_profiles_with_actors_result(&page),
                 )
                 .await
@@ -188,7 +188,7 @@ impl SocialServiceImpl {
                             );
                             if !matches!(
                                 tokio::time::timeout(
-                                    crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+                                    crate::comms::topology::STATUS_DELIVERY_DEADLINE,
                                     yielder.yield_confirmed(update, guard)
                                 )
                                 .await,
@@ -249,7 +249,7 @@ impl SocialServiceImpl {
             .subscribe_updates::<CommunityMemberConnectivityUpdate>(&me);
         let (generator, yielder) = Generator::bounded_with_frame_limit(
             1,
-            crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+            crate::comms::topology::STATUS_DELIVERY_DEADLINE,
             usize::MAX,
         );
         let closed = yielder.clone();

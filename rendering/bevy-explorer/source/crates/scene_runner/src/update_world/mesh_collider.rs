@@ -6,11 +6,12 @@ use std::{
 
 use bevy::{
     diagnostic::FrameCount,
+    gltf::Gltf,
     math::{DVec3, Vec3},
     pbr::{wireframe::Wireframe, NotShadowCaster, NotShadowReceiver},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::{mesh::VertexAttributeValues, render_asset::RenderAssetUsages},
+    render::render_asset::RenderAssetUsages,
 };
 use bevy_console::ConsoleCommand;
 use rapier3d_f64::{
@@ -25,7 +26,9 @@ use rapier3d_f64::{
 use crate::{
     gltf_resolver::GltfMeshResolver,
     update_world::{
-        gltf_container::{collider_shape, mesh_to_parry_shape, GltfProcessing},
+        gltf_container::{
+            collider_shape, mesh_to_convex_hull, mesh_to_parry_shape, GltfProcessing,
+        },
         mesh_renderer::truncated_cone::TruncatedCone,
     },
     ContainerEntity, PrimaryUser, RendererSceneContext, SceneSets,
@@ -326,6 +329,8 @@ pub struct ColliderLayers {
     /// a collider on every one of these is met too
     all: u32,
     skip_disabled: bool,
+    /// a collider only on [`LANDSCAPE_CAMERA_MASK`] that holds this point is not met
+    clear_of: Option<DVec3>,
 }
 
 impl From<u32> for ColliderLayers {
@@ -334,20 +339,32 @@ impl From<u32> for ColliderLayers {
             any: mask,
             all: 0,
             skip_disabled: false,
+            clear_of: None,
         }
     }
 }
 
 impl ColliderLayers {
     /// What stops the third-person camera: SDK colliders on both `CL_PHYSICS` and `CL_POINTER`
-    /// (the `MeshCollider` and invisible-mesh default) and the terrain ground. Physics-only,
-    /// pointer-only and custom-layer colliders, so a scene can keep one out of the camera's way,
-    /// border walls, landscape solids and colliders that are off for the player don't.
+    /// (the `MeshCollider` and invisible-mesh default), the terrain ground and the landscape's
+    /// trees, leaves included, and stones. Physics-only, pointer-only and custom-layer colliders,
+    /// so a scene can keep one out of the camera's way, border walls, landscape bushes and
+    /// colliders that are off for the player don't.
     pub const CAMERA: Self = Self {
-        any: GROUND_COLLISION_MASK,
+        any: GROUND_COLLISION_MASK | LANDSCAPE_CAMERA_MASK,
         all: ColliderLayer::ClPhysics as u32 | ColliderLayer::ClPointer as u32,
         skip_disabled: true,
+        clear_of: None,
     };
+
+    /// [`Self::CAMERA`] for a camera looking at `focus`: the leaves of a tree that hold the focus
+    /// don't stop it, so a player under low leaves or up in a tree keeps the camera.
+    pub fn camera_around(focus: Vec3) -> Self {
+        Self {
+            clear_of: Some(focus.as_dvec3()),
+            ..Self::CAMERA
+        }
+    }
 
     fn groups(self) -> InteractionGroups {
         let layers = Group::from_bits_truncate(self.any | self.all);
@@ -356,7 +373,13 @@ impl ColliderLayers {
 
     fn admits(self, collider: &Collider) -> bool {
         let memberships = collider.collision_groups().memberships.bits();
-        memberships & self.any != 0 || (self.all != 0 && memberships & self.all == self.all)
+        (memberships & self.any != 0 || (self.all != 0 && memberships & self.all == self.all))
+            && !self.clear_of.is_some_and(|focus| {
+                memberships == LANDSCAPE_CAMERA_MASK
+                    && collider
+                        .shape()
+                        .contains_point(collider.position(), &focus.into())
+            })
     }
 }
 
@@ -711,18 +734,30 @@ impl SceneColliderData {
     }
 
     /// Capsule outside any scene (landscape tree trunks) on the physics layer: it blocks the
-    /// avatar and physics raycasts.
-    pub fn set_physics_capsule(&mut self, id: &ColliderId, a: Vec3, b: Vec3, radius: f32) {
+    /// avatar and physics raycasts, and the camera with `stops_camera`.
+    pub fn set_physics_capsule(
+        &mut self,
+        id: &ColliderId,
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+        stops_camera: bool,
+    ) {
         let collider = ColliderBuilder::capsule_from_endpoints(
             DVec3::from(a).into(),
             DVec3::from(b).into(),
             f64::from(radius),
         );
-        self.set_physics_collider(id, collider);
+        let camera = if stops_camera {
+            LANDSCAPE_CAMERA_MASK
+        } else {
+            0
+        };
+        self.set_landscape_collider(id, collider, ColliderLayer::ClPhysics as u32 | camera);
     }
 
-    /// Shared shape outside any scene (landscape rocks), placed without scaling, like
-    /// `set_physics_capsule`.
+    /// Shared shape outside any scene (landscape rocks), placed without scaling, that blocks what
+    /// `set_physics_capsule` does and the camera.
     pub fn set_physics_shape(
         &mut self,
         id: &ColliderId,
@@ -730,18 +765,32 @@ impl SceneColliderData {
         translation: Vec3,
         rotation: Quat,
     ) {
-        let collider = ColliderBuilder::new(shape).position(Isometry::from_parts(
-            Translation::from(Vector::from(DVec3::from(translation))),
-            rotation.as_dquat().into(),
-        ));
-        self.set_physics_collider(id, collider);
+        let collider = placed(shape, translation, rotation);
+        self.set_landscape_collider(
+            id,
+            collider,
+            ColliderLayer::ClPhysics as u32 | LANDSCAPE_CAMERA_MASK,
+        );
     }
 
-    fn set_physics_collider(&mut self, id: &ColliderId, collider: ColliderBuilder) {
+    /// Shared shape outside any scene that only the camera meets (landscape leaves), placed like
+    /// `set_physics_shape`.
+    pub fn set_camera_shape(
+        &mut self,
+        id: &ColliderId,
+        shape: SharedShape,
+        translation: Vec3,
+        rotation: Quat,
+    ) {
+        let collider = placed(shape, translation, rotation);
+        self.set_landscape_collider(id, collider, LANDSCAPE_CAMERA_MASK);
+    }
+
+    fn set_landscape_collider(&mut self, id: &ColliderId, collider: ColliderBuilder, layers: u32) {
         let collider = collider
             .collision_groups(InteractionGroups::new(
-                Group::from_bits_truncate(ColliderLayer::ClPhysics as u32),
-                Group::from_bits_truncate(ColliderLayer::ClPhysics as u32),
+                Group::from_bits_truncate(layers),
+                Group::from_bits_truncate(layers),
                 InteractionTestMode::And,
             ))
             .build();
@@ -1518,6 +1567,21 @@ impl SceneColliderData {
         results
     }
 
+    /// The colliders that the capsule [`slide_avatar`] sweeps overlaps where an avatar stands at
+    /// `translation`.
+    pub fn avatar_overlaps(&mut self, translation: DVec3) -> HashSet<ColliderId> {
+        let mut results = HashSet::new();
+        self.avatar_intersections(
+            translation,
+            PLAYER_COLLIDER_RADIUS - PLAYER_COLLIDER_OVERLAP,
+            |slf, h| {
+                results.insert(slf.get_id(h).unwrap().clone());
+            },
+        );
+
+        results
+    }
+
     /// How the collider `handle` meets the capsule of an avatar standing at `translation`; `None`
     /// when it is out of the push-out's reach.
     fn avatar_overlap(&self, translation: DVec3, handle: ColliderHandle) -> Option<AvatarOverlap> {
@@ -2096,6 +2160,22 @@ impl SceneColliderData {
 }
 
 pub const GROUND_COLLISION_MASK: u32 = 1 << 31;
+/// The landscape's trees and stones, for the camera. Like the ground's, the bit is above the
+/// protocol's layers.
+pub(crate) const LANDSCAPE_CAMERA_MASK: u32 = 1 << 30;
+
+fn placed(shape: SharedShape, translation: Vec3, rotation: Quat) -> ColliderBuilder {
+    ColliderBuilder::new(shape).position(Isometry::from_parts(
+        Translation::from(Vector::from(DVec3::from(translation))),
+        rotation.as_dquat().into(),
+    ))
+}
+
+/// The layer of an avatar collider for a player no scene sees. It is outside the SDK's layers
+/// (up to `ClCustom8`, bit 15) and apart from `GROUND_COLLISION_MASK`, so no scene mask, trigger
+/// area or ground query names it, and only the local pointer, which casts against every layer,
+/// finds it.
+pub const POINTER_ONLY_AVATAR_LAYER: u32 = 1 << 30;
 
 /// How far below the feet the ground queries look (m).
 const GROUND_CAST_DISTANCE: f64 = 10.0;
@@ -2159,20 +2239,112 @@ pub struct HasCollider<T: ColliderType>(pub ColliderId, PhantomData<fn() -> T>);
 #[derive(Component)]
 pub struct HasTrigger(pub ColliderId);
 
+/// On an entity whose `MeshCollider<T>` could not be built. It is built again when the component
+/// changes, or when an asset held here loads or changes; the glTF held here stays loaded, so
+/// building again does not load it again.
+#[derive(Component)]
+pub(crate) struct ColliderBuildFailed<T: ColliderType> {
+    gltf: Option<HeldAsset<Gltf>>,
+    mesh: Option<HeldAsset<Mesh>>,
+    _p: PhantomData<fn() -> T>,
+}
+
+impl<T: ColliderType> ColliderBuildFailed<T> {
+    fn new(gltf: Option<HeldAsset<Gltf>>, mesh: Option<HeldAsset<Mesh>>) -> Self {
+        Self {
+            gltf,
+            mesh,
+            _p: PhantomData,
+        }
+    }
+
+    fn awaits_any_of(&self, gltfs: &AssetChanges<Gltf>, meshes: &AssetChanges<Mesh>) -> bool {
+        self.gltf.as_ref().is_some_and(|h| h.awaits_any_of(gltfs))
+            || self.mesh.as_ref().is_some_and(|h| h.awaits_any_of(meshes))
+    }
+}
+
+/// An asset a failed build holds. One that had loaded is awaited until it changes, one that had
+/// not until it loads: its own load events, sent after the build failed, are not a change.
+struct HeldAsset<A: Asset> {
+    handle: Handle<A>,
+    loaded: bool,
+}
+
+impl<A: Asset> HeldAsset<A> {
+    fn awaits_any_of(&self, changes: &AssetChanges<A>) -> bool {
+        changes.modified.contains(&self.handle.id())
+            || !self.loaded && changes.loaded.contains(&self.handle.id())
+    }
+}
+
+/// The assets this frame's events say have loaded, and those they say have changed.
+struct AssetChanges<A: Asset> {
+    loaded: HashSet<AssetId<A>>,
+    modified: HashSet<AssetId<A>>,
+}
+
+impl<A: Asset> AssetChanges<A> {
+    /// `Added` covers an asset that loads while a dependency fails, which never sends
+    /// `LoadedWithDependencies`.
+    fn read(events: &mut EventReader<AssetEvent<A>>) -> Self {
+        let mut changes = Self {
+            loaded: HashSet::default(),
+            modified: HashSet::default(),
+        };
+        for event in events.read() {
+            match event {
+                AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id } => {
+                    changes.loaded.insert(*id);
+                }
+                AssetEvent::Modified { id } => {
+                    changes.modified.insert(*id);
+                }
+                _ => (),
+            }
+        }
+        changes
+    }
+
+    fn is_empty(&self) -> bool {
+        self.loaded.is_empty() && self.modified.is_empty()
+    }
+}
+
+type ColliderDefinition<'a, T> = (
+    Entity,
+    Mut<'a, MeshCollider<T>>,
+    &'a ContainerEntity,
+    &'a GlobalTransform,
+    Option<&'a HasCollider<T>>,
+    Has<ColliderBuildFailed<T>>,
+);
+
 pub(crate) fn update_colliders<T: ColliderType>(
     mut commands: Commands,
     // add colliders
-    // any entity with a mesh collider that we're not already using, or where the mesh collider has changed
-    mut new_colliders: Query<
-        (
+    mut colliders: ParamSet<(
+        // any entity with a mesh collider that we're not already using and have not failed to build, or where the mesh collider has changed
+        Query<
             Entity,
-            Mut<MeshCollider<T>>,
-            &ContainerEntity,
-            &GlobalTransform,
-            Option<&HasCollider<T>>,
-        ),
-        Or<(Changed<MeshCollider<T>>, Without<HasCollider<T>>)>,
+            (
+                With<MeshCollider<T>>,
+                Or<(
+                    Changed<MeshCollider<T>>,
+                    (Without<HasCollider<T>>, Without<ColliderBuildFailed<T>>),
+                )>,
+            ),
+        >,
+        // those, and the ones whose build failed once an asset they hold has loaded or changed
+        Query<ColliderDefinition<T>>,
+    )>,
+    failed_builds: Query<(Entity, &ColliderBuildFailed<T>), With<MeshCollider<T>>>,
+    failed_without_definition: Query<
+        Entity,
+        (With<ColliderBuildFailed<T>>, Without<MeshCollider<T>>),
     >,
+    mut gltf_events: EventReader<AssetEvent<Gltf>>,
+    mut mesh_events: EventReader<AssetEvent<Mesh>>,
     // remove colliders
     // any entities with a live collider handle that don't have a mesh collider
     colliders_without_source: Query<
@@ -2189,11 +2361,43 @@ pub(crate) fn update_colliders<T: ColliderType>(
 ) {
     gltf_mesh_resolver.begin_frame();
 
+    for ent in failed_without_definition.iter() {
+        commands.entity(ent).try_remove::<ColliderBuildFailed<T>>();
+    }
+
+    let mut pending: Vec<Entity> = colliders.p0().iter().collect();
+    if failed_builds.is_empty() {
+        gltf_events.clear();
+        mesh_events.clear();
+    } else {
+        let gltfs = AssetChanges::read(&mut gltf_events);
+        let meshes = AssetChanges::read(&mut mesh_events);
+        if !gltfs.is_empty() || !meshes.is_empty() {
+            for (ent, failed) in failed_builds.iter() {
+                if failed.awaits_any_of(&gltfs, &meshes) && !colliders.p0().contains(ent) {
+                    pending.push(ent);
+                }
+            }
+        }
+    }
+
     // add colliders
     // any entity with a mesh collider that we're not using, or where the mesh collider has changed
-    for (ent, mut collider_def, container, global_transform, has_collider) in
-        new_colliders.iter_mut()
+    let mut definitions = colliders.p1();
+    let mut definitions = definitions.iter_many_mut(&pending);
+    while let Some((
+        ent,
+        mut collider_def,
+        container,
+        global_transform,
+        has_collider,
+        build_failed,
+    )) = definitions.fetch_next()
     {
+        // the definition or an asset changed; a build that fails again marks it again below
+        if build_failed {
+            commands.entity(ent).try_remove::<ColliderBuildFailed<T>>();
+        }
         // still unmatched by `Without<HasCollider>`, so it comes back next frame
         if waits_for_reveal(
             ent,
@@ -2219,25 +2423,17 @@ pub(crate) fn update_colliders<T: ColliderType>(
                     ..Default::default()
                 }
                 .into();
-                let Some(VertexAttributeValues::Float32x3(positions)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-                else {
-                    warn!("cylinder collider mesh has no positions; skipping");
-                    continue;
-                };
                 // scene-set radii can be degenerate (e.g. both zero → collinear points);
                 // parry returns None rather than a hull. Skip instead of panicking the
                 // whole engine (which would take down every co-tenant scene).
-                let Some(builder) = ColliderBuilder::convex_hull(
-                    &positions
-                        .iter()
-                        .map(|p| Point::from([p[0] as f64, p[1] as f64, p[2] as f64]))
-                        .collect::<Vec<_>>(),
-                ) else {
+                let Some(hull) = mesh_to_convex_hull(&mesh) else {
                     warn!("degenerate cylinder collider (convex hull failed); skipping");
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(None, None));
                     continue;
                 };
-                builder
+                ColliderBuilder::new(hull)
             }
             MeshColliderShape::Plane => ColliderBuilder::cuboid(0.5, 0.5, 0.005),
             MeshColliderShape::Sphere => ColliderBuilder::ball(0.5),
@@ -2248,6 +2444,13 @@ pub(crate) fn update_colliders<T: ColliderType>(
                     shapes.unscaled_shape(h_mesh.id(), &meshes)
                 }) else {
                     warn!("mesh for a collider is gone or has no main-world data; skipping");
+                    let mesh = HeldAsset {
+                        handle: h_mesh.clone(),
+                        loaded: meshes.contains(h_mesh),
+                    };
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(None, Some(mesh)));
                     continue;
                 };
                 ColliderBuilder::new(shape)
@@ -2256,15 +2459,43 @@ pub(crate) fn update_colliders<T: ColliderType>(
                 let Ok((Some(scene), _)) = scene_data.get(container.root) else {
                     continue;
                 };
-                let Ok(Some(h_mesh)) = gltf_mesh_resolver.resolve_mesh(gltf_src, &scene.hash, name)
-                else {
-                    continue;
+                let (mesh, gltf) =
+                    gltf_mesh_resolver.resolve_mesh_and_gltf(gltf_src, &scene.hash, name);
+                let gltf = gltf.map(|(handle, loaded)| HeldAsset { handle, loaded });
+                let h_mesh = match mesh {
+                    Ok(Some((h_mesh, _))) => h_mesh,
+                    // still loading
+                    Ok(None) => continue,
+                    Err(e) => {
+                        // a failed load the resolver warned
+                        if gltf.as_ref().is_some_and(|gltf| gltf.loaded) {
+                            warn!("{e}");
+                        }
+                        commands
+                            .entity(ent)
+                            .try_insert(ColliderBuildFailed::<T>::new(gltf, None));
+                        continue;
+                    }
                 };
                 let Some(mesh) = meshes.get(&h_mesh) else {
+                    let mesh = HeldAsset {
+                        handle: h_mesh,
+                        loaded: false,
+                    };
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(gltf, Some(mesh)));
                     continue;
                 };
                 let Some(shape) = mesh_to_parry_shape(mesh) else {
                     warn!("gltf collider mesh has no usable positions; skipping");
+                    let mesh = HeldAsset {
+                        handle: h_mesh,
+                        loaded: true,
+                    };
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(gltf, Some(mesh)));
                     continue;
                 };
                 ColliderBuilder::new(shape)
@@ -2419,6 +2650,46 @@ fn propagate_disabled<T: ColliderType>(
     }
 }
 
+/// Moves an avatar's capsule from `position` at `velocity` for `time` seconds through the
+/// colliders of every scene it touches, colliding and sliding. Each sweep stops at the nearest
+/// contact, steps [`PLAYER_COLLIDER_OVERLAP`] off it along its normal and goes on, for the time
+/// left, with its velocity less the part that runs into the surface. `left_out` names the
+/// colliders of a scene the sweeps ignore. Returns where the capsule ends, the velocity it ends
+/// with and the sweeps it took.
+pub fn slide_avatar<'a>(
+    scenes: &mut Query<(Entity, &mut SceneColliderData)>,
+    mut position: DVec3,
+    mut velocity: DVec3,
+    mut time: f64,
+    left_out: impl Fn(Entity) -> HashSet<&'a ColliderId>,
+) -> (DVec3, DVec3, u32) {
+    let mut sweeps = 0;
+    while sweeps < 60 && time > 1e-10 {
+        sweeps += 1;
+        let mut step_time = time;
+        let mut contact_normal = DVec3::ZERO;
+        for (scene, mut collider_data) in scenes.iter_mut() {
+            if let Some(hit) = collider_data.cast_avatar_nearest_in_scene(
+                position,
+                velocity,
+                step_time,
+                ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK,
+                false,
+                false,
+                left_out(scene),
+                -PLAYER_COLLIDER_OVERLAP,
+            ) {
+                step_time = hit.toi as f64;
+                contact_normal = hit.normal.as_dvec3();
+            }
+        }
+        position += velocity * step_time + contact_normal * PLAYER_COLLIDER_OVERLAP as f64;
+        velocity -= velocity.dot(contact_normal).min(0.0) * contact_normal;
+        time -= step_time;
+    }
+    (position, velocity, sweeps)
+}
+
 #[derive(Component)]
 pub struct PreviousColliderTransform {
     pub prev_transform: GlobalTransform,
@@ -2507,7 +2778,7 @@ fn render_debug_colliders<T: ColliderType>(
     mut debug_materials: Local<Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
     mut gltf_resolver: GltfMeshResolver,
     scenes: Query<&RendererSceneContext>,
-    mut skinned_copies: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
+    mut debug_copies: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
 ) {
     gltf_resolver.begin_frame();
 
@@ -2518,7 +2789,7 @@ fn render_debug_colliders<T: ColliderType>(
             };
         }
         if debug.0 == 0 {
-            skinned_copies.clear();
+            debug_copies.clear();
         }
         return;
     }
@@ -2596,22 +2867,8 @@ fn render_debug_colliders<T: ColliderType>(
                 })),
                 MeshColliderShape::Plane => meshes.add(Rectangle::default().mesh()),
                 MeshColliderShape::Sphere => meshes.add(Sphere::default().mesh().uv(36, 18)),
-                // bevy crashes drawing a mesh with joints and weights but no skin, so a skinned
-                // mesh's collider draws a copy without them, shared by its instances
                 MeshColliderShape::Shape(_, h_mesh) => {
-                    if let Some(copy) = skinned_copies.get(&h_mesh.id()) {
-                        copy.clone()
-                    } else if let Some(copy) = meshes
-                        .get(h_mesh)
-                        .filter(|mesh| mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some())
-                        .map(skinned_debug_copy)
-                    {
-                        let copy = meshes.add(copy);
-                        skinned_copies.insert(h_mesh.id(), copy.clone());
-                        copy
-                    } else {
-                        h_mesh.clone()
-                    }
+                    drawable_debug_mesh(h_mesh, &mut debug_copies, &mut meshes)
                 }
                 MeshColliderShape::GltfShape { gltf_src, name } => {
                     let Ok(scene) = scenes.get(container.root) else {
@@ -2621,7 +2878,7 @@ fn render_debug_colliders<T: ColliderType>(
                     else {
                         continue;
                     };
-                    h_mesh
+                    drawable_debug_mesh(&h_mesh, &mut debug_copies, &mut meshes)
                 }
             };
 
@@ -2653,8 +2910,33 @@ fn render_debug_colliders<T: ColliderType>(
     }
 }
 
-/// A copy of a skinned mesh without its joints and weights, for the collider debug view.
-fn skinned_debug_copy(mesh_data: &Mesh) -> Mesh {
+/// The mesh the collider debug view draws for a glTF mesh. One with joints or morph targets
+/// cannot be drawn without a skin or morph weights: its colliders draw a copy without them, which
+/// they share through `copies`.
+fn drawable_debug_mesh(
+    h_mesh: &Handle<Mesh>,
+    copies: &mut HashMap<AssetId<Mesh>, Handle<Mesh>>,
+    meshes: &mut Assets<Mesh>,
+) -> Handle<Mesh> {
+    if let Some(copy) = copies.get(&h_mesh.id()) {
+        return copy.clone();
+    }
+    let Some(copy) = meshes
+        .get(h_mesh)
+        .filter(|mesh| {
+            mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some() || mesh.has_morph_targets()
+        })
+        .map(static_copy)
+    else {
+        return h_mesh.clone();
+    };
+    let copy = meshes.add(copy);
+    copies.insert(h_mesh.id(), copy.clone());
+    copy
+}
+
+/// A copy of a mesh without its joints, weights and morph targets.
+fn static_copy(mesh_data: &Mesh) -> Mesh {
     let mut new_mesh = Mesh::new(
         mesh_data.primitive_topology(),
         RenderAssetUsages::RENDER_WORLD,
@@ -2697,6 +2979,8 @@ fn waits_for_reveal(
 mod bounds_tests;
 #[cfg(test)]
 pub(crate) use bounds_tests::regions as regions_of_parcels;
+#[cfg(test)]
+pub(crate) mod build_retry_tests;
 #[cfg(test)]
 mod camera_tests;
 #[cfg(test)]

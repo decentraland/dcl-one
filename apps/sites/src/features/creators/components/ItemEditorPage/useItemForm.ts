@@ -15,6 +15,7 @@ const EMPTY_DRAFT: ItemDraft = {
   loop: false,
   blockVrmExport: false,
   outlineCompatible: true,
+  useVertexColor: false,
   thumbnail: null,
   video: null,
   mappings: null

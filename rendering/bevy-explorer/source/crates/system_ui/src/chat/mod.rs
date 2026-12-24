@@ -770,6 +770,9 @@ pub(crate) fn select_chat_tab(
 }
 
 fn pipe_chats_to_scene(
+    mut commands: Commands,
+    refusal: Option<Res<ipfs::BootWorldRefusal>>,
+    native: Res<NativeUi>,
     mut chat_events: EventReader<ChatEvent>,
     #[cfg(feature = "livekit")] mut dms: EventReader<comms::private_chat::PrivateChatReceived>,
     #[cfg(feature = "livekit")] mut community_chats: EventReader<
@@ -804,6 +807,13 @@ fn pipe_chats_to_scene(
         }
     }));
     senders.retain(|s| !s.is_closed());
+
+    // On a cold launch a console line can expire before the first chat stream.
+    // Report once through the usual system chat path when it has a reader.
+    if let Some(reason) = refusal.filter(|_| native.chat || !senders.is_empty()) {
+        commands.send_event(PrintConsoleLine::new(reason.0.clone()));
+        commands.remove_resource::<ipfs::BootWorldRefusal>();
+    }
 
     for chat_event in chat_events.read().filter(|ce| {
         !chat_marker_things::ALL
@@ -1075,6 +1085,52 @@ fn react(mut input: ConsoleCommand<ReactCommand>, mut events: EventWriter<System
             participated: None,
         });
         input.reply_ok("");
+    }
+}
+
+#[cfg(all(test, not(feature = "livekit")))]
+#[test]
+fn a_boot_refusal_waits_for_chat_and_prints_once() {
+    for native in [true, false] {
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .add_event::<ChatEvent>()
+            .add_event::<PrintConsoleLine>()
+            .add_event::<ChatBubbleRequest>()
+            .insert_resource(NativeUi {
+                login: false,
+                chat: native,
+                loading_scene: false,
+            })
+            .insert_resource(ipfs::BootWorldRefusal("no access".to_owned()))
+            .add_systems(Update, pipe_chats_to_scene);
+        let (sender, _receiver) = RpcStreamSender::<ChatMessage>::channel();
+        if !native {
+            let (closed, receiver) = RpcStreamSender::<ChatMessage>::channel();
+            drop(receiver);
+            app.world_mut().send_event(SystemApi::GetChatStream(closed));
+            for _ in 0..4 {
+                app.update();
+                assert!(app
+                    .world()
+                    .resource::<Events<PrintConsoleLine>>()
+                    .is_empty());
+            }
+            app.world_mut().send_event(SystemApi::GetChatStream(sender));
+        }
+        app.update();
+        let lines: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Events<PrintConsoleLine>>()
+            .drain()
+            .map(|event| event.line.to_string())
+            .collect();
+        assert_eq!(lines, ["no access"]);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<Events<PrintConsoleLine>>()
+            .is_empty());
     }
 }
 

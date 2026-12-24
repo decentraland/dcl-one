@@ -24,6 +24,7 @@ use super::wire::{
     GasEstimate,
 };
 use super::{SharedState, calls, error, verify};
+use crate::checkout::trade::{TradeAssetIn, TradeIn};
 use crate::rentals::calls as rentals_calls;
 use crate::types::{AssetId, EvmAddress, TokenRef};
 
@@ -68,6 +69,22 @@ fn token_of(asset: Option<AssetId>) -> Result<(AssetId, U256), Response> {
             "the action names a minted token, not an item",
         )),
     }
+}
+
+/// The token a stored bid asks its seller for. A bid is accepted only as one
+/// asset for one: the ownership check and the approval then cover all the
+/// seller gives. One priced in USD-pegged MANA is refused, as a new one is
+/// (`listings::validate_structure`); its signer can still cancel it.
+fn bid_token(trade: &TradeIn) -> Result<&TradeAssetIn, &'static str> {
+    let (paid, wanted) = calls::bid_legs(trade)
+        .ok_or("the bid does not carry exactly one sent and one received asset")?;
+    if paid.asset_type == i64::from(crate::types::ASSET_TYPE_USD_PEGGED_MANA) {
+        return Err("the bid is priced in US dollars, not in MANA");
+    }
+    if wanted.asset_type != 3 {
+        return Err("the bid asks for no token");
+    }
+    Ok(wanted)
 }
 
 async fn build(
@@ -126,11 +143,7 @@ async fn build(
                         trade.trade_type
                     )));
                 }
-                let wanted = trade
-                    .received
-                    .iter()
-                    .find(|a| a.asset_type == 3)
-                    .ok_or_else(|| bad("the bid asks for no token".into()))?;
+                let wanted = bid_token(&trade).map_err(|why| bad(why.into()))?;
                 let contract: Address = wanted
                     .contract_address
                     .trim()
@@ -142,6 +155,7 @@ async fn build(
                     .and_then(|t| U256::from_str_radix(t.trim(), 10).ok())
                     .ok_or_else(|| bad("the bid names no token id".into()))?;
                 checks.push(owner_check(reader, contract, token_id, actor).await);
+                checks.push(verify::paid_in_mana_check(&trade, chain));
                 if let Some(net) = chain.net {
                     let chain_id = crate::types::chain_id_column(chain.chain_id.0)
                         .map_err(|e| bad(e.to_string()))?;
@@ -528,5 +542,78 @@ mod marketplace_tests {
         let refused = marketplace_refusal(&ActionKind::AcceptBid, &market).expect("refused");
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         assert!(marketplace_refusal(&ActionKind::CancelTrade, &market).is_none());
+    }
+
+    fn bid() -> TradeIn {
+        let mut json: serde_json::Value = serde_json::from_str(
+            &crate::market::listings::test_support::trade_json_on("0x1", "0x00", 137),
+        )
+        .unwrap();
+        json["id"] = json!("t");
+        let mut bid: TradeIn = serde_json::from_value(json).unwrap();
+        bid.trade_type = "bid".into();
+        std::mem::swap(&mut bid.sent, &mut bid.received);
+        bid
+    }
+
+    #[test]
+    fn accept_bid_refuses_trade_with_more_than_one_received_asset() {
+        let bid = bid();
+        assert_eq!(bid_token(&bid).unwrap().token_id.as_deref(), Some("42"));
+        let mut two_received = bid.clone();
+        let mut second = two_received.received[0].clone();
+        second.token_id = Some("43".into());
+        two_received.received.push(second);
+        assert!(bid_token(&two_received).is_err());
+        let mut two_sent = bid.clone();
+        two_sent.sent.push(two_sent.sent[0].clone());
+        assert!(bid_token(&two_sent).is_err());
+        let mut for_an_item = bid;
+        for_an_item.received[0].asset_type = 4;
+        assert_eq!(
+            bid_token(&for_an_item).err(),
+            Some("the bid asks for no token")
+        );
+    }
+
+    #[test]
+    fn accept_bid_refuses_a_stored_bid_in_dollars_and_takes_the_same_one_in_mana() {
+        let chain = crate::mana::venues::Book::production(|_| None)
+            .chain(crate::types::ChainId::POLYGON)
+            .unwrap()
+            .clone();
+        let bid = bid();
+        assert!(bid_token(&bid).is_ok());
+        assert!(verify::executable(&[verify::paid_in_mana_check(
+            &bid, &chain
+        )]));
+        for contract in [
+            bid.sent[0].contract_address.clone(),
+            crate::market::listings::test_support::NOT_MANA.into(),
+        ] {
+            let mut dollars = bid.clone();
+            dollars.sent[0].asset_type = 2;
+            dollars.sent[0].contract_address = contract;
+            assert_eq!(
+                bid_token(&dollars).err(),
+                Some("the bid is priced in US dollars, not in MANA")
+            );
+        }
+    }
+
+    #[test]
+    fn accept_bid_refuses_a_stored_bid_paid_in_a_non_mana_erc20() {
+        let chain = crate::mana::venues::Book::production(|_| None)
+            .chain(crate::types::ChainId::POLYGON)
+            .unwrap()
+            .clone();
+        let bid = bid();
+        let paid = verify::paid_in_mana_check(&bid, &chain);
+        assert_eq!((paid.name, paid.ok), ("receivesMana", Some(true)));
+        let mut foreign = bid;
+        foreign.sent[0].contract_address = crate::market::listings::test_support::NOT_MANA.into();
+        let checks = [verify::paid_in_mana_check(&foreign, &chain)];
+        assert_eq!(checks[0].ok, Some(false));
+        assert!(!verify::executable(&checks));
     }
 }

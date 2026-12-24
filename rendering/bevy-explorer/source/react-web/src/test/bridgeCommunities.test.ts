@@ -7,8 +7,10 @@ import type { CommunityDetailMessage, CommunityMembersMessage, CommunityPlaceOpt
 
 let player: { userId: string; isGuest: boolean } | null = null
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player }))
-const { signed, getCompactProfiles, serviceBase, setCommunityChannels } = vi.hoisted(() => ({
+const { signed, getCompactProfiles, serviceBase, setCommunityChannels, reading } = vi.hoisted(() => ({
   signed: vi.fn(),
+  // the population state the places service's answers carry (its header, read by the real helper in production)
+  reading: { population: null as string | null },
   setCommunityChannels: vi.fn(),
   getCompactProfiles: vi.fn(),
   serviceBase: vi.fn(async (name: string) => `https://${name}.example`)
@@ -16,6 +18,7 @@ const { signed, getCompactProfiles, serviceBase, setCommunityChannels } = vi.hoi
 vi.mock('../../bridge-scene/src/http', () => ({
   serviceBase,
   signed,
+  signedWithState: async (...args: unknown[]) => ({ data: await signed(...args), population: reading.population }),
   getJson: vi.fn(async () => undefined),
   signedForm: vi.fn(),
   dataUrlBytes: vi.fn(),
@@ -172,6 +175,10 @@ describe('bridge community place options', () => {
 })
 
 describe('bridge community card places', () => {
+  beforeEach(() => {
+    reading.population = null
+  })
+
   const cardPlaces = 'https://socialApi.example/v1/communities/c1/places'
 
   it("reads each place from the places service, marks the user's own and names a World", async () => {
@@ -185,6 +192,18 @@ describe('bridge community card places', () => {
   })
 
   // The card's JUMP IN and Place Detail read `world` and `positions`; a row without them still reads right.
+  it('leaves a place count unknown when the places service says the population is unavailable', async () => {
+    serve({ [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }] }, [`POST ${DESTINATIONS}`]: [{ ...land, user_count: 0 }] })
+    reading.population = 'unavailable'
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    expect(detail(h.sent)?.places[0]?.detail?.user_count).toBeNull()
+    reading.population = 'fresh'
+    const again = fakeCtx()
+    await again.req({ kind: 'getCommunityDetail', id: 'c1' })
+    expect(detail(again.sent)?.places[0]?.detail?.user_count).toBe(0)
+  })
+
   it('reads a World from its name and the parcels from the base position when the row leaves them out', async () => {
     serve({ [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }, { id: 'world-1' }] }, [`POST ${DESTINATIONS}`]: [land, world] })
     const h = fakeCtx()
@@ -194,26 +213,82 @@ describe('bridge community card places', () => {
     expect(mansion).toMatchObject({ world: true, world_name: 'me.dcl.eth' })
   })
 
-  // As unity-explorer's card: the photos taken in the community's places, one signed POST.
-  it("reads the photos taken in the community's places", async () => {
-    const photos = 'https://cameraReel.example/api/places/images?limit=30&offset=0'
-    serve({
-      [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }, { id: 'world-1' }] },
-      [`POST ${DESTINATIONS}`]: [land, world],
-      [`POST ${photos}`]: { images: [{ id: 'ph1', url: 'https://img/1.png', thumbnailUrl: 'https://img/1-t.png' }, { id: 'ph2' }] }
-    })
-    const h = fakeCtx()
-    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
-    expect(signed).toHaveBeenCalledWith(photos, 'POST', { placesIds: ['land-1', 'world-1'] })
-    expect(detail(h.sent)?.photos).toEqual([{ id: 'ph1', url: 'https://img/1.png', thumbnail: 'https://img/1-t.png' }])
-  })
+  // The Photos tab: the public photos taken at the community's places, a page at a time.
+  const photosUrl = (limit: number, offset: number): string => `https://cameraReel.example/api/places/images?limit=${limit}&offset=${offset}`
+  const photosOf = (sent: SceneToPage[]) => sent.find((m) => m.kind === 'communityPhotos')
 
-  it('reads no photos for a community with no places', async () => {
-    serve({ [`GET ${cardPlaces}`]: { results: [] } })
+  it('carries no photos in the detail, and reads none with it', async () => {
+    serve({ [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }] }, [`POST ${DESTINATIONS}`]: [land] })
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityDetail', id: 'c1' })
     expect(signed.mock.calls.some(([url]) => String(url).includes('cameraReel'))).toBe(false)
-    expect(detail(h.sent)?.photos).toEqual([])
+    expect(detail(h.sent)).not.toHaveProperty('photos')
+  })
+
+  it("reads a page of the photos taken in the places the card's detail listed", async () => {
+    serve({
+      [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }, { id: 'world-1' }] },
+      [`POST ${DESTINATIONS}`]: [land, world],
+      [`POST ${photosUrl(15, 30)}`]: {
+        images: [{ id: 'ph1', url: 'https://img/1.png', thumbnailUrl: 'https://img/1-t.png', dateTime: '1700000000', isPublic: true, placeId: 'land-1' }, { id: 'ph2' }],
+        maxImages: 47
+      }
+    })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    await h.req({ kind: 'getCommunityPhotos', id: 'c1', offset: 30, limit: 15 })
+    expect(signed).toHaveBeenCalledWith(photosUrl(15, 30), 'POST', { placesIds: ['land-1', 'world-1'] })
+    // the places were read once, with the detail
+    expect(signed.mock.calls.filter(([url]) => String(url).startsWith(cardPlaces))).toHaveLength(1)
+    // as the gallery lists a photo, the one without a url left out; the count is the answer's
+    expect(photosOf(h.sent)).toEqual({
+      kind: 'communityPhotos',
+      id: 'c1',
+      offset: 30,
+      photos: [{ id: 'ph1', url: 'https://img/1.png', thumbnailUrl: 'https://img/1-t.png', dateTime: '1700000000', isPublic: true }],
+      total: 47
+    })
+  })
+
+  it("reads the community's place ids itself when another community's card was read last", async () => {
+    const otherPlaces = 'https://socialApi.example/v1/communities/c2/places'
+    serve({
+      [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }] },
+      [`POST ${DESTINATIONS}`]: [land],
+      [`GET ${otherPlaces}?limit=100&offset=0`]: { results: [{ id: 'world-9' }], total: 1 },
+      [`POST ${photosUrl(15, 0)}`]: { images: [], maxImages: 0 }
+    })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    await h.req({ kind: 'getCommunityPhotos', id: 'c2', offset: 0, limit: 15 })
+    expect(signed).toHaveBeenCalledWith(photosUrl(15, 0), 'POST', { placesIds: ['world-9'] })
+    expect(photosOf(h.sent)).toEqual({ kind: 'communityPhotos', id: 'c2', offset: 0, photos: [], total: 0 })
+  })
+
+  it('asks the camera reel for nothing when the community has no places', async () => {
+    serve({ [`GET ${cardPlaces}`]: { results: [] } })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    await h.req({ kind: 'getCommunityPhotos', id: 'c1', offset: 0, limit: 15 })
+    expect(signed.mock.calls.some(([url]) => String(url).includes('cameraReel'))).toBe(false)
+    expect(photosOf(h.sent)).toEqual({ kind: 'communityPhotos', id: 'c1', offset: 0, photos: [], total: 0 })
+  })
+
+  it('asks for at most 100 photos, the most the camera reel answers', async () => {
+    serve({ [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }] }, [`POST ${DESTINATIONS}`]: [land], [`POST ${photosUrl(100, 0)}`]: { images: [], maxImages: 0 } })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    await h.req({ kind: 'getCommunityPhotos', id: 'c1', offset: 0, limit: 500 })
+    expect(signed).toHaveBeenCalledWith(photosUrl(100, 0), 'POST', { placesIds: ['land-1'] })
+  })
+
+  it('answers a failed photos read as failed, not as no photos', async () => {
+    serve({ [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }] }, [`POST ${DESTINATIONS}`]: [land] })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    await h.req({ kind: 'getCommunityPhotos', id: 'c1', offset: 0, limit: 15 })
+    expect(photosOf(h.sent)).toEqual({ kind: 'communityPhotos', id: 'c1', offset: 0, photos: [], total: 0, failed: true })
+    expect(logged()).toEqual(['[communities] photos failed'])
   })
 
   it("falls back to the social service's rows when the places service fails", async () => {
@@ -224,6 +299,32 @@ describe('bridge community card places', () => {
     expect(logged()).toEqual(['[communities] places details failed'])
   })
 
+  // A places read that failed is named, so the card offers to read again instead of showing none.
+  describe('places that could not be read', () => {
+    it('says nothing failed when they were read, none too', async () => {
+      serve({ [`GET ${cardPlaces}`]: { results: [] } })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [] })
+    })
+
+    it('answers failed when the places cannot be read', async () => {
+      serve({ [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+      expect(logged()).toEqual(['[communities] places failed'])
+    })
+
+    it('answers failed when the read fails as a whole', async () => {
+      serviceBase.mockRejectedValueOnce(new Error('no realm'))
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+      expect(logged()).toEqual(['[communities] places failed'])
+    })
+  })
+
   it('deletes a place, then sends the card its places again', async () => {
     serve({ ['DELETE https://socialApi.example/v1/communities/c1/places/land-1']: undefined, [`GET ${cardPlaces}`]: { results: [] } })
     const h = fakeCtx()
@@ -231,6 +332,24 @@ describe('bridge community card places', () => {
     expect(signed).toHaveBeenCalledWith('https://socialApi.example/v1/communities/c1/places/land-1', 'DELETE')
     expect(detail(h.sent)?.id).toBe('c1')
     expect(h.sent.some((s) => s.kind === 'communityActionFailed')).toBe(false)
+  })
+
+  it('names a failed read after a delete, so the card offers to read again', async () => {
+    serve({ ['DELETE https://socialApi.example/v1/communities/c1/places/land-1']: undefined, [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+    const h = fakeCtx()
+    await h.req({ kind: 'removeCommunityPlace', id: 'c1', placeId: 'land-1' })
+    expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+    expect(h.sent.some((s) => s.kind === 'communityActionFailed')).toBe(false)
+    expect(logged()).toEqual(['[communities] detail after remove place failed'])
+  })
+
+  it('names a failed read after an update that set the places', async () => {
+    serve({ [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+    const h = fakeCtx()
+    await h.req({ kind: 'updateCommunity', id: 'c1', placeIds: ['land-1'] })
+    expect(h.sent).toContainEqual({ kind: 'communitySaveResult', mode: 'update', id: 'c1' })
+    expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+    expect(logged()).toContain('[communities] detail after update failed')
   })
 
   it('says on the card when the delete fails', async () => {
@@ -979,5 +1098,58 @@ describe('bridge community notifications', () => {
       { kind: 'communityNotifications', id: 'c1', subscribed: false }
     ])
     expect(logged()).toEqual(['[communities] unsubscribeNotifications failed', '[communities] subscribeNotifications failed'])
+  })
+})
+
+describe('bridge community events', () => {
+  const read = (offset: number): string => `GET https://events.example/api/events?community_id=c1&limit=20&offset=${offset}&with_connected_users=true`
+  const events = (sent: SceneToPage[]) => sent.filter((m): m is Extract<SceneToPage, { kind: 'communityEvents' }> => m.kind === 'communityEvents').at(-1)
+
+  it('reads a page signed, with who is there, and sends each event whole with the count', async () => {
+    serve({
+      [read(0)]: {
+        events: [{ id: 'e1', name: 'Open Mic', live: true, attending: true, total_attendees: 4, x: 5, y: 6, connected_addresses: ['0xa'], community_id: 'c1', place_id: 'p1', next_start_at: '2026-01-01T10:00:00.000Z' }, { id: 'e2' }],
+        total: 23
+      }
+    })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityEvents', id: 'c1', page: 1 })
+    expect(events(h.sent)).toMatchObject({ id: 'c1', page: 1, total: 23 })
+    expect(events(h.sent)?.failed).toBeUndefined()
+    expect(events(h.sent)?.events[0]).toMatchObject({ id: 'e1', name: 'Open Mic', live: true, attending: true, total_attendees: 4, x: 5, y: 6, connected_addresses: ['0xa'], community_id: 'c1', place_id: 'p1', next_start_at: '2026-01-01T10:00:00.000Z' })
+    expect(events(h.sent)?.events[1]).toMatchObject({ id: 'e2', name: '', live: false, attending: false, connected_addresses: [], recurrent_dates: [] })
+  })
+
+  it('reads a later page from its offset', async () => {
+    serve({ [read(20)]: { events: [{ id: 'e21' }], total: 21 } })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityEvents', id: 'c1', page: 2 })
+    expect(events(h.sent)).toMatchObject({ page: 2, total: 21, events: [{ id: 'e21' }] })
+  })
+
+  it('keeps the community id to one query value', async () => {
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityEvents', id: 'a&b/c', page: 1 })
+    expect(signed).toHaveBeenCalledWith('https://events.example/api/events?community_id=a%26b%2Fc&limit=20&offset=0&with_connected_users=true')
+    // the stub answers nothing, which is a failed read
+    expect(logged()).toEqual(['[communities] events failed'])
+  })
+
+  it('answers a failed read, or one with no list, as failed', async () => {
+    serve({ [read(0)]: new Error('HTTP 502') })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityEvents', id: 'c1', page: 1 })
+    expect(events(h.sent)).toEqual({ kind: 'communityEvents', id: 'c1', page: 1, events: [], total: 0, failed: true })
+    serve({ [read(0)]: [] })
+    await h.req({ kind: 'getCommunityEvents', id: 'c1', page: 1 })
+    expect(h.sent.filter((m) => m.kind === 'communityEvents')).toHaveLength(2)
+    expect(events(h.sent)?.failed).toBe(true)
+    expect(logged()).toEqual(['[communities] events failed', '[communities] events failed'])
+  })
+
+  it('reads no events with the rest of the card', async () => {
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    expect(signed.mock.calls.some(([url]) => String(url).includes('events.example'))).toBe(false)
   })
 })

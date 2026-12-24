@@ -25,9 +25,9 @@ tables it leaves to the node. `blobs` copies the blobs of the sources it knows
 that fills the same records.
 
 Known limitations after a cutover: MANA-denominated credits stay spendable
-on-chain until they expire but are in no node balance, and credits from Apple
-in-app purchases cannot be clawed back by a later Apple refund
-(`sources/credits-server/MAPPING.md`).
+on-chain until they expire but are in no node balance, and MANA credits from
+Apple in-app purchases cannot be clawed back by a later Apple refund (USD ones
+are charged back, `sources/credits-server/MAPPING.md`).
 
 ## Before a cutover run
 
@@ -85,7 +85,11 @@ in-app purchases cannot be clawed back by a later Apple refund
   when the upstream badge processor stops, and seed the processor's cursors at
   that boundary before enabling it (`sources/badges/cutover_positions.sql`,
   `sources/badges/cutover.sql`; [Processor cutover](sources/badges/MAPPING.md#processor-cutover)).
-- **Badge art.** The node embeds the art of its seed badges only. After
+- **Badge art.** The node serves `/badges/assets` from `BADGES_ASSETS_DIR`.
+  No art is embedded. Without that setting, catalog links keep using the upstream CDN.
+  An explicit `BADGES_PUBLIC_ASSET_BASE_URL` overrides both. Populate and verify the
+  directory on every replica before switching the server and processor together.
+  Badge grants persist the image URL in notification metadata. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
   `--from-dir`, a local copy laid out by path) into the node's badge art
@@ -103,20 +107,16 @@ in-app purchases cannot be clawed back by a later Apple refund
 - **Event posters.** After `run events`, `migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"`
   reads each poster the node's events name (`/poster[-vertical]/<file>`) from upstream's bucket
   (`https://events-assets-099ac00.decentraland.org/`, or `--from-url`, or `--from-dir` laid out
-  by path) into the store and indexes it in `explore.poster`. The node's poster read-through
-  stops with `EVENTS_MIRROR_UPSTREAM`, so run it before events API traffic switches to the node,
+  by path) into the store and indexes it in `explore.poster`. Set `EVENTS_POSTER_UPSTREAM_URL` to an empty
+  value to disable the fallback. Run the copy before switching API traffic,
   then `blobs events --verify` (`services/catalyst/docs/events.md`, "Cutover by import";
   `sources/events/MAPPING.md`).
 - **Badge schema.** The badges steps need the badge catalog schema
   (publication columns, `criteria_steps`, the progress document,
   `social.presence_badges`) and stop without it.
-- **Mirrors off.** Turn off the node's mirrors of a migrated service
-  (`PLACES_MIRROR_UPSTREAM`, `EVENTS_MIRROR_UPSTREAM`,
-  `COMMUNITIES_MIRROR_UPSTREAM`, `WORLDS_MIRROR_UPSTREAM`, ...) before its
-  import, or the next mirror pass turns imported rows back into mirrored ones.
-  The per-source `MAPPING.md` says which mirror applies. The events import is
-  the exception: the mirror never overwrites the imported (local) rows, so it
-  can stay on while the import repeats, and goes off at cutover
+- **Scheduled imports.** Stop older replicas that still mirror places, worlds,
+  events or communities before migrating. Current servers do not schedule
+  these imports. Keep manual imports separate from the migration
   (`services/catalyst/docs/events.md`, "Cutover by import").
 - **Freeze writers and scheduled jobs before the authoritative snapshot.**
   Re-runs do not see upstream deletes (except the `whole` reconcile steps a
@@ -184,6 +184,29 @@ in-app purchases cannot be clawed back by a later Apple refund
   `ADMIN_ADDRESSES` is the console's list, not this one.
 - **Same secrets.** Values the upstream encrypted (world env variables) are
   copied as ciphertext; the node must run with the upstream key.
+
+### Curated points of interest
+
+An upgraded node keeps the POIs from its last successful mirror pass as stored
+rows. For additional parcels, use a POI export or make a one-time `POST /pois`
+read from the source list. The response is a JSON object with a `data` array of
+parcel strings such as `"0,0"`. Select the parcels the destination should publish.
+
+Sign into the destination's operator console. With `OPS_WRITES_ENABLED` active,
+open **Explorer overlays** and use **Add POI** for each selected parcel. Use
+**Hide** to withdraw a stored POI. The corresponding authenticated writes are
+`POST /admin/api/places/poi-create` and `POST /admin/api/places/poi-delete`,
+each with a JSON `position` field.
+
+Verify the effective set with `POST /dcl-lists/pois` against the destination.
+An empty destination serves `{"data":[]}`. The next full Places derive pass or
+daily POI reconciliation removes stale `poi` tags from enabled, locally derived
+Genesis City places, including when the Lists mirror is disabled. The `lists`
+entry on `/mirrors` tracks banned-name refreshes. A refresh rejects an empty
+list or any name that is empty, has surrounding whitespace or contains Unicode
+control, format or default-ignorable characters. A rejected refresh leaves
+the previous list and local overrides in effect and records the failure in
+`lastError`. Scene deployments and files have their own migration steps.
 
 ## Usage
 
@@ -284,6 +307,20 @@ These explicit commands also accept `--dry-run`. Selecting a financial step
 automatically includes its guard first; guards check outstanding operations,
 but do not stop upstream writers. Explicit `run shop-server` includes its
 financial steps as well as its other data, so it is a cutover command too.
+
+If historical EXPIRED intents block Credits, follow the
+[expiry checks](sources/credits-server/MAPPING.md#verify-expired-usd-intents).
+Supply the frozen snapshot, a separate live read connection and the source RPC.
+For example, to check only the guard on Amoy, run
+
+```sh
+python3 tooling/migration/migrate.py run credits-server --step cutover_guard --dry-run --verify-credit-expiries 80002
+```
+
+Expect zero guard rows. Repeat the flag on the full dry run, the explicit
+Credits import and any resume. Use chain ID 137 for Polygon. The command
+checks the evidence again each time. Without the flag EXPIRED intents block
+as before. PENDING intents and payment blockers always stop the import.
 It requires `--storage-root` or `STORAGE_ROOT_FOLDER` (or the node's
 `--content-dir` / `STORAGE_CONTENT_DIR`) and checks pictures before any import
 step commits and again at the end. A missing or corrupt picture at the first
@@ -364,8 +401,11 @@ the extract's output columns with the manifest, and with `TARGET_DATABASE_URL`
 set it runs each load against an empty `stage` and rolls back.
 `tooling/tests/test_migration.py` does the latter against a fresh rendering of
 `schemas/`, so a schema change that breaks a mapping fails the tooling tests.
-Its database tests start a throwaway cluster with `initdb`, or use the server
-at `MIGRATION_TEST_SERVER_URL`. They create and drop databases there, under
+The content cases run separately in `tooling/tests/test_migration_content.py`.
+Run both suites from the repository root with
+`python3 tooling/run-unittest-parallel.py -s tooling/tests -p test_migration.py -p test_migration_content.py`.
+Each suite starts a throwaway cluster with `initdb` or uses the server at
+`MIGRATION_TEST_SERVER_URL`. The suites create and drop databases there, under
 per-run names they drop again afterwards; a server that is not local also
 needs `MIGRATION_TEST_SERVER_DISPOSABLE=1`. Under `CI` a missing `psql` or a
 `schemas/` that does not apply fails these tests instead of skipping them.

@@ -15,5 +15,6 @@
     "renaissance"
   ],
   "description": "An invisible item that plays a medieval‑style track suited for castles and towns.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

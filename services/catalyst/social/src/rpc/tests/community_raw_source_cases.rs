@@ -273,9 +273,7 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
             if scenario == "explicit-end-restart-keeps-other-alias" {
                 use crate::comms::interfaces::SocialDirectory;
                 let directory = crate::comms_directory::Directory::new(pool.clone());
-                directory
-                    .community_voice_room_closed(crate::CommunityId::from_uuid(cid))
-                    .await;
+                directory.community_voice_rooms_closed().await;
                 check_read(&ctx, case, "media-closed-before-poll").await;
                 let before = trace.len();
                 collect(&ctx, &mut watchers, "media-closed-before-poll", &mut trace).await;
@@ -510,13 +508,15 @@ async fn raw_start_preserves_source_metadata_and_online_audience_in_native_inbox
         Arc::new(FakeVoiceRooms::new(pool.clone())),
     );
     ctx.set_communities(state.clone());
-    ctx.topology()
-        .receive(&pulse_frame(vec![
+    ctx.topology().set_members_for_tests(
+        pulse_members(vec![
             caller.into(),
             member.into(),
             "0x5555555555555555555555555555555555555555".into(),
-        ]))
-        .unwrap();
+        ])
+        .iter()
+        .map(String::as_str),
+    );
     ops::start_community_voice_chat(&ctx, caller, raw, false)
         .await
         .unwrap();

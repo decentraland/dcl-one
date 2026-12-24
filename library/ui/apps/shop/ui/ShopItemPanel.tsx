@@ -5,14 +5,14 @@
 // A primary sale priced in credits is bought in-world; anything else (a resale, MANA only, not for
 // sale) is offered on the web Shop's item page.
 
+import { useState } from 'react'
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { GeneralClose, GeneralFavorites, GeneralFavoritesFilled, GeneralPolygonMana, MaskIcon, ShopDiscountBadge } from '@dcl/one-ui'
+import { GeneralClose, GeneralFavorites, GeneralFavoritesFilled, GeneralPolygonMana, MaskIcon, ShopDiscountBadge, pressedWith, type PressedWith } from '@dcl/one-ui'
 import hiddenIcon from '@hud/assets/backpack/icon-hidden.webp'
 import cartIcon from '../assets/cart.svg'
 import externalIcon from '../assets/external.svg'
 import { buyableInWorld, PriceTag } from './PriceTag'
-import { pressedWith, type PressedWith } from './pressedWith'
 import styles from './ShopItemPanel.module.css'
 
 /** A part the item hides on the avatar, as its chip shows it. */
@@ -136,7 +136,7 @@ export function ShopItemPanel({
         </span>
         {creator != null && (
           <span className={styles.creator}>
-            {creator.picture ? <img className={styles.face} src={creator.picture} alt="" /> : <span className={styles.face} aria-hidden="true" />}
+            <CreatorFace src={creator.picture} />
             <span className={styles.by}>
               {/* The creator's name colour is the HUD's per-user one, known only at run time. */}
               By <span className={styles.creatorName} style={{ '--creator-color': creator.color } as React.CSSProperties}>{creator.name}</span>
@@ -188,5 +188,15 @@ export function ShopItemPanel({
         )}
       </div>
     </aside>
+  )
+}
+
+/** The creator's picture in its ring. A face not rendered yet answers 404, so the empty ring stays instead. */
+function CreatorFace({ src }: { src: string | null | undefined }): React.JSX.Element {
+  const [failed, setFailed] = useState<string | null>(null)
+  return src && src !== failed ? (
+    <img className={styles.face} src={src} alt="" onError={() => setFailed(src)} />
+  ) : (
+    <span className={styles.face} aria-hidden="true" />
   )
 }

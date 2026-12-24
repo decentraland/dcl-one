@@ -2,14 +2,10 @@
 //! the operator overlays `explore::api` keeps over its mirrors, edited as
 //! module calls.
 //!
-//! - Points of interest: the old places service kept a POI table the
-//!   `dcl-lists` `/pois` route served; v2 serves that list from the mirror
-//!   plus `explore_api.lists_local` (`explore::api::lists`), so a POI create
-//!   or enable adds the parcel (`present = true`), a disable or delete hides it
-//!   (`present = false`), and the served set is the module's own
-//!   `lists::values`. A POI is its parcel (`x,y`): the wire carries nothing
-//!   else, so the old row's title, description and entity id have nowhere to
-//!   be served and are not kept.
+//! - Points of interest: `lists::values` serves stored parcels and applies the
+//!   overrides in `explore_api.lists_local`. Creating or enabling a POI adds
+//!   the parcel and disabling or deleting it hides the parcel. The public
+//!   response contains the parcel coordinate (`x,y`).
 //! - Feature flags: a toggle is an operator override in
 //!   `explore_api.feature_flags_local` (`feature_flags::set_local_flag`) that
 //!   every mirror pass re-applies; `flags-clear` drops it so the upstream value
@@ -18,8 +14,9 @@
 //! - The blocklist: the old explorer-api's blocklist was the served
 //!   `denylist.json`; here the mirrored denylist plus
 //!   `explore_api.denylist_users_local` (`denylist::set_local`): add puts a
-//!   wallet on it, remove hides it (mirrored or local), reload rebuilds the
-//!   served snapshot.
+//!   wallet on it, remove undoes an entry only the operator made or exempts any
+//!   other wallet (the answer's and the audit row's `entry` tell which), reload
+//!   rebuilds the served snapshot.
 //!
 //! - Place reports (`places/{reports,report-resolve}`): the reports page and
 //!   the settling of one report (`explore::places::reports`), the calls the
@@ -197,7 +194,7 @@ pub async fn poi_update(
     .await
 }
 
-/// `POST /admin/api/places/poi-delete` `{position}`: hidden, mirrored or not.
+/// Hides a parcel with `POST /admin/api/places/poi-delete` and `{position}`.
 pub async fn poi_delete(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -365,15 +362,18 @@ async fn set_blocked(
     if let Some(refused) = ops_refused(state.settings.writes_enabled) {
         return refused;
     }
-    let answer = match async {
-        let before = api.denylist.contains(&wallet);
-        denylist::set_local(&api.pool, &wallet, present).await?;
-        api.denylist.reload(&api.pool).await?;
-        Ok::<_, sqlx::Error>(before)
-    }
-    .await
-    {
-        Ok(before) => {
+    let before = api.denylist.contains(&wallet);
+    let mut detail = json!({ "wallet": wallet });
+    let stored = match denylist::set_local(&api.pool, &wallet, present).await {
+        Ok(entry) => {
+            // Audited also when the reload fails: the entry is stored.
+            detail["entry"] = json!(entry);
+            api.denylist.reload(&api.pool).await.map(|()| entry)
+        }
+        Err(e) => Err(e),
+    };
+    let answer = match stored {
+        Ok(entry) => {
             let count = api.denylist.list().users.len();
             let changed = before != present;
             let mut answer = serde_json::Map::new();
@@ -383,16 +383,24 @@ async fn set_blocked(
                 if present { "added" } else { "removed" }.into(),
                 json!(changed),
             );
+            answer.insert("entry".into(), json!(entry));
             answer.insert("count".into(), json!(count));
             Json(Value::Object(answer)).into_response()
         }
-        Err(e) => internal(e),
+        // The entry is named here too: a retry of a stored removal stores another one.
+        Err(e) => {
+            let mut answer = json!({ "error": e.to_string() });
+            if let Some(entry) = detail.get("entry") {
+                answer["entry"] = entry.clone();
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(answer)).into_response()
+        }
     };
     finish(
         state,
         Call::new(session, DOMAIN, action)
             .target(wallet.clone())
-            .detail(json!({ "wallet": wallet })),
+            .detail(detail),
         answer,
     )
     .await
@@ -515,7 +523,7 @@ async fn moderate_place(
                 Json(json!({ "ok": true, "data": { "id": row, "disabled": disabled } }))
                     .into_response()
             }
-            _ => match place_moderation::answer(&explore.places, &target, &row).await {
+            _ => match place_moderation::answer(&explore, &target, &row).await {
                 Ok(place) => Json(json!({ "ok": true, "data": place })).into_response(),
                 Err(e) => e.into_response(),
             },

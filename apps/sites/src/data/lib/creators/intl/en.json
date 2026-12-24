@@ -18,7 +18,9 @@
       "under_review": "Under review ({count})",
       "rejected": "Needs fixes ({count})",
       "disabled": "Paused ({count})",
-      "linked": "Linked ({count})"
+      "linked": "Linked ({count})",
+      "all_uncounted": "All",
+      "linked_uncounted": "Linked"
     },
     "view_mode": "View mode",
     "view_grid": "Grid view",
@@ -57,6 +59,10 @@
       "retry": "Try again"
     },
     "new_linked_collection": "New linked collection",
+    "linked_unavailable": {
+      "title": "Linked collections can't be loaded right now",
+      "description": "Please try again in a few minutes."
+    },
     "linked_empty": {
       "title": "Link your first NFT collection",
       "description": "Linked collections turn the tokens of an NFT contract you manage into wearables their holders can use in Decentraland.",
@@ -514,7 +520,9 @@
       "description_update": "Something went wrong while updating the price. Please wait a moment and try again.",
       "description_sold_out": "Every unit of this item has already been minted, so it can’t be put on sale.",
       "try_again": "Try again",
+      "close": "Close",
       "description_not_listed": "This item is no longer on sale, so there is nothing to change. Refresh the page to see its current status.",
+      "description_review_ended": "Your item is no longer on sale: the old price was removed, but the new one wasn’t listed. Close this and put the item on sale again.",
       "title_send": "We couldn’t send your items",
       "description_send": "Something went wrong while sending your items. Please try again.",
       "title_senders": "We couldn’t update the senders",
@@ -531,6 +539,14 @@
       "pending": "Removing from sale...",
       "success_title": "Your item was removed from sale",
       "success_description": "It’s no longer listed in the Decentraland Shop. You can put it on sale again whenever you want."
+    },
+    "prepare": {
+      "checking": "Checking your listing…",
+      "unread_title": "We couldn’t check this listing",
+      "unread_description": "Please try again in a moment.",
+      "changed_title": "This listing changed",
+      "changed_description": "It changed since this page loaded. Refresh to see it as it is now.",
+      "refresh": "Refresh"
     },
     "update_price": {
       "title": "Edit Price",
@@ -671,6 +687,7 @@
       "missing_external_resources": "The model references files that aren't included: {fileNames}.",
       "invalid_model_file": "We couldn't load this 3D model. Check the file and try again.",
       "preview_timeout": "We couldn't render a preview of this file in time. Check the model, or try again later.",
+      "preview_unavailable": "The preview can't run on this device or browser, so this file couldn't be processed here. Try another device or browser.",
       "invalid_representation": "This file can't be used as a body shape variant of that item.",
       "representation_category_mismatch": "This file doesn't fit the item's category. Use the same kind of file as the other body shape: a 3D model, or a texture for eyes, eyebrows or mouth.",
       "multiple_videos": "The ZIP includes more than one video. Keep only the preview video.",
@@ -730,6 +747,7 @@
     "save_error_locked": "The collection is being published and can't be edited right now.",
     "image_refresh_skipped": "Your rarity change was saved, but the item image couldn't be refreshed. Upload the thumbnail again to update it.",
     "preview_error": "We couldn't load this item's files for the preview. Please reload the page to try again.",
+    "preview_unsent": "The creator is updating this item. You'll see it here once it's sent to review.",
     "sidebar": {
       "items": "Items",
       "back": "Back to collection",
@@ -954,7 +972,9 @@
       "vrm_export": "Allow VRM export",
       "vrm_export_hint": "When on, collectors can export their avatar with this wearable as a VRM file for other platforms.",
       "outline": "Outline compatible",
-      "outline_hint": "When on, the avatar outline effect is drawn around this wearable."
+      "outline_hint": "When on, the avatar outline effect is drawn around this wearable.",
+      "vertex_colors": "Vertex colors",
+      "vertex_colors_hint": "When on, the colors painted on the model's vertices tint its textures. Turn it off if the wearable looks darker here than in your 3D tool."
     },
     "danger": {
       "delete": "Delete item"
@@ -2269,5 +2289,8 @@
     "mute": "Mute",
     "unmute": "Unmute",
     "move": "Move the camera up or down"
+  },
+  "avatar_preview": {
+    "unavailable": "The preview can't be shown on this device or browser."
   }
 }

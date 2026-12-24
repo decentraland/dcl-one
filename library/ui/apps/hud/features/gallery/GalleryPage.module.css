@@ -14,13 +14,15 @@
   position: relative;
 }
 .head {
+  position: relative;
+  z-index: 1;
   flex: none;
   display: flex;
   align-items: center;
   gap: 18px;
   height: 68px;
   padding: 0 24px;
-  background: var(--scrim-head);
+  background: var(--black-50);
 }
 .title {
   margin: 0;
@@ -30,41 +32,90 @@
   color: var(--text);
 }
 
-/* Storage meter (current / max photos): the line over its bar. */
+/* Storage meter (current / max photos): the line over its bar, 16px under the band's top edge. */
 .storage {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  margin-top: 4px;
+  margin-bottom: 2px;
 }
 .storageBar {
   width: 240px;
-  height: 9px;
-  border-radius: var(--r-pill);
-  background: rgba(255, 255, 255, 0.3);
-  overflow: hidden;
-}
-.storageFill {
-  width: var(--fill, 0%);
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--text);
-  transition: width var(--dur-fast) ease;
+  min-height: 0;
 }
 .storageText {
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 20px;
+  font-size: 15.3px; /* the meter's own size, between two type steps; no token */
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.selected {
+  font-size: var(--dcl-font-size-body-lg);
+  font-weight: 400;
+  line-height: 1.5;
   color: var(--text);
   white-space: nowrap;
 }
 
-/* Select, or the selection's count and actions, at the header's right end. */
-.actions {
+/* Select mode (Figma title-bar, gallery-select): the band holds the close button and the count on the left, Set as
+   Public, a divider and the Download and Delete buttons on the right. */
+.selectHead {
+  justify-content: space-between;
+  gap: 12px;
+}
+.selectInfo,
+.selectActions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-left: auto;
+  gap: 12px;
+  min-width: 0;
+}
+.selectPublic {
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 600;
+}
+.divider {
+  width: 1px;
+  height: 24px;
+  background: var(--dcl-transparencies-white-20);
+}
+
+/* Storage full: the warning right of the bar; its card opens beside it, the card's arrow on the mark. */
+.full {
+  position: relative;
+  align-self: flex-end;
+  margin: 0 0 9px -12px;
+}
+.fullMark {
+  color: var(--dcl-brand-melon);
+}
+.fullCard {
+  position: absolute;
+  z-index: 1;
+  top: calc(50% - 36px);
+  left: calc(100% + 14px);
+  width: 626px; /* the card's design width; it shrinks inside the canvas */
+  animation: full-card-in var(--dur-fast) ease;
+}
+@keyframes full-card-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fullCard {
+    animation: none;
+  }
+}
+
+/* The public hint sits on the middle of the band, where the Gallery's notices show. */
+.hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
 }
 
 .center {
@@ -75,13 +126,10 @@
   min-height: 280px;
 }
 
-.emptyBody {
-  color: var(--ink-7);
-}
-.emptyCamera {
-  color: var(--text);
-  font-weight: var(--fw-bold);
-  text-decoration: underline;
+/* Figma empty-state fills the area under the band, centred slightly above its middle. */
+.empty {
+  flex: 1;
+  min-height: 0;
 }
 
 /* Clear of the section modal's close button, on its 68 px header line. */

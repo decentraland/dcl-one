@@ -43,7 +43,7 @@
 //!   of that branch (`7.34.1-45870774320.commit-456d0c1`), which has the pointer-event system
 //!   and the adapter of React of the releases from 7.34.0.
 //! - `ui-compare-rel-<release>.prod.js` and `.core.js`, the same scene built with a published
-//!   release of the SDK, 7.7.2 to 7.35.2.
+//!   release of the SDK, 7.5.0 to 7.35.2.
 //! - `ui-compare-7.28.1c.prod.js`, `ui-compare-7.33.1-76c9960.prod.js` and their `.core.js`, the
 //!   scene built with two of the Explorer's own SDK builds (`7.28.1-34901226656.commit-44656ea`,
 //!   `7.33.1-45449076924.commit-76c9960`), with the cases only those can bundle laid over it
@@ -833,9 +833,6 @@ type Sdk = (u32, u32, u32);
 ///
 /// - 7.13.0: the older tween system waited three frames before it said a tween was completed;
 ///   the library's says so the frame the engine does.
-/// - 7.22.2: an entry of `PointerEvents` says how its entity is interacted with, a 0 that an
-///   older SDK has no field for. Other bytes with the same meaning; these are the cases in
-///   which nothing else differs.
 /// - 7.28.0: the input system stops reading a frame's commands at the first one from an earlier
 ///   frame; the older one read on to the first press or release that was no newer than the one
 ///   it held for that button.
@@ -854,10 +851,6 @@ const SYSTEMS_DIFFER: &[(Sdk, &[&str])] = &[
             "tween-two-systems",
         ],
     ),
-    (
-        (7, 22, 2),
-        &["interaction", "input-flood", "input-two-systems"],
-    ),
     ((7, 28, 0), &["input-odd-values"]),
     (
         (7, 29, 0),
@@ -873,6 +866,20 @@ const SYSTEMS_DIFFER: &[(Sdk, &[&str])] = &[
         ],
     ),
 ];
+
+/// The first release whose pointer-event system is replaced. One from before it adds to an
+/// entity's `PointerEvents` only for a callback with a hover text, and is left to the bundle,
+/// with the input system and the adapter of React that go with it: of what the library has in
+/// place of a bundle's own, such a bundle is given the tween system alone.
+const POINTERS_REPLACED: Sdk = (7, 6, 5);
+
+/// The cases in which a rewritten bundle tells a scene of a change that the original does not,
+/// and the release that does: `onChange` of a component of the scene's own, which an SDK from
+/// before 7.7.0 called only for a change that some transport was to send.
+const CHANGES_TOLD: (Sdk, &[&str]) = (
+    (7, 7, 0),
+    &["store-getter", "store-before-core", "store-received"],
+);
 
 /// The SDK the original was built with.
 const ORIGINALS_SDK: Sdk = (7, 24, 3);
@@ -899,6 +906,8 @@ fn differing_for_its_systems(sdk: Sdk, cases: &[Case]) -> Vec<String> {
 /// `SYSTEMS_DIFFER`, each is with the release whose adapter does the same; without a core the
 /// bundle's own adapter renders it, and none of these differs.
 ///
+/// - 7.20.4: the older adapter sent an input the value the engine reported for it, as the
+///   input's own `value`; the core sends an input a value only when the scene sets one.
 /// - 7.22.3: an SDK from before it sends every component a scene takes to change, changed or
 ///   not, and its adapter takes a `UiTransform` to change that it then leaves as it was. The
 ///   core sends a user interface's components when their values change.
@@ -910,6 +919,7 @@ fn differing_for_its_systems(sdk: Sdk, cases: &[Case]) -> Vec<String> {
 ///   `UiTransform`'s `elementId` and scroll position, a `UiText`'s outline, a `UiInput`'s
 ///   `multiLine`), and for a release older still those its adapter has not yet.
 const INTERFACE_DIFFERS: &[(Sdk, &[&str])] = &[
+    ((7, 20, 4), &["interaction"]),
     ((7, 22, 3), &["keyed", "hooks"]),
     ((7, 24, 2), &["props", "inputs", "sweep-background"]),
     ((7, 29, 0), &["renderers"]),
@@ -925,6 +935,9 @@ fn differs_on_a_core(sdk: Sdk, case: &Case) -> bool {
     let interface = INTERFACE_DIFFERS
         .iter()
         .any(|(since, cases)| sdk < *since && cases.contains(&case.name));
+    if sdk < POINTERS_REPLACED {
+        return systems_differ(sdk, case) && case.name.starts_with("tween-");
+    }
     interface || systems_differ(sdk, case)
 }
 
@@ -1110,6 +1123,22 @@ fn a_rewritten_bundle_sends_what_the_original_sends() {
             assert_eq!(names(&differing), differing_on_a_core(ORIGINALS_SDK, cases));
         }
     }
+}
+
+// A bundle of this repository's SDK keeps its engine, and is only given the shapes its SDK has
+// its components in. It sends what it sends as it was built.
+#[test]
+#[ignore = "needs the guest built, and the rewrite inputs built"]
+fn a_bundle_of_this_repositorys_sdk_sends_the_same_in_its_shapes() {
+    let original = bundle("ui-compare-in-tree.prod.js");
+    let rewritten = bundle("ui-compare-in-tree.core.js");
+    let differing = compare(
+        "the claim, for this repository's sdk",
+        ("the original in the guest", In::Guest, &original),
+        ("the rewritten in the guest", In::Guest, &rewritten),
+        CASES,
+    );
+    assert!(differing.is_empty(), "{:#?}", names(&differing));
 }
 
 // A control: the stock bundle as it is, in the guest, where no SDK of its own looks for a
@@ -2462,6 +2491,12 @@ fn a_newer_bundle_for_an_authoritative_server_sends_what_the_original_sends() {
 /// (`rewrite-inputs/flavours.tsv`): `new` has the cases of `NEWER`, and
 /// `oldest` looks for `Tags` as it runs, which an SDK from before 7.10.4 does not have.
 const RELEASES: &[(&str, &str)] = &[
+    ("7.5.0", "oldest"),
+    ("7.5.4", "oldest"),
+    ("7.5.7", "oldest"),
+    ("7.6.5", "oldest"),
+    ("7.7.0", "oldest"),
+    ("7.7.1", "oldest"),
     ("7.7.2", "oldest"),
     ("7.8.5", "oldest"),
     ("7.8.16", "oldest"),
@@ -2485,16 +2520,19 @@ fn release(name: &str) -> Sdk {
 }
 
 /// The cases of `lists` a bundle of a release plays otherwise once rewritten, in the order they
-/// are played: those of `SYSTEMS_DIFFER` and `INTERFACE_DIFFERS` for the release, and those of
-/// `ENGINES_DIFFER`, which 7.28.0 fixed, for a release from before it. But for the cases that
+/// are played: those of `SYSTEMS_DIFFER`, `INTERFACE_DIFFERS` and `CHANGES_TOLD` for the release,
+/// and those of `ENGINES_DIFFER`, which 7.28.0 fixed, for a release from before it. But for the cases that
 /// `ended` in both, where the scene was over before it came to what differs.
 fn fixed_since(name: &str, lists: &[&[Case]], ended: &[String]) -> Vec<String> {
     let sdk = release(name);
     let engines = |case: &Case| ENGINES_DIFFER.iter().any(|other| other.name == case.name);
+    let told = |case: &Case| sdk < CHANGES_TOLD.0 && CHANGES_TOLD.1.contains(&case.name);
     lists
         .iter()
         .flat_map(|cases| cases.iter())
-        .filter(|case| differs_on_a_core(sdk, case) || (sdk < (7, 28, 0) && engines(case)))
+        .filter(|case| {
+            differs_on_a_core(sdk, case) || told(case) || (sdk < (7, 28, 0) && engines(case))
+        })
         .map(Case::label)
         .filter(|label| !ended.contains(label))
         .collect()

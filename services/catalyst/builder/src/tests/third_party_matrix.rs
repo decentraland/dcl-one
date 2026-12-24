@@ -584,15 +584,14 @@ impl Op {
             })
         };
         match self {
-            ReadCollection | CollectionItems => allowed(manages || caller == Committee),
+            ReadCollection | CollectionItems | ReadItem => allowed(manages),
             ItemCurationRequest | ItemCurationUpdate => allowed(manages || caller == Committee),
-            ReviewEvents => Expect::Status(match (signed, manages || caller == Committee) {
+            ReviewEvents => Expect::Status(match (signed, manages) {
                 (false, _) => 401,
                 (true, true) => 200,
                 (true, false) => 404,
             }),
             SaveItem | UploadFiles => allowed(manages),
-            ReadItem => allowed(manages || caller == Committee),
             SaveCollection | DeleteItem | DeleteCollection | Terms => allowed(manages),
             CreateCollection => allowed(manages || p == Unknown),
             ReadFile => Expect::Status(if manages || caller == Creator {
@@ -875,7 +874,8 @@ async fn a_manager_the_registry_stops_listing_loses_the_item_it_saved() {
 /// One cell of the registry-down column: `op` on a fresh fixture of `p`
 /// as `caller` while the registry answers an error. Every decision answers
 /// 503 but the review timeline's, which knows no role holder of the
-/// collection then: the committee reads it and anyone else finds it absent.
+/// collection then, so everyone finds it absent,
+/// and the wallet's own listings', which leave the linked rows out.
 async fn registry_down_cell(w: &World, op: Op, p: Provider, caller: Caller) -> Option<String> {
     let mut failures = Vec::new();
     let f = fixture(w, p).await;
@@ -893,8 +893,8 @@ async fn registry_down_cell(w: &World, op: Op, p: Provider, caller: Caller) -> O
     );
     let readable_anyway = op == ReadFile && caller == Creator;
     let expected = match (op, caller) {
-        (ReviewEvents, Committee) => StatusCode::OK,
         (ReviewEvents, _) => StatusCode::NOT_FOUND,
+        (AddressCollections | AddressItems | DraftCollections, _) => StatusCode::OK,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
     let changed = snapshot(&w.pool).await != before;
@@ -907,6 +907,10 @@ async fn registry_down_cell(w: &World, op: Op, p: Provider, caller: Caller) -> O
     });
     if status != expected && !readable_anyway {
         failures.push(format!("{op:?} {p:?} {caller:?}: {status} {answer}"));
+    }
+    if matches!(op, AddressCollections | AddressItems | DraftCollections) && holds(&answer, &f, op)
+    {
+        failures.push(format!("{op:?} {p:?} {caller:?}: a linked row: {answer}"));
     }
     if changed {
         failures.push(format!("{op:?} {p:?} {caller:?}: rows changed"));
@@ -940,6 +944,132 @@ async fn while_the_registry_cant_tell_every_third_party_decision_is_503_and_writ
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// A wallet with standard and linked collections, while the registry fails:
+/// every listing of its own answers the standard rows, the two Sites reads
+/// saying the linked ones are missing. A hanging read holds its collections
+/// only for the bounded wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wallets_listings_answer_its_standard_rows_while_the_registry_cant_tell() {
+    let Some(w) = world().await else { return };
+    let f = fixture(&w, Approved).await;
+    prepare(&w, ItemCurationUpdate, &f).await;
+    let (standard, item) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO builder.collections (id, name, eth_address) VALUES ($1, $2, $3)")
+        .bind(standard)
+        .bind(format!("Standard {}", standard.simple()))
+        .bind(Manager.address())
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO builder.items (id, collection_id, eth_address, name, type) VALUES ($1, $2, $3, 'Cap', 'wearable')",
+    )
+    .bind(item)
+    .bind(standard)
+    .bind(Manager.address())
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO builder.collection_curations (id, collection_id, status, created_at, updated_at) \
+         VALUES (gen_random_uuid(), $1, 'pending', timezone('UTC', now()), timezone('UTC', now()))",
+    )
+    .bind(standard)
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    let me = Manager.address();
+    let listings = [
+        (format!("/v1/{me}/collections"), "id", standard, true),
+        (
+            format!("/v1/{me}/collections?page=1&limit=10"),
+            "id",
+            standard,
+            true,
+        ),
+        (format!("/v1/{me}/items"), "id", item, false),
+        ("/v1/drafts/collections".to_string(), "id", standard, false),
+        ("/v1/drafts/items".to_string(), "id", item, false),
+    ];
+    let rows = |body: &Value, key: &str| -> Vec<Value> {
+        let data = &body["data"];
+        data.as_array()
+            .or_else(|| data["results"].as_array())
+            .unwrap()
+            .iter()
+            .map(|row| row[key].clone())
+            .collect()
+    };
+    for (path, _, _, _) in &listings {
+        let (status, body) = call(&w.app, Manager, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(body.get("third_parties_unavailable"), None, "{path}");
+    }
+    let without_linked = |how: &'static str| {
+        let (w, listings, rows) = (&w, &listings, &rows);
+        async move {
+            for (path, key, expected, flagged) in listings {
+                let (status, body) = call(&w.app, Manager, "GET", path, None).await;
+                assert_eq!(status, StatusCode::OK, "{how} {path}: {body}");
+                assert_eq!(rows(&body, key), [json!(expected)], "{how} {path}: {body}");
+                assert_eq!(
+                    body.get("third_parties_unavailable"),
+                    flagged.then_some(&json!(true)),
+                    "{how} {path}"
+                );
+            }
+        }
+    };
+
+    let mut held = w.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.third_party_registry_event IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    w.state.third_parties.outdate();
+    let started = std::time::Instant::now();
+    let (status, body) = call(&w.app, Manager, "GET", &listings[0].0, None).await;
+    let waited = started.elapsed();
+    held.rollback().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(rows(&body, "id"), [json!(standard)], "{body}");
+    assert_eq!(body["third_parties_unavailable"], json!(true), "{body}");
+    assert!(waited < crate::kept::FETCH_TIMEOUT / 2, "{waited:?}");
+    let (_, body) = call(&w.app, Manager, "GET", &listings[0].0, None).await;
+    assert_eq!(rows(&body, "id").len(), 2, "once it answers: {body}");
+
+    w.registry.fail(true);
+    w.state.third_parties.outdate();
+    without_linked("failing").await;
+    let path = format!("/v1/collections/{standard}");
+    let (status, body) = call(&w.app, Manager, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    super::support::on_chain(&w.pool, standard, false).await;
+    let (status, body) = call(&w.app, Manager, "GET", "/v1/curations", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(rows(&body, "collection_id"), [json!(standard)], "{body}");
+    assert_eq!(body["third_parties_unavailable"], json!(true), "{body}");
+}
+
+/// A linked collection found by the public search while the registry can't
+/// tell its provider's `is_programmatic`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_public_search_answers_a_linked_collection_without_the_registry() {
+    let Some(w) = world().await else { return };
+    let f = fixture(&w, Approved).await;
+    prepare(&w, ItemCurationRequest, &f).await;
+    w.registry.fail(true);
+    w.state.third_parties.outdate();
+    let path = format!(
+        "/v1/collections?q={}&is_published=true",
+        f.collection_urn.rsplit(":c").next().unwrap()
+    );
+    let (status, body) = call(&w.app, Anonymous, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"][0]["urn"], json!(f.collection_urn), "{body}");
+    assert_eq!(body["data"][0].get("is_programmatic"), None, "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

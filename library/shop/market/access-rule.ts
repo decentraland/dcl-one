@@ -5,32 +5,39 @@ import type { CartLine } from "../model/purchase";
 import { isPolygon } from "../model/chain";
 import type { Session } from "../model/settlement";
 
-/** `pending` while the flag has not answered or the wallet session is still being read back: show neither. */
+/** Access stays pending while the wallet or flag could still change the answer. */
 export type MarketplaceAccess = "pending" | "on" | "off";
 
 /**
  * Who a Marketplace feature is for, with its rollout flag on:
  * - `everyone`: what only reads (rankings, accounts, shared favorites lists, LAND's page) and transferring what one owns;
  * - `mana`: what shows or spends MANA on Polygon (resales, offers): a web3 wallet session, or a web2 account holding
- *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop;
- * - `web3`: what a web3 wallet alone can do: anything on Ethereum, which needs gas a web2 account cannot pay, and
+ *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop. What is
+ *   sold on Ethereum (the page of one token or item there) counts an account that can pay for it there, from its own
+ *   address, as a holder (`sendsOnEthereum`);
+ * - `web3`: what a web3 wallet alone can do: anything else on Ethereum, which needs gas a web2 account cannot pay, and
  *   selling, accepting an offer and managing LAND.
  */
 export type MarketplaceAudience = "everyone" | "mana" | "web3";
 
 export function marketplaceAccess(
   flag: boolean | null,
-  wallet: { session: Session; resolving: boolean; manaHeld?: boolean | null },
+  wallet: { session: Session; resolving: boolean; manaHeld?: boolean | null; sendsOnEthereum?: boolean },
   offered: boolean,
   audience: MarketplaceAudience,
 ): MarketplaceAccess {
   if (!offered || flag === false) return "off";
-  if (flag === null || wallet.resolving) return "pending";
-  if (audience === "everyone" || wallet.session.kind === "web3") return "on";
-  if (audience !== "mana" || wallet.session.kind !== "web2") return "off";
+  if (wallet.resolving) return "pending";
+  // A session that can never qualify is off at once, without waiting for the flag.
+  const kind = wallet.session.kind;
+  const broad = audience === "everyone" || kind === "web3";
+  const manaHeld = wallet.sendsOnEthereum ? true : wallet.manaHeld;
+  if (!broad && (audience !== "mana" || kind !== "web2" || manaHeld === false)) return "off";
+  if (flag === null) return "pending";
+  if (broad) return "on";
   // A web2 account's MANA still being read is pending, not none: a gate holding the page then waits one balance read
   // instead of sending a holder away. A failed read is a `false` (mana-held.tsx), and inline actions hide while pending.
-  return wallet.manaHeld === true ? "on" : wallet.manaHeld === null ? "pending" : "off";
+  return manaHeld === true ? "on" : manaHeld === null ? "pending" : "off";
 }
 
 /** A cart line the Marketplace sells: a resale (an existing token, LAND and NAME resale included) or a rental. A
@@ -72,8 +79,31 @@ export function relayedTransfer(token: { chainId: number; category: string }): b
   return isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote");
 }
 
+/** What an email account may do with a resale of its own on Polygon behind `dapps-shop-email-trading`: list a token it holds,
+ * change the price of its listing, take the listing down, or accept an offer on it. What it does on Ethereum is in
+ * `lib/ethereumActions.ts`. */
+export type EmailTradeOp = "sell" | "editPrice" | "removeListing" | "acceptOffer";
+
+/**
+ * Whether an email account may do an `EmailTradeOp` on the web Shop: `marketplace` is its access as `marketplaceAccess`
+ * answers it for the `everyone` audience (so the Marketplace's own switch, the host's resales and the wallet's readiness
+ * still hold: only the audience is relaxed), `flag` the email trading switch (null while unread, which grants nothing), and
+ * `managedSigner` whether this page holds the account's in-app signer, established, not guessed. The token is the page's
+ * to check (`emailTradingToken`).
+ */
+export function emailTradingAccess(marketplace: MarketplaceAccess, flag: boolean | null, session: Session, managedSigner: boolean): MarketplaceAccess {
+  if (marketplace === "off" || flag === false || session.kind !== "web2" || !managedSigner) return "off";
+  return marketplace === "pending" || flag === null ? "pending" : "on";
+}
+
+/** The tokens an email account sells, re-prices and takes down: a Polygon collection's wearable or emote, as it transfers them. */
+export function emailTradingToken(token: { chainId: number; category: string }): boolean {
+  return relayedTransfer(token);
+}
+
 /** Whether a bid on this asset is relayed, so a web2 account's in-app signer may place or cancel it: a Polygon bid, an
- * off-chain trade whose MANA approval is a meta-transaction. An Ethereum bid needs a web3 wallet's gas. */
+ * off-chain trade whose MANA approval is a meta-transaction. An Ethereum bid isn't: a web3 wallet pays its gas, and so does
+ * an email account that can send there, on the token's own page (`sendsOnEthereum`). */
 export function relayedBid(asset: { chainId: number }): boolean {
   return isPolygon(asset.chainId);
 }

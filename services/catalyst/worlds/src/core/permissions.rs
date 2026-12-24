@@ -95,13 +95,30 @@ pub async fn get_permissions(
     // `getAccessForWorld` reads through `getRawWorldRecords`, whose deny-list
     // filter leaves such a world out: its access reads as the default.
     let denied = store::raw_records_exclude(&state.pool, &state.names, &world).await;
-    let access = record
+    let mut access = record
         .as_ref()
         .filter(|_| !denied)
         .map(|w| w.access.clone())
         .unwrap_or_default();
     // The live holder; 503 while the authority cannot answer, as other owner reads.
     let owner = state.policy.current_owner(&world).await?;
+    // Grants the stored owner issued are not the live holder's: they no
+    // longer apply and are dropped when the holder is recorded.
+    let stored = record.as_ref().and_then(|w| w.owner.as_ref());
+    let records = match (stored, &owner) {
+        (Some(stored), Some(holder)) if stored != holder => {
+            if let AccessSetting::AllowList {
+                wallets,
+                communities,
+            } = &mut access
+            {
+                wallets.clear();
+                communities.clear();
+            }
+            Vec::new()
+        }
+        _ => records,
+    };
 
     let mut deployment_wallets = Vec::new();
     let mut streaming_wallets = Vec::new();
@@ -162,12 +179,18 @@ async fn owner_decision(
     signer: &Address,
 ) -> Result<(), ApiError> {
     match state.policy.is_owner(world, signer).await {
-        PermissionDecision::Allowed => Ok(()),
+        PermissionDecision::Allowed => {}
         PermissionDecision::Refused(
             crate::shared::identity::AuthorityNotEstablished::RefusedLacksAuthority { .. },
-        ) => Err(not_owner(world)),
-        PermissionDecision::Refused(undetermined) => Err(undetermined.into()),
+        ) => return Err(not_owner(world)),
+        PermissionDecision::Refused(undetermined) => return Err(undetermined.into()),
     }
+    // A new holder's first edit: the grants on the row are the previous owner's.
+    if let Some(previous) = store::adopt_owner(&state.pool, world, signer).await? {
+        state.policy.note_owner(world, Some(signer));
+        state.revoke_unless_admitted(world, &previous).await;
+    }
+    Ok(())
 }
 
 /// The strict (6.x) signed fetch of the owner-gated routes. Upstream runs it
@@ -226,6 +249,9 @@ async fn commit_with_notices(
         }
     }
     tx.commit().await?;
+    if !added.is_empty() || !removed.is_empty() {
+        crate::jobs::notify(&state.pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
     Ok(())
 }
 

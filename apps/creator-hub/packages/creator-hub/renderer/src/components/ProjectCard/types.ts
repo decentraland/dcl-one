@@ -4,6 +4,7 @@ import type { TextProps } from '/@/atoms/Text';
 import type { Status } from '/shared/types/async';
 
 import type { Option } from '../Dropdown/types';
+import type { CardActionProps } from './CardAction';
 
 export type Props = {
   title: string;
@@ -15,6 +16,8 @@ export type Props = {
   height?: number;
   publishedAt?: number;
   dropdownOptions?: Option[];
+  /** One icon button shown on hover in place of the menu (the template card's code button). */
+  action?: CardActionProps;
   titleVariant?: TextProps['variant'];
   status?: Status;
   'data-testid'?: string;

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -12,17 +15,29 @@ import { COLLECTION_V2_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_A
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
-import { CreatorSaleForm, salePrice } from "@/features/shop/seller/components/CreatorSales";
-import { IssueForm } from "@/features/shop/seller/components/IssueModal";
-import { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView } from "@/features/shop/seller/pages/MyStore";
+import { SellerDiscountModal, salePrice } from "@/features/shop/seller/components/CreatorSales";
+import { IssueModal } from "@/features/shop/seller/components/IssueModal";
+import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
+import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
+import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
+import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
+import { hashV1 } from "@/data/lib/catalyst/deployment";
+import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { PublishableItem } from "@shop/market/collections";
+import type { SaleableCollection } from "@shop/market/saleableCollections";
 import type { ImportItem } from "@/features/shop/seller/lib/import";
 import type { SalesSummary } from "@shop/market/sales";
+import type { StoreStats } from "@shop/market/storeStats";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+
+vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
+  reportShopFailure: vi.fn(async () => {}),
+}));
 
 const MY_STORE_FLAG = "dapps-shop-my-store";
 
@@ -32,18 +47,73 @@ let restoreChain: (() => void) | null = null;
 let deployed: FormData[] = [];
 let builderCalls: string[] = [];
 
+/** A template cover's bytes in these tests: its file name. */
+const templateBytes = (path: string) => new TextEncoder().encode(path.split("/").pop()!);
+
+/** The text of the one content file a store deployment carries (its cover), or null without one. */
+async function deployedCover(form: FormData): Promise<string | null> {
+  const id = form.get("entityId");
+  const file = [...form.entries()].find(([key, value]) => key !== "entityId" && key !== id && value instanceof Blob)?.[1] as Blob | undefined;
+  return file ? file.text() : null;
+}
+
+/** The deployed store entity's metadata. */
+async function deployedMetadata(form: FormData) {
+  const entityFile = [...form.entries()].find(([key]) => key === form.get("entityId"))?.[1] as Blob;
+  return (JSON.parse(await entityFile.text()) as { metadata: { images: { name: string; file: string }[]; links: { name: string; url: string }[] } }).metadata;
+}
+
+/**
+ * FileReader with reads the test finishes, fails, or lets run late. Installed for one test, with `held` the reads in the
+ * order they started.
+ */
+function holdFileReads() {
+  const held: { file: File; finish: () => Promise<void>; fail: () => void }[] = [];
+  class HeldReader {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    readAsDataURL(file: File) {
+      held.push({
+        file,
+        finish: async () => {
+          this.result = `data:${file.type};base64,${btoa(await file.text())}`;
+          act(() => this.onload?.());
+        },
+        fail: () => act(() => this.onerror?.()),
+      });
+    }
+  }
+  const original = globalThis.FileReader;
+  globalThis.FileReader = HeldReader as unknown as typeof FileReader;
+  onTestFinished(() => {
+    globalThis.FileReader = original;
+  });
+  return held;
+}
+
+const picture = (name: string, text: string) => new File([text], name, { type: "image/png" });
+
 const COLLECTION = { id: "col-1", name: "Neon Nights", eth_address: "", contract_address: BOOK.collection, is_published: true, is_approved: true };
 const ITEMS = [
   { id: "i7", collection_id: "col-1", blockchain_item_id: "7", name: "Neon Jacket", rarity: "legendary", total_supply: 40, is_published: true, is_approved: true },
   { id: "i8", collection_id: "col-1", blockchain_item_id: "8", name: "Cyber Boots", rarity: "epic", total_supply: 10, is_published: true, is_approved: true },
 ];
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   deployed = [];
   builderCalls = [];
   localStorage.clear();
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    // A cover read in the browser, and the bundled template covers, whose bytes are their own file names here.
+    if (String(url).startsWith("data:")) return originalFetch(url);
     const u = new URL(String(url), "http://x");
+    if (/template-cover-\d\.\w+$/.test(u.pathname)) return new Response(templateBytes(u.pathname));
     if (u.pathname.endsWith("/content/entities/active"))
       return Response.json([{ content: [], metadata: { description: "Neon things", images: [], links: [{ name: "twitter", url: "https://www.twitter.com/neon" }] } }]);
     if (u.pathname.endsWith("/content/entities")) {
@@ -101,6 +171,226 @@ describe("Store settings: the owner's own store", () => {
     expect(entity.pointers).toEqual([`urn:decentraland:off-chain:marketplace-stores:${wallet.address}`]);
     expect(entity.metadata).toMatchObject({ owner: wallet.address, description: "Neon things, since 2021" });
     expect(entity.metadata.links.map((l) => l.name)).toEqual(["website", "twitter"]);
+  });
+
+  it("refuses a cover over 1MB, then saves a picked template and a handle under its address", async () => {
+    const wallet = fakeWallet();
+    mountShop({ path: "/shop/store-settings", who: "web2", wallet });
+    await screen.findByLabelText("Description");
+    const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(upload, { target: { files: [new File([new Uint8Array(1_500_000)], "big.png", { type: "image/png" })] } });
+    expect(await screen.findByText("Maximum cover size is 1MB; the image you chose is 1.5MB.")).toBeInTheDocument();
+    // Read and chosen, so the store has changed: still not savable.
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.queryByText(/Maximum cover size/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Twitter handle"), { target: { value: "neon 2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    const form = deployed[0]!;
+    const entityFile = [...form.entries()].find(([key]) => key === form.get("entityId"))?.[1] as Blob;
+    const entity = JSON.parse(await entityFile.text()) as { metadata: { images: { name: string; file: string }[]; links: { name: string; url: string }[] } };
+    expect(entity.metadata.images).toEqual([{ name: "cover", file: "cover/template-cover-2.jpeg" }]);
+    expect(entity.metadata.links).toContainEqual({ name: "twitter", url: "https://www.twitter.com/neon2" });
+  });
+
+  it("keeps refusing a cover over 1MB when it is chosen again, and a template stays savable", async () => {
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(upload, { target: { files: [new File([new Uint8Array(1_500_000)], "big.png", { type: "image/png" })] } });
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Your cover" }));
+    expect(screen.getByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByText("Maximum cover size is 1MB; the image you chose is 1.5MB.")).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.closest("form")!);
+    await act(async () => {});
+    expect(deployed).toHaveLength(0);
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("template-cover-2.jpeg");
+  });
+
+  it("does not let a picture read late replace a template chosen meanwhile, and waits for a read before saving", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, again" } });
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("mine.png", "MINE")] } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "Your cover" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("template-cover-2.jpeg");
+  });
+
+  it("keeps the newest of two pictures, chosen then dropped, whatever order their reads finish in", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("first.png", "FIRST")] } });
+    const uploader = screen.getByRole("button", { name: "Upload your own" }).parentElement!;
+    fireEvent.drop(uploader, { dataTransfer: { files: [picture("second.png", "SECOND")] } });
+    expect(held.map((read) => read.file.name)).toEqual(["first.png", "second.png"]);
+    await held[1]!.finish();
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Your cover" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("SECOND");
+    expect((await deployedMetadata(deployed[0]!)).images).toEqual([{ name: "cover", file: "cover/second.png" }]);
+  });
+
+  it("says when a picture cannot be read, and lets the store be saved without it", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, again" } });
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("broken.png", "X")] } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    held[0]!.fail();
+    expect(screen.getByText("We couldn't read that picture. Try another one.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("checks an upload named like a template as the creator's own, and saves the template's bytes once it is chosen", async () => {
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("template-cover-2.jpeg", "LOOKALIKE")] } });
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("template-cover-2.jpeg");
+  });
+
+  it("recognises a saved template cover by its content, until the creator chooses another", async () => {
+    const hash = await hashV1(templateBytes("template-cover-1.jpeg"));
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/content/entities/active")
+        ? Response.json([{ content: [{ file: "cover/saved.jpeg", hash }], metadata: { description: "Neon things", images: [{ name: "cover", file: "cover/saved.jpeg" }], links: [] } }])
+        : answer(url, init)) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked());
+    expect(screen.getByRole("radio", { name: "Your cover" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Template cover 1" })).not.toBeChecked();
+  });
+
+  it("keeps the saved template and a clean form when that template is clicked again, also over a pending upload", async () => {
+    const held = holdFileReads();
+    const hash = await hashV1(templateBytes("template-cover-1.jpeg"));
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/content/entities/active")
+        ? Response.json([{ content: [{ file: "cover/saved.jpeg", hash }], metadata: { description: "Neon things", images: [{ name: "cover", file: "cover/saved.jpeg" }], links: [] } }])
+        : answer(url, init)) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked());
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 1" }));
+    expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("mine.png", "MINE")] } });
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 1" }));
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Your cover" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("checks a saved picture of the creator's own uploaded under a template's name as theirs", async () => {
+    const hash = await hashV1(new TextEncoder().encode("LOOKALIKE"));
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/content/entities/active")
+        ? Response.json([{ content: [{ file: "cover/template-cover-2.jpeg", hash }], metadata: { description: "Neon things", images: [{ name: "cover", file: "cover/template-cover-2.jpeg" }], links: [] } }])
+        : answer(url, init)) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    // Once the templates' hashes are read, too.
+    await act(async () => {});
+    expect(screen.getByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).not.toBeChecked();
+  });
+
+  it("says which pictures it takes when a dropped file is of another type, and announces it", async () => {
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    const uploader = screen.getByRole("button", { name: "Upload your own" }).parentElement!;
+    fireEvent.drop(uploader, { dataTransfer: { files: [new File(["GIF"], "moving.gif", { type: "image/gif" })] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Use a PNG, JPEG or WebP picture.");
+    expect(screen.getByRole("group", { name: "Store cover" })).toHaveAccessibleDescription("Use a PNG, JPEG or WebP picture.");
+    expect(screen.queryByRole("radio", { name: "Your cover" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says a later picture could not be read, rather than the size of the one still chosen", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(upload, { target: { files: [new File([new Uint8Array(1_500_000)], "big.png", { type: "image/png" })] } });
+    await held[0]!.finish();
+    expect(screen.getByRole("alert")).toHaveTextContent("Maximum cover size is 1MB; the image you chose is 1.5MB.");
+    fireEvent.change(upload, { target: { files: [picture("broken.png", "X")] } });
+    held[1]!.fail();
+    expect(screen.getByRole("alert")).toHaveTextContent("We couldn't read that picture. Try another one.");
+    expect(screen.queryByText(/Maximum cover size/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("keeps the chosen cover when it is clicked again while a picture is read", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("mine.png", "MINE")] } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "Your cover" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Seller sign-in panels", () => {
+  const panels = (onSignIn?: () => void) =>
+    render(
+      <ShopWalletProvider host={{ identity: null, walletKind: null, onSignIn }}>
+        <ShopSignInPanel page="My Store" title="Sign in to view your store" body="See how your collections are selling." />
+        <MarketSignIn />
+      </ShopWalletProvider>,
+    );
+
+  it("both sign the visitor in through the host", () => {
+    const onSignIn = vi.fn();
+    panels(onSignIn);
+    expect(screen.getByRole("heading", { name: "Sign in to view your store", level: 2 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(onSignIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("offer no button a host without a sign-in could not answer", () => {
+    panels();
+    expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
   });
 });
 
@@ -215,13 +505,21 @@ describe("My store", () => {
     expect(items.find((i) => i.textContent?.includes("Neon Jacket"))).toHaveTextContent(/On sale for\s*25/);
     const boots = items.find((i) => i.textContent?.includes("Cyber Boots"))!;
     expect(boots).toHaveTextContent("Not listed");
+    // What an earlier import left unlisted: the one listed here is no longer told, the other still is.
+    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId });
+    for (const itemId of ["8", "9"]) oldListingDown(wallet.address, left(itemId));
+    onTestFinished(() => localStorage.clear());
     fireEvent.click(within(boots).getByTestId("store-item-list"));
     fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Publish “Cyber Boots”" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
     expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(screen.getByRole("dialog", { name: "It’s on sale! 🎉" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
+    const { result } = renderHook(() => useMovingListings(wallet.address));
+    expect(result.current.map((m) => [m.id, m.told])).toEqual([["old-8", true], ["old-9", false]]);
   });
 
   it("the discounts tab says when the creator's discounts cannot be read, and the tab follows the URL", async () => {
@@ -232,7 +530,7 @@ describe("My store", () => {
     });
     expect(await screen.findByTestId("store-discounts-error")).toBeInTheDocument();
     expect(screen.getByTestId("store-tab-discounts")).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByTestId("store-period-trigger")?.closest("[data-hidden]")).not.toBeNull();
+    expect(screen.getByRole("group", { name: "Period", hidden: true }).closest("[data-hidden]")).not.toBeNull();
   });
 
   it("draws its skeleton while the catalogue and the sales are in flight, and the store settings say they are loading", async () => {
@@ -334,7 +632,15 @@ describe("My store", () => {
         },
       ]),
     });
+    const capsule = await screen.findByRole("button", { name: "Ethereum capsule" });
+    expect(capsule).toHaveAttribute("aria-expanded", "false");
+    const period = screen.getByRole("group", { name: "Period" });
+    expect(within(period).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(period).getByRole("button", { name: "7 days" }));
+    expect(within(period).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(period).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(await screen.findByRole("button", { name: "Ethereum capsule" }));
+    expect(screen.getByRole("button", { name: "Ethereum capsule" })).toHaveAttribute("aria-expanded", "true");
     const publicRow = (await screen.findAllByTestId("store-item")).find((row) => row.textContent?.includes("Ethereum wearable"))!;
     expect(within(publicRow).queryByRole("button", { name: "Issue copies" })).toBeNull();
     expect(within(publicRow).queryByRole("button", { name: "Put on sale" })).toBeNull();
@@ -474,6 +780,20 @@ describe("My store", () => {
       return { wallet, release };
     }
 
+    it("counts an End the creator declines as one end_sale failure, on the discount's chain", async () => {
+      vi.mocked(reportShopFailure).mockClear();
+      const wallet = fakeWallet();
+      const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
+      const request = wallet.request.bind(wallet);
+      wallet.request = (async (args: { method: string }) => (args.method === "eth_sendTransaction" ? Promise.reject(declined) : request(args as never))) as typeof wallet.request;
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "end_sale", chainId: CHAIN.POLYGON, account: "web3" }));
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it("sends the cancellation while the creator stays on the confirmation", async () => {
       const { wallet, release } = await confirmWithAPausedWallet();
       await act(async () => {
@@ -551,8 +871,10 @@ describe("My store", () => {
     await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(5));
     fireEvent.click(within(document.querySelector(".store-pager-royalties")!).getByRole("button", { name: "2" }));
     await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(1));
-    fireEvent.click(screen.getByTestId("store-period-trigger"));
-    fireEvent.click(await screen.findByTestId("store-period-7d"));
+    fireEvent.click(screen.getByRole("button", { name: "Last 30 days" }));
+    const picker = await screen.findByRole("dialog", { name: "Last 30 days" });
+    fireEvent.click(within(picker).getByRole("button", { name: "Last 7 days" }));
+    fireEvent.click(within(picker).getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(calls.some(([days]) => days === 7)).toBe(true));
     expect(calls.at(-1)).toEqual([7, 0]);
     expect(await screen.findAllByTestId("store-royalty")).toHaveLength(1);
@@ -573,6 +895,40 @@ describe("My store", () => {
     view.unmount();
     mountShop({ path: "/shop/my-store?order=o-99", who: "web3", wallet, routes: [{ method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order], total: 1 } }) }, { method: "GET", path: /./, reply: PENDING }] });
     expect(await screen.findByTestId("shop-order-from-link")).toHaveTextContent("The listing from your link is no longer open");
+  });
+
+  it("an old cancel link asks again when the server is too busy, and for nothing more once the page is left", async () => {
+    const wallet = fakeWallet();
+    const { PENDING } = await import("@/features/shop/market/testing");
+    let busy = true;
+    const other = { id: "o-1", marketplaceAddress: MARKET, contractAddress: BOOK.collection, tokenId: "1", owner: wallet.address, buyer: null, price: MANA(3), status: "open", expiresAt: 0, createdAt: 0, updatedAt: 0, network: "MATIC", chainId: 137, issuedId: null, tradeId: "t-1" };
+    const skips: (string | null)[] = [];
+    let answer = () => {};
+    const view = mountShop({
+      path: "/shop/my-store?order=o-250",
+      who: "web3",
+      wallet,
+      routes: [
+        {
+          method: "GET",
+          path: /^\/v1\/orders$/,
+          reply: async ({ url }) => {
+            if (!url.searchParams.has("skip")) return { body: { data: [], total: 0 } };
+            skips.push(url.searchParams.get("skip"));
+            if (busy) return (busy = false), { status: 503, body: { error: "busy" } };
+            await new Promise<void>((resolve) => (answer = resolve));
+            return { body: { data: Array.from({ length: 100 }, () => other), total: 300 } };
+          },
+        },
+        { method: "GET", path: /./, reply: PENDING },
+      ],
+    });
+    await waitFor(() => expect(skips).toEqual(["0", "0"]), { timeout: 3000 });
+    expect(screen.getByTestId("shop-order-from-link")).toHaveTextContent("Opening the listing from your link…");
+    view.unmount();
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(skips).toEqual(["0", "0"]);
   });
 
   it("without the Marketplace an old cancel link opens nothing and says why, and the public store is not linked", async () => {
@@ -668,8 +1024,320 @@ const publishable: PublishableItem = {
   minters: [],
 };
 
+describe("Store tiles", () => {
+  it("say how sales and earnings moved against the period before", () => {
+    const stats = { sold: 12, mints: 10, resales: 2, earningsWei: 30n * 10n ** 18n, partial: false, listed: 3, classic: 1, neverListed: 0, soldOut: 0, royalties: null } as unknown as StoreStats;
+    render(<StoreTiles period="7d" stats={stats} trend={{ sold: { current: 12, previous: 8, pct: 50 }, earnings: { current: 30, previous: 0, pct: null }, collectors: { total: 4, repeat: 1, repeatPct: 25, top: [], topSharePct: 0 }, buyers: [], quietDays: null, royalties: null }} />);
+    expect(within(screen.getByTestId("store-tile-sold")).getByTestId("store-delta")).toHaveAccessibleName("Up 50% vs the 7 days before");
+    expect(within(screen.getByTestId("store-tile-earnings")).getByTestId("store-delta")).toHaveTextContent("new");
+  });
+});
+
 describe("Discounts, issuance and the listing import", () => {
+  it("the discount form takes a preset or a typed percentage, refuses one out of range, and runs for the chosen days and units", async () => {
+    const now = () => Date.UTC(2026, 0, 1, 12);
+    await renderAlone(
+      <SellerDiscountModal
+        collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
+        onClose={() => {}}
+        now={now}
+      />,
+    );
+    const percentage = screen.getByLabelText("Discount percentage");
+    expect(screen.getByRole("button", { name: "20%" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "50%" }));
+    expect(screen.getByRole("button", { name: "50%" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "20%" })).toHaveAttribute("aria-pressed", "false");
+    expect(percentage).toHaveValue(50);
+    fireEvent.change(percentage, { target: { value: "95" } });
+    expect(screen.getByText("A discount is between 5% and 70%.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review" })).toBeDisabled();
+    fireEvent.change(percentage, { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("Runs for"), { target: { value: "14" } });
+    fireEvent.change(screen.getByLabelText("Units at the discounted price (optional)"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(screen.getByText(`30% off, starts now, ends ${new Date(now() + 14 * 86_400_000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}, for 5 units`)).toBeInTheDocument();
+  });
+
+  it("publishes the end date the review showed, however long the review stays open", async () => {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const shop = fakeShop([{ method: "POST", path: /^\/v1\/coupons$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "sale-1" } } }) }]);
+    setShopClient(shop.client);
+    const opened = Date.now();
+    let clock = opened;
+    let rerender: () => void = () => {};
+    function Ticking() {
+      const [, setTick] = useState(0);
+      rerender = () => setTick((n) => n + 1);
+      return (
+        <SellerDiscountModal
+          collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
+          onClose={() => {}}
+          now={() => clock}
+        />
+      );
+    }
+    try {
+      await renderAlone(<Ticking />);
+      fireEvent.click(screen.getByRole("button", { name: "Review" }));
+      const shown = new Date(opened + 7 * 86_400_000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+      expect(screen.getByText(`20% off, starts now, ends ${shown}`)).toBeInTheDocument();
+      // The review stays open an hour, re-rendering on the way.
+      clock = opened + 3_600_000;
+      act(() => rerender());
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      expect(await screen.findByTestId("shop-sale-started")).toBeInTheDocument();
+      const posted = shop.requests.find((r) => r.method === "POST" && r.url.pathname.endsWith("/v1/coupons"));
+      expect(Number((posted!.body as { checks: { expiration: unknown } }).checks.expiration)).toBe(opened + 7 * 86_400_000);
+    } finally {
+      setShopClient(null);
+    }
+  });
+
+  it("recent sales name each buyer by their profile, and by their address without one", async () => {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const named = `0x${"ad".repeat(20)}`;
+    const unnamed = `0x${"be".repeat(20)}`;
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: () => ({ body: { data: [sale({ id: "s1", buyer: named }), sale({ id: "s2", buyer: unnamed })], total: 2 } }) }]).client);
+    onTestFinished(() => setShopClient(null));
+    const before = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).includes("/profiles") ? new Response(JSON.stringify([{ avatars: [{ ethAddress: named, userId: named, name: "Ada", hasClaimedName: true, avatar: {} }] }])) : before(url, init)) as typeof fetch;
+    await renderAlone(<SalesHistory address={BOOK.creator} />);
+    expect(await screen.findByRole("link", { name: "Ada" })).toHaveAttribute("href", `/shop/accounts/${named}`);
+    expect(screen.getByRole("link", { name: "0xbebe…bebe" })).toHaveAttribute("href", `/shop/accounts/${unnamed}`);
+  });
+
+  it("putting an item on sale takes whole credits, says why a price is refused, and describes the price", async () => {
+    await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
+    const price = await screen.findByLabelText("Price");
+    expect(price).toHaveAccessibleDescription(expect.stringContaining("Priced in whole Credits (1 Credit = $0.10)"));
+    fireEvent.change(price, { target: { value: "2.5" } });
+    expect(price).toBeInvalid();
+    expect(screen.getByText("Enter a whole number of Credits.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeDisabled();
+    fireEvent.change(price, { target: { value: "25" } });
+    expect(price).toBeValid();
+    expect(price).toHaveAccessibleDescription(expect.stringContaining("(1 Credit = $0.10): $2.50."));
+    expect(await screen.findByRole("button", { name: "Put on sale" })).toBeEnabled();
+    // The item as the Shop shows it, and a collection that already lets the Shop mint it: one confirmation.
+    expect(screen.getByRole("dialog", { name: "Publish “Cyber Boots”" })).toHaveTextContent("From your collection “Neon Nights” · 3 available");
+    expect(screen.getByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+  });
+
+  it("reads the collection again when its first read fails, and promises nothing meanwhile", async () => {
+    let fails = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: {
+          abi: COLLECTION_V2_ABI,
+          answer: (fn) => {
+            if (fn !== "globalMinters") return 0n;
+            if (fails) throw new Error("rpc down");
+            return true;
+          },
+        },
+      },
+    });
+    await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t check whether this collection is ready to sell. Try again.");
+    expect(screen.queryByRole("button", { name: "Enable & put on sale" })).toBeNull();
+    expect(screen.queryByText(/First time selling/)).toBeNull();
+    fails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
+  it("knows the collection is ready once its approval went through, even when the listing's signature is then declined", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) =>
+        args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Enable & put on sale" }));
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
+  it("publishes nothing on Enter or a submit while the collection is unread, and only on a press once it is read", async () => {
+    let fails = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: {
+          abi: COLLECTION_V2_ABI,
+          answer: (fn) => {
+            if (fn !== "globalMinters") return 0n;
+            if (fails) throw new Error("rpc down");
+            return false;
+          },
+        },
+      },
+    });
+    const wallet = fakeWallet();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t check whether this collection is ready to sell. Try again.");
+    // The chain answers again, with the approval missing, but the dialog hasn't read it yet.
+    fails = false;
+    const price = screen.getByLabelText("Price");
+    fireEvent.change(price, { target: { value: "15" } });
+    fireEvent.keyDown(price, { key: "Enter", code: "Enter" });
+    fireEvent.submit(price.closest("form")!);
+    await act(async () => {});
+    expect(wallet.signed).toHaveLength(0);
+    expect(wallet.sent).toHaveLength(0);
+    // Read again: a missing approval is shown, and asked for only on its own press.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeEnabled();
+    expect(wallet.signed).toHaveLength(0);
+  });
+
+  it("asks for no approval on a press that showed the collection ready, shows the approval instead, and asks for it only on its own press", async () => {
+    let ready = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? ready : 0n) },
+        [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const asked: string[] = [];
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_signTypedData_v4") asked.push(String(JSON.parse(String(args.params?.[1])).primaryType));
+        return args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never);
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Price"), { target: { value: "15" } });
+    // The approval goes away between what the dialog showed and the press.
+    ready = false;
+    fireEvent.click(screen.getByRole("button", { name: "Put on sale" }));
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeEnabled();
+    expect(screen.getByText(/^First time selling from “Neon Nights”\? It needs a one-time approval/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(asked).toEqual([]);
+    expect(wallet.sent).toHaveLength(0);
+    // Its own press: the approval, then the listing.
+    fireEvent.click(screen.getByRole("button", { name: "Enable & put on sale" }));
+    await waitFor(() => expect(asked).toEqual(["MetaTransaction", "Trade"]));
+  });
+
+  it("asks for the listing alone when the collection is still ready at the press", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
+        [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const asked: string[] = [];
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_signTypedData_v4") asked.push(String(JSON.parse(String(args.params?.[1])).primaryType));
+        return args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never);
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Put on sale" }));
+    await waitFor(() => expect(asked).toEqual(["Trade"]));
+  });
+
+  it("keeps the collection ready when a read that started before its approval answers after it", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) =>
+        args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    const enable = await screen.findByRole("button", { name: "Enable & put on sale" });
+    // A read of the collection that is still on its way when the approval goes through, and says "not yet".
+    const [query] = client.getQueryCache().findAll({ queryKey: ["marketplace-minter"] });
+    let answerOld: (ready: boolean) => void = () => {};
+    const old = client.fetchQuery({ queryKey: query!.queryKey, queryFn: () => new Promise<boolean>((resolve) => (answerOld = resolve)) }).catch(() => undefined);
+    fireEvent.click(enable);
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    answerOld(false);
+    await act(() => old);
+    // What the dialog reads: the approval, not the older answer.
+    expect(client.getQueryData(query!.queryKey)).toBe(true);
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
+  it("says the first listing of a collection takes a one-time approval, and names the button for it", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeInTheDocument();
+    expect(screen.getByText(/^First time selling from “Neon Nights”\? It needs a one-time approval, then you’ll confirm the listing/)).toBeInTheDocument();
+  });
+
   it("previews a discount in whole credits and refuses to publish on a node without its coupons index", async () => {
+    vi.mocked(reportShopFailure).mockClear();
     const { setShopClient } = await import("@shop/api/document-client");
     const { fakeShop } = await import("@/features/shop/market/testing");
     setShopClient(fakeShop([{ method: "POST", path: /^\/v1\/coupons$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "x", source: "coupons" } }) }]).client);
@@ -677,16 +1345,19 @@ describe("Discounts, issuance and the listing import", () => {
       expect(salePrice(10, 20)).toBe(8);
       expect(salePrice(1, 20)).toBe(1);
       await renderAlone(
-        <CreatorSaleForm
+        <SellerDiscountModal
           collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 1, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 1, state: "discounted", remainingSupply: 1 }] }}
           onClose={() => {}}
         />,
       );
       expect(screen.getByTestId("shop-sale-preview")).toHaveTextContent("would still sell for the same price");
       fireEvent.click(screen.getByRole("button", { name: "50%" }));
-      fireEvent.click(screen.getByRole("button", { name: "Review discount" }));
-      fireEvent.click(screen.getByRole("button", { name: "Start discount" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review" }));
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      // Reported as the outage it was, not as an unknown failure.
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "creator_discount", reason: "service_unavailable", error_code: "503" });
     } finally {
       setShopClient(null);
     }
@@ -701,13 +1372,13 @@ describe("Discounts, issuance and the listing import", () => {
     win.__SHOP_CHAIN__ = { settlementChainId: 80002 };
     try {
       await renderAlone(
-        <CreatorSaleForm
+        <SellerDiscountModal
           collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
           onClose={() => {}}
         />,
       );
-      fireEvent.click(screen.getByRole("button", { name: "Review discount" }));
-      fireEvent.click(screen.getByRole("button", { name: "Start discount" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review" }));
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
       const posted = shop.requests.find((r) => r.method === "POST" && r.url.pathname.endsWith("/v1/coupons"));
       expect(posted?.body).toMatchObject({ chainId: 80002, network: "MATIC" });
@@ -717,29 +1388,188 @@ describe("Discounts, issuance and the listing import", () => {
     }
   });
 
+  describe("a discount's review belongs to its collection", () => {
+    const BETA = "0x" + "c".repeat(40);
+    const sale = (contractAddress: string, name: string): SaleableCollection =>
+      ({ contractAddress, name, listedCount: 1, examplePriceCredits: 10, items: [{ key: name, name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }) as SaleableCollection;
+    const alpha = sale(BOOK.collection, "Alpha");
+    const beta = sale(BETA, "Beta");
+    let pick: (collection: SaleableCollection | null) => void = () => {};
+    function Switchable({ initial }: { initial: SaleableCollection }) {
+      const [collection, setCollection] = useState<SaleableCollection | null>(initial);
+      pick = setCollection;
+      return <SellerDiscountModal collection={collection} onClose={() => {}} />;
+    }
+    const review = () => {
+      fireEvent.click(screen.getByRole("button", { name: "50%" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review" }));
+      expect(screen.getByRole("dialog", { name: "Review your discount" })).toBeInTheDocument();
+    };
+
+    it("sends the creator back to the form when the collection changes during the review", async () => {
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { fakeShop } = await import("@/features/shop/market/testing");
+      const shop = fakeShop([]);
+      setShopClient(shop.client);
+      try {
+        await renderAlone(<Switchable initial={alpha} />);
+        review();
+        act(() => pick(beta));
+        expect(screen.getByRole("dialog", { name: "Create a discount" })).toHaveTextContent("Beta");
+        expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+        expect(screen.getByLabelText("Discount percentage")).toHaveValue(50);
+        expect(shop.requests.some((r) => r.url.pathname.endsWith("/v1/coupons"))).toBe(false);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
+    it("does not revive a review when the collection goes and comes back", async () => {
+      await renderAlone(<Switchable initial={alpha} />);
+      review();
+      act(() => pick(null));
+      expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+      act(() => pick(alpha));
+      expect(screen.getByRole("dialog", { name: "Create a discount" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    });
+
+    it("publishes and reports the reviewed collection when the page swaps it while the discount is being published", async () => {
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { fakeShop } = await import("@/features/shop/market/testing");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const shop = fakeShop([
+        { method: "POST", path: /^\/v1\/coupons$/, reply: async ({ body }) => (await held, { status: 201, body: { ok: true, data: { ...(body as object), id: "sale-1" } } }) },
+      ]);
+      setShopClient(shop.client);
+      try {
+        await renderAlone(<Switchable initial={alpha} />);
+        review();
+        fireEvent.click(screen.getByRole("button", { name: "Start" }));
+        await waitFor(() => expect(shop.requests.some((r) => r.url.pathname.endsWith("/v1/coupons"))).toBe(true));
+        act(() => pick(beta));
+        // Still A's terms while A is being published.
+        expect(screen.getByRole("dialog", { name: "Review your discount" })).toHaveTextContent("Alpha");
+        expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
+        await act(async () => release());
+        expect(await screen.findByTestId("shop-sale-started")).toHaveTextContent("50% off “Alpha”");
+        const posted = shop.requests.filter((r) => r.url.pathname.endsWith("/v1/coupons"));
+        expect(posted).toHaveLength(1);
+        expect(JSON.stringify(posted[0]!.body).toLowerCase()).toContain(BOOK.collection.toLowerCase());
+        expect(JSON.stringify(posted[0]!.body).toLowerCase()).not.toContain(BETA);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
+    it("keeps a publish that fails after the page swapped the collection on screen, with its error, until Back", async () => {
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { fakeShop } = await import("@/features/shop/market/testing");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      setShopClient(
+        fakeShop([{ method: "POST", path: /^\/v1\/coupons$/, reply: async () => (await held, { status: 503, body: { error: "Service Unavailable", message: "x", source: "coupons" } }) }]).client,
+      );
+      try {
+        await renderAlone(<Switchable initial={alpha} />);
+        review();
+        fireEvent.click(screen.getByRole("button", { name: "Start" }));
+        await waitFor(() => expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled());
+        act(() => pick(beta));
+        await act(async () => release());
+        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+        expect(screen.getByRole("dialog", { name: "Review your discount" })).toHaveTextContent("Alpha");
+        expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        expect(screen.getByRole("dialog", { name: "Create a discount" })).toHaveTextContent("Beta");
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        setShopClient(null);
+      }
+    });
+
+    it("drops the previous collection's failure when the creator moves on to another", async () => {
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { fakeShop } = await import("@/features/shop/market/testing");
+      setShopClient(fakeShop([{ method: "POST", path: /^\/v1\/coupons$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "x", source: "coupons" } }) }]).client);
+      try {
+        await renderAlone(<Switchable initial={alpha} />);
+        review();
+        fireEvent.click(screen.getByRole("button", { name: "Start" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+        act(() => pick(beta));
+        expect(screen.queryByText(/Discounts are not available on this node yet/)).toBeNull();
+        // And it does not come back with the collection.
+        act(() => pick(alpha));
+        expect(screen.queryByText(/Discounts are not available on this node yet/)).toBeNull();
+      } finally {
+        setShopClient(null);
+      }
+    });
+  });
+
+  it("the discount dialog offers nothing to review until a collection is chosen", async () => {
+    const onClose = vi.fn();
+    await renderAlone(<SellerDiscountModal collection={null} picker={<p>Pick a collection</p>} onClose={onClose} />);
+    const dialog = screen.getByRole("dialog", { name: "Create a discount" });
+    expect(within(dialog).getByText("Pick a collection")).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Discount percentage")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Review" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("the issue dialog adds and removes recipients and closes on Cancel", async () => {
+    const onClose = vi.fn();
+    await renderAlone(<IssueModal item={publishable} onClose={onClose} />);
+    const dialog = screen.getByRole("dialog", { name: "Issue copies" });
+    expect(within(dialog).getByText("“Cyber Boots” · 3 left to issue")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add recipient" }));
+    expect(within(dialog).getAllByRole("group", { name: /^Recipient/ })).toHaveLength(2);
+    expect(within(dialog).getByRole("button", { name: "Issue" })).toBeDisabled();
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Remove recipient" })[1]!);
+    expect(within(dialog).getAllByRole("group", { name: /^Recipient/ })).toHaveLength(1);
+    // The action sits in the dialog's footer, outside the form, and still submits it.
+    const issue = within(dialog).getByRole("button", { name: "Issue" }) as HTMLButtonElement;
+    expect(issue.form).toBe(within(dialog).getByRole("form", { name: "Issue copies of Cyber Boots" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("issuing copies checks addresses and the remaining supply before any prompt", async () => {
-    await renderAlone(<IssueForm item={publishable} onClose={() => {}} />);
+    await renderAlone(<IssueModal item={publishable} onClose={() => {}} />);
     const address = screen.getByPlaceholderText("0x…");
     fireEvent.change(address, { target: { value: "nope" } });
     expect(screen.getByText("Enter a valid address (0x…).")).toBeInTheDocument();
+    expect(address).toBeInvalid();
     fireEvent.change(address, { target: { value: BOOK.reseller } });
+    expect(address).toBeValid();
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "4" } });
     expect(screen.getByText("You can issue at most 3 more copies of this item.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Issue 4 copies" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
   });
 
   it("the import tool lists creations for credits and shows owned resales staying in MANA, never importable", async () => {
     const creation: ImportItem = { oldTradeId: "o1", listingType: "primary", contractAddress: BOOK.collection, itemId: "7", tokenId: null, name: "Neon Jacket", thumbnail: "", rarity: "rare", category: "wearable", wearableCategory: null, manaWei: MANA(3), available: 25, network: "MATIC", chainId: 137, suggestedCredits: 15 };
     const owned: ImportItem = { ...creation, oldTradeId: "o2", listingType: "secondary", itemId: null, tokenId: "42", name: "Resold Visor", suggestedCredits: null };
     // Without the Marketplace the resales are not shown at all; the creations are.
-    const without = await renderAlone(<ImportListingsView creations={[creation]} owned={[owned]} />);
+    const without = await renderAlone(<ImportListingsView creations={[creation]} owned={[owned]} onClose={() => {}} />);
     expect(screen.getAllByTestId("shop-import-row")).toHaveLength(1);
     expect(screen.queryByTestId("shop-import-owned")).toBeNull();
     without.unmount();
     onTestFinished(marketplaceOn());
-    await renderAlone(<ImportListingsView creations={[creation]} owned={[owned]} />);
+    await renderAlone(<ImportListingsView creations={[creation]} owned={[owned]} onClose={() => {}} />);
     expect(screen.getAllByTestId("shop-import-row")).toHaveLength(1);
-    expect(screen.getByLabelText("Include Neon Jacket")).toBeChecked();
+    const include = screen.getByRole("checkbox", { name: "Include Neon Jacket" });
+    expect(include).toBeChecked();
+    fireEvent.click(include);
+    expect(include).not.toBeChecked();
+    expect(screen.getByText(/^0 items selected/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "List 0 items" })).toBeDisabled();
+    fireEvent.click(include);
+    expect(screen.getByRole("button", { name: "List 1 item" })).toBeEnabled();
+    expect(screen.getByLabelText("Price in Credits for Neon Jacket")).toHaveValue("15");
     const ownedPanel = screen.getByTestId("shop-import-owned");
     expect(ownedPanel).toHaveTextContent("Resales stay in MANA");
     expect(within(ownedPanel).queryByRole("checkbox")).toBeNull();
@@ -748,18 +1578,150 @@ describe("Discounts, issuance and the listing import", () => {
     expect(screen.getByRole("button", { name: "List 1 item" })).toBeDisabled();
   });
 
+  it("the import panel says what there is to move and opens the dialog to price and list it", async () => {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const listed = { oldTradeId: "o1", listingType: "primary", contractAddress: BOOK.collection, itemId: "7", tokenId: null, name: "Neon Jacket", thumbnail: "", rarity: "rare", category: "wearable", wearableCategory: null, manaWei: MANA(3), available: 25, network: "MATIC", chainId: 137 };
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v3\/catalog\/importable$/, reply: () => ({ body: { data: [listed] } }) }]).client);
+    try {
+      await renderAlone(<ImportListings />);
+      expect(await screen.findByTestId("shop-import-launcher")).toHaveTextContent("1 of your creations is listed in MANA only.");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Review and list" }));
+      const dialog = screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+      expect(within(dialog).getAllByTestId("shop-import-row")).toHaveLength(1);
+      expect(within(dialog).getByRole("button", { name: /^List \d+ items?$/ })).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      setShopClient(null);
+    }
+  });
+
   it("a web2 account holding MANA is shown no owned resales to reprice: selling is a web3 wallet's", async () => {
     const creation: ImportItem = { oldTradeId: "o1", listingType: "primary", contractAddress: BOOK.collection, itemId: "7", tokenId: null, name: "Neon Jacket", thumbnail: "", rarity: "rare", category: "wearable", wearableCategory: null, manaWei: MANA(3), available: 25, network: "MATIC", chainId: 137, suggestedCredits: 15 };
     const owned: ImportItem = { ...creation, oldTradeId: "o2", listingType: "secondary", itemId: null, tokenId: "42", name: "Resold Visor", suggestedCredits: null };
     onTestFinished(marketplaceOn());
     await renderAlone(
       <ShopManaHeldContext.Provider value={true}>
-        <ImportListingsView creations={[creation]} owned={[owned]} />
+        <ImportListingsView creations={[creation]} owned={[owned]} onClose={() => {}} />
       </ShopManaHeldContext.Provider>,
       "web2",
     );
     expect(screen.getAllByTestId("shop-import-row")).toHaveLength(1);
     expect(screen.queryByTestId("shop-import-owned")).toBeNull();
     expect(screen.queryByRole("link", { name: "Change price" })).toBeNull();
+  });
+});
+
+describe("an email account's own store, signed in-app: everything there is gasless on Polygon", () => {
+  /** An email account's in-app wallet, with the page's real typed-data check; the factories confirm any collection. */
+  async function inApp() {
+    const { managedShopProvider } = await import("@/data/lib/auth/shop-wallet");
+    const { managedTypedDataCheck } = await import("@/data/lib/auth/managed-typed-data");
+    const wallet = fakeWallet();
+    const signed: string[] = [];
+    const factories = async () => `0x${"0".repeat(63)}1`;
+    const provider = managedShopProvider(
+      wallet.address,
+      async (typed) => {
+        signed.push(String((typed as { primaryType?: unknown }).primaryType));
+        return `0x${"1".repeat(130)}`;
+      },
+      managedTypedDataCheck(() => factories),
+    );
+    // Every method the page asks of it, a send included. Recorded on the same object: the in-app wallet's bound signer is
+    // registered for it, not for a wrapper.
+    const asked: string[] = [];
+    const request = provider.request.bind(provider);
+    provider.request = ((args: { method: string; params?: unknown }) => (asked.push(args.method), request(args as never))) as typeof provider.request;
+    return { wallet, provider, signed, asked };
+  }
+
+  async function renderInApp(node: React.ReactNode, wallet: ReturnType<typeof fakeWallet>, provider: unknown, routes: FakeRoute[]) {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const shop = fakeShop(routes, { signer: wallet.address });
+    setShopClient(shop.client);
+    onTestFinished(() => setShopClient(null));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web2" wallet={wallet} host={{ provider: () => provider as never }}>
+            {node}
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => {});
+    return shop;
+  }
+
+  it("puts its own item on sale for credits, with no wallet to connect", async () => {
+    const { wallet, provider, signed } = await inApp();
+    const posted: unknown[] = [];
+    await renderInApp(<PrimaryListModal item={publishable} onClose={() => {}} />, wallet, provider, [
+      { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) },
+    ]);
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    // As the Shop words it for an email account: nothing about a wallet, and listing is instant once the collection is ready.
+    expect(screen.getByLabelText("Price")).toHaveAccessibleDescription(expect.not.stringContaining("wallet"));
+    expect(await screen.findByText("This collection is ready — publishing is instant.")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("10"), { target: { value: "15" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(signed).toEqual(["Trade"]);
+    expect(posted[0]).toMatchObject({ signer: wallet.address.toLowerCase(), sent: [{ assetType: 4, itemId: "8" }], received: [{ beneficiary: wallet.address }] });
+  });
+
+  it("starts a discount, one signature and no transaction", async () => {
+    const { wallet, provider, signed, asked } = await inApp();
+    const shop = await renderInApp(
+      <SellerDiscountModal
+        collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
+        onClose={() => {}}
+      />,
+      wallet,
+      provider,
+      [{ method: "POST", path: /^\/v1\/coupons$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "c-1", status: "active" } } }) }],
+    );
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(shop.requests.some((r) => r.method === "POST" && r.url.pathname.endsWith("/v1/coupons"))).toBe(true));
+    expect(signed).toEqual(["Coupon"]);
+    expect(asked).not.toContain("eth_sendTransaction");
+  });
+
+  it("words its steps for the signer the host has: a browser wallet the session can't vouch for still confirms, though it only relays", async () => {
+    const { useRelaysOnly, useSignsInApp } = await import("@/features/shop/market/components/kit");
+    const hosted = (walletKind: "web3" | "managed") => ({ children }: { children: React.ReactNode }) => (
+      <StoryShell who="web2" host={{ walletKind, web3Usable: false, provider: () => fakeWallet() as never }}>
+        {children}
+      </StoryShell>
+    );
+    const read = () => ({ inApp: useSignsInApp(), relayOnly: useRelaysOnly() });
+    expect(renderHook(read, { wrapper: hosted("web3") }).result.current).toEqual({ inApp: false, relayOnly: true });
+    expect(renderHook(read, { wrapper: hosted("managed") }).result.current).toEqual({ inApp: true, relayOnly: true });
+  });
+
+  it("issues copies through the relay, never sending them itself", async () => {
+    const { wallet, provider, signed, asked } = await inApp();
+    // The relay's request, over the page's own answers.
+    const relayed: string[] = [];
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (new URL(String(url), "http://x").pathname.endsWith("/transactions")) relayed.push(String(init?.body));
+      return answer(url, init);
+    }) as typeof fetch;
+    await renderInApp(<IssueModal item={publishable} onClose={() => {}} />, wallet, provider, []);
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("0x…"), { target: { value: BOOK.reseller } });
+    fireEvent.click(screen.getByRole("button", { name: "Issue" }));
+    expect(await screen.findByTestId("shop-issue-done")).toHaveTextContent("Issued 1 copy of “Cyber Boots”.");
+    expect(signed).toEqual(["MetaTransaction"]);
+    expect(relayed).toHaveLength(1);
+    expect(asked).not.toContain("eth_sendTransaction");
   });
 });

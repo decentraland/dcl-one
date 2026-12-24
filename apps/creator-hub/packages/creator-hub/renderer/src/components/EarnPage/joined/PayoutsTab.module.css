@@ -384,6 +384,12 @@
   outline-offset: 2px;
 }
 
+.statusPill[data-status="included"] {
+  color: var(--success);
+  background-color: var(--success-bg);
+  cursor: default;
+}
+
 .statusPill[data-status="paid"] {
   color: var(--success);
   background-color: var(--success-bg);
@@ -445,6 +451,15 @@
 .placeSpan {
   padding-left: 26px;
   padding-right: 24px;
+}
+
+.placeSpan.nested {
+  padding-left: 50px;
+}
+
+.nested img {
+  width: 64px;
+  height: 36px;
 }
 
 .emptyPanel {
@@ -531,35 +546,6 @@
   letter-spacing: var(--type-h5-regular-letter-spacing);
   margin: 0;
   color: var(--gray);
-}
-
-/* The Toast sits 24px over the bottom edge; this notice sits 20px over it. */
-.toast {
-  position: relative;
-  top: 4px;
-}
-
-.notice {
-  font-family: var(--font-family);
-  font-optical-sizing: none;
-  font-size: var(--type-h7-regular-size);
-  font-weight: var(--type-h7-regular-weight);
-  line-height: normal;
-  letter-spacing: var(--type-h7-regular-letter-spacing);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 44px;
-  box-sizing: border-box;
-  padding: 12px 16px 12px 12px;
-  border-radius: var(--shape-borderRadiusLarge);
-  background-color: var(--darker-gray);
-  color: var(--palette-neutral-softWhite);
-}
-
-.notice svg {
-  flex-shrink: 0;
-  color: var(--success);
 }
 
 .unloadedLabel {

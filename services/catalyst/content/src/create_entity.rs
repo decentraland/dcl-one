@@ -864,6 +864,7 @@ pub async fn create_entity(
     if let Err(retry_after) = state.deploy_burst.try_consume(&client_ip) {
         return Ok(quota_exceeded_response(retry_after));
     }
+    state.sync.refresh().await;
     if !state.sync.takes_some_deploys() {
         return Ok(writes::bootstrapping_response());
     }
@@ -1197,6 +1198,7 @@ async fn deploy_regular(
             tracing::warn!(entity_id = %entity_id, error = %e, "POST /entities - replay lookup failed");
         }
     }
+    state.sync.refresh().await;
     if !state.sync.takes_deploys() {
         let Some(entity_type) = entity_type_of(entity.as_ref()) else {
             return Ok(Answer::Decided(deployment_failure_response(
@@ -1265,6 +1267,7 @@ async fn partial_batch(
     fields: BTreeMap<String, String>,
     files: Vec<(String, Upload)>,
 ) -> AppResult<Response> {
+    state.sync.refresh().await;
     if !state.sync.takes_deploys_of("scene") {
         return Ok(writes::bootstrapping_response());
     }

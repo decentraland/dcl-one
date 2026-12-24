@@ -289,6 +289,11 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     };
     assert_eq!(rights().await, 2);
 
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+
     // The next pass: its first eth_blockNumber is answered, the one after
     // its fold is held while the rights are reset offline.
     *chain.block_number_hold.lock() = Some(1);
@@ -313,9 +318,31 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     assert_eq!(folded, None, "the cursor stays unpublished");
     assert_eq!(rights().await, 0);
 
+    sqlx::query("SELECT pg_notify('catalyst_jobs', 'before_rebuild')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
     let out = indexer::run_pass(&state, &ctx).await.unwrap();
     assert!(out.published, "{out:?}");
     assert_eq!(rights().await, 2, "the rebuild restored every right");
+    // Only the successful publication wakes Social. An ordered marker
+    // makes a stray wake from the refused publication visible.
+    sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for expected in [
+        "before_rebuild",
+        crate::shared::notifications::wake::LAND,
+        "done",
+    ] {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.payload(), expected);
+    }
+    drop(listener);
     db.drop().await;
 }
 
@@ -2071,6 +2098,8 @@ fn add_land(block: u64, index: u32, estate: &str, land: &str) -> Log {
 /// holding more than `cap` logs with the public endpoints' hint (the range
 /// that fits) and a range wider than `max_span` blocks without a hint.
 struct FakeChain {
+    chain_id: AtomicU64,
+    identity_calls: AtomicUsize,
     head: AtomicU64,
     head_step: AtomicU64,
     logs: Mutex<Vec<Value>>,
@@ -2085,6 +2114,9 @@ struct FakeChain {
     batch_reverse: AtomicBool,
     batch_omit: AtomicU64,
     logs_reverse: AtomicBool,
+    hold_next_logs: AtomicBool,
+    logs_held: tokio::sync::Notify,
+    release_logs: tokio::sync::Notify,
     /// Header requests for blocks in `header_block_from..header_block_until`
     /// wait for `header_release`.
     header_block_from: AtomicU64,
@@ -2110,6 +2142,8 @@ struct FakeChain {
 impl FakeChain {
     fn new(head: u64, logs: Vec<Log>, cap: usize, max_span: u64) -> Arc<Self> {
         Arc::new(Self {
+            chain_id: AtomicU64::new(1),
+            identity_calls: AtomicUsize::new(0),
             head: AtomicU64::new(head),
             head_step: AtomicU64::new(0),
             logs: Mutex::new(logs.iter().map(Log::json).collect()),
@@ -2124,6 +2158,9 @@ impl FakeChain {
             batch_reverse: AtomicBool::new(false),
             batch_omit: AtomicU64::new(u64::MAX),
             logs_reverse: AtomicBool::new(false),
+            hold_next_logs: AtomicBool::new(false),
+            logs_held: Default::default(),
+            release_logs: Default::default(),
             header_block_from: AtomicU64::new(u64::MAX),
             header_block_until: AtomicU64::new(u64::MAX),
             fork_from: AtomicU64::new(u64::MAX),
@@ -2239,6 +2276,13 @@ async fn rpc(
             })).into_response()
         }
 
+        Some("eth_chainId") => {
+            chain.identity_calls.fetch_add(1, Ordering::SeqCst);
+            match chain.chain_id.load(Ordering::SeqCst) {
+                0 => reply(Value::Null).into_response(),
+                id => reply(json!(format!("0x{id:x}"))).into_response(),
+            }
+        }
         Some("eth_blockNumber") => {
             let hold = {
                 let mut left = chain.block_number_hold.lock();
@@ -2264,6 +2308,10 @@ async fn rpc(
             reply(json!(format!("0x{head:x}"))).into_response()
         }
         Some("eth_getLogs") => {
+            if chain.hold_next_logs.swap(false, Ordering::SeqCst) {
+                chain.logs_held.notify_one();
+                chain.release_logs.notified().await;
+            }
             let filter = &body["params"][0];
             let from = u64::from_str_radix(
                 filter["fromBlock"]
@@ -2426,6 +2474,79 @@ fn fixture_chain() -> (Arc<FakeChain>, usize) {
     }
     let n = logs.len();
     (FakeChain::new(s + 1_000, logs, 12, 1_000_000), n)
+}
+
+#[tokio::test]
+async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_publication_fails()
+{
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(START + 50, vec![], 100, 1000);
+    let url = serve(chain.clone()).await;
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    let observation = || async {
+        sqlx::query_as::<_, (i64, i64, chrono::NaiveDateTime)>(
+            "SELECT chain_id, height, observed_at FROM meta.index_head WHERE endpoint = $1",
+        )
+        .bind(crate::chain_index::observation::endpoint(&url))
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert!(observation().await.is_none());
+
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 0);
+    // Neither a malformed probe nor another network affects publication.
+    for id in [0, 11_155_111] {
+        chain.chain_id.store(id, Ordering::SeqCst);
+        let out = indexer::run_job_pass(&state, &ctx).await.unwrap();
+        assert!(out.published && out.requests == 0);
+        assert!(observation().await.is_none());
+    }
+    chain.chain_id.store(1, Ordering::SeqCst);
+    *chain.block_number_hold.lock() = Some(0);
+    let (result, held_at) = tokio::join!(indexer::run_job_pass(&state, &ctx), async {
+        chain.block_number_held.notified().await;
+        let held_at = Utc::now().naive_utc();
+        chain.block_number_release.notify_one();
+        held_at
+    });
+    let out = result.unwrap();
+    assert!(out.published && out.requests == 0);
+    let (id, height, observed_at) = observation().await.unwrap();
+    assert_eq!((id, height), (1, (START + 50) as i64));
+    assert!(observed_at <= held_at);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 3);
+
+    sqlx::raw_sql(
+        "DELETE FROM meta.index_head;
+        CREATE FUNCTION land_authz.fail_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'publication failed'; END $$;
+        CREATE TRIGGER fail_publication BEFORE UPDATE OF folded_at ON land_authz.index_cursor
+            FOR EACH STATEMENT EXECUTE FUNCTION land_authz.fail_publication()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    chain.head.store(START + 51, Ordering::SeqCst);
+    let error = indexer::run_job_pass(&state, &ctx).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("publication failed"),
+        "{error:#}"
+    );
+    assert_eq!(observation().await.unwrap().1, (START + 51) as i64);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 4);
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -5789,6 +5910,64 @@ async fn a_replay_whose_write_waits_past_the_lock_timeout_defers() {
     db.drop().await;
 }
 
+/// The same publication can answer one reader after another reader's
+/// deadline. PostgreSQL fixes now() at transaction start, so the writer and
+/// all three checks see exactly the same age, even at an inclusive boundary.
+#[tokio::test]
+async fn an_empty_walk_preserves_each_readers_own_publication_window() {
+    let Some(db) = ScratchDb::create().await else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI requires CATALYST_TEST_DATABASE_URL"
+        );
+        return;
+    };
+    let pool = &db.pool;
+    let state = state_over(pool.clone(), Settings::for_tests());
+    let token = land_token(3, 4);
+    let minted = ev(10, 0, KIND_TRANSFER, Some(&token), Some(ALICE), None, None);
+    insert(pool, &[minted]).await;
+    fold_all(pool).await;
+    let mut tx = pool.begin().await.unwrap();
+    for last_block in [10_i64, 15] {
+        for age in [-1_i32, 0, 329, 330, 331, 599, 600, 601, 1799, 1800, 1801] {
+            sqlx::query(
+                "UPDATE land_authz.index_cursor SET last_block = $1, folded_block = 10, \
+                 folded_at = timezone('UTC', now()) - $2::integer * interval '1 second', \
+                 history_timestamps_ready = true",
+            )
+            .bind(last_block)
+            .bind(age)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let observation = indexer::cursor_observed(&mut *tx, NETWORK_MAINNET)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!observation.events_past_fold);
+            let public =
+                indexer::observation_ready_within(&observation, LAND, ESTATE, LAMBDAS_FOLD_WINDOW);
+            let deploy = indexer::observation_ready(&observation, LAND, ESTATE);
+            let reward = state
+                .holds_role_on(&mut tx, &[(3, 4)], ALICE, chrono::Duration::minutes(5))
+                .await
+                .unwrap();
+            assert_eq!(
+                (public, deploy, reward),
+                (
+                    (0..=600).contains(&age),
+                    (0..=1800).contains(&age),
+                    (0..=330).contains(&age).then_some(true),
+                ),
+                "walked through {last_block}, publication age {age}s"
+            );
+        }
+    }
+    tx.rollback().await.unwrap();
+    db.drop().await;
+}
+
 /// A pass commits its walk before it folds and publishes. While no
 /// authorization event lies past the published fold, that fold is every
 /// token's current state, so LAND answers keep coming from it; an event past
@@ -6980,6 +7159,78 @@ async fn parties(pool: &PgPool, block: u64) -> (Option<String>, Option<String>) 
     .unwrap()
 }
 
+#[tokio::test]
+async fn transfer_repair_retries_the_same_missing_row_with_a_smaller_window() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let logs = || {
+        vec![transfer(
+            START,
+            0,
+            LAND,
+            ZERO_ADDR,
+            ALICE,
+            &land_token(1, 1),
+        )]
+    };
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(FakeChain::new(START + 300, logs(), 1000, u64::MAX)).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (jobs, ctx) = job_ctx().await;
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    sqlx::query("UPDATE land_authz.authz_event SET from_address = NULL, tx_hash = NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // One log request between the two checkpoint reads per pass.
+    let limited = FakeChain::new(START + 300, logs(), 1000, 32);
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(limited.clone()).await);
+    settings.requests_per_pass = 3;
+    let repair = state_over(db.pool.clone(), settings);
+    // A hint for another first block must not shrink this request. Drop
+    // the pass while the log call is outstanding, as the repair timer does.
+    *repair.transfer_retry.lock() = Some((START + 1, START + 1));
+    limited.hold_next_logs.store(true, Ordering::SeqCst);
+    tokio::select! {
+        result = indexer::run_pass(&repair, &ctx) => panic!("pass ended before cancellation: {result:?}"),
+        _ = limited.logs_held.notified() => {}
+        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("no transfer request"),
+    }
+    limited.release_logs.notify_one();
+    assert!(parties(&db.pool, START).await.0.is_none());
+    let (from, mut previous) = repair.transfer_retry.lock().expect("cancelled retry");
+    assert_eq!(from, START);
+    assert!(previous > START + 1 && previous < START + 300);
+    for _ in 0..8 {
+        let pass = indexer::run_pass(&repair, &ctx).await.unwrap();
+        assert!(pass.published);
+        assert!(pass.requests <= 3);
+        assert_eq!(repair.retry_upper.load(Ordering::SeqCst), u64::MAX);
+        if parties(&db.pool, START).await.0.is_some() {
+            break;
+        }
+        let (from, upper) = repair.transfer_retry.lock().expect("retry bound");
+        assert_eq!(from, START);
+        assert!(
+            upper < previous,
+            "retry {upper} did not narrow from {previous}"
+        );
+        previous = upper;
+    }
+    assert_eq!(
+        parties(&db.pool, START).await,
+        (Some(ZERO_ADDR.to_string()), Some(tx_hash(START, 0)))
+    );
+    assert!(repair.transfer_retry.lock().is_none());
+    let answered = limited.answered_logs();
+    assert_eq!(answered, [(START, previous)]);
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
 /// The walk keeps each transfer's sender and transaction. Transfers indexed
 /// before it did are repaired from the chain's logs, oldest first, at or
 /// below the verified checkpoint; one window commits whole or not at all:
@@ -7358,7 +7609,14 @@ async fn live_pass_timeouts_keep_progress_release_locks_and_resume_publication()
             TOKEN_37_55,
         ));
         if sql_stall {
-            sqlx::raw_sql("CREATE FUNCTION public.slow_land_fold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5); RETURN NEW; END $$;
+            // Sequence advances survive rollback, so we can prove the fold reached the stall.
+            sqlx::raw_sql("CREATE SEQUENCE public.land_fold_started;
+                CREATE FUNCTION public.slow_land_fold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('public.land_fold_started');
+                    PERFORM pg_sleep(5);
+                    RETURN NEW;
+                END $$;
                 CREATE TRIGGER slow_land_fold BEFORE INSERT OR UPDATE ON land_authz.token_right FOR EACH ROW EXECUTE FUNCTION public.slow_land_fold();")
                 .execute(&db.pool).await.unwrap();
         } else {
@@ -7378,8 +7636,8 @@ async fn live_pass_timeouts_keep_progress_release_locks_and_resume_publication()
         );
         assert_eq!(row.folded_block, previous, "timeout must not publish");
         assert_eq!(event_count(&db.pool).await, if sql_stall { 3 } else { 2 });
-        // A server still executing the abandoned fold would retain this
-        // transaction lock (and prevent the next pass from folding).
+        // The two-second wait bounds how long PostgreSQL can keep the fold lock
+        // after the pass returns, regardless of which timeout fired first.
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 let mut tx = db.pool.begin().await.unwrap();
@@ -7389,15 +7647,33 @@ async fn live_pass_timeouts_keep_progress_release_locks_and_resume_publication()
                 if free { break; }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-        }).await.expect("abandoned SQL must release fold lock within the live budget");
+        }).await.expect("abandoned SQL must release the fold lock within two seconds");
         if sql_stall {
-            assert!(error.contains("folding the log"), "{error}");
+            let started: bool =
+                sqlx::query_scalar("SELECT is_called FROM public.land_fold_started")
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            assert!(started, "pass ended before the SQL stall: {error}");
+            // The pass deadline can fire before PostgreSQL reports the statement timeout.
+            assert!(
+                error.contains("folding the log")
+                    || error.contains("exceeded its publication deadline"),
+                "{error}"
+            );
+            sqlx::raw_sql(
+                "DROP TRIGGER slow_land_fold ON land_authz.token_right;
+                DROP FUNCTION public.slow_land_fold();
+                DROP SEQUENCE public.land_fold_started;",
+            )
+            .execute(&db.pool)
+            .await
+            .unwrap();
         } else {
-            assert!(error.contains("publication deadline"), "{error}");
-        }
-        if sql_stall {
-            sqlx::raw_sql("DROP TRIGGER slow_land_fold ON land_authz.token_right; DROP FUNCTION public.slow_land_fold();").execute(&db.pool).await.unwrap();
-        } else {
+            assert!(
+                error.contains("exceeded its publication deadline"),
+                "{error}"
+            );
             chain.block_number_release.notify_one();
         }
         assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);

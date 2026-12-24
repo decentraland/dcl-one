@@ -1,7 +1,7 @@
 import { redirect, type HeadersArgs, type MetaDescriptor, type RouterContextProvider } from "react-router";
-import { BLOG_HOME, blogPostHref } from "@dcl/one-ui";
+import { BLOG_HOME, blogAuthorHref, blogCategoryHref, blogPostHref } from "@dcl/one-ui";
 
-import { parseBlogQuery, UNCATEGORIZED } from "@/data/lib/blog/normalize";
+import { FIRST_PAGE_SIZE, NEXT_PAGE_SIZE, parseBlogPage, parseBlogQuery, UNCATEGORIZED } from "@/data/lib/blog/normalize";
 import type { BlogOutcome } from "@/data/lib/blog/pages";
 import type { BlogListPayload, BlogPostPayload } from "@/data/lib/blog/types";
 import { pageLoader, type PageDefaults } from "@/core/lib/telemetry/page-loader";
@@ -55,18 +55,23 @@ type BlogCardInput = {
   title?: string;
   description?: string;
   image?: string | null;
+  /** The image is a small square (an author's picture), so the card is `summary`. */
+  smallImage?: boolean;
   url?: string;
+  noindex?: boolean;
   type?: "website" | "article";
   jsonLd?: readonly object[];
   extra?: readonly MetaDescriptor[];
 };
 
 /** A blog page's card, as decentraland.org's blog worker wrote it: `{title} | Decentraland` over the blog defaults. */
-function blogCard({ title, description, image, ...rest }: BlogCardInput): MetaDescriptor[] {
+function blogCard({ title, description, image, smallImage, ...rest }: BlogCardInput): MetaDescriptor[] {
+  const own = httpsImage(image);
   return socialMeta({
     title: title ? `${title} | ${SITE_NAME}` : BLOG_DEFAULT_TITLE,
     description: description || BLOG_DEFAULT_DESCRIPTION,
-    image: httpsImage(image) ?? BLOG_DEFAULT_IMAGE,
+    image: own ?? BLOG_DEFAULT_IMAGE,
+    smallImage: smallImage && Boolean(own),
     ...rest,
   });
 }
@@ -92,16 +97,26 @@ export function blogIndexMeta(data: BlogListPayload | undefined, base: string | 
 }
 
 /** A category or author page; a missing one is a 404 without a card. */
-export function blogListMeta(data: BlogListPayload | undefined): MetaDescriptor[] {
+export function blogListMeta(data: BlogListPayload | undefined, base: string | undefined, search: string): MetaDescriptor[] {
   if (data?.state === "not-found") return notFoundMeta();
   if (data?.state !== "ok") return blogCard({});
-  return blogCard({ title: data.kind === "author" ? `Posts by ${data.title}` : data.title, description: data.subtitle });
+  const lastPage = 1 + Math.ceil(Math.max(0, data.total - FIRST_PAGE_SIZE) / NEXT_PAGE_SIZE);
+  const page = Math.min(lastPage, parseBlogPage(new URLSearchParams(search).get("page")));
+  const path = data.authorSlug ? blogAuthorHref(data.authorSlug) : data.activeCategory ? blogCategoryHref(data.activeCategory) : undefined;
+  return blogCard({
+    title: data.kind === "author" ? `Posts by ${data.title}` : data.title,
+    description: data.subtitle,
+    image: data.shareImage,
+    smallImage: data.kind === "author",
+    url: path ? absoluteUrl(base, page > 1 ? `${path}?page=${page}` : path) : undefined,
+  });
 }
 
 /** `/blog/search?q=`: the query names the page; the CMS is not needed for the card. */
 export function blogSearchMeta(search: string): MetaDescriptor[] {
   const q = parseBlogQuery(new URLSearchParams(search).get("q"));
   return blogCard({
+    noindex: true,
     title: q ? `Search: ${q}` : "Search",
     description: q ? `Search results for "${q}" in ${BLOG_DEFAULT_TITLE}` : `Search ${BLOG_DEFAULT_TITLE}`,
   });

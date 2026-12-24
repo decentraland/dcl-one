@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The item page's activity block (Figma pdp-activity) and latest sales (pdp-sales-table) in a browser: each measured
 // against Figma's frame at 1200 and 390 wide, with nine listings, seven owners, no offers and nine sales
-// (itemActivity.browser.tsx).
+// (itemActivity.browser.tsx). One more draws Owners alone, as a visitor who can't trade sees it. Two more blocks, a listing with no figure and an offer, are read for their price marks.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "../../../test-utils/browser/harness";
 
@@ -14,7 +14,7 @@ type Geometry = { height: number; tab: number; row: number | null; buy: number |
 async function measure(width: number): Promise<Record<string, Geometry>> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 2400, deviceScaleFactor: 1, mobile: false });
   await page.load();
-  await page.until(`document.querySelectorAll('[data-testid="item-activity"]').length === 3 && document.fonts.status === "loaded" && !!document.querySelector('[data-testid="activity-make-offer"]') && document.querySelectorAll('[data-testid="activity-owner"]').length === 5`);
+  await page.until(`document.querySelectorAll(':is(#frame-listings, #frame-owners, #frame-offers) [data-testid="item-activity"]').length === 3 && document.fonts.status === "loaded" && !!document.querySelector('#frame-offers [data-testid="activity-make-offer"]') && document.querySelectorAll('[data-testid="activity-owner"]').length === 10`);
   return page.evaluate<Record<string, Geometry>>(`(() => {
     const out = {};
     for (const tab of ["listings", "owners", "offers"]) {
@@ -77,13 +77,181 @@ describe("when the activity block is drawn at Figma's phone width", () => {
   }, 90_000);
 });
 
+async function measureEmpty(width: number): Promise<Record<string, { height: number; empty: string | null }>> {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.until(`document.fonts.status === "loaded" && [...document.querySelectorAll(':is(#frame-empty-listings, #frame-empty-owners) [data-testid="item-activity"]')].filter((b) => /There are no/.test(b.textContent)).length === 2`);
+  return page.evaluate(`(() => {
+    const out = {};
+    for (const tab of ["listings", "owners"]) {
+      const block = document.querySelector('#frame-empty-' + tab + ' [data-testid="item-activity"]');
+      const title = [...block.querySelectorAll('h1, h2, h3, p, span')].find((n) => /^There are no/.test(n.textContent.trim()));
+      out[tab] = { height: Math.round(block.getBoundingClientRect().height), empty: title ? title.textContent.trim() : null };
+    }
+    return out;
+  })()`);
+}
+
+describe("when the listings and owners tabs are empty", () => {
+  it("should keep Figma's block height, 547px on desktop and 689px on a phone, with the empty state in it", async () => {
+    for (const [width, height] of [[1280, 547], [390, 689]] as const) {
+      expect(await measureEmpty(width)).toEqual({
+        listings: { height, empty: "There are no listings yet" },
+        owners: { height, empty: "There are no owners yet" },
+      });
+    }
+  }, 120_000);
+});
+
+type Look = {
+  tabs: { size: string; weight: string; color: string; spacing: string; inline: string }[];
+  expected: { secondary: string; primary: string; md: string; xs: string };
+  gap: number;
+  marks: number[];
+  unpricedMarks: number[];
+  offerMarks: number[];
+  pagerEnd: number | null;
+};
+
+/** The tabs' type, the price cells' MANA mark and where the pagination ends, with the tokens they should read. */
+async function look(width: number): Promise<Look> {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10 && document.querySelectorAll('#frame-unpriced [data-testid="activity-listing"]').length === 1 && document.querySelectorAll('#frame-offer [data-testid="activity-offer"]').length === 1`);
+  return page.evaluate<Look>(`(() => {
+    const probe = (property, token) => {
+      const e = document.createElement('span');
+      e.style.setProperty(property, 'var(' + token + ')');
+      document.body.append(e);
+      const value = getComputedStyle(e).getPropertyValue(property);
+      e.remove();
+      return value;
+    };
+    const block = document.querySelector('#frame-listings [data-testid="item-activity"]');
+    const tabs = [...block.querySelectorAll('[role="tab"]')];
+    const [first, second] = tabs.map((t) => t.getBoundingClientRect());
+    const visible = (e) => e.getBoundingClientRect().width > 0;
+    const marks = [...document.querySelectorAll('#frame-listings [role="cell"] svg, #frame-sales [role="cell"] svg')]
+      .filter((svg) => visible(svg) && svg.closest('.shop-price__mana'))
+      .map((svg) => Math.round(svg.getBoundingClientRect().width));
+    const widths = (selector) => [...new Set([...document.querySelectorAll(selector)].filter(visible).map((svg) => Math.round(svg.getBoundingClientRect().width)))];
+    const nav = block.querySelector('nav[data-layout="numbers"]');
+    const content = block.getBoundingClientRect().right - parseFloat(getComputedStyle(block).paddingRight);
+    return {
+      tabs: tabs.map((t) => {
+        const s = getComputedStyle(t);
+        return { size: s.fontSize, weight: s.fontWeight, color: s.color, spacing: s.letterSpacing, inline: s.paddingLeft + ' ' + s.paddingRight };
+      }),
+      expected: {
+        secondary: probe('color', '--dcl-text-secondary'),
+        primary: probe('color', '--dcl-text-primary'),
+        md: probe('font-size', '--dcl-font-size-label-md-caps'),
+        xs: probe('font-size', '--dcl-font-size-label-xs-caps'),
+      },
+      gap: Math.round(second.left - first.right),
+      marks: [...new Set(marks)],
+      unpricedMarks: widths('#frame-unpriced [role="cell"] [data-kind="mana-at-checkout"] svg'),
+      offerMarks: widths('#frame-offer [role="cell"] .shop-price__mana svg'),
+      pagerEnd: nav ? Math.round(nav.lastElementChild.getBoundingClientRect().right - content) : null,
+    };
+  })()`);
+}
+
+describe("when the activity's tabs, prices and pagination are drawn", () => {
+  it("should draw Figma's tab-horizontal, the 20px mark in a price cell and the pagination flush with the table's edge", async () => {
+    const desktop = await look(1280);
+    const { secondary, primary, md, xs } = desktop.expected;
+    // The selected tab first (Listings): the type stays, only the colour turns. Chrome reads a 0 letter-spacing as normal.
+    expect(desktop.tabs).toEqual([
+      { size: md, weight: "600", color: primary, spacing: "normal", inline: "4px 4px" },
+      { size: md, weight: "600", color: secondary, spacing: "normal", inline: "4px 4px" },
+      { size: md, weight: "600", color: secondary, spacing: "normal", inline: "4px 4px" },
+    ]);
+    expect(desktop.gap).toBe(8);
+    expect(desktop.marks).toEqual([20]);
+    // "MANA only" (a listing with no figure) and an offer's price draw the same 20px mark in their cells.
+    expect(desktop.unpricedMarks).toEqual([20]);
+    expect(desktop.offerMarks).toEqual([20]);
+    expect(desktop.pagerEnd).toBe(0);
+    const phone = await look(390);
+    expect(phone.tabs.map((t) => [t.size, t.spacing, t.inline])).toEqual(Array(3).fill([xs, "0.5px", "4px 4px"]));
+    expect(phone.tabs.map((t) => t.color)).toEqual([primary, secondary, secondary]);
+    expect(phone.gap).toBe(4);
+  }, 120_000);
+});
+
+type Columns = Record<string, { headers: number[]; cells: number[][] }>;
+
+/** Where each column title starts, and where that column's content starts in every row: its centre for the owners' issue number. */
+async function columns(): Promise<Columns> {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 3200, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10 && document.querySelectorAll('#frame-offer [data-testid="activity-offer"]').length === 1`);
+  return page.evaluate<Columns>(`(() => {
+    const out = {};
+    const at = (centred) => (e, i) => {
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      const { left, width } = range.getBoundingClientRect();
+      return Math.round(centred && i === 1 ? left + width / 2 : left);
+    };
+    for (const id of ["listings", "owners", "owners-alone", "offer", "sales"]) {
+      const table = document.querySelector('#frame-' + id + ' [role="table"]');
+      const place = at(id.startsWith("owners"));
+      const headers = [...table.querySelectorAll('[role="columnheader"]')].map(place);
+      const rows = [...table.querySelectorAll('li[role="row"]')];
+      out[id] = { headers, cells: rows.map((row) => [...row.querySelectorAll('[role="cell"]')].filter((c) => c.getBoundingClientRect().width > 0).slice(0, headers.length).map(place)) };
+    }
+    return out;
+  })()`);
+}
+
+describe("when the tables' columns are drawn on desktop", () => {
+  it("should line up every column title with its column's content", async () => {
+    for (const [table, { headers, cells }] of Object.entries(await columns())) {
+      expect(cells.length, table).toBeGreaterThan(0);
+      // A pixel of rounding: the MANA mark sits off the whole pixel.
+      const off = cells.flatMap((row) => row.map((left, i) => Math.abs(left - headers[i]!)));
+      expect({ table, aligned: off.every((px) => px <= 1), off }).toMatchObject({ table, aligned: true });
+    }
+  }, 90_000);
+});
+
+describe("when the visitor sees Owners alone, over the latest sales", () => {
+  it("should title both blocks alike and keep the activity's height", async () => {
+    for (const [width, height] of [[1280, 547], [390, null]] as const) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
+      await page.load();
+      await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10`);
+      const [owners, sales] = await page.evaluate<{ look: string[]; height: number }[]>(`['owners-alone', 'sales'].map((id) => {
+        const block = document.querySelector('#frame-' + id + ' section');
+        const title = block.querySelector('h2');
+        const s = getComputedStyle(title);
+        return { look: [s.fontSize, s.fontWeight, s.lineHeight, s.color, s.textTransform, String(Math.round(title.getBoundingClientRect().left - block.getBoundingClientRect().left))], height: Math.round(block.getBoundingClientRect().height) };
+      })`);
+      expect(owners.look).toEqual(sales.look);
+      if (height) expect(owners.height).toBe(height);
+    }
+  }, 120_000);
+});
+
+describe("when the latest sales have prices with many decimals", () => {
+  it("should show two at most, on desktop and on a phone", async () => {
+    for (const width of [1280, 390]) {
+      await measureSales(width);
+      const shown = await page.evaluate<string[]>(`[...document.querySelectorAll('#frame-sales .shop-price__mana')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.innerText.match(/[\\d.,]+/)[0])`);
+      expect({ width, shown }).toEqual({ width, shown: Array(5).fill("64.09") });
+    }
+  }, 120_000);
+});
+
 describe("when the activity and the latest sales are drawn at either width", () => {
   // Where scrollbars take room (Linux, Windows), a scroller overflowing by a pixel adds a 15px scrollbar to the block.
   it("should leave no horizontal scroller overflowing, the pager's included", async () => {
     for (const width of [1280, 390]) {
       await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
       await page.load();
-      await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 5`);
+      await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10`);
       const overflowing = await page.evaluate<string[]>(
         `[...document.querySelectorAll('[id^="frame-"] *')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth).map((e) => e.tagName + ' ' + e.scrollWidth + '>' + e.clientWidth)`,
       );

@@ -52,7 +52,7 @@ describe('the Shop tab over the startup lobby', () => {
     expect(menuPageRoute('lobby', 'shop', false)).toBe('webShop')
     expect(menuPageRoute('lobby', 'map', false)).toBe('toggle')
     expect(menuPageRoute('lobby', 'lobby', true)).toBe('closeAll')
-    expect(menuPageRoute('lobby', 'create', true)).toBe('drop')
+    expect(menuPageRoute('lobby', 'create', true)).toBe('toggle')
     // In the world, every tab toggles its page, the Shop's included.
     expect(menuPageRoute('world', 'shop', false)).toBe('toggle')
   })

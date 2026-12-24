@@ -7,12 +7,14 @@ import { FakeDriver, renderSession, type Harness } from '../harness'
 // The web engine: launched by the page, which reads the terms state before it does.
 class LaunchRecordingDriver extends FakeDriver {
   hosts: Array<LaunchHostOptions | undefined> = []
+  positions: Array<string | undefined> = []
   constructor(private readonly terms: boolean | null) {
     super()
     this.welcome = null
   }
-  launch(_realm?: string, _position?: string, host?: LaunchHostOptions): void {
+  launch(_realm?: string, position?: string, host?: LaunchHostOptions): void {
     this.hosts.push(host)
+    this.positions.push(position)
   }
   termsAccepted(): boolean | null {
     return this.terms
@@ -243,6 +245,22 @@ describe('welcome page', () => {
     })
   })
 
+  it('leaves a new account on the place its web link names, not at its home', async () => {
+    await withUrl('/?position=10,20', async () => {
+      const driver = new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: true })
+      act(() => h.session().welcome.accept('Newcomer'))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 }))
+      // a launch for its home would be asked a moment later
+      await act(() => new Promise((resolve) => setTimeout(resolve, 150)))
+      expect(driver.positions).toEqual(['10,20'])
+      expect(h.driver.sentOf('teleport')).toHaveLength(1)
+    })
+  })
+
   it('releases a held web link straight away when there is nothing to show', async () => {
     await withUrl('/?position=10,20', async () => {
       const driver = new LaunchRecordingDriver(false)
@@ -250,40 +268,6 @@ describe('welcome page', () => {
       await signIn(h)
       h.driver.emit({ kind: 'welcome', terms: false, newProfile: false })
       await waitFor(() => expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 }))
-    })
-  })
-
-  it.each([
-    'club.dcl.eth',
-    'https://gateway.decentraland.org/worlds-content-server/world/club.dcl.eth',
-    'https://worlds-content-server.decentraland.zone/world/club.dcl.eth'
-  ])('holds a web World even after terms and when preview is requested: %s', async (realm) => {
-    await withUrl(`/?realm=${encodeURIComponent(realm)}&position=3,4&preview`, async () => {
-      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
-      const driver = new LaunchRecordingDriver(true)
-      const h = renderSession({ userId: null }, driver)
-      await signIn(h)
-      expect(driver.hosts).toEqual([{ holdWorld: true }])
-      expect(driver.sentOf('teleport')).toHaveLength(0)
-      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
-      const reply = driver.last('teleport')!
-      expect(reply).toMatchObject({ realm, x: 3, y: 4 })
-      driver.emit({ kind: 'travelResult', travelId: reply.travelId!, realm, ok: false, message: 'World entry refused' })
-      expect(h.session().worldPassword.denied?.reason).toBe('World entry refused')
-      act(() => { h.session().worldPassword.jump('genesis') })
-      expect(driver.last('teleport')).toMatchObject({ x: 0, y: 0 })
-      expect(driver.hosts).toHaveLength(1)
-    })
-  })
-
-  it('releases a web World after an automatic guest login without a welcome page', async () => {
-    await withUrl('/?realm=club.dcl.eth&guest=1&hud=0', async () => {
-      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
-      const driver = new LaunchRecordingDriver(true)
-      renderSession({ userId: null }, driver)
-      await waitFor(() => expect(driver.last('changeRealm')).toMatchObject({ realm: 'club.dcl.eth' }))
-      expect(driver.hosts).toEqual([{ holdWorld: true }])
-      expect(driver.sentOf('getWelcome')).toHaveLength(0)
     })
   })
 

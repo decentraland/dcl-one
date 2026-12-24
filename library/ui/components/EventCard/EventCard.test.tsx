@@ -1,14 +1,18 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
-import type { ReactElement } from 'react'
+import type { MouseEvent, ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import {
   EventCard,
   EventCardAction,
   EventCardActionLink,
+  EventCardEmptySlot,
   EventCardHost,
+  EventCardSkeleton,
+  type EventCardCommunity,
   type EventCardDetailProps,
+  type EventCardLinkComponent,
   type EventCardLinkProps,
   type EventCardProps
 } from './EventCard'
@@ -19,7 +23,22 @@ const event = {
   image: 'https://example.org/poker.png',
   time: { label: 'Tomorrow at noon', dateTime: '2026-11-13T12:00:00Z' }
 } satisfies EventCardProps
-const setup = (props: Partial<Omit<EventCardDetailProps, 'appearance'>> = {}) =>
+/** The card's props, each optional, for a small card (with its cover position) or a day card. */
+type SetupProps = Partial<
+  Omit<
+    EventCardDetailProps,
+    'variant' | 'coverPosition' | 'appearance' | 'community' | 'href' | 'onOpen' | 'linkComponent'
+  >
+> & {
+    href?: string
+    onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void
+    linkComponent?: EventCardLinkComponent
+  } &
+  (
+    | { variant?: 'small'; coverPosition?: 'start' | 'end' }
+    | { variant: 'day'; community?: EventCardCommunity }
+  )
+const setup = (props: SetupProps = {}) =>
   render(<EventCard {...event} {...props} />)
 
 describe('EventCard', () => {
@@ -271,6 +290,21 @@ describe('EventCard small', () => {
       expect(screen.getByRole('article')).toHaveClass('small')
       expect(container.querySelector('.body')?.nextElementSibling).toHaveClass('media')
       expect(screen.getByRole('heading', { level: 3 })).toHaveClass('smallTitle')
+    })
+  })
+
+  describe('when the cover goes first', () => {
+    it('should mark the card cover-first and keep the text before the cover in reading order', () => {
+      const { container } = setup({ coverPosition: 'start' })
+      expect(screen.getByRole('article')).toHaveClass('small', 'coverStart')
+      expect(container.querySelector('.body')?.nextElementSibling).toHaveClass('media')
+    })
+  })
+
+  describe('when the cover position is left to the default', () => {
+    it('should keep the cover after the text, unmarked', () => {
+      setup()
+      expect(screen.getByRole('article')).not.toHaveClass('coverStart')
     })
   })
 
@@ -621,6 +655,19 @@ describe('EventCard motion', () => {
     })
   })
 
+  describe('when the cover goes first', () => {
+    it('should mirror the row and move the live bar to the trailing edge', () => {
+      expect(blockOf(css, '.small.coverStart')).toContain('flex-direction: row-reverse')
+      // Logical, like the row direction, so the bar stays on the edge away from the cover.
+      expect(blockOf(css, '.small.coverStart.isLive::before')).toContain('inset-inline: auto 0')
+    })
+
+    it('should add no motion of its own, so reduced motion covers it unchanged', () => {
+      // The mirrored card is a fixed layout chosen by the host, not a state: it never switches in place.
+      expect(css).not.toMatch(/\.coverStart[^{]*\{[^}]*(transition|animation)/)
+    })
+  })
+
   describe('when reduced motion is requested', () => {
     const reduced = mediaOf('(prefers-reduced-motion: reduce)')
 
@@ -653,7 +700,9 @@ describe('EventCard motion', () => {
       expect(blockOf(css, '.action')).toMatch(/width: 44px;\s*height: 44px/)
       expect(blockOf(css, '.day .action')).toMatch(/width: 48px;\s*height: 48px/)
       expect(blockOf(css, '.small .action')).not.toMatch(/width|height/)
-      expect(blockOf(css, '.small .media')).toMatch(/width: 135px;\s*height: 135px/)
+      // At most the design's 135px, and a square however far it gives way.
+      expect(blockOf(css, '.small .media')).toContain('flex: 0 1 135px')
+      expect(blockOf(css, '.small .media')).toContain('aspect-ratio: 1')
       // The folding rows and the yielding cover exist only for a device that hovers.
       expect(blockOf(css, '.small .body')).not.toMatch(/grid-template-rows/)
       const outsideHover = css
@@ -869,5 +918,167 @@ describe('EventCard web', () => {
 
   it('should draw its keyboard focus inside the card, where a clipping carousel keeps it visible', () => {
     expect(blockOf(css, '.web:has(.link:focus-visible)')).toContain('outline-offset: -2px')
+  })
+})
+
+describe('EventCard opened by a button', () => {
+  let onOpen: Mock
+
+  beforeEach(() => {
+    onOpen = vi.fn()
+    render(<EventCard variant="day" title="Poker Night" onOpen={onOpen} time={{ label: '2:00 PM' }} />)
+  })
+
+  afterEach(() => {
+    vi.resetAllMocks()
+  })
+
+  it('should make the title a button, with no link', () => {
+    const heading = screen.getByRole('heading', { level: 3, name: 'Poker Night' })
+    expect(heading.querySelector('button')).toHaveAttribute('type', 'button')
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('should call onOpen when the card is pressed', () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Poker Night' }))
+    expect(onOpen).toHaveBeenCalledOnce()
+  })
+
+  it('should cover the card with the button as with the link, ending a long title in an ellipsis', () => {
+    expect(blockOf(css, '.link::after')).toContain('inset: 0')
+    expect(blockOf(css, '.openButton')).toContain('text-overflow: ellipsis')
+    expect(blockOf(css, '.openButton')).toContain('white-space: nowrap')
+  })
+})
+
+describe('EventCard with a community', () => {
+  const community: EventCardCommunity = { name: 'Builders Guild', thumbnail: 'https://example.org/guild.png' }
+
+  describe('when a day card has a cover', () => {
+    beforeEach(() => {
+      render(
+        <EventCard
+          variant="day"
+          title="Meetup"
+          href="/events?id=m"
+          image="https://example.org/m.png"
+          community={community}
+        />
+      )
+    })
+
+    it('should show the community logo, named by the community', () => {
+      const logo = screen.getByRole('img', { name: 'Builders Guild' })
+      expect(logo.querySelector('img')).toHaveAttribute('src', 'https://example.org/guild.png')
+    })
+
+    it('should show the community name on hover', () => {
+      fireEvent.mouseEnter(screen.getByRole('img', { name: 'Builders Guild' }).parentElement!)
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Builders Guild')
+    })
+  })
+
+  describe('when a day card has no cover', () => {
+    it('should not show the logo, which sits on the cover', () => {
+      render(<EventCard variant="day" title="Meetup" href="/events?id=m" community={community} />)
+      expect(screen.queryByRole('img', { name: 'Builders Guild' })).toBeNull()
+    })
+  })
+
+  it('should set the logo over the cover\'s lower edge and raise it with the cover on reveal', () => {
+    expect(blockOf(css, '.community')).toContain('top: calc(100cqw * 9 / 16 - 31.25px)')
+    expect(css).toContain('top: calc(100cqw * 9 / 16 - 31.25px - var(--dcl-space-64))')
+  })
+})
+
+describe('EventCard with named attendees', () => {
+  const people = [
+    { id: 'a', name: 'Ada', avatarUrl: 'https://example.org/a.png' },
+    { id: 'g', name: 'Grace', avatarUrl: 'https://example.org/g.png' }
+  ]
+
+  it('should show a face\'s name on hover', () => {
+    render(
+      <EventCard
+        variant="day"
+        title="Party"
+        href="/events?id=p"
+        image="https://example.org/p.png"
+        live
+        attendees={{ label: 'Friends here', people }}
+        attendeeNames
+      />
+    )
+    const group = screen.getByRole('group', { name: 'Friends here' })
+    fireEvent.mouseEnter(group.firstElementChild!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Ada')
+  })
+
+  it('should keep the faces without tooltips when the names are not asked for', () => {
+    render(
+      <EventCard
+        variant="day"
+        title="Party"
+        href="/events?id=p"
+        image="https://example.org/p.png"
+        live
+        attendees={{ label: 'Friends here', people }}
+      />
+    )
+    fireEvent.mouseEnter(screen.getByRole('group', { name: 'Friends here' }).firstElementChild!)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+describe('EventCardEmptySlot', () => {
+  afterEach(() => {
+    vi.resetAllMocks()
+  })
+
+  describe('when it has no create action', () => {
+    it('should be a decorative slot with no control', () => {
+      const { container } = render(<EventCardEmptySlot />)
+      expect(container.firstElementChild).toHaveAttribute('aria-hidden', 'true')
+      expect(screen.queryByRole('button')).toBeNull()
+    })
+  })
+
+  describe('when it creates an event', () => {
+    let onCreate: Mock
+
+    beforeEach(() => {
+      onCreate = vi.fn()
+    })
+
+    it('should be a button named by its label that calls onCreate', () => {
+      render(<EventCardEmptySlot onCreate={onCreate} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Create hangout' }))
+      expect(onCreate).toHaveBeenCalledOnce()
+    })
+
+    it('should take the accessible name it is given', () => {
+      render(<EventCardEmptySlot onCreate={onCreate} createLabel="Crear" aria-label="Create a hangout on Friday" />)
+      expect(screen.getByRole('button', { name: 'Create a hangout on Friday' })).toHaveTextContent('Crear')
+    })
+
+    it('should show its plus and label on hover, keyboard focus and on a device that does not hover', () => {
+      expect(blockOf(css, '.slotContent')).toContain('opacity: 0')
+      expect(css).toMatch(/\.createSlot:is\(:hover, :focus-visible\) \.slotContent \{\s*opacity: 1;/)
+      expect(css).toMatch(/@media \(hover: none\) \{[^@]*\.createSlot \.slotContent \{\s*opacity: 1;/)
+    })
+  })
+})
+
+describe('EventCardSkeleton', () => {
+  it('should be decoration only', () => {
+    const { container } = render(<EventCardSkeleton />)
+    expect(container.firstElementChild).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  describe('when it is rendered', () => {
+    it('should be an article named by its title', () => {
+      render(<EventCard variant="small" title="Weekly poker" onOpen={() => undefined} />)
+      expect(screen.getByRole('article', { name: 'Weekly poker' })).toBeInTheDocument()
+    })
   })
 })

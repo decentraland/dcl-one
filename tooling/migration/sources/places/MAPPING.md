@@ -33,7 +33,7 @@ the node's own write paths' rows, not a mirror's:
   Keeping the migration's `set_by` on an image write instead would let the
   next import replace the row's overlay and drop the image.
 
-Run with `PLACES_MIRROR_UPSTREAM` unset. A mirror pass upserts every id
+Run with `PLACES_MIRROR_UPSTREAM=false`. A mirror pass upserts every id
 upstream still lists back to `origin = 'upstream'` with upstream's counters,
 which then count twice with the imported facts. Rows upstream does not list
 (opt-out, moderation-disabled) would stay local.
@@ -43,6 +43,7 @@ which then count twice with the imported facts. Rows upstream does not list
 | Step | Source | Target | Key | Watermark |
 | --- | --- | --- | --- | --- |
 | `place` | `places` (`world IS FALSE`, enabled or `disabled_reason` in `opt_out`, `moderation`); `worlds` with an enabled scene, as `/api/worlds` lists them; `content_ratings` (latest, only when it is still the place's rating) | `explore.place`, `explore.place_moderation`, `explore.place_ranking` | `id` | none (upstream does not bump `updated_at` on every write) |
+| `retired_place` | Explicitly overwritten or undeployed Genesis places | Disable matching prior imports in `explore.place` and silence their new `explore.place_removal_pending` notices | `id` | none |
 | `world_scene_place` | `places` (`world IS TRUE`) | `explore.world_scene_place` (identity = place UUID) | `identity` | none |
 | `user_favorite` | `user_favorites` | `explore.user_favorites`, `explore.place_interaction_counts` | `user`, `entity_id` | `created_at` |
 | `user_like` | `user_likes` | `explore.user_likes`, `explore.place_interaction_counts` | `user`, `entity_id` | `updated_at` |
@@ -73,8 +74,8 @@ which then count twice with the imported facts. Rows upstream does not list
 
 ## Not migrated
 
-- Disabled `overwritten` / `undeployment` places: replaced history. Their
-  likes and favorites go too, as the mirror's sweep would delete them.
+- New history rows for overwritten or undeployed places. A matching
+  earlier import is disabled in place and retains its identity.
 - World-scene places as catalogue rows. The node's catalogue lists the world
   aggregates only; scenes are identities.
 - Worlds with no enabled scene: upstream does not list them.
@@ -104,8 +105,19 @@ which then count twice with the imported facts. Rows upstream does not list
 
 The `place` load deletes only overlays it wrote whose upstream decision is
 gone. Rows that disappear upstream are not detected. That includes
-unfavorites, a world losing its last scene, and a place becoming
-overwritten. Run the final pass with upstream writes stopped.
+unfavorites and a world losing its last scene. Run the final pass with
+upstream writes stopped.
+
+The `retired_place` step requires an explicit disabled source row with reason
+`overwritten` or `undeployment`. It disables only an enabled Genesis import
+with the same ID and base parcel, unless the target has a newer deployment,
+the source lacks a timestamp for a dated target, or an operator explicitly
+enabled the place. Content-derived places and worlds stay under their own
+authority. Disabling a place queues normal removal processing, including
+revocation of grants and stream keys. The step sets `notify = false` on the
+newly queued removals in the same transaction. Older pending notices for
+the same place keep their original policy. Review the dry run before applying.
+An absent source row alone never withdraws a listing.
 
 The `place` load initializes `removal_admin_keys` empty for new rows and
 preserves existing local evidence on re-import. Identity import alone never

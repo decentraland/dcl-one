@@ -108,6 +108,7 @@ describe('isItemSynced', () => {
     const entity = entityFor(wearable)
     expect(isItemSynced({ ...wearable, data: { ...wearable.data, category: 'helmet' } }, entity)).toBe(false)
     expect(isItemSynced({ ...wearable, data: { ...wearable.data, replaces: [] } }, entity)).toBe(false)
+    expect(isItemSynced({ ...wearable, data: { ...wearable.data, useVertexColor: true } }, entity)).toBe(false)
   })
 
   it('is out of sync after editing the tags, unless asked to ignore them', () => {

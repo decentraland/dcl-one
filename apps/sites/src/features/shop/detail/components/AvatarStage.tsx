@@ -1,14 +1,25 @@
 import { useEffect, useState } from "react";
 import { AvatarStage as Stage, type AvatarStageProps } from "@dcl/one-ui/apps/shop/preview";
 import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
-import { decidePreviewDevice } from "../lib/previewDevice";
+import type { PreviewDeviceState } from "@shop/detail/lib/frameRenderer";
+import { keepsSnapshot } from "../lib/keepsSnapshot";
+import { usePreviewDeviceState } from "../lib/previewDevice";
 
-export default function AvatarStage(props: Omit<AvatarStageProps, "device" | "unityFlag" | "bevyFlag">) {
-  // Read on the client only: the device decides the renderer, and whether to draw at all.
-  const [device, setDevice] = useState<"full" | "lite" | "none" | null>(null);
-  useEffect(() => decidePreviewDevice((decision) => setDevice(decision.reason === "no-webgl" ? "none" : decision.renderer)), []);
-  const full = device === "full";
-  const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, full);
-  const bevyFlag = useRemoteFlagState(REMOTE_FLAG.bevyAvatarPreview, full);
-  return <Stage {...props} device={device} unityFlag={unityFlag} bevyFlag={bevyFlag} />;
+export default function AvatarStage(props: Omit<AvatarStageProps, "device" | "unityFlag">) {
+  // Read on the client only: the device decides whether anything can draw. Only the Unity fallback reads its flag, and
+  // only on a full device.
+  const device = usePreviewDeviceState();
+  const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, device?.full === true);
+  return <Stage {...props} device={device} unityFlag={unityFlag} />;
+}
+
+/**
+ * Bevy or the page's still picture, never Unity: neither the Unity flag nor the device probe is read. Without WebGL, with
+ * Data Saver on or on a 2G/3G connection nothing mounts, so the module is not downloaded, and the still picture shows.
+ * Read on the client, once; until then nothing mounts and the cover shows.
+ */
+export function BevyStage(props: Omit<AvatarStageProps, "device" | "unityFlag">) {
+  const [device, setDevice] = useState<PreviewDeviceState | null>(null);
+  useEffect(() => setDevice({ webgl: !keepsSnapshot(), full: false }), []);
+  return <Stage {...props} device={device} unityFlag={false} />;
 }
