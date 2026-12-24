@@ -85,7 +85,7 @@
   },
   "apps/sites/src/features/creators/components/CollectionDetailPage/CreatorSaleModal/CreatorSaleModal.module.css": {
     "primitives": 0,
-    "tokens": 72
+    "tokens": 71
   },
   "apps/sites/src/features/creators/components/CollectionDetailPage/CreatorSaleModal/RangePicker.module.css": {
     "primitives": 0,

@@ -411,7 +411,7 @@
 }
 
 .paginationWrap {
-  width: max-content;
-  margin: auto auto 0;
+  width: 100%;
+  margin: auto 0 0;
   padding: 8px 0;
 }

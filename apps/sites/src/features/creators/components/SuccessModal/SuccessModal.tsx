@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Button } from '@dcl/one-ui'
 import { CheckIcon, OpenInNewIcon } from '../Icons'
 import successArt from '../../assets/sale-success.png'
-import { Modal } from '../Modal'
+import { Modal, ModalDismissButton } from '../Modal'
 import { useTranslation } from '@/data/lib/creators/intl'
 import styles from './SuccessModal.module.css'
 
@@ -55,15 +55,9 @@ export function SuccessModal({
               {action.label}
             </Button>
           )}
-          <Button
-            size="md"
-            viewport="responsive"
-            trailingIcon={<CheckIcon />}
-            data-testid={`${testId}-done`}
-            onClick={onDone}
-          >
+          <ModalDismissButton trailingIcon={<CheckIcon />} testId={`${testId}-done`}>
             {t('success_modal.done')}
-          </Button>
+          </ModalDismissButton>
         </div>
       </div>
     </Modal>

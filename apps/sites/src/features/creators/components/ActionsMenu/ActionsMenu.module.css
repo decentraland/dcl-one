@@ -8,6 +8,7 @@
   --trigger-size: 40px;
   width: var(--trigger-size);
   min-width: 0;
+  min-height: 0;
   height: var(--trigger-size);
   padding: 0;
 

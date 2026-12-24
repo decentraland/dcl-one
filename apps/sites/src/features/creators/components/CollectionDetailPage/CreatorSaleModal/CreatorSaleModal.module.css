@@ -22,9 +22,6 @@
   & [data-inline] {
     color: var(--dcl-neutrals-snow);
   }
-  & [data-testid="creator-sale-error"] > span {
-    color: var(--dcl-neutrals-white);
-  }
 
   @media (max-width: 768px) {
     max-width: 100%;

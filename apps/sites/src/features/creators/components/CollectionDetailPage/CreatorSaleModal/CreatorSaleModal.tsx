@@ -44,7 +44,7 @@ import { formatDateTime } from './dates'
 import { RangePicker, type RangePickerHandle } from './RangePicker'
 import { SaleCountdown } from './SaleCountdown'
 import { SaleIcon as Icon } from './SaleIcon'
-import { ModalCloseButton, ModalOverlay, ModalTitle } from '../../Modal'
+import { ModalCloseButton, ModalDismissButton, ModalOverlay, ModalTitle } from '../../Modal'
 import styles from './CreatorSaleModal.module.css'
 
 const PCT_PRESETS = [10, 20, 30, 50]
@@ -971,16 +971,9 @@ export function CreatorSaleModal({
               )}
             </div>
           ) : null}
-          <Button
-            variant="outline"
-            size="md"
-            viewport="responsive"
-            onClick={onClose}
-            disabled={busy}
-            data-testid="creator-sale-cancel"
-          >
+          <ModalDismissButton variant="outline" disabled={busy} testId="creator-sale-cancel">
             {t('creator_sale.cancel')}
-          </Button>
+          </ModalDismissButton>
           <Button
             size="md"
             viewport="responsive"

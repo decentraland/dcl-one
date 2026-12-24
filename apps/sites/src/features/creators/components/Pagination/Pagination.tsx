@@ -6,14 +6,16 @@ type Props = {
   page: number
   pages: number
   onPageChange: (page: number) => void
+  /** `footer` sets it at the end of a table footer's row; without it, it is centred in the width it has. */
+  placement?: 'footer'
 }
 
-export function Pagination({ page, pages, onPageChange }: Props) {
+export function Pagination({ page, pages, onPageChange, placement }: Props) {
   const { t } = useTranslation()
   return (
     <Pager
       variant="catalogue"
-      placement="footer"
+      placement={placement}
       page={page - 1}
       count={pages}
       onChange={next => onPageChange(next + 1)}

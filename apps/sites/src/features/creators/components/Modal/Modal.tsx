@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from 'react'
-import { CloseButton, useModalDismiss } from '@dcl/one-ui'
+import { Button, CloseButton, useModalDismiss } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
 import { cx } from '@/data/lib/creators/cx'
@@ -121,6 +121,35 @@ export function ModalCloseButton({ disabled, testId }: { disabled?: boolean; tes
       data-testid={testId}
       onClick={dismiss}
     />
+  )
+}
+
+/** An action that leaves the dialog as its close button does, with the exit motion. */
+export function ModalDismissButton({
+  variant,
+  trailingIcon,
+  disabled,
+  testId,
+  children
+}: {
+  variant?: 'outline'
+  trailingIcon?: ReactNode
+  disabled?: boolean
+  testId?: string
+  children: string
+}) {
+  return (
+    <Button
+      variant={variant}
+      size="md"
+      viewport="responsive"
+      trailingIcon={trailingIcon}
+      disabled={disabled}
+      data-testid={testId}
+      onClick={useModalDismiss()}
+    >
+      {children}
+    </Button>
   )
 }
 

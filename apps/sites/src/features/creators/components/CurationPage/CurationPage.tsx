@@ -337,7 +337,9 @@ const CurationPage = () => {
             <span className={shared.showingCount} data-testid="curation-count">
               {t('curation_page.showing', { range: pageRangeLabel(filters.page, CURATION_PAGE_SIZE, shown), total })}
             </span>
-            {(data?.pages ?? 0) > 1 && <Pagination page={filters.page} pages={data!.pages} onPageChange={goToPage} />}
+            {(data?.pages ?? 0) > 1 && (
+              <Pagination placement="footer" page={filters.page} pages={data!.pages} onPageChange={goToPage} />
+            )}
           </div>
         </>
       )}
