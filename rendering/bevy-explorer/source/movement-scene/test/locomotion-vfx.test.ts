@@ -300,7 +300,7 @@ test('a burst starts where the avatar is on the frame that shows it: a step wher
   at(0, 8 + 0.2 - 0.1, 1, 8.3) // the left foot, 0.03 s from landing after a report of its clip 0.01 s older than the player's
   at(1, 8.1, 1, 7.7) // the right foot, down already
   at(2, 8 + 10 * DT, 1, 8) // the jump, a frame on, at the ground it leaves
-  at(3, 8 + 10 * DT, 1, 8) // the ring
+  at(3, 8 + 10 * DT, 1 + 3 * DT, 8) // the ring, where the avatar rises to: the press's frame still moves it up or down
   assert.ok(r.thrown.every((t) => t.facing === facing))
 })
 

@@ -79,10 +79,11 @@ export type PlayerMotion = {
   frame: number;
 };
 
-// Where the player's feet stand `ahead` s after the report. A burst starts there, because its lumps stay where they
-// are thrown and the frame that shows them comes after the report.
-function feetAt({ position, velocity }: PlayerMotion, ahead: number): Vector3 {
-  return Vector3.create(position.x + velocity.x * ahead, position.y, position.z + velocity.z * ahead);
+// Where the player's feet stand `ahead` s after the report, at the report's height unless `vertical`. A burst starts
+// there, because its lumps stay where they are thrown and the frame that shows them comes after the report.
+function feetAt({ position, velocity }: PlayerMotion, ahead: number, vertical = false): Vector3 {
+  const y = vertical ? position.y + velocity.y * ahead : position.y;
+  return Vector3.create(position.x + velocity.x * ahead, y, position.z + velocity.z * ahead);
 }
 
 // m: the sole lies at most this far below the foot's bone
@@ -152,11 +153,13 @@ export class LocomotionVfx {
         : Vector3.add(player.position, this.feet.sole(foot));
       this.lumps.throw(PUFF, at, player.rotation, flightFrame);
     }
-    // jumps, landings and air jumps happen on the frame that this tick's reply moves
-    const burst = (effect: Burst) => this.lumps.throw(effect, feetAt(player, player.frame), player.rotation, flightFrame) > 0;
+    // jumps, landings and air jumps happen on the frame that this tick's reply moves. The dust stays at the ground; the
+    // press's frame still moves an air jump up or down, and its hover holds that height.
+    const burst = (effect: Burst, vertical = false) =>
+      this.lumps.throw(effect, feetAt(player, player.frame, vertical), player.rotation, flightFrame) > 0;
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && burst(PUFF)) this.lastJumpDust = now;
     if (events.landing && now - this.lastLandingDust >= DUST_INTERVAL && burst(PUFF)) this.lastLandingDust = now;
-    if (events.airJump) burst(RING);
+    if (events.airJump) burst(RING, true);
   }
 }
 

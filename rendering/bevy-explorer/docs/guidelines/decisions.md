@@ -2198,7 +2198,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     small to sound puffs nothing.
   - The scene knows where the avatar was a frame before the one that shows a burst, so it starts the
     burst where the avatar's speed takes it by then. An avatar that a wall stops in that frame leaves
-    the burst up to a frame's move ahead of it.
+    the burst up to a frame's move ahead of it. The ring also moves with the avatar's vertical speed,
+    because the press's frame still rises or falls and the hover holds that height; the jump's and
+    the landing's dust stay at the ground.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
   sound plays (see "The local player's footsteps"), behind the sounds' gates and interval, as
   unity-explorer plays a step's sound and its particles together behind one interval. Each puff is

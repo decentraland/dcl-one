@@ -125,7 +125,8 @@ does not change the flight; the burst still starts where the whole frame takes t
 The lumps are all turned the same way and stay
 in the world where they were thrown, so a burst starts where the avatar has moved to by the frame
 that shows it: a step's on the ground where its foot lands, at the reach its clip has on the mark
-(`Feet.landing`), a jump's, a landing's and a ring's at the feet.
+(`Feet.landing`), a jump's, a landing's and a ring's at the feet. The ring's also moves with the
+avatar's vertical speed, because the press's frame still rises or falls before the hover holds.
 
 The pool is made as the scene starts and used again and again; a waiting lump has a scale of 0.
 `POOL_SIZE` holds every lump of every effect at the shortest interval its events allow, for the
