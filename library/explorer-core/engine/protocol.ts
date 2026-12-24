@@ -20,6 +20,7 @@ import type {
   PlatformBanNotice,
   PortableInfo,
   PortableInfoKind,
+  PreviewFailureReason,
   ReactionData,
   RealmKind,
   SatelliteView,
@@ -969,6 +970,8 @@ export interface Emote {
   description?: string
   thumbnail?: string
   rarity?: string
+  /** A self-preview session's unpublished builder emote: never a base emote, whatever its rarity. */
+  draft?: boolean
   /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base
    *  emotes have neither. */
   firstAcquiredAt?: number
@@ -1384,7 +1387,7 @@ export interface SceneBanMessage {
 /** A builder collection the self-preview session could not load, and why. */
 export interface SelfPreviewFailure {
   collectionId: string
-  reason: 'no-access' | 'not-found' | 'unavailable' | 'clock' | 'wallet-unsupported'
+  reason: PreviewFailureReason
 }
 
 /** The self-preview session (scene → page), on `hello` and on `getSelfPreview`, and again once its

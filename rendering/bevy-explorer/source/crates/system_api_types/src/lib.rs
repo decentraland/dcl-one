@@ -244,6 +244,8 @@ pub enum PreviewFailureReason {
     Clock,
     /// The account's identity cannot sign a grant (a contract wallet, a multi-step delegation).
     WalletUnsupported,
+    /// The account's login has expired: signing in again lets it sign a grant.
+    LoginExpired,
 }
 
 /// The engine's answer to a collection; an object so later fields can join it.
@@ -252,9 +254,10 @@ pub enum PreviewFailureReason {
 #[ts(export)]
 pub enum PreviewCollectionResult {
     /// `urns` maps each item the engine kept, by id, to the urn it is equipped and listed by; an
-    /// item it can't load is left out.
+    /// item it can't load is left out. `smart` names the kept wearables that carry a scene.
     Registered {
         urns: std::collections::BTreeMap<String, String>,
+        smart: Vec<String>,
     },
     Failed {
         reason: PreviewFailureReason,

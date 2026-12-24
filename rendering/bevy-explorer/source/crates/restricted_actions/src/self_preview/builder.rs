@@ -12,11 +12,14 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task},
 };
 use collectibles::{
-    emotes::Emote, urn::builder_preview_urn, wearables::Wearable, CollectibleReplaced,
-    CollectibleType, Collectibles,
+    emotes::Emote,
+    urn::builder_preview_urn,
+    wearables::{scene_json_files, Wearable},
+    CollectibleReplaced, CollectibleType, Collectibles,
 };
 use common::{
     base_domain::{self, Service},
+    frame::{self, Encoding, Scale},
     gateway::Gateway,
     rpc::{RpcResultSender, RpcStreamSender},
     self_preview::{
@@ -52,7 +55,7 @@ const ISSUED_BACK: i64 = 10;
 /// A grant is signed again this long before it expires; a throttled tab's first frame back
 /// still finds a live one.
 const RENEW_BEFORE: i64 = 180;
-/// The wait after a failed early renewal, while the current grant still reads.
+/// The wait before a failed renewal or recovery is tried again.
 const RENEW_RETRY: f64 = 30.0;
 /// Recoveries tried after a refused read before the collection fails as unavailable.
 const RECOVER_TRIES: u8 = 3;
@@ -109,9 +112,7 @@ pub(super) struct Registered {
     /// The complete list last handed over, kept to register again after a refused read and to
     /// answer thumbnails.
     pub items: Vec<PreviewItem>,
-    /// The items the collectibles hold now, by kind and id.
-    pub registered: Vec<(PreviewItemKind, String)>,
-    /// Each registered item's registration, by id.
+    /// The items the collectibles hold now, by id.
     registrations: HashMap<String, Registration>,
     pub state: CollectionState,
     /// Bumped by a new registration or an account change; a task of an older one is dropped.
@@ -123,9 +124,12 @@ pub(super) struct Registered {
 }
 
 struct Registration {
+    kind: PreviewItemKind,
     /// The item as it was registered, so an unchanged one is kept.
     fingerprint: u64,
     hash: String,
+    /// A wearable that carries a scene.
+    smart: bool,
 }
 
 impl Registered {
@@ -141,19 +145,29 @@ impl Registered {
         )
     }
 
-    /// The answer to the bridge: the urn of each item the collectibles hold now.
+    /// The answer to the bridge: the urn of each item the collectibles hold now, and which of them
+    /// are smart wearables.
     fn registered_answer(&self) -> PreviewCollectionResult {
         PreviewCollectionResult::Registered {
             urns: self
-                .registered
+                .registrations
+                .keys()
+                .map(|id| (id.clone(), builder_preview_urn(id)))
+                .collect(),
+            smart: self
+                .registrations
                 .iter()
-                .map(|(_, id)| (id.clone(), builder_preview_urn(id)))
+                .filter(|(_, r)| r.smart)
+                .map(|(id, _)| id.clone())
                 .collect(),
         }
     }
 
     pub fn count(&self, kind: PreviewItemKind) -> usize {
-        self.registered.iter().filter(|(k, _)| *k == kind).count()
+        self.registrations
+            .values()
+            .filter(|r| r.kind == kind)
+            .count()
     }
 }
 
@@ -184,6 +198,8 @@ enum Probe {
     Invalid,
     /// The grant reads now, or the answer says nothing about it.
     Other,
+    /// The node did not answer: why the read was refused is still unknown.
+    NoAnswer,
 }
 
 struct ProbeTask {
@@ -201,10 +217,7 @@ pub(super) fn builder_api() -> String {
 /// one its collection is read under.
 fn normalised(base: impl AsRef<str>) -> String {
     let base = base.as_ref();
-    url::Url::parse(base)
-        .map_or_else(|_| base.to_owned(), |url| url.to_string())
-        .trim_end_matches('/')
-        .to_owned()
+    ipfs::normalized_base(base).unwrap_or_else(|| base.trim_end_matches('/').to_owned())
 }
 
 /// The builder of the session's Decentraland deployment, which serves draft files unsigned when it
@@ -221,6 +234,27 @@ fn dead_base(builder_api: &str, collection_id: &str) -> String {
     static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let session = SESSION.get_or_init(|| uuid::Uuid::new_v4().simple().to_string());
     builder_granted_base(builder_api, &format!("-{collection_id}-{session}"))
+}
+
+/// The client of the pre-check and the probe. Natively it follows no redirect, which would carry
+/// the signature or the grant wherever it points; on the web the browser follows them, and
+/// [`signs_for`] keeps both to the page's own node or Decentraland's builder.
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+fn grant_client(ipfs: &IpfsResource) -> reqwest::Client {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        CLIENT
+            .get_or_init(|| {
+                platform::http_client_builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .expect("a client with no redirects builds")
+            })
+            .clone()
+    }
+    #[cfg(target_arch = "wasm32")]
+    ipfs.client()
 }
 
 /// Whether a grant may be sent to `builder_api`: Decentraland's own builder, the builder route of
@@ -415,44 +449,46 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
         &builder_unsigned_base(builder_api),
     );
     // before any is registered, so an item listed under its other kind ends with that kind's urn
-    let before = std::mem::take(&mut entry.registered);
     let mut previous = std::mem::take(&mut entry.registrations);
-    for (kind, id) in &before {
-        if !entry.items.iter().any(|i| i.kind == *kind && i.id == *id) {
-            let hash = previous.remove(id).map(|r| r.hash);
-            drafts.unregister(*kind, id, hash.as_deref());
+    previous.retain(|id, old| {
+        let listed = entry
+            .items
+            .iter()
+            .any(|i| i.kind == old.kind && i.id == *id);
+        if !listed {
+            drafts.unregister(old.kind, id, Some(&old.hash));
         }
-    }
+        listed
+    });
     for item in &entry.items {
-        let key = (item.kind, item.id.clone());
         let fingerprint = fingerprint(item);
-        let old = previous.remove(&item.id);
-        // re-parsing a list's unchanged items would cost a frame on the web for nothing
-        if let Some(old) = old
-            .as_ref()
-            .filter(|old| !reread && before.contains(&key) && old.fingerprint == fingerprint)
-        {
-            entry.registrations.insert(
-                key.1.clone(),
-                Registration {
-                    fingerprint,
-                    hash: old.hash.clone(),
-                },
-            );
-            entry.registered.push(key);
-            continue;
-        }
+        let old = match previous.remove(&item.id) {
+            // re-parsing a list's unchanged items would cost a frame on the web for nothing
+            Some(old) if !reread && old.fingerprint == fingerprint => {
+                entry.registrations.insert(item.id.clone(), old);
+                continue;
+            }
+            old => old,
+        };
         let hash = draft_hash(&item.id);
         match drafts.register(item, hash.clone(), &entry.base_url) {
             Ok(()) => {
                 if let Some(old) = &old {
                     drafts.ipfs.remove_collection(&old.hash);
                 }
-                drafts.tell(key.0, &key.1);
-                entry
-                    .registrations
-                    .insert(key.1.clone(), Registration { fingerprint, hash });
-                entry.registered.push(key);
+                drafts.tell(item.kind, &item.id);
+                let smart = item.kind == PreviewItemKind::Wearable
+                    && !scene_json_files(&ContentMap::from_content(item.contents.clone()))
+                        .is_empty();
+                entry.registrations.insert(
+                    item.id.clone(),
+                    Registration {
+                        kind: item.kind,
+                        fingerprint,
+                        hash,
+                        smart,
+                    },
+                );
             }
             Err(e) => {
                 warn!("self preview: {e}");
@@ -488,6 +524,7 @@ fn reason_of(error: &GrantError) -> PreviewFailureReason {
     match error {
         GrantError::NoDelegate => PreviewFailureReason::NoAccess,
         GrantError::Unsupported => PreviewFailureReason::WalletUnsupported,
+        GrantError::LoginExpired => PreviewFailureReason::LoginExpired,
         GrantError::Sign(_) => PreviewFailureReason::Unavailable,
     }
 }
@@ -513,10 +550,14 @@ fn precheck_outcome(
     }
 }
 
-/// The builder's clock minus `local`, from an HTTP `Date` value.
+/// The most a builder's `Date` moves a grant's times: a grant that needs more is refused as the
+/// device clock, and no builder gets one signed for a window that starts far ahead.
+const MAX_CLOCK_OFFSET: i64 = 3600;
+
+/// The builder's clock minus `local`, from an HTTP `Date` value, within [`MAX_CLOCK_OFFSET`].
 fn clock_offset(date: &str, local: f64) -> Option<i64> {
     let server = platform::http::http_date_seconds(date)?;
-    Some(server - local.round() as i64)
+    Some((server - local.round() as i64).clamp(-MAX_CLOCK_OFFSET, MAX_CLOCK_OFFSET))
 }
 
 /// `Issued` and the expiry, on the builder's clock, for a grant signed at `local`.
@@ -598,17 +639,21 @@ fn probe_reason(body: &[u8]) -> Probe {
 #[derive(Debug, PartialEq, Eq)]
 enum ProbeAction {
     Recover,
+    /// Recover after [`RENEW_RETRY`], as a recovery that failed on a transient error.
+    RecoverLater,
     Fail(PreviewFailureReason),
     Nothing,
 }
 
-/// A grant refused as expired is signed again once: `retried` is a grant signed that way which
-/// should still hold. That one refused as expired, or any refused as invalid, means the clock is
-/// off and signing again would not help.
+/// A refused grant is signed again once, after the pre-check reads the builder's clock again:
+/// `retried` is a grant signed that way which should still hold. That one refused as expired means
+/// the clock is off; refused as invalid, the node cannot read the engine's grants.
 fn after_probe(outcome: Probe, retried: bool) -> ProbeAction {
     match outcome {
-        Probe::Expired if !retried => ProbeAction::Recover,
-        Probe::Expired | Probe::Invalid => ProbeAction::Fail(PreviewFailureReason::Clock),
+        Probe::Expired | Probe::Invalid if !retried => ProbeAction::Recover,
+        Probe::Expired => ProbeAction::Fail(PreviewFailureReason::Clock),
+        Probe::Invalid => ProbeAction::Fail(PreviewFailureReason::Unavailable),
+        Probe::NoAnswer => ProbeAction::RecoverLater,
         Probe::Other => ProbeAction::Nothing,
     }
 }
@@ -620,20 +665,17 @@ fn renewal_due(grant: GrantTimes, calibrated_now: f64) -> bool {
 /// Reads one file name under `base_url`: the node checks the grant before the hash, so the answer
 /// says whether the grant reads now.
 async fn probe(client: reqwest::Client, base_url: String) -> Probe {
-    let Ok(response) = client
-        .get(format!("{base_url}0"))
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-    else {
-        return Probe::Other;
+    let request = client.get(format!("{base_url}0")).timeout(REQUEST_TIMEOUT);
+    let Ok(response) = platform::TracedJsonResponse::send(request).await else {
+        return Probe::NoAnswer;
     };
     if response.status().as_u16() != 401 {
+        response.discard();
         return Probe::Other;
     }
-    match platform::http::body_prefix(response, PROBE_BODY).await {
+    match response.body_prefix(PROBE_BODY).await {
         Ok(body) => probe_reason(&body),
-        Err(_) => Probe::Other,
+        Err(_) => Probe::NoAnswer,
     }
 }
 
@@ -664,7 +706,7 @@ impl PreviewCollections {
         entry.busy = true;
         let task = IoTaskPool::get().spawn_compat(obtain(
             wallet.snapshot(),
-            ipfs.client(),
+            grant_client(ipfs),
             builder_api(),
             entry.id.clone(),
             precheck,
@@ -701,10 +743,8 @@ impl PreviewCollections {
             let dead = dead_base(&builder_api(), &entry.id);
             move_to(entry, &drafts.ipfs, dead);
             entry.items.clear();
-            let mut registrations = std::mem::take(&mut entry.registrations);
-            for (kind, id) in std::mem::take(&mut entry.registered) {
-                let hash = registrations.remove(&id).map(|r| r.hash);
-                drafts.unregister(kind, &id, hash.as_deref());
+            for (id, old) in std::mem::take(&mut entry.registrations) {
+                drafts.unregister(old.kind, &id, Some(&old.hash));
             }
         }
     }
@@ -777,7 +817,6 @@ pub(super) fn set_preview_collection(
                     denied: false,
                     grant: None,
                     items: Vec::new(),
-                    registered: Vec::new(),
                     registrations: HashMap::new(),
                     state: CollectionState::Stale,
                     generation: 0,
@@ -961,6 +1000,12 @@ pub(super) fn drive_grants(
             .is_some_and(|g| g.after_expiry && now < g.expires as f64);
         match after_probe(outcome, retried) {
             ProbeAction::Recover => state.spawn(at, Purpose::Recover, &wallet, &drafts.ipfs),
+            ProbeAction::RecoverLater => {
+                let entry = &mut state.collections[at];
+                let tries = entry.recover_retry.map_or(0, |(_, tries)| tries);
+                let wait = std::time::Duration::from_secs_f64(RENEW_RETRY);
+                entry.recover_retry = Some((Instant::now() + wait, tries));
+            }
             ProbeAction::Fail(reason) => state.fail(at, reason, &drafts.ipfs, &mut senders),
             ProbeAction::Nothing => (),
         }
@@ -1010,28 +1055,32 @@ pub(super) fn drive_grants(
             id: entry.id.clone(),
             generation: entry.generation,
             task: IoTaskPool::get()
-                .spawn_compat(probe(drafts.ipfs.client(), entry.base_url.clone())),
+                .spawn_compat(probe(grant_client(&drafts.ipfs), entry.base_url.clone())),
         });
     }
 }
 
-/// Signs every granted collection's grant again now (`/self_preview renew`); returns how many.
+/// Signs every granted collection's grant again now (`/self_preview renew`), a waiting recovery
+/// included; returns how many.
 pub(super) fn renew_now(
     state: &mut PreviewCollections,
     wallet: &Wallet,
     ipfs: &IpfsResource,
 ) -> usize {
-    let due: Vec<usize> = (0..state.collections.len())
-        .filter(|&at| {
+    let due: Vec<(usize, bool)> = (0..state.collections.len())
+        .filter_map(|at| {
             let c = &state.collections[at];
-            !c.busy
-                && c.state == CollectionState::Registered
-                && c.grant.is_some()
-                && c.recover_retry.is_none()
+            (!c.busy && c.state == CollectionState::Registered && c.grant.is_some())
+                .then_some((at, c.recover_retry.is_some()))
         })
         .collect();
-    for &at in &due {
-        state.spawn(at, Purpose::Renew, wallet, ipfs);
+    for &(at, recovering) in &due {
+        let purpose = if recovering {
+            Purpose::Recover
+        } else {
+            Purpose::Renew
+        };
+        state.spawn(at, purpose, wallet, ipfs);
     }
     due.len()
 }
@@ -1077,16 +1126,11 @@ pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
     limits.max_image_width = Some(MAX_THUMBNAIL_SIDE);
     limits.max_image_height = Some(MAX_THUMBNAIL_SIDE);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
-    let image = if image.width() > THUMBNAIL_SIZE || image.height() > THUMBNAIL_SIZE {
-        image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
-    } else {
-        image
+    let fit = Scale::Within {
+        width: THUMBNAIL_SIZE,
+        height: THUMBNAIL_SIZE,
     };
-    let mut png = Vec::new();
-    image
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
+    let png = frame::encode(&fit.apply(reader.decode().ok()?), Encoding::Png).ok()?;
     Some(format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)
@@ -1167,7 +1211,8 @@ fn reason_name(reason: PreviewFailureReason) -> String {
 }
 
 /// The debug panel's builder readings, added to `out`: each launch collection as
-/// `[id, state, items]`, the seconds each grant has left on the builder's clock, the clock offset,
+/// `[id, state, items]`, the seconds each grant has left on the builder's clock, each recovery
+/// waiting to be tried again (its failed tries and when it runs), the clock offset,
 /// the file host (scheme and host only), and why a reading is null. No grant or full URL is in
 /// them.
 pub(super) fn diagnostics(
@@ -1179,6 +1224,7 @@ pub(super) fn diagnostics(
     let mut collections = Vec::new();
     let mut seconds_left = serde_json::Map::new();
     let mut unavailable = serde_json::Map::new();
+    let mut recovering = serde_json::Map::new();
     for id in &session.builder_collections {
         let Some(c) = state.collections.iter().find(|c| c.id == *id) else {
             collections.push(json!([id, "waiting", 0]));
@@ -1191,7 +1237,11 @@ pub(super) fn diagnostics(
             CollectionState::Stale => "stale".to_owned(),
             CollectionState::Failed(reason) => format!("failed:{}", reason_name(reason)),
         };
-        collections.push(json!([id, status, c.registered.len()]));
+        collections.push(json!([id, status, c.registrations.len()]));
+        if let Some((at, tries)) = c.recover_retry {
+            let wait = at.saturating_duration_since(Instant::now()).as_secs();
+            recovering.insert(id.clone(), json!({ "tries": tries, "inSeconds": wait }));
+        }
         match c.grant {
             Some(g) => {
                 seconds_left.insert(id.clone(), json!((g.expires as f64 - now).floor()));
@@ -1225,6 +1275,7 @@ pub(super) fn diagnostics(
     }
     out.insert("collections".to_owned(), Value::Array(collections));
     out.insert("grantSecondsLeft".to_owned(), Value::Object(seconds_left));
+    out.insert("recovering".to_owned(), Value::Object(recovering));
     out.insert(
         "clockOffset".to_owned(),
         state.clock_offset.map_or(Value::Null, |o| json!(o)),

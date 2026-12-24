@@ -56,13 +56,20 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         items: vec![item()],
         old_base: None,
         denied: false,
-        registered: Vec::new(),
         registrations: HashMap::new(),
         state,
         generation: 0,
         busy: false,
         recover_retry: None,
     }
+}
+
+fn kinds(entry: &Registered) -> Vec<(String, PreviewItemKind)> {
+    entry
+        .registrations
+        .iter()
+        .map(|(id, r)| (id.clone(), r.kind))
+        .collect()
 }
 
 fn check(collection: &PreviewCollection) -> Result<Vec<PreviewItem>, String> {
@@ -248,6 +255,11 @@ fn issued_follows_the_builders_clock() {
     assert_eq!(ahead, 120);
     assert_eq!(clock_offset(date, (server + 30) as f64), Some(-30));
     assert_eq!(clock_offset("yesterday", 0.0), None);
+    // a builder moves a grant's window an hour at most
+    assert_eq!(
+        clock_offset(date, (server - 86_400) as f64),
+        Some(MAX_CLOCK_OFFSET)
+    );
     let local = (server - 120) as f64 + 0.4;
     assert_eq!(
         grant_window(local, Some(ahead)),
@@ -293,12 +305,18 @@ fn a_refused_read_is_told_apart_by_its_body() {
         ProbeAction::Fail(PreviewFailureReason::Clock),
         "a grant signed after an expiry that should still hold: signing again would not help"
     );
+    // after a clock correction, or with a format the node can't read: signed once again
+    assert_eq!(after_probe(Probe::Invalid, false), ProbeAction::Recover);
     assert_eq!(
-        after_probe(Probe::Invalid, false),
-        ProbeAction::Fail(PreviewFailureReason::Clock),
-        "an invalid grant is never signed again"
+        after_probe(Probe::Invalid, true),
+        ProbeAction::Fail(PreviewFailureReason::Unavailable)
     );
     assert_eq!(after_probe(Probe::Other, false), ProbeAction::Nothing);
+    // the refusal stays unexplained, so the collection recovers later
+    assert_eq!(
+        after_probe(Probe::NoAnswer, false),
+        ProbeAction::RecoverLater
+    );
 }
 
 const EMOTE: &str = "22222222-3333-4444-8555-666666666666";
@@ -407,13 +425,41 @@ fn the_answer_names_only_the_items_that_registered() {
     };
     registered.items = vec![item(), unreadable];
     apply_items(&mut registered, API, &mut drafts, false);
-    let PreviewCollectionResult::Registered { urns } = registered.registered_answer() else {
+    let PreviewCollectionResult::Registered { urns, smart } = registered.registered_answer() else {
         panic!("not registered");
     };
     assert_eq!(
         urns.into_iter().collect::<Vec<_>>(),
         [(ITEM.to_owned(), builder_preview_urn(ITEM))]
     );
+    assert!(smart.is_empty());
+}
+
+#[test]
+fn the_answer_names_the_wearables_that_carry_a_scene() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let mut registered = entry(granted(), CollectionState::Registered, None);
+    let mut smart = numbered(2);
+    smart
+        .contents
+        .push(("Male/Scene.json".to_owned(), "bafkreiscene".to_owned()));
+    let emote_with_scene = PreviewItem {
+        id: numbered(3).id,
+        contents: smart.contents.clone(),
+        ..emote()
+    };
+    registered.items = vec![item(), smart.clone(), emote_with_scene];
+    apply_items(&mut registered, API, &mut drafts, false);
+    // kept unchanged on a repeat
+    apply_items(&mut registered, API, &mut drafts, false);
+    let PreviewCollectionResult::Registered { urns, smart: named } = registered.registered_answer()
+    else {
+        panic!("not registered");
+    };
+    assert_eq!(urns.len(), 3);
+    assert_eq!(named, [smart.id]);
 }
 
 #[test]
@@ -427,8 +473,8 @@ fn a_draft_missing_from_a_new_list_is_unregistered() {
     registered.items = vec![item()];
     apply_items(&mut registered, API, &mut drafts, false);
     assert_eq!(
-        registered.registered,
-        [(PreviewItemKind::Wearable, ITEM.to_owned())]
+        kinds(&registered),
+        [(ITEM.to_owned(), PreviewItemKind::Wearable)]
     );
     assert_eq!(
         drafts.ipfs.rebase(&granted(), &granted()),
@@ -443,13 +489,13 @@ fn a_draft_missing_from_a_new_list_is_unregistered() {
     }];
     apply_items(&mut registered, API, &mut drafts, false);
     assert_eq!(
-        registered.registered,
-        [(PreviewItemKind::Emote, ITEM.to_owned())]
+        kinds(&registered),
+        [(ITEM.to_owned(), PreviewItemKind::Emote)]
     );
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1);
     registered.items[0].metadata = "[]".to_owned();
     apply_items(&mut registered, API, &mut drafts, false);
-    assert!(registered.registered.is_empty());
+    assert!(registered.registrations.is_empty());
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 0);
 }
 
@@ -482,7 +528,7 @@ fn an_account_change_drops_every_grant_and_draft() {
         dropped.generation, 1,
         "a task of the old account is dropped"
     );
-    assert!(dropped.items.is_empty() && dropped.registered.is_empty());
+    assert!(dropped.items.is_empty() && dropped.registrations.is_empty());
     let dead = dropped.base_url.clone();
     assert!(!dead.contains(TOKEN));
     assert_eq!(drafts.ipfs.rebase(&granted(), "x"), 0);
@@ -597,7 +643,7 @@ fn a_failed_early_renewal_keeps_the_grant_until_it_expires() {
     let kept = &state(&mut app).collections[0];
     assert_eq!(kept.state, CollectionState::Registered);
     assert_eq!(kept.base_url, granted());
-    assert_eq!(kept.registered.len(), 1);
+    assert_eq!(kept.registrations.len(), 1);
     let next = kept.grant.unwrap().renew_from - now;
     assert!((RENEW_RETRY - 5.0..=RENEW_RETRY).contains(&next), "{next}");
 
@@ -831,7 +877,7 @@ fn an_account_switch_during_a_renewal_registers_nothing() {
     let entry = &state(&mut app).collections[0];
     assert_eq!(entry.state, CollectionState::Stale);
     assert_eq!(entry.grant, None);
-    assert!(entry.registered.is_empty() && entry.items.is_empty());
+    assert!(entry.registrations.is_empty() && entry.items.is_empty());
     let dead = entry.base_url.clone();
     let ipfs = app.world().resource::<IpfsResource>();
     for base in [granted(), another_grant().base_url, dead] {
@@ -898,7 +944,8 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
         Ok(PreviewCollectionResult::Registered {
             urns: [ITEM, &second.id]
                 .map(|id| (id.to_owned(), builder_preview_urn(id)))
-                .into()
+                .into(),
+            smart: Vec::new(),
         })
     );
     let state = app.world().resource::<PreviewCollections>();
@@ -923,11 +970,21 @@ fn diagnostics_hold_no_grant() {
             after_expiry: false,
         }),
     );
-    registered.registered = vec![
-        (PreviewItemKind::Wearable, ITEM.to_owned()),
-        (PreviewItemKind::Wearable, COLLECTION.to_owned()),
-        (PreviewItemKind::Emote, EMOTE.to_owned()),
-    ];
+    for (kind, id) in [
+        (PreviewItemKind::Wearable, ITEM),
+        (PreviewItemKind::Wearable, COLLECTION),
+        (PreviewItemKind::Emote, EMOTE),
+    ] {
+        registered.registrations.insert(
+            id.to_owned(),
+            Registration {
+                kind,
+                fingerprint: 0,
+                hash: String::new(),
+                smart: false,
+            },
+        );
+    }
     state.collections.push(registered);
     let mut session = session();
     session.0.builder_collections.push(ITEM.to_owned());

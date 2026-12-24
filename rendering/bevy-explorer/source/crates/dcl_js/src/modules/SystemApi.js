@@ -293,8 +293,9 @@ module.exports.getSelfPreview = async function() {
 //   collectionId: string, // a launch builder collection id
 //   items: PreviewItem[], // the collection's complete current list; repeating it replaces them
 // }
-// resolves { status: 'registered', urns: { [itemId]: urn } } (only the items the engine kept) or { status: 'failed', reason: 'no-access' | 'not-found' |
-// 'unavailable' | 'clock' | 'wallet-unsupported' }; rejects when the engine refuses the call.
+// resolves { status: 'registered', urns: { [itemId]: urn }, smart: itemId[] } (only the items the engine kept; smart:
+// the wearables that carry a scene) or { status: 'failed', reason: 'no-access' | 'not-found' | 'unavailable' | 'clock' |
+// 'wallet-unsupported' | 'login-expired' }; rejects when the engine refuses the call.
 module.exports.setPreviewCollection = async function(collection) {
     return await Deno.core.ops.op_set_preview_collection(collection)
 }
