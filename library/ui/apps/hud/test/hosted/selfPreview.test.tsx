@@ -36,6 +36,16 @@ describe('self preview domain', () => {
     expect(screen.queryByText(SELF_PREVIEW_NOTICE)).toBeNull()
   })
 
+  it('takes the notice down when a sign-out leaves the world', async () => {
+    const h = renderSession()
+    render(<ToastHost />)
+    previewing(h, true)
+    await enterAsGuest(h)
+    expect(screen.getByText(SELF_PREVIEW_NOTICE)).toBeInTheDocument()
+    await act(async () => h.session().logout())
+    expect(screen.queryByText(SELF_PREVIEW_NOTICE)).toBeNull()
+  })
+
   it('says nothing outside a self-preview session', async () => {
     const h = renderSession()
     render(<ToastHost />)

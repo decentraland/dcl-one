@@ -237,12 +237,12 @@ impl ExplorerUiState {
         });
     }
 
-    /// Asks the HUD for the Backpack on the engine's own behalf. False when the request was not
-    /// sent: no HUD listens, or it is busy.
-    pub(crate) fn open_backpack(&mut self, streams: &SystemActionStreams, now: f32) -> bool {
+    /// Asks the HUD for the Backpack on the engine's own behalf, unless no HUD listens or it is
+    /// busy.
+    pub(crate) fn open_backpack(&mut self, streams: &SystemActionStreams, now: f32) {
         let ui = ExplorerUi::EuBackpack;
         let Some((panel, ask)) = target(ui).filter(|_| !self.busy() && !streams.is_empty()) else {
-            return false;
+            return;
         };
         let open = SceneOpen {
             scene: None,
@@ -253,7 +253,10 @@ impl ExplorerUiState {
         };
         // nobody waits for the verdict
         self.request(open, RpcResultSender::default(), streams, now);
-        true
+    }
+
+    pub(crate) fn backpack_open(&self) -> bool {
+        self.open == Some(HudPanel::Backpack)
     }
 
     /// Ends the pending request with a verdict that is not `OPENED`.
@@ -563,12 +566,10 @@ mod tests {
     use common::{
         inputs::{InputMap, SystemActionEvent},
         rpc::{RpcResultReceiver, RpcStreamReceiver, RpcStreamSender},
-        self_preview::SelfPreview,
         structs::{
             AppConfig, CurrentRealm, CursorLocks, PermissionUsed, PermissionValue, PrimaryPlayerRes,
         },
     };
-    use comms::profile::{outfits::OutfitsState, CurrentUserProfile};
     use dcl_types::SceneId;
     use input_manager::InputManagerPlugin;
     use scene_runner::{
@@ -761,10 +762,7 @@ mod tests {
 
     /// Launches with `--force-open-backpack` and a HUD that takes the key actions.
     fn launch_with_backpack(app: &mut App) -> RpcStreamReceiver<SystemActionEvent> {
-        app.init_resource::<SelfPreview>()
-            .init_resource::<CurrentUserProfile>()
-            .init_resource::<OutfitsState>()
-            .init_resource::<Wallet>()
+        app.init_resource::<Wallet>()
             .init_resource::<Collectibles<Wearable>>()
             .init_resource::<Collectibles<Emote>>()
             .add_event::<CollectibleReplaced<Wearable>>()
@@ -772,7 +770,7 @@ mod tests {
             .insert_resource(crate::self_preview::test_ipfs())
             .init_resource::<HudFullscreen>()
             .init_resource::<HudFocus>()
-            .init_resource::<ForceOpenBackpack>()
+            .insert_resource(ForceOpenBackpack::asked())
             .init_resource::<InputMap>()
             .init_resource::<CursorLocks>()
             .add_plugins((
@@ -836,6 +834,24 @@ mod tests {
             0,
             "no scene asked for that page"
         );
+    }
+
+    #[test]
+    fn a_launch_backpack_edge_the_hud_dropped_is_asked_again() {
+        let (mut app, _scene) = app();
+        let mut keys = launch_with_backpack(&mut app);
+        // a text field had focus, so the HUD ignored the edge
+        reports(&mut app, false, false, None);
+        assert_eq!(backpack_presses(&mut keys), 1);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(PENDING_TIMEOUT_SECS + 1.0));
+        app.update();
+        reports(&mut app, false, false, None);
+        assert_eq!(backpack_presses(&mut keys), 1);
+        reports(&mut app, true, true, Some(HudPanel::Backpack));
+        reports(&mut app, false, false, None);
+        assert_eq!(backpack_presses(&mut keys), 0);
     }
 
     #[test]

@@ -413,12 +413,13 @@ State, in every build:
   and host only),
   `registeredItems` as `[wearables, emotes]`, `privateReads` as `[ok, denied]` (the
   `IPFS_PRIVATE_READS_OK` and `IPFS_PRIVATE_READS_DENIED` diagnostics), `unavailable` (why a
-  reading is null), `forceOpenBackpack` as `[asked, sent]`, `localEdits` (look changes applied
-  locally) and `refusedOutfits`. No grant or full URL is in it. The session is set at launch by
+  reading is null) and `forceOpenBackpack` as `[asked, opened]`; `/profile_requests` adds
+  `localEdits` (look changes a session applied locally) and `refusedOutfits`. No grant or full URL
+  is in it. The session is set at launch by
   `--self-preview-wearables <urn,urn>`, `--self-preview-emotes <urn,urn>`,
   `--self-preview-builder-collections <uuid,uuid>` and `--force-open-backpack` (on the web
   `?selfPreviewWearables=`, `?selfPreviewEmotes=`, `?selfPreviewBuilderCollections=`,
-  `?forceOpenBackpack`); any list makes it `active`, and it then saves no profile or outfit
+  `?forceOpenBackpack`); any list makes it `active`, and it then publishes no profile or outfit
   ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The debug panel's
   "Self preview" section shows the same.
 - `/self_preview renew`: signs every held builder grant again now, a waiting recovery included,

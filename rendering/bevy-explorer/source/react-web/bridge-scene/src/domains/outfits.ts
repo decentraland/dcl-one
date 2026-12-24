@@ -24,7 +24,6 @@ import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
 import { catalystBase, getJson, HttpError } from '../http'
 import { readOwnedNames } from './profile'
-import { selfPreview } from './selfPreview'
 import { sendEquipped } from './wearables'
 import { itemUrn } from './urns'
 import { currentLook, editLook } from './avatarDraft'
@@ -160,8 +159,6 @@ async function namesFor(address: string, metadata: OutfitsMetadata): Promise<str
 
 // A guest's outfits stay in this session; anyone else's are deployed, and kept once the catalyst
 // takes them. A refused deploy leaves the catalyst, and so the session's copy, as it was.
-class DeployRefused extends Error {}
-
 async function store(
   address: string,
   isGuest: boolean,
@@ -172,11 +169,7 @@ async function store(
   if (!isGuest) {
     kept = { ...next, namesForExtraSlots: await namesFor(address, next) }
     if (!current()) return null
-    await BevyApi.deployOutfits(address, toDeploy(kept)).catch(async (e: unknown) => {
-      // only a preview session's refusal is worded for the player
-      const { active } = await selfPreview()
-      throw active ? new DeployRefused(e instanceof Error ? e.message : String(e)) : e
-    })
+    await BevyApi.deployOutfits(address, toDeploy(kept))
   }
   known.set(address.toLowerCase(), kept)
   return kept
@@ -184,6 +177,11 @@ async function store(
 
 // Saves and deletes run one at a time, each on the outfits the previous one left.
 let pending: Promise<unknown> = Promise.resolve()
+/** The engine's words when a self-preview session refused the save, which the player is shown. */
+function previewRefusal(e: unknown): string | undefined {
+  return e instanceof Error && (e as { previewRefusal?: boolean }).previewRefusal === true ? e.message : undefined
+}
+
 function serially<T>(change: () => Promise<T>): Promise<T> {
   const run = pending.then(change, change)
   pending = run.catch(() => undefined)
@@ -301,7 +299,7 @@ export function registerOutfits(ctx: Ctx): void {
       return next === metadata ? metadata : await store(me.userId, me.isGuest, next, current)
     } catch (e) {
       if (metadata != null && current()) await emit(me.userId, metadata)
-      if (current()) ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e), refusal: e instanceof DeployRefused ? e.message : undefined })
+      if (current()) ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e), refusal: previewRefusal(e) })
       return null
     }
   }

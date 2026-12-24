@@ -55,8 +55,7 @@ pub struct UserProfilePlugin;
 
 impl Plugin for UserProfilePlugin {
     fn build(&self, app: &mut App) {
-        app.add_event::<RuntimeAnalytics>()
-            .init_resource::<SelfPreview>();
+        app.add_event::<RuntimeAnalytics>();
         app.add_systems(
             Update,
             (
@@ -113,8 +112,10 @@ impl Plugin for UserProfilePlugin {
                     ("Own profile version", "ownVersion"),
                     ("Version other players see", "peerVersion"),
                     ("Own profile deploy pending", "deployPending"),
+                    ("Profile edits kept local by a self-preview", "localEdits"),
                     ("Outfits deploys in flight", "outfitsInFlight"),
                     ("Last outfits deploy", "lastOutfitsDeploy"),
+                    ("Outfit saves a self-preview refused", "refusedOutfits"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -498,6 +499,7 @@ fn profile_requests(
             "unavailable": {"meanBatch": "No profile requests yet", "ownVersion": "Not signed in", "peerVersion": "Not signed in",
                 "lastOutfitsDeploy": "No outfits deployed yet"},
             "outfitsInFlight": outfits.deploys_in_flight(), "lastOutfitsDeploy": last_outfits_deploy,
+            "refusedOutfits": outfits.refused, "localEdits": current.local_edits,
             "compact": counts.compact, "compactSource": compact_source(&lambdas_url()),
             "compactUnsupported": cache.compact_unsupported,
             "inFlight": cache.batches.len() + cache.compact_batches.len(),
@@ -1111,7 +1113,7 @@ pub struct CurrentUserProfile {
     /// next edit never reuses it.
     pub(crate) last_versions: HashMap<Address, u32>,
     /// Profile edits a self-preview session kept local, for the debug panel.
-    pub local_edits: u32,
+    pub(crate) local_edits: u32,
 }
 
 /// The base, active submission and edits waiting for the next payload, in arrival order.

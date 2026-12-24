@@ -13,8 +13,8 @@ use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
     AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
     ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
-    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    DeployOutfitsResult, DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent,
+    FriendData, FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
     PlatformBanNotice, PortableInfo, PreviewCollection, PreviewCollectionResult,
@@ -1326,8 +1326,10 @@ pub async fn op_deploy_outfits(
     state: Rc<RefCell<OpState>>,
     #[string] address: String,
     #[serde] outfits: OutfitsData,
-) -> Result<(), OpError> {
-    Ok(dcl_js::system_api::op_deploy_outfits(state, address, outfits).await?)
+) -> Result<JsPlain<DeployOutfitsResult>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_deploy_outfits(state, address, outfits).await?,
+    ))
 }
 
 #[op2]

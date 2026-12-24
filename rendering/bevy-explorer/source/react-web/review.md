@@ -553,11 +553,12 @@ with the failures once the builder collections have loaded (`bridge-scene/src/do
   items; the engine holds the read grant, and no grant or `/v1/storage/` URL reaches the page.
   Draft pictures come from `getPreviewThumbnail` as data URLs, and one that arrives late sends the
   shown grid page, emotes and equipped set again.
-- **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
+- **Notices**: a sticky, dismissible toast on landing (once per session, taken down by a sign-out), and a `status` notice
   named `Preview session` in the Backpack's card, never cut off in a 16:9 window. A builder
   collection that could not be loaded adds a second line (`failureNotice`).
-- **Outfits**: a save the engine refuses while previewing shows the engine's reason
-  (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error.
+- **Outfits**: a save the engine refuses while previewing (its `previewRefusal` error) shows the
+  engine's reason (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error. A
+  guest's saves stay in the session, as always.
 - Mock: `?mock=1&mockSelfPreview=on` (`drafts` lists drafts, `failed` adds a failure). Tests:
   `src/test/bridgeSelfPreview.test.ts`, `src/test/bridgeBuilderPreview.test.ts`,
   `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.

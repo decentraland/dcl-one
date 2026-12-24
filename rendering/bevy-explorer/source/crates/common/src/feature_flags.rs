@@ -68,10 +68,7 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A variant name that survives a `?ff=` list, a url query and an analytics field unchanged.
 fn is_safe_variant(variant: &str) -> bool {
-    (1..=64).contains(&variant.len())
-        && variant
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    (1..=64).contains(&variant.len()) && variant.chars().all(crate::util::is_plain_id_char)
 }
 
 /// Where the session's flags came from.

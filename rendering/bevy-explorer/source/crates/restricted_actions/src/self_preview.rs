@@ -14,7 +14,6 @@ use collectibles::{
     Collectibles,
 };
 use common::{self_preview::SelfPreview, sets::SceneSets};
-use comms::profile::{outfits::OutfitsState, CurrentUserProfile};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use input_manager::SystemActionStreams;
 use ipfs::IpfsResource;
@@ -29,9 +28,8 @@ pub(crate) struct SelfPreviewPlugin;
 
 impl Plugin for SelfPreviewPlugin {
     fn build(&self, app: &mut App) {
-        // the offline renderers run without comms' profile plugin, which the session gates
         app.init_resource::<SelfPreview>()
-            .init_resource::<OutfitsState>()
+            .init_resource::<ForceOpenBackpack>()
             .init_resource::<PreviewCollections>()
             .init_resource::<builder::EventSenders>()
             .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
@@ -52,11 +50,9 @@ impl Plugin for SelfPreviewPlugin {
                     ("Preview emote URNs", "emotes"),
                     ("Skipped launch values", "skipped"),
                     (
-                        "Backpack opened at landing (asked / sent)",
+                        "Backpack opened at landing (asked / opened)",
                         "forceOpenBackpack",
                     ),
-                    ("Profile edits kept local", "localEdits"),
-                    ("Outfit saves refused", "refusedOutfits"),
                 ],
                 actions: &[("Sign grants again now", "/self_preview renew")],
                 inputs: &[],
@@ -69,8 +65,8 @@ impl Plugin for SelfPreviewPlugin {
                     // a world shown with nothing over it
                     force_open_backpack
                         .run_if(
-                            resource_exists::<ForceOpenBackpack>
-                                .and(resource_changed::<HudFullscreen>),
+                            resource_changed::<HudFullscreen>
+                                .and(|force: Res<ForceOpenBackpack>| force.asked && !force.opened),
                         )
                         .in_set(SceneSets::RestrictedActions)
                         .after(track_explorer_ui),
@@ -86,10 +82,20 @@ impl Plugin for SelfPreviewPlugin {
     }
 }
 
-/// `--force-open-backpack`: inserted at launch, spent on the first landing.
+/// `--force-open-backpack`: asked at launch, spent once the HUD reports the Backpack open.
 #[derive(Resource, Default)]
 pub struct ForceOpenBackpack {
-    sent: bool,
+    asked: bool,
+    opened: bool,
+}
+
+impl ForceOpenBackpack {
+    pub fn asked() -> Self {
+        Self {
+            asked: true,
+            opened: false,
+        }
+    }
 }
 
 /// The session from the launch options, with a warning for each value left out. Both lists take any
@@ -126,10 +132,7 @@ fn safe_urn(value: &str) -> bool {
     };
     scheme.eq_ignore_ascii_case("urn")
         && rest.split(':').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            !segment.is_empty() && segment.chars().all(common::util::is_plain_id_char)
         })
 }
 
@@ -152,8 +155,12 @@ fn force_open_backpack(
     focus: Res<HudFocus>,
     time: Res<Time>,
 ) {
-    if !force.sent && !fullscreen.0 && !focus.0 {
-        force.sent = explorer_ui.open_backpack(&streams, time.elapsed_secs());
+    // the HUD drops the key edge while a text field has focus, so a request that timed out is
+    // asked again on a later report
+    if explorer_ui.backpack_open() {
+        force.opened = true;
+    } else if !fullscreen.0 && !focus.0 {
+        explorer_ui.open_backpack(&streams, time.elapsed_secs());
     }
 }
 
@@ -167,9 +174,7 @@ fn self_preview_state(
     preview: Res<SelfPreview>,
     collections: Res<PreviewCollections>,
     diagnostics: Option<Res<DiagnosticsStore>>,
-    force: Option<Res<ForceOpenBackpack>>,
-    profile: Res<CurrentUserProfile>,
-    outfits: Res<OutfitsState>,
+    force: Res<ForceOpenBackpack>,
 ) {
     let Some(Ok(_)) = input.take() else {
         return;
@@ -189,9 +194,7 @@ fn self_preview_state(
         "skipped": preview.skipped.len(),
         "registeredItems": builder::registered_items(&collections),
         "privateReads": reads,
-        "forceOpenBackpack": [force.is_some(), force.as_deref().is_some_and(|f| f.sent)],
-        "localEdits": profile.local_edits,
-        "refusedOutfits": outfits.refused,
+        "forceOpenBackpack": [force.asked, force.opened],
     });
     builder::diagnostics(
         &collections,
