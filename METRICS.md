@@ -3854,6 +3854,8 @@ The rows of `worlds.player_storage_totals` for one Genesis City scene. PostgreSQ
 
 With one row, every write of the scene waits for the previous commit. After the runs the stored total was that of a recount.
 
+These runs are of an upsert that did not read the total itself. With that read, ten pairs of 3-second runs with prepared statements and `fsync` off gave a median of 0.96 times the writes/s with 1 client and 0.87 times with 50; single runs differed by up to four times. Of 500 writes past the total none now reaches the table. Before, each stored its row and a totals row and rolled both back.
+
 ## Connector and index observations
 
 The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.

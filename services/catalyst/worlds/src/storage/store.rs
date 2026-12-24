@@ -12,7 +12,8 @@
 //! the size picture and inserts only when the limits hold, in one statement
 //! (`quota_upsert_sql`); the aggregate is the `*_size_idx` index-only range.
 //! A player write also reads the total of its scene or world over all players
-//! (`worlds.player_storage_totals`, kept by triggers) in its transaction.
+//! (`worlds.player_storage_totals`, kept by triggers), in that statement and
+//! again after it, in its transaction.
 //! The current time is a bind.
 //!
 //! Every value read uses the shared database. A read started after a successful
@@ -109,6 +110,17 @@ fn quota_outcome(
     if row.get::<bool, _>("inserted") {
         return Ok(());
     }
+    check_row_limits(row, size, limits)?;
+    Err(ApiError::internal(
+        "storage quota check and upsert disagreed",
+    ))
+}
+
+fn check_row_limits(
+    row: &sqlx::postgres::PgRow,
+    size: i64,
+    limits: NamespaceLimits,
+) -> Result<(), ApiError> {
     check_limits(
         size,
         SizeInfo {
@@ -116,10 +128,7 @@ fn quota_outcome(
             total_size: row.get("total"),
         },
         limits,
-    )?;
-    Err(ApiError::internal(
-        "storage quota check and upsert disagreed",
-    ))
+    )
 }
 
 /// `$1` realm, `$2` scene namespace, `$3` the key being written (its current
@@ -150,27 +159,36 @@ fn counted_scopes(table: &str, ns: &SceneNamespace) -> String {
     )
 }
 
+/// The keys and values of all players; `$1` and `$2` as in [`size_info_sql`].
+fn players_total_sql(ns: &SceneNamespace) -> String {
+    format!(
+        "SELECT COALESCE(SUM(bytes), 0)::bigint FROM worlds.player_storage_totals WHERE realm = $1{}",
+        counted_scopes("player_storage_totals", ns)
+    )
+}
+
+fn players_total_refusal(max: i64) -> ApiError {
+    ApiError::bad_request(format!(
+        "Player storage of all players would exceed the maximum allowed for the scene ({max} bytes). Delete existing data to free up space"
+    ))
+}
+
 /// Refuses this transaction's write when the keys and values of all players pass
-/// `max`. Writes under way at once do not see each other, so together they can
+/// `max`: those another writer committed after the upsert read the total count
+/// here. Writes under way at once do not see each other, so together they can
 /// pass it by their own size.
 async fn check_players_total(
     conn: &mut PgConnection,
     ns: &SceneNamespace,
     max: i64,
 ) -> Result<(), ApiError> {
-    let sql = format!(
-        "SELECT COALESCE(SUM(bytes), 0)::bigint FROM worlds.player_storage_totals WHERE realm = $1{}",
-        counted_scopes("player_storage_totals", ns)
-    );
-    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(ns.realm());
+    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(players_total_sql(ns))).bind(ns.realm());
     if ns.is_shared_realm() {
         query = query.bind(ns.scene_namespace());
     }
     let total: i64 = query.fetch_one(conn).await?;
     if total > max {
-        return Err(ApiError::bad_request(format!(
-            "Player storage of all players would exceed the maximum allowed for the scene ({max} bytes). Delete existing data to free up space"
-        )));
+        return Err(players_total_refusal(max));
     }
     Ok(())
 }
@@ -358,13 +376,19 @@ impl Store {
             .bind(quota_lock_key("player-storage", ns, Some(player.as_str())))
             .execute(&mut *tx)
             .await?;
+        let added = "CASE WHEN info.held THEN $6::bigint - info.existing \
+                     ELSE octet_length($3::text) + $6::bigint END";
         let sql = quota_upsert_sql(
             size_info_sql("player_storage", ns, " AND player_address = $4"),
-            "INSERT INTO worlds.player_storage (realm, scene_namespace, player_address, key, value, value_size, created_at, updated_at)
+            &format!(
+                "INSERT INTO worlds.player_storage (realm, scene_namespace, player_address, key, value, value_size, created_at, updated_at)
              SELECT $1::text, $2::text, $4::text, $3::text, $5::jsonb, ($6::bigint)::int, $9::timestamp, $9::timestamp FROM info
              WHERE $6::bigint <= $7::bigint AND info.total - info.existing + $6::bigint <= $8::bigint
+               AND ({added} <= 0 OR ({}) + {added} <= $10::bigint)
              ON CONFLICT (realm, scene_namespace, player_address, key)
              DO UPDATE SET value = $5::jsonb, value_size = ($6::bigint)::int, updated_at = $9::timestamp",
+                players_total_sql(ns)
+            ),
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(ns.realm())
@@ -376,9 +400,13 @@ impl Store {
             .bind(limits.max_value_size_bytes)
             .bind(limits.max_total_size_bytes)
             .bind(now_utc())
+            .bind(players_max)
             .fetch_one(&mut *tx)
             .await?;
-        quota_outcome(&row, size, limits)?;
+        if !row.get::<bool, _>("inserted") {
+            check_row_limits(&row, size, limits)?;
+            return Err(players_total_refusal(players_max));
+        }
         if !row.get::<bool, _>("held") || size > row.get("existing") {
             check_players_total(&mut tx, ns, players_max).await?;
         }

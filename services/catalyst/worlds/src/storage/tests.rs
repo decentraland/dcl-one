@@ -1177,6 +1177,41 @@ async fn a_worlds_player_total_spans_its_active_scenes() {
     assert_eq!(player_totals(&pool, &first).await, (9, 9));
 }
 
+/// A write past the total is refused before it is stored: the trigger stands for the insert.
+#[tokio::test]
+async fn a_write_past_the_players_total_is_never_attempted() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let store = Store::new(pool.clone(), cache_cfg(false));
+    let (a, b) = (address(), address());
+    let scopes = [ns("main", "147,-17"), ns("total.dcl.eth", "0,0")];
+    for scope in &scopes {
+        store
+            .player_upsert_with_quota(scope, &a, "k", "12345678", LIMITS, 9)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_insert() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'attempted'; END $$;
+         CREATE TRIGGER refuse_insert BEFORE INSERT ON worlds.player_storage
+             FOR EACH ROW EXECUTE FUNCTION refuse_insert();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for scope in &scopes {
+        for (player, key, value) in [(&b, "k", "1"), (&a, "k", "123456789"), (&a, "k2", "1")] {
+            let refused = store
+                .player_upsert_with_quota(scope, player, key, value, LIMITS, 9)
+                .await
+                .unwrap_err();
+            assert!(refused.to_string().contains("(9 bytes)"), "{refused}");
+        }
+    }
+}
+
 /// Players writing at once keep the total exact, and the next one is held to it.
 #[tokio::test]
 async fn concurrent_players_keep_the_scenes_total() {

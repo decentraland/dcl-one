@@ -2593,9 +2593,11 @@ player address.
   routes, a replica of an earlier version, the TS import and an operator's SQL
   all keep it. A statement that changes no size writes no total. `TRUNCATE`
   clears it. A total stays at zero after its last value is deleted.
-- Check: a player write that adds bytes reads the total after its upsert, in
-  the same transaction, and answers 400 past the limit. A write that adds none,
-  a delete and a read always pass, so a scene already over it can shrink.
+- Check: a player write that adds bytes reads the total in its upsert, which
+  stores nothing past the limit, and again after it, in the same transaction,
+  for the writes committed in between. Past the limit it answers 400. A write
+  that adds none, a delete and a read always pass, so a scene already over it
+  can shrink.
 - Concurrency: writes that change a size of the same row commit one after
   another. Sixteen rows a scene keep players writing at once from waiting for
   one row ([measurements](METRICS.md#player-storage-totals-2026-12-23)). Writes
@@ -2605,7 +2607,9 @@ player address.
 - A World's total leaves out the same scopes as its other quotas: retired
   identities, and the parked `world` rows once the World has an active one. No
   route reaches those rows, so the World could not free them. They stay stored
-  and uncounted.
+  and uncounted. Rows imported under an identity that has no
+  `explore.world_scene_place` record do count, and no route reaches them
+  either.
 - The object pass creates the table, the function and the triggers, then seeds
   the totals. `CREATE TRIGGER` holds player writes until the migration commits.
   It never compares bodies: a change to the function, or to a trigger's events
