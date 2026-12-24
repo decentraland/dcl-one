@@ -2157,14 +2157,20 @@ mod tests {
     /// together exceed it stop the scene.
     #[test]
     fn phases_that_together_exceed_the_tick_budget_are_terminated() {
-        let js = r#"
-            function spin(ms) { var end = Date.now() + ms; while (Date.now() < end) {} }
-            module.exports.onUpdate = function (dt) {
+        let batch = encode_batch(&[put(700, 1, 1, &[7])]);
+        // Spin only on loop ticks (dt > 0), after marking that one was reached.
+        let js = format!(
+            r#"
+            var EngineApi = require('~system/EngineApi');
+            function spin(ms) {{ var end = Date.now() + ms; while (Date.now() < end) {{}} }}
+            module.exports.onUpdate = function (dt) {{
+              if (dt === 0) return;
+              EngineApi.crdtSendToRenderer({{ data: new Uint8Array({batch:?}) }});
               spin(70);
-              setImmediate(function () { spin(70); });
-            };
-        "#
-        .to_string();
+              setImmediate(function () {{ spin(70); }});
+            }};
+            "#
+        );
         let limits = RuntimeLimits {
             js_tick_budget_ms: 100,
             ..RuntimeLimits::default()
@@ -2180,6 +2186,46 @@ mod tests {
         assert!(
             wait_for(|| !handle.shared.running.load(Ordering::SeqCst)),
             "onUpdate and setImmediate share one tick budget"
+        );
+        assert_eq!(
+            handle.shared.engine.lock().component_count(),
+            1,
+            "the scene reached a loop tick before it was stopped"
+        );
+    }
+
+    #[test]
+    fn a_spinning_set_immediate_getter_in_a_loop_tick_is_terminated() {
+        let js = r#"
+            module.exports.onUpdate = function (dt) {
+              if (dt === 0) return;
+              Object.defineProperty(globalThis, '__setImmediate', {
+                configurable: true,
+                get: function () { for (;;) {} }
+              });
+            };
+        "#
+        .to_string();
+        let limits = RuntimeLimits {
+            js_tick_budget_ms: 100,
+            ..RuntimeLimits::default()
+        };
+        let handle = spawn(
+            "set-immediate-getter".into(),
+            js,
+            "dcl-test".into(),
+            limits,
+            Vec::new(),
+            None,
+        );
+        let bound = std::time::Instant::now()
+            + std::time::Duration::from_millis(limits.js_tick_budget_ms * 30);
+        wait_for(|| {
+            !handle.shared.running.load(Ordering::SeqCst) || std::time::Instant::now() >= bound
+        });
+        assert!(
+            !handle.shared.running.load(Ordering::SeqCst),
+            "the watchdog must stop a __setImmediate getter that never returns"
         );
     }
 }

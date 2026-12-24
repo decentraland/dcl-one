@@ -211,6 +211,12 @@ pub struct RawSettings {
     pub js_shutdown_join_ms: u64,
     /// `JS_UPDATE_FAILURE_CAP` (30): consecutive `onUpdate` throws before teardown.
     pub js_update_failure_cap: usize,
+    /// `JS_COMMANDS_PER_TICK` (256) / `JS_COMMAND_DRAIN_MS` (10): queued
+    /// commands, and the time spent on them, the scene thread takes per tick.
+    pub js_commands_per_tick: usize,
+    pub js_command_drain_ms: u64,
+    /// `JS_GET_HEADERS_PER_TICK` (32): `getHeaders` calls signed per tick.
+    pub js_get_headers_per_tick: usize,
     /// `CLIENT_OUTBOUND_MAX` (1024) / `CLIENT_INBOUND_MAX` (1024).
     pub client_outbound_max: usize,
     pub client_inbound_max: usize,
@@ -288,6 +294,9 @@ impl std::fmt::Debug for RawSettings {
             .field("js_tick_budget_ms", &self.js_tick_budget_ms)
             .field("js_shutdown_join_ms", &self.js_shutdown_join_ms)
             .field("js_update_failure_cap", &self.js_update_failure_cap)
+            .field("js_commands_per_tick", &self.js_commands_per_tick)
+            .field("js_command_drain_ms", &self.js_command_drain_ms)
+            .field("js_get_headers_per_tick", &self.js_get_headers_per_tick)
             .field("client_outbound_max", &self.client_outbound_max)
             .field("client_inbound_max", &self.client_inbound_max)
             .field("crdt_max_components", &self.crdt_max_components)
@@ -343,6 +352,9 @@ impl Default for RawSettings {
             js_tick_budget_ms: 250,
             js_shutdown_join_ms: 2000,
             js_update_failure_cap: 30,
+            js_commands_per_tick: 256,
+            js_command_drain_ms: 10,
+            js_get_headers_per_tick: 32,
             client_outbound_max: 1024,
             client_inbound_max: 1024,
             crdt_max_components: 100_000,
@@ -534,7 +546,9 @@ impl Settings {
                 scene_inbound_max_bytes: raw.scene_inbound_max_bytes,
                 client_outbound_max_bytes: raw.client_outbound_max_bytes,
                 js_array_buffer_limit_mb: raw.js_array_buffer_limit_mb,
-                ..RuntimeLimits::default()
+                js_commands_per_tick: raw.js_commands_per_tick,
+                js_command_drain_ms: raw.js_command_drain_ms,
+                get_headers_per_tick: raw.js_get_headers_per_tick,
             },
             ws_max_frame_bytes: raw.ws_max_frame_bytes,
             storage,

@@ -331,6 +331,8 @@ pub(super) fn run_scene_thread(
 
     let tick = std::time::Duration::from_micros(1_000_000 / 30);
     let mut last = std::time::Instant::now();
+    // The last onUpdate that ran: a deferred one adds its time to the next dt.
+    let mut last_update = last;
     let update_failure_cap = limits.js_update_failure_cap.max(1);
     let mut update_failures = 0usize;
 
@@ -471,41 +473,48 @@ pub(super) fn run_scene_thread(
 
         host.borrow_mut().get_headers_this_tick = 0;
 
-        // All JS phases of a tick share one budget; a phase with nothing
-        // pending is skipped and costs nothing.
+        // All JS phases of a tick share one budget. A phase that overruns it
+        // stops the scene; one left with no budget waits for the next tick.
         let tick_deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
 
-        if let Err(e) = run_phase(&watchdog, tick_deadline, || {
+        if let Err(PhaseError::Terminated) = run_phase(&watchdog, tick_deadline, || {
             deliver_client_events(scope, context)
         }) {
-            tracing::error!(scene = %scene_hash, phase = "observer", "{e}; aborting scene");
+            tracing::error!(scene = %scene_hash, phase = "observer", "phase exceeded the tick budget or ran out of memory; aborting scene");
             break;
         }
 
-        let fetched = take_fetch_results(scope);
-        if !fetched.is_empty()
-            && let Err(e) = run_phase(&watchdog, tick_deadline, || {
-                deliver_fetch_results(scope, fetched)
-            })
-        {
-            tracing::error!(scene = %scene_hash, phase = "fetch", "{e}; aborting scene");
+        if let Err(PhaseError::Terminated) = run_phase(&watchdog, tick_deadline, || {
+            let fetched = take_fetch_results(scope);
+            if !fetched.is_empty() {
+                deliver_fetch_results(scope, fetched);
+            }
+        }) {
+            tracing::error!(scene = %scene_hash, phase = "fetch", "phase exceeded the tick budget or ran out of memory; aborting scene");
             break;
         }
 
         if has_on_update {
             let now = std::time::Instant::now();
-            let dt = (now - last).as_secs_f64();
             last = now;
+            let dt = (now - last_update).as_secs_f64();
             let r = match run_phase(&watchdog, tick_deadline, || {
                 call_export(scope, context, "onUpdate", Some(dt))
             }) {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::error!(scene = %scene_hash, phase = "onUpdate", "{e}; aborting scene");
+                Ok(r) => {
+                    last_update = now;
+                    Some(r)
+                }
+                Err(PhaseError::OutOfBudget) => {
+                    tracing::debug!(scene = %scene_hash, "tick budget spent; onUpdate waits for the next tick");
+                    None
+                }
+                Err(PhaseError::Terminated) => {
+                    tracing::error!(scene = %scene_hash, phase = "onUpdate", "phase exceeded the tick budget or ran out of memory; aborting scene");
                     break;
                 }
             };
-            if let Err(e) = r {
+            if let Some(Err(e)) = r {
                 update_failures += 1;
                 if update_failures >= update_failure_cap {
                     tracing::error!(
@@ -518,14 +527,12 @@ pub(super) fn run_scene_thread(
                     scene = %scene_hash, error = %e, failures = update_failures,
                     "onUpdate threw; skipping frame"
                 );
-            } else {
+            } else if r.is_some() {
                 update_failures = 0;
-                if has_set_immediate(scope, context)
-                    && let Err(e) = run_phase(&watchdog, tick_deadline, || {
-                        drain_set_immediate(scope, context)
-                    })
-                {
-                    tracing::error!(scene = %scene_hash, phase = "setImmediate", "{e}; aborting scene");
+                if let Err(PhaseError::Terminated) = run_phase(&watchdog, tick_deadline, || {
+                    drain_set_immediate(scope, context)
+                }) {
+                    tracing::error!(scene = %scene_hash, phase = "setImmediate", "phase exceeded the tick budget or ran out of memory; aborting scene");
                     break;
                 }
             }
@@ -1203,20 +1210,13 @@ fn call_export(
     Ok(())
 }
 
-/// Why a tick phase stopped the scene.
+/// Why a tick phase did not finish.
 #[derive(Debug)]
 enum PhaseError {
+    /// The tick's budget was spent before the phase; it did not run.
     OutOfBudget,
+    /// The watchdog cut the phase off.
     Terminated,
-}
-
-impl std::fmt::Display for PhaseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::OutOfBudget => "tick budget spent before this phase",
-            Self::Terminated => "phase exceeded the tick budget or ran out of memory",
-        })
-    }
 }
 
 /// Runs one phase of a loop tick under what is left of the tick's budget.
@@ -1236,15 +1236,6 @@ fn run_phase<T>(
         return Err(PhaseError::Terminated);
     }
     Ok(out)
-}
-
-fn has_set_immediate(scope: &mut v8::PinScope, context: v8::Local<v8::Context>) -> bool {
-    let global = context.global(scope);
-    let key = str(scope, "__setImmediate").into();
-    global
-        .get(scope, key)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-        .is_some_and(|list| list.length() > 0)
 }
 
 fn drain_set_immediate(scope: &mut v8::PinScope, context: v8::Local<v8::Context>) {

@@ -287,12 +287,13 @@ pub fn encode_batch(msgs: &[CrdtMessage]) -> Vec<u8> {
 
 /// Largest generation a client message may carry past the next live
 /// generation of its entity number, enforced by
-/// [`CrdtEngine::filter_client_generations`]. The bound applies per message:
-/// the next live generation is one past the highest removal recorded so far,
-/// and deletes earlier in the same batch or in earlier batches move it forward.
-/// It slows a client walking a number up to `u16::MAX - 1` (about 255 deletes
-/// per number) but does not stop one. Real clients are never affected:
-/// `@dcl/ecs` reuses a freed number at `version + 1`.
+/// [`CrdtEngine::filter_client_generations`]. The next live generation is one
+/// past the highest removal the engine has recorded. Within a batch, only a
+/// delete of a generation at or below it moves it forward, so one batch climbs
+/// a number by at most one lead. Across batches the engine records each kept
+/// delete, so a client can still walk a number towards `u16::MAX - 1`, one
+/// lead per batch; this slows that walk but does not stop it. Real clients are
+/// never affected: `@dcl/ecs` reuses a freed number at `version + 1`.
 pub const MAX_CLIENT_GENERATION_LEAD: u16 = 256;
 
 /// Decode a batch received from the client whose assigned entity range is
@@ -458,10 +459,9 @@ impl CrdtEngine {
     /// Drop client messages at generation `u16::MAX` or more than
     /// [`MAX_CLIENT_GENERATION_LEAD`] past the next live generation of their
     /// entity number. The next live generation starts one past this engine's
-    /// recorded removal and moves forward with each delete kept earlier in
-    /// `msgs`, so a batch may climb in steps within the lead. The bound is per
-    /// message: it slows a client walking a number towards `u16::MAX - 1` but
-    /// does not stop one.
+    /// recorded removal and moves forward only with deletes earlier in `msgs`
+    /// at or below it (a live generation), so one batch cannot chain deletes up
+    /// the lead.
     pub fn filter_client_generations(&self, msgs: Vec<CrdtMessage>) -> Vec<CrdtMessage> {
         let mut seen_deleted: BTreeMap<u16, u16> = BTreeMap::new();
         let mut out = Vec::with_capacity(msgs.len());
@@ -479,7 +479,7 @@ impl CrdtEngine {
             if generation > next_live.saturating_add(MAX_CLIENT_GENERATION_LEAD) {
                 continue;
             }
-            if matches!(m, CrdtMessage::DeleteEntity { .. }) {
+            if matches!(m, CrdtMessage::DeleteEntity { .. }) && generation <= next_live {
                 let entry = seen_deleted.entry(num).or_insert(generation);
                 *entry = (*entry).max(generation);
             }
@@ -1316,25 +1316,39 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_climbs_generations_only_in_steps_within_the_lead() {
+    fn chained_deletes_cannot_climb_past_the_lead_in_one_batch() {
         let e = CrdtEngine::new();
         let n = 1100u16;
         let chain = vec![
+            // Within the lead, but not a live generation: the baseline stays.
             CrdtMessage::DeleteEntity {
                 entity: pack_entity(n, 200),
             },
             CrdtMessage::DeleteEntity {
                 entity: pack_entity(n, 400),
             },
-            // 700 > 401 + 256: past the lead of the delete before it.
             CrdtMessage::DeleteEntity {
                 entity: pack_entity(n, 700),
             },
         ];
         assert_eq!(
             e.filter_client_generations(chain.clone()),
-            chain[..2].to_vec()
+            chain[..1].to_vec()
         );
+    }
+
+    #[test]
+    fn reusing_a_number_within_one_batch_keeps_every_step() {
+        let e = CrdtEngine::new();
+        let n = 1100u16;
+        let mut batch = Vec::new();
+        for generation in 0..300u16 {
+            batch.push(put(pack_entity(n, generation), 1, 1, b"a"));
+            batch.push(CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, generation),
+            });
+        }
+        assert_eq!(e.filter_client_generations(batch.clone()), batch);
     }
 
     #[test]

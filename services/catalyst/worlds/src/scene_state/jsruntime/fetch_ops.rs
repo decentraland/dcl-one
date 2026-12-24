@@ -212,19 +212,16 @@ fn signed_headers_for(
         if h.get_headers_this_tick >= h.get_headers_per_tick {
             return Vec::new();
         }
-        h.get_headers_this_tick += 1;
         let Some(ctx) = h.storage.as_ref() else {
             return Vec::new();
         };
         let Ok(url) = validate_scene_url(&req.url, ctx) else {
             return Vec::new();
         };
-        let Some(delegation) = ctx
-            .delegation
-            .lock()
-            .clone()
-            .filter(|d| !d.is_expired(chrono::Utc::now()))
-        else {
+        let delegation = ctx.delegation.lock().clone();
+        // Only a call that could be signed uses the tick's allowance.
+        h.get_headers_this_tick += 1;
+        let Some(delegation) = delegation.filter(|d| !d.is_expired(chrono::Utc::now())) else {
             return Vec::new();
         };
         build_signed_fetch_headers(&delegation, &req.method, &url).unwrap_or_default()
