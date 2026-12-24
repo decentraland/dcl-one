@@ -50,10 +50,25 @@ describe("withOpenOrder", () => {
 });
 
 describe("tradeManaPrice", () => {
+  const MANA = "0x0f5d2fb29fb7d3cfee444a200298f468908cc942";
+  const OTHER_TOKEN = `0x${"5e".repeat(20)}`;
+  const price = (contractAddress: string, assetType = 1) => ({ assetType, contractAddress, amount: "160000000000000000000000", extra: "", beneficiary: OWNER });
+  const listing = (over: Partial<Trade> = {}) =>
+    ({ type: "public_nft_order", chainId: 1, sent: [{ assetType: 3, contractAddress: ESTATE, tokenId: "6178", extra: "" }], received: [price(MANA)], ...over }) as unknown as Trade;
+
   it("reads the MANA leg of a LAND trade, and nothing from a trade without one", () => {
-    const trade = { received: [{ assetType: 1, amount: "160000000000000000000000" }] } as unknown as Trade;
-    expect(tradeManaPrice(trade)).toBe(160000000000000000000000n);
-    expect(tradeManaPrice({ received: [] } as unknown as Trade)).toBeNull();
+    expect(tradeManaPrice(listing())).toBe(160000000000000000000000n);
+    expect(tradeManaPrice(listing({ received: [] }))).toBeNull();
+    // Priced in USD: its MANA is only known when it settles.
+    expect(tradeManaPrice(listing({ received: [price(MANA, 2)] } as never))).toBeNull();
+  });
+
+  it("reads no price from a trade that receives another token, or more than its one price", () => {
+    expect(tradeManaPrice(listing({ received: [price(OTHER_TOKEN)] } as never))).toBeNull();
+    // Ethereum's MANA is not Polygon's.
+    expect(tradeManaPrice(listing({ chainId: 137 }))).toBeNull();
+    expect(tradeManaPrice(listing({ received: [price(MANA), price(MANA)] } as never))).toBeNull();
+    expect(tradeManaPrice(listing({ received: [price(MANA), price(OTHER_TOKEN)] } as never))).toBeNull();
   });
 });
 

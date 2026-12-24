@@ -399,7 +399,7 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
     db.close().await;
 }
 
-/// Credits that predate step `0144_credits_purchase_share`: the step adds
+/// Credits that predate step `0145_credits_purchase_share`: the step adds
 /// `credits.authorizations.purchase_wei` and
 /// `credits.usage_settlements.unpaid_credits` and keeps every row as it was,
 /// the check on the new column unvalidated but enforced, and the object pass
@@ -407,7 +407,7 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
 /// keeps inserting, and its rows read as having neither.
 #[tokio::test]
 async fn the_credit_settlements_gain_their_purchase_share_columns_on_upgrade() {
-    const STEP: &str = "0144_credits_purchase_share";
+    const STEP: &str = "0145_credits_purchase_share";
     let Some(db) = Database::with_schema("").await else {
         return;
     };
@@ -1033,7 +1033,8 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0141_shop_land_listing_map_usd",
             "0142_voice_room_generations",
             "0143_auth_outcome_receipts",
-            "0144_credits_purchase_share",
+            "0144_builder_approval_history",
+            "0145_credits_purchase_share",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

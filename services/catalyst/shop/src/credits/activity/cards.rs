@@ -9,13 +9,46 @@ pub(super) fn decorate(pool: PgPool, live: bool, key: String, address: String) {
         return;
     };
     tokio::spawn(async move {
-        let _=tokio::time::timeout(Duration::from_millis(150),sqlx::query(
-            "UPDATE credits.shop_activity a SET data=jsonb_set(a.data,'{profile}',to_jsonb(left(d.entity_metadata->'v'->'avatars'->0->>'name',128)))
-             FROM content.active_pointers p JOIN content.deployments d ON d.entity_id=p.entity_id
-             WHERE p.pointer=$1 AND p.entity_type='profile' AND a.live=$2 AND a.identity=$3 AND a.state='pending' AND a.batch IS NULL AND a.data->>'address'=$1
-             AND json_typeof(d.entity_metadata->'v'->'avatars'->0->'name')='string'")
-            .bind(address).bind(live).bind(key).execute(&mut *conn)).await;
+        let update = write_profiles(&mut conn, live, &key, &address);
+        let _ = tokio::time::timeout(Duration::from_millis(150), update).await;
     });
+}
+
+pub(super) async fn write_profiles(
+    conn: &mut sqlx::PgConnection,
+    live: bool,
+    key: &str,
+    address: &str,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        // A no-op UPDATE can make dispatch skip a due row under SKIP LOCKED.
+        "WITH profiles AS (
+             SELECT src.kind,src.data->'lines' AS lines,
+                    jsonb_object_agg(
+                        CASE WHEN p.pointer=$1 THEN 'profile' ELSE 'deliveryProfile' END,
+                        left(d.entity_metadata->'v'->'avatars'->0->>'name',128)) AS names
+             FROM credits.shop_activity src
+             JOIN content.active_pointers p ON p.entity_type='profile'
+               AND p.pointer IN ($1, CASE WHEN src.kind='sale' AND src.data#>'{lines,1}' IS NULL
+                    THEN lower(src.data#>>'{lines,0,deliveredTo}') END)
+             JOIN content.deployments d ON d.entity_id=p.entity_id
+             WHERE src.live=$2 AND src.identity=$3
+               AND json_typeof(d.entity_metadata->'v'->'avatars'->0->'name')='string'
+             GROUP BY src.live,src.identity
+         )
+         UPDATE credits.shop_activity a SET data=a.data || profiles.names
+         FROM profiles
+         WHERE a.live=$2 AND a.identity=$3 AND a.state='pending' AND a.batch IS NULL
+           AND a.data->>'address'=$1 AND a.kind=profiles.kind
+           AND (a.data->'lines') IS NOT DISTINCT FROM profiles.lines
+           AND NOT a.data @> profiles.names",
+    )
+    .bind(address)
+    .bind(live)
+    .bind(key)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 fn safe(raw: &str, n: usize) -> String {
@@ -29,7 +62,11 @@ fn person(s: &Settings, e: &Event) -> String {
     let Some(address) = e.wallet() else {
         return "Buyer unavailable".into();
     };
-    let mut label = safe(e.field("profile"), 32);
+    account(s, &address, e.field("profile"))
+}
+
+fn account(s: &Settings, address: &str, profile: &str) -> String {
+    let mut label = safe(profile, 32);
     if label.is_empty() {
         label = format!("{}…{}", &address[..4], &address[40..])
     }
@@ -73,6 +110,12 @@ fn tx(e: &Event, label: &str) -> String {
         .unwrap_or_default()
 }
 
+fn numeric_id<'a>(line: &'a Value, field: &str) -> Option<&'a str> {
+    line[field]
+        .as_str()
+        .filter(|v| crate::rentals::db::is_decimal(v))
+}
+
 fn item(s: &Settings, line: &Value) -> String {
     let name = safe(
         line["name"]
@@ -86,10 +129,7 @@ fn item(s: &Settings, line: &Value) -> String {
         .and_then(super::super::usage::normalize_address)
     {
         for (field, route) in [("item", "item"), ("token", "token")] {
-            if let Some(id) = line[field]
-                .as_str()
-                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-            {
+            if let Some(id) = numeric_id(line, field) {
                 return format!("<{}/shop/{route}/{contract}/{id}|{name}>", s.site);
             }
         }
@@ -97,7 +137,45 @@ fn item(s: &Settings, line: &Value) -> String {
     name
 }
 
-fn sale(s: &Settings, e: &Event, batch: bool) -> (String, String, String) {
+// A legacy order may deliver to the manager before it forwards the token.
+// That first transfer alone does not establish a gift recipient.
+fn manager(s: &Settings, address: &str) -> bool {
+    use crate::{policy_entry, types::ChainId};
+    s.manager
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case(address))
+        || address.parse().is_ok_and(|target| {
+            [ChainId::POLYGON, ChainId::AMOY]
+                .into_iter()
+                .any(|chain| policy_entry::is_credits_manager(chain, target))
+        })
+}
+
+fn parties(s: &Settings, e: &Event, lines: &[Value]) -> String {
+    let who = person(s, e);
+    let Some(payer) = e.wallet() else { return who };
+    if !matches!(
+        e.field("method"),
+        "MANA" | "Credits" | "Credits + MANA" | "sharedCredits" | "sharedCreditsWithMana"
+    ) {
+        return who;
+    }
+    let mut text = format!("Paid by {who}");
+    // The financial beneficiary ("recipient") need not receive the asset.
+    if let [line] = lines
+        && let Some(delivered) = line["deliveredTo"]
+            .as_str()
+            .and_then(super::super::usage::normalize_address)
+        && delivered != payer
+        && !manager(s, &delivered)
+    {
+        let to = account(s, &delivered, e.field("deliveryProfile"));
+        text.push_str(&format!("  ·  Received by {to}"));
+    }
+    text
+}
+
+fn sale(s: &Settings, e: &Event) -> (String, Value) {
     let lines = e.data["lines"]
         .as_array()
         .map(Vec::as_slice)
@@ -117,66 +195,67 @@ fn sale(s: &Settings, e: &Event, batch: bool) -> (String, String, String) {
         "Bundle"
     };
     if names.is_empty() {
-        names = kind.to_owned()
-    }
-    if !batch
-        && lines.len() == 1
-        && let Some(collection) = lines[0]["collection"].as_str().filter(|v| !v.is_empty())
-    {
-        let label = safe(collection, 48);
-        if let Some(contract) = lines[0]["contract"]
-            .as_str()
-            .and_then(super::super::usage::normalize_address)
-        {
-            names.push_str(&format!(
-                " from <{}/shop/collection/{contract}|{label}>",
-                s.site
-            ));
-        }
+        names = safe(kind, 24)
     }
     let network = if e.field("network") == "matic" {
         "Polygon"
     } else {
         "Ethereum"
     };
-    let who = person(s, e);
     let price = safe(e.field("payment"), 100);
-    let (emoji, verb) = match kind {
-        "NAME" if e.field("venue") == "name_fee" => ("🏷️", "registered"),
-        "NAME" => ("🏷️", "sold"),
-        "LAND" => ("🌎", "sold"),
-        "Emote" => ("💃", "sold"),
-        "Wearable" => ("🧥", "sold"),
-        _ => ("🛍️", "sold"),
+    let emoji = match kind {
+        "NAME" => "🏷️",
+        "LAND" => "🌎",
+        "Emote" => "💃",
+        "Wearable" => "🧥",
+        _ => "🛍️",
     };
-    let title = format!("{emoji} {kind} {verb}");
-    if batch {
-        (
-            title,
-            format!("{names}  ·  *{price}*"),
-            format!(
-                "{kind}  ·  {who}{}{}",
-                origin(e),
-                tx(e, &format!("{network} transaction"))
-            ),
-        )
-    } else {
-        let text = if e.wallet().is_none() || matches!(e.field("method"), "unknown" | "other") {
-            format!("*{price}*  ·  {who}")
-        } else {
-            format!("*{price}* paid by {who}")
-        };
-        (
-            title,
-            format!("{names}\n{text}"),
-            format!(
-                "{}  ·  {network}{}{}",
-                e.field("surface"),
-                origin(e),
-                tx(e, "View transaction")
-            ),
-        )
+    let mut meta = safe(kind, 24);
+    let surface = safe(e.field("surface"), 24);
+    if !surface.is_empty() {
+        meta.push_str(&format!("  ·  {surface}"));
     }
+    let mut image = None;
+    if let [line] = lines
+        && let Some(contract) = line["contract"]
+            .as_str()
+            .and_then(super::super::usage::normalize_address)
+    {
+        if let Some(collection) = line["collection"].as_str().filter(|v| !v.is_empty()) {
+            let label = safe(collection, 32);
+            meta.push_str(&format!(
+                "  ·  <{}/shop/collection/{contract}|{label}>",
+                s.site
+            ));
+        }
+        // Only a catalogue item identifies a thumbnail. A token id identifies a copy.
+        if e.field("network") == "matic"
+            && matches!(kind, "Emote" | "Wearable")
+            && let Some(id) = numeric_id(line, "item")
+        {
+            let url = format!(
+                "{}/lambdas/collections/contents/urn:decentraland:matic:collections-v2:{contract}:{id}/thumbnail",
+                s.site
+            );
+            image = Some(
+                json!({"type":"image","image_url":url,"alt_text":format!("{kind} thumbnail")}),
+            );
+        }
+    }
+    meta.push_str(origin(e));
+    let transaction = tx(e, &format!("{network} ↗"));
+    if transaction.is_empty() {
+        meta.push_str(&format!("  ·  {network}"));
+    } else {
+        meta.push_str(&transaction);
+    }
+    let people = parties(s, e, lines);
+    let text = format!("{emoji} {names}  ·  *{price}*\n{people}\n{meta}");
+    let mut block = json!({"type":"section","text":{"type":"mrkdwn","text":text,"verbatim":true}});
+    if let Some(image) = image {
+        block["accessory"] = image;
+    }
+    (text, block)
 }
 
 fn details(s: &Settings, e: &Event) -> (String, String, String) {
@@ -193,7 +272,6 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
         }
     };
     match e.kind.as_str() {
-        "sale" => sale(s, e, false),
         "collection" => {
             let title = safe(e.field("name"), 64);
             let name = if let Some(contract) =
@@ -348,6 +426,21 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
     }
 }
 
+pub(super) fn remove_thumbnails(body: &mut Value) -> bool {
+    let mut removed = false;
+    if let Some(blocks) = body["blocks"].as_array_mut() {
+        for block in blocks {
+            if block["accessory"]["type"] == "image"
+                && let Some(section) = block.as_object_mut()
+            {
+                section.remove("accessory");
+                removed = true;
+            }
+        }
+    }
+    removed
+}
+
 pub(super) fn render(s: &Settings, rows: &[Event]) -> Value {
     render_at(s, rows, chrono::Utc::now().timestamp())
 }
@@ -367,52 +460,30 @@ pub(super) fn render_at(s: &Settings, rows: &[Event], now: i64) -> Value {
         return json!({"channel":s.channels[1],"text":text,
             "unfurl_links":false,"unfurl_media":false,"parse":"none"});
     }
-    let many = rows.len() > 1;
     let mut blocks = Vec::new();
     let mut fallback = String::new();
-    for (i, e) in rows.iter().enumerate() {
-        let (title, text, context) = if many {
-            sale(s, e, true)
-        } else {
-            details(s, e)
-        };
-        if i == 0 {
-            if let Some(label) = &delayed {
-                blocks.push(
-                    json!({"type":"context","elements":[{"type":"plain_text","text":label}]}),
-                );
-                fallback.push_str(label);
+    if let Some(label) = delayed {
+        blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":label}]}));
+        fallback.push_str(&label);
+        fallback.push('\n');
+    }
+    if head.sale() {
+        for e in rows {
+            let (text, block) = sale(s, e);
+            if !fallback.is_empty() && !fallback.ends_with('\n') {
                 fallback.push('\n');
             }
-            let header = if many {
-                format!("🛍️ {} Shop purchases", rows.len())
-            } else {
-                title
-            };
-            fallback.push_str(&header);
-            blocks.push(json!({"type":"header","text":{"type":"plain_text","text":header}}));
-        } else {
-            blocks.push(json!({"type":"divider"}))
+            fallback.push_str(&text);
+            blocks.push(block);
         }
+    } else {
+        let (title, text, context) = details(s, head);
+        blocks.push(json!({"type":"header","text":{"type":"plain_text","text":title}}));
         blocks.push(json!({"type":"section","text":{"type":"mrkdwn","text":text,"verbatim":true}}));
         blocks.push(
             json!({"type":"context","elements":[{"type":"mrkdwn","text":context,"verbatim":true}]}),
         );
-        fallback.push_str(&format!("\n{text}\n{context}"));
-    }
-    if many && let Some(end) = head.data["window"].as_i64() {
-        let fmt = |t| {
-            chrono::DateTime::from_timestamp(t, 0)
-                .map(|d| d.format("%H:%M").to_string())
-                .unwrap_or_default()
-        };
-        let label = format!(
-            "{}–{} UTC",
-            fmt(end - head.data["width"].as_i64().unwrap_or(s.window)),
-            fmt(end)
-        );
-        blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":label}]}));
-        fallback.push_str(&format!("\n{label}"));
+        fallback.push_str(&format!("{title}\n{text}\n{context}"));
     }
     // Accessible fallback retains labels only, without rich-link targets.
     let mut plain = String::new();

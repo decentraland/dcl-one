@@ -603,8 +603,9 @@ impl ChainPrices {
         Self { chain, mana }
     }
 
-    /// A price a listing may ask: the rule a listing's publication follows
-    /// (`market::listings::is_mana_price`), USD-pegged MANA or the chain's MANA.
+    /// A price a listing may ask: USD-pegged MANA or the chain's MANA
+    /// (`market::listings::is_mana_price`). `POST /v1/trades` takes dollars
+    /// only in a creator's item order; a stored resale in dollars still settles.
     fn is_listing_price(&self, asset: &offchain::Asset) -> bool {
         let (Some(asset_type), Some(chain)) = (asset_type(asset), self.chain) else {
             return false;

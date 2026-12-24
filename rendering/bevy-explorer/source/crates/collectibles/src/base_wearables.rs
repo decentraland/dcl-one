@@ -327,7 +327,7 @@ pub fn default_wearables(body_shape: &WearableUrn) -> impl Iterator<Item = Weara
                 // "urn:decentraland:off-chain:base-avatars:bun_shoes",
             ]
         }
-        "urn:decentraland:off-chain:base-avatars:basemale" => {
+        crate::BASE_MALE_BODY_SHAPE => {
             vec![
                 "urn:decentraland:off-chain:base-avatars:eyes_00",
                 "urn:decentraland:off-chain:base-avatars:eyebrows_00",

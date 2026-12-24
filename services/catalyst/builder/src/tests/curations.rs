@@ -245,6 +245,7 @@ async fn a_collection_event_is_one_of_upstreams_and_a_verdict_is_recorded_once()
         "review.automated_rejected",
         "review.automated_error",
         "review.appeal_requested",
+        "review.approval_requested",
         "review.assigned",
         "review.approved",
         "review.rejected",

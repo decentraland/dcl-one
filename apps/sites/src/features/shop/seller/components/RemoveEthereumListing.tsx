@@ -9,10 +9,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
-import { parseManaWei } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
-import { listingLabel } from "../../market/components/AssetTile";
+import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useRelaysOnly } from "../../market/components/kit";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
@@ -21,6 +20,7 @@ import { listingRemoval } from "../../market/ethereum/actions";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../../market/ethereum/venue";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
+import { tradePrice } from "../../market/lib/trades";
 import { listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, type SellerOrder } from "../../market/purchase/ownListing";
 import { patchManageCaches } from "../lib/manage-cache";
 import { usePreparedListing } from "../lib/usePreparedListing";
@@ -32,7 +32,8 @@ export function useRemovesOnEthereum(token: TokenRecord): boolean {
   return useSendsOnEthereum(token) && relaysOnly;
 }
 
-type Removal = { purchase: EthereumPurchase; order: SellerOrder };
+/** `price`: as the trade was signed, which says whether it is in MANA or in dollars. */
+type Removal = { purchase: EthereumPurchase; order: SellerOrder; price: NonNullable<ReturnType<typeof tradePrice>> };
 
 export function RemoveEthereumListing({ token, keep, onClose, env }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; env?: EthereumPurchaseEnv }) {
   const qc = useQueryClient();
@@ -49,12 +50,13 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   const selected = choice ?? (orders.length === 1 ? orders[0] : undefined);
   const gone = !!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice));
   const older = !!selected && !selected.tradeId;
-  const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account);
+  const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account, { usdPegged: true });
   // The one read for the listing chosen now: a choice just changed has none yet.
   const listing = prepared.kind === "ready" && prepared.listing.id === selected?.tradeId ? prepared.listing : null;
   const reviewed = useMemo<Removal | null>(() => {
     const action = listing && selected && account ? listingRemoval(listing.trade, token, account) : null;
-    return action && selected ? { purchase: { kind: "action", chainId: token.chainId, action, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }, order: selected } : null;
+    const price = listing && tradePrice(listing.trade);
+    return action && selected && price ? { purchase: { kind: "action", chainId: token.chainId, action, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }, order: selected, price } : null;
     // The same removal while the prepared listing is: its list or its token read again reuses it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listing, account, token.chainId, token.contractAddress, token.tokenId]);
@@ -107,10 +109,12 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
               : null;
   const choices = multiple ? <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} /> : null;
   // The price of the listing being removed. The token's own may be another one's, until the Shop catches up.
-  const removing = removal ? parseManaWei(removal.order.price) : null;
+  const removing = !removal ? null : removal.price.kind === "mana" ? <ManaAmount wei={removal.price.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(removal.price.usdWei);
+  const unmatched = book.isError || gone || prepared.kind === "changed" || prepared.kind === "unread" || (!!listing && !reviewed);
+  // The token's own price doesn't say its currency: it shows only for an on-chain listing, always in MANA.
   const shown = listingOf(token, () => false);
-  const tokens = token.isOnSale && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
-  const asset = <TokenAsset token={token} price={multiple ? null : removing !== null ? <ManaAmount wei={removing} network={manaNetworkOf(token.chainId)} /> : tokens} />;
+  const tokens = shown?.kind === "order" && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
+  const asset = <TokenAsset token={token} price={multiple ? removing : (removing ?? tokens ?? (unmatched ? "Price unavailable" : null))} />;
   const shell = { title: "Remove listing", subject: name, testId: "shop-remove", onClose: close, phase: "review", status: "" };
   if (block)
     return (
@@ -135,6 +139,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
       <DialogBody testId="shop-remove-confirm">
         {asset}
         {choices}
+        {removal?.price.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null}
         <DialogNote>{multiple ? "Only the selected listing will be removed. Other listings will stay active." : <>Remove this listing for {named}?</>}</DialogNote>
         {fee}
         {removal?.order.expiresAt ? <DialogHint testId="shop-remove-expires">If you do nothing, the listing ends by itself on {formatDate(removal.order.expiresAt)}, at no cost.</DialogHint> : null}
