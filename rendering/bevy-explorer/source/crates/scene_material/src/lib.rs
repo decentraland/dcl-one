@@ -710,6 +710,7 @@ where
 {
     fn build(&self, app: &mut App) {
         app.register_required_components::<MeshMaterial3d<T>, MeshTag>();
+        app.register_required_components::<MeshMaterial3d<T>, SceneBoundMesh>();
 
         app.add_plugins(MaterialPlugin::<T>::default());
         let preview_mode = app
@@ -724,6 +725,12 @@ where
         app.add_observer(scene_material_removed::<T>);
     }
 }
+
+/// A mesh whose material draws the edge of its scene: its `MeshTag` holds the
+/// `SCENE_MATERIAL_*` bits. Other materials keep something else in the tag (a particle emitter
+/// its live particles).
+#[derive(Component, Default)]
+pub struct SceneBoundMesh;
 
 fn update_show_outside_bounds<T: Material>(
     trigger: Trigger<OnInsert, MeshMaterial3d<T>>,
@@ -816,7 +823,9 @@ fn scene_material_removed<T: Material>(
     trigger: Trigger<OnRemove, MeshMaterial3d<T>>,
     mut commands: Commands,
 ) {
-    commands.entity(trigger.target()).try_remove::<MeshTag>();
+    commands
+        .entity(trigger.target())
+        .try_remove::<(MeshTag, SceneBoundMesh)>();
 }
 
 #[cfg(test)]

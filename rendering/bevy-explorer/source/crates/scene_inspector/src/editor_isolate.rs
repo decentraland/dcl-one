@@ -3,12 +3,14 @@
 //! shows the world again.
 //!
 //! The entity is marked `Isolated`, and the mark spreads over its descendants, those that arrive
-//! later included. A marked entity gains `ISOLATED_RENDERLAYER` beside the layers it has, and its
-//! meshes are drawn whole outside the scene's bounds. The main camera then draws and hears that
-//! layer only, so everything else goes with one rule: the scene, the landscape, the sky, avatars,
-//! lamps and positioned sounds. The system scene and the editor's own meshes are marked too. The
-//! light is a fixed one (`IsolatedView`), and raycasts of the system scene pass through what is
-//! not shown. Nothing in the scene's data changes, and `off` takes away what the mark added.
+//! later included. A marked entity in a layer of the main camera gains `ISOLATED_RENDERLAYER`
+//! beside the layers it has, and its meshes are drawn whole outside the scene's bounds. The main
+//! camera then draws and hears that layer only, so everything else goes with one rule: the scene,
+//! the landscape, the sky, avatars, lamps and positioned sounds. What the main camera did not draw
+//! before stays out, such as a part in a camera layer of its scene. The system scene and the
+//! editor's own meshes are marked too. The light is a fixed one (`IsolatedView`), and raycasts of
+//! the system scene pass through what is not shown. Nothing in the scene's data changes, and `off`
+//! takes away what the mark added.
 //!
 //! The answer comes once every model under the entity is loaded or has failed and that frame has
 //! been presented, or after `timeout_ms` (10 s unless given, 30 s at most). It is JSON:
@@ -34,7 +36,7 @@ use common::{
     util::AudioReceiver,
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
-use scene_material::SCENE_MATERIAL_NO_BOUNDS_MESH_TAG;
+use scene_material::{SceneBoundMesh, SCENE_MATERIAL_NO_BOUNDS_MESH_TAG};
 use scene_runner::{
     initialize_scene::SuperUserScene,
     renderer_context::RendererSceneContext,
@@ -270,30 +272,42 @@ fn mark_editor_roots(
     }
 }
 
-/// Adds the layer and the mesh tag to what is marked, again whenever another system wrote them.
+/// Adds the layer to what is marked and in the main camera's layers, and the mesh tag, again
+/// whenever another system wrote them. A camera's layers are what it draws, not where it is: a
+/// texture camera under a marked entity keeps its own.
 fn show_marked(
     mut commands: Commands,
+    isolation: Res<Isolation>,
     layers: Query<
         (Entity, Option<&RenderLayers>),
-        (With<Isolated>, Or<(Added<Isolated>, Changed<RenderLayers>)>),
+        (
+            With<Isolated>,
+            Without<Camera>,
+            Or<(Added<Isolated>, Changed<RenderLayers>)>,
+        ),
     >,
     mut removed_layers: RemovedComponents<RenderLayers>,
-    marked: Query<(), (With<Isolated>, Without<RenderLayers>)>,
+    marked: Query<(), (With<Isolated>, Without<Camera>, Without<RenderLayers>)>,
     mut meshes: Query<
         (&mut MeshTag, &mut Mesh3d),
-        (With<Isolated>, Or<(Added<Isolated>, Changed<MeshTag>)>),
+        (
+            With<Isolated>,
+            With<SceneBoundMesh>,
+            Or<(Added<Isolated>, Changed<MeshTag>)>,
+        ),
     >,
 ) {
+    let camera = isolation.camera.as_ref();
+    let camera_layers = camera.map(|c| c.layers.clone()).unwrap_or_default();
     let mut show = |entity: Entity, layers: RenderLayers| {
-        commands
-            .entity(entity)
-            .try_insert(layers.union(&ISOLATED_RENDERLAYER));
+        if layers.intersects(&camera_layers) && !layers.intersects(&ISOLATED_RENDERLAYER) {
+            commands
+                .entity(entity)
+                .try_insert(layers.union(&ISOLATED_RENDERLAYER));
+        }
     };
     for (entity, layers) in &layers {
-        let layers = layers.cloned().unwrap_or_default();
-        if !layers.intersects(&ISOLATED_RENDERLAYER) {
-            show(entity, layers);
-        }
+        show(entity, layers.cloned().unwrap_or_default());
     }
     for entity in removed_layers.read().filter(|e| marked.contains(*e)) {
         show(entity, RenderLayers::default());
@@ -312,7 +326,7 @@ fn hide_unmarked(
     mut commands: Commands,
     mut unmarked: RemovedComponents<Isolated>,
     layers: Query<&RenderLayers, Without<Isolated>>,
-    mut meshes: Query<(&mut MeshTag, &mut Mesh3d), Without<Isolated>>,
+    mut meshes: Query<(&mut MeshTag, &mut Mesh3d), (With<SceneBoundMesh>, Without<Isolated>)>,
 ) {
     for entity in unmarked.read() {
         if let Ok(layers) = layers.get(entity) {
@@ -368,12 +382,12 @@ struct Models {
 
 impl Models {
     /// One more model: `changed` while a value just put may not have been acted on, so that what
-    /// is processed could still be the previous model.
+    /// is processed could still be the previous model. A model that failed is processed too.
     fn add(&mut self, changed: bool, processed: bool, failed: bool) {
         self.all += 1;
         if changed || !(processed || failed) {
             self.loading += 1;
-        } else if !processed {
+        } else if failed {
             self.failed += 1;
         }
     }
@@ -449,6 +463,7 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.init_resource::<IsolatedView>()
+            .init_resource::<Isolation>()
             .add_plugins((
                 HierarchyPropagatePlugin::<RenderLayers>::default(),
                 HierarchyPropagatePlugin::<Isolated>::default(),
@@ -487,7 +502,8 @@ mod tests {
     fn each_part_keeps_its_own_layers_and_gets_them_back() {
         let mut app = app();
         let root = app.world_mut().spawn_empty().id();
-        // a lamp lights a second layer; a part of a scene's camera layer has its own source
+        // a lamp lights a second layer; a part of a scene's camera layer has its own source, and
+        // only the texture camera of that layer draws it
         let lamp = RenderLayers::default().with(1);
         let light = app.world_mut().spawn((lamp.clone(), ChildOf(root))).id();
         let filmed = RenderLayers::layer(20);
@@ -496,6 +512,14 @@ mod tests {
             .spawn((Propagate(filmed.clone()), ChildOf(root)))
             .id();
         let inside = app.world_mut().spawn(ChildOf(part)).id();
+        let filming = app
+            .world_mut()
+            .spawn((Camera::default(), filmed.clone(), ChildOf(root)))
+            .id();
+        let filming_all = app
+            .world_mut()
+            .spawn((Camera::default(), RenderLayers::default(), ChildOf(root)))
+            .id();
         let outside = app.world_mut().spawn_empty().id();
         app.update();
 
@@ -505,7 +529,10 @@ mod tests {
             ISOLATED_RENDERLAYER.union(&RenderLayers::default())
         );
         assert_eq!(layers(&app, light), lamp.union(&ISOLATED_RENDERLAYER));
-        assert_eq!(layers(&app, inside), filmed.union(&ISOLATED_RENDERLAYER));
+        assert_eq!(layers(&app, part), filmed);
+        assert_eq!(layers(&app, inside), filmed);
+        assert_eq!(layers(&app, filming), filmed);
+        assert_eq!(layers(&app, filming_all), RenderLayers::default());
         assert_eq!(layers(&app, outside), RenderLayers::default());
 
         unmark(&mut app, root);
@@ -523,6 +550,11 @@ mod tests {
 
         let late = app
             .world_mut()
+            .spawn((MeshTag(7), SceneBoundMesh, Mesh3d::default(), ChildOf(root)))
+            .id();
+        // a particle emitter's tag is not made of the scene material's bits
+        let emitter = app
+            .world_mut()
             .spawn((MeshTag(7), Mesh3d::default(), ChildOf(root)))
             .id();
         app.update();
@@ -531,15 +563,20 @@ mod tests {
             app.world().get::<MeshTag>(late).unwrap().0,
             7 | SCENE_MATERIAL_NO_BOUNDS_MESH_TAG
         );
+        assert!(layers(&app, emitter).intersects(&ISOLATED_RENDERLAYER));
+        assert_eq!(app.world().get::<MeshTag>(emitter).unwrap().0, 7);
 
         app.world_mut()
             .entity_mut(late)
             .insert(Propagate(RenderLayers::layer(20)));
         app.update();
-        assert_eq!(
-            layers(&app, late),
-            RenderLayers::layer(20).union(&ISOLATED_RENDERLAYER)
-        );
+        assert_eq!(layers(&app, late), RenderLayers::layer(20));
+        let both = RenderLayers::from_layers(&[0, 20]);
+        app.world_mut()
+            .entity_mut(late)
+            .insert(Propagate(both.clone()));
+        app.update();
+        assert_eq!(layers(&app, late), both.union(&ISOLATED_RENDERLAYER));
         app.world_mut()
             .entity_mut(late)
             .remove::<Propagate<RenderLayers>>();
@@ -570,11 +607,12 @@ mod tests {
         models.add(true, true, false); // a new value, the old model still there
         models.add(false, false, false); // loading
         models.add(false, false, true); // cannot load
+        models.add(false, true, true); // the same, once that is dealt with
         assert_eq!(
             models,
             Models {
-                all: 4,
-                failed: 1,
+                all: 5,
+                failed: 2,
                 loading: 2
             }
         );
