@@ -1139,14 +1139,14 @@ fn on_scenery(name: &str) -> Scenario {
 /// Cells of the environment's cases, each under a network of the rig's. The observer's client has
 /// the scenery too, so its run-ons past the newest state go through the colliders by the client's
 /// own sweep. The perception measures of take-offs also count a climb that starts at once, on a step,
-/// a slope or a ridge. `bumps_scenery_n1` rests 0.83 cm off on Linux and 1.01 on Windows, and lists the
-/// middle.
+/// a slope or a ridge.
 macro_rules! scenery_cells {
-    ($($name:ident: $case:literal, $net:expr => [$($miss:ident($worst:expr)),*];)*) => {
+    ($($(#[$attr:meta])* $name:ident: $case:literal, $net:expr => [$($miss:ident($worst:expr)),*];)*) => {
         /// The cases the cells below play.
         const ON_SCENERY: &[&str] = &[$($case),*];
 
         $(
+            $(#[$attr])*
             #[test]
             fn $name() {
                 hold(
@@ -1181,6 +1181,7 @@ scenery_cells! {
     slopes_scenery_clean: "slopes", Net::N0 => [Latency(165.0), VelocityJumps(1.01), ClipOffset(102.1), DvSmooth(0.593), DvEvents(1.37), DvStrictRate(2.74), DvSeenRate(0.783), PerceivedDv(0.898), StopOvershoot(5.29), StopBack(2.57), TakeOffLag(30.1), TakeOffDip(42.4), GhostMove(2.0), RestDrift(1.17), Heading(0.122), TempoHigh(1.07)];
     slopes_scenery_n1: "slopes", Net::N1 => [Latency(165.0), VelocityJumps(1.06), ClipOffset(101.6), DvSmooth(0.593), DvEvents(1.40), DvStrictRate(3.69), DvSeenRate(0.777), PerceivedDv(1.08), StopOvershoot(5.77), StopBack(1.90), TakeOffLag(72.0), TakeOffDip(43.2), GhostMove(2.0), RestDrift(1.07), Heading(0.0609), TempoHigh(1.07)];
     bumps_scenery_clean: "bumps", Net::N0 => [Latency(155.0), Peak(9.35), VelocityJumps(1.29), ClipOffset(102.2), DvEvents(1.66), DvStrictRate(1.82), PerceivedDv(0.997), TakeOffLag(15.0), TakeOffDip(2.68), GravityLow(-0.803), GhostMove(1.0), RestDrift(1.25), TempoHigh(1.07)];
+    #[allow(clippy::approx_constant, reason = "a recorded return after a stop, not a turn")]
     bumps_scenery_n1: "bumps", Net::N1 => [Latency(150.0), Peak(9.71), VelocityJumps(1.30), ClipOffset(99.1), DvEvents(1.69), DvStrictRate(1.85), PerceivedDv(0.980), StopOvershoot(8.23), StopReturn(6.28), StopBack(0.631), TakeOffLag(30.1), TakeOffDip(2.68), GravityLow(-0.805), GhostMove(1.0), RestDrift(1.59), TempoHigh(1.07)];
     wall_scenery_clean: "wall", Net::N0 => [Latency(170.0), DvSmooth(0.417), DvEvents(1.09), DvStrictRate(5.20), DvSeenRate(1.04), PerceivedDv(1.13), GhostMove(2.0), RestDrift(2.62), TempoHigh(1.07)];
     wall_scenery_n1: "wall", Net::N1 => [Latency(150.0), VelocityJumps(1.27), DvSmooth(0.449), DvEvents(1.60), DvStrictRate(5.11), DvSeenRate(1.04), PerceivedDv(1.08), StopOvershoot(6.96), StopReturn(7.71), StopBack(0.877), GhostMove(1.0), RestDrift(4.31), TempoHigh(1.08)];
