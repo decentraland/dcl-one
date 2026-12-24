@@ -76,6 +76,9 @@ use crate::{
 #[require(scene_clips::SceneClipLoad)]
 pub struct AvatarAnimPlayer(pub Entity);
 
+/// The idle `process_avatar` starts a new avatar's player on, and the key it files that clip
+/// under in the avatar's `Clips`.
+pub(crate) const BUILT_IDLE: &str = "Idle_Male";
 // engine-emote urns used every frame by the velocity selector; parsed once
 // (EmoteUrn::new re-validates and re-allocates several times per call)
 pub(crate) static URN_IDLE: std::sync::LazyLock<EmoteUrn> =

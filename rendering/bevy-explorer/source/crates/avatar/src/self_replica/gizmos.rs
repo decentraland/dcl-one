@@ -1,15 +1,15 @@
-//! The ghost's trajectory drawn in the world while `/self_replica gizmos on`: the pose it was drawn
-//! at over the last second (yellow, a trail behind the ghost that shows how it moved), the
-//! states that reached it over the last seconds, each a sphere coloured by how it came (white in
+//! The ghost's trajectory drawn in the world while `/self_replica gizmos on`: the states that
+//! reached it over the last seconds, each a sphere coloured by how it came (white in
 //! the regular stream, cyan for a start from rest the buffer made, red for a snap or a teleport,
 //! grey otherwise) with an arrow of its velocity, the path the playback draws through the states
 //! it keeps (green), the playhead on that path (green, orange while it runs past the newest state,
 //! with a line back to that state) and the correction still hidden under the drawn pose (magenta,
-//! from the path to the pose).
+//! from the path to the pose). Where the ghost was drawn is a trail of its own, apart
+//! ([`super::trails`]).
 //!
 //! Everything is drawn where the ghost is drawn, its offset included: the states reach the
-//! playback offset already. [`Trace`] keeps what the playback forgets: the drawn poses and the
-//! states past those it keeps. [`drawing`] turns the trace and the playback's path into lines and
+//! playback offset already. [`Trace`] keeps what the playback forgets: the states past those it
+//! keeps. [`drawing`] turns the trace and the playback's path into lines and
 //! points, apart from the gizmos that draw them.
 
 use std::collections::VecDeque;
@@ -19,8 +19,6 @@ use bevy::{color::palettes::css, prelude::*};
 use super::{SelfReplica, SelfReplicaGhost};
 use crate::{foreign_dynamics::RemoteTimeline, remote_timeline::buffer::Point};
 
-/// How long the drawn pose trails, real seconds.
-pub(super) const TRAIL_SECS: f64 = 1.0;
 /// How long the received states are kept, server seconds before the newest.
 pub(super) const MARK_SECS: f64 = 2.5;
 /// The path is drawn at this many points a server second, and at every state.
@@ -80,23 +78,13 @@ pub(super) struct Mark {
 /// What the gizmos keep of a running ghost that its playback forgets.
 #[derive(Debug, Default)]
 pub(super) struct Trace {
-    /// The drawn pose, each with the real time it was drawn at, oldest first.
-    trail: VecDeque<(f64, Vec3)>,
     /// The received states, by server time, oldest first.
     marks: VecDeque<Point>,
 }
 
 impl Trace {
-    /// Take in a frame: the pose drawn at `now` (real seconds) and the states the playback keeps.
-    pub(super) fn observe(&mut self, now: f64, drawn: Vec3, points: &[Point]) {
-        self.trail.push_back((now, drawn));
-        while self
-            .trail
-            .front()
-            .is_some_and(|(at, _)| *at < now - TRAIL_SECS)
-        {
-            self.trail.pop_front();
-        }
+    /// Take in a frame: the states the playback keeps.
+    pub(super) fn observe(&mut self, points: &[Point]) {
         for point in points {
             let newest = self.marks.back().map(|newest| newest.s);
             if newest.is_some_and(|newest| point.s < newest - ROLLBACK_SECS) {
@@ -125,12 +113,7 @@ impl Trace {
 
     /// Forget everything: the ghost moved where none of it stands.
     pub(super) fn clear(&mut self) {
-        self.trail.clear();
         self.marks.clear();
-    }
-
-    pub(super) fn trail(&self) -> impl Iterator<Item = Vec3> + '_ {
-        self.trail.iter().map(|(_, at)| *at)
     }
 
     pub(super) fn marks(&self) -> &VecDeque<Point> {
@@ -150,7 +133,6 @@ pub(super) struct Playhead {
 /// What the gizmos draw of the ghost in a frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Drawing {
-    pub(super) trail: Vec<Vec3>,
     pub(super) marks: Vec<Mark>,
     /// The path through the states the playback keeps, at the times it is drawn at.
     pub(super) curve: Vec<Vec3>,
@@ -213,7 +195,6 @@ pub(super) fn drawing<F: Fn(f64) -> Option<Vec3>>(trace: &Trace, view: &PathView
         (offset.length_squared() > 1e-6).then_some((playhead.at, playhead.at + offset))
     });
     Drawing {
-        trail: trace.trail().collect(),
         marks,
         curve,
         playhead,
@@ -221,11 +202,10 @@ pub(super) fn drawing<F: Fn(f64) -> Option<Vec3>>(trace: &Trace, view: &PathView
     }
 }
 
-/// Keep the running ghost's trace while the gizmos are on, after its pose is placed this frame.
+/// Keep the running ghost's trace while the gizmos are on, after its states are taken this frame.
 pub(super) fn trace_ghost(
     mut replica: ResMut<SelfReplica>,
-    ghosts: Query<(&GlobalTransform, &RemoteTimeline), With<SelfReplicaGhost>>,
-    real: Res<Time<Real>>,
+    timelines: Query<&RemoteTimeline, With<SelfReplicaGhost>>,
 ) {
     let SelfReplica { run, view, .. } = &mut *replica;
     let Some(run) = run.as_mut() else {
@@ -234,18 +214,14 @@ pub(super) fn trace_ghost(
     if !view.gizmos {
         return;
     }
-    let Ok((transform, timeline)) = ghosts.get(run.ghost) else {
+    let Ok(timeline) = timelines.get(run.ghost) else {
         return;
     };
     // drawn once a state reached it
     if timeline.probe().t_play.is_none() {
         return;
     }
-    run.trace.observe(
-        real.elapsed_secs_f64(),
-        transform.translation(),
-        timeline.points(),
-    );
+    run.trace.observe(timeline.points());
 }
 
 /// Draw the running ghost's trajectory while the gizmos are on.
@@ -270,7 +246,6 @@ pub(super) fn draw_trajectory(
         path: |t: f64| timeline.path_at(t),
     };
     let drawn = drawing(&run.trace, &view);
-    gizmos.linestrip(drawn.trail, css::YELLOW);
     gizmos.linestrip(drawn.curve, css::LIME);
     for mark in drawn.marks {
         let color = mark.kind.color();
@@ -326,22 +301,16 @@ mod tests {
         }
     }
 
-    /// the trail keeps the poses of the last second; the marks keep the states of the last 2.5
-    /// server seconds in order, a state resolved again replacing the one kept, and start over at
-    /// a state of another clock
+    /// the marks keep the states of the last 2.5 server seconds in order, a state resolved again
+    /// replacing the one kept, and start over at a state of another clock
     #[test]
-    fn the_trace_keeps_a_second_of_poses_and_seconds_of_states() {
+    fn the_trace_keeps_seconds_of_states() {
         let mut trace = Trace::default();
         for i in 0..=12 {
             // quarter seconds, exact in binary
             let now = f64::from(i) * 0.25;
-            trace.observe(now, Vec3::X * now as f32, &[point(10.0 + now, now as f32)]);
+            trace.observe(&[point(10.0 + now, now as f32)]);
         }
-        let trail: Vec<Vec3> = trace.trail().collect();
-        assert_eq!(
-            trail,
-            [2.0, 2.25, 2.5, 2.75, 3.0].map(|x| Vec3::X * x).to_vec()
-        );
         let times = |trace: &Trace| trace.marks().iter().map(|p| p.s).collect::<Vec<f64>>();
         assert_eq!(times(&trace).len(), 11);
         assert_eq!(times(&trace)[0], 10.5);
@@ -352,17 +321,17 @@ mod tests {
             snap: true,
             ..point(12.0, 2.0)
         };
-        trace.observe(3.25, Vec3::ZERO, &[snapped, point(11.1, 1.1)]);
+        trace.observe(&[snapped, point(11.1, 1.1)]);
         let kept = times(&trace);
         assert_eq!(kept.len(), 12);
         assert!(kept.windows(2).all(|w| w[0] < w[1]), "{kept:?}");
         assert!(trace.marks().iter().any(|p| p.s == 12.0 && p.snap));
 
         // another clock
-        trace.observe(3.5, Vec3::ZERO, &[point(-90.0, 0.0)]);
+        trace.observe(&[point(-90.0, 0.0)]);
         assert_eq!(times(&trace), vec![-90.0]);
         trace.clear();
-        assert!(trace.marks().is_empty() && trace.trail().next().is_none());
+        assert!(trace.marks().is_empty());
     }
 
     /// each state is a mark of its kind with an arrow of its velocity; the path is drawn at 60
@@ -388,7 +357,7 @@ mod tests {
             },
         ];
         let mut trace = Trace::default();
-        trace.observe(0.0, Vec3::ZERO, &points);
+        trace.observe(&points);
         // a straight path at 2 m/s from the origin at 1 s
         let path = |t: f64| Some(Vec3::X * ((t - 1.0) * 2.0) as f32);
         let view = |t_play: Option<f64>, offset: Option<Vec3>| PathView {
@@ -399,7 +368,6 @@ mod tests {
         };
 
         let drawn = drawing(&trace, &view(Some(3.0), Some(Vec3::Z * 0.5)));
-        assert_eq!(drawn.trail, vec![Vec3::ZERO]);
         let kinds: Vec<MarkKind> = drawn.marks.iter().map(|mark| mark.kind).collect();
         assert_eq!(
             kinds,

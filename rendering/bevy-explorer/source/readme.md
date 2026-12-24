@@ -468,7 +468,20 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica status` replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and
   `/self_replica stop` removes the ghost.
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
-  nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
+  nor movement. `/self_replica trails on|off` draws where the ghost (yellow) and the player
+  (cyan) were over the last seconds, at body height and over everything, to compare the two
+  paths, each one unbroken line that shows teleports and snaps as steps;
+  `/self_replica trail-width <px>` (1 to 32, 4 by default) and `trail-secs <s>` (0 to 600,
+  3 by default; `0` or `all` keeps the whole run until `stop` or `trails off`) set their width
+  and length; an `offset` change starts the ghost's afresh, where it is drawn from then on. A
+  trail keeps a point a frame, none while its avatar stands, and at most 16 384 points: a full
+  trail drops every other point and from then on keeps every other frame, so a long run stays
+  whole and evenly spaced, coarser the longer it is. `/self_replica gizmos on|off` draws the
+  ghost's received states, the path its playback draws through them and its playhead.
+  `/self_replica animations off` stands the player's avatar and the ghost in the first frame of
+  their idle while they move, to judge their paths without the clips; their roots move as
+  before, and `on` (the default, and again on `stop`) animates them.
+  `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
   [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
   and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
