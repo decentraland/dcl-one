@@ -17,6 +17,7 @@ import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
+import { dateInputValue } from "../pages/tokenActionUi";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
@@ -445,6 +446,19 @@ describe("EthereumOffer", () => {
     unmount();
     await act(async () => approved(true));
     expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it("should last through the whole day chosen, which can't be today", async () => {
+    await mount();
+    await type();
+    const date = screen.getByLabelText("Expiration Date");
+    fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    const chosen = dateInputValue(NOW + 2 * 86_400_000);
+    fireEvent.change(date, { target: { value: chosen } });
+    await send();
+    expect(api.sign).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: new Date(`${chosen}T23:59:59`).getTime() }));
   });
 
   it("should say that it may be out when no answer came, and send only the same signed offer again", async () => {

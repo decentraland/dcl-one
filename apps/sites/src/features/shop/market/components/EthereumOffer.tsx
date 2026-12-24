@@ -29,7 +29,7 @@ import { SendRefusedError } from "../ethereum/sender";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
-import { dateInputMs, dateInputValue } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../pages/tokenActionUi";
 import { DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
 import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
 import { readOpenOffers } from "../purchase/offerAllowance";
@@ -107,7 +107,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const rested = useRested(amount, restMs);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !(expiresAtMs > now());
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const existing = mine.data?.results[0] ?? null;
   // Cancelled on the chain, while the node still lists it: it takes no other offer on this until it knows.
   const gone = !!existing?.tradeId && cancelled.has(existing.tradeId);

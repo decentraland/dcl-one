@@ -40,6 +40,7 @@ import { ShopHarness, type SessionKind } from "./testkit-react";
 import { resetSentRentalsForTests } from "./sentRentals";
 import { MapNotReadyError } from "./tiles";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { dateInputValue } from "../market/pages/tokenActionUi";
 import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
 
 const MANA = 10n ** 18n;
@@ -1012,6 +1013,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     await within(dialog).findByLabelText(/Price per day/);
     expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "30 days" }));
+    const until = (within(dialog).getByLabelText("Expiration date") as HTMLInputElement).value;
     // A price with a comma stays as it was typed and lists nothing: it never becomes 15, or 1.0005.
     for (const typed of ["1,5", "1.000,50"]) {
       fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: typed } });
@@ -1035,12 +1037,18 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
     await paste("12.123456789123456789");
     expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
+    // The listing lasts through the day chosen, which can't be today.
+    fireEvent.change(within(dialog).getByLabelText("Expiration date"), { target: { value: dateInputValue(Date.now()) } });
+    expect(within(dialog).getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("Expiration date"), { target: { value: until } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
     const confirmation = await screen.findByRole("dialog", { name: /^Confirm listing/ });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     const post = client.requests.find((r) => r.method === "POST")!;
     expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: "12123456789123456789" }]);
+    expect(JSON.parse(post.body!).expiration).toBe(new Date(`${until}T23:59:59`).getTime());
     expect(wallet.signed).toHaveLength(1);
     expect(JSON.stringify(wallet.signed[0])).toContain('"pricePerDay":["12123456789123456789"]');
   });

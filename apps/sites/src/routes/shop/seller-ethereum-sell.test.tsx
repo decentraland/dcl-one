@@ -20,6 +20,7 @@ import { walletHeld } from "@/features/shop/market/ethereum/capability";
 import { createOfferSigner } from "@/features/shop/market/ethereum/offerSigner";
 import { fakeChain, fakeWallet, TEST_KEY, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
+import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
 
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[] }));
 vi.mock("@/features/shop/market/ethereum/useEthereumPurchase", async (original) => ({
@@ -119,6 +120,21 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({ signer: SELLER, checks: { uses: 1 }, sent: [{ tokenId: ID }], received: [{ amount: MANA(8), beneficiary: SELLER }] });
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should keep it on sale through the whole day chosen, which can't be today", async () => {
+    mount();
+    const date = await screen.findByLabelText("Expiration date");
+    const chosen = (date as HTMLInputElement).value;
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "8" } });
+    fireEvent.change(date, { target: { value: dateInputValue(Date.now()) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(date, { target: { value: chosen } });
+    await fill();
+    await press();
+    await screen.findByTestId("shop-sell-done");
+    expect(posted[0]!.checks.expiration).toBe(new Date(`${chosen}T23:59:59`).getTime());
   });
 
   it("should ask for the missing permission first, with its fee, and review the listing only once it is given", async () => {

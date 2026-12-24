@@ -37,6 +37,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, Dia
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import styles from "../seller/pages/TokenSell.module.css";
 import rentStyles from "./RentOnEthereum.module.css";
 import "./land.css";
@@ -69,15 +70,6 @@ export type RentalListingModalProps = {
 type Step = "checking" | "authorize" | "again" | "form" | "confirm" | "editConfirm";
 
 const DAY_MS = 86_400_000;
-
-function dateInput(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function dateInputMs(value: string): number {
-  return new Date(`${value}T00:00:00`).getTime();
-}
 
 function weiToMana(wei: string): string {
   const w = BigInt(wei);
@@ -119,10 +111,10 @@ function RentalListingDialog({
 
   const oldPrice = rental ? weiToMana(maxPriceOfPeriods(rental)) : "";
   const oldPeriods = useMemo(() => (rental ? rental.periods.map((p) => periodsByDays[p.maxDays]).filter((p): p is PeriodOption => !!p) : []), [rental]);
-  const oldExpiry = rental && editing ? dateInput(rental.expiration) : null;
+  const oldExpiry = rental && editing ? dateInputValue(rental.expiration) : null;
   const [price, setPrice] = useState(oldPrice);
   const [periods, setPeriods] = useState<PeriodOption[]>(oldPeriods);
-  const [expiry, setExpiry] = useState(oldExpiry ?? dateInput(Date.now() + 30 * DAY_MS));
+  const [expiry, setExpiry] = useState(oldExpiry ?? dateInputValue(Date.now() + 30 * DAY_MS));
 
   useEffect(() => {
     let live = true;
@@ -144,7 +136,7 @@ function RentalListingDialog({
     priceError = (e as Error).message;
   }
   const expiryMs = dateInputMs(expiry);
-  const expiryInvalid = !Number.isFinite(expiryMs) || expiryMs < Date.now();
+  const expiryInvalid = !dateAfterToday(expiry, Date.now());
   const invalid = !periodsForListing || !!priceError || periods.length === 0 || expiryInvalid;
   const changed =
     !editing ||
@@ -344,7 +336,7 @@ function RentalListingDialog({
                 type="date"
                 value={expiry}
                 error={expiryInvalid ? "Choose a date after today." : undefined}
-                onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))}
+                onChange={(e) => setExpiry(e.target.value || dateInputValue(Date.now() + 30 * DAY_MS))}
               />
             </div>
             <fieldset className="shop-land-periods">

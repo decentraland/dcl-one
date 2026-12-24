@@ -1320,6 +1320,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(date()).toHaveAttribute("min", local(1));
     fireEvent.change(date(), { target: { value: local(1) } });
     expect(send()).toBeEnabled();
+    fireEvent.click(send());
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    expect(m.posted[0]).toMatchObject({ checks: { expiration: new Date(`${local(1)}T23:59:59`).getTime() } });
   });
 
   describe("and the offers already there", () => {
