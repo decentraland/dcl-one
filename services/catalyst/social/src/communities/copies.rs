@@ -4,6 +4,7 @@
 //! completed one; a mirrored community's own page carries its source's
 //! `as_of`. Local communities are this node's own and live.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
@@ -49,9 +50,12 @@ fn read(request: &Request) -> Option<Read> {
     }
 }
 
-async fn marker(state: &SharedState, source: Option<String>) -> sqlx::Result<Freshness> {
+async fn marker(
+    state: &SharedState,
+    source: Option<String>,
+) -> Result<Freshness, Arc<sqlx::Error>> {
     let pool = state.pool.clone();
-    state.pass_markers.get_or_fetch(source.clone(), || async move {
+    state.pass_markers.get_or_fetch_shared(source.clone(), || async move {
         // A recorded but interrupted first import is not a live local listing.
         let (started, last): (bool, Option<NaiveDateTime>) = sqlx::query_as(
             "SELECT count(*) > 0, max(last_complete_pass_at) FROM social.community_mirror_state WHERE $1::text IS NULL OR source_url = $1",
@@ -60,7 +64,7 @@ async fn marker(state: &SharedState, source: Option<String>) -> sqlx::Result<Fre
     }).await
 }
 
-async fn freshness(state: &SharedState, read: Read) -> sqlx::Result<Freshness> {
+async fn freshness(state: &SharedState, read: Read) -> Result<Freshness, Arc<sqlx::Error>> {
     let configured = state.mirror_source.get().cloned();
     Ok(match read {
         Read::List => marker(state, configured).await?,
@@ -68,13 +72,14 @@ async fn freshness(state: &SharedState, read: Read) -> sqlx::Result<Freshness> {
             let pool = state.pool.clone();
             let source = state
                 .sources
-                .get_or_fetch(id, || async move {
+                .get_or_fetch_shared(id, || async move {
                     sqlx::query_scalar(
                         "SELECT source_url FROM social.community_mirror WHERE community_id = $1",
                     )
                     .bind(id)
                     .fetch_optional(&pool)
                     .await
+                    .map_err(Arc::new)
                 })
                 .await?;
             match source {
@@ -107,8 +112,6 @@ pub async fn gate(State(state): State<SharedState>, request: Request, next: Next
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Method, StatusCode};

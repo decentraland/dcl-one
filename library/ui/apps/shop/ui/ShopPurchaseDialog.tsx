@@ -829,7 +829,7 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
             ) : (
               <>
                 <span className={styles.face} aria-hidden="true">
-                  {item.creatorFace && <img src={item.creatorFace} alt="" />}
+                  <CreatorFace src={item.creatorFace} />
                 </span>
                 <span className={styles.creatorName}>{item.creator}</span>
               </>
@@ -846,6 +846,12 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
       </div>
     </div>
   )
+}
+
+/** The creator's picture inside its circle. A face not rendered yet answers 404, so the empty circle stays instead. */
+function CreatorFace({ src }: { src: string | undefined }): React.JSX.Element | null {
+  const [failed, setFailed] = useState<string | null>(null)
+  return src && src !== failed ? <img src={src} alt="" onError={() => setFailed(src)} /> : null
 }
 
 /** Where the item would be: the spinner, while the price is read or the purchase confirms. `size="small"`: under text. */

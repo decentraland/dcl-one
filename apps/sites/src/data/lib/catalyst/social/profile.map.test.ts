@@ -171,6 +171,32 @@ describe("worn collectibles", () => {
     });
   });
 
+  describe("when mapping the worn copies' token ids", () => {
+    const MASK = "urn:decentraland:ethereum:collections-v1:halloween_2019:funny_skull_mask";
+    const tokenIds = (...wearables: string[]) => mapProfile(avatar({ avatar: { snapshots: {}, wearables } }), A).wornTokenIds;
+
+    it("should key each one by its item URN, on both networks", () => {
+      expect(tokenIds(`${ITEM}:42`, `${MASK}:55`)).toEqual({ [ITEM]: "42", [MASK]: "55" });
+    });
+
+    it("should keep every digit of a long token id", () => {
+      const long = "105312291668557186697918027683670432318895095400549111254310977537";
+      expect(tokenIds(`${ITEM}:${long}`)).toEqual({ [ITEM]: long });
+    });
+
+    it.each([
+      ["names no token", ITEM],
+      ["ends in an empty token id", `${ITEM}:`],
+      ["ends in something that is not a token id", `${ITEM}:latest`],
+      ["has parts after the token id", `${ITEM}:42:1`],
+      ["is a base wearable", "urn:decentraland:off-chain:base-avatars:eyebrows_00"],
+      ["is a linked wearable", "urn:decentraland:matic:collections-thirdparty:brand:collection:item"],
+      ["is a linked wearable with its own token", "urn:decentraland:matic:collections-linked-wearables:brand:collection:item:matic:0xabc:9"],
+    ])("should give none to a wearable that %s", (_case, wearable) => {
+      expect(tokenIds(wearable)).toEqual({});
+    });
+  });
+
   describe("when the avatar wears nothing", () => {
     it("should have no worn collectibles", () => {
       expect(mapProfile(avatar(), A).wornCollectibles).toEqual([]);

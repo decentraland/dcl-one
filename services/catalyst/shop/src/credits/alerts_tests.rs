@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 use super::alerts::{self, Delivery, PassOutcome};
 use super::store::{Credits, now};
-use super::tests::{FakeMarket, MockPayments, OwnDatabase, scratch_wallet, seed_wallet};
+use super::tests::{FakeMarket, OwnDatabase, scratch_wallet, seed_wallet};
 use super::usage_tests::{
     auth_status, authorization, one_used_credit_index, salt, used_credit_index,
 };
@@ -374,7 +374,6 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         Outbound::for_tests(),
         Settings::for_tests(),
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     );
     super::usage_tests::index_folded_past_now(&pool).await;

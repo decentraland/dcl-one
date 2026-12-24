@@ -8,13 +8,15 @@ import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, 
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
-import { parseManaWei, type ManaWei } from "@shop/model/money";
+import type { ManaWei } from "@shop/model/money";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { fetchTrade } from "../lib/trades";
 import { markOfferCancelled } from "../store/cancelledOffers";
+import { bidPrice, bidUsd } from "../purchase/bids";
+import { UsdOfferPrice } from "./AssetTile";
 import { formatDate } from "./kit";
 
 export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; item: ShopEthereumItem; onClose(): void; env?: EthereumPurchaseEnv }) {
@@ -25,6 +27,7 @@ export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; ite
   if (trade.data && purchase.current === null) purchase.current = { kind: "cancel", trade: trade.data, item };
   const view = useEthereumPurchase(purchase.current, env);
   useLeaveHold(view.mustStayOpen);
+  const usd = bidUsd(bid);
   const cancelled = view.done?.kind === "cancelled";
   useEffect(() => {
     if (cancelled && bid.tradeId) markOfferCancelled(bid.tradeId);
@@ -65,7 +68,7 @@ export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; ite
   return (
     <ShopCancelOffer
       item={item}
-      offered={<ShopManaAmount wei={parseManaWei(bid.price) ?? (0n as ManaWei)} chainId={bid.chainId} />}
+      offered={usd !== null ? <UsdOfferPrice usdWei={usd} /> : <ShopManaAmount wei={bidPrice(bid) ?? (0n as ManaWei)} chainId={bid.chainId} />}
       expires={formatDate(bid.expiresAt)}
       funds={view.funds}
       address={account ?? undefined}

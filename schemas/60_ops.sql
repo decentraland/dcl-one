@@ -43,6 +43,15 @@ CREATE TABLE ops.process_jobs (
 );
 CREATE INDEX process_jobs_sampled_at_idx ON ops.process_jobs (sampled_at);
 
+-- The methods the EVM relay forwards (`ops::rpc`). NULL: the build's own list.
+CREATE TABLE ops.rpc_methods (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    methods text[] CHECK (cardinality(methods) <= 256),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO ops.rpc_methods (singleton) VALUES (true);
+
 -- The fencing generation of each fleet job lease (`catalyst-jobs`, `Leases`).
 -- The process that takes a lease raises `generation` on the session holding
 -- the lease's advisory lock; a transaction of a pass run under that lease
@@ -462,8 +471,8 @@ CREATE TABLE credits.stripe_events (
 
 -- One row per pack purchase or Credits order: a PaymentIntent (`method` =
 -- 'card', the intent flow), a Checkout Session (`order_id` +
--- `stripe_checkout_session`, the explorer's order flow) or a MANA top-up
--- (`method` = 'mana', no Stripe columns). `credits` and `amount_cents` are
+-- `stripe_checkout_session`, the explorer's order flow) or a historical
+-- payment in MANA (`method` = 'mana'). `credits` and `amount_cents` are
 -- captured at creation and the webhook grants from THIS row, never from the
 -- event's metadata. `refunded_cents` is the cumulative fiat clawed back
 -- (charge.refunded carries a cumulative figure; each event refunds the

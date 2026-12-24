@@ -55,8 +55,7 @@ export function classifyTrade(line: Pick<CartLine, "asset"> & Partial<Pick<CartL
     const ms = expiration > 1e12 ? expiration : expiration * 1000;
     if (ms <= now) return "unavailable";
   }
-  const price = trade.received?.[0];
-  const amount = price?.amount ?? price?.value;
+  const amount = listingPriceOf(trade)?.amount;
   const positive = (() => {
     try {
       return !!amount && BigInt(amount) > 0n;
@@ -226,11 +225,20 @@ function sameCoupon(coupon: ListingCoupon, priced: PurchaseOffer["coupon"]): boo
   return !!priced && coupon.id === priced.id && couponTermsMatch({ couponAddress: coupon.couponAddress, discountPpm: Number(coupon.discount) }, priced);
 }
 
-/** A trade's price as the settlement terms read it: what it receives first. */
+/**
+ * A trade's price as the settlement terms read it: the one thing it receives, in the MANA of its network or in USD paid
+ * in that MANA. None for a trade that receives anything else, or more: the marketplace takes every leg the trade names,
+ * and the buyer reviewed one price.
+ */
 function listingPriceOf(trade: SignedTrade): ListingPrice | undefined {
-  const price = trade.received[0];
-  const amount = price?.amount ?? price?.value;
-  return price && amount ? { assetType: Number(price.assetType), amount: String(amount) } : undefined;
+  const [price, ...more] = trade.received ?? [];
+  if (!price || more.length > 0) return undefined;
+  const assetType = Number(price.assetType);
+  if (assetType !== ASSET_TYPE.ERC20 && assetType !== ASSET_TYPE.USD_PEGGED_MANA) return undefined;
+  const mana = chainContracts(trade.chainId)?.mana.address;
+  if (!mana || price.contractAddress?.toLowerCase() !== mana.toLowerCase()) return undefined;
+  const amount = price.amount ?? price.value;
+  return amount ? { assetType, amount: String(amount) } : undefined;
 }
 
 /**

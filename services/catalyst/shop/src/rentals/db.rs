@@ -179,6 +179,7 @@ impl Database {
         )
         .await?;
         conn.commit().await?;
+        crate::jobs::hint(self.pool(), crate::shared::notifications::wake::MAP_INPUTS);
         Ok(listing)
     }
 

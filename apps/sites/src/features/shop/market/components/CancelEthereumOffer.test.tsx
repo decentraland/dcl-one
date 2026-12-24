@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Bid } from "@shop/market/lib/api";
@@ -38,14 +38,14 @@ beforeEach(() => {
 /** What the pages are told of the offers cancelled here. */
 const Known = () => <output data-testid="known">{[...useCancelledOffers()].join()}</output>;
 
-async function mount() {
+async function mount(bid = BID) {
   const onClose = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidated = vi.spyOn(client, "invalidateQueries");
   const tree = () => (
     <QueryClientProvider client={client}>
       <Known />
-      <CancelEthereumOffer bid={BID} item={{ name: "Parcel 1,2", kind: "LAND" }} onClose={onClose} />
+      <CancelEthereumOffer bid={bid} item={{ name: "Parcel 1,2", kind: "LAND" }} onClose={onClose} />
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -63,6 +63,13 @@ describe("CancelEthereumOffer", () => {
     expect(did.confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel the offer" }));
     expect(did.confirm).toHaveBeenCalledOnce();
+  });
+
+  it("should show the dollars of a stored offer set in them, never as MANA", async () => {
+    await mount({ ...BID, priceInUsd: true });
+    const dialog = await screen.findByTestId("cancel-offer");
+    expect(within(dialog).getByText("$120.00")).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("120 MANA");
   });
 
   it("should send nothing without the ETH for its fee, and sell some where a card can", async () => {
