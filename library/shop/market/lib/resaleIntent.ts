@@ -3,8 +3,8 @@
 // never from a label a screen gives it:
 //
 //  - a resale step: any marketplace's permission over a collection (`operatorGrant`), a listing of a token (a resale),
-//    the cancellation of a signed trade that sends one ERC721 for the chain's MANA (a resale listing), and the
-//    acceptance of a signed offer on a token (`offerAccept`);
+//    the cancellation of a signed trade that sends one ERC721 for the chain's MANA, or MANA priced in USD (a resale
+//    listing), and the acceptance of a signed offer on a token (`offerAccept`);
 //  - an existing path: a primary listing of a collection item, a bid, a transfer, a purchase, a NAME, and the
 //    cancellation of a bid (MANA sent for one token or item) or of a primary listing (one collection item sent for MANA,
 //    or MANA priced in USD);
@@ -45,13 +45,14 @@ function cancelClass(intent: TradeCancelIntent): IntentClass {
   if (sent.length !== 1 || received.length !== 1) mismatch("intent");
   const [give] = sent as [OnChainTradeAsset];
   const [take] = received as [OnChainTradeAsset];
-  // A bid: the chain's MANA for one token or one item.
-  if (isManaLeg(give, intent.chainId, [ASSET_TYPE.ERC20]) && (assetType(take) === ASSET_TYPE.ERC721 || assetType(take) === ASSET_TYPE.COLLECTION_ITEM)) return EXISTING;
+  // A bid: the chain's MANA, or a stored bid's price in USD, for one token or one item. The marketplace charges a price in
+  // USD in MANA whatever address it was signed with.
+  if ((assetType(give) === ASSET_TYPE.USD_PEGGED_MANA || isManaLeg(give, intent.chainId, [ASSET_TYPE.ERC20])) && (assetType(take) === ASSET_TYPE.ERC721 || assetType(take) === ASSET_TYPE.COLLECTION_ITEM)) return EXISTING;
   // A primary listing: one collection item for MANA, or MANA priced in USD.
   if (assetType(give) === ASSET_TYPE.COLLECTION_ITEM && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20, ASSET_TYPE.USD_PEGGED_MANA])) return EXISTING;
-  // A resale listing: one token for the chain's MANA.
+  // A resale listing: one token for the chain's MANA, or MANA priced in USD.
   const tokenId = uint(give.value);
-  if (assetType(give) === ASSET_TYPE.ERC721 && tokenId !== null && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20])) {
+  if (assetType(give) === ASSET_TYPE.ERC721 && tokenId !== null && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20, ASSET_TYPE.USD_PEGGED_MANA])) {
     return { kind: "resale", step: "cancel", chainId: intent.chainId, contract: lower(give.contractAddress), tokenId };
   }
   return mismatch("intent");

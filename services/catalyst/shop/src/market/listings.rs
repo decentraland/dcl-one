@@ -10,18 +10,18 @@
 //! stale index is not a reason to accept a listing), and a duplicate
 //! signature is a 409. As marketplace-server ae872a4a
 //! (`src/ports/trades/utils.ts`) does, each side carries exactly one asset,
-//! the price is the chain's MANA or USD-pegged MANA, an Estate asset carries
-//! the registry's current fingerprint (`getFingerprintV2`), and a second open
-//! order for one NFT or item, or a second open bid by one bidder on one
-//! asset, is a 409; every amount, token id and item id is canonical decimal
-//! before it is stored. The RPC calls go through the ONE outbound client
-//! and its SSRF guard. A V3 trade stores its cancellation digest, the
-//! EIP-712 signing hash the signature was verified over (`trade_digest`, as
-//! marketplace-server stores it); the `trade_events` fold verifies it and
-//! keys the trade's V3 cancellation on it (`trade_chain_state.digest`); `GET
-//! /v1/trades/{hash}/accept` is served there. `GET /v1/activity` (a
-//! wallet's sales, bids and orders across the squid tables) answers the
-//! envelope.
+//! the price is the chain's MANA (a creator's item order may ask USD-pegged
+//! MANA instead), an Estate asset carries the registry's current fingerprint
+//! (`getFingerprintV2`), and a second open order for one NFT or item, or a
+//! second open bid by one bidder on one asset, is a 409; every amount, token
+//! id and item id is canonical decimal before it is stored. The RPC calls go
+//! through the ONE outbound client and its SSRF guard. A V3 trade stores its
+//! cancellation digest, the EIP-712 signing hash the signature was verified
+//! over (`trade_digest`, as marketplace-server stores it); the `trade_events`
+//! fold verifies it and keys the trade's V3 cancellation on it
+//! (`trade_chain_state.digest`); `GET /v1/trades/{hash}/accept` is served
+//! there. `GET /v1/activity` (a wallet's sales, bids and orders across the
+//! squid tables) answers the envelope.
 
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_sol_types::SolCall;
@@ -776,6 +776,9 @@ pub enum TradeCreationError {
     NotTheCreator,
     /// The price is not the chain's MANA (nor USD-pegged MANA).
     InvalidPriceAsset,
+    /// A resale or a bid priced in USD-pegged MANA: only a creator's item
+    /// order may set its price in dollars.
+    DollarPrice,
     /// An Estate asset whose `extra` is not the registry's current fingerprint.
     InvalidEstateTrade,
     /// The same signature is already stored.
@@ -834,6 +837,10 @@ impl std::fmt::Display for TradeCreationError {
                 write!(f, "only the item's creator may sell it as a primary sale")
             }
             Self::InvalidPriceAsset => write!(f, "The price of a trade must be paid in MANA"),
+            Self::DollarPrice => write!(
+                f,
+                "A resale or a bid must be priced in MANA, not in US dollars"
+            ),
             Self::InvalidEstateTrade => write!(
                 f,
                 "The Estate trade is invalid, check for the fingerprint to see if it matches the Estate's one"
@@ -902,7 +909,9 @@ async fn verify_item_creator(
 /// The shape marketplace-server ae872a4a `validateTradeByType` requires:
 /// exactly one asset on each side, the right kinds for the type, a price
 /// in the chain's MANA, and (here, before anything is stored) every
-/// amount, token id and item id in canonical decimal.
+/// amount, token id and item id in canonical decimal. Narrower than
+/// upstream: a price in USD-pegged MANA is taken only on a creator's item
+/// order. A resale or bid already stored with one is still read and cancelled.
 fn validate_structure(trade: &TradeCreation) -> Result<(), TradeCreationError> {
     let invalid = |why: &str| Err(TradeCreationError::InvalidStructure(why.to_string()));
     let (sent, received) = match (trade.sent.as_slice(), trade.received.as_slice()) {
@@ -955,6 +964,11 @@ fn validate_structure(trade: &TradeCreation) -> Result<(), TradeCreationError> {
     }
     if !is_mana_price(price.asset_type, &price.contract_address, trade.chain_id) {
         return Err(TradeCreationError::InvalidPriceAsset);
+    }
+    if price.asset_type == ASSET_TYPE_USD_PEGGED_MANA
+        && trade.trade_type != TRADE_TYPE_PUBLIC_ITEM_ORDER
+    {
+        return Err(TradeCreationError::DollarPrice);
     }
     Ok(())
 }
@@ -2248,23 +2262,81 @@ mod tests {
             assert_eq!(creation_error_to_api(err).status(), StatusCode::BAD_REQUEST);
         }
 
-        // The chain's MANA in any case and USD-pegged MANA from any address pass
-        // the shape and reach the ownership check.
+        // On every chain with a marketplace, a resale or a bid priced in USD-pegged MANA is
+        // refused, whatever address it names; one in the chain's MANA reaches the signature.
+        for chain in [
+            ETHEREUM_MAINNET,
+            ETHEREUM_SEPOLIA,
+            MATIC_MAINNET,
+            MATIC_AMOY,
+        ] {
+            let on_chain = |mut trade: TradeCreation| {
+                trade.chain_id = chain;
+                trade.network = network_for_chain(chain).unwrap().into();
+                trade
+            };
+            let mana = mana_token(chain).unwrap();
+            let mut resale = on_chain(order());
+            resale.received[0].contract_address = mana.into();
+            let mut bid = on_chain(bid_on("1"));
+            bid.sent[0].contract_address = mana.into();
+            for (why, trade) in [("a resale in MANA", resale), ("a bid in MANA", bid)] {
+                let err = create_trade(pool, None, &trade, &address, 1_000)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(err, TradeCreationError::InvalidSignature(_)),
+                    "{why} on {chain}: {err}"
+                );
+            }
+            for contract in [mana, NOT_MANA] {
+                let mut resale = on_chain(order());
+                resale.received[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
+                resale.received[0].contract_address = contract.into();
+                let mut bid = on_chain(bid_on("1"));
+                bid.sent[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
+                bid.sent[0].contract_address = contract.into();
+                for (why, trade) in [("a resale in dollars", resale), ("a bid in dollars", bid)] {
+                    let err = create_trade(pool, None, &trade, &address, 1_000)
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        matches!(err, TradeCreationError::DollarPrice),
+                        "{why} on {chain}: {err}"
+                    );
+                    assert_eq!(
+                        err.to_string(),
+                        "A resale or a bid must be priced in MANA, not in US dollars"
+                    );
+                    assert_eq!(creation_error_to_api(err).status(), StatusCode::BAD_REQUEST);
+                }
+            }
+        }
+
+        // The chain's MANA in any case passes the shape and reaches the ownership check.
         let mut checksummed = order();
         checksummed.received[0].contract_address =
             "0xA1c57f48F0Deb89f569dFbE6E2B7f46D33606fD4".into();
-        let mut pegged = order();
-        pegged.received[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
-        pegged.received[0].contract_address = NOT_MANA.into();
-        for mut trade in [checksummed, pegged] {
-            sign(&mut trade, &offchain_marketplace_v3(MATIC_MAINNET).unwrap());
-            assert!(matches!(
-                create_trade(pool, None, &trade, &address, 1_000)
-                    .await
-                    .unwrap_err(),
-                TradeCreationError::OwnershipUnverifiable(MATIC_MAINNET)
-            ));
-        }
+        sign(
+            &mut checksummed,
+            &offchain_marketplace_v3(MATIC_MAINNET).unwrap(),
+        );
+        assert!(matches!(
+            create_trade(pool, None, &checksummed, &address, 1_000)
+                .await
+                .unwrap_err(),
+            TradeCreationError::OwnershipUnverifiable(MATIC_MAINNET)
+        ));
+
+        // A creator's item order keeps its price in USD-pegged MANA, from any address.
+        let mut primary = order();
+        primary.trade_type = TRADE_TYPE_PUBLIC_ITEM_ORDER.into();
+        primary.sent[0].asset_type = ASSET_TYPE_COLLECTION_ITEM;
+        primary.sent[0].token_id = None;
+        primary.sent[0].item_id = Some("0".into());
+        primary.received[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
+        primary.received[0].contract_address = NOT_MANA.into();
+        validate_structure(&primary).unwrap();
     }
 
     #[test]

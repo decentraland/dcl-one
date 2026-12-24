@@ -44,6 +44,8 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "assets.empty.search": "We couldn't find any results for “{query}”. Try a different search or explore the Shop.",
   "assets.empty.filters": "We couldn't find any results for the selected filters. Try adjusting your filters or explore the Shop.",
   "assets.empty.cta": "Explore Shop",
+  "assets.empty.ethereumOnSale": "On Sale doesn't include items resold by their owners on Ethereum. Choose All to see every item on that network.",
+  "assets.empty.ethereumOnSaleCta": "Show all items",
   "assets.names": "NAMEs are sold on their own page.",
   "assets.namesCta": "Go to NAMEs",
 

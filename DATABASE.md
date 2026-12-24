@@ -5198,7 +5198,7 @@ Tables and what they hold:
   the items of one third-party publication, which stamp the row after the
   item's newest one, so the newest row is the last written.
 - `builder.collection_events`: append-only, one row per review step:
-  `type` (twelve values), `actor` (`creator`, `curator`, `validator`,
+  `type` (thirteen values), `actor` (`creator`, `curator`, `validator`,
   `system`), `actor_address`, `payload` (a JSON object). Read newest first
   by `(created_at, id)`. One verdict per validation: the partial unique
   index on `(collection_id, type, payload->>'validationId',
@@ -5486,6 +5486,12 @@ builder writes a collection's review timeline in
 `builder.collection_events` beside its curator decisions
 (`services/catalyst/builder/src/review.rs`, `curation/events.rs`,
 `handlers/review.rs`). No other table is added.
+
+The offline Builder import also stores closed legacy `review.approval_requested`
+events by source ID. These are timeline entries only. They use the existing
+collection timeline index and create no review work. The schema upgrade
+widens the event type check under an exclusive table lock and validates the
+existing rows. Apply it before loading this history.
 
 Writers, each under the collection's row lock in its own transaction:
 
@@ -7310,7 +7316,9 @@ retained data is not a supported application feature.
 
 ## Credits grant keys and purchase history
 
-Both operator interfaces write an ordinary grant. They use the supplied
+The operator console records a grant under the session wallet. The bearer
+admin routes can revoke Credits, block claims and manage wallet flags.
+They cannot issue discretionary grants. The console uses the supplied
 idempotency key after trimming, with no case folding or payment lookup.
 The unique grant key serializes retries. A matching wallet and amount
 return the original result without another balance change, ledger entry
@@ -17164,6 +17172,10 @@ feed's bids legs read the legacy bids of both networks (ERC721BidV2 on
 Polygon, ERC721Bid on Ethereum) from `shop.nft_bid`, the sales folds' table,
 in `services/catalyst/shop/src/market/bids.rs`. No legacy bid read asks the
 subgraph there.
+
+A stored signed bid priced in dollars (USD-pegged MANA) is read only when the
+read names its bidder, and carries `priceInUsd`. Every other read, a seller's
+included, neither lists nor counts it, since nobody can accept it.
 
 Each read runs on one `REPEATABLE READ, READ ONLY` snapshot, at one instant
 taken once the snapshot is established: the trades mirror's bids are read on

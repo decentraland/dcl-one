@@ -1622,6 +1622,60 @@ async fn the_console_pages_show_a_visitor_the_sign_in_card_and_an_operator_the_c
     );
 }
 
+/// The answer names the entry also when only the reload after it fails.
+#[tokio::test]
+async fn a_denylist_change_whose_reload_fails_names_the_stored_entry() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let content = Arc::new(ContentState::new(
+        pool.clone(),
+        ContentSettings::for_tests(),
+        storage().await,
+    ));
+    let settings =
+        crate::explore::api::Settings::for_tests(crate::explore::api::Sources::defaults());
+    let api =
+        crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap();
+    let (app, _, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            explorer_api: Some(api.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    // A column only the reload reads.
+    sqlx::query("ALTER TABLE explore_api.denylist_users RENAME COLUMN wallet_raw TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let wallet = json!({ "wallet": random_address() });
+    for (action, entry) in [
+        ("add", "added"),
+        ("remove", "undone"),
+        ("remove", "exempted"),
+    ] {
+        let path = format!("/admin/api/explorer-api/blocklist-{action}");
+        let (status, body) = post(&app, &cookie, &path, wallet.clone()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["body"]["entry"], entry, "{body}");
+        assert!(body["body"]["error"].is_string(), "{body}");
+    }
+    // Nothing stored, no entry named.
+    sqlx::query("ALTER TABLE explore_api.denylist_users_local RENAME TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = "/admin/api/explorer-api/blocklist-add";
+    let (status, body) = post(&app, &cookie, path, wallet).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body["body"].get("entry").is_none(), "{body}");
+}
+
 #[tokio::test]
 async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
@@ -1754,7 +1808,20 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
         (StatusCode::OK, Some(true)),
         "{body}"
     );
+    assert_eq!(body["body"]["entry"], "undone", "{body}");
     assert!(!api.denylist.contains(&denied));
+    let (_, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/explorer-api/blocklist-remove",
+        json!({ "wallet": denied }),
+    )
+    .await;
+    assert_eq!(
+        (&body["body"]["removed"], &body["body"]["entry"]),
+        (&json!(false), &json!("exempted")),
+        "{body}"
+    );
 
     let (status, body) = post(
         &app,
@@ -1805,6 +1872,7 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
             ("places.poi.delete", "ok"),
             ("places.pois.list", "ok"),
             ("places.poi.create", "ok"),
+            ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.add", "ok"),
             ("explorer-api.flags.clear", "ok"),

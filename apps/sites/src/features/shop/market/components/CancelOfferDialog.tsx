@@ -31,9 +31,10 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { onChainTrade, type Trade } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { bidPrice, cancelBid, isBidExpired, isBidTrade, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
+import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
+import { USD_OFFER_TEXT, usdPrice } from "./AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useSignsInApp } from "./kit";
 import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
@@ -133,6 +134,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   const signer = useSignerBlock({ what: "Cancelling an offer", managed, sendsOn: pays ? (bid.chainId as ChainId) : null });
   const block: Block | null = account && moved ? { text: "This account isn't the one that made the offer." } : signer;
   const price = bidPrice(bid);
+  const usd = bidUsd(bid);
   const network = chainLabel(bid.chainId);
   const named = <TokenNameText token={asset} />;
   const busy = phase.kind === "working";
@@ -232,7 +234,8 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     unknown: "We couldn't tell whether the cancellation went out.",
     done: "Your offer was cancelled.",
   };
-  const row = <TokenAsset token={asset} price={price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
+  const row = <TokenAsset token={asset} price={usd !== null ? usdPrice(usd) : price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
+  const inDollars = usd === null ? null : <DialogHint testId="shop-cancel-offer-in-usd">{USD_OFFER_TEXT}</DialogHint>;
   // Doing nothing is free while the offer is open: it ends by itself.
   const avoid = isBidExpired(bid) ? null : <DialogHint>You can avoid the network fee by letting your offer expire on {formatDate(bid.expiresAt)}.</DialogHint>;
   const fee = <FeeRow label="Network fee" value={`Paid in ${gasTokenSymbol(bid.chainId as ChainId)} from your wallet`} testId="shop-cancel-offer-fee" />;
@@ -264,6 +267,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-cancel-offer-confirm">
           {row}
+          {inDollars}
           {relayed ? <FeeRow label="Network fee" value="No fee" testId="shop-cancel-offer-fee" /> : fee}
           {relayed ? null : avoid}
           {prepared.kind === "reading" ? <p role="status">Checking your offer…</p> : null}
@@ -298,6 +302,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "pays" && !block ? (
         <DialogBody testId="shop-cancel-offer-pays">
           {row}
+          {inDollars}
           <DialogWarning alert>Cancelling with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}.</DialogWarning>
           {fee}
           {avoid}

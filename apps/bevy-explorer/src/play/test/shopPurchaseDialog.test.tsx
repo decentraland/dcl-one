@@ -217,6 +217,18 @@ describe('the purchase dialog', () => {
     expect(screen.getByRole('dialog', { name: 'Buy Item' }).querySelector('img[src="https://example.com/face.png"]')).not.toBeNull()
   })
 
+  it('keeps the creator’s empty circle, not a broken image, when their picture fails to load', () => {
+    show({ step: 'confirm', items: [{ ...item, creatorFace: 'https://example.com/unrendered.png' }], balance: 700 })
+    const dialog = screen.getByRole('dialog', { name: 'Buy Item' })
+    const face = dialog.querySelector('img[src="https://example.com/unrendered.png"]')
+    expect(face).not.toBeNull()
+    const circle = face!.parentElement!
+    fireEvent.error(face!)
+    expect(dialog.querySelector('img[src="https://example.com/unrendered.png"]')).toBeNull()
+    expect(circle.isConnected).toBe(true)
+    expect(dialog.textContent).toContain(item.creator)
+  })
+
   it('Confirm in your wallet: what to do, and nothing to press while the wallet asks', () => {
     show({ step: 'wallet' })
     const dialog = screen.getByRole('dialog', { name: 'Confirm in your wallet' })

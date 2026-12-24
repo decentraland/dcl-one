@@ -88,6 +88,13 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
     expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
   });
 
+  it("should show a stored offer in dollars as dollars, with what they mean, and let it be cancelled", () => {
+    mount({ price: (100n * 10n ** 18n).toString(), priceInUsd: true, chainId: 137, network: "MATIC" });
+    expect(screen.getByText("$100.00")).toHaveAttribute("title", "This offer is set in dollars. You pay that value in MANA.");
+    expect(screen.queryByText("100")).toBeNull();
+    expect(cancel()).toBeInTheDocument();
+  });
+
   it("should keep a classic bid placed after a cancelled one open, though its row id is the same", () => {
     onTestFinished(resetCancelledOffersForTests);
     s.kind = "web3";

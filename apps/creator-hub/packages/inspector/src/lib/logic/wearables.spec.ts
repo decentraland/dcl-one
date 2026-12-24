@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -113,8 +113,26 @@ describe.skipIf(!BASE_WEARABLES_RS)('BASE_OUTFITS', () => {
   // the face commented out. The NPC base outfit copies that list, so the two must not drift.
   const source = BASE_WEARABLES_RS ? readFileSync(BASE_WEARABLES_RS, 'utf8') : '';
   const body = source.slice(source.indexOf('pub fn default_wearables'));
+  // An arm names its body shape as a string or as one of the crate's `&str` constants
+  // (`crate::BASE_MALE_BODY_SHAPE =>`), so the crate's constants are read too.
+  const crateDir = BASE_WEARABLES_RS ? dirname(BASE_WEARABLES_RS) : '';
+  const constants = new Map<string, string>();
+  for (const file of crateDir ? readdirSync(crateDir).filter($ => $.endsWith('.rs')) : []) {
+    const text = readFileSync(join(crateDir, file), 'utf8');
+    for (const [, name, value] of text.matchAll(/pub const (\w+): &str = "([^"]+)";/g)) {
+      constants.set(name, value.toLowerCase());
+    }
+  }
   const listFor = (bodyShape: string) => {
-    const head = `"${bodyShape.toLowerCase()}" =>`;
+    const urn = bodyShape.toLowerCase();
+    const heads = [
+      `"${urn}" =>`,
+      ...[...constants]
+        .filter(([, value]) => value === urn)
+        .flatMap(([name]) => [`crate::${name} =>`, `${name} =>`]),
+    ];
+    const head = heads.find($ => body.includes($));
+    if (!head) throw new Error(`default_wearables has no arm for ${bodyShape}`);
     const arm = body.slice(body.indexOf(head) + head.length);
     const list = arm.slice(0, arm.indexOf(']'));
     return [...list.matchAll(/"(urn:decentraland:off-chain:base-avatars:[^"]+)"/g)].map($ =>
