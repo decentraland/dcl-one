@@ -182,7 +182,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   // What an email account confirms is the price as signed, which says whether it is in MANA or in dollars.
   const signed = prepares && prepared.kind === "ready" ? tradePrice(prepared.listing.trade) : null;
   const unmatched = prepares && (prepared.kind === "changed" || prepared.kind === "unread" || otherPrice);
-  const priced = unmatched ? "Price unavailable" : !signed ? listingLabel(token) : signed.kind === "mana" ? <ManaAmount wei={signed.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(signed.usdWei);
+  const signedPrice = !signed || unmatched || changed ? null : signed.kind === "mana" ? <ManaAmount wei={signed.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(signed.usdWei);
+  // The token's own price doesn't say its currency: an email account sees it only for an on-chain listing, always in MANA.
+  const priced = !relaysOnly || initial?.kind === "order" ? listingLabel(token) : (signedPrice ?? (unmatched || changed || book.isError ? "Price unavailable" : null));
   const preparedBlock: Block | null = prepares && (prepared.kind === "changed" || otherPrice) ? {
     text: <>The listing of {<TokenNameText token={token} />} isn&apos;t the one you were looking at. Open it again to see how it is now.</>,
   } : null;
@@ -206,7 +208,8 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   // A receipt in another tab can release the earlier attempt while the fee question is open.
   // The next press then needs a new review, not a payment for the old attempt.
   if (phase.kind === "pays" && phase.replacement && !held) setPhase({ kind: "review" });
-  const block = signer ?? emailBlock ?? hold ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {
+  // The refreshed list can lose the order before its receipt arrives.
+  const block = choice && changed && held?.removed ? held : signer ?? emailBlock ?? hold ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {
     text: "We couldn't verify your active listings.",
     action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton>,
   } : null);
@@ -313,6 +316,8 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         }
       }
       const failure = cancelFailure(ended, token, relaysOnly, retry);
+      // Keep watching the exact row used by this send, even when it was the only one.
+      if (failure.kind === "pending" || failure.kind === "unknown") setChoice(selected);
       if (retry && failure.kind === "pending") {
         const sent = cancellationAttempt(target.key);
         const attempt = sent?.status === "pending" && sent.hash === failure.txHash ? sent.attempt : undefined;
@@ -346,14 +351,17 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     unknown: relaysOnly ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
-  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery && !held?.removed && phase.kind !== "inactive" ? priced : null} />;
+  const asset = <TokenAsset token={token} price={!token.isOnSale || recovery || held?.removed || phase.kind === "inactive" ? null : multiple ? signedPrice : priced} />;
   // A listing that went while the dialog was open: what it says then is how this removal ended, not that nothing is for sale.
   const choices = multiple && !fallback ? (
-    <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} />
+    <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => {
+      setChoice(orders.find((row) => orderKey(row) === id));
+      if (phase.kind === "inactive") setPhase({ kind: "review" });
+    }} />
   ) : null;
   const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null;
   // A signed Polygon listing can use the relay even if another choice needs a network switch.
-  const canReselect = phase.kind === "review" && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
+  const canReselect = (phase.kind === "review" || phase.kind === "inactive") && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
   const blocked = phase.kind === "inactive" ? { text: inactiveListing } : phase.kind === "review" || phase.kind === "pays" ? block : null;
 
   return (

@@ -69,7 +69,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const networkRequested = networkRequestedIn(searchParams);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested, networkRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, networkRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
-  const setFilters = (patch: Partial<ItemsFilterState>) => patchFilters(paginated ? { ...patch, page: null } : patch);
+  const setFilters = (patch: Partial<ItemsFilterState>, keep?: "status") => patchFilters(paginated ? { ...patch, page: null } : patch, keep);
+  // "All" is the default only on Ethereum or in a search: picked by hand, it stays when either goes.
+  const pickStatus = (status: string) => setFilters({ status }, status === "all" ? "status" : undefined);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
   const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
@@ -149,6 +151,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
     });
 
   const unavailable = indexUnavailable(grid.error);
+  // The on-sale feed leaves MANA resales out, the only sales on Ethereum.
+  const ethereumOnSale = network === "ethereum" && isUnified && !deals;
   // While a filter's results load over the previous ones, as many skeletons as cards were showing, up to a page
   // (upstream's gridSkeletonCount reads them from the kept page): the grid keeps its height instead of collapsing to
   // one card. The kept page is hidden during a placeholder, so the count is remembered above.
@@ -183,7 +187,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             network={network}
             onNetwork={contracts ? undefined : (v) => setFilters({ network: v })}
             status={status}
-            onStatus={(s) => setFilters({ status: s })}
+            onStatus={pickStatus}
             hideStatus={!!lockStatus}
             hidePrice={status === "not_for_sale"}
             hideNames={hideNames}
@@ -221,7 +225,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             <div className="shop-items__empty-text">
               <p className="shop-items__empty-title">{t("assets.empty.title")}</p>
               <p className="shop-items__empty-body">
-                {rawQuery ? (
+                {ethereumOnSale ? (
+                  t("assets.empty.ethereumOnSale")
+                ) : rawQuery ? (
                   <>
                     {EMPTY_SEARCH_BEFORE}
                     <b>{rawQuery}</b>
@@ -232,8 +238,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
                 )}
               </p>
             </div>
-            <Button className="shop-items__empty-cta" variant="secondary" size="lg" contentLayout="center" onClick={() => navigate(`${SHOP_BASE}/overview`)}>
-              {t("assets.empty.cta")}
+            <Button className="shop-items__empty-cta" variant="secondary" size="lg" contentLayout="center" onClick={() => (ethereumOnSale ? pickStatus("all") : navigate(`${SHOP_BASE}/overview`))}>
+              {t(ethereumOnSale ? "assets.empty.ethereumOnSaleCta" : "assets.empty.cta")}
             </Button>
           </div>
         ) : unavailable ? null : (

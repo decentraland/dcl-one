@@ -49,6 +49,17 @@ vi.mock('@explorer-core/features/minimap/minimapPrefs', async (original) => {
     }
   }
 })
+// the renders of the minimap itself, which reads its marker layers' data on each
+const renders = vi.hoisted(() => ({ count: 0 }))
+vi.mock('../../features/map/useMapLayerData', async (original) => {
+  const { useMapLayerData } = await original<typeof import('../../features/map/useMapLayerData')>()
+  return {
+    useMapLayerData: (...args: Parameters<typeof useMapLayerData>): ReturnType<typeof useMapLayerData> => {
+      renders.count++
+      return useMapLayerData(...args)
+    }
+  }
+})
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
   fetchPlaceAt: vi.fn(async () => null),
@@ -255,6 +266,24 @@ describe('the minimap satellite detail', () => {
     expect(lastView()?.pxPerParcel).toBe(30)
   })
 
+  it('re-renders its detail tiles alone as the player walks out of the view they were asked for', async () => {
+    installFrameClock()
+    saveZoom(MIN_VISIBLE_METERS)
+    const session = fakeSession()
+    await renderMinimap(session)
+    act(() => vi.advanceTimersByTime(100))
+    expect(centre(lastView()!).x).toBeCloseTo(-1, 9)
+    const reports = detail.state.views.length
+    renders.count = 0
+
+    // four parcels on: out of the last view, on the same base chunk
+    session.minimap.pose.current = { ...session.minimap.pose.current, x: 64 }
+    act(() => vi.advanceTimersByTime(100))
+    expect(detail.state.views).toHaveLength(reports + 1)
+    expect(centre(lastView()!).x).toBeCloseTo(3, 9)
+    expect(renders.count).toBe(0)
+  })
+
   it('switched to another style and back after a teleport, asks for no tiles around where it was', async () => {
     saveZoom(MIN_VISIBLE_METERS)
     const session = fakeSession()
@@ -269,6 +298,28 @@ describe('the minimap satellite detail', () => {
     const back = detail.state.views.length
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Satellite' }))
     await waitFor(() => expect(detail.state.views.slice(back).some((view) => view != null)).toBe(true))
+    for (const view of detail.state.views.slice(back)) {
+      if (view != null) expect(centre(view)).toEqual({ x: expect.closeTo(49, 9), y: expect.closeTo(49, 9) })
+    }
+  })
+
+  it('back in Genesis City from a world, asks for no tiles around where it was', async () => {
+    installFrameClock()
+    saveZoom(MIN_VISIBLE_METERS)
+    const session = fakeSession()
+    const at = (minimap: typeof session.minimap): React.JSX.Element => <Minimap minimap={minimap} map={session.map} sceneTitle="Genesis Plaza" setEngineViewport={vi.fn()} />
+    const { rerender } = await renderSettled(at(session.minimap))
+    act(() => vi.advanceTimersByTime(100))
+    expect(centre(lastView()!).x).toBeCloseTo(-1, 9)
+
+    rerender(at({ ...session.minimap, satelliteView: null }))
+    act(() => vi.advanceTimersByTime(100))
+    expect(lastView()).toBeNull()
+    session.minimap.pose.current = { ...session.minimap.pose.current, x: 800, z: 800 }
+    const back = detail.state.views.length
+    rerender(at(session.minimap))
+    act(() => vi.advanceTimersByTime(100))
+    expect(detail.state.views.slice(back).some((view) => view != null)).toBe(true)
     for (const view of detail.state.views.slice(back)) {
       if (view != null) expect(centre(view)).toEqual({ x: expect.closeTo(49, 9), y: expect.closeTo(49, 9) })
     }
