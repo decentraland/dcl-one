@@ -10129,6 +10129,13 @@ default, and social writes are), each a reader of tables other areas own, with o
   built beforehand with `CREATE INDEX CONCURRENTLY` and the definition of
   `schemas/30_shop.sql`.
 
+The sales handler checks all three published Polygon ranges in one read.
+It can skip an empty range without locking or advancing the badge cursor.
+Successful orders use the partial index. For sales and trades, a sample
+of 32 log rows triggers the full reader even if none match, since a later
+row could qualify. A missing cursor goes through normal initialization.
+The full reader checks publication again in the catalogue snapshot.
+
 One transaction holds a batch (`BADGES_PROCESSOR_BATCH_SIZE`, default 200):
 the cursor row `FOR UPDATE`, the batch's progress writes through
 `apply_progress` and the cursor advance, so a database error rolls the batch
