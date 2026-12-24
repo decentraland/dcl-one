@@ -76,7 +76,7 @@ fn sync_super_user_raycast_target(
     active: Res<ActiveInspectionScene>,
     mut target: ResMut<SuperUserRaycastScene>,
 ) {
-    if target.0 != active.0 {
-        target.0 = active.0;
+    if target.scene != active.0 {
+        target.scene = active.0;
     }
 }

@@ -2811,9 +2811,20 @@ pub const ISOLATED_RENDERLAYER: RenderLayers = RenderLayers::layer(6);
 #[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
 pub struct IsolatedView(pub bool);
 
-/// The hour whose sun and sky light an isolated view: high enough for no long shadow, low enough
-/// for a box to have a dark side.
-pub const ISOLATED_LIGHT_HOUR: f32 = 10.0;
+impl IsolatedView {
+    /// The hour whose sun and sky light an isolated view: high enough for no long shadow, low
+    /// enough for a box to have a dark side.
+    const LIGHT_HOUR: f32 = 10.0;
+
+    /// The hour whose sun and sky light the view, at the world's `time`.
+    pub fn light_hour(self, time: &TimeOfDay) -> f32 {
+        if self.0 {
+            Self::LIGHT_HOUR
+        } else {
+            time.elapsed_secs() / 3600.0
+        }
+    }
+}
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
 pub enum SceneImposterBake {
@@ -3245,20 +3256,9 @@ pub struct SceneGlobalLight {
     /// a scene hid the sun and moon discs (not their light)
     pub sun_hidden: bool,
     pub layers: RenderLayers,
-    /// the light of an `IsolatedView`: it follows neither scene nor clock, comes and goes at
-    /// once, and draws no fog
-    pub isolated: bool,
-}
-
-impl SceneGlobalLight {
-    /// The hour the sky and the ambient light show, at the world's `time`.
-    pub fn hour(&self, time: &TimeOfDay) -> f32 {
-        if self.isolated {
-            ISOLATED_LIGHT_HOUR
-        } else {
-            time.elapsed_secs() / 3600.0
-        }
-    }
+    /// the view this light was made for, which is shown a frame later: an isolated one's comes
+    /// and goes at once and draws no fog
+    pub view: IsolatedView,
 }
 
 /// The time the sky shows and who sets it. Sent whole to every scene, which reads it with

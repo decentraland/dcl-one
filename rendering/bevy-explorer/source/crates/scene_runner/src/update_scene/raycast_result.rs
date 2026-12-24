@@ -59,7 +59,6 @@ impl Plugin for RaycastResultPlugin {
         app.init_resource::<RaycastStats>();
         app.init_resource::<RaycastBudgetOverride>();
         app.init_resource::<SuperUserRaycastScene>();
-        app.init_resource::<SuperUserRaycastOnly>();
         app.add_preview_console_command::<DebugRaycastCommand, _>(debug_raycast);
         app.add_console_command::<RaycastStatsCommand, _>(raycast_stats);
         app.add_console_command::<RaycastBudgetCommand, _>(raycast_budget);
@@ -97,12 +96,13 @@ struct DebugRaycast(bool);
 /// both — letting the editor identify what it hit in the scene it's inspecting (cross-scene ids are
 /// otherwise stripped). None = unpinned; super-user raycasts then behave normally.
 #[derive(Resource, Default)]
-pub struct SuperUserRaycastScene(pub Option<Entity>);
-
-/// While the editor shows one entity alone, the entities it shows: a pinned raycast
-/// (`SuperUserRaycastScene`) passes through every other entity of its target. None = no filter.
-#[derive(Resource, Default)]
-pub struct SuperUserRaycastOnly(pub Option<Arc<HashSet<SceneEntityId>>>);
+pub struct SuperUserRaycastScene {
+    pub scene: Option<Entity>,
+    /// While the editor shows one entity alone, the entities it shows: a pinned raycast passes
+    /// through every other entity of its target. None = no filter. Ids, since the casts run on
+    /// the compute pool and know colliders by id.
+    pub only: Option<Arc<HashSet<SceneEntityId>>>,
+}
 
 /// Toggle debug lines for raycasts
 #[derive(clap::Parser, ConsoleCommand)]
@@ -447,8 +447,7 @@ fn prepare(
     scene_context: &mut SceneContexts,
     target_positions: &Query<&GlobalTransform>,
     containing_scene: &ContainingScene,
-    su_target: Option<Entity>,
-    su_only: &SuperUserRaycastOnly,
+    su_target: &SuperUserRaycastScene,
     global_ground: &mut GlobalGround,
     ground_flushed: &mut bool,
 ) -> Prepared {
@@ -500,9 +499,9 @@ fn prepare(
 
     // Everything else (normal scenes, and super-user scenes with no pinned target) is own
     // scene, or the world via `include_world`.
-    let su_target = if super_user { su_target } else { None };
-    let targets = if let Some(target) = su_target {
-        RaycastTargets::Pinned(target, su_only.0.clone())
+    let pinned = if super_user { su_target.scene } else { None };
+    let targets = if let Some(target) = pinned {
+        RaycastTargets::Pinned(target, su_target.only.clone())
     } else if context.is_portable || raycast.include_world() {
         let full_ray = direction * raycast.max_distance;
         RaycastTargets::World(world_scenes(
@@ -669,7 +668,7 @@ fn run_raycasts(
     time: Res<Time>,
     mut gizmo_cache: Local<Vec<(f64, Vec3, Vec3)>>,
     containing_scene: ContainingScene,
-    (su_target_res, su_only): (Res<SuperUserRaycastScene>, Res<SuperUserRaycastOnly>),
+    su_target_res: Res<SuperUserRaycastScene>,
     mut global_ground: GlobalGround,
     updates: Res<SceneUpdates>,
     budget_override: Res<RaycastBudgetOverride>,
@@ -744,8 +743,7 @@ fn run_raycasts(
                 &mut scene_context,
                 &target_positions,
                 &containing_scene,
-                su_target_res.0,
-                &su_only,
+                &su_target_res,
                 &mut global_ground,
                 &mut ground_flushed,
             ) {
@@ -786,8 +784,7 @@ fn run_raycasts(
                 &mut scene_context,
                 &target_positions,
                 &containing_scene,
-                su_target_res.0,
-                &su_only,
+                &su_target_res,
                 &mut global_ground,
                 &mut ground_flushed,
             ) {

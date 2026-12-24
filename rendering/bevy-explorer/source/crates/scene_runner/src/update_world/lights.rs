@@ -17,8 +17,8 @@ use common::{
         LIGHT_INTENSITY_BY_TIME, LIGHT_UNIT_LUX,
     },
     structs::{
-        AppConfig, IsolatedView, PrimaryUser, SceneGlobalLight, TimeOfDay, ISOLATED_LIGHT_HOUR,
-        ISOLATED_RENDERLAYER, PRIMARY_AVATAR_LIGHT_LAYER, SPOT_SHADOW_MAX_DISTANCE,
+        AppConfig, IsolatedView, PrimaryUser, SceneGlobalLight, TimeOfDay, ISOLATED_RENDERLAYER,
+        PRIMARY_AVATAR_LIGHT_LAYER, SPOT_SHADOW_MAX_DISTANCE,
     },
     util::TryPushChildrenEx,
 };
@@ -522,11 +522,7 @@ pub fn update_directional_light(
     isolated: Res<IsolatedView>,
 ) {
     // the colour from the ramp at the phase, the direction and intensity from the time
-    let hours = if isolated.0 {
-        ISOLATED_LIGHT_HOUR
-    } else {
-        time.elapsed_secs() / 3600.0
-    };
+    let hours = isolated.light_hour(&time);
     let sun_direction = sun_direction(hours);
     let (dir_direction, dir_illuminance) = directional_light(hours);
     let dir = sample_ramp(&DIRECTIONAL_COLOR_RAMP, time_to_phase(day_fraction(hours)));
@@ -546,7 +542,7 @@ pub fn update_directional_light(
         ambient_brightness: 1.0,
         sun_hidden: isolated.0,
         layers: RenderLayers::default(),
-        isolated: isolated.0,
+        view: *isolated,
     };
 
     if isolated.0 {

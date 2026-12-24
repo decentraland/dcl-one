@@ -41,8 +41,9 @@ use scene_material::{SceneBoundMesh, SCENE_MATERIAL_NO_BOUNDS_MESH_TAG};
 use scene_runner::{
     initialize_scene::SuperUserScene,
     renderer_context::RendererSceneContext,
-    update_scene::raycast_result::SuperUserRaycastOnly,
+    update_scene::raycast_result::SuperUserRaycastScene,
     update_world::gltf_container::{GltfAssetFailed, GltfDefinition, GltfProcessed},
+    util::settle::PRESENT_FRAMES,
     SceneEntity,
 };
 use serde_json::json;
@@ -54,9 +55,6 @@ use crate::{
 
 /// Behind the entity.
 const BACKGROUND: Color = Color::srgb(0.125, 0.125, 0.15);
-/// Frames after the last model is in place until its first frame has been presented: the render
-/// world draws a frame while the main world runs the next one.
-const PRESENT_FRAMES: u32 = 2;
 const DEFAULT_WAIT_MS: u64 = 10_000;
 /// The answer to `off`.
 const OFF: &str = "off";
@@ -67,7 +65,6 @@ impl Plugin for EditorIsolatePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<IsolatedView>()
             .init_resource::<Isolation>()
-            .init_resource::<SuperUserRaycastOnly>()
             .init_resource::<Waits<IsolateWait>>()
             .add_plugins(HierarchyPropagatePlugin::<Isolated>::default())
             .add_preview_console_command::<EditorIsolateCommand, _>(editor_isolate_cmd);
@@ -77,7 +74,7 @@ impl Plugin for EditorIsolatePlugin {
         app.configure_sets(
             Update,
             PropagateSet::<Isolated>::default()
-                .after(SceneSets::PostLoop)
+                .in_set(SceneSets::RestrictedActions)
                 .run_if(in_use),
         )
         .add_systems(
@@ -88,7 +85,7 @@ impl Plugin for EditorIsolatePlugin {
                     .after(PropagateSet::<Isolated>::default())
                     .after(PropagateSet::<RenderLayers>::default()),
             )
-                .after(SceneSets::PostLoop)
+                .in_set(SceneSets::RestrictedActions)
                 .run_if(in_use),
         )
         .add_systems(
@@ -188,7 +185,7 @@ fn editor_isolate_cmd(
     mut pending: ResMut<PendingConsoleResponses>,
 ) {
     while let Some(Ok(cmd)) = input.take() {
-        if cmd.entity == "off" {
+        if cmd.entity == OFF {
             for root in &roots {
                 commands.entity(root).try_remove::<Propagate<Isolated>>();
             }
@@ -365,11 +362,11 @@ fn filter_raycasts(
     added: Query<(), Added<Isolated>>,
     mut removed: RemovedComponents<Isolated>,
     shown: Query<&SceneEntity, With<Isolated>>,
-    mut only: ResMut<SuperUserRaycastOnly>,
+    mut target: ResMut<SuperUserRaycastScene>,
 ) {
     let changed = !added.is_empty() || removed.read().count() > 0 || isolation.is_changed();
     if !view.0 {
-        only.0 = None;
+        target.only = None;
     } else if changed {
         let scene = isolation.shown.as_ref().map(|shown| shown.scene);
         let entities: HashSet<_> = shown
@@ -377,7 +374,7 @@ fn filter_raycasts(
             .filter(|entity| Some(entity.root) == scene)
             .map(|entity| entity.id)
             .collect();
-        only.0 = Some(Arc::new(entities));
+        target.only = Some(Arc::new(entities));
     }
 }
 

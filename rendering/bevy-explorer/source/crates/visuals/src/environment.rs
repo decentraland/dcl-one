@@ -699,7 +699,7 @@ mod tests {
         let see = |app: &mut App, hour: f32, isolated: bool| {
             app.world_mut().resource_mut::<TimeOfDay>().time = hour * 3600.0;
             *app.world_mut().resource_mut::<SceneGlobalLight>() = SceneGlobalLight {
-                isolated,
+                view: IsolatedView(isolated),
                 dir_illuminance: if isolated { 500.0 } else { 1000.0 },
                 ..world_light.clone()
             };
