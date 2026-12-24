@@ -1,0 +1,110 @@
+// The lumps of dust the locomotion effects throw (locomotion-vfx.ts): entities of the scene that draw one lit mesh, so
+// the engine's sun, ambient light, a scene's own light and the fog light them as they light everything else. A lump
+// flies on a Tween that moves and scales it at once, and a TweenSequence takes it through its phases. Both are written
+// once, as it is thrown: the engine plays each phase, and the SDK starts the next one when the engine reports the last
+// one done (its tween system, which any explorer that does not play sequences itself leaves on).
+import {
+  engine, Entity, GltfContainer, GltfNodeModifiers, PBTween, Transform, Tween, TweenSequence, TweenState,
+  TweenStateStatus,
+} from '@dcl/sdk/ecs'
+import { Quaternion, Vector3 } from '@dcl/sdk/math'
+
+// The mesh is about 3 m across, so a lump's scale is about a third of its width.
+export const LUMP_MODEL = 'assets/models/dust-lump.glb';
+
+// What every lump draws from, each on its own: s, its life; its scale at a phase's `size` of 1; m/s, its speed.
+export const LUMP_LIFE = { min: 0.1, max: 0.3 };
+export const LUMP_SCALE = { min: 0, max: 0.1 };
+export const LUMP_SPEED = 2;
+
+// A phase of a lump's flight, linear from the end of the one before it: `until`, the share of the life it ends at;
+// `size`, the lump's size there, times its scale; `reach`, how far it has flown by then, in lives at LUMP_SPEED.
+export type Phase = { until: number; size: number; reach: number };
+
+// A burst of lumps thrown from one place, facing +z.
+export type Burst = {
+  lumps: number;
+  phases: readonly Phase[]; // the last ends at 1 with a size of 0: a lump shrinks away, it does not fade
+  direction: (random: () => number) => Vector3; // the unit vector a lump flies along
+  start: (random: () => number) => number; // m, how far along it the lump starts
+};
+
+// A lump's flight from `at`, facing `facing`: its first tween and the ones after it.
+function flight(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion, random: () => number): PBTween[] {
+  const between = ({ min, max }: { min: number; max: number }) => min + (max - min) * random();
+  const direction = Vector3.rotate(burst.direction(random), facing);
+  const start = burst.start(random);
+  const life = between(LUMP_LIFE);
+  const scale = between(LUMP_SCALE);
+  const position = (reach: number) => Vector3.add(at, Vector3.scale(direction, start + LUMP_SPEED * life * reach));
+  let from: Phase = { until: 0, size: 0, reach: 0 };
+  return burst.phases.map((phase) => {
+    const tween: PBTween = {
+      duration: (phase.until - from.until) * life * 1000,
+      easingFunction: 0, // EF_LINEAR
+      mode: {
+        $case: 'moveRotateScale',
+        moveRotateScale: {
+          positionStart: position(from.reach), positionEnd: position(phase.reach),
+          // every lump is turned the same way, whichever way the avatar faces
+          rotationStart: Quaternion.Identity(), rotationEnd: Quaternion.Identity(),
+          scaleStart: Vector3.scale(Vector3.One(), scale * from.size), scaleEnd: Vector3.scale(Vector3.One(), scale * phase.size),
+        },
+      },
+    };
+    from = phase;
+    return tween;
+  });
+}
+
+// The most bursts of `phases` phases in the air at once, for bursts at least `interval` s apart but for `slack` s, on
+// ticks up to `tick` s. A phase starts on the frame its tween is written and ends on the first frame at or past its
+// time, and the next tick reads that: a flight takes less than two ticks a phase longer than its life.
+export function burstsAtOnce(phases: number, interval: number, tick: number, slack = 0): number {
+  return Math.ceil((LUMP_LIFE.max + 2 * phases * tick + slack) / interval - 1e-9);
+}
+
+// A fixed set of lumps, made as the scene starts and thrown again and again. A lump waits at a scale of 0, where it
+// draws nothing.
+export class LumpPool {
+  readonly lumps: Entity[] = [];
+  private readonly flying = new Set<Entity>();
+
+  constructor(private readonly size: number, private readonly random: () => number = () => Math.random()) {}
+
+  init() {
+    for (let i = 0; i < this.size; i++) {
+      const lump = engine.addEntity();
+      Transform.create(lump, { scale: Vector3.Zero() });
+      GltfContainer.create(lump, { src: LUMP_MODEL, visibleMeshesCollisionMask: 0, invisibleMeshesCollisionMask: 0 });
+      GltfNodeModifiers.create(lump, { modifiers: [{ path: '', castShadows: false }] });
+      this.lumps.push(lump);
+    }
+  }
+
+  // The start of a tick: the lumps whose flight is over may be thrown again. A lump's life is the engine's, counted from
+  // the frame after its throw: the lump is taken back when the engine reports its last phase done, not once a time has
+  // passed on the scene's clock, which a long frame after the throw would run past while the lump is still in the air.
+  tick() {
+    for (const lump of this.flying) if (landed(lump)) this.flying.delete(lump);
+  }
+
+  // Throws a burst from `at`, facing `facing`, as many of its lumps as wait. The lumps thrown.
+  throw(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion): number {
+    const waiting = this.lumps.filter((lump) => !this.flying.has(lump)).slice(0, burst.lumps);
+    for (const lump of waiting) {
+      const [first, ...sequence] = flight(burst, at, facing, this.random);
+      Tween.createOrReplace(lump, first);
+      TweenSequence.createOrReplace(lump, { sequence });
+      this.flying.add(lump);
+    }
+    return waiting.length;
+  }
+}
+
+// The SDK takes each phase off the sequence as it starts it: the last one is done when none is left and the engine
+// reports the tween completed.
+function landed(lump: Entity): boolean {
+  return TweenSequence.get(lump).sequence.length === 0
+    && TweenState.getOrNull(lump)?.state === TweenStateStatus.TS_COMPLETED;
+}

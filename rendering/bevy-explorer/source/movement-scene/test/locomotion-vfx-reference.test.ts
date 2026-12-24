@@ -1,124 +1,98 @@
-// The movement effects' configs against the reference client's numbers (fixtures/reference-vfx.ts), read from the
-// configs and the sheets' own numbers alone: how long the lumps live, how long a sheet shows a lump at least half
-// opaque, the least time between two puffs, and how big a lump is drawn from its config's sizes and its sheet's frames.
-// Nothing here models how the engine moves, sizes or colours a particle: where a puff shows next to the avatar, how
-// high it rises, the ring's width over time, colour and brightness need a render and are checked there.
+// The movement effects' lumps against the reference client's numbers (fixtures/reference-vfx.ts): how many a burst
+// throws, how large, how fast, for how long and which way, and how close the phases of a lump's flight keep to the
+// curves of its size and its speed.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DUST, DUST_INTERVAL, FOOT_DUST, JOG_DUST, RING, ringSheet, RUN_DUST } from '../src/locomotion-vfx'
-import { DUST_FRAMES } from '../src/lump-sheets'
-import { DUST_MELT, LUMP_EXTENT, Melt, RING_MELT } from '../tools/textures'
-import { FRAME_SPACING_MS, Range, REFERENCE, Stat } from './fixtures/reference-vfx'
+import { Vector3 } from '@dcl/sdk/math'
+import { DUST_INTERVAL, PUFF, RING } from '../src/locomotion-vfx'
+import { Burst, LUMP_LIFE, LUMP_SCALE, LUMP_SPEED } from '../src/lumps'
+import { Key, REFERENCE } from './fixtures/reference-vfx'
+import { seeded } from './random'
 
-// A check by its name, a test that holds when `ok`; `gap` says by how much it misses.
-function check(name: string, ok: boolean, gap: string) {
-  test(name, () => assert.ok(ok, gap))
+const EFFECTS = [['dust', PUFF, REFERENCE.dust.code], ['ring', RING, REFERENCE.airJumpRing.code]] as const
+const near = (a: number, b: number, within: number, what: string) =>
+  assert.ok(Math.abs(a - b) <= within, `${what}: ${a} against the reference's ${b}`)
+
+// A curve through its keys: a cubic between two by their values and slopes, flat past the last.
+function curve(keys: readonly Key[], t: number): number {
+  const i = keys.findIndex(([time]) => time >= t)
+  if (i === -1) return keys[keys.length - 1][1]
+  if (i === 0) return keys[0][1]
+  const [[a, p, , out], [b, q, into]] = [keys[i - 1], keys[i]]
+  const d = b - a
+  const u = (t - a) / d
+  return (2 * u ** 3 - 3 * u ** 2 + 1) * p + (u ** 3 - 2 * u ** 2 + u) * out * d
+    + (3 * u ** 2 - 2 * u ** 3) * q + (u ** 3 - u ** 2) * into * d
+}
+// how far a lump flies by `t`, in lives at a speed of 1
+function flown(keys: readonly Key[], t: number): number {
+  const N = 2000
+  return Array.from({ length: N }, (_, i) => curve(keys, (t * (i + 0.5)) / N)).reduce((a, b) => a + b, 0) * (t / N)
+}
+// a value of the flight at `t`, linear within its phase
+function phased(burst: Burst, of: 'size' | 'reach', t: number): number {
+  const ends = [{ until: 0, size: 0, reach: 0 }, ...burst.phases]
+  const i = Math.max(1, ends.findIndex(({ until }) => until >= t))
+  const [a, b] = [ends[i - 1], ends[i]]
+  return a[of] + ((b[of] - a[of]) * (t - a.until)) / (b.until - a.until)
 }
 
-const within = (x: number, [lo, hi]: Range, tolerance = 0) => x >= lo - tolerance && x <= hi + tolerance
-const median = (xs: number[]) => {
-  const s = [...xs].sort((a, b) => a - b)
-  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
-}
-const f2 = (x: number) => x.toFixed(2)
-const f3 = (x: number) => x.toFixed(3)
-// `n` points evenly across [0, 1), each in the middle of its share
-const even = (n: number) => Array.from({ length: n }, (_, i) => (i + 0.5) / n)
-
-// how an effect's lump melts over its life: the ring's sheets or the dust's
-type Effect = typeof DUST
-const meltOf = ({ sheet }: Effect): Melt => (sheet === ringSheet ? RING_MELT : DUST_MELT)
-// s: how long each frame of an effect's sheet shows, from its config's frame rate
-const frameTime = ({ particles }: Effect) => 1 / particles.spriteSheet!.framesPerSecond!
-// m: the size of a lump drawn on a quad `quad` m across in a sheet's frame, its larger side as the reference's lumps
-// are measured: the quad times the share of its tile the frame draws
-const lumpSeen = (quad: number, melt: Melt, frame: number) => quad * LUMP_EXTENT * melt.size[frame]
-// the frames of a sheet that are at least half opaque
-const shownFrames = (melt: Melt) => melt.opacity.flatMap((a, frame) => (a >= 0.5 ? [frame] : []))
-
-// ---------------------------------------------------------------- lifetimes
-
-test("the dust's and the ring's lumps live within the reference's lifetimes, and nothing of the ring shows once the reference's is gone", () => {
-  for (const { particles } of [DUST, FOOT_DUST, JOG_DUST, RUN_DUST]) {
-    assert.ok(within(particles.lifetime!, REFERENCE.walk.code.lifetime), `${particles.lifetime} s`)
+test("a burst throws as many lumps as the reference's, as large, as fast and for as long", () => {
+  for (const [name, burst, code] of EFFECTS) {
+    assert.equal(burst.lumps, code.count, name)
+    assert.deepEqual([LUMP_LIFE.min, LUMP_LIFE.max], code.lifetime)
+    assert.deepEqual([LUMP_SCALE.min, LUMP_SCALE.max], code.size)
+    assert.equal(LUMP_SPEED, code.speed)
   }
-  const { lifetime } = RING.particles
-  assert.ok(within(lifetime!, REFERENCE.airJumpRing.code.lifetime), `${lifetime} s`)
-  // s: the end of the last frame of the ring's sheet that draws anything
-  const shows = RING_MELT.opacity.filter((a) => a > 0).length * lifetime! / DUST_FRAMES
-  assert.ok(shows <= REFERENCE.airJumpRing.seen.goneBy, `the ring shows until ${shows.toFixed(3)} s`)
+  assert.equal(DUST_INTERVAL, REFERENCE.dust.code.interval)
 })
 
-test("a jump's and a landing's puffs keep the reference's least time between two", () => {
-  assert.equal(DUST_INTERVAL, REFERENCE.jump.code.interval)
-  assert.equal(DUST_INTERVAL, REFERENCE.landing.code.interval)
+test("a lump's phases end where the reference's curves have their keys, at the size and the way flown the curves give there", () => {
+  for (const [name, burst, { sizeCurve, speedCurve }] of EFFECTS) {
+    const ends = [sizeCurve[1][0], speedCurve[1][0], 1]
+    assert.equal(burst.phases.length, ends.length)
+    burst.phases.forEach(({ until, size, reach }, i) => {
+      near(until, ends[i], 0.001, `${name}, phase ${i}'s end`)
+      near(size, curve(sizeCurve, ends[i]), 0.001, `${name}, the size at phase ${i}'s end`)
+      near(reach, flown(speedCurve, ends[i]), 0.001, `${name}, the way flown at phase ${i}'s end`)
+    })
+  }
 })
 
-// s: how long a lump's sheet shows it at least half opaque, from its first frame to the end of the last such frame
-const halfOpaqueTime = (effect: Effect) => (Math.max(...shownFrames(meltOf(effect))) + 1) * frameTime(effect)
-
-// ms: how long a lump that shows for `shows` s is seen as the reference's are measured: the capture frames, a frame
-// spacing apart from a phase drawn evenly, that fall while it shows, times the spacing; the median over the phases
-function seenMs(shows: number) {
-  const counts = even(1000).map((phase) => Math.max(Math.ceil((1000 * shows) / FRAME_SPACING_MS - phase), 0))
-  return FRAME_SPACING_MS * median(counts)
-}
-
-for (const [name, effect, stat] of [
-  ['walk', FOOT_DUST, REFERENCE.walk.measured.visible_ms],
-  ['jog', JOG_DUST, REFERENCE.jog.measured.visible_ms],
-  ['run', RUN_DUST, REFERENCE.run.measured.visible_ms],
-  ['jump', DUST, REFERENCE.jump.measured.visible_ms],
-  ['landing', DUST, REFERENCE.landing.measured.visible_ms],
-  ['air jump ring', RING, REFERENCE.airJumpRing.measured.visible_ms],
-] as [string, Effect, Stat][]) {
-  // the reference's visible time counts whole capture frames: as many of ours, to the median's sampling noise (twice
-  // its standard error) and at least half a frame spacing
-  const ours = seenMs(halfOpaqueTime(effect))
-  const tol = Math.max(2 * stat.se, FRAME_SPACING_MS / 2)
-  check(`${name}: a lump shows as long as the reference's`, Math.abs(ours - stat.median) <= tol,
-    `${ours.toFixed(0)} ms seen at least half opaque vs the reference's ${stat.median} ms, ${tol.toFixed(0)} ms either way`)
-}
-
-// ---------------------------------------------------------------- sizes
-
-// m: a lump's seen widths, from its config's sizes and its sheet's frames: the largest over the frames it shows at
-// least half opaque; the smallest as it is first seen, the smallest quad on the frame within a frame spacing of its
-// spawn that draws it smallest; and as first seen, 0 to one frame spacing after its spawn, for sizes across the
-// config's range and capture phases across the spacing, evenly
-function lumpSizes(effect: Effect) {
-  const melt = meltOf(effect)
-  const { start, end } = effect.particles.initialSize!
-  const largest = Math.max(...shownFrames(melt).map((frame) => lumpSeen(end, melt, frame)))
-  const spacing = FRAME_SPACING_MS / 1000
-  const frameSeen = (phase: number) => Math.min(Math.floor((phase * spacing) / frameTime(effect)), DUST_FRAMES - 1)
-  const firstFrames = Array.from({ length: frameSeen(1) + 1 }, (_, frame) => frame)
-  const smallest = Math.min(...firstFrames.map((frame) => lumpSeen(start, melt, frame)))
-  const first = even(40).flatMap((size) =>
-    even(40).map((phase) => lumpSeen(start + (end - start) * size, melt, frameSeen(phase))))
-  return { first, largest, smallest }
-}
-
-for (const [name, effect, range, stat] of [
-  ['walk', FOOT_DUST, REFERENCE.walk.seen.lumpSize, REFERENCE.walk.measured.firstLumpSize],
-  ['jog', JOG_DUST, REFERENCE.jog.seen.lumpSize, REFERENCE.jog.measured.firstLumpSize],
-  ['run', RUN_DUST, REFERENCE.run.seen.lumpSize, REFERENCE.run.measured.firstLumpSize],
-  ['jump', DUST, REFERENCE.jump.seen.lumpSize, REFERENCE.jump.measured.firstLumpSize],
-  // the landing's hand-read lump came from one burst: only its measured median
-  ['landing', DUST, undefined, REFERENCE.landing.measured.firstLumpSize],
-] as [string, Effect, Range | undefined, Stat][]) {
-  const { first, largest, smallest } = lumpSizes(effect)
-  // a single lump within the reference's range of single lumps, 2 cm either way: the largest over its life, and the
-  // smallest as it is first seen, before it melts
-  if (range !== undefined) {
-    check(`${name}: no lump larger than the reference's largest`, largest <= range[1] + 0.02,
-      `the largest ${f3(largest)} m vs the reference's ${f2(range[1])} m`)
-    check(`${name}: no lump smaller than the reference's smallest`, smallest >= range[0] - 0.02,
-      `the smallest first seen ${f3(smallest)} m vs the reference's ${f2(range[0])} m`)
+// Straight lines between the keys leave the curves a little: the size by at most 0.14 of a lump's (as it grows, within a
+// frame or two), and the way flown by at most 0.17 of a life at LUMP_SPEED, 0.1 m for the longest lived lump, as it stops.
+test("between its phases' ends a lump keeps close to the curves", () => {
+  for (const [name, burst, { sizeCurve, speedCurve }] of EFFECTS) {
+    const peak = sizeCurve[1][1]
+    for (let t = 0.02; t < 1; t += 0.02) {
+      near(phased(burst, 'size', t) / peak, curve(sizeCurve, t) / peak, 0.14, `${name}, the size at ${t.toFixed(2)}`)
+      near(phased(burst, 'reach', t), flown(speedCurve, t), 0.17, `${name}, the way flown at ${t.toFixed(2)}`)
+    }
   }
-  // the first-seen median within the measured median's sampling noise (twice its standard error, at least 3 cm)
-  const m = median(first)
-  const tol = Math.max(0.03, 2 * stat.se)
-  check(`${name}: lumps first seen as large as the reference's`, Math.abs(m - stat.median) <= tol,
-    `${f3(m)} m (median) vs the reference's ${f3(stat.median)} m, ${f3(tol)} m either way`)
-}
+})
+
+test("the lumps start and fly where the reference's do: the dust from a ball over an arc behind and to the right, the ring level all round", () => {
+  const random = seeded(7)
+  const draws = (burst: Burst) => Array.from({ length: 4000 }, () => ({ d: burst.direction(random), start: burst.start(random) }))
+  const { radius, arc } = REFERENCE.dust.code
+  const dust = draws(PUFF)
+  for (const { d, start } of dust) {
+    near(Vector3.length(d), 1, 1e-6, 'a unit vector')
+    assert.ok(start >= 0 && start <= radius + 0.001)
+    // the turn from straight behind towards the right
+    const turn = Math.atan2(d.x, -d.z)
+    assert.ok(turn >= -1e-9 && turn <= arc + 1e-9, `${turn}`)
+  }
+  near(dust.filter(({ d }) => d.y > 0).length / dust.length, 0.5, 0.03, 'as many up as down')
+  near(dust.filter(({ d }) => Math.abs(d.y) < 0.5).length / dust.length, 0.5, 0.03, 'evenly over the ball')
+  // half of a ball's volume lies past this share of its radius
+  near(dust.filter(({ start }) => start > radius * 0.5 ** (1 / 3)).length / dust.length, 0.5, 0.03, 'from anywhere in it')
+  const quarters = [0, 0, 0, 0]
+  for (const { d, start } of draws(RING)) {
+    near(Vector3.length(d), 1, 1e-6, 'a unit vector')
+    assert.equal(d.y, 0)
+    near(start, REFERENCE.airJumpRing.code.radius, 1e-6, "the ring's radius")
+    quarters[(d.x > 0 ? 1 : 0) + (d.z > 0 ? 2 : 0)] += 1 / 4000
+  }
+  for (const share of quarters) near(share, 0.25, 0.03, 'all round')
+})

@@ -1,48 +1,56 @@
-// The reference client's movement effects as numbers, to check this scene's configs against (locomotion-vfx-reference
-// .test.ts). Three kinds of source:
-//  - `code`: the reference client's effect settings, read from its source;
-//  - `seen`: read by hand from its frames: a fixed side camera, bursts of 20 frames 65 to 70 ms apart at 1920x1080;
-//  - `measured` (reference-measured.ts): values measured from the reference client's frames, the particles found by
-//    their change against the burst's background, over every burst.
-// Units: metres, seconds, milliseconds (`_ms`).
-//
-// Measured lumps are the reference's lit meshes, so a "lump size" is the larger of a lump's width and height as seen
-// from the side, and a visible time is quantised by the frame spacing (about 67 ms). Where a puff is, how high it
-// rises, its colour and the ring's width over time depend on the avatar, the texture and the display: they show only
-// in the running client, not in these numbers.
-import { MEASURED } from './reference-measured'
+// The reference client's movement effects as numbers, to check this scene's against (locomotion-vfx-reference.test.ts).
+// All of them are `code`: the effects' settings, read from its source. Units: metres, seconds, radians; a curve's
+// times are shares of a lump's life. How the effects look next to the avatar, their light and their colour on screen show
+// only in the running client.
 
-export type Stat = { median: number; p25: number; p75: number; n: number; se: number }
 export type Range = [number, number]
+// a curve's key: its time, its value, and its slope before and after it
+export type Key = [time: number, value: number, before: number, after: number]
 
-export const FRAME_SPACING_MS = 67
+const LUMP = {
+  lifetime: [0.1, 0.3] as Range, // drawn for each lump
+  size: [0, 0.1] as Range, // drawn for each lump: the mesh's scale before its curve
+  speed: 2, // times its curve
+  // how the lump is lit: opaque, by the scene's lights, with no shadow of its own
+  smoothness: 1,
+  metallic: 0,
+  // linear RGB, multiplied over the life from the first to the second
+  colour: [[1, 1, 1], [0.4292452931404114, 0.8341065049171448, 1]],
+}
 
 export const REFERENCE = {
-  walk: {
-    code: { lifetime: [0.1, 0.3] as Range },
-    seen: { lumpSize: [0.06, 0.22] as Range }, // one lump
-    measured: MEASURED.walk,
-  },
-  jog: {
-    seen: { lumpSize: [0.06, 0.18] as Range },
-    measured: MEASURED.jog,
-  },
-  run: {
-    seen: { lumpSize: [0.16, 0.26] as Range },
-    measured: MEASURED.run,
-  },
-  jump: {
-    code: { interval: 0.25 }, // the least time between two jump puffs
-    seen: { lumpSize: [0.12, 0.26] as Range },
-    measured: MEASURED.jump,
-  },
-  landing: {
-    code: { interval: 0.25 },
-    measured: MEASURED.landing,
+  // the one effect of a step on every gait, of a jump and of a landing
+  dust: {
+    code: {
+      ...LUMP,
+      count: 5,
+      interval: 0.25, // the least time between two jumps' puffs, and between two landings'
+      // thrown from anywhere in a ball, along the line from its centre, over an arc about the vertical
+      radius: 0.10989166051149368,
+      arc: 2,
+      sizeCurve: [
+        [0, 0, 6.615680694580078, 6.615680694580078],
+        [0.13168105483055116, 0.9964942932128906, 0.04986687749624252, 0.04986687749624252],
+        [1, 0, -1.147613286972046, -1.147613286972046],
+      ] as Key[],
+      speedCurve: [
+        [0, 1.4989593029022217, 0, 0], [0.49383544921875, 1.9860656261444092, 0, 0], [0.800000011920929, 0, 0, 0],
+      ] as Key[],
+    },
   },
   airJumpRing: {
-    code: { lifetime: [0.1, 0.3] as Range },
-    seen: { goneBy: 0.243 }, // s after the air jump
-    measured: MEASURED.airJumpRing,
+    code: {
+      ...LUMP,
+      count: 20,
+      radius: 0.20000000298023225, // of the level circle they are thrown out from
+      sizeCurve: [
+        [0, 0, 6.615680694580078, 6.615680694580078],
+        [0.11666641384363175, 1.4821434020996094, 0.04986687749624252, 0.04986687749624252],
+        [1, 0, -1.6778978109359742, -1.6778978109359742],
+      ] as Key[],
+      speedCurve: [
+        [0, 1.4989593029022217, 0, 0], [0.5, 1.4989593029022217, 0, 0], [0.800000011920929, 0, 0, 0],
+      ] as Key[],
+    },
   },
 } as const
