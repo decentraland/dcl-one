@@ -48,8 +48,9 @@ def tracked_files():
                                    text=True).splitlines()
 
 
-def library_project(tsconfig):
-    """The tracked files a TypeScript project lists: its `files`, and the `include` and `exclude` it extends."""
+def library_project(tsconfig, files=None):
+    """The TypeScript files of `files` (the tracked ones by default) a project lists: its `files`, and the `include` and
+    `exclude` it extends. TypeScript reads no other kind of file from an included folder."""
     config = json.loads(tsconfig.read_text())
     base_path = (tsconfig.parent / config['extends']).resolve()
     base = json.loads(base_path.read_text())
@@ -63,7 +64,8 @@ def library_project(tsconfig):
 
     listed = patterns(config.get('files', []), tsconfig.parent) + patterns(base['include'], base_path.parent)
     excluded = ['!' + pattern for pattern in patterns(base.get('exclude', []), base_path.parent)]
-    return set(ci.paths.matching_paths(tracked_files(), listed + excluded))
+    sources = [path for path in (tracked_files() if files is None else files) if path.endswith(('.ts', '.tsx'))]
+    return set(ci.paths.matching_paths(sources, listed + excluded))
 
 
 def library_imports(sources, aliases):
@@ -333,6 +335,12 @@ class SelectionFileTest(unittest.TestCase):
             with self.subTest(path=path):
                 got = resolve(path)
                 self.assertEqual((got.creator_hub, got.offline), (True, True))
+
+    def test_a_library_project_lists_only_the_typescript_of_an_included_folder(self):
+        button = 'library/ui/components/Button/'
+        listed = library_project(ROOT / CH / 'renderer/tsconfig.library.json',
+                                 [button + name for name in ('Button.tsx', 'README.md', 'Button.module.css')])
+        self.assertEqual(listed, {button + 'Button.tsx'})
 
     def test_every_library_file_the_renderer_imports_is_in_its_library_project(self):
         renderer = ROOT / CH / 'renderer'
