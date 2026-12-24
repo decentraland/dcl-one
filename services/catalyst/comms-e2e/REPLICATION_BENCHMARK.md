@@ -13,7 +13,7 @@ stack fixture from `services/catalyst` using the repository's pinned Rust toolch
 ```sh
 export DCL_ONE_ROOT="$(git rev-parse --show-toplevel)"
 cd "$DCL_ONE_ROOT/services/catalyst"
-cargo build --locked -p catalyst-comms-e2e --bin comms-e2e --example replication_stack
+cargo build --locked -p catalyst-comms-e2e --bin comms-e2e --bin replication_stack
 ```
 
 The examples below use `comms-e2e` and `replication_stack` as commands. Use the absolute paths
@@ -30,7 +30,7 @@ Use the same operating system and build profile for both revisions. The engine m
 
 ## 2. Start a private Pulse stack
 
-Use a private, otherwise idle test realm. For a minimal reproduction, the example starts the actual
+Use a private, otherwise idle test realm. For a minimal reproduction, the fixture starts the actual
 Pulse ENet server from the checkout and a blank offline realm so no scene loading or shared public
 traffic affects the run. Leave it running in another terminal.
 
@@ -115,7 +115,15 @@ Each repeat provides a `replication` note in `results[].notes[]`. Within the not
   `wire.moving.total_kbit_s` sums both directions for both clients.
   `wire.idle` gives the corresponding five-second idle measurement. `pulse_fronts` names both relay addresses, and `pulse_flows` confirms each link handled exactly one client flow.
 - `trace` names the saved `replication-trace.json` containing both sampled paths, timing and leg
-  boundaries. The sample clock is based on console acceptance times. The `console_trace` file contains redacted raw timed console responses and is retained before metric validation.
+  boundaries. The sample clock uses console acceptance time.
+  A command can read the transform a frame later even when the sample passes the gap check.
+  Compare `sender_velocity_change_m_s` across runs. Repeat runs with unusually high sender
+  jitter before attributing observer jitter to the network. The `console_trace` file contains redacted raw timed console responses and is retained before metric validation.
+
+Compare these percentiles only across runs of this runner. Explorer's replication tools use
+the observer's playback time for each frame. This runner fits one lag to the whole trace, so
+the same recording can produce different velocity-change percentiles. If either client opens
+a second UDP flow during startup or measurement, repeat the run with fresh clients.
 
 The link counts actual UDP datagrams received from the client before an uplink fault and
 successfully sent to the client after a downlink fault. Every datagram contributes its actual UDP
