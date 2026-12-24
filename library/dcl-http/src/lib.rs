@@ -4,7 +4,7 @@
 //! readers send through the guard; peer sync builds its own client over
 //! [`PublicAddressResolver`]). Provider adapters that construct
 //! an Outbound with distinct transport settings own separate HTTP pools. The SSRF guard
-//! ([`is_safe_http_url`] on the string, [`resolve_and_pin`] on the socket),
+//! ([`is_safe_http_url`] on the string, the pinned lookup on the socket),
 //! the retry ladder ([`retry_with_backoff`]) and the capped body reader.
 
 use std::collections::HashMap;
@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use parking_lot::Mutex;
 
 #[cfg(feature = "db")]
@@ -464,35 +466,6 @@ pub fn is_safe_http_url(url: &str) -> bool {
     }
 }
 
-/// Resolves `url`'s host and returns the address to pin the connection to, or
-/// `None` if the host is not publicly routable.
-///
-/// Pinning is what closes the DNS-rebinding window: the guard's verdict and
-/// the socket the request actually opens come from the same lookup, so a name
-/// that answers differently a millisecond later cannot be dialled. Every
-/// answer must be public -- one blocked address in the set rejects the host.
-pub async fn resolve_and_pin(url: &reqwest::Url) -> Option<SocketAddr> {
-    let host = url.host_str()?;
-    let port = url.port_or_known_default().unwrap_or(80);
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return (!is_blocked_ip(ip)).then_some(SocketAddr::new(ip, port));
-    }
-    if is_private_or_internal_host(host) || reserved_name(bare).is_some() {
-        return None;
-    }
-
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((bare, port)).await.ok()?.collect();
-    if addrs.is_empty() || addrs.iter().any(|a| is_blocked_ip(a.ip())) {
-        return None;
-    }
-    Some(addrs[0])
-}
-
 /// Whether `ip` is outside the public internet: loopback, RFC 1918, link-local,
 /// unspecified, broadcast, multicast, documentation, shared (`100.64.0.0/10`),
 /// `0.0.0.0/8`, IETF protocol assignments (`192.0.0.0/24`), the 6to4 relay
@@ -754,19 +727,28 @@ pub fn is_transient_status(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
-/// How long a pinned address is reused before the host is resolved again.
+/// How long a host's checked addresses are used before it is looked up again.
 const PIN_TTL: Duration = Duration::from_secs(60);
+/// While a host's lookup fails, its last checked addresses serve this long,
+/// and it is looked up again every `PIN_RETRY`.
+const PIN_KEEP: Duration = Duration::from_secs(600);
+const PIN_RETRY: Duration = Duration::from_secs(10);
+/// How long a request waits for a lookup when it has checked addresses to use
+/// instead; without them it waits as long as for a connection.
+const KEPT_PIN_WAIT: Duration = Duration::from_secs(1);
 const PIN_CACHE_MAX: usize = 256;
 
 /// The handle every upstream reader holds (the mirrors, the explorer-boot
 /// readers, the lambdas' subgraph/RPC/trades readers). One shared pooled
 /// client underneath ([`Outbound::raw`], which peer sync keeps using), plus
 /// the guard that the string check alone cannot give: the host of every
-/// request is resolved through [`resolve_and_pin`] and the connection is
-/// opened to that address (a per-host client built with
-/// `ClientBuilder::resolve`, cached for [`PIN_TTL`]), so a public name that
-/// answers with a private address, or answers differently a moment later, is
-/// never dialled. Redirects are re-issued by hand through the same guard
+/// request is looked up and the connection is opened to the addresses that
+/// lookup returned (a per-host client built with
+/// `ClientBuilder::resolve_to_addrs`, cached for [`PIN_TTL`]), so a public
+/// name that answers with a private address, or answers differently a moment
+/// later, is never dialled: one blocked address refuses the host. A host has
+/// one lookup at a time; while it fails, the addresses checked last serve for
+/// up to [`PIN_KEEP`]. Redirects are re-issued by hand through the same guard
 /// (`max_redirects` hops), never followed blindly.
 ///
 /// Profiles for trusted provider configuration and tests may skip the guard
@@ -783,14 +765,40 @@ pub struct Outbound {
     allow_private: bool,
     #[cfg(feature = "test-support")]
     allow_loopback: bool,
+    lookup: Arc<SystemLookup>,
+    lookups: Arc<Mutex<HashMap<String, Lookup>>>,
     #[cfg(test)]
-    test_pins: Arc<Mutex<HashMap<String, SocketAddr>>>,
+    loopback_is_public: bool,
 }
 
 struct Pinned {
-    addr: SocketAddr,
-    resolved_at: Instant,
+    /// Every address of the lookup, on port 0: the URL's own port, or its
+    /// scheme's, is the one dialled.
+    addrs: Vec<SocketAddr>,
+    checked_at: Instant,
+    next_lookup: Instant,
     client: reqwest::Client,
+}
+
+/// A host's lookup in flight, ending in the client pinned to its addresses.
+type Lookup = Shared<BoxFuture<'static, Result<reqwest::Client, LookupError>>>;
+
+#[derive(Clone, Debug)]
+enum LookupError {
+    Refused(String),
+    Unresolved(String),
+}
+
+/// Takes the host out of the lookups in flight, also when its lookup panics.
+struct LookupEnd<'a> {
+    outbound: &'a Outbound,
+    host: &'a str,
+}
+
+impl Drop for LookupEnd<'_> {
+    fn drop(&mut self) {
+        self.outbound.lookups.lock().remove(self.host);
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -798,6 +806,10 @@ pub enum SendError {
     /// The guard refused the target before any byte left the process.
     #[error("{0}")]
     Refused(String),
+    /// The target's name did not resolve: nothing was sent to it, and a later
+    /// attempt may succeed.
+    #[error("{0}")]
+    Unresolved(String),
     /// Transport or protocol failure; the URL is stripped from the text
     /// (`reqwest::Error::without_url`) so a gateway key in a configured
     /// upstream path never reaches a log line or a status route.
@@ -812,8 +824,13 @@ impl From<reqwest::Error> for SendError {
 }
 
 impl SendError {
+    /// No connection to the target was opened, a failed lookup included.
     pub fn is_connect(&self) -> bool {
-        matches!(self, Self::Http(e) if e.is_connect())
+        match self {
+            Self::Refused(_) => false,
+            Self::Unresolved(_) => true,
+            Self::Http(e) => e.is_connect(),
+        }
     }
 
     pub fn is_timeout(&self) -> bool {
@@ -824,8 +841,8 @@ impl SendError {
         matches!(self, Self::Http(e) if e.is_request())
     }
 
-    /// True for what a retry ladder should retry: a refused or unresolvable
-    /// target is not one of them.
+    /// True for what a retry ladder should retry: a refused target is not one
+    /// of them.
     pub fn is_transient(&self) -> bool {
         self.is_connect() || self.is_timeout() || self.is_request()
     }
@@ -857,8 +874,10 @@ impl Outbound {
             allow_private: false,
             #[cfg(feature = "test-support")]
             allow_loopback: false,
+            lookup: Arc::new(system_lookup),
+            lookups: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
-            test_pins: Arc::new(Mutex::new(HashMap::new())),
+            loopback_is_public: false,
         })
     }
 
@@ -884,13 +903,15 @@ impl Outbound {
         Ok(profile)
     }
 
-    /// Tests only: `host` resolves to `addr` without DNS, so a loopback stub
-    /// can stand in for a public name and the pinning path runs for real.
+    /// Tests only: names are looked up through `lookup` and a loopback address
+    /// counts as public, so a stub can stand in for a public host.
     #[cfg(test)]
-    fn with_test_pin(self, host: &str, addr: SocketAddr) -> Self {
-        self.test_pins
-            .lock()
-            .insert(host.to_ascii_lowercase(), addr);
+    fn with_test_lookup(
+        mut self,
+        lookup: impl Fn(String) -> reqwest::dns::Resolving + Send + Sync + 'static,
+    ) -> Self {
+        self.lookup = Arc::new(lookup);
+        self.loopback_is_public = true;
         self
     }
 
@@ -970,7 +991,7 @@ impl Outbound {
             let client = if self.allow_private {
                 self.direct.clone()
             } else {
-                self.client_for(req.url()).await?
+                self.client_for(&req).await?
             };
             let resp = match req.try_clone() {
                 Some(copy) => client.execute(copy).await?,
@@ -1039,9 +1060,10 @@ impl Outbound {
         unreachable!("the loop returns on its last hop")
     }
 
-    /// The client to dial `url` with: the guard's verdict and the socket come
-    /// from the same lookup. A literal public address needs no pin.
-    async fn client_for(&self, url: &reqwest::Url) -> Result<reqwest::Client, SendError> {
+    /// The client to dial `req`'s host with: the guard's verdict and the
+    /// socket come from the same lookup. A literal public address needs no pin.
+    async fn client_for(&self, req: &reqwest::Request) -> Result<reqwest::Client, SendError> {
+        let url = req.url();
         let Some(host) = url.host_str() else {
             return Err(SendError::Refused("URL has no host".into()));
         };
@@ -1067,29 +1089,88 @@ impl Outbound {
         if bare.parse::<IpAddr>().is_ok() {
             return Ok(self.direct.clone());
         }
-        let key = host.to_ascii_lowercase();
-        if let Some(p) = self.pinned.lock().get(&key)
-            && p.resolved_at.elapsed() < PIN_TTL
-        {
-            return Ok(p.client.clone());
+        if reserved_name(host).is_some() {
+            return Err(SendError::Refused(format!("{host} is a reserved name")));
         }
-        #[cfg(test)]
-        let test_pin = self.test_pins.lock().get(&key).copied();
-        #[cfg(not(test))]
-        let test_pin: Option<SocketAddr> = None;
-        let addr = match test_pin {
-            Some(addr) => addr,
-            None => resolve_and_pin(url).await.ok_or_else(|| {
-                SendError::Refused(format!(
-                    "{host} does not resolve to a public address (or does not resolve)"
-                ))
-            })?,
+        let key = host.to_ascii_lowercase();
+        let mut wait = self.cfg.connect_timeout.unwrap_or(Duration::from_secs(10));
+        if let Some(limit) = req.timeout().or(self.cfg.total_timeout.as_ref()) {
+            wait = wait.min(*limit);
+        }
+        if let Some(p) = self.pinned.lock().get(&key) {
+            if p.next_lookup > Instant::now() {
+                return Ok(p.client.clone());
+            }
+            if p.checked_at.elapsed() < PIN_KEEP {
+                wait = wait.min(KEPT_PIN_WAIT);
+            }
+        }
+        let found = tokio::time::timeout(wait, self.lookup_of(&key)).await;
+        match found.unwrap_or_else(|_| {
+            Err(LookupError::Unresolved(format!(
+                "{host} did not resolve within {wait:?}"
+            )))
+        }) {
+            Ok(client) => Ok(client),
+            Err(LookupError::Refused(why)) => Err(SendError::Refused(why)),
+            Err(LookupError::Unresolved(why)) => {
+                self.kept_client(&key).ok_or(SendError::Unresolved(why))
+            }
+        }
+    }
+
+    /// `host`'s lookup in flight, or a new one. It runs in a task of its own,
+    /// so the requests that stop waiting leave one lookup behind, not one each.
+    fn lookup_of(&self, host: &str) -> Lookup {
+        let mut lookups = self.lookups.lock();
+        if let Some(lookup) = lookups.get(host) {
+            return lookup.clone();
+        }
+        let (outbound, name) = (self.clone(), host.to_owned());
+        let task = tokio::spawn(async move {
+            let _end = LookupEnd {
+                outbound: &outbound,
+                host: &name,
+            };
+            outbound.look_up(&name).await
+        });
+        let lookup = task
+            .map(|done| done.unwrap_or_else(|e| Err(LookupError::Unresolved(e.to_string()))))
+            .boxed()
+            .shared();
+        lookups.insert(host.to_owned(), lookup.clone());
+        lookup
+    }
+
+    /// Looks `host` up and pins a client to every address it answers with. One
+    /// blocked address refuses the host and drops its pin.
+    async fn look_up(&self, host: &str) -> Result<reqwest::Client, LookupError> {
+        let addrs: Vec<SocketAddr> = match (self.lookup)(host.to_owned()).await {
+            Ok(found) => found.map(|a| SocketAddr::new(a.ip(), 0)).collect(),
+            Err(e) => {
+                return Err(LookupError::Unresolved(format!(
+                    "{host} did not resolve: {e}"
+                )));
+            }
         };
+        if addrs.is_empty() {
+            return Err(LookupError::Unresolved(format!(
+                "{host} resolved to no address"
+            )));
+        }
         let mut pinned = self.pinned.lock();
-        if let Some(p) = pinned.get_mut(&key)
-            && p.addr.ip() == addr.ip()
+        if addrs.iter().any(|a| self.blocks(a.ip())) {
+            pinned.remove(host);
+            return Err(LookupError::Refused(format!(
+                "{host} does not resolve to public addresses only"
+            )));
+        }
+        let now = Instant::now();
+        if let Some(p) = pinned.get_mut(host)
+            && p.addrs.len() == addrs.len()
+            && addrs.iter().all(|a| p.addrs.contains(a))
         {
-            p.resolved_at = Instant::now();
+            (p.checked_at, p.next_lookup) = (now, now + PIN_TTL);
             return Ok(p.client.clone());
         }
         let client = HttpClientCfg {
@@ -1097,29 +1178,59 @@ impl Outbound {
             ..(*self.cfg).clone()
         }
         .builder()
-        .resolve(host, addr)
-        .build()?;
+        .resolve_to_addrs(host, &addrs)
+        .build()
+        .map_err(|e| LookupError::Refused(format!("no client for {host}: {e}")))?;
         if pinned.len() >= PIN_CACHE_MAX {
-            pinned.retain(|_, p| p.resolved_at.elapsed() < PIN_TTL);
+            pinned.retain(|_, p| p.next_lookup > now);
             if pinned.len() >= PIN_CACHE_MAX
                 && let Some(oldest) = pinned
                     .iter()
-                    .min_by_key(|(_, p)| p.resolved_at)
+                    .min_by_key(|(_, p)| p.checked_at)
                     .map(|(k, _)| k.clone())
             {
                 pinned.remove(&oldest);
             }
         }
-        tracing::debug!(host, %addr, "pinned an upstream host");
+        tracing::debug!(host, ?addrs, "pinned an upstream host");
         pinned.insert(
-            key,
+            host.to_owned(),
             Pinned {
-                addr,
-                resolved_at: Instant::now(),
+                addrs,
+                checked_at: now,
+                next_lookup: now + PIN_TTL,
                 client: client.clone(),
             },
         );
         Ok(client)
+    }
+
+    /// The client of the addresses checked last, while `PIN_KEEP` lasts, for a
+    /// host whose lookup failed.
+    fn kept_client(&self, host: &str) -> Option<reqwest::Client> {
+        let now = Instant::now();
+        let mut pinned = self.pinned.lock();
+        let p = pinned
+            .get_mut(host)
+            .filter(|p| p.checked_at.elapsed() < PIN_KEEP)?;
+        p.next_lookup = p.next_lookup.max(now + PIN_RETRY);
+        Some(p.client.clone())
+    }
+
+    fn blocks(&self, ip: IpAddr) -> bool {
+        #[cfg(test)]
+        if self.loopback_is_public && ip.is_loopback() {
+            return false;
+        }
+        is_blocked_ip(ip)
+    }
+
+    #[cfg(test)]
+    fn age_pins(&self, by: Duration) {
+        for p in self.pinned.lock().values_mut() {
+            p.checked_at -= by;
+            p.next_lookup -= by;
+        }
     }
 
     #[cfg(test)]
@@ -1437,8 +1548,9 @@ mod tests {
             "http://catalyst-test.invalid/",
             "https://catalyst-test.localhost/",
         ] {
-            let parsed = reqwest::Url::parse(url).unwrap();
-            assert!(resolve_and_pin(&parsed).await.is_none(), "{url}");
+            let out = strict([192, 0, 2, 1].into());
+            let err = out.get(url).send().await.unwrap_err();
+            assert!(matches!(err, SendError::Refused(_)), "{url}: {err}");
         }
     }
 
@@ -1704,42 +1816,6 @@ mod tests {
     fn surrounding_whitespace_is_trimmed_not_rejected() {
         assert!(is_safe_http_url("  https://decentraland.org/  "));
         assert!(is_safe_http_url("\n\thttps://decentraland.org/\r\n"));
-    }
-
-    #[tokio::test]
-    async fn pinning_rejects_literal_private_addresses() {
-        for url in [
-            "http://127.0.0.1/x",
-            "http://169.254.169.254/latest/",
-            "http://[::1]/x",
-            "http://[::ffff:10.0.0.1]/x",
-            "http://router/x",
-            "http://svc.internal/x",
-        ] {
-            let parsed = reqwest::Url::parse(url).unwrap();
-            assert!(
-                resolve_and_pin(&parsed).await.is_none(),
-                "{url} must not be pinned"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn pinning_accepts_a_public_literal_and_keeps_the_port() {
-        let parsed = reqwest::Url::parse("http://8.8.8.8:8080/x").unwrap();
-        let pinned = resolve_and_pin(&parsed).await.expect("public literal pins");
-        assert_eq!(pinned, "8.8.8.8:8080".parse::<SocketAddr>().unwrap());
-
-        let parsed = reqwest::Url::parse("https://8.8.4.4/x").unwrap();
-        let pinned = resolve_and_pin(&parsed).await.expect("public literal pins");
-        assert_eq!(pinned.port(), 443, "https must pin the default port");
-    }
-
-    #[tokio::test]
-    async fn pinning_accepts_a_public_ipv6_literal() {
-        let parsed = reqwest::Url::parse("http://[2600::1]:81/x").unwrap();
-        let pinned = resolve_and_pin(&parsed).await.expect("public literal pins");
-        assert_eq!(pinned, "[2600::1]:81".parse::<SocketAddr>().unwrap());
     }
 
     /// A loopback stub standing in for public names: `/ok` answers, the
@@ -2023,7 +2099,7 @@ mod tests {
             }
         });
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let http = strict(address);
+        let http = strict(address.ip());
         let response = http
             .post(format!(
                 "http://public.example.test:{}/jump/307/1",
@@ -2045,11 +2121,147 @@ mod tests {
         server.abort();
     }
 
-    fn strict(addr: SocketAddr) -> Outbound {
-        Outbound::new(HttpClientCfg::default().following_redirects(2))
-            .unwrap()
-            .with_test_pin("public.example.test", addr)
-            .with_test_pin("other.example.test", addr)
+    /// What the names resolve to, and how often they were looked up.
+    #[derive(Default)]
+    struct Names {
+        answer: Mutex<Vec<IpAddr>>,
+        /// Set, a lookup waits until it is notified.
+        held: Mutex<Option<Arc<tokio::sync::Notify>>>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Names {
+        fn answering<const N: usize>(ips: [IpAddr; N]) -> Arc<Self> {
+            let names = Arc::new(Self::default());
+            names.answer(ips);
+            names
+        }
+
+        /// No address is a failed lookup.
+        fn answer<const N: usize>(&self, ips: [IpAddr; N]) {
+            *self.answer.lock() = ips.to_vec();
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn outbound(self: &Arc<Self>, cfg: HttpClientCfg) -> Outbound {
+            let names = self.clone();
+            Outbound::new(cfg).unwrap().with_test_lookup(move |_| {
+                let names = names.clone();
+                Box::pin(async move {
+                    names
+                        .asked
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let held = names.held.lock().clone();
+                    if let Some(held) = held {
+                        held.notified().await;
+                    }
+                    let ips = names.answer.lock().clone();
+                    if ips.is_empty() {
+                        return Err("the resolver does not answer".into());
+                    }
+                    let addrs = ips.into_iter().map(|ip| SocketAddr::new(ip, 0));
+                    Ok(Box::new(addrs) as reqwest::dns::Addrs)
+                })
+            })
+        }
+    }
+
+    const V4: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    const V6: IpAddr = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+    const PRIVATE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1));
+
+    fn strict(ip: IpAddr) -> Outbound {
+        Names::answering([ip]).outbound(HttpClientCfg::default().following_redirects(2))
+    }
+
+    /// The status of `/ok` on the stub, asked by name.
+    async fn ok_of(out: &Outbound, stub: SocketAddr) -> Result<u16, SendError> {
+        let url = format!("http://public.example.test:{}/ok", stub.port());
+        out.get(url).send().await.map(|r| r.status().as_u16())
+    }
+
+    #[tokio::test]
+    async fn every_checked_address_of_a_name_is_dialled() {
+        let stub = redirect_stub().await;
+        // The stub listens on the second address alone.
+        let out = Names::answering([V6, V4]).outbound(HttpClientCfg::default());
+        assert_eq!(ok_of(&out, stub).await.unwrap(), 200);
+    }
+
+    #[tokio::test]
+    async fn one_blocked_address_refuses_the_name() {
+        let stub = redirect_stub().await;
+        let out = Names::answering([V4, PRIVATE]).outbound(HttpClientCfg::default());
+        let err = ok_of(&out, stub).await.unwrap_err();
+        assert!(matches!(err, SendError::Refused(_)), "{err}");
+        assert!(out.pinned_hosts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_name_that_does_not_resolve_is_worth_another_attempt() {
+        let stub = redirect_stub().await;
+        let names = Names::answering([]);
+        let out = names.outbound(HttpClientCfg::default());
+        let err = ok_of(&out, stub).await.unwrap_err();
+        assert!(err.is_transient(), "{err}");
+        assert!(err.is_connect() && !err.is_timeout(), "nothing was sent");
+        names.answer([V4]);
+        assert_eq!(ok_of(&out, stub).await.unwrap(), 200);
+    }
+
+    #[tokio::test]
+    async fn a_host_has_one_lookup_at_a_time_and_no_request_outwaits_it() {
+        let stub = redirect_stub().await;
+        let names = Names::answering([V4]);
+        let release = Arc::new(tokio::sync::Notify::new());
+        *names.held.lock() = Some(release.clone());
+        let cfg = HttpClientCfg::default().with_connect_timeout(Duration::from_millis(500));
+        let out = names.outbound(cfg);
+        for _ in 0..2 {
+            let given_up = tokio::time::timeout(Duration::from_secs(5), ok_of(&out, stub));
+            let err = given_up.await.expect("a bounded wait").unwrap_err();
+            assert!(err.is_transient(), "{err}");
+        }
+        let waiting = futures::future::join_all((0..4).map(|_| ok_of(&out, stub)));
+        let (answers, ()) = tokio::join!(waiting, async { release.notify_one() });
+        assert_eq!(
+            answers.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+            [200; 4]
+        );
+        assert_eq!(names.asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_addresses_checked_last_serve_while_the_lookup_fails() {
+        let stub = redirect_stub().await;
+        let names = Names::answering([V4]);
+        let out = names.outbound(HttpClientCfg::default());
+        assert_eq!(ok_of(&out, stub).await.unwrap(), 200);
+        names.answer([]);
+        out.age_pins(PIN_TTL);
+        for _ in 0..2 {
+            assert_eq!(ok_of(&out, stub).await.unwrap(), 200);
+        }
+        assert_eq!(names.asked(), 2, "the name is not asked on every request");
+        out.age_pins(PIN_KEEP);
+        assert!(ok_of(&out, stub).await.unwrap_err().is_transient());
+    }
+
+    #[tokio::test]
+    async fn a_blocked_answer_ends_the_use_of_the_addresses_before_it() {
+        let stub = redirect_stub().await;
+        let names = Names::answering([V4]);
+        let out = names.outbound(HttpClientCfg::default());
+        assert_eq!(ok_of(&out, stub).await.unwrap(), 200);
+        names.answer([PRIVATE]);
+        out.age_pins(PIN_TTL);
+        let err = ok_of(&out, stub).await.unwrap_err();
+        assert!(matches!(err, SendError::Refused(_)), "{err}");
+        names.answer([]);
+        assert!(ok_of(&out, stub).await.is_err());
     }
 
     #[tokio::test]
@@ -2057,7 +2269,10 @@ mod tests {
         let out = Outbound::new(HttpClientCfg::default()).unwrap();
         for url in [
             "http://127.0.0.1:9/x",
+            "http://[::1]/x",
+            "http://[::ffff:10.0.0.1]/x",
             "http://router/x",
+            "http://svc.internal/x",
             "https://169.254.169.254/latest/",
             "ftp://example.com/",
         ] {
@@ -2071,7 +2286,7 @@ mod tests {
     #[tokio::test]
     async fn a_pinned_public_name_is_dialled_at_its_pinned_address() {
         let addr = redirect_stub().await;
-        let out = strict(addr);
+        let out = strict(addr.ip());
         let resp = out
             .get(format!("http://public.example.test:{}/ok", addr.port()))
             .send()
@@ -2091,7 +2306,7 @@ mod tests {
     #[tokio::test]
     async fn a_redirect_to_a_private_address_is_refused_and_not_followed() {
         let addr = redirect_stub().await;
-        let out = strict(addr);
+        let out = strict(addr.ip());
         let err = out
             .get(format!(
                 "http://public.example.test:{}/to-private",
@@ -2115,7 +2330,7 @@ mod tests {
     #[tokio::test]
     async fn a_redirect_to_another_public_name_is_followed_through_the_guard() {
         let addr = redirect_stub().await;
-        let out = strict(addr);
+        let out = strict(addr.ip());
         let resp = out
             .get(format!(
                 "http://public.example.test:{}/to-public",
@@ -2136,7 +2351,7 @@ mod tests {
     #[tokio::test]
     async fn redirects_stop_at_the_hop_limit_with_the_last_answer() {
         let addr = redirect_stub().await;
-        let out = strict(addr);
+        let out = strict(addr.ip());
         let resp = out
             .get(format!(
                 "http://public.example.test:{}/to-self",
