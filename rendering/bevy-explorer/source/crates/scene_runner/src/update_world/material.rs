@@ -563,6 +563,11 @@ impl TextureResolver<'_, '_> {
 #[derive(Component)]
 pub struct MeshMaterial3dLoading(Handle<SceneMaterial>);
 
+/// On a scene's root: a texture of one of its materials failed to load and was taken off the
+/// material, which no longer shows it had one.
+#[derive(Component)]
+pub struct MaterialTextureFailed;
+
 /// explicit shadow casting (from a gltf node modifier), takes precedence over the material's setting
 #[derive(Component)]
 pub struct ShadowCasterOverride(pub bool);
@@ -1008,11 +1013,12 @@ fn update_loading_materials(
     mut q: Query<(
         Entity,
         &MeshMaterial3dLoading,
+        &ContainerEntity,
         Option<&mut AvatarMaterialSource>,
     )>,
     mut profiles: ProfileManager,
 ) {
-    for (entity, loading, mut avatars) in q.iter_mut() {
+    for (entity, loading, container, mut avatars) in q.iter_mut() {
         let h_mat = loading.0.id();
         let Some(mat) = mats.get(h_mat) else {
             continue;
@@ -1073,6 +1079,9 @@ fn update_loading_materials(
                         warn!("{:?} removing missing texture {:?}", h_mat, path);
                         report_failed_face(&mut profiles, avatars.as_deref(), path.as_ref());
                         *item = None;
+                        if let Ok(mut root) = commands.get_entity(container.root) {
+                            root.try_insert(MaterialTextureFailed);
+                        }
                     }
                 }
                 // the alpha texture stays on the material, as it does on one with no avatar

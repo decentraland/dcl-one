@@ -631,7 +631,10 @@ fn a_face_image_that_fails_to_load_is_reported_and_the_material_made_without_it(
         .world_mut()
         .spawn((container(root), avatar_material(OWNER)))
         .id();
+    assert!(app.world().get::<MaterialTextureFailed>(root).is_none());
     until_the_face_waits(&mut app, OWNER);
+    // the material no longer shows it had a texture, so the scene's root does
+    assert!(app.world().get::<MaterialTextureFailed>(root).is_some());
 
     // so the material is made again as one of a profile without a face, which the end of
     // the wait makes stale

@@ -8,6 +8,7 @@ use std::{
 };
 
 use bevy::{
+    asset::LoadState,
     diagnostic::FrameCount,
     math::FloatOrd,
     platform::collections::HashMap,
@@ -23,7 +24,7 @@ use common::{
     structs::{AppConfig, CurrentRealm, DebugInfo, PrimaryUser, SceneImposterBake},
 };
 use dcl_imposter_tiles::scene_key;
-use ipfs::IpfsAssetServer;
+use ipfs::{cache_heal::names_repairable_extension, IpfsAssetServer};
 use scene_material::{BoundRegion, SceneBounds, SceneMaterial};
 
 use scene_runner::{
@@ -31,7 +32,10 @@ use scene_runner::{
         CurrentImposterScene, LiveScenes, PointerResult, ScenePointers, PARCEL_SIZE,
     },
     renderer_context::RendererSceneContext,
-    update_world::gltf_container::{GltfDefinition, GltfProcessed},
+    update_world::{
+        gltf_container::{GltfAssetFailed, GltfDefinition, GltfHandle, GltfProcessed},
+        material::{MaterialTextureFailed, MeshMaterial3dLoading},
+    },
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
 
@@ -121,7 +125,9 @@ fn make_scene_oven(
     mat_handles: Query<&MeshMaterial3d<SceneMaterial>>,
     materials: Res<Assets<SceneMaterial>>,
     asset_server: Res<AssetServer>,
-    gltf_state: Query<(Has<GltfDefinition>, Option<&GltfProcessed>)>,
+    gltf_state: Query<ModelState>,
+    material_loading: Query<(), With<MeshMaterial3dLoading>>,
+    texture_failed: Query<(), With<MaterialTextureFailed>>,
 ) {
     if !baking.is_empty() {
         return;
@@ -168,12 +174,16 @@ fn make_scene_oven(
         // scene, never arm the `spawning_forever` escape hatch — otherwise a
         // slow CDN response (or a large mesh) over ~30s of frames would
         // cause us to bake without it. "Pending" here means the texture is
-        // still in `Loading`/`NotLoaded` or a `GltfDefinition` hasn't been
-        // matched by a `GltfProcessed` yet. `Failed` assets *do* let the
+        // still in `Loading`/`NotLoaded`, a material isn't on its mesh yet for
+        // one that is, or a `GltfDefinition` hasn't been matched by a
+        // `GltfProcessed` yet. `Failed` assets *do* let the
         // timeout arm — we don't want a permanently-broken asset to block
         // the bake forever.
         let any_pending_asset = children.iter_descendants(*entity).any(|child| {
-            if let Ok((true, None)) = gltf_state.get(child) {
+            if material_loading.contains(child) {
+                return true;
+            }
+            if let Ok((true, None, ..)) = gltf_state.get(child) {
                 return true;
             }
             let Ok(h_mat) = mat_handles.get(child) else {
@@ -182,19 +192,10 @@ fn make_scene_oven(
             let Some(mat) = materials.get(h_mat.id()) else {
                 return false;
             };
-            [
-                &mat.base.base_color_texture,
-                &mat.base.normal_map_texture,
-                &mat.base.metallic_roughness_texture,
-                &mat.base.emissive_texture,
-                &mat.extension.alpha_texture,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|h| {
+            textures(mat).any(|h| {
                 matches!(
                     asset_server.load_state(h.id()),
-                    bevy::asset::LoadState::Loading | bevy::asset::LoadState::NotLoaded
+                    LoadState::Loading | LoadState::NotLoaded
                 )
             })
         });
@@ -214,11 +215,22 @@ fn make_scene_oven(
         // wait for gltf containers to finish loading (a `GltfDefinition`
         // without a matching `GltfProcessed` is still being instantiated;
         // its meshes/materials aren't in the world yet, so the texture
-        // check below would pass vacuously while the scene is incomplete)
+        // check below would pass vacuously while the scene is incomplete), for
+        // models that failed to load but may yet be repaired, and for materials
+        // to be put on their meshes
         if !spawning_forever {
             for child in children.iter_descendants(*entity) {
-                if let Ok((true, None)) = gltf_state.get(child) {
+                if material_loading.contains(child) {
                     return;
+                }
+                match gltf_state.get(child) {
+                    Ok((true, None, ..)) => return,
+                    Ok((true, _, Some(handle), true))
+                        if may_be_repaired(&asset_server.load_state(handle.id())) =>
+                    {
+                        return
+                    }
+                    _ => (),
                 }
             }
         }
@@ -230,20 +242,8 @@ fn make_scene_oven(
                     let Some(mat) = materials.get(h_mat.id()) else {
                         return;
                     };
-                    for h_texture in [
-                        &mat.base.base_color_texture,
-                        &mat.base.normal_map_texture,
-                        &mat.base.metallic_roughness_texture,
-                        &mat.base.emissive_texture,
-                        &mat.extension.alpha_texture,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        if matches!(
-                            asset_server.load_state(h_texture.id()),
-                            bevy::asset::LoadState::Loading
-                        ) {
+                    for h_texture in textures(mat) {
+                        if matches!(asset_server.load_state(h_texture.id()), LoadState::Loading) {
                             return;
                         }
                     }
@@ -313,6 +313,7 @@ fn make_scene_oven(
                         *entity,
                         &children,
                         &gltf_state,
+                        &texture_failed,
                         &mat_handles,
                         &materials,
                         &asset_server,
@@ -323,21 +324,54 @@ fn make_scene_oven(
     }
 }
 
+/// A model of a scene: whether it is one, what it became, its asset and whether that failed.
+type ModelState = (
+    Has<GltfDefinition>,
+    Option<&'static GltfProcessed>,
+    Option<&'static GltfHandle>,
+    Has<GltfAssetFailed>,
+);
+
+/// Whether a model marked as failed, whose asset is now in `state`, may yet load: its geometry is
+/// being decoded, or was and the asset is loading again (`image_processing`). One that can't be
+/// decoded stays so, until the bake stops waiting.
+fn may_be_repaired(state: &LoadState) -> bool {
+    match state {
+        LoadState::Failed(error) => names_repairable_extension(&error.to_string()),
+        _ => true,
+    }
+}
+
+/// The textures a bake waits for.
+fn textures(mat: &SceneMaterial) -> impl Iterator<Item = &Handle<Image>> {
+    [
+        &mat.base.base_color_texture,
+        &mat.base.normal_map_texture,
+        &mat.base.metallic_roughness_texture,
+        &mat.base.emissive_texture,
+        &mat.extension.alpha_texture,
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// Whether a model or texture of the scene failed to load: the bake lacks it, so the scene is
 /// marked degraded, as the satellite capture marks a failed image or model.
 fn failed_asset(
     scene: Entity,
     children: &Query<&Children>,
-    gltf_state: &Query<(Has<GltfDefinition>, Option<&GltfProcessed>)>,
+    gltf_state: &Query<ModelState>,
+    texture_failed: &Query<(), With<MaterialTextureFailed>>,
     mat_handles: &Query<&MeshMaterial3d<SceneMaterial>>,
     materials: &Assets<SceneMaterial>,
     asset_server: &AssetServer,
 ) -> bool {
+    if texture_failed.contains(scene) {
+        return true;
+    }
     children.iter_descendants(scene).any(|child| {
-        if let Ok((true, Some(processed))) = gltf_state.get(child) {
-            if processed.instance_id.is_none() {
-                return true;
-            }
+        if let Ok((true, .., true)) = gltf_state.get(child) {
+            return true;
         }
         let Some(mat) = mat_handles
             .get(child)
@@ -346,16 +380,7 @@ fn failed_asset(
         else {
             return false;
         };
-        [
-            &mat.base.base_color_texture,
-            &mat.base.normal_map_texture,
-            &mat.base.metallic_roughness_texture,
-            &mat.base.emissive_texture,
-            &mat.extension.alpha_texture,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|h| asset_server.load_state(h.id()).is_failed())
+        textures(mat).any(|h| asset_server.load_state(h.id()).is_failed())
     })
 }
 
@@ -1338,29 +1363,46 @@ fn output_progress(
 
 #[cfg(test)]
 mod test {
-    /// A model that failed to load marks the scene degraded; one still loading, or none, doesn't.
+    /// A model that failed to load, or a texture taken off a material, marks the scene degraded; a
+    /// model with nothing to show, one still loading, or none, doesn't.
     #[test]
-    fn a_failed_model_marks_the_scene_degraded() {
-        use super::failed_asset;
+    fn a_failed_model_or_texture_marks_the_scene_degraded() {
+        use super::{failed_asset, MaterialTextureFailed, ModelState};
         use bevy::{ecs::system::RunSystemOnce, prelude::*};
         use dcl_component::proto_components::sdk::components::PbGltfContainer;
         use scene_material::SceneMaterial;
-        use scene_runner::update_world::gltf_container::{GltfDefinition, GltfProcessed};
+        use scene_runner::update_world::gltf_container::{
+            GltfAssetFailed, GltfDefinition, GltfProcessed,
+        };
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<SceneMaterial>();
         let world = app.world_mut();
         let model = || GltfDefinition::from(PbGltfContainer::default());
-        let failed = world.spawn((model(), GltfProcessed::default())).id();
+        let failed = world
+            .spawn((model(), GltfProcessed::default(), GltfAssetFailed))
+            .id();
+        let no_scene = world.spawn((model(), GltfProcessed::default())).id();
         let loading = world.spawn(model()).id();
         let empty = world.spawn_empty().id();
-        for (child, degraded) in [(failed, true), (loading, false), (empty, false)] {
+        let untextured = world.spawn_empty().id();
+        for (child, texture, degraded) in [
+            (failed, false, true),
+            (untextured, true, true),
+            (no_scene, false, false),
+            (loading, false, false),
+            (empty, false, false),
+        ] {
             let scene = world.spawn_empty().add_children(&[child]).id();
+            if texture {
+                world.entity_mut(scene).insert(MaterialTextureFailed);
+            }
             let marked = world
                 .run_system_once(
                     move |children: Query<&Children>,
-                          gltf_state: Query<(Has<GltfDefinition>, Option<&GltfProcessed>)>,
+                          gltf_state: Query<ModelState>,
+                          texture_failed: Query<(), With<MaterialTextureFailed>>,
                           mat_handles: Query<&MeshMaterial3d<SceneMaterial>>,
                           materials: Res<Assets<SceneMaterial>>,
                           asset_server: Res<AssetServer>| {
@@ -1368,6 +1410,7 @@ mod test {
                             scene,
                             &children,
                             &gltf_state,
+                            &texture_failed,
                             &mat_handles,
                             &materials,
                             &asset_server,

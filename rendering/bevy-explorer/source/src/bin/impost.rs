@@ -196,11 +196,13 @@ fn main() -> AppExit {
         comms::LocalSceneCommsPlugin,
     );
     // the scene runtime's systems need the collectibles, and those the audio assets; tweens place
-    // what a scene moves with them, as the client's own bakes do
+    // what a scene moves with them, as the client's own bakes do; image processing decodes the
+    // models and textures the loaders can't
     app.add_plugins((
         bevy_kira_audio::AudioPlugin,
         collectibles::CollectiblesPlugin,
         tween::TweenPlugin,
+        image_processing::ImageProcessingPlugin,
     ));
     app.world_mut()
         .resource_mut::<SceneLoadDistance>()

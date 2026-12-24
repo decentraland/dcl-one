@@ -80,7 +80,7 @@ fn tag_new_tiles(
         if debug.0 {
             material.0 = tinted.get(&own, color, &mut materials);
         }
-        commands.entity(entity).insert(TileDebugColor {
+        commands.entity(entity).try_insert(TileDebugColor {
             color,
             material: own,
         });
