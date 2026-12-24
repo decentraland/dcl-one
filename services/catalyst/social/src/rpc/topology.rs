@@ -65,8 +65,13 @@ where
     // Whose current status may have reached only some recipients, or none.
     let mut incomplete = BTreeSet::<String>::new();
     let mut progress = BTreeMap::<String, ConnectivityCursor>::new();
+    // The status whose last page answered `Retry`: it waits until every other wallet had
+    // its turn.
+    let mut failed = BTreeMap::<String, bool>::new();
     loop {
         let (snapshot, left) = topology.take_changes();
+        // A wallet whose status changed since is not behind the others.
+        failed.retain(|wallet, online| snapshot.wallets.contains(wallet) == *online);
         // A first list read while a wallet was away, or before it left, may differ from its
         // status now, so that status goes to everyone again, from the first page.
         for wallet in left {
@@ -79,6 +84,7 @@ where
         shown.extend(new);
         let offline: Vec<_> = shown
             .difference(&snapshot.wallets)
+            .filter(|wallet| !failed.contains_key(*wallet))
             .take(FANOUT_CONCURRENCY)
             .cloned()
             .collect();
@@ -89,7 +95,7 @@ where
             snapshot
                 .wallets
                 .iter()
-                .filter(|wallet| incomplete.contains(*wallet))
+                .filter(|wallet| incomplete.contains(*wallet) && !failed.contains_key(*wallet))
                 .take(FANOUT_CONCURRENCY)
                 .cloned()
                 .collect::<Vec<_>>()
@@ -100,6 +106,10 @@ where
         // Hold no snapshot across waits: it is a copy, and the next loop takes a fresh one.
         drop(snapshot);
         if batch.is_empty() {
+            if !failed.is_empty() {
+                failed.clear();
+                continue;
+            }
             tokio::select! {
                 result = changes.changed() => { if result.is_err() { return; } }
                 _ = async { match expiry {
@@ -128,7 +138,11 @@ where
         let mut advanced = false;
         let mut next_progress = Vec::new();
         while let Some((wallet, cursor, outcome)) = results.next().await {
-            advanced |= outcome != FanOut::Retry;
+            if outcome == FanOut::Retry {
+                failed.insert(wallet.clone(), online);
+            } else {
+                advanced = true;
+            }
             if outcome == FanOut::Done {
                 incomplete.remove(&wallet);
                 if !online {
@@ -143,11 +157,13 @@ where
         if advanced {
             retry = std::time::Duration::from_millis(250);
         } else {
-            // No tight loop while SQL/profile operations are failing. Latest receipt is
-            // one watch slot, and effective predicates still expire independently.
+            // No tight loop while SQL/profile operations are failing. A change ends the wait
+            // early, but not its first half: on a busy server there is always one.
+            let until = tokio::time::Instant::now() + retry;
+            tokio::time::sleep(retry / 2).await;
             tokio::select! {
                 _ = changes.changed() => {}
-                _ = tokio::time::sleep(retry) => {}
+                _ = tokio::time::sleep_until(until) => {}
             }
             retry = retry
                 .saturating_mul(2)
@@ -370,6 +386,117 @@ mod tests {
         present(&topology, &[format!("0x{:040x}", 7)]);
         settle().await;
         assert_eq!(*pages.lock().unwrap(), [0, 1, 2], "no time has passed");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wallets_that_keep_failing_let_every_other_status_through() {
+        // Fewer than a batch, a whole batch, and more than one.
+        for failing in [1, FANOUT_CONCURRENCY, FANOUT_CONCURRENCY + 2] {
+            let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+            let wallets: Vec<_> = (0..failing + 2).map(|n| format!("0x{n:040x}")).collect();
+            let (leaver, newcomer) = (wallets[failing].clone(), wallets[failing + 1].clone());
+            let stuck = Arc::new(Mutex::new(BTreeSet::from_iter(
+                wallets[..failing].iter().cloned(),
+            )));
+            let offline_or_new = Arc::new(Mutex::new(Vec::new()));
+            let task = {
+                let (topology, stuck) = (topology.clone(), stuck.clone());
+                let (sent, newcomer) = (offline_or_new.clone(), newcomer.clone());
+                tokio::spawn(async move {
+                    run_notifications(&topology, |wallet, online, _, cursor| {
+                        let outcome = if !online && stuck.lock().unwrap().contains(&wallet) {
+                            FanOut::Retry
+                        } else {
+                            if !online || wallet == newcomer {
+                                sent.lock().unwrap().push((wallet, online));
+                            }
+                            FanOut::Done
+                        };
+                        async move { (cursor, outcome) }
+                    })
+                    .await;
+                })
+            };
+            present(&topology, &wallets[..=failing]);
+            settle().await;
+            present(&topology, std::slice::from_ref(&newcomer));
+            for _ in 0..4 {
+                settle().await;
+                tokio::time::advance(std::time::Duration::from_secs(5)).await;
+            }
+            assert_eq!(
+                *offline_or_new.lock().unwrap(),
+                [(leaver, false), (newcomer, true)],
+                "{failing} wallets keep failing"
+            );
+            let recovered = std::mem::take(&mut *stuck.lock().unwrap());
+            settle().await;
+            let told: BTreeSet<_> = offline_or_new.lock().unwrap().drain(2..).collect();
+            assert_eq!(told, recovered.into_iter().map(|w| (w, false)).collect());
+            task.abort();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_status_that_changed_during_its_page_keeps_its_turn() {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+        let wallets: Vec<_> = (0..12).map(|n| format!("0x{n:040x}")).collect();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let task = {
+            let (topology, sent, wallets) = (topology.clone(), sent.clone(), wallets.clone());
+            tokio::spawn(async move {
+                run_notifications(&topology, |wallet, online, generation, cursor| {
+                    // The first wallet leaves while its first page is on its way.
+                    if online && wallet == wallets[0] {
+                        present(&topology, &wallets[1..]);
+                    }
+                    let told = topology.deliver_if_current(generation, &wallet, online, || {
+                        sent.lock().unwrap().push((wallet.clone(), online));
+                    });
+                    let outcome = if told { FanOut::Done } else { FanOut::Retry };
+                    async move { (cursor, outcome) }
+                })
+                .await;
+            })
+        };
+        present(&topology, &wallets);
+        settle().await;
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), wallets.len());
+        let offline = (wallets[0].clone(), false);
+        assert_eq!(sent[FANOUT_CONCURRENCY - 1], offline, "{sent:?}");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changes_do_not_end_the_first_half_of_the_wait_after_a_failure() {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+        let rounds = Arc::new(Mutex::new(Vec::new()));
+        let task = {
+            let (topology, rounds) = (topology.clone(), rounds.clone());
+            tokio::spawn(async move {
+                let start = tokio::time::Instant::now();
+                run_notifications(&topology, |_, _, _, cursor| {
+                    rounds.lock().unwrap().push(start.elapsed().as_millis());
+                    async move { (cursor, FanOut::Retry) }
+                })
+                .await;
+            })
+        };
+        let wallet = format!("0x{:040x}", 7);
+        // The wallets change every 5 ms while every page fails.
+        for n in 0..2_000 {
+            let other = format!("0x{:040x}", 8 + n % 2);
+            present(&topology, &[wallet.clone(), other]);
+            settle().await;
+            tokio::time::advance(std::time::Duration::from_millis(5)).await;
+        }
+        settle().await;
+        let mut rounds = rounds.lock().unwrap().clone();
+        rounds.dedup();
+        let waits: Vec<_> = rounds.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(waits, [125, 250, 500, 1_000, 2_000, 2_500, 2_500]);
         task.abort();
     }
 

@@ -755,6 +755,9 @@ announces an OFFLINE for every wallet its topology held, its ONLINE announced or
 because a first list may have shown it, and an ONLINE again for a wallet that left and
 came back. Each status goes to the wallets subscribed on that replica only; the queries
 take the list of them from a wallet's second page of 256 on.
+A status whose page failed is tried again after every other wallet had its turn.
+After a batch in which all pages failed the worker waits 250 ms, doubled each time up
+to 5 s; a change of the online wallets ends a wait early, but not its first half.
 
 Community START facts are Social-owned rows in
 `social.community_voice_notifications`: the exact case-sensitive raw key, canonical
