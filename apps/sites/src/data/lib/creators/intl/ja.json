@@ -624,9 +624,9 @@
       "materials": "{count, plural, other {マテリアル#個}}",
       "textures": "{count, plural, other {テクスチャ#枚}}",
       "sequences": "{count, plural, other {シーケンス#個}}",
-      "duration": "{count}秒",
+      "duration": "{count, number}秒",
       "frames": "{count}フレーム",
-      "fps": "{count} fps"
+      "fps": "{count, number} fps"
     },
     "cancel": "キャンセル",
     "save": "保存",

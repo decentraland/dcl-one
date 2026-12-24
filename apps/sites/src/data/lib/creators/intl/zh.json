@@ -624,9 +624,9 @@
       "materials": "{count, plural, other {# 个材质}}",
       "textures": "{count, plural, other {# 个贴图}}",
       "sequences": "{count, plural, other {# 个序列}}",
-      "duration": "{count} 秒",
+      "duration": "{count, number} 秒",
       "frames": "{count} 帧",
-      "fps": "{count} fps"
+      "fps": "{count, number} fps"
     },
     "cancel": "取消",
     "save": "保存",

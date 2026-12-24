@@ -624,9 +624,9 @@
       "materials": "{count, plural, other {머티리얼 #개}}",
       "textures": "{count, plural, other {텍스처 #개}}",
       "sequences": "{count, plural, other {시퀀스 #개}}",
-      "duration": "{count}초",
+      "duration": "{count, number}초",
       "frames": "{count}프레임",
-      "fps": "{count} fps"
+      "fps": "{count, number} fps"
     },
     "cancel": "취소",
     "save": "저장",

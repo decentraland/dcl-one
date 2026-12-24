@@ -624,9 +624,9 @@
       "materials": "{count, plural, one {# Material} other {# Materials}}",
       "textures": "{count, plural, one {# Texture} other {# Textures}}",
       "sequences": "{count, plural, one {# sequence} other {# sequences}}",
-      "duration": "{count} seconds",
+      "duration": "{count, number} seconds",
       "frames": "{count} frames",
-      "fps": "{count} fps"
+      "fps": "{count, number} fps"
     },
     "cancel": "Cancel",
     "save": "Save",
