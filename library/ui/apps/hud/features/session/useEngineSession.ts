@@ -804,7 +804,7 @@ export interface SkyboxState {
   /** The sky follows the engine's day cycle; the slider is locked while on. Turning it on puts the
    *  sky back at the time the cycle has reached, not at the hour the slider was left on. */
   progressing: boolean
-  /** The scene the player stands in holds the time of day: the menu shows it and changes nothing. */
+  /** The scene the player stands in, or the realm, holds the time of day: the menu shows it and changes nothing. */
   sceneLocked: boolean
   setHours: (hours: number) => void
   setProgressing: (on: boolean) => void
