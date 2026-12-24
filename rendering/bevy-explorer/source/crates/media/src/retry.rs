@@ -93,6 +93,8 @@ pub struct MediaRetryStatus {
     pub gave_up: bool,
     /// The last failure's kind.
     pub last_error: Option<&'static str>,
+    /// The source's server allows no CORS load, so its sound plays unpanned.
+    pub panning_refused: bool,
 }
 
 #[cfg(test)]

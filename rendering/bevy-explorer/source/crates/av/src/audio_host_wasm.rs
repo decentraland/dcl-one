@@ -1,6 +1,6 @@
-//! The page side of web audio for scene audio sources: owns the `AudioContext` and the per-sound
-//! graphs, driven by [`AudioCommand`]s from the engine worker (which has no WebAudio). Runs as a
-//! task on the page's event loop; nothing here may block.
+//! The page side of web audio for scene audio sources: owns the per-sound graphs in the page's
+//! `AudioContext`, driven by [`AudioCommand`]s from the engine worker (which has no WebAudio).
+//! Runs as a task on the page's event loop; nothing here may block.
 
 use bevy::{
     log::{debug, warn},
@@ -11,9 +11,8 @@ use common::util::ReportErr;
 use futures_channel::mpsc::{unbounded, UnboundedSender};
 use futures_lite::StreamExt;
 use once_cell::sync::OnceCell;
-use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    js_sys::Float32Array, AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState,
+    js_sys::Float32Array, AudioBuffer, AudioBufferSourceNode, AudioContext,
     AudioScheduledSourceNode, GainNode,
 };
 
@@ -76,8 +75,7 @@ pub fn audio_host_main() {
     }
 
     wasm_bindgen_futures::spawn_local(async move {
-        let context = AudioContext::new().unwrap();
-        resume_on_gesture(&context);
+        let context = media::html::page_audio_context();
         let mut buffers: HashMap<AssetId<bevy_kira_audio::AudioSource>, AudioBuffer> =
             HashMap::default();
         let mut graphs: HashMap<InstanceId, Graph> = HashMap::default();
@@ -214,26 +212,4 @@ impl Graph {
         let node: &AudioScheduledSourceNode = self.source_node.as_ref();
         node.stop_with_when(now + 0.01).report();
     }
-}
-
-/// Autoplay policy: a context created before the page has had a user gesture starts `suspended`
-/// and stays silent. A sound started before the first gesture (a loop especially) never gets
-/// another `start()`, so resume the context explicitly on page gestures.
-fn resume_on_gesture(context: &AudioContext) {
-    let context = context.clone();
-    media::html::on_page_gesture(move || {
-        if matches!(
-            context.state(),
-            AudioContextState::Running | AudioContextState::Closed
-        ) {
-            return;
-        }
-        if let Ok(promise) = context.resume() {
-            // `resume()` can reject or stay pending without activation; await and drop it so no
-            // unhandled rejection surfaces.
-            wasm_bindgen_futures::spawn_local(async move {
-                let _ = JsFuture::from(promise).await;
-            });
-        }
-    });
 }

@@ -3325,9 +3325,9 @@ impl AudioEmitter {
 }
 
 /// How a positioned sound's gain falls with its distance (metres) to the listener.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Rolloff {
-    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds and streams.
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds and emote sounds.
     #[default]
     Quadratic,
     /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
@@ -3336,6 +3336,12 @@ pub enum Rolloff {
     /// A nearby player's voice: full volume within 3 m, half at 8 m, 3% at 14 m, silent from
     /// 16 m, along a cubic curve through those points (see [`NEARBY_VOICE_CURVE`]).
     NearbyVoice,
+    /// A scene's positioned media: full volume to `min_distance`, then a straight line to silence
+    /// at `max_distance`.
+    Linear {
+        min_distance: f32,
+        max_distance: f32,
+    },
 }
 
 /// One point of [`NEARBY_VOICE_CURVE`]: a distance in metres, the gain there, and the slope (gain
@@ -3382,6 +3388,15 @@ impl Rolloff {
             Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
             Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
             Rolloff::NearbyVoice => Self::nearby_voice(distance),
+            Rolloff::Linear { min_distance, .. } if distance <= min_distance => 1.0,
+            Rolloff::Linear {
+                min_distance,
+                max_distance,
+            } if distance < max_distance => {
+                (max_distance - distance) / (max_distance - min_distance)
+            }
+            // past the maximum, or a distance that is not a number
+            Rolloff::Linear { .. } => 0.0,
         }
     }
 
@@ -4124,6 +4139,37 @@ mod tests {
             assert!(
                 (gain - expected).abs() < 1e-5,
                 "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// Positioned media holds full volume to its minimum distance and falls in a straight line to
+    /// silence at its maximum, which may be no farther than the minimum.
+    #[test]
+    fn a_linear_rolloff_falls_straight_between_its_distances() {
+        for (min_distance, max_distance, distance, expected) in [
+            (10.0, 30.0, 0.0, 1.0),
+            (10.0, 30.0, 10.0, 1.0),
+            (10.0, 30.0, 15.0, 0.75),
+            (10.0, 30.0, 20.0, 0.5),
+            (10.0, 30.0, 30.0, 0.0),
+            (10.0, 30.0, 500.0, 0.0),
+            (0.0, 60.0, 0.0, 1.0),
+            (10.0, 10.0, 10.0, 1.0),
+            (10.0, 10.0, 10.1, 0.0),
+            (30.0, 10.0, 20.0, 1.0),
+            (30.0, 10.0, 31.0, 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+            (10.0, 30.0, f32::NAN, 0.0),
+        ] {
+            let rolloff = Rolloff::Linear {
+                min_distance,
+                max_distance,
+            };
+            let gain = rolloff.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{rolloff:?} at {distance} m: {gain}, expected {expected}"
             );
         }
     }

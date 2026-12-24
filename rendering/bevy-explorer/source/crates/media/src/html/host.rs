@@ -5,7 +5,7 @@
 //! and changes to its [`view`] are reported to the engine.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 
@@ -19,14 +19,18 @@ use futures_lite::StreamExt;
 use js_sys::{Function, Reflect};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AddEventListenerOptions, HtmlMediaElement, HtmlVideoElement, VideoFrame, Worker};
+use web_sys::{
+    AddEventListenerOptions, AudioContext, AudioContextState, ChannelCountMode,
+    ChannelInterpretation, GainNode, HtmlMediaElement, HtmlVideoElement,
+    MediaElementAudioSourceNode, VideoFrame, Worker,
+};
 
 use super::{HOST, HostCommand, HostHandle, MediaEvent, MediaId};
 use crate::{
     AVCommand, first_reopen_delay,
     source_state::{
         ElementObservation, ElementSnapshot, MediaFailureKind, MediaReopenPolicy, MediaSourceCmd,
-        MediaSourceMsg, MediaSourceState, MediaSourceView, init, update, view,
+        MediaSourceMsg, MediaSourceState, MediaSourceView, SoundRoute, init, update, view,
     },
 };
 
@@ -37,6 +41,8 @@ thread_local! {
     static MEDIA: RefCell<HashMap<MediaId, HostMedia>> = RefCell::new(HashMap::default());
     /// The event sender and render worker, set by [`media_host_main`].
     static PAGE: RefCell<Option<(UnboundedSender<MediaEvent>, Worker)>> = const { RefCell::new(None) };
+    /// Every sound the page mixes plays through this context ([`page_audio_context`]).
+    static AUDIO_CONTEXT: OnceCell<AudioContext> = const { OnceCell::new() };
 }
 
 /// Page entry: starts serving media commands, transferring video frames to `render_worker`.
@@ -96,6 +102,9 @@ pub fn media_host_main(render_worker: Worker) {
                             MediaSourceMsg::SceneSeekRequested { position_seconds }
                         }
                         AVCommand::Volume(volume) => MediaSourceMsg::SceneVolumeChanged { volume },
+                        AVCommand::Panning(panning) => {
+                            MediaSourceMsg::ScenePanningChanged { panning }
+                        }
                         // no msg: only `HostCommand::Drop` removes the element
                         AVCommand::Dispose => continue,
                     };
@@ -114,7 +123,7 @@ pub fn media_host_main(render_worker: Worker) {
 /// Registers `on_gesture` on `document` in the capture phase for user gestures (`pointerdown`,
 /// `keydown`, `touchend`), so handlers that call `stopPropagation()` do not hide them. The
 /// listener lives for the page's lifetime.
-pub fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
+fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
@@ -132,6 +141,41 @@ pub fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
             .report();
     }
     callback.forget();
+}
+
+/// The page's audio context, created on first use and resumed on every gesture until it runs.
+///
+/// Autoplay policy: a context created before the page has had a user gesture starts `suspended`
+/// and stays silent. A sound started before the first gesture (a loop especially) never gets
+/// another `start()`, so the context is resumed explicitly.
+pub fn page_audio_context() -> AudioContext {
+    AUDIO_CONTEXT.with(|context| {
+        context
+            .get_or_init(|| {
+                let context = AudioContext::new().unwrap();
+                resume_on_gesture(context.clone());
+                context
+            })
+            .clone()
+    })
+}
+
+fn resume_on_gesture(context: AudioContext) {
+    on_page_gesture(move || {
+        if matches!(
+            context.state(),
+            AudioContextState::Running | AudioContextState::Closed
+        ) {
+            return;
+        }
+        if let Ok(promise) = context.resume() {
+            // `resume()` can reject or stay pending without activation; await and drop it so no
+            // unhandled rejection surfaces.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = JsFuture::from(promise).await;
+            });
+        }
+    });
 }
 
 /// Registers an existing page `<video>` element (e.g. one a livekit track is attached to) as the
@@ -249,6 +293,8 @@ fn execute(cmd: MediaSourceCmd) {
         | MediaSourceCmd::SeekTo { media_id, .. }
         | MediaSourceCmd::SetLooping { media_id, .. }
         | MediaSourceCmd::SetVolume { media_id, .. }
+        | MediaSourceCmd::LoadWithCors { media_id, .. }
+        | MediaSourceCmd::SetPanning { media_id, .. }
         | MediaSourceCmd::ClearScreen { media_id }
         | MediaSourceCmd::ScheduleReopen { media_id, .. } => media_id,
     };
@@ -278,6 +324,10 @@ fn execute(cmd: MediaSourceCmd) {
         } => media.set_current_time(position_seconds),
         MediaSourceCmd::SetLooping { looping, .. } => media.set_loop(looping),
         MediaSourceCmd::SetVolume { volume, .. } => media.set_volume(volume.clamp(0.0, 1.0) as f64),
+        MediaSourceCmd::LoadWithCors { with_cors, .. } => {
+            media.set_cross_origin(with_cors.then_some("anonymous"));
+        }
+        MediaSourceCmd::SetPanning { panning, .. } => set_panning(media_id, panning),
         MediaSourceCmd::ClearScreen { .. } => clear_screen(media_id),
         MediaSourceCmd::ScheduleReopen {
             delay,
@@ -299,6 +349,73 @@ fn execute(cmd: MediaSourceCmd) {
             }
         }
         MediaSourceCmd::None | MediaSourceCmd::Multi(_) => (),
+    }
+}
+
+/// Pans media `id`'s sound, routing it through the page's audio context the first time.
+fn set_panning(id: MediaId, panning: f32) {
+    MEDIA.with(|media| {
+        let Ok(mut media) = media.try_borrow_mut() else {
+            error!("media {id}: panned during another update; dropped");
+            return;
+        };
+        let Some(m) = media.get_mut(&id) else {
+            return;
+        };
+        if m.panner.is_none() {
+            match Panner::new(&page_audio_context(), &m.media) {
+                Ok(panner) => m.panner = Some(panner),
+                Err(e) => {
+                    warn!("media {id}: its sound cannot be panned: {e:?}");
+                    return;
+                }
+            }
+        }
+        if let Some(panner) = &m.panner {
+            panner.set(panning);
+        }
+    });
+}
+
+/// An element's sound through the page's audio context: one gain per output channel, as the
+/// native mixer pans. The element's own volume still applies, before these.
+struct Panner {
+    source: MediaElementAudioSourceNode,
+    left: GainNode,
+    right: GainNode,
+}
+
+impl Panner {
+    fn new(context: &AudioContext, media: &HtmlMediaElement) -> Result<Self, JsValue> {
+        // a mono sound plays on both channels before they are weighed, a stereo one keeps its own
+        let stereo = context.create_gain()?;
+        stereo.set_channel_count(2);
+        stereo.set_channel_count_mode(ChannelCountMode::Explicit);
+        stereo.set_channel_interpretation(ChannelInterpretation::Speakers);
+        let splitter = context.create_channel_splitter_with_number_of_outputs(2)?;
+        let left = context.create_gain()?;
+        let right = context.create_gain()?;
+        let merger = context.create_channel_merger_with_number_of_inputs(2)?;
+        stereo.connect_with_audio_node(&splitter)?;
+        splitter.connect_with_audio_node_and_output(&left, 0)?;
+        splitter.connect_with_audio_node_and_output(&right, 1)?;
+        left.connect_with_audio_node_and_output_and_input(&merger, 0, 0)?;
+        right.connect_with_audio_node_and_output_and_input(&merger, 0, 1)?;
+        merger.connect_with_audio_node(&context.destination())?;
+        // last: from here on the element is heard only through these nodes
+        let source = context.create_media_element_source(media)?;
+        source.connect_with_audio_node(&stereo)?;
+        Ok(Self {
+            source,
+            left,
+            right,
+        })
+    }
+
+    fn set(&self, panning: f32) {
+        let gains = kira::Frame::from_mono(1.0).panned(panning);
+        self.left.gain().set_value(gains.left);
+        self.right.gain().set_value(gains.right);
     }
 }
 
@@ -393,6 +510,8 @@ struct HostMedia {
     /// The view last sent to the engine.
     reported: MediaSourceView,
     play_refusal: PlayRefusal,
+    /// Set by the first panning of a source loaded with CORS.
+    panner: Option<Panner>,
     events: UnboundedSender<MediaEvent>,
     /// The element's event listeners, removed on drop.
     listeners: Vec<(&'static str, Closure<dyn FnMut()>)>,
@@ -433,7 +552,13 @@ impl HostMedia {
             Some(_) => MediaReopenPolicy::Reopen,
             None => MediaReopenPolicy::Never,
         };
-        let (state, cmd) = init(id, reopen_policy);
+        // `video_init` loads a video with CORS from the start
+        let sound_route = if has_video {
+            SoundRoute::Pannable
+        } else {
+            SoundRoute::Direct
+        };
+        let (state, cmd) = init(id, reopen_policy, sound_route);
 
         let mut listeners = Vec::default();
         for event in [
@@ -474,6 +599,7 @@ impl HostMedia {
             reported: view(&state),
             state,
             play_refusal: PlayRefusal::NotRefused,
+            panner: None,
             events: events.clone(),
             listeners,
             frame_closure: Default::default(),
@@ -482,7 +608,7 @@ impl HostMedia {
         };
 
         // only a video's frames are read, which needs a CORS load: an audio stream from a server
-        // without CORS headers still plays
+        // without CORS headers still plays (one that is panned is loaded again with CORS)
         if has_video {
             slf.video_init(id, video, events, render_worker);
         }
@@ -513,6 +639,9 @@ impl HostMedia {
             );
         } else if status.failures > self.reported.retry_status.failures {
             warn!("media {id}: {error}; failure {}", status.failures);
+        }
+        if status.panning_refused && !self.reported.retry_status.panning_refused {
+            info!("media {id}: its server sends no CORS headers; it plays without panning");
         }
         if current.retry_status != self.reported.retry_status {
             let _ = self.events.unbounded_send(MediaEvent::Retry {
@@ -631,6 +760,9 @@ impl Drop for HostMedia {
                 .report();
         }
         let _ = self.media.pause();
+        if let Some(panner) = self.panner.take() {
+            panner.source.disconnect().report();
+        }
         if self.url.is_some() {
             detach(&self.media);
         } else {

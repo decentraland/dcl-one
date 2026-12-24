@@ -105,6 +105,7 @@ pub fn av_sinks<T: AVPlayer>(
         state: state_receiver,
         sent_event: 0.,
         sent_volume: None,
+        sent_panning: None,
         sent_state: VideoState::VsNone,
         #[cfg(feature = "html")]
         retry,
@@ -236,6 +237,7 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
         state: state_receiver,
         sent_event: 0.,
         sent_volume: None,
+        sent_panning: None,
         sent_state: VideoState::VsNone,
         #[cfg(feature = "html")]
         retry,
@@ -259,6 +261,7 @@ mod tests {
             AVCommand::Repeat(true),
             AVCommand::Seek(2.0),
             AVCommand::Volume(0.5),
+            AVCommand::Panning(0.5),
             AVCommand::Dispose,
         ] {
             sinks.send_command(command).unwrap();

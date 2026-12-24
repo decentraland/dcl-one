@@ -651,6 +651,24 @@ describe('Explorer', () => {
     assert.deepEqual(row!.textureSize, [640, 360])
   })
 
+  test('mediaState reads what a spatial player is sent and the distances it fades between', async () => {
+    const fake = new FakeConsole({
+      media_state: JSON.stringify({
+        backend: 'HTML media',
+        players: [
+          { type: 'video', entity: '512', scene: 'plaza', source: 'media/screen.webm', appliedVolume: 0.375, appliedPanning: 1, spatial: { minDistance: 5, maxDistance: 45 }, panningRefused: false },
+          { type: 'audio', entity: '513', scene: 'plaza', source: 'https://example.org/stream', appliedVolume: 0.5, appliedPanning: null, spatial: null, panningRefused: false }
+        ]
+      })
+    })
+    const [video, stream] = (await new Explorer(fake).mediaState()).players
+    assert.equal(video!.appliedVolume, 0.375)
+    assert.equal(video!.appliedPanning, 1)
+    assert.deepEqual(video!.spatial, { minDistance: 5, maxDistance: 45 })
+    assert.equal(stream!.appliedPanning, null)
+    assert.equal(stream!.spatial, null)
+  })
+
   test('mediaState tells an NFT frame\'s engine video from a scene video', async () => {
     const fake = new FakeConsole({
       media_state: JSON.stringify({

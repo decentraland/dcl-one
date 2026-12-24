@@ -10,7 +10,7 @@
 pub mod host;
 pub mod plugin;
 
-pub use host::on_page_gesture;
+pub use host::page_audio_context;
 
 use common::sync::MutexExt;
 use std::sync::{

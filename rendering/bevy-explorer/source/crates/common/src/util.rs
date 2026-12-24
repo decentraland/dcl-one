@@ -448,17 +448,29 @@ pub struct VolumePanning<'w, 's> {
 }
 
 impl VolumePanning<'_, '_> {
-    /// An emitter's distance gain and panning: centred at gain 1 when it is `global` or has no
-    /// position, otherwise its own rolloff to each listener.
+    /// An emitter's distance gain and panning: its own rolloff to each listener, unless it is
+    /// `global`.
     pub fn emitter_volume_and_panning(
         &self,
         emitter: &AudioEmitter,
         transform: Option<&GlobalTransform>,
         layers: Option<&RenderLayers>,
     ) -> (f32, f32) {
-        match (emitter.global, transform) {
-            (false, Some(gt)) => {
-                self.volume_and_panning_with(gt.translation(), layers, emitter.rolloff)
+        let rolloff = (!emitter.global).then_some(emitter.rolloff);
+        self.volume_and_panning(rolloff, transform, layers)
+    }
+
+    /// A sound's distance gain and panning: centred at gain 1 when it has no `rolloff` (it is
+    /// heard the same everywhere) or no position, otherwise its rolloff to each listener.
+    pub fn volume_and_panning(
+        &self,
+        rolloff: Option<Rolloff>,
+        transform: Option<&GlobalTransform>,
+        layers: Option<&RenderLayers>,
+    ) -> (f32, f32) {
+        match (rolloff, transform) {
+            (Some(rolloff), Some(gt)) => {
+                self.volume_and_panning_with(gt.translation(), layers, rolloff)
             }
             _ => (1.0, 0.5),
         }

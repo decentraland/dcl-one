@@ -549,6 +549,25 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Spatial videos and audio streams fade between their own distances.** With `spatial` true, a
+  `VideoPlayer` or `AudioStream` plays at full volume to `spatialMinDistance` (0 m unset), falls
+  in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
+  camera, as in unity-explorer; all three fields apply while it plays. Without it the sound is the
+  same everywhere in the scene. Where the two clients differ:
+  - Unsetting `spatial` turns it off. unity-explorer turns it off only when it is written as
+    false.
+  - A spatial player on an entity without a Transform is heard from its place in the scene, the
+    scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
+  - A stereo sound pans as a balance: each side keeps its own channel, and the farther one fades.
+    unity-explorer narrows a stereo sound to a point first.
+  - Inside half a metre the sound fades to the centre, as every positioned sound here does.
+  - On the web, panning needs the page's audio context, which plays a source loaded without CORS
+    as silence. A video is loaded with CORS from the start. An audio stream is not, so that one
+    from a server without CORS headers is heard: it is loaded again with CORS when it is first
+    spatial, from the same position, and one whose server refuses plays with its distance fade
+    and no panning (`panningRefused` in `/media_state`). Don't load every stream with CORS: those
+    servers' streams would fall silent.
+  - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:
