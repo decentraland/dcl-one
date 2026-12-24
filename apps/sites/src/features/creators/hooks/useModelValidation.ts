@@ -6,6 +6,8 @@ import {
   cachedRun,
   getValidator,
   itemModels,
+  ownMessage,
+  translateResult,
   type ValidationContext,
   type ValidationResult,
   type ValidationSource
@@ -60,10 +62,11 @@ export function modelValidationQuery(
         captureError(error, { flow: 'model_validation' })
         return {
           issues: [
-            { code: 'model', severity: ValidationSeverity.WARNING, message: t('item_editor.validation.check_failed') }
+            { code: 'model', severity: ValidationSeverity.WARNING, ...ownMessage('item_editor.validation.check_failed') }
           ]
         }
       }),
+    select: result => translateResult(result, t),
     enabled: source !== null,
     staleTime: Infinity,
     retry: false

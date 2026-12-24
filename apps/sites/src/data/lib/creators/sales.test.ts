@@ -125,8 +125,8 @@ describe('price and date helpers', () => {
   it('converts whole credits to USD wei at ten cents a credit', () => {
     expect(creditsToUsdWei(1)).toBe('100000000000000000')
     expect(creditsToUsdWei(50)).toBe('5000000000000000000')
-    expect(formatCreditsAsUsd(50)).toBe('$5.00')
-    expect(formatCreditsAsUsd(1)).toBe('$0.10')
+    expect(formatCreditsAsUsd(50, 'en')).toBe('$5.00')
+    expect(formatCreditsAsUsd(1, 'en')).toBe('$0.10')
     expect(() => creditsToUsdWei(1.5)).toThrow(expect.objectContaining({ reason: 'generic' }))
   })
 
@@ -159,8 +159,8 @@ describe('price and date helpers', () => {
   })
 
   it('estimates the USD value of a MANA amount at a USD-wei-per-MANA rate', () => {
-    expect(formatManaAsUsd(10n ** 18n, 300_000_000_000_000_000n)).toBe('$0.30')
-    expect(formatManaAsUsd(2_500_000_000_000_000_000n, 300_000_000_000_000_000n)).toBe('$0.75')
+    expect(formatManaAsUsd(10n ** 18n, 300_000_000_000_000_000n, 'en')).toBe('$0.30')
+    expect(formatManaAsUsd(2_500_000_000_000_000_000n, 300_000_000_000_000_000n, 'en')).toBe('$0.75')
   })
 
   it('compares a new price against the listing it replaces', () => {

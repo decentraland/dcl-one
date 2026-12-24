@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useTranslation } from '@/data/lib/creators/intl'
+import { useIntl, useTranslation } from '@/data/lib/creators/intl'
 import { useFeatureFlag } from '../../../hooks/useFeatureFlag'
 import { useManaUsdRate } from '../../../hooks/useSales'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
@@ -44,6 +44,7 @@ const ONE_MANA = 10n ** 18n
  */
 export function PriceField({ label, values, onChange, free = false, disabled = false, testId }: Props) {
   const { t } = useTranslation()
+  const { locale } = useIntl()
   const { currency, amount } = values
   const rate = useManaUsdRate(currency === 'mana' && !free)
   const creditsFlag = useFeatureFlag(FeatureFlag.CREDITS_PRIMARY_LISTINGS)
@@ -84,18 +85,18 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
 
   let error: string | null = null
   if (!free && currency === 'mana' && manaWei !== null && manaWei < MIN_SALE_MANA_WEI) {
-    error = t('sell_item_modal.price.too_low_mana', { min: formatMana(MIN_SALE_MANA_WEI) })
+    error = t('sell_item_modal.price.too_low_mana', { min: formatMana(MIN_SALE_MANA_WEI, locale) })
   } else if (!free && hitCeiling) {
     error =
       currency === 'credits'
-        ? t('sell_item_modal.price.too_high', { max: formatCredits(Number(MAX_SALE_CREDITS)) })
-        : t('sell_item_modal.price.too_high_mana', { max: formatMana(MAX_SALE_MANA_WEI) })
+        ? t('sell_item_modal.price.too_high', { max: formatCredits(Number(MAX_SALE_CREDITS), locale) })
+        : t('sell_item_modal.price.too_high_mana', { max: formatMana(MAX_SALE_MANA_WEI, locale) })
   }
 
   let usd: string
-  if (free) usd = formatCreditsAsUsd(0)
-  else if (currency === 'credits') usd = formatCreditsAsUsd(credits)
-  else usd = rate.data !== undefined && manaWei !== null ? `≈ ${formatManaAsUsd(manaWei, rate.data)}` : ''
+  if (free) usd = formatCreditsAsUsd(0, locale)
+  else if (currency === 'credits') usd = formatCreditsAsUsd(credits, locale)
+  else usd = rate.data !== undefined && manaWei !== null ? `≈ ${formatManaAsUsd(manaWei, rate.data, locale)}` : ''
 
   function changeAmount(value: string) {
     const next = currency === 'credits' ? value.replace(/\D/g, '') : sanitizeManaInput(value)
@@ -154,10 +155,10 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
       </div>
       <span className={styles.rate} data-testid={`${testId}-rate`}>
         {currency === 'credits' || free
-          ? t('sell_item_modal.price.rate', { usd: formatCreditsAsUsd(1) })
+          ? t('sell_item_modal.price.rate', { usd: formatCreditsAsUsd(1, locale) })
           : rate.data !== undefined
-            ? t('sell_item_modal.price.mana_rate', { usd: formatManaAsUsd(ONE_MANA, rate.data) })
-            : t('sell_item_modal.price.mana_min', { min: formatMana(MIN_SALE_MANA_WEI) })}
+            ? t('sell_item_modal.price.mana_rate', { usd: formatManaAsUsd(ONE_MANA, rate.data, locale) })
+            : t('sell_item_modal.price.mana_min', { min: formatMana(MIN_SALE_MANA_WEI, locale) })}
       </span>
       {error && (
         <p className={styles.errorText} data-testid={`${testId}-error`}>

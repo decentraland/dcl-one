@@ -1,0 +1,2057 @@
+{
+  "error_boundary": {
+    "title": "出现错误",
+    "description": "此页面无法加载。可能是网络连接不稳定，或应用有了新版本。",
+    "retry": "重新加载"
+  },
+  "thumbnail_mosaic": {
+    "no_items": "没有物品"
+  },
+  "collections_page": {
+    "title": "我的系列",
+    "search_placeholder": "搜索系列",
+    "new_collection": "新建系列",
+    "filter": {
+      "all": "全部（{count}）",
+      "published": "已发布（{count}）",
+      "draft": "草稿（{count}）",
+      "under_review": "审核中（{count}）",
+      "rejected": "需修改（{count}）",
+      "disabled": "已暂停（{count}）",
+      "linked": "已关联（{count}）",
+      "all_uncounted": "全部",
+      "linked_uncounted": "已关联"
+    },
+    "view_mode": "视图模式",
+    "view_grid": "网格视图",
+    "view_list": "列表视图",
+    "item_count": "{count, plural, other {# 个物品}}",
+    "updated_ago": "{timeAgo}更新",
+    "manage": "管理",
+    "list": {
+      "collection": "系列",
+      "items": "物品",
+      "status": "状态",
+      "last_updated": "最后更新",
+      "created": "创建时间",
+      "actions": "操作"
+    },
+    "row_actions": "系列操作",
+    "showing": "显示第 {range} 个，共 {total} 个{total, plural, other {系列}}",
+    "sign_in": {
+      "title": "登录以查看您的系列",
+      "action": "登录"
+    },
+    "empty": {
+      "title": "从这里开始您的第一个系列",
+      "description": "创建您的第一个系列，开始将您的可穿戴物品和表情动作带入 Decentraland。",
+      "description_mobile": "请在电脑上创建和发布系列，然后在这里查看和管理它们。",
+      "learn_more": "了解更多",
+      "create_first": "创建第一个系列"
+    },
+    "no_results": {
+      "title": "未找到系列",
+      "description": "请尝试其他搜索词或筛选条件。"
+    },
+    "error": {
+      "title": "出现错误",
+      "description": "我们无法加载您的系列，请重试。",
+      "retry": "重试"
+    },
+    "new_linked_collection": "新建关联系列",
+    "linked_unavailable": {
+      "title": "暂时无法加载关联系列",
+      "description": "请几分钟后重试。"
+    },
+    "linked_empty": {
+      "title": "关联您的第一个 NFT 系列",
+      "description": "关联系列可将您管理的 NFT 合约中的代币转换为可穿戴物品，持有者可在 Decentraland 中使用。",
+      "create_first": "创建关联系列"
+    }
+  },
+  "collection_role": {
+    "collaborator": "协作者",
+    "minter": "发送者"
+  },
+  "collection_status": {
+    "draft": "草稿",
+    "publishing": "发布中",
+    "under_review": "审核中",
+    "under_review_hint": "您的系列正在审核中。审核完成后我们会通知您。",
+    "published": "已发布",
+    "rejected": "需修改",
+    "disabled": "已暂停",
+    "disabled_hint": "您的系列已被审核团队暂停。请联系为您指派的审核员进行复查。",
+    "linked": "已关联"
+  },
+  "pagination": {
+    "previous": "上一页",
+    "next": "下一页"
+  },
+  "modal": {
+    "close": "关闭"
+  },
+  "step_indicator": {
+    "label": "第 {step} 步，共 {total} 步"
+  },
+  "collection_name_input": {
+    "label": "系列名称",
+    "char_count": "{count}/{max}",
+    "unique_hint": "名称在所有 Decentraland 系列中必须唯一。"
+  },
+  "collection_name_modal": {
+    "title": "{variant, select, create {新系列} other {重命名系列}}",
+    "heading": "{variant, select, create {为您的系列命名} other {选择一个新名称}}",
+    "subtitle": "这是大家在 Shop 中看到的名称。",
+    "name_placeholder": "例如：万圣节",
+    "cancel": "取消",
+    "submit": "{variant, select, create {创建} other {保存}}",
+    "error_invalid_character": "系列名称中不能使用“:”字符。",
+    "error_name_taken": "该名称已被使用，请换一个。",
+    "error_generic": "{variant, select, create {我们无法创建您的系列，请重试。} other {我们无法重命名您的系列，请重试。}}"
+  },
+  "collection_detail_page": {
+    "back": "返回系列",
+    "rename": "重命名系列",
+    "add_items": "添加物品",
+    "open_editor": "打开编辑器",
+    "open_preview": "打开预览",
+    "forum_post": "论坛帖子",
+    "publish": "发布系列",
+    "publish_again": "再次发布",
+    "publish_again_hint": "该系列的上一次发布可能未能完成。您可以再次发布：费用只会收取一次。",
+    "more_actions": "更多操作",
+    "actions": {
+      "preview_items": "预览物品",
+      "copy_urn": "复制 URN",
+      "copy_address": "复制合约地址",
+      "collaborators": "协作者",
+      "senders": "发送者",
+      "transfer_ownership": "转让所有权",
+      "delete": "删除系列",
+      "copied_urn": "URN 已复制到剪贴板",
+      "copied_address": "合约地址已复制到剪贴板",
+      "copy_failed": "复制失败，请重试。",
+      "deleted": "“{name}”已删除",
+      "delete_error": "我们无法删除该系列，请重试。",
+      "delete_modal": {
+        "title": "删除系列？",
+        "description": "“{name}”及其所有物品将被永久删除。此操作无法撤销。",
+        "cancel": "取消",
+        "confirm": "删除"
+      },
+      "view_in_shop": "在 Shop 中查看",
+      "activity": "活动记录"
+    },
+    "filter": {
+      "all": "全部（{count}）",
+      "wearable": "可穿戴物品（{count}）",
+      "emote": "表情动作（{count}）"
+    },
+    "no_items": {
+      "all": "此系列中没有物品",
+      "wearable": "此系列中没有可穿戴物品",
+      "emote": "此系列中没有表情动作",
+      "description": "此系列已无法再添加物品。"
+    },
+    "list": {
+      "item": "物品",
+      "body_shape": "体型",
+      "category": "类别",
+      "play_mode": "播放模式",
+      "rarity": "稀有度",
+      "status": "状态",
+      "price": "价格",
+      "sales": "销量",
+      "sale_status": "销售状态",
+      "actions": "操作"
+    },
+    "item_status": {
+      "published": "已发布",
+      "modified": "已修改",
+      "rejected": "需修改",
+      "under_review": "审核中",
+      "missing": "不完整",
+      "modified_hint": "更改已保存，但尚未提交给审核委员会。请提交审核以发布这些更改。",
+      "rejected_hint": "审核委员会要求修改最新的更改。在更新后的更改获得批准之前，买家得到的仍是上一个已批准版本。",
+      "under_review_hint": "更改已提交给审核委员会。在更改获得批准之前，买家得到的仍是上一个已批准版本。",
+      "missing_hint": "此物品的文件未上线，可能无法在世界中正常使用。请将系列提交审核或联系审核人员，以重新部署该物品。"
+    },
+    "row_actions": "物品操作",
+    "sale_status": {
+      "put_on_sale": "上架出售",
+      "on_sale": "出售中",
+      "sold_out": "已售罄",
+      "awaiting_approval": "系列获得批准后可用"
+    },
+    "play_mode": {
+      "loop": "循环",
+      "simple": "播放一次"
+    },
+    "body_type": {
+      "male": "男性",
+      "female": "女性",
+      "both": "男女通用"
+    },
+    "rarity": {
+      "unique": "独一无二",
+      "mythic": "神话",
+      "exotic": "奇异",
+      "legendary": "传说",
+      "epic": "史诗",
+      "rare": "稀有",
+      "uncommon": "非凡",
+      "common": "普通"
+    },
+    "category": {
+      "eyebrows": "眉毛",
+      "eyes": "眼睛",
+      "facial_hair": "胡须",
+      "hair": "头发",
+      "body_shape": "体型",
+      "mouth": "嘴巴",
+      "upper_body": "上半身",
+      "lower_body": "下半身",
+      "feet": "脚部",
+      "earring": "耳环",
+      "eyewear": "眼镜",
+      "hat": "帽子",
+      "helmet": "头盔",
+      "mask": "面具",
+      "tiara": "头饰",
+      "top_head": "头顶",
+      "skin": "皮肤",
+      "hands_wear": "手部穿戴",
+      "dance": "舞蹈",
+      "stunt": "特技",
+      "greetings": "问候",
+      "fun": "趣味",
+      "poses": "姿势",
+      "reactions": "反应",
+      "horror": "恐怖",
+      "miscellaneous": "其他"
+    },
+    "empty": {
+      "title": "向您的系列添加物品",
+      "title_mobile": "请在电脑上添加物品",
+      "description": "将文件拖放到此处，或<browse>浏览您的设备</browse>开始。",
+      "description_mobile": "要向您的系列添加物品，请在电脑上打开 Builder。",
+      "formats": "（支持的格式：GLB、GLTF、PNG、ZIP · 每个物品最大 3MB，皮肤最大 8MB）"
+    },
+    "not_found": {
+      "title": "未找到系列",
+      "description": "它可能已被删除，或者您没有访问权限。",
+      "back": "返回系列"
+    },
+    "error": {
+      "title": "出现错误",
+      "description": "我们无法加载此系列，请重试。",
+      "retry": "重试"
+    },
+    "sign_in": {
+      "title": "登录以查看此系列",
+      "action": "登录"
+    },
+    "showing": "显示第 {range} 个，共 {total} 个{total, plural, other {物品}}",
+    "publish_blocker": {
+      "no_items": "请至少添加一个物品才能发布您的系列。",
+      "too_many_items": "一个系列最多可包含 {max} 个物品进行发布。",
+      "missing_smart_wearable_video": "每个智能可穿戴物品都需要预览视频才能发布。",
+      "has_invalid_items": "请先修复标为红色的 {count, plural, other {# 个物品}}才能发布。"
+    },
+    "price": {
+      "credits": "{amount} 积分",
+      "mana": "{amount} MANA",
+      "free": "免费",
+      "off": "-{pct}%",
+      "discounted": "{amount}，系列折扣期间比原价 {original} 减 {pct}%",
+      "sale": "特惠"
+    },
+    "delete_item": {
+      "title": "删除此物品？",
+      "description": "“{name}”将从系列中移除。此操作无法撤销。",
+      "error": "我们无法删除该物品，请重试。",
+      "cancel": "保留物品",
+      "confirm": "删除物品"
+    },
+    "item_actions": {
+      "copy_urn": "复制 URN",
+      "copied_urn": "物品 URN 已复制到剪贴板",
+      "preview": "在编辑器中预览",
+      "move": "移动到其他系列",
+      "edit_price": "修改价格",
+      "remove_from_sale": "下架",
+      "reset": "重置物品",
+      "delete": "删除物品",
+      "deleted": "“{name}”已删除",
+      "move_modal": {
+        "title": "移动到其他系列",
+        "description": "选择要将“{name}”移动到的草稿系列。",
+        "collection": "系列",
+        "placeholder": "选择一个系列",
+        "loading": "正在加载您的草稿系列……",
+        "empty": "没有其他可移动到的草稿系列。",
+        "error": "我们无法移动该物品，请重试。",
+        "cancel": "取消",
+        "confirm": "移动物品",
+        "moved": "“{item}”已移动到“{collection}”"
+      },
+      "reset_modal": {
+        "title": "重置更改？",
+        "description": "此版本的“{name}”与审核委员会批准并在 Decentraland 中显示的版本不同。重置将放弃您的更改并恢复已批准的版本。",
+        "error": "我们无法重置该物品，请重试。",
+        "cancel": "保留更改",
+        "confirm": "重置物品",
+        "done": "“{name}”已重置为已批准的版本"
+      },
+      "open_in_editor": "在编辑器中打开"
+    },
+    "send_items": "发送物品",
+    "smart_wearable": "智能可穿戴物品",
+    "item_row": {
+      "edit_name": "编辑名称",
+      "edit_thumbnail": "编辑缩略图",
+      "name_placeholder": "物品名称",
+      "rename_error": "我们无法重命名“{name}”，请重试。",
+      "cancel_edit": "取消",
+      "save": "保存名称"
+    },
+    "push_changes": {
+      "action": "发布更改",
+      "title": "发布更改",
+      "description": "您的更改将由审核委员会审核。在更改获得批准之前，买家看到的仍是您物品的上一个已批准版本。",
+      "confirm": "提交审核",
+      "cancel": "取消",
+      "error": "我们无法提交您的更改进行审核，请重试。",
+      "success": "您的更改已提交审核"
+    },
+    "request_review": {
+      "action": "再次申请审核",
+      "title": "再次申请审核",
+      "description": "审核委员会将再次审核您的系列。请先确保您已完成对方要求的修改。",
+      "confirm": "申请审核",
+      "cancel": "取消",
+      "error": "我们无法申请新的审核，请重试。",
+      "success": "您的系列已提交审核"
+    },
+    "review_notice": {
+      "rejected": "审核委员会要求修改此系列的最新版本。请更新您的物品并重新提交审核。"
+    },
+    "push_blocker": {
+      "has_invalid_items": "请先修复标为红色的 {count, plural, other {# 个物品}}才能提交审核。",
+      "reviewing": "您的系列正在自动审核中。审核完成后（约 5 分钟）即可发布更改。"
+    },
+    "push_note": {
+      "label": "修改了什么？（可选）",
+      "placeholder": "告诉审核员您修改了什么，例如“只添加了一个标签”"
+    }
+  },
+  "publish_collection_modal": {
+    "title": "发布系列",
+    "cancel": "取消",
+    "back": "返回",
+    "name_step": {
+      "title": "确认您的系列信息",
+      "description": "系列发布后，名称将无法更改。请确保名称正确，且未侵犯任何第三方知识产权（例如：星球大战、美少女战士等）。",
+      "description_2": "您还需要提供一个电子邮件地址，以接收有关系列审核和批准的重要通知。",
+      "invalid_name": "名称最多 32 个字符，且不能包含“:”。",
+      "name_taken": "该名称已被使用，请换一个。",
+      "save_error": "我们无法保存新名称，请重试。",
+      "email_label": "您的电子邮件",
+      "email_placeholder": "name@example.com",
+      "invalid_email": "请输入有效的电子邮件地址，例如 name@example.com。",
+      "checkbox": "我了解发布后将无法更改系列名称，并确认“{name}”未侵犯任何第三方知识产权。",
+      "confirm": "确认信息"
+    },
+    "items_step": {
+      "title": "发布前请确认您的物品",
+      "subtitle": "发布后无法添加或删除物品，也无法更改稀有度。",
+      "description": "发布后，您将无法添加或移除物品，也无法更改其稀有度。其他物品详情之后仍可编辑。",
+      "columns": {
+        "item": "物品",
+        "body_shape": "体型",
+        "category": "类别",
+        "rarity": "稀有度",
+        "actions": "操作"
+      },
+      "edit": "编辑物品",
+      "edit_thumbnail": "编辑缩略图",
+      "delete": "删除物品",
+      "save": "保存更改",
+      "cancel_edit": "取消",
+      "name_placeholder": "物品名称",
+      "save_error": "我们无法保存该物品，请重试。",
+      "empty": "此系列已没有可发布的物品。请先添加物品再发布。",
+      "checkbox": "我了解发布后将无法添加或移除物品，也无法更改其稀有度。",
+      "confirm": "确认物品"
+    },
+    "payment_step": {
+      "title": "确认并支付",
+      "description": "您即将提交“{name}”中的 {count, plural, other {# 个物品}}进行审核。请选择支付方式来支付<fee>发布费</fee>并继续。",
+      "fee_tooltip_title": "什么是发布费？",
+      "fee_tooltip_body": "提交物品审核时支付的一次性费用。",
+      "columns": {
+        "collection": "系列",
+        "items": "物品",
+        "fee_per_item": "每个物品您需支付",
+        "total_fee": "总费用"
+      },
+      "items_count": "{count, plural, other {# 个物品}}",
+      "payment_method": "支付方式",
+      "credits": "积分",
+      "credits_balance": "积分余额：",
+      "mana": "MANA",
+      "mana_balance": "MANA 余额：",
+      "buy": "购买",
+      "buy_credits": "购买积分",
+      "buy_mana": "购买 MANA",
+      "rate": "1 积分 = {mana} MANA",
+      "fee_error": "我们无法加载发布费。",
+      "retry": "重试",
+      "approve_error": "MANA 授权未成功，请重试。",
+      "checkbox": "我保证所提交的物品是我的原创作品，并完全符合<terms>使用条款</terms>和<policy>内容政策</policy>，并已知悉和接受这些条款。我知悉如物品抄袭他人作品或违反其中任何一项，DAO 可能拒绝批准，且物品被拒绝时发布费将不予退还。",
+      "submit": "发布并支付"
+    },
+    "buy_credits": {
+      "title": "选择您的积分包",
+      "balance": "我的积分余额：",
+      "recommended": "推荐",
+      "credits": "积分",
+      "pack_label": "{credits} 积分，{usd}",
+      "decrease": "减少一个 {credits} 积分包",
+      "increase": "增加一个 {credits} 积分包",
+      "total": "总计：",
+      "cancel": "取消",
+      "buy": "购买 {credits} 积分",
+      "error": "我们无法开始结账，请重试。"
+    },
+    "top_up": {
+      "confirming": "正在确认您的购买……",
+      "success_title": "购买成功！",
+      "success_description": "已向您的账户添加 {credits} 积分。",
+      "pending_title": "您的积分正在路上！",
+      "pending_description": "您的付款已完成，但确认时间比平时稍长。积分到账后余额会自动更新，无需再次付款。",
+      "failed_title": "我们无法完成您的购买",
+      "failed_description": "付款时出现问题。如果您已被扣款，积分将很快到账；否则，请选择一个积分包并重试。",
+      "done": "完成"
+    },
+    "success": {
+      "title": "系列已提交审核",
+      "description": "您的系列正在审核中。审核委员会将在该系列的论坛帖子中分享反馈。",
+      "done": "完成"
+    },
+    "error": {
+      "title": "我们无法发布您的系列",
+      "description_generic": "发布您的系列时出现问题。别担心，您的积分是安全的，将在 5–10 分钟内自动退回您的余额。",
+      "description_credits_unavailable": "目前无法使用积分支付发布费。未产生任何扣款，请重试并使用 MANA 支付。",
+      "description_insufficient_credits": "您的积分不足以支付发布费。如果您刚刚尝试过发布，该次尝试的积分会被暂时冻结，几分钟后到期释放。请稍后重试、获取更多积分，或使用 MANA 支付费用。",
+      "description_credits_expired": "此次发布的授权在交易发送之前已过期，因此未产生任何扣款。请重试。",
+      "description_locked": "此系列正在发布中。请稍等几分钟后刷新页面。",
+      "description_unsynced": "您发布期间，此系列中的物品发生了变化。请关闭此对话框并重新开始。",
+      "description_fee_mismatch": "您确认期间发布费发生了变化。我们已刷新费用，请查看新金额后重试。",
+      "description_tos_failed": "我们无法记录您对条款的接受，因此未收取任何费用。请检查您的电子邮件地址是否正确，然后重试。",
+      "cancel": "取消",
+      "try_again": "重试"
+    },
+    "consolidation": {
+      "reverted": "“{name}”的发布未能在区块链上完成，因此未产生任何费用。您现在可以再次发布。",
+      "sync_failed": "“{name}”已发布，但我们无法完成与区块链的同步。请在几分钟后刷新页面；如果它仍未显示为审核中，请联系支持团队。"
+    }
+  },
+  "sell_item_modal": {
+    "title": "出售物品",
+    "subtitle": "设置物品价格和收款人",
+    "cancel": "取消",
+    "submit": "上架出售",
+    "confirm_in_wallet": "请在钱包中确认……",
+    "selling": "正在上架……",
+    "smart_wearable": "智能可穿戴物品",
+    "enable_sales": {
+      "title": "要为此系列启用销售吗？",
+      "description": "这是您在此系列中上架的第一个物品，因此需要先启用销售。启用后，您就可以在 Decentraland Shop 中出售此系列的任何物品。",
+      "upgrade_description": "Decentraland 的 Marketplace 已升级。请在新的 Marketplace 上启用销售，以继续在 Decentraland Shop 中出售此系列的物品。",
+      "confirm": "启用销售",
+      "pending": "正在启用销售……"
+    },
+    "beneficiary": {
+      "label": "收款人",
+      "self": "我是收款人",
+      "placeholder": "复制或选择收款人的用户 ID",
+      "open": "显示好友",
+      "clear": "清除收款人",
+      "you": "您",
+      "friends_loading": "正在加载您的好友……",
+      "no_matches": "没有匹配的好友。您也可以粘贴钱包地址（0x……）。",
+      "invalid": "请输入有效的钱包地址（0x……）。"
+    },
+    "price": {
+      "label": "价格",
+      "rate": "1 积分 = {usd}",
+      "giveaway": "设为免费赠送",
+      "too_high": "价格最多为 {max} 积分。",
+      "currency_label": "货币",
+      "currency_credits": "积分",
+      "currency_mana": "MANA",
+      "mana_rate": "1 MANA ≈ {usd}（估算）",
+      "mana_min": "最低 {min} MANA",
+      "too_high_mana": "价格最多为 {max} MANA。",
+      "too_low_mana": "价格至少为 {min} MANA。"
+    },
+    "expiration": {
+      "label": "到期日期",
+      "date_format": "yyyy/MM/dd",
+      "date_placeholder": "YYYY/MM/DD"
+    },
+    "note": "您的物品将在 Decentraland Shop 中以积分标价出售。售出后，您将收到<b>等值的 MANA。</b>",
+    "note_tooltip": "积分与美元挂钩。您收到的 MANA 按每次售出时的汇率计算。",
+    "note_mana": "您的物品将在 Decentraland Shop 中以 MANA 标价出售。售出后，您将直接收到 MANA。",
+    "success": {
+      "title": "您的物品已上架！",
+      "description": "现在可以在 Decentraland Shop 中购买了。"
+    },
+    "error": {
+      "title_enable": "无法启用销售",
+      "description_enable": "为此系列启用销售时出错了，请重试。",
+      "title_sell": "无法上架您的物品",
+      "description_sell": "上架您的物品时出错了，请重试。",
+      "title_remove": "无法下架您的物品",
+      "description_remove": "下架您的物品时出错了，请重试。",
+      "title_update": "无法更新价格",
+      "description_update": "更新价格时出错了，请稍等片刻后重试。",
+      "description_sold_out": "此物品的所有份数都已铸造，因此无法上架出售。",
+      "try_again": "重试",
+      "close": "关闭",
+      "description_not_listed": "此物品已不在出售中，无需更改。请刷新页面查看其当前状态。",
+      "description_review_ended": "您的物品已不在售：旧价格已移除，但新价格未能上架。请关闭此窗口，然后重新出售该物品。",
+      "title_send": "无法发送您的物品",
+      "description_send": "发送您的物品时出错了，请重试。",
+      "title_senders": "无法更新发送者",
+      "description_senders": "保存此系列的发送者时出错了，请重试。",
+      "title_collaborators": "无法更新协作者",
+      "description_collaborators": "保存此系列的协作者时出错了，请重试。",
+      "title_transfer": "无法转让所有权",
+      "description_transfer": "转让此系列时出错了。重试前请先确认此系列的所有者。"
+    },
+    "remove": {
+      "title": "要下架吗？",
+      "description": "“{name}”将不再在 Decentraland Shop 中出售。您可以随时重新上架。",
+      "confirm": "下架",
+      "pending": "正在下架……",
+      "success_title": "您的物品已下架",
+      "success_description": "它已不在 Decentraland Shop 中展示。您可以随时重新上架。"
+    },
+    "prepare": {
+      "checking": "正在检查您的上架信息…",
+      "unread_title": "无法检查此上架信息",
+      "unread_description": "请稍后重试。",
+      "changed_title": "此上架信息已更改",
+      "changed_description": "自此页面加载后，它已发生更改。请刷新以查看当前状态。",
+      "refresh": "刷新"
+    },
+    "update_price": {
+      "title": "修改价格",
+      "price_label": "设置新价格",
+      "available": "{available} / {total} 可用",
+      "submit": "更新价格",
+      "pending": "正在更新价格",
+      "two_signatures": "需要 2 次签名",
+      "step_remove": "移除当前挂单",
+      "step_confirm": "确认新价格",
+      "confirm_removal": "首先，请在钱包中确认移除当前价格……",
+      "confirm_new": "快完成了！请在钱包中确认新价格……",
+      "success_title": "价格已更新！",
+      "success_description": "您的物品现已以新价格在 Shop 中出售。"
+    },
+    "pending_changes": "此物品有尚未获批的更改。在委员会批准之前，买家将获得最后一次获批的版本。"
+  },
+  "rarity_select": {
+    "units": "{count, plural, other {# 份}}",
+    "with_supply": "{label}（{count, number}）"
+  },
+  "add_items_modal": {
+    "title": "{count, plural, other {物品详情}}",
+    "form_heading": "物品详情",
+    "processing": "处理中……",
+    "type": {
+      "wearable": "可穿戴物品",
+      "emote": "表情动作",
+      "smart_wearable": "智能可穿戴物品"
+    },
+    "delete": "删除",
+    "item_name": "物品名称",
+    "char_count": "{count}/{max}",
+    "item_name_placeholder": "示例",
+    "invalid_name": "名称最多 32 个字符，且不能包含“:”。",
+    "body_shape": "体型",
+    "body_shape_option": {
+      "both": "两者",
+      "female": "女性",
+      "male": "男性"
+    },
+    "body_shape_emote_hint": "表情动作始终适用于所有体型。",
+    "body_shape_smart_hint": "智能可穿戴物品适用于所有体型。",
+    "video": {
+      "label": "预览视频",
+      "field_hint": "上传一段展示该智能可穿戴物品功能的视频。",
+      "edit": "编辑预览视频",
+      "duration": "{seconds} 秒",
+      "size": "{size} MB"
+    },
+    "variant_question": "这是另一个物品的体型变体吗？",
+    "yes": "是",
+    "no": "否",
+    "select_item": "选择物品",
+    "variant_target_label": "{name} - {bodyShape}",
+    "no_variant_targets": "此系列中还没有可与之配对的{bodyShape}物品。请先添加{bodyShape}版本，或选择“否”。",
+    "category": "类别",
+    "select_category": "选择类别",
+    "facial_expressions": "该可穿戴物品包含面部表情",
+    "suggested_category": "根据您的模型推荐。如果不正确，您可以更改。",
+    "rarity": "稀有度",
+    "rarity_tooltip": "稀有度决定一个物品最多可以有多少份。物品越稀有，最大供应量越低。",
+    "play_mode": "播放模式",
+    "play_mode_option": {
+      "simple": "播放一次",
+      "loop": "循环播放"
+    },
+    "play_mode_tooltip": {
+      "simple": "触发后，表情动作将播放一次并返回默认姿势。",
+      "loop": "触发后，表情动作将持续重复，直到玩家移动或触发另一个表情动作。"
+    },
+    "edit_thumbnail": "编辑缩略图",
+    "metrics": {
+      "triangles": "{count} 个三角形",
+      "materials": "{count, plural, other {# 个材质}}",
+      "textures": "{count, plural, other {# 个贴图}}",
+      "sequences": "{count, plural, other {# 个序列}}",
+      "duration": "{count} 秒",
+      "frames": "{count} 帧",
+      "fps": "{count} fps"
+    },
+    "cancel": "取消",
+    "save": "保存",
+    "previous": "上一个",
+    "save_next": "保存并继续",
+    "finish": "完成",
+    "success_toast": "{count, plural, other {# 个物品}}已成功添加到您的系列！",
+    "error": {
+      "title_generic": "无法上传您的物品",
+      "title_too_big": "有物品超出了大小限制",
+      "title_locked": "此系列正在审核中",
+      "title_published": "此系列已发布",
+      "description_generic": "上传您的物品时出错了，请重试。",
+      "description_too_big": "您的某个物品超出了大小限制。请减少其纹理或几何体后重试。",
+      "description_locked": "系列审核期间无法添加物品。您的文件未保存，审核完成后即可添加。",
+      "description_published": "已发布的系列无法添加新物品。您的文件未保存，请创建一个新系列来添加它们。",
+      "try_again": "重试",
+      "got_it": "知道了",
+      "title_urn_taken": "物品 URN 已被使用",
+      "description_urn_taken": "已有其他物品使用了其中某个 URN。请修改 wearable.json 中的 \"id\" 或物品名称，或使用批量编辑来更新现有物品。",
+      "title_duplicate_urn": "部分物品使用了相同的 URN",
+      "description_duplicate_urn": "本次上传中有两个或更多物品的 URN 相同（来自 wearable.json 中的 \"id\" 或相同的名称）。未上传任何内容：请删除或重命名重复项后重试。"
+    },
+    "leave": {
+      "save_title": "离开前要保存吗？",
+      "save_description": "如果不保存就离开，您将丢失已上传的物品和所做的所有更改。",
+      "discard_title": "要放弃您的物品吗？",
+      "discard_description": "如果现在离开，您将丢失已上传的物品和所做的所有更改。",
+      "leave_without_saving": "不保存并离开",
+      "save_changes": "保存更改",
+      "keep_editing": "继续编辑",
+      "review_target_first": "保存前请先检查 {target}：{variant} 是它的体型变体。"
+    },
+    "file_error_label": "无效文件",
+    "file_error": {
+      "wrong_extension": "不支持此文件类型。请使用 {extensions}。",
+      "file_too_big": "文件过大，最大为 {size}MB。",
+      "thumbnail_too_big": "缩略图过大，最大为 {size}MB。",
+      "size_exceeded": "此物品大小为 {size} MB，超出了 {limit} MB 的限制（含缩略图）。请减少其纹理或几何体。",
+      "missing_model_file": "我们在此文件中未找到 3D 模型或贴图。",
+      "invalid_zip": "我们无法读取此 ZIP 文件。",
+      "too_many_files": "此 ZIP 包含的文件过多，最多 {max} 个。",
+      "zip_too_big": "此 ZIP 过大，其内容不能超过 {size}MB。",
+      "invalid_manifest": "ZIP 中的 {fileName} 配置无效。",
+      "manifest_file_missing": "ZIP 配置引用了 {fileName}，但 ZIP 中没有该文件。",
+      "orphaned_auxiliary_file": "{fileName} 需要同一 ZIP 中的配套文件 {expected}。",
+      "unknown_required_permissions": "scene.json 声明了不存在的权限：{permissions}。",
+      "duplicated_required_permissions": "scene.json 多次声明了同一权限。",
+      "allowed_media_hostnames_empty": "scene.json 请求了 ALLOW_MEDIA_HOSTNAMES，但未列出任何主机名。",
+      "scene_manifest_missing": "此 ZIP 包含场景代码，但没有 scene.json。智能可穿戴物品需要 scene.json。",
+      "scene_manifest_nested": "使用 wearable.json 时，scene.json 必须与其一同位于 ZIP 的根目录。",
+      "scene_code_mismatch": "male 和 female 文件夹中的 {fileName} 版本不同。智能可穿戴物品只有一份代码，两个副本必须一致。",
+      "scene_main_not_code": "scene.json 的 main 指向 {fileName}，但它必须是 JavaScript 包。",
+      "emote_duration_too_long": "表情动作最长 {seconds} 秒。",
+      "emote_with_mesh": "此表情动作包含虚拟形象网格。请仅导出骨架和动画。",
+      "emote_social_unsupported": "目前不支持社交表情动作。",
+      "emote_animations_out_of_sync": "虚拟形象和道具的动画时长必须相同。",
+      "missing_external_resources": "模型引用了未包含的文件：{fileNames}。",
+      "invalid_model_file": "我们无法加载此 3D 模型。请检查文件后重试。",
+      "preview_timeout": "我们未能及时生成此文件的预览。请检查模型，或稍后重试。",
+      "preview_unavailable": "预览无法在此设备或浏览器上运行，因此无法在此处理该文件。请尝试其他设备或浏览器。",
+      "invalid_representation": "此文件不能用作该物品的体型变体。",
+      "representation_category_mismatch": "此文件与该物品的类别不符。请使用与另一体型相同类型的文件：3D 模型，或用于眼睛、眉毛或嘴巴的贴图。",
+      "multiple_videos": "ZIP 中包含多个视频。请仅保留预览视频。",
+      "video_too_big": "视频过大，最大为 {size}MB。",
+      "video_wrong_format": "视频必须是 MP4 文件。",
+      "invalid_video": "您的视频似乎无效或已损坏。请检查文件后重试。",
+      "invalid_model_file_type": "此文件属于不同的物品类型。可穿戴物品只能替换为可穿戴物品，表情动作只能替换为表情动作。",
+      "linked_emote": "关联系列只能包含可穿戴物品，不能包含表情动作。",
+      "linked_smart_wearable": "关联系列不能包含智能可穿戴物品。",
+      "linked_urn_mismatch": "wearable.json 中的 URN 不属于此系列。",
+      "linked_mapping_invalid": "wearable.json 中的映射无效。请检查其类型和代币 ID。",
+      "bulk_edit_missing_urn": "请在 wearable.json 中将物品的 URN 设为“id”以更新该物品。",
+      "bulk_edit_no_match": "此系列中没有物品使用此 wearable.json 中的 URN。",
+      "linked_urn_invalid": "wearable.json 中 URN 末尾的物品标识符无效：不能包含空格、\":\" 或 \"|\"。"
+    },
+    "mapping_hint": "关联合约中哪些代币可解锁此可穿戴物品。",
+    "bulk_edit": {
+      "title": "{count, plural, other {更新 # 个物品}}",
+      "form_heading": "物品更新",
+      "success_toast": "{count, plural, other {已更新 # 个物品}}",
+      "target": "将更新 {name}（{urn}）"
+    },
+    "items_error": "无法加载此系列的物品，而将每个文件匹配到对应物品需要这些数据。请重试。",
+    "items_loading": "此系列的物品仍在加载中，请稍后再保存。"
+  },
+  "video_modal": {
+    "title": "预览视频",
+    "description": "上传一段展示该智能可穿戴物品功能的视频。",
+    "loading": "正在加载视频……",
+    "drop_cta": "将视频拖放到此处，或",
+    "browse": "浏览文件",
+    "hint": "{extensions} · 最大 {size}MB",
+    "replace": "替换",
+    "done": "完成",
+    "cancel": "取消"
+  },
+  "thumbnail_modal": {
+    "title": "物品缩略图",
+    "capture": "保存缩略图",
+    "upload_picture": "上传图片",
+    "wrong_format": "缩略图必须是 PNG 图片。",
+    "too_big": "缩略图过大，最大为 {size}MB。",
+    "capture_failed": "我们无法更新缩略图，请重试。",
+    "load_failed": "我们无法加载该物品，请重试。",
+    "check_failed": "我们无法检查缩略图。请确保它是背景透明的正方形 PNG 图片。"
+  },
+  "item_editor": {
+    "pick_collection": "选择一个系列，开始编辑其中的物品。",
+    "mobile_hint": "编辑功能仅在桌面端可用。您可以在这里预览物品。",
+    "read_only": "此物品为只读：只有系列所有者和协作者可以编辑。",
+    "read_only_locked": "系列发布期间，此物品为只读。",
+    "read_only_linked": "此物品为只读：只有关联系列的管理员可以编辑。",
+    "save": "保存",
+    "revert": "撤销",
+    "save_success": "“{name}”已保存。",
+    "save_error": "无法保存该物品，请重试。",
+    "save_error_locked": "该系列正在发布中，暂时无法编辑。",
+    "image_refresh_skipped": "您的稀有度更改已保存，但物品图片无法刷新。请重新上传缩略图以更新它。",
+    "preview_error": "无法加载此物品的预览文件。请重新加载页面后再试。",
+    "preview_unsent": "创作者正在更新此物品。提交审核后，您将在此处看到它。",
+    "sidebar": {
+      "items": "物品",
+      "back": "返回系列",
+      "collapse": "收起侧栏",
+      "expand": "展开侧栏",
+      "add_items": "添加物品",
+      "wearables": "可穿戴物品",
+      "emotes": "表情动作",
+      "empty": "此系列中还没有物品。",
+      "dress": "在虚拟形象上显示 {name}",
+      "undress": "从虚拟形象上移除 {name}",
+      "no_representation": "此物品没有适用于当前体型的版本。切换体型即可预览。",
+      "male_only": "仅适用于男性体型",
+      "female_only": "仅适用于女性体型",
+      "to_review": "待审核（{count}）",
+      "rest": "其他物品（{count}）",
+      "review_tag": {
+        "new": "新",
+        "changes": "更改"
+      },
+      "reviewed": "已审核"
+    },
+    "picker": {
+      "title": "系列",
+      "back": "返回系列",
+      "search": "搜索系列",
+      "create": "新建系列",
+      "empty": "未找到系列。",
+      "error": "无法加载您的系列，请重试。"
+    },
+    "review": {
+      "title": "审核模式",
+      "back": "返回审核",
+      "unpublished": "此系列尚未发布",
+      "curation_error": "我们无法加载此系列的审核状态。",
+      "retry": "重试",
+      "requested": "{time}申请审核",
+      "created": "{time}创建",
+      "approved": "{time}批准",
+      "rejected": "{time}要求修改",
+      "change_assignee": "更改指派的审核员",
+      "assign_to_me": "指派给我",
+      "cancel": "取消",
+      "action": {
+        "approve": "批准",
+        "reject": "要求修改",
+        "enable": "启用",
+        "disable": "禁用",
+        "deploy_missing": "上传缺失的物品"
+      },
+      "verdict": {
+        "title": "告知创作者",
+        "body": "请在 {collection} 的论坛帖子中说明您的决定，让创作者知道需要修改什么。",
+        "open_forum": "打开论坛帖子",
+        "done": "完成"
+      },
+      "reject": {
+        "title": "要求修改 {collection} 吗？",
+        "first": "该系列将无法铸造。创作者会看到它需要修改。",
+        "changes": "该系列将保留其已批准的版本。创作者会看到更改需要修改。",
+        "confirm": "要求修改",
+        "error": "我们无法发送该请求，请重试。",
+        "success": "已要求修改 {collection}"
+      },
+      "disable": {
+        "title": "要禁用 {collection} 吗？",
+        "description": "其物品将无法再铸造或出售新副本；他人已拥有的物品不受影响。您之后可以再次启用。",
+        "confirm": "禁用",
+        "error": "我们无法禁用该系列，请重试。",
+        "success": "{collection} 已被禁用",
+        "signing": "请在钱包中确认以禁用该系列。",
+        "pending": "正在禁用系列……"
+      },
+      "validation": {
+        "loading": "正在检查系列中的物品……",
+        "pass": "所有物品都通过了所有检查。",
+        "warnings": "部分物品存在警告。点击查看。",
+        "errors": "部分物品存在错误。点击查看。"
+      },
+      "activity": "活动记录",
+      "creator_replied": "创作者已回复"
+    },
+    "discard": {
+      "title": "放弃您的更改？",
+      "description": "此物品有未保存的更改。切换物品将放弃这些更改。",
+      "stay": "继续编辑",
+      "confirm": "放弃"
+    },
+    "scene_boundaries": {
+      "show": "显示场景边界",
+      "hide": "隐藏场景边界"
+    },
+    "customizer": {
+      "title": "虚拟形象",
+      "body_shape": "体型",
+      "shape": {
+        "male": "男性",
+        "female": "女性",
+        "both": "两者"
+      },
+      "skin": "肤色",
+      "eyes": "瞳色",
+      "hair": "发色",
+      "none": "无",
+      "randomize": "随机",
+      "hair_style": "发型",
+      "drawer_title": "自定义虚拟形象"
+    },
+    "playback": {
+      "stop": "停止",
+      "select": "动画",
+      "from_collection": "来自系列",
+      "mute": "静音",
+      "unmute": "取消静音",
+      "emote": {
+        "walk": "行走",
+        "run": "奔跑",
+        "jump": "跳跃",
+        "clap": "鼓掌",
+        "dab": "Dab 舞",
+        "dance": "跳舞",
+        "fashion": "时尚",
+        "fashion-2": "时尚 2",
+        "fashion-3": "时尚 3",
+        "fashion-4": "时尚 4",
+        "love": "比心",
+        "money": "撒钱",
+        "fist-pump": "握拳庆祝",
+        "head-explode": "脑袋爆炸",
+        "wave": "挥手"
+      },
+      "placeholder": "播放表情动作"
+    },
+    "validation": {
+      "loading": "正在检查物品……",
+      "pass": "物品通过了所有检查。",
+      "warnings": "物品存在警告。点击查看。",
+      "errors": "物品存在错误。点击查看。",
+      "idle": "",
+      "modal_title": "验证结果",
+      "label": {
+        "loading": "正在验证",
+        "pass": "有效",
+        "warnings": "{count, plural, other {# 个警告}}",
+        "errors": "{count, plural, other {# 个问题}}",
+        "idle": ""
+      },
+      "previewed_item": "预览中的物品",
+      "check_failed": "我们无法检查该模型。请重试，或保存物品后重新打开。",
+      "check_crashed": "此检查无法在该物品上运行。请稍后重试。"
+    },
+    "details": {
+      "title": "详情",
+      "edit_thumbnail": "编辑缩略图",
+      "download": "下载物品",
+      "watch_video": "观看预览视频",
+      "change_file": "替换模型",
+      "add_representation": "添加{shape}模型",
+      "download_error": "无法下载该物品，请重试。",
+      "video_required": "发布智能可穿戴物品需要提供预览视频。",
+      "video_hint": "一段简短的视频，展示该智能可穿戴物品在世界中的效果。"
+    },
+    "basics": {
+      "title": "基本信息",
+      "name": "名称",
+      "description": "描述",
+      "invalid_description": "描述最多 64 个字符，且不能包含“:”。",
+      "utility": "用途",
+      "utility_hint": "简要说明此物品在世界中的作用，将向收藏者展示。",
+      "category": "类别",
+      "rarity": "稀有度"
+    },
+    "overrides": {
+      "title": "覆盖",
+      "body_parts": "隐藏的基础身体部位",
+      "body_parts_hint": "此可穿戴物品会隐藏的基础虚拟形象部位，以免它们穿透模型。",
+      "categories": "隐藏的可穿戴物品类别",
+      "categories_hint": "同时穿戴时此物品会隐藏的其他可穿戴物品槽位，例如头盔隐藏头发。",
+      "none_available": "此物品没有可隐藏的内容。",
+      "none_selected": "无",
+      "none_hidden": "未隐藏任何内容"
+    },
+    "body_part": {
+      "head": "头部",
+      "hands": "手部"
+    },
+    "animation": {
+      "title": "动画"
+    },
+    "spring_bones": {
+      "title": "弹簧骨骼",
+      "body_shape": "体型",
+      "counter": "{count} / {max} 根骨骼",
+      "bones": "{count, plural, other {# 根骨骼}}",
+      "stiffness": "刚度",
+      "gravityPower": "重力强度",
+      "gravityDir": "重力方向",
+      "drag": "阻尼",
+      "add": "添加骨骼链",
+      "remove": "移除骨骼链",
+      "center": "中心骨骼",
+      "center_none": "无",
+      "center_clear": "清除中心骨骼",
+      "actions": "骨骼链操作",
+      "copy_params": "复制设置",
+      "paste_params": "粘贴设置",
+      "warning_title": "“{name}”缺少弹簧骨骼设置",
+      "warning_description": "其中一种体型未配置弹簧骨骼，因此在世界中将缺少物理效果。仍然保存吗？",
+      "warning_back": "返回",
+      "warning_save": "仍然保存"
+    },
+    "tags": {
+      "title": "标签",
+      "placeholder": "输入标签后按 Enter 添加",
+      "remove": "移除标签 {tag}",
+      "empty": "此物品没有标签。",
+      "campaign_hint": "添加 <hl>{tag}</hl> 标签，即可让此物品参加 {name}。",
+      "campaign_add": "点击添加"
+    },
+    "options": {
+      "title": "选项",
+      "vrm_export": "允许 VRM 导出",
+      "vrm_export_hint": "开启后，收藏者可以将穿戴此可穿戴物品的虚拟形象导出为 VRM 文件，用于其他平台。",
+      "outline": "兼容轮廓效果",
+      "outline_hint": "开启后，会在此可穿戴物品周围绘制虚拟形象的轮廓效果。",
+      "vertex_colors": "顶点颜色",
+      "vertex_colors_hint": "开启后，绘制在模型顶点上的颜色会为其纹理着色。如果可穿戴物品在此处看起来比在您的 3D 工具中更暗，请将其关闭。"
+    },
+    "danger": {
+      "delete": "删除物品"
+    },
+    "actions": {
+      "label": "物品操作"
+    },
+    "change_file": {
+      "heading": "新模型",
+      "drop_description": "将文件拖放到此处，或 <browse>浏览您的设备</browse>。",
+      "effect": {
+        "replace_all": "替换两种体型的模型。",
+        "replace_shape": "仅替换{shape}模型。另一种体型保留当前模型。",
+        "add_representation": "添加{shape}模型。此后该物品将适用于两种体型。",
+        "replace_only_shape": "替换{shape}模型。"
+      },
+      "locked_hint": "本次更改的体型已固定。",
+      "use_thumbnail": "更新缩略图",
+      "category_hint": "新文件不符合物品当前的类别。请选择一个类别。",
+      "discard_title": "放弃新模型？",
+      "discard_description": "您加载的模型不会应用到该物品。",
+      "discard": "放弃"
+    },
+    "linked_review": {
+      "nothing_pending": "没有待审核的物品",
+      "reviewed": "已审核 {count}/{threshold} 个物品",
+      "review_next": "审核下一个",
+      "approve_blocked": "批准前请至少打开 {threshold} 个待审核物品。",
+      "reject_description": "{count, plural, other {# 个待审核物品}}将被标记为已拒绝；创作者可以修改后重新发布。请在论坛帖子中告知原因。",
+      "disable_third_party": "停用第三方",
+      "enable_third_party": "启用第三方",
+      "disable": {
+        "title": "停用 {name}？",
+        "description": "此第三方及其所有系列将在 Decentraland 中不再可用。您之后可以重新启用。",
+        "confirm": "停用",
+        "error": "无法停用该第三方，请重试。",
+        "success": "{name} 已停用",
+        "signing": "请在钱包中确认以停用该第三方。",
+        "pending": "正在停用第三方…"
+      },
+      "enable": {
+        "title": "启用 {name}？",
+        "description": "此第三方及其已批准的物品将在 Decentraland 中重新可用。",
+        "confirm": "启用",
+        "error": "无法启用该第三方，请重试。",
+        "success": "{name} 已启用",
+        "signing": "请在钱包中确认以启用该第三方。",
+        "pending": "正在启用第三方…"
+      }
+    },
+    "read_only_reviewing": "系列自动审核进行期间，此物品为只读。",
+    "curator_request": {
+      "title": "审核员要求修改"
+    }
+  },
+  "zoom_controls": {
+    "in": "放大",
+    "out": "缩小"
+  },
+  "curation_page": {
+    "title": "审核",
+    "sign_in": "登录以审核系列",
+    "search_placeholder": "按名称搜索",
+    "filter": {
+      "to_review": "待审核",
+      "auto_reviewing": "自动审核中",
+      "approved": "已批准",
+      "rejected": "需修改",
+      "disabled": "已禁用",
+      "all_assignees": "所有审核员",
+      "you": "{name}（您）",
+      "assignee": "指派的审核员",
+      "sort": "排序方式",
+      "all_statuses": "所有状态",
+      "status": "状态",
+      "unassigned": "未指派",
+      "review_type": {
+        "all": "全部",
+        "new": "新系列",
+        "updates": "更新"
+      }
+    },
+    "sort": {
+      "REQUESTED_AT_DESC": "最新申请",
+      "REQUESTED_AT_ASC": "最早申请",
+      "MOST_RELEVANT": "最相关",
+      "CREATED_AT_DESC": "最新系列",
+      "NAME_ASC": "名称 A-Z",
+      "NAME_DESC": "名称 Z-A"
+    },
+    "list": {
+      "collection": "系列",
+      "owner": "所有者",
+      "date": "申请时间",
+      "type": "类型",
+      "status": "状态",
+      "assignee": "审核员",
+      "requested": "已申请审核",
+      "created": "创建时间",
+      "unassigned": "未指派",
+      "assign_to_me": "指派给我",
+      "edit_assignee": "更改指派的审核员",
+      "discussion": "讨论",
+      "forum_post": "论坛帖子",
+      "not_posted": "未发帖",
+      "third_party": "第三方",
+      "creator_replied": "创作者已回复"
+    },
+    "error": {
+      "title": "我们无法加载系列",
+      "description": "请检查您的网络连接后重试。",
+      "retry": "重试"
+    },
+    "empty": "目前还没有待审核的系列。",
+    "no_results": "没有符合这些筛选条件的系列。",
+    "showing": "显示第 {range} 个，共 {total} 个{total, plural, other {系列}}",
+    "type": {
+      "label": "类型",
+      "all": "所有类型",
+      "standard": "标准",
+      "linked": "关联"
+    }
+  },
+  "maintenance_page": {
+    "title": "我们马上回来",
+    "description": "Decentraland 创作者工具正在维护中。您创作的内容都不会丢失，请稍后再试。"
+  },
+  "send_items_modal": {
+    "discard": {
+      "title": "放弃此次发送？",
+      "description": "如果现在离开，您输入的收件人和份数将不会保留。",
+      "leave": "放弃",
+      "keep": "继续编辑"
+    },
+    "title": "发送物品",
+    "step_select": "选择物品",
+    "step_confirm": "确认物品",
+    "transfer": "第 {n} 笔转移",
+    "remove_transfer": "移除转移",
+    "recipient_placeholder": "选择或粘贴一个或多个收件人的用户 ID",
+    "add_recipient": "添加其他收件人",
+    "clear_recipients": "全部清除",
+    "duplicate_recipient": "此收件人已在本次转移中。",
+    "items_for_recipient": "发给此收件人的物品",
+    "available": "可用 {available} / {total}",
+    "sold_out": "已售罄",
+    "select_item": "发送 {name}",
+    "decrease": "减少 {name} 的份数",
+    "increase": "增加 {name} 的份数",
+    "copies_of": "{name} 的份数",
+    "add_transfer": "添加其他转移",
+    "total": "{count} / {max} 个物品",
+    "limit_reached": "您一次最多可以发送 {max} 个物品。请移除部分份数后继续。",
+    "paste_added": "已添加 {count} 位收件人。",
+    "paste_skipped": "已添加 {count} 位收件人，跳过 {skipped} 位：无效或已添加。",
+    "paste_cut": "已添加 {count} 位收件人。您一次最多可以发送 {max} 个物品。",
+    "continue": "继续",
+    "back": "返回",
+    "submit": "发送物品",
+    "confirm_intro": "您即将发送 {count, plural, other {# 个物品}}。发送前请检查收件人和数量。",
+    "summary": "{recipients, plural, other {# 位收件人}} - {items, plural, other {# 个物品}} - {copies, plural, other {# 份}}",
+    "sending": "正在发送物品……",
+    "success_title": "物品已发送！",
+    "success_description": "您的物品正在发送给所选收件人。"
+  },
+  "manage_roles_modal": {
+    "senders": {
+      "title": "发送者",
+      "description": "发送者可以将此系列物品的副本发送到任意钱包，并将其上架出售。只有您作为所有者可以修改此列表。",
+      "placeholder": "选择或粘贴发送者的用户 ID",
+      "add": "添加发送者",
+      "remove": "移除发送者",
+      "success_title": "发送者已更新！",
+      "success_description": "关于谁可以发送此系列物品的更改已生效。"
+    },
+    "collaborators": {
+      "title": "协作者",
+      "description": "协作者可以编辑此系列的物品并将其上架出售，但不能发送副本。只有您作为所有者可以修改此列表。",
+      "placeholder": "选择或粘贴协作者的用户 ID",
+      "add": "添加协作者",
+      "remove": "移除协作者",
+      "success_title": "协作者已更新！",
+      "success_description": "关于谁可以编辑此系列的更改已生效。"
+    },
+    "duplicate": "此地址已在列表中。",
+    "system": "此地址属于 Decentraland Shop，无法在此处更改。",
+    "save": "保存更改",
+    "saving": "正在保存更改……",
+    "discard": {
+      "title": "放弃您的更改？",
+      "description": "如果现在离开，您对此列表所做的更改将不会保存。",
+      "leave": "放弃更改",
+      "keep": "继续编辑"
+    }
+  },
+  "transfer_ownership_modal": {
+    "title": "转让所有权",
+    "description": "新所有者将完全掌控“{name}”：编辑其物品、发布更改、销售，以及发送者和协作者列表。如果您同时拥有其中一个角色，将会保留。",
+    "step_details": "详情",
+    "step_confirm": "确认",
+    "confirm_intro": "您即将把“{name}”交给此钱包。请确认无误，此操作无法撤销。",
+    "warning": "此操作无法撤销。只有新所有者才能将此系列转回给您。",
+    "new_owner": "新所有者",
+    "placeholder": "选择或粘贴新所有者的用户 ID",
+    "clear": "清除新所有者",
+    "self": "这是您自己的地址：此系列已经属于您。",
+    "zero": "这是零地址：此系列将永久丢失。",
+    "system": "此地址属于 Decentraland Shop：发送到那里的系列无法找回。",
+    "contract": "这是此系列自身的合约地址：发送到那里的系列无法找回。",
+    "confirm_label": "输入“{name}”以确认",
+    "submit": "转让所有权",
+    "saving": "正在转让所有权……",
+    "success_title": "所有权已转让！",
+    "success_description": "“{name}”现在属于 {owner}。只有当您是其协作者或发送者时，它才会继续留在您的系列中。"
+  },
+  "required_permissions": {
+    "title": "所需权限",
+    "learn_more": "了解更多",
+    "none": "此智能可穿戴物品不需要任何权限。",
+    "permission": {
+      "ALLOW_TO_MOVE_PLAYER_INSIDE_SCENE": "在场景内移动玩家",
+      "ALLOW_TO_TRIGGER_AVATAR_EMOTE": "触发虚拟形象表情动作",
+      "ALLOW_MEDIA_HOSTNAMES": "从允许的主机名加载媒体",
+      "USE_WEB3_API": "使用 Web3 API",
+      "USE_FETCH": "使用 fetch",
+      "USE_WEBSOCKET": "使用 WebSocket",
+      "OPEN_EXTERNAL_LINK": "打开外部链接"
+    }
+  },
+  "live_preview": {
+    "title": "Blender 实时预览",
+    "status": {
+      "connected": "已连接",
+      "connecting": "正在连接……",
+      "disconnected": "已断开",
+      "error": "错误"
+    },
+    "bridge_url": "Blender 网址",
+    "connect": "连接",
+    "disconnect": "断开连接",
+    "refresh": "刷新",
+    "updated": "{time_ago}更新",
+    "up_to_date": "已是最新 · {time_ago}更新",
+    "updated_now": "刚刚",
+    "waiting": "正在等待 Blender 导出。\n 在 Decentraland Tools 面板中点击 Preview Wearable 或 Preview Emote。",
+    "properties": "属性",
+    "loop": "循环",
+    "add_to_collection": "添加到系列",
+    "mobile_hint": "调整和添加到系列需在运行 Blender 的电脑上进行。您可以在这里预览模型。",
+    "errors": {
+      "unreachable": "无法连接到 Blender。请检查实时预览是否正在运行，以及 URL 是否正确。",
+      "permission_denied": "您的浏览器阻止了与 Blender 的连接。请为此网站允许本地网络访问。",
+      "bridge_response": "Blender 返回了错误。请尝试重新推送预览。",
+      "invalid_state": "Blender 发送了无法识别的内容。请更新 Decentraland Tools 插件。",
+      "model_fetch": "无法从 Blender 下载模型。请尝试重新推送预览。"
+    },
+    "local_network": {
+      "prompt": {
+        "title": "允许本地网络访问",
+        "description": "您的浏览器正在请求连接本地网络的权限。请在提示中点击“允许”，以便此页面连接到 Blender。"
+      },
+      "denied": {
+        "title": "本地网络访问已被阻止",
+        "description": "您的浏览器阻止了此页面访问本地网络。要连接到 Blender：",
+        "step_site_info": "打开地址栏旁边的网站信息",
+        "step_allow": "允许本地网络访问",
+        "step_reload": "重新加载此页面",
+        "reload": "重新加载页面",
+        "retry": "重试连接"
+      }
+    },
+    "sign_in": {
+      "title": "登录以继续",
+      "description": "登录后即可将此物品添加到您的某个系列中。"
+    },
+    "add": {
+      "title": "添加到系列",
+      "description": "选择要添加该物品的草稿系列。",
+      "empty": "您还没有草稿系列。请创建一个以继续。",
+      "new_collection": "新建系列",
+      "continue": "继续"
+    }
+  },
+  "profile_badge": {
+    "you": "（您）"
+  },
+  "curation_state": {
+    "to_review": "待审核",
+    "auto_reviewing": "自动审核中",
+    "approved": "已批准",
+    "rejected": "需修改",
+    "disabled": "已禁用"
+  },
+  "review_type": {
+    "new": "新系列",
+    "updates": "更新"
+  },
+  "multi_select": {
+    "summary": "{first} +{count}"
+  },
+  "assign_curator_modal": {
+    "title_self": "审核 {collection}",
+    "title_edit": "{collection} 的指派审核员",
+    "self_body": "您将负责审核此系列。之后可以将其重新指派给其他审核员。",
+    "curator": "审核员",
+    "unassign": "无（取消指派）",
+    "assigned": "{collection} 现已指派给 {name}",
+    "unassigned": "{collection} 已取消指派",
+    "error": "我们无法保存指派，请重试。",
+    "cancel": "取消",
+    "submit_self": "指派给我",
+    "submit_edit": "保存",
+    "take_over_body": "此系列已指派给 {assignee}。您仍然可以审核它，但它将被指派给您。请告知 {assignee}。",
+    "submit_continue": "指派并继续"
+  },
+  "approval_flow": {
+    "title": "批准系列",
+    "cancel": "取消",
+    "loading": "正在检查系列的物品……",
+    "signature_title": "需要签名",
+    "columns": {
+      "item": "物品",
+      "body_shape": "体型",
+      "category": "类别",
+      "rarity": "稀有度",
+      "hash": "哈希",
+      "size": "大小",
+      "collection": "系列",
+      "items": "物品"
+    },
+    "item_count": "{count, plural, other {# 个物品}}",
+    "size_kb": "{size}KB",
+    "size_mb": "{size}MB",
+    "size_measuring": "正在计算大小",
+    "size_unknown": "未知",
+    "rescue": {
+      "title": "批准物品",
+      "body": "{count, plural, other {# 个物品}}需要在系列合约上获得批准。您需要在钱包中确认此操作。",
+      "action": "确认物品",
+      "signing": "请在钱包中确认请求以继续。",
+      "pending": "{txs, plural, other {正在批准物品……（第 {tx} 个，共 {txs} 个）}}"
+    },
+    "deploy": {
+      "title": "上传文件",
+      "body": "{count, plural, other {# 个物品}}需要上传后才能在 Decentraland 中显示。",
+      "action": "上传文件",
+      "uploading_title": "正在上传物品",
+      "uploading_body": "文件上传期间请保持此窗口打开。",
+      "uploading": "正在上传文件……"
+    },
+    "approve": {
+      "title": "启用系列",
+      "body": "启用该系列以完成批准流程，并允许铸造其物品。请在钱包中确认。",
+      "action": "启用系列",
+      "signing": "请在钱包中确认以启用该系列。",
+      "pending": "正在启用系列……"
+    },
+    "success": {
+      "title_approve": "系列已批准！",
+      "title_deploy_missing": "物品已上传！",
+      "body_approve": "{collection} 已获批准。感谢您的审核！",
+      "body_deploy_missing": "{collection} 的所有物品均已上传。",
+      "title_enable": "系列已启用！",
+      "body_enable": "{collection} 已以其上一个已批准版本重新上线。"
+    },
+    "error": {
+      "title_approve": "我们无法批准该系列",
+      "title_deploy_missing": "我们无法上传这些物品",
+      "prepare": "准备批准该系列时出错了，请稍后重试。",
+      "rescue": "在系列合约上批准物品时出错了，请稍后重试。",
+      "deploy": "上传物品时出错了，请稍后重试。",
+      "approve": "启用该系列时出错了，请稍后重试。",
+      "details": "错误详情",
+      "copy": "复制",
+      "copied": "已复制",
+      "retry": "重试",
+      "title_enable": "我们无法启用该系列"
+    },
+    "changed": {
+      "title": "部分物品已更改",
+      "description": "在您打开此系列后，创作者保存了部分物品的更改。请在批准前查看最新版本。",
+      "confirm": "查看更改"
+    },
+    "enable_body": "启用该系列，使其物品可以按上一个已批准版本重新铸造。创作者尚未提交审核的更改不会包含在内。请在钱包中确认。",
+    "note": {
+      "label": "给创作者的备注（可选）",
+      "placeholder": "创作者需要了解或以后需要修改的内容"
+    }
+  },
+  "item_size": {
+    "label": "物品大小",
+    "value": "{size} / {limit} MB",
+    "exceeded": "超出大小限制（含缩略图）。请减少其纹理或几何体。",
+    "unknown_warning": "我们无法检查此物品的大小。如果超出限制，它将无法获得批准。"
+  },
+  "item_validation": {
+    "checking": "正在检查您的物品……",
+    "rerun": "重新检查",
+    "rerun_label": "重新检查此物品",
+    "rerunning": "正在检查……",
+    "body_shape": {
+      "male": "男性",
+      "female": "女性"
+    },
+    "row": {
+      "errors_blocking": "此物品需要修复一些问题才能发布。\n点击查看详情。",
+      "errors": "此物品存在一些问题，建议在发布前修复。\n点击查看详情。",
+      "warnings": "此物品还可以改进。\n点击查看详情。"
+    },
+    "issues": {
+      "errors_blocking": {
+        "title": "部分物品需要您的关注",
+        "intro": "我们发现了一些问题，需要先解决才能发布您的系列。请修复后再次尝试发布。",
+        "intro_push_changes": "我们发现了一些问题，需要先解决才能将您的系列提交审核。请修复后重试。"
+      },
+      "errors": {
+        "title": "部分物品存在问题",
+        "intro": "我们发现了一些可能导致您的物品在审核中被拒绝的问题。建议先修复它们，但您也可以继续发布。",
+        "intro_push_changes": "我们发现了一些可能导致您的物品在审核中被拒绝的问题。建议先修复它们，但您也可以直接提交审核。"
+      },
+      "warnings": {
+        "title": "有几点需要查看",
+        "intro": "我们发现了一些可以帮助改进您物品的建议。您可以现在查看，也可以继续发布。",
+        "intro_push_changes": "我们发现了一些可以帮助改进您物品的建议。您可以现在查看，也可以直接提交审核。"
+      },
+      "back": "返回系列",
+      "continue": "仍然继续"
+    }
+  },
+  "linked_collection": {
+    "third_party": "第三方",
+    "network": "网络",
+    "contract": "关联合约",
+    "copy_contract": "复制合约地址",
+    "contract_copied": "合约地址已复制",
+    "networks": {
+      "mainnet": "Ethereum",
+      "matic": "Polygon",
+      "sepolia": "Sepolia",
+      "amoy": "Amoy",
+      "base_mainnet": "Base",
+      "base_sepolia": "Base Sepolia",
+      "monad_mainnet": "Monad",
+      "monad_testnet": "Monad Testnet",
+      "ape_mainnet": "ApeChain",
+      "ape_caldera": "ApeChain Curtis"
+    },
+    "list": {
+      "status": "状态",
+      "mapping": "代币映射"
+    },
+    "item_status": {
+      "ready_to_publish": "可发布",
+      "under_review": "审核中",
+      "rejected": "已拒绝",
+      "published": "已发布",
+      "ready_to_push": "更改待推送",
+      "pending_mapping": "待映射",
+      "pending_migration": "待迁移",
+      "retry": "无法加载 · 重试"
+    },
+    "mapping": {
+      "none": "无映射",
+      "any": "任意代币",
+      "single": "代币 #{id}",
+      "range": "代币 #{from}–#{to}",
+      "multiple": "代币 {ids}"
+    },
+    "kind_label": "第三方类型",
+    "kind": {
+      "standard": "标准",
+      "programmatic": "程序化"
+    },
+    "filter": {
+      "all": "所有物品",
+      "published": "已发布",
+      "ready_to_push": "更改待推送",
+      "pending_mapping": "待映射",
+      "pending_migration": "待迁移",
+      "draft": "草稿",
+      "under_review": "审核中"
+    },
+    "migration_banner": "此系列中有一个或多个物品是在代币映射推出之前发布的。请为每个物品添加映射并发布更改。",
+    "publish_action": {
+      "publish": "{count, plural, =0 {发布} other {发布（#）}}",
+      "push": "{count, plural, =0 {推送更改} other {推送更改（#）}}",
+      "publish_and_push": "{count, plural, =0 {发布并推送更改} other {发布并推送更改（#）}}"
+    },
+    "publish_blocker": {
+      "no_selection": "请选择要发布或推送的物品。",
+      "under_review": "此系列仍在审核中。审核结束后您可以发布更多物品。",
+      "saving_mappings": "部分映射更改尚未保存。请在发布前修正或完成这些更改。"
+    },
+    "empty": {
+      "title": "开始向您的关联系列添加物品",
+      "description": "将可穿戴物品拖放到此处。物品发布后将无法移除。"
+    },
+    "no_results": {
+      "title": "没有符合此筛选条件的物品",
+      "description": "请尝试其他筛选条件。"
+    },
+    "selected": "{count, plural, other {已选择 # 个物品}}",
+    "selected_all": "{count, plural, other {已选择全部 # 个可发布物品}}",
+    "clear_selection": "清除选择",
+    "select_all": "选择此页面所有可发布的物品",
+    "select_across": "选择全部 {total} 个物品",
+    "select_all_error": "无法选择所有物品，请重试。",
+    "select_item": "选择 {name}",
+    "urn_saved": "URN 已更新",
+    "urn_error": "无法更新 URN。它可能已被使用，或该物品已发布。",
+    "mapping_error": "无法保存 {name} 的映射，请重试。",
+    "actions": {
+      "edit_urn": "编辑 URN",
+      "edit_in_bulk": "批量编辑",
+      "edit_contract": "更改关联合约"
+    },
+    "item_actions": {
+      "edit_urn": "编辑 URN"
+    },
+    "load_error": {
+      "title": "无法加载物品",
+      "description": "请检查网络连接后重试。",
+      "retry": "重试"
+    },
+    "mapping_retry": "未保存 · 重试",
+    "mapping_for": "{name} 的代币映射",
+    "mapping_retry_for": "重试保存 {name} 的代币映射"
+  },
+  "success_modal": {
+    "done": "完成"
+  },
+  "preview_collection_button": {
+    "label": "在世界中预览"
+  },
+  "collection_discount": {
+    "create": "创建折扣",
+    "cancel": "取消",
+    "confirm_in_wallet": "请在钱包中确认……",
+    "saving": "正在创建您的折扣…",
+    "success": {
+      "title": "您的折扣已生效",
+      "description": "买家现在可以在 Shop 中看到优惠价。您可以随时在此页面结束折扣。",
+      "description_social": "买家现在可以在 Shop 中看到优惠价，直到您选择的日期。"
+    },
+    "error": {
+      "title": "无法创建您的折扣",
+      "description": "保存时出现问题，未产生任何费用，请重试。",
+      "try_again": "重试"
+    },
+    "list_label": "折扣",
+    "chip": {
+      "ends": "{date} 结束",
+      "starts": "{date} 开始",
+      "uses": "已用 {used}/{total}",
+      "others": "{count, plural, other {也适用于另外 # 个系列}}",
+      "ending": "正在结束…"
+    },
+    "end": {
+      "action": "结束",
+      "title": "结束此折扣？",
+      "description": "您的物品将恢复原价。结束 {pct}% 折扣是从您的钱包发起的 Polygon 交易，需要少量 POL 支付 gas。",
+      "confirm": "结束折扣",
+      "pending": "正在结束您的折扣…",
+      "success_title": "折扣已结束",
+      "success_description": "您的物品已恢复原价，Shop 中可能需要一分钟才会更新。",
+      "error_title": "无法结束您的折扣",
+      "error_description": "交易未完成。请确认您的钱包在 Polygon 上有 POL，然后重试。",
+      "description_multi": "此 {pct}% 折扣还适用于另外 {others, plural, other {# 个系列}}，结束后这些系列也会一并结束。结束折扣是从您的钱包发起的 Polygon 交易，需要少量 POL 支付 gas。",
+      "got_it": "知道了",
+      "slow_title": "仍在结束您的折扣",
+      "slow_description": "您的交易已发送，但耗时比平常更长，仍可能完成。请几分钟后再查看。请勿重复发送，否则需要支付两次 gas。",
+      "error_description_wallet": "您的钱包处于其他账户或网络。请切换到您登录时使用的账户并选择 Polygon 网络，然后重试。",
+      "in_flight": "之前结束此折扣的请求仍在处理中，完成后此处会立即更新。"
+    },
+    "unconfirmed": {
+      "title": "无法确认您的折扣是否已保存",
+      "description": "它可能已经生效。再次检查即可保存您已签名的折扣：不会要求重新签名，也不会创建第二个折扣。",
+      "check": "再次检查",
+      "terms": "已签名：{pct}% 折扣，截至 {date}。",
+      "discard": "仍然签署新的折扣。",
+      "discard_hint": "这不会取消它：如果它已保存，会继续生效，新的折扣会与之重叠。它会显示在此系列的折扣中，您可以在那里结束它。",
+      "discard_hint_social": "这不会取消它：如果它已保存，会持续到结束日期，新的折扣会与之重叠。使用社交账号登录的账户无法提前结束折扣。"
+    },
+    "close": "关闭",
+    "in_flight": "此系列之前的请求仍在处理中，完成后此处会立即更新。"
+  },
+  "creator_sale": {
+    "request_open": "您的请求仍在钱包中等待处理。请先在钱包中确认或拒绝，才能修改条款。",
+    "back": "返回",
+    "blocked_title": "折扣需要以积分定价",
+    "blocked_body": "此系列中尚无可打折的上架物品。将{count, plural, other {这些上架}}改为以<c>积分</c>定价，即可开始折扣。",
+    "blocked_dismiss": "知道了",
+    "cancel": "取消",
+    "cap_hint": "可选。留空则对全部 {count, plural, other {# 份上架副本}}打折。",
+    "cap_label": "折扣价可售份数",
+    "cap_placeholder": "不限",
+    "collection_listed": "{count, plural, other {已上架 # 个物品}}",
+    "continue": "继续",
+    "custom_pct": "自定义",
+    "discount": "折扣",
+    "done": "完成",
+    "duration_days": "{count, plural, other {# 天}}",
+    "duration_hours": "{count, plural, other {# 小时}}",
+    "error_collections": "请至少选择一个系列。",
+    "error_duration": "折扣最长可持续 {days} 天。",
+    "error_generic": "无法开始您的折扣，请重试。",
+    "error_pct": "请选择 {min}% 到 {max}% 之间的折扣。",
+    "error_start_passed": "开始日期已过，请返回重新选择日期。",
+    "error_uses": "请输入至少为 1 的整数份数。",
+    "error_window": "折扣必须在开始之后结束。",
+    "off_pct": "{pct}% 折扣",
+    "pct_label": "折扣百分比",
+    "pct_tag": "-{pct}%",
+    "preview_count": "{count, plural, other {# 个物品}}",
+    "preview_next": "下一组物品",
+    "preview_prev": "上一组物品",
+    "preview_rounding": "由于积分为整数，折扣价会四舍五入，可能与折扣百分比不完全一致。",
+    "preview_title": "买家看到的",
+    "review_cap": "<b>{count, plural, other {最多 # 份}}</b>可按折扣价售出。",
+    "review_classic": "{count, plural, other {# 个物品仍使用经典定价}}",
+    "review_classic_hint": "这些价格暂时无法打折。将其改为<c>积分</c>，下次折扣就会包含它们。",
+    "review_classic_tag": "经典定价",
+    "review_classic_why": "此价格暂时无法打折。请在此系列的物品列表中，通过它的价格改为固定积分价格。",
+    "review_ends": "结束",
+    "review_no_cap": "<b>{count, plural, other {# 份}}</b>可按折扣价购买。",
+    "review_not_listed": "未上架",
+    "review_on_sale": "{count, plural, other {# 个物品享受折扣}}",
+    "review_starts": "开始",
+    "review_starts_now": "现在",
+    "step_setup": "设置折扣",
+    "step_review": "确认折扣",
+    "review_untouched": "{count, plural, other {# 个物品未上架，保持不变}}",
+    "starts_on": "{date} 开始",
+    "submit": "开始折扣",
+    "submit_scheduled": "安排折扣",
+    "subtitle": "选择折扣和持续时间。您的上架物品会显示优惠价直到折扣结束，然后自动恢复原价。",
+    "success_body": "{count, plural, other {# 个系列}}享受 {pct}% 折扣",
+    "success_ends": "剩余",
+    "success_scheduled_title": "您的折扣已安排",
+    "success_starts": "{date} 开始",
+    "success_title": "您的折扣已生效！",
+    "title": "创建折扣",
+    "toast_live": "您的折扣已生效！",
+    "toast_scheduled": "您的折扣已安排。",
+    "view_store": "查看您的店铺",
+    "when": "持续时间",
+    "when_now": "{duration}，从现在开始",
+    "when_range": "{from} – {to}",
+    "range_period": "时间段",
+    "range_presets": "快速范围",
+    "range_apply": "应用",
+    "range_cancel": "取消",
+    "range_pick_end": "{from} – 选择最后一天",
+    "range_pick_start": "选择第一天",
+    "social_note": "您使用社交账号登录，无法提前结束此折扣：它将持续到结束日期。",
+    "unit_days": "天",
+    "unit_hours": "小时",
+    "unit_minutes": "分",
+    "unit_seconds": "秒",
+    "when_aria": "{label}：{value}"
+  },
+  "create_linked_collection_modal": {
+    "title": "新建关联系列",
+    "heading": "关联 NFT 系列",
+    "subtitle": "此系列中的可穿戴物品通过外部 NFT 合约的代币解锁。",
+    "learn_more": "了解更多",
+    "name_placeholder": "例如：Bored Hats",
+    "network": "网络",
+    "network_placeholder": "选择 NFT 合约所在的网络",
+    "contract": "智能合约地址",
+    "contract_hint": "其代币可解锁可穿戴物品的 ERC-721 或 ERC-1155 合约。每个合约只能关联一个系列。",
+    "error_not_nft": "此合约不是 ERC-721 或 ERC-1155 代币。请检查网络和地址。",
+    "error_contract_check": "无法验证此合约。请检查网络和地址后重试。",
+    "error_contract_in_use": "此合约已关联到另一个系列。每个合约只能关联一个系列。",
+    "error_generic": "无法创建您的关联系列，请重试。",
+    "submit": "创建",
+    "contract_placeholder": "0x… 合约地址"
+  },
+  "edit_contract_modal": {
+    "title": "更改关联合约",
+    "heading": "关联另一个 NFT 合约",
+    "subtitle": "当 NFT 合约重新部署时使用。已映射的物品会在新合约下保留其 token id，并重新进入审核。",
+    "submit": "更改合约",
+    "running": {
+      "working": "正在更新关联合约…"
+    },
+    "success": {
+      "title": "合约已更改",
+      "body": "{count, plural, =0 {系列现已关联新合约。没有需要迁移映射的物品，因此无需推送。} other {# 个物品现已指向新合约，可推送审核。审核通过后即可在世界中生效。}}"
+    },
+    "error": {
+      "title": "无法更改合约",
+      "body": "已完成的部分不会丢失。请重试以完成更改。"
+    }
+  },
+  "edit_urn_modal": {
+    "title": {
+      "collection": "编辑系列 URN",
+      "item": "编辑物品 URN"
+    },
+    "heading": {
+      "collection": "选择系列标识符",
+      "item": "选择物品标识符"
+    },
+    "subtitle": {
+      "collection": "系列 URN 的最后一部分。物品发布后将无法更改。",
+      "item": "物品 URN 的最后一部分。物品发布后将无法更改。"
+    },
+    "label": "标识符",
+    "error_invalid": "标识符不能包含空格或“:”字符。",
+    "submit": "保存"
+  },
+  "mapping_editor": {
+    "label": "关联至",
+    "type": {
+      "any": "所有 NFT",
+      "single": "单个",
+      "multiple": "多个",
+      "range": "范围"
+    },
+    "single_placeholder": "代币 ID，例如 123456",
+    "multiple_placeholder": "以逗号分隔的代币 ID，例如 1, 2, 3",
+    "from": "从",
+    "to": "至",
+    "invalid": "请输入有效的代币 ID：仅限数字、不可重复，范围须从小到大。",
+    "help": {
+      "title": "将 NFT 关联到此可穿戴物品",
+      "any": "NFT 系列中的所有代币。",
+      "single": "一个特定的代币 ID，例如 123456。",
+      "multiple": "以逗号分隔的多个代币 ID，例如 123456, 123457。",
+      "range": "两个数字之间的所有代币 ID，例如 1 到 1000。"
+    }
+  },
+  "publish_linked_modal": {
+    "title": "发布关联物品",
+    "items_step": {
+      "title": "确认要提交的物品",
+      "description": "物品发布后无法从系列中移除。名称、描述、类别和映射仍可编辑，修改后需重新审核。",
+      "columns": {
+        "item": "{count, plural, other {# 个待发布物品}}",
+        "changed": "{count, plural, other {# 个已修改物品}}",
+        "linked_to": "关联至"
+      },
+      "checkbox": "我了解这些物品发布后将无法从系列中移除。",
+      "sign": "签名并继续",
+      "sign_error": "钱包未签署该请求。准备好后请重试。"
+    },
+    "kind_step": {
+      "title": "选择发布方式",
+      "description": "此选择适用于该第三方的所有系列，之后无法更改。",
+      "standard_description": "手工制作的可穿戴物品。每发布一个可穿戴物品需支付一次提交费用。",
+      "programmatic_description": "批量生成的可穿戴物品。为整个系列支付一次费用，即可发布任意数量的可穿戴物品。",
+      "standard_price": "每个可穿戴物品 {price}",
+      "programmatic_price": "一次性 {price}（含 {slots} 个名额）",
+      "confirm": "继续"
+    },
+    "payment_step": {
+      "title": "确认并支付",
+      "description": "您即将提交“{name}”中的{count, plural, =0 {0 个新物品} other {# 个物品}}进行审核{pushed, plural, =0 {} other {，并推送 # 个已修改物品}}。",
+      "columns": {
+        "slots": "需购买名额"
+      },
+      "free": "免费",
+      "standard_note": "每个新物品需要一个 {price} 的名额。您还有 {available, plural, other {# 个空闲名额}}。",
+      "programmatic_first": "程序化第三方一次性购买 {slots} 个名额，之后可免费发布。",
+      "programmatic_published": "您的程序化第三方已支付费用：这些物品可免费发布。",
+      "price_error": "无法加载发布费用。",
+      "checkbox": "我保证所提交的物品完全符合<terms>使用条款</terms>和<policy>内容政策</policy>，我拥有基于此 NFT 系列创建可穿戴物品的知识产权，并知悉 DAO 可能拒绝批准，且被拒绝时费用不予退还。",
+      "submit": "发布并支付",
+      "submit_free": "发布",
+      "resuming": "您之前已发送一笔付款。我们会先确认该付款，只对仍缺少的名额收费。",
+      "submit_resume": "完成发布",
+      "fee_changed": "由于您第三方的可用名额发生变化，费用已更新。请查看后重新提交。"
+    },
+    "running": {
+      "title": "正在发布您的物品",
+      "tos": "正在记录您对条款的同意…",
+      "kind": "正在保存发布方式…",
+      "allowance": "请在钱包中确认 MANA 授权…",
+      "register": "请在钱包中确认注册…",
+      "buy_slots": "请在钱包中确认购买名额…",
+      "wait_tx": "正在等待交易确认…",
+      "delete_virtual": "正在等待网络索引您的第三方…",
+      "publish": "正在提交物品进行审核…",
+      "push": "正在推送更改进行审核…",
+      "check": "正在检查您的物品…",
+      "phase": {
+        "prepare": "准备",
+        "pay": "支付",
+        "submit": "提交"
+      }
+    },
+    "error": {
+      "title": "无法发布您的物品",
+      "rejected": "请求已在钱包中取消，未发送任何内容。",
+      "reverted": "交易失败或已取消，未产生任何费用。请重试。",
+      "insufficient_slots": "您的第三方名额少于所选物品数量。请重试以购买缺少的名额。",
+      "pending_review": "此系列已有物品正在审核中。请等待审核结束后再发布更多物品。",
+      "tos_failed": "无法记录您对条款的同意。请检查您的邮箱地址后重试。",
+      "generic": "发布物品时出错，请重试。",
+      "payment_pending": "您的付款尚未确认。请几分钟后重试：我们会继续处理，不会重复收费。",
+      "fee_changed": "自您确认后费用已上涨，因此未收取任何费用。请重试以查看新费用。",
+      "push_failed": "部分更改无法提交审核。您发布的内容已成功提交。请重试以重新发送其余更改。",
+      "forget_payment": "忘记此付款",
+      "forget_payment_note": "仅当您已在钱包中取消该付款时使用：如果它仍然成功，您将为这些名额支付两次。"
+    }
+  },
+  "push_linked_modal": {
+    "title": "推送更改",
+    "description": "自审核团队上次批准以来，{count, plural, other {# 个物品}}已更改。要在世界中显示这些更改，必须重新审核并批准。要提交审核吗？",
+    "terms": {
+      "title": "确认您的信息",
+      "description": "我们会通过电子邮件通知您更改的审核情况。",
+      "checkbox": "我保证已更改的物品完全符合<terms>使用条款</terms>和<policy>内容政策</policy>，我拥有基于此 NFT 系列创建可穿戴物品的知识产权，并知悉 DAO 可能拒绝批准这些更改。"
+    },
+    "submit": "提交审核",
+    "running": {
+      "heading": "正在推送您的更改",
+      "description": "每个物品都会创建新的审核请求。",
+      "label": "已推送物品…"
+    },
+    "success": "{count, plural, other {已提交 # 个物品}}进行审核",
+    "partial": "{count, plural, other {# 个物品}}无法提交审核。请针对这些物品重试。",
+    "error": "无法推送您的更改，请重试。"
+  },
+  "linked_approval_flow": {
+    "root": {
+      "title": "批准物品",
+      "body": "批准会将每个已审核物品的指纹写入链上，并消耗创作者的{slots, plural, =0 {凭证} other {# 个名额}}。当前有 {count, plural, other {# 个物品}}待处理。",
+      "action": "链上批准",
+      "signing": "请在钱包中确认批准。",
+      "pending": "正在等待批准确认…",
+      "reenables": "此第三方已被停用。批准这些物品会启用它及其所有系列。"
+    },
+    "deploy": {
+      "title": "上传文件",
+      "body": "将{count, plural, other {# 个已批准物品}}上传到内容服务器，使其在 Decentraland 中显示。",
+      "action": "上传"
+    },
+    "columns": {
+      "urn": "标识符"
+    },
+    "more_items": "以及其他 {count, plural, other {# 个物品}}",
+    "success": {
+      "title": "物品已批准！",
+      "body": "{collection} 中已审核的物品现已在 Decentraland 上线。"
+    },
+    "error": {
+      "prepare": "无法准备批准。请确认该系列有待审核的物品后重试。",
+      "root": "无法在链上完成批准。未上传任何内容，请重试。",
+      "deploy": "部分物品无法上传或批准。请重试失败的物品。"
+    },
+    "changed": "自您打开以来，待审核物品已发生变化：有物品被添加或编辑。批准前请重新审核。",
+    "failed_items": "未能完成的物品",
+    "stage": {
+      "build": "其内容已更改或无法准备",
+      "deploy": "上传到内容服务器失败",
+      "curation": "已上传，但无法标记为已批准",
+      "changed": "创作者在批准过程中编辑了它，因此已退回给创作者重新提交"
+    },
+    "unsubmitted": "创作者在提交物品后又保存了修改，但尚未将这些修改提交审核。创作者需要重新提交后，这些物品才能被批准。",
+    "has_video": {
+      "title": "这些物品暂时无法批准",
+      "description": "{items} 包含预览视频，而内容服务器不接受关联物品带有视频。未在链上执行任何操作。创作者需要在不含视频的情况下重新上传这些物品。"
+    }
+  },
+  "review_flow": {
+    "notice": {
+      "automated_reviewing": "我们正在自动检查您的系列，通常需要几分钟。",
+      "awaiting_curator": "自动审核已通过。您的系列正在等待审核员审核。",
+      "human_review": "审核员将审核您的系列。",
+      "needs_curator": "无法对您的系列进行自动审核。它正在等待审核员审核。",
+      "appealed": "您已申请人工审核。审核员将查看您的系列。",
+      "rejected_by_validator": "自动审核在您的物品中发现了问题。请修复后重新审核，或申请审核员审核您的系列。",
+      "rejected_by_curator": "审核员要求修改您的系列。请更新您的物品后再次申请审核。",
+      "curator_comments": "审核员给您留了 {count} 条评论"
+    },
+    "reviewing": {
+      "title": "正在审核系列",
+      "description": "自动审核正在检查您的系列。大约 5 分钟后，您将知道它是可以交给审核员，还是需要修改。"
+    },
+    "attempts": "自动审核：今日已用 {used}/{max} 次",
+    "attempts_tooltip": "您每天最多可进行 {max} 次自动审核。达到上限后，您可以申请审核员审核，或等到第二天（UTC 00:00）再试。",
+    "attempts_info": "每日上限说明",
+    "issues": {
+      "title": "部分物品需要您的注意",
+      "intro": "我们发现了一些问题，需要先解决，您的系列才能交给审核员。请修复后重新审核；如果您认为这些问题是误判，也可以申请审核员审核。",
+      "request": "申请审核员审核",
+      "back": "返回系列",
+      "see": "查看反馈"
+    },
+    "request": {
+      "title": "申请审核员审核？",
+      "description": "如果您认为检测到的问题有误，可以申请 Decentraland 审核员进行审核。审核员审核需要更多时间。审核完成后我们会通知您。",
+      "cancel": "取消",
+      "confirm": "申请审核",
+      "note": "给审核员的留言（可选）",
+      "note_placeholder": "说明您认为这些问题不适用的原因"
+    },
+    "sent": {
+      "title": "系列已送审！",
+      "description": "我们已将您的系列发送给 Decentraland 审核员审核。审核员审核需要更长时间。无论您的系列获得批准还是需要修改，审核完成后我们都会通知您。"
+    },
+    "limit": {
+      "title": "已达到每日自动审核上限",
+      "description": "您已达到每日 {max} 次自动审核的上限。您可以申请 Decentraland 审核员进行人工审核（可能需要更长时间），或在 {time}后审核次数重置时再试。",
+      "description_wait": "您已达到每日 {max} 次自动审核的上限。请在 {time}后审核次数重置时重试。",
+      "reset_hours": "{count} 小时",
+      "reset_minutes": "{count} 分钟",
+      "not_now": "暂不",
+      "request": "申请审核员审核"
+    },
+    "additional": {
+      "title": "您的系列需要额外审核",
+      "description": "您系列中的部分内容需要进一步查看。我们已将其发送给 Decentraland 审核员审核。审核员审核需要更长时间。获得批准或需要修改时，我们会通知您。"
+    },
+    "validate_again": "重新审核",
+    "no_changes": "自上次自动审核以来没有任何更改。请更新您的物品后再重新审核。",
+    "request_review": "申请审核员审核",
+    "running": "已有一次审核正在进行，请在完成后再试。",
+    "nothing_to_validate": "没有可自动审核的新内容。请编辑物品并发布更改，或申请审核员审核。",
+    "busy": "系列正在更新，请稍后重试。",
+    "appeal_open": "此系列已申请过审核员审核。",
+    "appeal_error": "我们无法发送您的申请，请重试。",
+    "validation_started": "自动审核已开始。完成后我们会更新此页面。",
+    "validation_error": "我们无法启动自动审核，请重试。",
+    "view_comments": "{count, plural, other {查看评论}}",
+    "curator_replied": "审核员评论"
+  },
+  "review_stage_hint": {
+    "rejected_by_validator": "自动审核要求修改。",
+    "rejected_by_curator": "审核员要求修改。"
+  },
+  "reject_reason": {
+    "clipping": "穿模问题",
+    "thumbnail": "缩略图问题",
+    "category_hides": "类别或隐藏设置不正确",
+    "rigging": "骨骼绑定或蒙皮权重问题",
+    "triangle_count": "超出三角面数限制",
+    "emote": "表情动作问题",
+    "file_size": "超出文件大小限制",
+    "textures_materials": "超出贴图或材质限制",
+    "reversed_faces": "面或绘制顺序问题",
+    "smart_wearable_files": "智能可穿戴物品文件无效",
+    "content_policy_ip": "内容政策问题",
+    "other": "其他"
+  },
+  "findings": {
+    "measured": "实测：{measured}",
+    "limit": "上限：{limit}",
+    "fix": "如何修复",
+    "docs": "了解更多",
+    "severity": {
+      "error": "错误",
+      "warning": "警告"
+    },
+    "item_passed": "已通过",
+    "item_failed": "未通过",
+    "item_unchecked": "未检查",
+    "unknown_item": "物品 {id}",
+    "visual_summary": "视觉审核",
+    "item_unsupported": "无法自动检查",
+    "item_error": "自动审核无法检查：{error}",
+    "body_shape": {
+      "male": "男性",
+      "female": "女性"
+    }
+  },
+  "reject_curation_modal": {
+    "title": "要求修改",
+    "heading": "选择原因",
+    "reasons": "原因",
+    "reasons_placeholder": "选择一个或多个原因",
+    "reasons_selected": "已选 {count} 项",
+    "remove_reason": "移除 {reason}",
+    "message": "详情（可选）",
+    "message_placeholder": "告诉创作者需要修复什么。对方会看到这条消息，请尽量具体。",
+    "cancel": "取消",
+    "confirm": "要求修改",
+    "error": "我们无法发送该请求，请重试。",
+    "success": "已要求修改 {collection}"
+  },
+  "automated_verdict": {
+    "title": "自动审核",
+    "banner_passed": "已通过",
+    "banner_issues": "{total, plural, other {# 个物品}}中有 {failed} 个存在问题",
+    "unchecked_group": "未检查（{count}）",
+    "passed_group": "已通过（{count}）",
+    "errors": "{count, plural, other {# 个错误}}",
+    "warnings": "{count, plural, other {# 个警告}}",
+    "measured_of_limit": "{measured} / 上限 {limit}",
+    "button_passed": "自动审核已通过。点击查看详情。",
+    "button": "自动审核",
+    "status_passed": "自动审核已通过",
+    "status_rejected": "自动审核发现了问题",
+    "status_unsupported": "部分物品无法自动审核",
+    "reason_requested": "创作者申请了审核员审核",
+    "button_unsupported": "部分物品无法自动审核。点击查看详情。",
+    "button_running": "自动审核进行中…",
+    "button_rejected": "自动审核发现了问题。点击查看详情。"
+  },
+  "activity_modal": {
+    "title": "活动记录",
+    "empty": "暂无活动记录。",
+    "unavailable": "此系列尚无活动记录。",
+    "error": "我们无法加载此系列的活动记录。",
+    "retry": "重试",
+    "load_more": "加载更多",
+    "actor": {
+      "system": "系统"
+    },
+    "trigger": {
+      "publish": "发布时",
+      "retry": "由创作者请求",
+      "changes": "更改后",
+      "sweep": "自动重新发送"
+    },
+    "event": {
+      "collection.published": "发布了该系列",
+      "review.human_required": "已提交审核委员会（第三方系列）",
+      "review.human_required_unsupported": "部分物品无法自动审核，审核员将进行审核",
+      "review.automated_started": "自动审核已开始（{trigger}）",
+      "review.automated_passed": "自动审核已通过",
+      "review.automated_rejected": "自动审核在 {count, plural, other {# 个物品}}中发现了问题",
+      "review.automated_error": "自动审核已重新开始",
+      "review.automated_error_curator": "自动审核失败，将会重试",
+      "review.appeal_requested": "申请了人工审核",
+      "review.assigned": "将审核指派给了 {assignee}",
+      "review.unassigned": "取消了审核指派",
+      "review.approved": "批准了该系列",
+      "review.rejected": "要求修改",
+      "changes.submitted": "提交了 {count, plural, other {# 个物品}}的更改",
+      "collection.disabled": "停用了该系列",
+      "unknown": "{type}",
+      "review": {
+        "automated_error_final": "无法对该系列进行自动审核，审核员将进行审核"
+      },
+      "review.comment": "发表了评论"
+    },
+    "show_findings": "显示检查结果",
+    "hide_findings": "隐藏检查结果",
+    "comment": {
+      "label_creator": "给审核员留言",
+      "label_curator": "给创作者留言",
+      "placeholder_creator": "提问、说明您修改了什么，或回复审核员的评论",
+      "placeholder_curator": "提问，或告诉创作者需要注意什么",
+      "send": "发送",
+      "error": "我们无法发送您的留言，请重试。"
+    }
+  },
+  "wallet_error": {
+    "wrong_account": "您的钱包切换到了其他账户或网络。请切换回您登录时使用的账户，然后重试。"
+  },
+  "builder_refusal": {
+    "retry_in_seconds": "{reason}。请在 {count, plural, other {# 秒}}后重试。",
+    "retry_in_minutes": "{reason}。请在 {count, plural, other {# 分钟}}后重试。"
+  },
+  "item_thumbnail": {
+    "generating": "正在生成缩略图…"
+  },
+  "preview_controls": {
+    "play": "播放",
+    "pause": "暂停",
+    "progress": "播放位置",
+    "frame": "秒",
+    "mute": "静音",
+    "unmute": "取消静音",
+    "move": "上下移动镜头"
+  },
+  "avatar_preview": {
+    "unavailable": "无法在此设备或浏览器上显示预览。"
+  },
+  "calendar": {
+    "month_format": "yyyy年M月",
+    "previous_month": "上个月",
+    "next_month": "下个月",
+    "choose_day": "选择",
+    "unavailable_day": "不可选："
+  }
+}

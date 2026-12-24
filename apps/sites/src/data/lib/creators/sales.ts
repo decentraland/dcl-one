@@ -111,8 +111,8 @@ export function creditsToUsdWei(credits: number): string {
   return (BigInt(credits) * USD_WEI_PER_CREDIT).toString()
 }
 
-function formatUsd(dollars: number): string {
-  return dollars.toLocaleString('en-US', {
+function formatUsd(dollars: number, locale: string): string {
+  return dollars.toLocaleString(locale, {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 2,
@@ -121,15 +121,15 @@ function formatUsd(dollars: number): string {
 }
 
 /** Whole US dollars with cents — "$5.00" — for a credits amount. */
-export function formatCreditsAsUsd(credits: number): string {
-  return formatUsd((credits * USD_CENTS_PER_CREDIT) / 100)
+export function formatCreditsAsUsd(credits: number, locale: string): string {
+  return formatUsd((credits * USD_CENTS_PER_CREDIT) / 100, locale)
 }
 
 /** "$5.00" for a MANA amount at `rate` USD wei per whole MANA (see `lib/manaRate`). */
-export function formatManaAsUsd(manaWei: bigint, rate: bigint): string {
+export function formatManaAsUsd(manaWei: bigint, rate: bigint, locale: string): string {
   // MANA wei × USD wei per MANA is 1e36 per dollar; rounded to the nearest cent.
   const usdCents = (manaWei * rate + 5n * 10n ** 33n) / 10n ** 34n
-  return formatUsd(Number(usdCents) / 100)
+  return formatUsd(Number(usdCents) / 100, locale)
 }
 
 /** A 0x address in one case, or mixed case with a valid checksum; callers lowercase it before use. */

@@ -1,0 +1,2057 @@
+{
+  "error_boundary": {
+    "title": "問題が発生しました",
+    "description": "このページを読み込めませんでした。接続が一時的に不安定か、アプリが新しいバージョンに更新された可能性があります。",
+    "retry": "再読み込み"
+  },
+  "thumbnail_mosaic": {
+    "no_items": "アイテムなし"
+  },
+  "collections_page": {
+    "title": "マイコレクション",
+    "search_placeholder": "コレクションを検索",
+    "new_collection": "新規コレクション",
+    "filter": {
+      "all": "すべて（{count}）",
+      "published": "公開済み（{count}）",
+      "draft": "下書き（{count}）",
+      "under_review": "審査中（{count}）",
+      "rejected": "要修正（{count}）",
+      "disabled": "一時停止中（{count}）",
+      "linked": "リンク（{count}）",
+      "all_uncounted": "すべて",
+      "linked_uncounted": "リンク"
+    },
+    "view_mode": "表示形式",
+    "view_grid": "グリッド表示",
+    "view_list": "リスト表示",
+    "item_count": "{count, plural, other {アイテム#件}}",
+    "updated_ago": "更新：{timeAgo}",
+    "manage": "管理",
+    "list": {
+      "collection": "コレクション",
+      "items": "アイテム",
+      "status": "ステータス",
+      "last_updated": "最終更新",
+      "created": "作成日",
+      "actions": "操作"
+    },
+    "row_actions": "コレクションの操作",
+    "showing": "全{total}{total, plural, other {件}}中{range}件目を表示",
+    "sign_in": {
+      "title": "コレクションを表示するにはログインしてください",
+      "action": "ログイン"
+    },
+    "empty": {
+      "title": "最初のコレクションはここから",
+      "description": "最初のコレクションを作成して、あなたのウェアラブルやエモートをDecentralandに届けましょう。",
+      "description_mobile": "コレクションの作成と公開はパソコンで行い、ここで確認や管理ができます。",
+      "learn_more": "詳しく見る",
+      "create_first": "最初のコレクションを作成"
+    },
+    "no_results": {
+      "title": "コレクションが見つかりません",
+      "description": "別のキーワードやフィルターをお試しください。"
+    },
+    "error": {
+      "title": "問題が発生しました",
+      "description": "コレクションを読み込めませんでした。もう一度お試しください。",
+      "retry": "再試行"
+    },
+    "new_linked_collection": "新規リンクコレクション",
+    "linked_unavailable": {
+      "title": "現在、リンクコレクションを読み込めません",
+      "description": "数分後にもう一度お試しください。"
+    },
+    "linked_empty": {
+      "title": "最初のNFTコレクションをリンクしましょう",
+      "description": "リンクコレクションを使うと、あなたが管理するNFTコントラクトのトークンを、保有者がDecentralandで使えるウェアラブルにできます。",
+      "create_first": "リンクコレクションを作成"
+    }
+  },
+  "collection_role": {
+    "collaborator": "共同編集者",
+    "minter": "送信者"
+  },
+  "collection_status": {
+    "draft": "下書き",
+    "publishing": "公開処理中",
+    "under_review": "審査中",
+    "under_review_hint": "コレクションの承認に向けて審査が行われています。審査が完了したらお知らせします。",
+    "published": "公開済み",
+    "rejected": "要修正",
+    "disabled": "一時停止中",
+    "disabled_hint": "このコレクションはキュレーションチームによって一時停止されました。担当キュレーターに連絡して確認を依頼してください。",
+    "linked": "リンク"
+  },
+  "pagination": {
+    "previous": "前のページ",
+    "next": "次のページ"
+  },
+  "modal": {
+    "close": "閉じる"
+  },
+  "step_indicator": {
+    "label": "ステップ{step}/{total}"
+  },
+  "collection_name_input": {
+    "label": "コレクション名",
+    "char_count": "{count}/{max}",
+    "unique_hint": "Decentralandの全コレクションの中で重複しない名前にしてください。"
+  },
+  "collection_name_modal": {
+    "title": "{variant, select, create {新規コレクション} other {コレクション名を変更}}",
+    "heading": "{variant, select, create {コレクションに名前を付けましょう} other {新しい名前を入力してください}}",
+    "subtitle": "ショップで表示される名前です。",
+    "name_placeholder": "例：Halloween",
+    "cancel": "キャンセル",
+    "submit": "{variant, select, create {作成} other {保存}}",
+    "error_invalid_character": "コレクション名に「:」は使用できません。",
+    "error_name_taken": "この名前はすでに使用されています。別の名前をお試しください。",
+    "error_generic": "{variant, select, create {コレクションを作成できませんでした。もう一度お試しください。} other {コレクション名を変更できませんでした。もう一度お試しください。}}"
+  },
+  "collection_detail_page": {
+    "back": "コレクション一覧に戻る",
+    "rename": "コレクション名を変更",
+    "add_items": "アイテムを追加",
+    "open_editor": "エディターを開く",
+    "open_preview": "プレビューを開く",
+    "forum_post": "フォーラム投稿",
+    "publish": "コレクションを公開",
+    "publish_again": "もう一度公開",
+    "publish_again_hint": "このコレクションの前回の公開は完了していない可能性があります。もう一度公開できます。請求は1回だけです。",
+    "more_actions": "その他の操作",
+    "actions": {
+      "preview_items": "アイテムをプレビュー",
+      "copy_urn": "URNをコピー",
+      "copy_address": "コントラクトアドレスをコピー",
+      "collaborators": "共同編集者",
+      "senders": "送信者",
+      "transfer_ownership": "所有権を譲渡",
+      "delete": "コレクションを削除",
+      "copied_urn": "URNをクリップボードにコピーしました",
+      "copied_address": "コントラクトアドレスをクリップボードにコピーしました",
+      "copy_failed": "コピーできませんでした。もう一度お試しください。",
+      "deleted": "「{name}」を削除しました",
+      "delete_error": "コレクションを削除できませんでした。もう一度お試しください。",
+      "delete_modal": {
+        "title": "コレクションを削除しますか？",
+        "description": "「{name}」とそのすべてのアイテムが完全に削除されます。この操作は取り消せません。",
+        "cancel": "キャンセル",
+        "confirm": "削除"
+      },
+      "view_in_shop": "ショップで見る",
+      "activity": "アクティビティ"
+    },
+    "filter": {
+      "all": "すべて（{count}）",
+      "wearable": "ウェアラブル（{count}）",
+      "emote": "エモート（{count}）"
+    },
+    "no_items": {
+      "all": "このコレクションにはアイテムがありません",
+      "wearable": "このコレクションにはウェアラブルがありません",
+      "emote": "このコレクションにはエモートがありません",
+      "description": "このコレクションにはもうアイテムを追加できません。"
+    },
+    "list": {
+      "item": "アイテム",
+      "body_shape": "体型",
+      "category": "カテゴリー",
+      "play_mode": "再生モード",
+      "rarity": "レアリティ",
+      "status": "ステータス",
+      "price": "価格",
+      "sales": "販売数",
+      "sale_status": "販売状況",
+      "actions": "操作"
+    },
+    "item_status": {
+      "published": "公開済み",
+      "modified": "変更あり",
+      "rejected": "要修正",
+      "under_review": "審査中",
+      "missing": "未完了",
+      "modified_hint": "変更は保存されていますが、まだキュレーション委員会に送信されていません。公開するには審査に送信してください。",
+      "rejected_hint": "キュレーション委員会が最新の変更に修正を依頼しました。更新した変更が承認されるまで、購入者には最後に承認されたバージョンが届きます。",
+      "under_review_hint": "変更をキュレーション委員会に送信しました。変更が承認されるまで、購入者には最後に承認されたバージョンが届きます。",
+      "missing_hint": "このアイテムのファイルは公開されていないため、ワールド内で動作しない可能性があります。再デプロイするには、コレクションを審査に送信するか、キュレーターに連絡してください。"
+    },
+    "row_actions": "アイテムの操作",
+    "sale_status": {
+      "put_on_sale": "出品する",
+      "on_sale": "販売中",
+      "sold_out": "完売",
+      "awaiting_approval": "コレクションの承認後に利用できます"
+    },
+    "play_mode": {
+      "loop": "ループ再生",
+      "simple": "1回再生"
+    },
+    "body_type": {
+      "male": "男性",
+      "female": "女性",
+      "both": "ユニセックス"
+    },
+    "rarity": {
+      "unique": "ユニーク",
+      "mythic": "ミシック",
+      "exotic": "エキゾチック",
+      "legendary": "レジェンダリー",
+      "epic": "エピック",
+      "rare": "レア",
+      "uncommon": "アンコモン",
+      "common": "コモン"
+    },
+    "category": {
+      "eyebrows": "眉",
+      "eyes": "目",
+      "facial_hair": "ひげ",
+      "hair": "髪",
+      "body_shape": "体型",
+      "mouth": "口",
+      "upper_body": "トップス",
+      "lower_body": "ボトムス",
+      "feet": "靴",
+      "earring": "イヤリング",
+      "eyewear": "アイウェア",
+      "hat": "帽子",
+      "helmet": "ヘルメット",
+      "mask": "マスク",
+      "tiara": "ティアラ",
+      "top_head": "頭",
+      "skin": "スキン",
+      "hands_wear": "手袋",
+      "dance": "ダンス",
+      "stunt": "スタント",
+      "greetings": "あいさつ",
+      "fun": "おもしろ",
+      "poses": "ポーズ",
+      "reactions": "リアクション",
+      "horror": "ホラー",
+      "miscellaneous": "その他"
+    },
+    "empty": {
+      "title": "コレクションにアイテムを追加しましょう",
+      "title_mobile": "アイテムの追加はパソコンから",
+      "description": "ここにファイルをドラッグ＆ドロップするか、<browse>デバイスから選択</browse>して始めましょう。",
+      "description_mobile": "コレクションにアイテムを追加するには、パソコンでビルダーを開いてください。",
+      "formats": "（対応形式：GLB、GLTF、PNG、ZIP · 1アイテムにつき最大3MB、スキンは8MB）"
+    },
+    "not_found": {
+      "title": "コレクションが見つかりません",
+      "description": "削除されたか、アクセス権がない可能性があります。",
+      "back": "コレクション一覧に戻る"
+    },
+    "error": {
+      "title": "問題が発生しました",
+      "description": "このコレクションを読み込めませんでした。もう一度お試しください。",
+      "retry": "再試行"
+    },
+    "sign_in": {
+      "title": "このコレクションを表示するにはログインしてください",
+      "action": "ログイン"
+    },
+    "showing": "全{total}{total, plural, other {件}}中{range}件目を表示",
+    "publish_blocker": {
+      "no_items": "コレクションを公開するには、アイテムを1件以上追加してください。",
+      "too_many_items": "1つのコレクションで公開できるアイテムは最大{max}件です。",
+      "missing_smart_wearable_video": "公開するには、すべてのスマートウェアラブルにプレビュー動画が必要です。",
+      "has_invalid_items": "公開するには、赤く表示された{count, plural, other {#件のアイテム}}を修正してください。"
+    },
+    "price": {
+      "credits": "{amount}クレジット",
+      "mana": "{amount} MANA",
+      "free": "無料",
+      "off": "-{pct}%",
+      "discounted": "{amount}（コレクションの割引期間中は{original}から{pct}%オフ）",
+      "sale": "セール"
+    },
+    "delete_item": {
+      "title": "このアイテムを削除しますか？",
+      "description": "「{name}」はコレクションから削除されます。この操作は取り消せません。",
+      "error": "アイテムを削除できませんでした。もう一度お試しください。",
+      "cancel": "削除しない",
+      "confirm": "アイテムを削除"
+    },
+    "item_actions": {
+      "copy_urn": "URNをコピー",
+      "copied_urn": "アイテムのURNをクリップボードにコピーしました",
+      "preview": "エディターでプレビュー",
+      "move": "別のコレクションに移動",
+      "edit_price": "価格を編集",
+      "remove_from_sale": "出品を取り消す",
+      "reset": "アイテムをリセット",
+      "delete": "アイテムを削除",
+      "deleted": "「{name}」を削除しました",
+      "move_modal": {
+        "title": "別のコレクションに移動",
+        "description": "「{name}」の移動先となる下書きコレクションを選択してください。",
+        "collection": "コレクション",
+        "placeholder": "コレクションを選択",
+        "loading": "下書きコレクションを読み込んでいます…",
+        "empty": "移動できる下書きコレクションが他にありません。",
+        "error": "アイテムを移動できませんでした。もう一度お試しください。",
+        "cancel": "キャンセル",
+        "confirm": "アイテムを移動",
+        "moved": "「{item}」を「{collection}」に移動しました"
+      },
+      "reset_modal": {
+        "title": "変更をリセットしますか？",
+        "description": "この「{name}」は、委員会に承認されDecentralandで表示されているバージョンと異なります。リセットすると、変更が破棄され、承認済みのバージョンに戻ります。",
+        "error": "アイテムをリセットできませんでした。もう一度お試しください。",
+        "cancel": "変更を残す",
+        "confirm": "アイテムをリセット",
+        "done": "「{name}」を承認済みのバージョンに戻しました"
+      },
+      "open_in_editor": "エディターで開く"
+    },
+    "send_items": "アイテムを送る",
+    "smart_wearable": "スマートウェアラブル",
+    "item_row": {
+      "edit_name": "名前を編集",
+      "edit_thumbnail": "サムネイルを編集",
+      "name_placeholder": "アイテム名",
+      "rename_error": "「{name}」の名前を変更できませんでした。もう一度お試しください。",
+      "cancel_edit": "キャンセル",
+      "save": "名前を保存"
+    },
+    "push_changes": {
+      "action": "変更を公開",
+      "title": "変更を公開",
+      "description": "変更はキュレーション委員会が審査します。変更が承認されるまで、購入者には最後に承認されたバージョンのアイテムが届きます。",
+      "confirm": "審査に送信",
+      "cancel": "キャンセル",
+      "error": "変更を審査に送信できませんでした。もう一度お試しください。",
+      "success": "変更を審査に送信しました"
+    },
+    "request_review": {
+      "action": "再審査を依頼",
+      "title": "再審査を依頼",
+      "description": "キュレーション委員会がコレクションをもう一度審査します。依頼する前に、指摘された箇所が修正済みであることを確認してください。",
+      "confirm": "審査を依頼",
+      "cancel": "キャンセル",
+      "error": "再審査を依頼できませんでした。もう一度お試しください。",
+      "success": "コレクションを審査に送信しました"
+    },
+    "review_notice": {
+      "rejected": "キュレーション委員会がこのコレクションの最新バージョンに修正を依頼しました。アイテムを更新して、もう一度審査に送信してください。"
+    },
+    "push_blocker": {
+      "has_invalid_items": "審査に送信する前に、赤く表示された{count, plural, other {#件のアイテム}}を修正してください。",
+      "reviewing": "コレクションは自動審査中です。完了後（約5分）に変更を公開できます。"
+    },
+    "push_note": {
+      "label": "変更内容（任意）",
+      "placeholder": "変更した内容をキュレーターに伝えましょう（例：「タグを1つ追加しただけです」）"
+    }
+  },
+  "publish_collection_modal": {
+    "title": "コレクションを公開",
+    "cancel": "キャンセル",
+    "back": "戻る",
+    "name_step": {
+      "title": "コレクションの詳細を確認",
+      "description": "公開後はコレクション名を変更できません。名前が正しいこと、また第三者の知的財産権（例：Star Wars、Sailor Moonなど）を侵害していないことを確認してください。",
+      "description_2": "コレクションの審査と承認に関する重要なお知らせを受け取るため、メールアドレスの入力も必要です。",
+      "invalid_name": "名前は32文字以内で、「:」は使用できません。",
+      "name_taken": "この名前はすでに使用されています。別の名前をお試しください。",
+      "save_error": "新しい名前を保存できませんでした。もう一度お試しください。",
+      "email_label": "メールアドレス",
+      "email_placeholder": "name@example.com",
+      "invalid_email": "有効なメールアドレスを入力してください（例：name@example.com）。",
+      "checkbox": "公開後はコレクション名を変更できないことを理解し、「{name}」が第三者の知的財産権を侵害していないことを確認しました。",
+      "confirm": "詳細を確定"
+    },
+    "items_step": {
+      "title": "公開前にアイテムを確認",
+      "subtitle": "公開後は、アイテムの追加や削除、レアリティの変更はできません。",
+      "description": "公開後は、アイテムの追加や削除、レアリティの変更はできません。その他の詳細は後から編集できます。",
+      "columns": {
+        "item": "アイテム",
+        "body_shape": "体型",
+        "category": "カテゴリー",
+        "rarity": "レアリティ",
+        "actions": "操作"
+      },
+      "edit": "アイテムを編集",
+      "edit_thumbnail": "サムネイルを編集",
+      "delete": "アイテムを削除",
+      "save": "変更を保存",
+      "cancel_edit": "キャンセル",
+      "name_placeholder": "アイテム名",
+      "save_error": "アイテムを保存できませんでした。もう一度お試しください。",
+      "empty": "このコレクションには公開できるアイテムが残っていません。公開する前にアイテムを追加してください。",
+      "checkbox": "公開後は、アイテムの追加や削除、レアリティの変更ができないことを理解しました。",
+      "confirm": "アイテムを確定"
+    },
+    "payment_step": {
+      "title": "確認と支払い",
+      "description": "「{name}」の{count, plural, other {アイテム#件}}を審査に送信します。お支払い方法を選択し、<fee>公開手数料</fee>を支払って続行してください。",
+      "fee_tooltip_title": "公開手数料とは？",
+      "fee_tooltip_body": "アイテムを審査に送信するときに一度だけ支払う手数料です。",
+      "columns": {
+        "collection": "コレクション",
+        "items": "アイテム",
+        "fee_per_item": "1件あたりの料金",
+        "total_fee": "手数料合計"
+      },
+      "items_count": "{count, plural, other {アイテム#件}}",
+      "payment_method": "お支払い方法",
+      "credits": "クレジット",
+      "credits_balance": "クレジット残高：",
+      "mana": "MANA",
+      "mana_balance": "MANA残高：",
+      "buy": "購入",
+      "buy_credits": "クレジットを購入",
+      "buy_mana": "MANAを購入",
+      "rate": "1クレジット = {mana} MANA",
+      "fee_error": "公開手数料を読み込めませんでした。",
+      "retry": "再試行",
+      "approve_error": "MANAの使用許可が完了しませんでした。もう一度お試しください。",
+      "checkbox": "提出するアイテムが自身のオリジナル作品であり、<terms>利用規約</terms>および<policy>コンテンツポリシー</policy>に完全に準拠していることを保証し、これらの規約とポリシーを確認のうえ同意します。アイテムが他者の作品を模倣している場合、または規約やポリシーに違反している場合、DAOが承認を拒否する可能性があること、また却下されても公開手数料は返金されないことを了承します。",
+      "submit": "支払って公開"
+    },
+    "buy_credits": {
+      "title": "クレジットパックを選択",
+      "balance": "クレジット残高：",
+      "recommended": "おすすめ",
+      "credits": "クレジット",
+      "pack_label": "{credits}クレジット（{usd}）",
+      "decrease": "{credits}クレジットのパックを1つ減らす",
+      "increase": "{credits}クレジットのパックを1つ増やす",
+      "total": "合計：",
+      "cancel": "キャンセル",
+      "buy": "{credits}クレジットを購入",
+      "error": "購入手続きを開始できませんでした。もう一度お試しください。"
+    },
+    "top_up": {
+      "confirming": "購入を確認しています…",
+      "success_title": "購入が完了しました！",
+      "success_description": "アカウントに{credits}クレジットが追加されました。",
+      "pending_title": "まもなくクレジットが届きます！",
+      "pending_description": "お支払いは完了しましたが、確認に通常より少し時間がかかっています。確認が取れ次第、残高は自動的に更新されます。もう一度支払う必要はありません。",
+      "failed_title": "購入を完了できませんでした",
+      "failed_description": "お支払い中に問題が発生しました。請求されていた場合は、まもなくクレジットが追加されます。請求されていない場合は、パックを選んでもう一度お試しください。",
+      "done": "完了"
+    },
+    "success": {
+      "title": "コレクションを審査に送信しました",
+      "description": "コレクションは現在審査中です。キュレーション委員会からのフィードバックは、コレクションのフォーラム投稿に掲載されます。",
+      "done": "完了"
+    },
+    "error": {
+      "title": "コレクションを公開できませんでした",
+      "description_generic": "コレクションの公開中に問題が発生しました。ご安心ください。クレジットは失われておらず、5～10分以内に自動的に残高に戻ります。",
+      "description_credits_unavailable": "現在、公開手数料の支払いにクレジットを使用できません。請求は発生していません。もう一度試して、MANAでお支払いください。",
+      "description_insufficient_credits": "公開手数料に必要なクレジットが不足しています。直前に公開を試みた場合、そのときのクレジットは数分後に期限が切れるまで保留されます。しばらく待ってから再試行するか、クレジットを追加するか、MANAで手数料をお支払いください。",
+      "description_credits_expired": "トランザクションが送信される前に公開の認証の有効期限が切れたため、請求は発生していません。もう一度お試しください。",
+      "description_locked": "このコレクションはすでに公開処理中です。数分待ってからページを更新してください。",
+      "description_unsynced": "公開処理中にこのコレクションのアイテムが変更されました。このダイアログを閉じて、最初からやり直してください。",
+      "description_fee_mismatch": "確認中に公開手数料が変更されました。最新の金額に更新しましたので、ご確認のうえもう一度お試しください。",
+      "description_tos_failed": "規約への同意を記録できなかったため、請求は発生していません。メールアドレスが正しいことを確認して、もう一度お試しください。",
+      "cancel": "キャンセル",
+      "try_again": "再試行"
+    },
+    "consolidation": {
+      "reverted": "「{name}」の公開はブロックチェーン上で完了しなかったため、請求は発生していません。もう一度公開できます。",
+      "sync_failed": "「{name}」は公開されましたが、ブロックチェーンとの同期を完了できませんでした。数分後にページを更新してください。それでも審査中にならない場合は、サポートにお問い合わせください。"
+    }
+  },
+  "sell_item_modal": {
+    "title": "アイテムを出品",
+    "subtitle": "アイテムの価格と受取人を設定してください",
+    "cancel": "キャンセル",
+    "submit": "出品する",
+    "confirm_in_wallet": "ウォレットで確認してください…",
+    "selling": "出品しています…",
+    "smart_wearable": "スマートウェアラブル",
+    "enable_sales": {
+      "title": "このコレクションの販売を有効にしますか？",
+      "description": "このコレクションから初めてアイテムを出品するため、先に販売を有効にする必要があります。有効にすると、このコレクションのすべてのアイテムをDecentralandショップで販売できるようになります。",
+      "upgrade_description": "Decentralandのマーケットプレイスがアップグレードされました。このコレクションのアイテムをDecentralandショップで引き続き販売するには、新しいマーケットプレイスで販売を有効にしてください。",
+      "confirm": "販売を有効にする",
+      "pending": "販売を有効にしています…"
+    },
+    "beneficiary": {
+      "label": "受取人",
+      "self": "自分が受け取る",
+      "placeholder": "受取人のユーザーIDを貼り付けるか選択",
+      "open": "友だちを表示",
+      "clear": "受取人をクリア",
+      "you": "あなた",
+      "friends_loading": "友だちを読み込んでいます…",
+      "no_matches": "一致する友だちがいません。代わりにウォレットアドレス（0x…）を貼り付けてください。",
+      "invalid": "有効なウォレットアドレス（0x…）を入力してください。"
+    },
+    "price": {
+      "label": "価格",
+      "rate": "1クレジット = {usd} USD",
+      "giveaway": "無料で配布する",
+      "too_high": "価格の上限は{max}クレジットです。",
+      "currency_label": "通貨",
+      "currency_credits": "クレジット",
+      "currency_mana": "MANA",
+      "mana_rate": "1 MANA ≈ {usd} USD（概算）",
+      "mana_min": "最低{min} MANA",
+      "too_high_mana": "価格の上限は{max} MANAです。",
+      "too_low_mana": "価格は{min} MANA以上にしてください。"
+    },
+    "expiration": {
+      "label": "有効期限",
+      "date_format": "yyyy/MM/dd",
+      "date_placeholder": "YYYY/MM/DD"
+    },
+    "note": "アイテムはDecentralandショップにクレジット価格で出品されます。売れると、<b>相当額のMANA</b>を受け取れます。",
+    "note_tooltip": "クレジットの価値は米ドルに連動しています。受け取るMANAは、販売ごとにその時点の為替レートで計算されます。",
+    "note_mana": "アイテムはDecentralandショップにMANA価格で出品されます。売れると、MANAを直接受け取れます。",
+    "success": {
+      "title": "アイテムを出品しました！",
+      "description": "Decentralandショップで購入できるようになりました。"
+    },
+    "error": {
+      "title_enable": "販売を有効にできませんでした",
+      "description_enable": "このコレクションの販売を有効にする際に問題が発生しました。もう一度お試しください。",
+      "title_sell": "アイテムを出品できませんでした",
+      "description_sell": "アイテムの出品中に問題が発生しました。もう一度お試しください。",
+      "title_remove": "出品を取り消せませんでした",
+      "description_remove": "出品の取り消し中に問題が発生しました。もう一度お試しください。",
+      "title_update": "価格を更新できませんでした",
+      "description_update": "価格の更新中に問題が発生しました。しばらく待ってからもう一度お試しください。",
+      "description_sold_out": "このアイテムはすべてミント済みのため、出品できません。",
+      "try_again": "再試行",
+      "close": "閉じる",
+      "description_not_listed": "このアイテムはすでに販売されていないため、変更するものがありません。ページを更新して現在のステータスを確認してください。",
+      "description_review_ended": "アイテムは現在販売されていません。以前の価格は削除されましたが、新しい価格では出品されていません。この画面を閉じて、もう一度アイテムを出品してください。",
+      "title_send": "アイテムを送れませんでした",
+      "description_send": "アイテムの送信中に問題が発生しました。もう一度お試しください。",
+      "title_senders": "送信者を更新できませんでした",
+      "description_senders": "このコレクションの送信者の保存中に問題が発生しました。もう一度お試しください。",
+      "title_collaborators": "共同編集者を更新できませんでした",
+      "description_collaborators": "このコレクションの共同編集者の保存中に問題が発生しました。もう一度お試しください。",
+      "title_transfer": "所有権を譲渡できませんでした",
+      "description_transfer": "このコレクションの譲渡中に問題が発生しました。再試行する前に、現在の所有者を確認してください。"
+    },
+    "remove": {
+      "title": "出品を取り消しますか？",
+      "description": "「{name}」はDecentralandショップで購入できなくなります。いつでも再出品できます。",
+      "confirm": "出品を取り消す",
+      "pending": "出品を取り消しています…",
+      "success_title": "アイテムの出品を取り消しました",
+      "success_description": "Decentralandショップには表示されなくなりました。いつでも再出品できます。"
+    },
+    "prepare": {
+      "checking": "出品内容を確認しています…",
+      "unread_title": "この出品を確認できませんでした",
+      "unread_description": "しばらくしてからもう一度お試しください。",
+      "changed_title": "この出品は変更されました",
+      "changed_description": "このページを読み込んだ後に変更されました。更新して最新の状態を確認してください。",
+      "refresh": "更新"
+    },
+    "update_price": {
+      "title": "価格を編集",
+      "price_label": "新しい価格を設定",
+      "available": "残り{available} / {total}個",
+      "submit": "価格を更新",
+      "pending": "価格を更新しています",
+      "two_signatures": "署名が2回必要です",
+      "step_remove": "現在の出品を取り消す",
+      "step_confirm": "新しい価格を確定",
+      "confirm_removal": "まず、現在の価格の削除をウォレットで確認してください…",
+      "confirm_new": "あと少しです！新しい価格をウォレットで確認してください…",
+      "success_title": "価格を更新しました！",
+      "success_description": "アイテムは新しい価格でショップに並んでいます。"
+    },
+    "pending_changes": "このアイテムにはまだ承認されていない変更があります。委員会が承認するまで、購入者には最後に承認されたバージョンが届きます。"
+  },
+  "rarity_select": {
+    "units": "{count, plural, other {#個}}",
+    "with_supply": "{label}（{count, number}）"
+  },
+  "add_items_modal": {
+    "title": "{count, plural, other {アイテムの詳細}}",
+    "form_heading": "アイテムの詳細",
+    "processing": "処理しています…",
+    "type": {
+      "wearable": "ウェアラブル",
+      "emote": "エモート",
+      "smart_wearable": "スマートウェアラブル"
+    },
+    "delete": "削除",
+    "item_name": "アイテム名",
+    "char_count": "{count}/{max}",
+    "item_name_placeholder": "例",
+    "invalid_name": "名前は32文字以内で、「:」は使用できません。",
+    "body_shape": "体型",
+    "body_shape_option": {
+      "both": "両方",
+      "female": "女性",
+      "male": "男性"
+    },
+    "body_shape_emote_hint": "エモートは常にすべての体型で使用できます。",
+    "body_shape_smart_hint": "スマートウェアラブルはすべての体型で使用できます。",
+    "video": {
+      "label": "プレビュー動画",
+      "field_hint": "スマートウェアラブルの機能を紹介する動画をアップロードしてください。",
+      "edit": "プレビュー動画を編集",
+      "duration": "{seconds}秒",
+      "size": "{size} MB"
+    },
+    "variant_question": "これは別のアイテムの体型バリエーションですか？",
+    "yes": "はい",
+    "no": "いいえ",
+    "select_item": "アイテムを選択",
+    "variant_target_label": "{name} - {bodyShape}",
+    "no_variant_targets": "このコレクションには、組み合わせられる{bodyShape}用のアイテムがまだありません。先に{bodyShape}用のバージョンを追加するか、「いいえ」を選択してください。",
+    "category": "カテゴリー",
+    "select_category": "カテゴリーを選択",
+    "facial_expressions": "このウェアラブルには表情が含まれます",
+    "suggested_category": "モデルをもとに提案されたカテゴリーです。違う場合は変更できます。",
+    "rarity": "レアリティ",
+    "rarity_tooltip": "レアリティによって、アイテムを発行できる個数が決まります。レアリティが高いほど、最大発行数は少なくなります。",
+    "play_mode": "再生モード",
+    "play_mode_option": {
+      "simple": "1回再生",
+      "loop": "ループ再生"
+    },
+    "play_mode_tooltip": {
+      "simple": "エモートは1回だけ再生され、その後デフォルトのポーズに戻ります。",
+      "loop": "エモートは、プレイヤーが動くか別のエモートを使うまで繰り返し再生されます。"
+    },
+    "edit_thumbnail": "サムネイルを編集",
+    "metrics": {
+      "triangles": "三角形{count}個",
+      "materials": "{count, plural, other {マテリアル#個}}",
+      "textures": "{count, plural, other {テクスチャ#枚}}",
+      "sequences": "{count, plural, other {シーケンス#個}}",
+      "duration": "{count}秒",
+      "frames": "{count}フレーム",
+      "fps": "{count} fps"
+    },
+    "cancel": "キャンセル",
+    "save": "保存",
+    "previous": "前へ",
+    "save_next": "保存して次へ",
+    "finish": "完了",
+    "success_toast": "コレクションに{count, plural, other {アイテム#件}}を追加しました！",
+    "error": {
+      "title_generic": "アイテムをアップロードできませんでした",
+      "title_too_big": "サイズ上限を超えているアイテムがあります",
+      "title_locked": "このコレクションは審査中です",
+      "title_published": "このコレクションはすでに公開されています",
+      "description_generic": "アイテムのアップロード中に問題が発生しました。もう一度お試しください。",
+      "description_too_big": "サイズ上限を超えているアイテムがあります。テクスチャやジオメトリを減らして、もう一度お試しください。",
+      "description_locked": "コレクションの審査中はアイテムを追加できません。ファイルは保存されませんでした。審査が終わってから追加してください。",
+      "description_published": "公開済みのコレクションには新しいアイテムを追加できません。ファイルは保存されませんでした。追加するには新しいコレクションを作成してください。",
+      "try_again": "再試行",
+      "got_it": "OK",
+      "title_urn_taken": "すでに使用されているアイテムURNがあります",
+      "description_urn_taken": "これらのURNのいずれかは、別のアイテムですでに使用されています。wearable.jsonの「id」またはアイテム名を変更するか、「一括編集」で既存のアイテムを更新してください。",
+      "title_duplicate_urn": "URNが重複しているアイテムがあります",
+      "description_duplicate_urn": "このアップロードには、wearable.jsonの「id」または名前が同じため、URNが重複しているアイテムがあります。何もアップロードされていません。重複しているアイテムを削除するか名前を変更して、もう一度お試しください。"
+    },
+    "leave": {
+      "save_title": "終了する前に保存しますか？",
+      "save_description": "保存せずに終了すると、アップロードしたアイテムと変更内容は失われます。",
+      "discard_title": "アイテムを破棄しますか？",
+      "discard_description": "今終了すると、アップロードしたアイテムと変更内容は失われます。",
+      "leave_without_saving": "保存せずに終了",
+      "save_changes": "変更を保存",
+      "keep_editing": "編集を続ける",
+      "review_target_first": "保存する前に「{target}」を確認してください。「{variant}」はその体型バリエーションです。"
+    },
+    "file_error_label": "無効なファイル",
+    "file_error": {
+      "wrong_extension": "このファイル形式には対応していません。{extensions}を使用してください。",
+      "file_too_big": "ファイルが大きすぎます。最大サイズは{size}MBです。",
+      "thumbnail_too_big": "サムネイルが大きすぎます。最大サイズは{size}MBです。",
+      "size_exceeded": "このアイテムは{size} MBで、上限の{limit} MB（サムネイルを含む）を超えています。テクスチャやジオメトリを減らしてください。",
+      "missing_model_file": "このファイル内に3Dモデルもテクスチャも見つかりませんでした。",
+      "invalid_zip": "このZIPファイルを読み取れませんでした。",
+      "too_many_files": "このZIPはファイル数が多すぎます。最大{max}個です。",
+      "zip_too_big": "このZIPは大きすぎます。中身の合計は{size}MB以内にしてください。",
+      "invalid_manifest": "ZIP内の{fileName}の設定が無効です。",
+      "manifest_file_missing": "ZIPの設定で{fileName}が参照されていますが、ZIP内にありません。",
+      "orphaned_auxiliary_file": "{fileName}には、対になるファイル{expected}が同じZIP内に必要です。",
+      "unknown_required_permissions": "scene.jsonに存在しない権限が宣言されています：{permissions}。",
+      "duplicated_required_permissions": "scene.jsonで同じ権限が複数回宣言されています。",
+      "allowed_media_hostnames_empty": "scene.jsonでALLOW_MEDIA_HOSTNAMESが要求されていますが、ホスト名が指定されていません。",
+      "scene_manifest_missing": "このZIPにはシーンのコードが含まれていますが、scene.jsonがありません。スマートウェアラブルにはscene.jsonが必要です。",
+      "scene_manifest_nested": "wearable.jsonがある場合、scene.jsonは同じくZIPのルートに置く必要があります。",
+      "scene_code_mismatch": "男性用と女性用のフォルダーで{fileName}のバージョンが異なります。スマートウェアラブルのコードバンドルは1つだけなので、両方を同じ内容にしてください。",
+      "scene_main_not_code": "scene.jsonのmainに{fileName}が指定されていますが、JavaScriptバンドルを指定する必要があります。",
+      "emote_duration_too_long": "エモートの長さは最大{seconds}秒です。",
+      "emote_with_mesh": "このエモートにはアバターのメッシュが含まれています。アーマチュアとアニメーションのみをエクスポートしてください。",
+      "emote_social_unsupported": "ソーシャルエモートには現在対応していません。",
+      "emote_animations_out_of_sync": "アバターと小道具のアニメーションは同じ長さにする必要があります。",
+      "missing_external_resources": "モデルが参照しているファイルが含まれていません：{fileNames}。",
+      "invalid_model_file": "この3Dモデルを読み込めませんでした。ファイルを確認して、もう一度お試しください。",
+      "preview_timeout": "時間内にこのファイルのプレビューを生成できませんでした。モデルを確認するか、後でもう一度お試しください。",
+      "preview_unavailable": "このデバイスまたはブラウザではプレビューを実行できないため、ファイルを処理できませんでした。別のデバイスまたはブラウザをお試しください。",
+      "invalid_representation": "このファイルは、そのアイテムの体型バリエーションとして使用できません。",
+      "representation_category_mismatch": "このファイルはアイテムのカテゴリーに合っていません。もう一方の体型と同じ種類のファイル（3Dモデル、または目・眉・口の場合はテクスチャ）を使用してください。",
+      "multiple_videos": "ZIPに複数の動画が含まれています。プレビュー動画だけを残してください。",
+      "video_too_big": "動画が大きすぎます。最大サイズは{size}MBです。",
+      "video_wrong_format": "動画はMP4ファイルにしてください。",
+      "invalid_video": "動画が無効か破損しているようです。ファイルを確認して、もう一度お試しください。",
+      "invalid_model_file_type": "ファイルのアイテムの種類が異なります。ウェアラブルはウェアラブルと、エモートはエモートとのみ置き換えられます。",
+      "linked_emote": "リンクコレクションに追加できるのはウェアラブルのみです。エモートは追加できません。",
+      "linked_smart_wearable": "リンクコレクションにスマートウェアラブルは追加できません。",
+      "linked_urn_mismatch": "wearable.jsonのURNはこのコレクションのものではありません。",
+      "linked_mapping_invalid": "wearable.jsonのマッピングが無効です。種類とトークンIDを確認してください。",
+      "bulk_edit_missing_urn": "更新するには、アイテムのURNをwearable.jsonの「id」に追加してください。",
+      "bulk_edit_no_match": "このwearable.jsonのURNに一致するアイテムは、このコレクションにありません。",
+      "linked_urn_invalid": "wearable.jsonのURN末尾にあるアイテム識別子が無効です。スペース、「:」、「|」は使用できません。"
+    },
+    "mapping_hint": "このウェアラブルを利用できるようにする、リンク先コントラクトのトークンです。",
+    "bulk_edit": {
+      "title": "{count, plural, other {アイテム#件を更新}}",
+      "form_heading": "アイテムの更新",
+      "success_toast": "{count, plural, other {アイテム#件を更新しました}}",
+      "target": "{name}（{urn}）を更新します"
+    },
+    "items_error": "このコレクションのアイテムを読み込めませんでした。各ファイルをアイテムと照合するために必要です。もう一度お試しください。",
+    "items_loading": "このコレクションのアイテムはまだ読み込み中です。しばらくしてからもう一度保存してください。"
+  },
+  "video_modal": {
+    "title": "プレビュー動画",
+    "description": "スマートウェアラブルの機能を紹介する動画をアップロードしてください。",
+    "loading": "動画を読み込んでいます…",
+    "drop_cta": "ここに動画をドラッグ＆ドロップ、または ",
+    "browse": "ファイルを選択",
+    "hint": "{extensions} · 最大{size}MB",
+    "replace": "差し替え",
+    "done": "完了",
+    "cancel": "キャンセル"
+  },
+  "thumbnail_modal": {
+    "title": "アイテムのサムネイル",
+    "capture": "サムネイルを保存",
+    "upload_picture": "画像をアップロード",
+    "wrong_format": "サムネイルはPNG画像にしてください。",
+    "too_big": "サムネイルが大きすぎます。最大サイズは{size}MBです。",
+    "capture_failed": "サムネイルを更新できませんでした。もう一度お試しください。",
+    "load_failed": "アイテムを読み込めませんでした。もう一度お試しください。",
+    "check_failed": "サムネイルを確認できませんでした。背景が透明な正方形のPNGであることを確認してください。"
+  },
+  "item_editor": {
+    "pick_collection": "コレクションを選択して、アイテムの編集を始めましょう。",
+    "mobile_hint": "編集はパソコンで行えます。ここではアイテムをプレビューできます。",
+    "read_only": "このアイテムは閲覧専用です。編集できるのはコレクションの所有者と共同編集者のみです。",
+    "read_only_locked": "コレクションの公開処理中のため、このアイテムは閲覧専用です。",
+    "read_only_linked": "このアイテムは閲覧専用です。編集できるのはリンクコレクションの管理者のみです。",
+    "save": "保存",
+    "revert": "元に戻す",
+    "save_success": "「{name}」を保存しました。",
+    "save_error": "アイテムを保存できませんでした。もう一度お試しください。",
+    "save_error_locked": "コレクションの公開処理中のため、現在は編集できません。",
+    "image_refresh_skipped": "レアリティの変更は保存されましたが、アイテムの画像を更新できませんでした。更新するには、サムネイルをもう一度アップロードしてください。",
+    "preview_error": "プレビュー用にこのアイテムのファイルを読み込めませんでした。ページを再読み込みして、もう一度お試しください。",
+    "preview_unsent": "クリエイターがこのアイテムを更新しています。審査に送信されると、ここに表示されます。",
+    "sidebar": {
+      "items": "アイテム",
+      "back": "コレクションに戻る",
+      "collapse": "サイドバーを折りたたむ",
+      "expand": "サイドバーを展開",
+      "add_items": "アイテムを追加",
+      "wearables": "ウェアラブル",
+      "emotes": "エモート",
+      "empty": "このコレクションにはまだアイテムがありません。",
+      "dress": "{name}をアバターに表示",
+      "undress": "{name}をアバターから外す",
+      "no_representation": "このアイテムには現在の体型用のバージョンがありません。プレビューするには体型を切り替えてください。",
+      "male_only": "男性の体型専用",
+      "female_only": "女性の体型専用",
+      "to_review": "審査待ち（{count}）",
+      "rest": "その他のアイテム（{count}）",
+      "review_tag": {
+        "new": "新規",
+        "changes": "変更"
+      },
+      "reviewed": "確認済み"
+    },
+    "picker": {
+      "title": "コレクション",
+      "back": "コレクション一覧に戻る",
+      "search": "コレクションを検索",
+      "create": "新規コレクション",
+      "empty": "コレクションが見つかりません。",
+      "error": "コレクションを読み込めませんでした。もう一度お試しください。"
+    },
+    "review": {
+      "title": "審査モード",
+      "back": "キュレーションに戻る",
+      "unpublished": "このコレクションはまだ公開されていません",
+      "curation_error": "このコレクションの審査ステータスを読み込めませんでした。",
+      "retry": "再試行",
+      "requested": "審査依頼：{time}",
+      "created": "作成：{time}",
+      "approved": "承認：{time}",
+      "rejected": "修正依頼：{time}",
+      "change_assignee": "担当キュレーターを変更",
+      "assign_to_me": "自分に割り当て",
+      "cancel": "キャンセル",
+      "action": {
+        "approve": "承認",
+        "reject": "修正を依頼",
+        "enable": "有効にする",
+        "disable": "無効にする",
+        "deploy_missing": "未デプロイ分をデプロイ"
+      },
+      "verdict": {
+        "title": "クリエイターに知らせましょう",
+        "body": "クリエイターが何を変更すべきか分かるように、{collection}のフォーラム投稿で判断の理由を説明してください。",
+        "open_forum": "フォーラム投稿を開く",
+        "done": "完了"
+      },
+      "reject": {
+        "title": "{collection}の修正を依頼しますか？",
+        "first": "コレクションはミントできない状態になります。クリエイターには修正が必要であることが表示されます。",
+        "changes": "コレクションは承認済みのバージョンのまま維持されます。クリエイターには変更の修正が必要であることが表示されます。",
+        "confirm": "修正を依頼",
+        "error": "依頼を送信できませんでした。もう一度お試しください。",
+        "success": "{collection}の修正を依頼しました"
+      },
+      "disable": {
+        "title": "{collection}を無効にしますか？",
+        "description": "アイテムの新たなミントや販売ができなくなります。すでに所有されているアイテムには影響しません。後でもう一度有効にできます。",
+        "confirm": "無効にする",
+        "error": "コレクションを無効にできませんでした。もう一度お試しください。",
+        "success": "{collection}を無効にしました",
+        "signing": "コレクションを無効にするには、ウォレットで確認してください。",
+        "pending": "コレクションを無効にしています…"
+      },
+      "validation": {
+        "loading": "コレクションのアイテムをチェックしています…",
+        "pass": "すべてのアイテムがすべてのチェックに合格しています。",
+        "warnings": "警告のあるアイテムがあります。クリックして確認してください。",
+        "errors": "エラーのあるアイテムがあります。クリックして確認してください。"
+      },
+      "activity": "アクティビティ",
+      "creator_replied": "クリエイターが返信しました"
+    },
+    "discard": {
+      "title": "変更を破棄しますか？",
+      "description": "このアイテムには保存されていない変更があります。アイテムを切り替えると破棄されます。",
+      "stay": "編集を続ける",
+      "confirm": "破棄"
+    },
+    "scene_boundaries": {
+      "show": "シーンの境界を表示",
+      "hide": "シーンの境界を非表示"
+    },
+    "customizer": {
+      "title": "アバター",
+      "body_shape": "体型",
+      "shape": {
+        "male": "男性",
+        "female": "女性",
+        "both": "両方"
+      },
+      "skin": "肌の色",
+      "eyes": "目の色",
+      "hair": "髪の色",
+      "none": "なし",
+      "randomize": "ランダム",
+      "hair_style": "髪型",
+      "drawer_title": "アバターをカスタマイズ"
+    },
+    "playback": {
+      "stop": "停止",
+      "select": "アニメーション",
+      "from_collection": "このコレクションのエモート",
+      "mute": "ミュート",
+      "unmute": "ミュート解除",
+      "emote": {
+        "walk": "歩く",
+        "run": "走る",
+        "jump": "ジャンプ",
+        "clap": "拍手",
+        "dab": "ダブ",
+        "dance": "ダンス",
+        "fashion": "ファッション",
+        "fashion-2": "ファッション2",
+        "fashion-3": "ファッション3",
+        "fashion-4": "ファッション4",
+        "love": "ラブ",
+        "money": "マネー",
+        "fist-pump": "ガッツポーズ",
+        "head-explode": "頭が爆発",
+        "wave": "手を振る"
+      },
+      "placeholder": "エモートを再生"
+    },
+    "validation": {
+      "loading": "アイテムをチェックしています…",
+      "pass": "アイテムはすべてのチェックに合格しています。",
+      "warnings": "アイテムに警告があります。クリックして確認してください。",
+      "errors": "アイテムにエラーがあります。クリックして確認してください。",
+      "idle": "",
+      "modal_title": "チェック結果",
+      "label": {
+        "loading": "チェック中",
+        "pass": "問題なし",
+        "warnings": "{count, plural, other {警告#件}}",
+        "errors": "{count, plural, other {問題#件}}",
+        "idle": ""
+      },
+      "previewed_item": "プレビュー中のアイテム",
+      "check_failed": "モデルをチェックできませんでした。再試行するか、アイテムを保存して開き直してください。",
+      "check_crashed": "このアイテムに対してこのチェックを実行できませんでした。後でもう一度お試しください。"
+    },
+    "details": {
+      "title": "詳細",
+      "edit_thumbnail": "サムネイルを編集",
+      "download": "アイテムをダウンロード",
+      "watch_video": "プレビュー動画を見る",
+      "change_file": "モデルを差し替え",
+      "add_representation": "{shape}用モデルを追加",
+      "download_error": "アイテムをダウンロードできませんでした。もう一度お試しください。",
+      "video_required": "スマートウェアラブルを公開するには、プレビュー動画が必要です。",
+      "video_hint": "スマートウェアラブルがワールド内でできることを紹介する短い動画です。"
+    },
+    "basics": {
+      "title": "基本情報",
+      "name": "名前",
+      "description": "説明",
+      "invalid_description": "説明は64文字以内で、「:」は使用できません。",
+      "utility": "ユーティリティ",
+      "utility_hint": "このアイテムがワールド内でできることの短い説明です。コレクターに表示されます。",
+      "category": "カテゴリー",
+      "rarity": "レアリティ"
+    },
+    "overrides": {
+      "title": "オーバーライド",
+      "body_parts": "非表示にする基本の体のパーツ",
+      "body_parts_hint": "モデルを突き抜けないように、このウェアラブルが非表示にする基本アバターのパーツです。",
+      "categories": "非表示にするウェアラブルカテゴリー",
+      "categories_hint": "一緒に着用したときに、このアイテムが非表示にする他のウェアラブルの部位です（例：髪を隠すヘルメット）。",
+      "none_available": "このアイテムで非表示にできるものはありません。",
+      "none_selected": "なし",
+      "none_hidden": "非表示なし"
+    },
+    "body_part": {
+      "head": "頭",
+      "hands": "手"
+    },
+    "animation": {
+      "title": "アニメーション"
+    },
+    "spring_bones": {
+      "title": "スプリングボーン",
+      "body_shape": "体型",
+      "counter": "ボーン{count} / {max}本",
+      "bones": "{count, plural, other {ボーン#本}}",
+      "stiffness": "剛性",
+      "gravityPower": "重力の強さ",
+      "gravityDir": "重力の方向",
+      "drag": "抵抗",
+      "add": "ボーンチェーンを追加",
+      "remove": "ボーンチェーンを削除",
+      "center": "中心ボーン",
+      "center_none": "なし",
+      "center_clear": "中心ボーンをクリア",
+      "actions": "ボーンチェーンの操作",
+      "copy_params": "設定をコピー",
+      "paste_params": "設定を貼り付け",
+      "warning_title": "「{name}」にスプリングボーンの設定がありません",
+      "warning_description": "一方の体型にスプリングボーンが設定されていないため、ワールド内で物理演算が適用されません。このまま保存しますか？",
+      "warning_back": "戻る",
+      "warning_save": "このまま保存"
+    },
+    "tags": {
+      "title": "タグ",
+      "placeholder": "タグを入力してEnterキーを押す",
+      "remove": "タグ「{tag}」を削除",
+      "empty": "このアイテムにはタグがありません。",
+      "campaign_hint": "このアイテムで{name}に参加するには、タグ<hl>{tag}</hl>を追加してください。",
+      "campaign_add": "クリックして追加"
+    },
+    "options": {
+      "title": "オプション",
+      "vrm_export": "VRMエクスポートを許可",
+      "vrm_export_hint": "オンにすると、コレクターはこのウェアラブルを着用したアバターを、他のプラットフォームで使えるVRMファイルとしてエクスポートできます。",
+      "outline": "アウトライン対応",
+      "outline_hint": "オンにすると、このウェアラブルの周りにもアバターのアウトライン効果が描画されます。",
+      "vertex_colors": "頂点カラー",
+      "vertex_colors_hint": "オンにすると、モデルの頂点に塗られた色がテクスチャに重なります。3Dツールで見るよりウェアラブルが暗く表示される場合はオフにしてください。"
+    },
+    "danger": {
+      "delete": "アイテムを削除"
+    },
+    "actions": {
+      "label": "アイテムの操作"
+    },
+    "change_file": {
+      "heading": "新しいモデル",
+      "drop_description": "ここにファイルをドラッグ＆ドロップするか、<browse>デバイスから選択</browse>してください。",
+      "effect": {
+        "replace_all": "両方の体型のモデルを差し替えます。",
+        "replace_shape": "{shape}用モデルのみを差し替えます。もう一方の体型は現在のモデルのままです。",
+        "add_representation": "{shape}用モデルを追加します。これでアイテムは両方の体型に対応します。",
+        "replace_only_shape": "{shape}用モデルを差し替えます。"
+      },
+      "locked_hint": "この変更では体型を切り替えられません。",
+      "use_thumbnail": "サムネイルを更新",
+      "category_hint": "新しいファイルはアイテムの現在のカテゴリーに合っていません。カテゴリーを選択してください。",
+      "discard_title": "新しいモデルを破棄しますか？",
+      "discard_description": "読み込んだモデルはアイテムに適用されません。",
+      "discard": "破棄"
+    },
+    "linked_review": {
+      "nothing_pending": "審査待ちのアイテムはありません",
+      "reviewed": "{count}/{threshold}件のアイテムを確認済み",
+      "review_next": "次を確認",
+      "approve_blocked": "承認する前に、審査待ちのアイテムを{threshold}件以上開いてください。",
+      "reject_description": "審査待ちの{count, plural, other {アイテム#件}}が却下されます。クリエイターは修正してもう一度公開できます。フォーラム投稿で理由を伝えてください。",
+      "disable_third_party": "サードパーティを無効にする",
+      "enable_third_party": "サードパーティを有効にする",
+      "disable": {
+        "title": "{name}を無効にしますか？",
+        "description": "このサードパーティとそのすべてのコレクションは、Decentralandで利用できなくなります。後でもう一度有効にできます。",
+        "confirm": "無効にする",
+        "error": "サードパーティを無効にできませんでした。もう一度お試しください。",
+        "success": "{name}を無効にしました",
+        "signing": "サードパーティを無効にするには、ウォレットで確認してください。",
+        "pending": "サードパーティを無効にしています…"
+      },
+      "enable": {
+        "title": "{name}を有効にしますか？",
+        "description": "このサードパーティと承認済みのアイテムが、Decentralandで再び利用できるようになります。",
+        "confirm": "有効にする",
+        "error": "サードパーティを有効にできませんでした。もう一度お試しください。",
+        "success": "{name}を有効にしました",
+        "signing": "サードパーティを有効にするには、ウォレットで確認してください。",
+        "pending": "サードパーティを有効にしています…"
+      }
+    },
+    "read_only_reviewing": "コレクションの自動審査中のため、このアイテムは閲覧専用です。",
+    "curator_request": {
+      "title": "キュレーターが修正を依頼しました"
+    }
+  },
+  "zoom_controls": {
+    "in": "拡大",
+    "out": "縮小"
+  },
+  "curation_page": {
+    "title": "キュレーション",
+    "sign_in": "コレクションを審査するにはログインしてください",
+    "search_placeholder": "名前で検索",
+    "filter": {
+      "to_review": "審査待ち",
+      "auto_reviewing": "自動審査中",
+      "approved": "承認済み",
+      "rejected": "要修正",
+      "disabled": "無効",
+      "all_assignees": "すべての担当者",
+      "you": "{name}（あなた）",
+      "assignee": "担当者",
+      "sort": "並べ替え",
+      "all_statuses": "すべてのステータス",
+      "status": "ステータス",
+      "unassigned": "未割り当て",
+      "review_type": {
+        "all": "すべて",
+        "new": "新規",
+        "updates": "更新"
+      }
+    },
+    "sort": {
+      "REQUESTED_AT_DESC": "依頼が新しい順",
+      "REQUESTED_AT_ASC": "依頼が古い順",
+      "MOST_RELEVANT": "関連度順",
+      "CREATED_AT_DESC": "コレクションが新しい順",
+      "NAME_ASC": "名前（A-Z）",
+      "NAME_DESC": "名前（Z-A）"
+    },
+    "list": {
+      "collection": "コレクション",
+      "owner": "所有者",
+      "date": "依頼日",
+      "type": "種類",
+      "status": "ステータス",
+      "assignee": "担当者",
+      "requested": "審査の依頼日",
+      "created": "作成日",
+      "unassigned": "未割り当て",
+      "assign_to_me": "自分に割り当て",
+      "edit_assignee": "担当キュレーターを変更",
+      "discussion": "ディスカッション",
+      "forum_post": "フォーラム投稿",
+      "not_posted": "未投稿",
+      "third_party": "サードパーティ",
+      "creator_replied": "クリエイターが返信しました"
+    },
+    "error": {
+      "title": "コレクションを読み込めませんでした",
+      "description": "接続を確認して、もう一度お試しください。",
+      "retry": "再試行"
+    },
+    "empty": "審査するコレクションはまだありません。",
+    "no_results": "これらのフィルターに一致するコレクションはありません。",
+    "showing": "全{total}{total, plural, other {件}}中{range}件目を表示",
+    "type": {
+      "label": "種類",
+      "all": "すべての種類",
+      "standard": "スタンダード",
+      "linked": "リンク"
+    }
+  },
+  "maintenance_page": {
+    "title": "まもなく再開します",
+    "description": "Decentralandのクリエイターツールはメンテナンス中です。制作したものが失われることはありません。しばらくしてからもう一度お試しください。"
+  },
+  "send_items_modal": {
+    "discard": {
+      "title": "この送信を破棄しますか？",
+      "description": "今終了すると、入力した送り先と個数は保存されません。",
+      "leave": "破棄",
+      "keep": "編集を続ける"
+    },
+    "title": "アイテムを送る",
+    "step_select": "アイテムを選択",
+    "step_confirm": "アイテムを確認",
+    "transfer": "送信{n}",
+    "remove_transfer": "この送信を削除",
+    "recipient_placeholder": "送り先のユーザーIDを選択または貼り付け（複数可）",
+    "add_recipient": "送り先を追加",
+    "clear_recipients": "すべてクリア",
+    "duplicate_recipient": "この送り先はすでにこの送信に含まれています。",
+    "items_for_recipient": "この送り先に送るアイテム",
+    "available": "残り{available} / {total}個",
+    "sold_out": "完売",
+    "select_item": "{name}を送る",
+    "decrease": "{name}の個数を減らす",
+    "increase": "{name}の個数を増やす",
+    "copies_of": "{name}の個数",
+    "add_transfer": "別の送信を追加",
+    "total": "アイテム{count} / {max}個",
+    "limit_reached": "一度に送れるアイテムは最大{max}個です。続けるには個数を減らしてください。",
+    "paste_added": "{count, plural, other {送り先を#件}}追加しました。",
+    "paste_skipped": "{count, plural, other {送り先を#件}}追加し、{skipped}件をスキップしました（無効または追加済み）。",
+    "paste_cut": "{count, plural, other {送り先を#件}}追加しました。一度に送れるアイテムは最大{max}個です。",
+    "continue": "続ける",
+    "back": "戻る",
+    "submit": "アイテムを送る",
+    "confirm_intro": "{count, plural, other {#個のアイテム}}を送ります。送信する前に、送り先と個数を確認してください。",
+    "summary": "{recipients, plural, other {送り先#件}} - {items, plural, other {アイテム#件}} - {copies, plural, other {計#個}}",
+    "sending": "アイテムを送信しています…",
+    "success_title": "アイテムを送りました！",
+    "success_description": "選択した送り先にまもなくアイテムが届きます。"
+  },
+  "manage_roles_modal": {
+    "senders": {
+      "title": "送信者",
+      "description": "送信者は、このコレクションのアイテムを任意のウォレットに送ったり、出品したりできます。このリストを変更できるのは、所有者であるあなただけです。",
+      "placeholder": "送信者のユーザーIDを選択または貼り付け",
+      "add": "送信者を追加",
+      "remove": "送信者を削除",
+      "success_title": "送信者を更新しました！",
+      "success_description": "このコレクションのアイテムを送れる人の変更が反映されました。"
+    },
+    "collaborators": {
+      "title": "共同編集者",
+      "description": "共同編集者は、このコレクションのアイテムを編集して出品できますが、アイテムを送ることはできません。このリストを変更できるのは、所有者であるあなただけです。",
+      "placeholder": "共同編集者のユーザーIDを選択または貼り付け",
+      "add": "共同編集者を追加",
+      "remove": "共同編集者を削除",
+      "success_title": "共同編集者を更新しました！",
+      "success_description": "このコレクションを編集できる人の変更が反映されました。"
+    },
+    "duplicate": "このアドレスはすでにリストにあります。",
+    "system": "このアドレスはDecentralandショップのものなので、ここでは変更できません。",
+    "save": "変更を保存",
+    "saving": "変更を保存しています…",
+    "discard": {
+      "title": "変更を破棄しますか？",
+      "description": "今終了すると、このリストに加えた変更は保存されません。",
+      "leave": "変更を破棄",
+      "keep": "編集を続ける"
+    }
+  },
+  "transfer_ownership_modal": {
+    "title": "所有権を譲渡",
+    "description": "新しい所有者は、アイテムの編集、変更の公開、販売、送信者と共同編集者のリストなど、「{name}」のすべてを管理できるようになります。あなたが送信者や共同編集者でもある場合、その役割は維持されます。",
+    "step_details": "詳細",
+    "step_confirm": "確認",
+    "confirm_intro": "「{name}」をこのウォレットに譲渡します。元に戻せないため、正しいことを確認してください。",
+    "warning": "この操作は取り消せません。コレクションをあなたに戻せるのは、新しい所有者だけです。",
+    "new_owner": "新しい所有者",
+    "placeholder": "新しい所有者のユーザーIDを選択または貼り付け",
+    "clear": "新しい所有者をクリア",
+    "self": "これはあなた自身のアドレスです。このコレクションはすでにあなたが所有しています。",
+    "zero": "これはゼロアドレスです。コレクションは永久に失われます。",
+    "system": "このアドレスはDecentralandショップのものです。ここに送ったコレクションは取り戻せません。",
+    "contract": "これはこのコレクション自体のコントラクトです。ここに送ったコレクションは取り戻せません。",
+    "confirm_label": "確認のため「{name}」と入力してください",
+    "submit": "所有権を譲渡",
+    "saving": "所有権を譲渡しています…",
+    "success_title": "所有権を譲渡しました！",
+    "success_description": "「{name}」の所有者は{owner}になりました。あなたが共同編集者または送信者の場合のみ、引き続きコレクション一覧に表示されます。"
+  },
+  "required_permissions": {
+    "title": "必要な権限",
+    "learn_more": "詳しく見る",
+    "none": "このスマートウェアラブルは権限を必要としません。",
+    "permission": {
+      "ALLOW_TO_MOVE_PLAYER_INSIDE_SCENE": "シーン内でプレイヤーを移動させる",
+      "ALLOW_TO_TRIGGER_AVATAR_EMOTE": "アバターのエモートを再生する",
+      "ALLOW_MEDIA_HOSTNAMES": "許可されたホスト名からメディアを読み込む",
+      "USE_WEB3_API": "Web3 APIを使用する",
+      "USE_FETCH": "fetchを使用する",
+      "USE_WEBSOCKET": "WebSocketを使用する",
+      "OPEN_EXTERNAL_LINK": "外部リンクを開く"
+    }
+  },
+  "live_preview": {
+    "title": "Blenderライブプレビュー",
+    "status": {
+      "connected": "接続済み",
+      "connecting": "接続中…",
+      "disconnected": "未接続",
+      "error": "エラー"
+    },
+    "bridge_url": "BlenderのURL",
+    "connect": "接続",
+    "disconnect": "切断",
+    "refresh": "更新",
+    "updated": "更新：{time_ago}",
+    "up_to_date": "最新 · 更新：{time_ago}",
+    "updated_now": "たった今",
+    "waiting": "Blenderからのエクスポートを待っています。\n Decentraland Toolsパネルで「Preview Wearable」または「Preview Emote」をクリックしてください。",
+    "properties": "プロパティ",
+    "loop": "ループ",
+    "add_to_collection": "コレクションに追加",
+    "mobile_hint": "調整やコレクションへの追加は、Blenderを実行しているパソコンで行います。ここではモデルをプレビューできます。",
+    "errors": {
+      "unreachable": "Blenderに接続できませんでした。ライブプレビューが実行中で、URLが正しいことを確認してください。",
+      "permission_denied": "ブラウザがBlenderへの接続をブロックしました。このサイトのローカルネットワークへのアクセスを許可してください。",
+      "bridge_response": "Blenderがエラーを返しました。プレビューをもう一度送信してください。",
+      "invalid_state": "Blenderから読み取れないデータが届きました。Decentraland Toolsアドオンを更新してください。",
+      "model_fetch": "Blenderからモデルをダウンロードできませんでした。プレビューをもう一度送信してください。"
+    },
+    "local_network": {
+      "prompt": {
+        "title": "ローカルネットワークへのアクセスを許可",
+        "description": "ブラウザがローカルネットワークへの接続許可を求めています。このページからBlenderに接続できるように、表示されたメッセージで「許可」をクリックしてください。"
+      },
+      "denied": {
+        "title": "ローカルネットワークへのアクセスがブロックされました",
+        "description": "ブラウザがこのページからローカルネットワークへの接続をブロックしました。Blenderに接続するには：",
+        "step_site_info": "アドレスバーの横にあるサイト情報を開く",
+        "step_allow": "ローカルネットワークへのアクセスを許可する",
+        "step_reload": "このページを再読み込みする",
+        "reload": "ページを再読み込み",
+        "retry": "接続を再試行"
+      }
+    },
+    "sign_in": {
+      "title": "続けるにはログインしてください",
+      "description": "ログインすると、このアイテムを自分のコレクションに追加できます。"
+    },
+    "add": {
+      "title": "コレクションに追加",
+      "description": "アイテムを追加する下書きコレクションを選択してください。",
+      "empty": "下書きコレクションがまだありません。続けるには作成してください。",
+      "new_collection": "新規コレクション",
+      "continue": "続ける"
+    }
+  },
+  "profile_badge": {
+    "you": "（あなた）"
+  },
+  "curation_state": {
+    "to_review": "審査待ち",
+    "auto_reviewing": "自動審査中",
+    "approved": "承認済み",
+    "rejected": "要修正",
+    "disabled": "無効"
+  },
+  "review_type": {
+    "new": "新規",
+    "updates": "更新"
+  },
+  "multi_select": {
+    "summary": "{first} +{count}"
+  },
+  "assign_curator_modal": {
+    "title_self": "{collection}を審査",
+    "title_edit": "{collection}の担当キュレーター",
+    "self_body": "あなたがこのコレクションの審査を担当します。後で別のキュレーターに割り当て直すことができます。",
+    "curator": "キュレーター",
+    "unassign": "なし（割り当てを解除）",
+    "assigned": "{collection}の担当者を{name}にしました",
+    "unassigned": "{collection}の割り当てを解除しました",
+    "error": "割り当てを保存できませんでした。もう一度お試しください。",
+    "cancel": "キャンセル",
+    "submit_self": "自分に割り当て",
+    "submit_edit": "保存",
+    "take_over_body": "このコレクションの担当者は{assignee}です。あなたも審査できますが、担当者はあなたに変更されます。{assignee}に伝えてください。",
+    "submit_continue": "割り当てて続ける"
+  },
+  "approval_flow": {
+    "title": "コレクションを承認",
+    "cancel": "キャンセル",
+    "loading": "コレクションのアイテムをチェックしています…",
+    "signature_title": "署名が必要です",
+    "columns": {
+      "item": "アイテム",
+      "body_shape": "体型",
+      "category": "カテゴリー",
+      "rarity": "レアリティ",
+      "hash": "ハッシュ",
+      "size": "サイズ",
+      "collection": "コレクション",
+      "items": "アイテム"
+    },
+    "item_count": "{count, plural, other {アイテム#件}}",
+    "size_kb": "{size}KB",
+    "size_mb": "{size}MB",
+    "size_measuring": "サイズを測定中",
+    "size_unknown": "不明",
+    "rescue": {
+      "title": "アイテムを承認",
+      "body": "{count, plural, other {#件のアイテム}}をコレクションのコントラクト上で承認する必要があります。この操作はウォレットで確認してください。",
+      "action": "アイテムを承認",
+      "signing": "続けるには、ウォレットでリクエストを確認してください。",
+      "pending": "{txs, plural, =1 {アイテムを承認しています…} other {アイテムを承認しています…（{tx}/{txs}）}}"
+    },
+    "deploy": {
+      "title": "ファイルをアップロード",
+      "body": "Decentralandに表示するには、{count, plural, other {#件のアイテム}}をアップロードする必要があります。",
+      "action": "ファイルをアップロード",
+      "uploading_title": "アイテムをアップロード中",
+      "uploading_body": "ファイルのアップロードが終わるまで、このウィンドウを開いたままにしてください。",
+      "uploading": "ファイルをアップロードしています…"
+    },
+    "approve": {
+      "title": "コレクションを有効にする",
+      "body": "コレクションを有効にすると、承認プロセスが完了し、アイテムをミントできるようになります。ウォレットで確認してください。",
+      "action": "コレクションを有効にする",
+      "signing": "コレクションを有効にするには、ウォレットで確認してください。",
+      "pending": "コレクションを有効にしています…"
+    },
+    "success": {
+      "title_approve": "コレクションを承認しました！",
+      "title_deploy_missing": "アイテムをアップロードしました！",
+      "body_approve": "{collection}が承認されました。審査ありがとうございました！",
+      "body_deploy_missing": "{collection}のすべてのアイテムがアップロードされました。",
+      "title_enable": "コレクションを有効にしました！",
+      "body_enable": "{collection}は、最後に承認されたバージョンで再び公開されています。"
+    },
+    "error": {
+      "title_approve": "コレクションを承認できませんでした",
+      "title_deploy_missing": "アイテムをアップロードできませんでした",
+      "prepare": "コレクションの承認準備中に問題が発生しました。後でもう一度お試しください。",
+      "rescue": "コレクションのコントラクト上でアイテムを承認する際に問題が発生しました。後でもう一度お試しください。",
+      "deploy": "アイテムのアップロード中に問題が発生しました。後でもう一度お試しください。",
+      "approve": "コレクションを有効にする際に問題が発生しました。後でもう一度お試しください。",
+      "details": "エラーの詳細",
+      "copy": "コピー",
+      "copied": "コピーしました",
+      "retry": "再試行",
+      "title_enable": "コレクションを有効にできませんでした"
+    },
+    "changed": {
+      "title": "一部のアイテムが変更されました",
+      "description": "このコレクションを開いた後に、クリエイターが一部のアイテムの変更を保存しました。承認する前に最新バージョンを確認してください。",
+      "confirm": "変更を確認"
+    },
+    "enable_body": "コレクションを有効にすると、最後に承認された内容でアイテムを再びミントできるようになります。クリエイターが審査に送信していない変更は含まれません。ウォレットで確認してください。",
+    "note": {
+      "label": "クリエイターへのメモ（任意）",
+      "placeholder": "クリエイターに伝えたいことや、後で修正してほしいこと"
+    }
+  },
+  "item_size": {
+    "label": "アイテムのサイズ",
+    "value": "{size} / {limit} MB",
+    "exceeded": "サイズ上限を超えています（サムネイルを含む）。テクスチャやジオメトリを減らしてください。",
+    "unknown_warning": "このアイテムのサイズを確認できませんでした。上限を超えている場合は承認できません。"
+  },
+  "item_validation": {
+    "checking": "アイテムをチェックしています…",
+    "rerun": "再チェック",
+    "rerun_label": "このアイテムを再チェック",
+    "rerunning": "チェックしています…",
+    "body_shape": {
+      "male": "男性",
+      "female": "女性"
+    },
+    "row": {
+      "errors_blocking": "このアイテムは公開前に修正が必要です。\nクリックして詳細を確認してください。",
+      "errors": "このアイテムには、公開前に修正したほうがよい問題があります。\nクリックして詳細を確認してください。",
+      "warnings": "このアイテムには改善できる点があります。\nクリックして詳細を確認してください。"
+    },
+    "issues": {
+      "errors_blocking": {
+        "title": "対応が必要なアイテムがあります",
+        "intro": "コレクションを公開する前に解決が必要な問題が見つかりました。修正してから、もう一度公開してください。",
+        "intro_push_changes": "コレクションを審査に送信する前に解決が必要な問題が見つかりました。修正してから、もう一度お試しください。"
+      },
+      "errors": {
+        "title": "問題のあるアイテムがあります",
+        "intro": "キュレーションの審査でアイテムが却下される可能性のある問題が見つかりました。先に修正することをおすすめしますが、このまま公開を続けることもできます。",
+        "intro_push_changes": "キュレーションの審査でアイテムが却下される可能性のある問題が見つかりました。先に修正することをおすすめしますが、このまま審査に送信することもできます。"
+      },
+      "warnings": {
+        "title": "確認しておきたい点があります",
+        "intro": "アイテムの改善に役立つ提案があります。今すぐ確認するか、このまま公開を続けることができます。",
+        "intro_push_changes": "アイテムの改善に役立つ提案があります。今すぐ確認するか、このまま審査に送信することができます。"
+      },
+      "back": "コレクションに戻る",
+      "continue": "このまま続ける"
+    }
+  },
+  "linked_collection": {
+    "third_party": "サードパーティ",
+    "network": "ネットワーク",
+    "contract": "リンク先コントラクト",
+    "copy_contract": "コントラクトアドレスをコピー",
+    "contract_copied": "コントラクトアドレスをコピーしました",
+    "networks": {
+      "mainnet": "Ethereum",
+      "matic": "Polygon",
+      "sepolia": "Sepolia",
+      "amoy": "Amoy",
+      "base_mainnet": "Base",
+      "base_sepolia": "Base Sepolia",
+      "monad_mainnet": "Monad",
+      "monad_testnet": "Monad Testnet",
+      "ape_mainnet": "ApeChain",
+      "ape_caldera": "ApeChain Curtis"
+    },
+    "list": {
+      "status": "ステータス",
+      "mapping": "トークンマッピング"
+    },
+    "item_status": {
+      "ready_to_publish": "公開可能",
+      "under_review": "審査中",
+      "rejected": "却下",
+      "published": "公開済み",
+      "ready_to_push": "変更を送信可能",
+      "pending_mapping": "マッピング待ち",
+      "pending_migration": "移行待ち",
+      "retry": "読み込めませんでした · 再試行"
+    },
+    "mapping": {
+      "none": "マッピングなし",
+      "any": "すべてのトークン",
+      "single": "トークン #{id}",
+      "range": "トークン #{from}～#{to}",
+      "multiple": "トークン {ids}"
+    },
+    "kind_label": "サードパーティの種類",
+    "kind": {
+      "standard": "スタンダード",
+      "programmatic": "プログラマティック"
+    },
+    "filter": {
+      "all": "すべてのアイテム",
+      "published": "公開済み",
+      "ready_to_push": "変更を送信可能",
+      "pending_mapping": "マッピング待ち",
+      "pending_migration": "移行待ち",
+      "draft": "下書き",
+      "under_review": "審査中"
+    },
+    "migration_banner": "このコレクションには、トークンマッピングの導入前に公開されたアイテムがあります。それぞれにマッピングを追加して、変更を公開してください。",
+    "publish_action": {
+      "publish": "{count, plural, =0 {公開} other {公開（#）}}",
+      "push": "{count, plural, =0 {変更を送信} other {変更を送信（#）}}",
+      "publish_and_push": "{count, plural, =0 {公開して変更を送信} other {公開して変更を送信（#）}}"
+    },
+    "publish_blocker": {
+      "no_selection": "公開するアイテム、または変更を送信するアイテムを選択してください。",
+      "under_review": "このコレクションはまだ審査中です。審査が終わると、さらにアイテムを公開できます。",
+      "saving_mappings": "まだ保存されていないマッピングの変更があります。公開する前に修正または完了してください。"
+    },
+    "empty": {
+      "title": "リンクコレクションにアイテムを追加しましょう",
+      "description": "ここにウェアラブルをドロップしてください。公開後はアイテムを削除できません。"
+    },
+    "no_results": {
+      "title": "このフィルターに一致するアイテムはありません",
+      "description": "別のフィルターで探してみてください。"
+    },
+    "selected": "{count, plural, other {アイテム#件を選択中}}",
+    "selected_all": "{count, plural, other {公開可能なアイテム#件をすべて選択中}}",
+    "clear_selection": "選択を解除",
+    "select_all": "このページの公開可能なアイテムをすべて選択",
+    "select_across": "全{total}件のアイテムを選択",
+    "select_all_error": "すべてのアイテムを選択できませんでした。もう一度お試しください。",
+    "select_item": "{name}を選択",
+    "urn_saved": "URNを更新しました",
+    "urn_error": "URNを更新できませんでした。すでに使用されているか、アイテムが公開済みの可能性があります。",
+    "mapping_error": "{name}のマッピングを保存できませんでした。もう一度お試しください。",
+    "actions": {
+      "edit_urn": "URNを編集",
+      "edit_in_bulk": "一括編集",
+      "edit_contract": "リンク先コントラクトを変更"
+    },
+    "item_actions": {
+      "edit_urn": "URNを編集"
+    },
+    "load_error": {
+      "title": "アイテムを読み込めませんでした",
+      "description": "接続を確認して、もう一度お試しください。",
+      "retry": "再試行"
+    },
+    "mapping_retry": "未保存 · 再試行",
+    "mapping_for": "{name}のトークンマッピング",
+    "mapping_retry_for": "{name}のトークンマッピングの保存を再試行"
+  },
+  "success_modal": {
+    "done": "完了"
+  },
+  "preview_collection_button": {
+    "label": "ワールド内でプレビュー"
+  },
+  "collection_discount": {
+    "create": "割引を作成",
+    "cancel": "キャンセル",
+    "confirm_in_wallet": "ウォレットで確認してください…",
+    "saving": "割引を作成しています…",
+    "success": {
+      "title": "割引を開始しました",
+      "description": "ショップで購入者に割引価格が表示されるようになりました。割引はこのページからいつでも終了できます。",
+      "description_social": "選択した日付まで、ショップで購入者に割引価格が表示されます。"
+    },
+    "error": {
+      "title": "割引を作成できませんでした",
+      "description": "保存中に問題が発生しました。請求は発生していません。もう一度お試しください。",
+      "try_again": "再試行"
+    },
+    "list_label": "割引",
+    "chip": {
+      "ends": "{date}に終了",
+      "starts": "{date}に開始",
+      "uses": "{total}個中{used}個を使用",
+      "others": "{count, plural, other {他#件のコレクションにも適用}}",
+      "ending": "終了処理中…"
+    },
+    "end": {
+      "action": "終了",
+      "title": "この割引を終了しますか？",
+      "description": "アイテムは通常価格に戻ります。{pct}%割引の終了は、あなたのウォレットから送信するPolygonのトランザクションです。ガス代として少額のPOLが必要です。",
+      "confirm": "割引を終了",
+      "pending": "割引を終了しています…",
+      "success_title": "割引を終了しました",
+      "success_description": "アイテムは通常価格に戻りました。ショップに反映されるまで1分ほどかかることがあります。",
+      "error_title": "割引を終了できませんでした",
+      "error_description": "トランザクションが完了しませんでした。ウォレットにPolygonのPOLがあることを確認して、もう一度お試しください。",
+      "description_multi": "この{pct}%割引は{others, plural, other {他#件のコレクション}}にも適用されており、終了するとそちらの割引も終了します。終了は、あなたのウォレットから送信するPolygonのトランザクションです。ガス代として少額のPOLが必要です。",
+      "got_it": "OK",
+      "slow_title": "割引の終了処理を続けています",
+      "slow_description": "トランザクションは送信されましたが、通常より時間がかかっています。まだ完了する可能性があるので、数分後にもう一度確認してください。再送信するとガス代が二重にかかるため、送信し直さないでください。",
+      "error_description_wallet": "ウォレットが別のアカウントまたはネットワークになっています。ログインに使用したアカウントとPolygonに切り替えて、もう一度お試しください。",
+      "in_flight": "この割引を終了する以前のリクエストがまだ処理中です。完了次第、表示が更新されます。"
+    },
+    "unconfirmed": {
+      "title": "割引が保存されたことを確認できませんでした",
+      "description": "すでに適用されている可能性があります。もう一度確認すると、署名済みの割引が保存されます。新しい署名を求められたり、2つ目の割引が作成されたりすることはありません。",
+      "check": "もう一度確認",
+      "terms": "署名済み：{date}まで{pct}%オフ。",
+      "discard": "それでも新しい割引に署名する。",
+      "discard_hint": "これで以前の割引が取り消されるわけではありません。保存されていた場合は有効なままで、新しい割引と重複します。その割引はこのコレクションの割引に表示され、そこから終了できます。",
+      "discard_hint_social": "これで以前の割引が取り消されるわけではありません。保存されていた場合は終了日まで有効なままで、新しい割引と重複します。ソーシャルログインのアカウントでは、割引を途中で終了できません。"
+    },
+    "close": "閉じる",
+    "in_flight": "このコレクションに対する以前のリクエストがまだ処理中です。完了次第、表示が更新されます。"
+  },
+  "creator_sale": {
+    "request_open": "リクエストがまだウォレットで開いています。条件を変更するには、ウォレットで確認または拒否してください。",
+    "back": "戻る",
+    "blocked_title": "割引にはクレジット価格が必要です",
+    "blocked_body": "このコレクションの出品には、まだ割引を適用できるものがありません。{count, plural, =1 {この出品} other {これらの出品}}を<c>クレジット</c>価格に切り替えると、割引を開始できるようになります。",
+    "blocked_dismiss": "OK",
+    "cancel": "キャンセル",
+    "cap_hint": "任意です。空欄にすると、{count, plural, =1 {出品中の1個} other {出品中の#個すべて}}が割引の対象になります。",
+    "cap_label": "割引価格で販売する個数",
+    "cap_placeholder": "制限なし",
+    "collection_listed": "{count, plural, other {アイテム#件を出品中}}",
+    "continue": "続ける",
+    "custom_pct": "カスタム",
+    "discount": "割引",
+    "done": "完了",
+    "duration_days": "{count, plural, other {#日間}}",
+    "duration_hours": "{count, plural, other {#時間}}",
+    "error_collections": "コレクションを1件以上選択してください。",
+    "error_duration": "セールの期間は最長{days}日間です。",
+    "error_generic": "割引を開始できませんでした。もう一度お試しください。",
+    "error_pct": "割引率は{min}%～{max}%の範囲で選択してください。",
+    "error_start_passed": "開始日を過ぎています。前に戻って日付を選び直してください。",
+    "error_uses": "個数は1以上の整数で入力してください。",
+    "error_window": "セールの終了は開始より後にしてください。",
+    "off_pct": "{pct}%オフ",
+    "pct_label": "割引率",
+    "pct_tag": "-{pct}%",
+    "preview_count": "{count, plural, other {アイテム#件}}",
+    "preview_next": "次のアイテム",
+    "preview_prev": "前のアイテム",
+    "preview_rounding": "クレジットは整数のみのため、割引価格は端数処理され、設定した割引率と完全には一致しない場合があります。",
+    "preview_title": "購入者に表示される内容",
+    "review_cap": "割引価格で販売できるのは<b>{count, plural, other {最大#個}}</b>です。",
+    "review_classic": "{count, plural, other {アイテム#件が従来の価格設定のままです}}",
+    "review_classic_hint": "これらの価格にはまだ割引を適用できません。<c>クレジット</c>に切り替えると、次回の割引の対象になります。",
+    "review_classic_tag": "従来の価格設定",
+    "review_classic_why": "この価格にはまだ割引を適用できません。このコレクションのアイテム一覧の価格から、クレジットの固定価格に切り替えてください。",
+    "review_ends": "終了",
+    "review_no_cap": "割引価格で<b>{count, plural, other {#個}}</b>を販売できます。",
+    "review_not_listed": "未出品",
+    "review_on_sale": "{count, plural, other {アイテム#件に割引を適用}}",
+    "review_starts": "開始",
+    "review_starts_now": "今すぐ",
+    "step_setup": "割引を設定",
+    "step_review": "割引を確認",
+    "review_untouched": "{count, plural, other {アイテム#件は出品されていないため、変更されません}}",
+    "starts_on": "{date}に開始",
+    "submit": "割引を開始",
+    "submit_scheduled": "割引を予約",
+    "subtitle": "割引率と期間を選択してください。出品中のアイテムは終了まで割引価格で表示され、その後自動的に通常価格に戻ります。",
+    "success_body": "{count, plural, other {コレクション#件}}が{pct}%オフ",
+    "success_ends": "終了まで",
+    "success_scheduled_title": "割引を予約しました",
+    "success_starts": "{date}に開始",
+    "success_title": "割引を開始しました！",
+    "title": "割引を作成",
+    "toast_live": "割引を開始しました！",
+    "toast_scheduled": "割引を予約しました。",
+    "view_store": "ストアを見る",
+    "when": "実施期間",
+    "when_now": "今すぐ開始、{duration}",
+    "when_range": "{from}～{to}",
+    "range_period": "期間",
+    "range_presets": "期間のクイック選択",
+    "range_apply": "適用",
+    "range_cancel": "キャンセル",
+    "range_pick_end": "{from}～ 最終日を選択",
+    "range_pick_start": "開始日を選択",
+    "social_note": "ソーシャルアカウントでログインしているため、この割引は途中で終了できません。終了日まで続きます。",
+    "unit_days": "日",
+    "unit_hours": "時間",
+    "unit_minutes": "分",
+    "unit_seconds": "秒",
+    "when_aria": "{label}：{value}"
+  },
+  "create_linked_collection_modal": {
+    "title": "新規リンクコレクション",
+    "heading": "NFTコレクションをリンク",
+    "subtitle": "このコレクションのウェアラブルは、外部のNFTコントラクトのトークンを持っていると利用できます。",
+    "learn_more": "詳しく見る",
+    "name_placeholder": "例：Bored Hats",
+    "network": "ネットワーク",
+    "network_placeholder": "NFTコントラクトのネットワークを選択",
+    "contract": "スマートコントラクトのアドレス",
+    "contract_hint": "ウェアラブルを利用できるようにするトークンの、ERC-721またはERC-1155コントラクトです。1つのコントラクトにつきコレクションは1件です。",
+    "error_not_nft": "このコントラクトはERC-721またはERC-1155トークンではありません。ネットワークとアドレスを確認してください。",
+    "error_contract_check": "このコントラクトを確認できませんでした。ネットワークとアドレスを確認して、もう一度お試しください。",
+    "error_contract_in_use": "このコントラクトはすでに別のコレクションにリンクされています。1つのコントラクトにリンクできるコレクションは1件だけです。",
+    "error_generic": "リンクコレクションを作成できませんでした。もう一度お試しください。",
+    "submit": "作成",
+    "contract_placeholder": "0x… コントラクトアドレス"
+  },
+  "edit_contract_modal": {
+    "title": "リンク先コントラクトを変更",
+    "heading": "別のNFTコントラクトをリンク",
+    "subtitle": "NFTコントラクトが再デプロイされた場合に使用します。マッピング済みのアイテムは新しいコントラクトでも同じトークンIDを維持し、再び審査を受けます。",
+    "submit": "コントラクトを変更",
+    "running": {
+      "working": "リンク先コントラクトを更新しています…"
+    },
+    "success": {
+      "title": "コントラクトを変更しました",
+      "body": "{count, plural, =0 {コレクションは新しいコントラクトにリンクされました。移行するマッピングのあるアイテムがなかったため、送信するものはありません。} other {アイテム#件のリンク先が新しいコントラクトになり、審査に送信できるようになりました。承認されるとワールド内に反映されます。}}"
+    },
+    "error": {
+      "title": "コントラクトを変更できませんでした",
+      "body": "すでに完了した処理は失われていません。変更を完了するには、もう一度お試しください。"
+    }
+  },
+  "edit_urn_modal": {
+    "title": {
+      "collection": "コレクションのURNを編集",
+      "item": "アイテムのURNを編集"
+    },
+    "heading": {
+      "collection": "コレクションの識別子を決めてください",
+      "item": "アイテムの識別子を決めてください"
+    },
+    "subtitle": {
+      "collection": "コレクションのURNの末尾の部分です。アイテムを1件でも公開すると変更できなくなります。",
+      "item": "アイテムのURNの末尾の部分です。アイテムを公開すると変更できなくなります。"
+    },
+    "label": "識別子",
+    "error_invalid": "識別子にスペース、「:」、「|」は使用できません。",
+    "submit": "保存"
+  },
+  "mapping_editor": {
+    "label": "リンク先",
+    "type": {
+      "any": "すべてのNFT",
+      "single": "単一",
+      "multiple": "複数",
+      "range": "範囲"
+    },
+    "single_placeholder": "トークンID（例：123456）",
+    "multiple_placeholder": "カンマ区切りのトークンID（例：1, 2, 3）",
+    "from": "開始",
+    "to": "終了",
+    "invalid": "有効なトークンIDを入力してください。使用できるのは数字のみで、重複は不可、範囲は小さい番号から順に指定します。",
+    "help": {
+      "title": "このウェアラブルにNFTをリンク",
+      "any": "NFTコレクションのすべてのトークン。",
+      "single": "特定のトークンID 1つ（例：123456）。",
+      "multiple": "カンマで区切った複数のトークンID（例：123456, 123457）。",
+      "range": "2つの番号の間にあるすべてのトークンID（例：1～1000）。"
+    }
+  },
+  "publish_linked_modal": {
+    "title": "リンクアイテムを公開",
+    "items_step": {
+      "title": "送信するアイテムを確認",
+      "description": "公開後は、アイテムをコレクションから削除できません。名前、説明、カテゴリー、マッピングは引き続き編集できますが、変更は再び審査を受けます。",
+      "columns": {
+        "item": "{count, plural, other {公開するアイテム#件}}",
+        "changed": "{count, plural, other {変更したアイテム#件}}",
+        "linked_to": "リンク先"
+      },
+      "checkbox": "公開後は、これらのアイテムをコレクションから削除できないことを理解しました。",
+      "sign": "署名して続ける",
+      "sign_error": "ウォレットでリクエストが署名されませんでした。準備ができたらもう一度お試しください。"
+    },
+    "kind_step": {
+      "title": "公開方法を選択",
+      "description": "この選択はこのサードパーティのすべてのコレクションに適用され、後から変更できません。",
+      "standard_description": "手作業で制作したウェアラブル向け。公開するウェアラブルごとに公開手数料を支払います。",
+      "programmatic_description": "一括生成したウェアラブル向け。コレクション全体で一度だけ手数料を支払い、必要な数だけウェアラブルを公開できます。",
+      "standard_price": "ウェアラブル1件につき{price}",
+      "programmatic_price": "{price}（1回のみ、{slots}スロット付き）",
+      "confirm": "続ける"
+    },
+    "payment_step": {
+      "title": "確認と支払い",
+      "description": "「{name}」の{count, plural, =0 {{pushed, plural, other {変更したアイテム#件}}} other {新規アイテム#件{pushed, plural, =0 {} other {と変更したアイテム#件}}}}を審査に送信します。",
+      "columns": {
+        "slots": "購入するスロット"
+      },
+      "free": "手数料なし",
+      "standard_note": "新規アイテム1件につき、{price}のスロットが1つ必要です。{available, plural, other {空きスロットは残り#個}}です。",
+      "programmatic_first": "プログラマティックのサードパーティは、最初に{slots}スロットをまとめて購入し、その後は無料で公開できます。",
+      "programmatic_published": "プログラマティックのサードパーティの手数料は支払い済みです。これらのアイテムは無料で公開できます。",
+      "price_error": "公開手数料を読み込めませんでした。",
+      "checkbox": "提出するアイテムが<terms>利用規約</terms>および<policy>コンテンツポリシー</policy>に完全に準拠していること、またこのNFTコレクションに基づくウェアラブルを制作するための知的財産権を保有していることを保証します。DAOが承認を拒否する可能性があること、また却下されても手数料は返金されないことを了承します。",
+      "submit": "支払って公開",
+      "submit_free": "公開",
+      "resuming": "以前のお支払いが送信済みです。まずそれを確認し、まだ不足しているスロットの分だけを請求します。",
+      "submit_resume": "公開を完了",
+      "fee_changed": "サードパーティの空きスロット数が変わったため、手数料が変更されました。確認してもう一度送信してください。"
+    },
+    "running": {
+      "title": "アイテムを公開しています",
+      "tos": "規約への同意を記録しています…",
+      "kind": "公開方法を保存しています…",
+      "allowance": "ウォレットでMANAの使用許可を確認してください…",
+      "register": "ウォレットで登録を確認してください…",
+      "buy_slots": "ウォレットでスロットの購入を確認してください…",
+      "wait_tx": "トランザクションの確認を待っています…",
+      "delete_virtual": "ネットワークがサードパーティをインデックスするのを待っています…",
+      "publish": "アイテムを審査に送信しています…",
+      "push": "変更を審査に送信しています…",
+      "check": "アイテムをチェックしています…",
+      "phase": {
+        "prepare": "準備",
+        "pay": "支払い",
+        "submit": "送信"
+      }
+    },
+    "error": {
+      "title": "アイテムを公開できませんでした",
+      "rejected": "リクエストはウォレットでキャンセルされました。何も送信されていません。",
+      "reverted": "トランザクションが失敗したかキャンセルされたため、請求は発生していません。もう一度お試しください。",
+      "insufficient_slots": "サードパーティのスロット数が、選択したアイテムの数より少なくなっています。不足分を購入するには、もう一度お試しください。",
+      "pending_review": "このコレクションにはすでに審査中のアイテムがあります。さらに公開するには、審査が終わるまでお待ちください。",
+      "tos_failed": "規約への同意を記録できませんでした。メールアドレスを確認して、もう一度お試しください。",
+      "generic": "アイテムの公開中に問題が発生しました。もう一度お試しください。",
+      "payment_pending": "お支払いがまだ確認されていません。数分後にもう一度お試しください。再度請求することなく、続きから処理します。",
+      "fee_changed": "確認後に手数料が値上がりしたため、請求は発生していません。もう一度試して、新しい手数料を確認してください。",
+      "push_failed": "一部の変更を審査に送信できませんでした。公開したアイテムは正常に処理されています。残りを再送信するには、もう一度お試しください。",
+      "forget_payment": "この支払いの記録を破棄",
+      "forget_payment_note": "ウォレットでキャンセルした場合のみ選択してください。支払いが後から完了すると、同じスロットに二重に支払うことになります。"
+    }
+  },
+  "push_linked_modal": {
+    "title": "変更を送信",
+    "description": "前回のキュレーションの承認後に、{count, plural, other {アイテム#件}}が変更されています。変更をワールド内に反映するには、再び審査と承認を受ける必要があります。審査に送信しますか？",
+    "terms": {
+      "title": "詳細を確認",
+      "description": "変更の審査についてメールでお知らせします。",
+      "checkbox": "変更したアイテムが<terms>利用規約</terms>および<policy>コンテンツポリシー</policy>に完全に準拠していること、またこのNFTコレクションに基づくウェアラブルを制作するための知的財産権を保有していることを保証します。DAOが変更の承認を拒否する可能性があることを了承します。"
+    },
+    "submit": "審査に送信",
+    "running": {
+      "heading": "変更を送信しています",
+      "description": "アイテムごとに新しい審査依頼が作成されます。",
+      "label": "送信済みのアイテム…"
+    },
+    "success": "{count, plural, other {アイテム#件}}を審査に送信しました",
+    "partial": "{count, plural, other {アイテム#件}}を審査に送信できませんでした。そのアイテムをもう一度送信してください。",
+    "error": "変更を送信できませんでした。もう一度お試しください。"
+  },
+  "linked_approval_flow": {
+    "root": {
+      "title": "アイテムを承認",
+      "body": "承認すると、審査済みの全アイテムのフィンガープリントがブロックチェーンに記録され、クリエイターの{slots, plural, =0 {スロット使用の署名} other {スロット#個}}が消費されます。{count, plural, other {アイテム#件}}が承認待ちです。",
+      "action": "ブロックチェーン上で承認",
+      "signing": "ウォレットで承認を確認してください。",
+      "pending": "承認の確認を待っています…",
+      "reenables": "このサードパーティは無効になっています。これらのアイテムを承認すると、サードパーティとそのすべてのコレクションが有効になります。"
+    },
+    "deploy": {
+      "title": "ファイルをアップロード",
+      "body": "Decentralandに表示されるように、{count, plural, other {承認済みのアイテム#件}}をコンテンツサーバーにアップロードします。",
+      "action": "アップロード"
+    },
+    "columns": {
+      "urn": "識別子"
+    },
+    "more_items": "{count, plural, other {他#件のアイテム}}",
+    "success": {
+      "title": "アイテムを承認しました！",
+      "body": "{collection}の審査済みアイテムがDecentralandで公開されました。"
+    },
+    "error": {
+      "prepare": "承認の準備ができませんでした。コレクションに審査待ちのアイテムがあることを確認して、もう一度お試しください。",
+      "root": "承認をブロックチェーンに記録できませんでした。何もアップロードされていません。もう一度お試しください。",
+      "deploy": "一部のアイテムをアップロードまたは承認できませんでした。失敗したアイテムを処理するには、もう一度お試しください。"
+    },
+    "changed": "開いた後に審査待ちのアイテムが追加または編集されました。承認する前にもう一度確認してください。",
+    "failed_items": "完了できなかったアイテム",
+    "stage": {
+      "build": "内容が変更されたか、準備できませんでした",
+      "deploy": "コンテンツサーバーへのアップロードに失敗しました",
+      "curation": "アップロードされましたが、承認済みにできませんでした",
+      "changed": "承認中にクリエイターが編集したので、再送信してもらうために差し戻されました"
+    },
+    "unsubmitted": "クリエイターが送信後にアイテムの変更を保存しましたが、その変更はまだ審査に送信されていません。これらのアイテムを承認するには、クリエイターがもう一度送信する必要があります。",
+    "has_video": {
+      "title": "これらのアイテムはまだ承認できません",
+      "description": "{items}にはプレビュー動画が含まれていますが、コンテンツサーバーはリンクアイテムの動画を受け付けません。ブロックチェーンには何も記録されていません。クリエイターが動画なしで再アップロードする必要があります。"
+    }
+  },
+  "review_flow": {
+    "notice": {
+      "automated_reviewing": "コレクションの自動審査を実行しています。通常は数分で完了します。",
+      "awaiting_curator": "自動審査に合格しました。コレクションはキュレーターの審査待ちです。",
+      "human_review": "キュレーターがコレクションを審査します。",
+      "needs_curator": "コレクションの自動審査を実行できませんでした。現在はキュレーターの審査待ちです。",
+      "appealed": "人による審査を依頼しました。キュレーターがコレクションを確認します。",
+      "rejected_by_validator": "自動審査でアイテムに問題が見つかりました。修正して再審査するか、キュレーターにコレクションの審査を依頼してください。",
+      "rejected_by_curator": "キュレーターがコレクションの修正を依頼しました。アイテムを更新してから、再審査を依頼してください。",
+      "curator_comments": "{count, plural, other {キュレーターからコメントが#件届いています}}"
+    },
+    "reviewing": {
+      "title": "コレクションを審査しています",
+      "description": "自動審査でコレクションをチェックしています。キュレーターの審査に進めるか、修正が必要かは約5分で分かります。"
+    },
+    "attempts": "自動審査：本日{used}/{max}回使用",
+    "attempts_tooltip": "自動審査は1日に最大{max}回実行できます。上限に達した場合は、キュレーターの審査を依頼するか、翌日（00:00 UTC）まで待ってからもう一度お試しください。",
+    "attempts_info": "1日の上限について",
+    "issues": {
+      "title": "対応が必要なアイテムがあります",
+      "intro": "コレクションがキュレーターの審査に進む前に、解決が必要な問題が見つかりました。修正して再審査するか、誤って検出されたと思われる場合はキュレーターの審査を依頼してください。",
+      "request": "キュレーターの審査を依頼",
+      "back": "コレクションに戻る",
+      "see": "フィードバックを見る"
+    },
+    "request": {
+      "title": "キュレーターの審査を依頼しますか？",
+      "description": "検出された問題が正しくないと思われる場合は、Decentralandのキュレーターに審査を依頼できます。キュレーターの審査には時間がかかります。審査が完了したらお知らせします。",
+      "cancel": "キャンセル",
+      "confirm": "審査を依頼",
+      "note": "キュレーターへのメッセージ（任意）",
+      "note_placeholder": "問題に該当しないと思う理由を入力してください"
+    },
+    "sent": {
+      "title": "コレクションを審査に送信しました！",
+      "description": "審査のため、コレクションをDecentralandのキュレーターに送信しました。キュレーターの審査には時間がかかります。審査が完了したら、承認されたか変更が必要かをお知らせします。"
+    },
+    "limit": {
+      "title": "1日の自動審査の上限に達しました",
+      "description": "1日{max}回の自動審査の上限に達しました。Decentralandのキュレーターに手動での審査を依頼するか（少し時間がかかる場合があります）、回数がリセットされる{time}後にもう一度お試しください。",
+      "description_wait": "1日{max}回の自動審査の上限に達しました。回数がリセットされる{time}後にもう一度お試しください。",
+      "reset_hours": "{count, plural, other {#時間}}",
+      "reset_minutes": "{count, plural, other {#分}}",
+      "not_now": "後で",
+      "request": "キュレーターの審査を依頼"
+    },
+    "additional": {
+      "title": "コレクションに追加の審査が必要です",
+      "description": "コレクションの一部のコンテンツについて、より詳しい確認が必要です。審査のためDecentralandのキュレーターに送信しました。キュレーターの審査には時間がかかります。承認された場合や変更が必要な場合にお知らせします。"
+    },
+    "validate_again": "再審査",
+    "no_changes": "前回の自動審査から変更がありません。再審査するにはアイテムを更新してください。",
+    "request_review": "キュレーターの審査を依頼",
+    "running": "すでに審査が実行中です。完了してからもう一度お試しください。",
+    "nothing_to_validate": "自動審査の対象となる新しい内容がありません。アイテムを編集して変更を公開するか、キュレーターの審査を依頼してください。",
+    "busy": "コレクションを更新中です。しばらくしてからもう一度お試しください。",
+    "appeal_open": "このコレクションのキュレーターの審査はすでに依頼されています。",
+    "appeal_error": "依頼を送信できませんでした。もう一度お試しください。",
+    "validation_started": "自動審査を開始しました。完了するとこのページが更新されます。",
+    "validation_error": "自動審査を開始できませんでした。もう一度お試しください。",
+    "view_comments": "{count, plural, other {コメントを見る}}",
+    "curator_replied": "キュレーターのコメント"
+  },
+  "review_stage_hint": {
+    "rejected_by_validator": "自動審査により修正が依頼されました。",
+    "rejected_by_curator": "キュレーターにより修正が依頼されました。"
+  },
+  "reject_reason": {
+    "clipping": "クリッピング（突き抜け）の問題",
+    "thumbnail": "サムネイルの問題",
+    "category_hides": "カテゴリーまたは非表示設定の誤り",
+    "rigging": "リギングまたはスキンウェイトの問題",
+    "triangle_count": "三角形数の上限超過",
+    "emote": "エモートの問題",
+    "file_size": "ファイルサイズの超過",
+    "textures_materials": "テクスチャまたはマテリアルの上限超過",
+    "reversed_faces": "面の向きまたは描画順の問題",
+    "smart_wearable_files": "スマートウェアラブルのファイルが無効",
+    "content_policy_ip": "コンテンツポリシーの問題",
+    "other": "その他"
+  },
+  "findings": {
+    "measured": "測定値：{measured}",
+    "limit": "上限：{limit}",
+    "fix": "修正方法",
+    "docs": "詳しく見る",
+    "severity": {
+      "error": "エラー",
+      "warning": "警告"
+    },
+    "item_passed": "合格",
+    "item_failed": "不合格",
+    "item_unchecked": "未チェック",
+    "unknown_item": "アイテム{id}",
+    "visual_summary": "ビジュアル審査",
+    "item_unsupported": "自動審査の対象外です",
+    "item_error": "自動審査でチェックできませんでした：{error}",
+    "body_shape": {
+      "male": "男性",
+      "female": "女性"
+    }
+  },
+  "reject_curation_modal": {
+    "title": "修正を依頼",
+    "heading": "理由を選択してください",
+    "reasons": "理由",
+    "reasons_placeholder": "理由を1つ以上選択",
+    "reasons_selected": "{count}件選択中",
+    "remove_reason": "「{reason}」を削除",
+    "message": "詳細（任意）",
+    "message_placeholder": "修正してほしい点をクリエイターに伝えてください。この内容はクリエイターに表示されるので、具体的に書きましょう。",
+    "cancel": "キャンセル",
+    "confirm": "修正を依頼",
+    "error": "依頼を送信できませんでした。もう一度お試しください。",
+    "success": "{collection}の修正を依頼しました"
+  },
+  "automated_verdict": {
+    "title": "自動審査",
+    "banner_passed": "合格",
+    "banner_issues": "{total, plural, other {アイテム#件}}中{failed}件に問題があります",
+    "unchecked_group": "未チェック（{count}）",
+    "passed_group": "合格（{count}）",
+    "errors": "{count, plural, other {エラー#件}}",
+    "warnings": "{count, plural, other {警告#件}}",
+    "measured_of_limit": "{measured} / 上限{limit}",
+    "button_passed": "自動審査に合格しました。クリックして詳細を確認してください。",
+    "button": "自動審査",
+    "status_passed": "自動審査に合格しました",
+    "status_rejected": "自動審査で問題が見つかりました",
+    "status_unsupported": "自動審査できないアイテムがあります",
+    "reason_requested": "クリエイターがキュレーターの審査を依頼しました",
+    "button_unsupported": "自動審査できないアイテムがあります。クリックして詳細を確認してください。",
+    "button_running": "自動審査を実行中…",
+    "button_rejected": "自動審査で問題が見つかりました。クリックして詳細を確認してください。"
+  },
+  "activity_modal": {
+    "title": "アクティビティ",
+    "empty": "アクティビティの記録はまだありません。",
+    "unavailable": "このコレクションにはまだアクティビティの履歴がありません。",
+    "error": "このコレクションのアクティビティを読み込めませんでした。",
+    "retry": "再試行",
+    "load_more": "さらに読み込む",
+    "actor": {
+      "system": "システム"
+    },
+    "trigger": {
+      "publish": "公開時",
+      "retry": "クリエイターの依頼",
+      "changes": "変更後",
+      "sweep": "自動再送信"
+    },
+    "event": {
+      "collection.published": "コレクションを公開しました",
+      "review.human_required": "キュレーション委員会に送信されました（サードパーティのコレクション）",
+      "review.human_required_unsupported": "自動審査できないアイテムがあるため、キュレーターが審査します",
+      "review.automated_started": "自動審査を開始しました（{trigger}）",
+      "review.automated_passed": "自動審査に合格しました",
+      "review.automated_rejected": "自動審査で{count, plural, other {アイテム#件}}に問題が見つかりました",
+      "review.automated_error": "自動審査をやり直しました",
+      "review.automated_error_curator": "自動審査に失敗したため、再試行されます",
+      "review.appeal_requested": "人による審査を依頼しました",
+      "review.assigned": "審査を{assignee}に割り当てました",
+      "review.unassigned": "審査の割り当てを解除しました",
+      "review.approved": "コレクションを承認しました",
+      "review.rejected": "修正を依頼しました",
+      "changes.submitted": "{count, plural, other {アイテム#件}}の変更を送信しました",
+      "collection.disabled": "コレクションを無効にしました",
+      "unknown": "{type}",
+      "review": {
+        "automated_error_final": "このコレクションの自動審査を実行できなかったため、キュレーターが審査します"
+      },
+      "review.comment": "コメントしました"
+    },
+    "show_findings": "検出された問題を表示",
+    "hide_findings": "検出された問題を非表示",
+    "comment": {
+      "label_creator": "キュレーターにメッセージを書く",
+      "label_curator": "クリエイターにメッセージを書く",
+      "placeholder_creator": "質問、変更内容の説明、キュレーターのコメントへの返信など",
+      "placeholder_curator": "質問や、クリエイターに確認してほしい点など",
+      "send": "送信",
+      "error": "メッセージを送信できませんでした。もう一度お試しください。"
+    }
+  },
+  "wallet_error": {
+    "wrong_account": "ウォレットが別のアカウントまたはネットワークに切り替わっています。ログインに使用したアカウントに戻して、もう一度お試しください。"
+  },
+  "builder_refusal": {
+    "retry_in_seconds": "{reason}。{count, plural, other {#秒}}後にもう一度お試しください。",
+    "retry_in_minutes": "{reason}。{count, plural, other {#分}}後にもう一度お試しください。"
+  },
+  "item_thumbnail": {
+    "generating": "サムネイルを生成しています…"
+  },
+  "preview_controls": {
+    "play": "再生",
+    "pause": "一時停止",
+    "progress": "再生位置",
+    "frame": "秒",
+    "mute": "ミュート",
+    "unmute": "ミュート解除",
+    "move": "カメラを上下に移動"
+  },
+  "avatar_preview": {
+    "unavailable": "このデバイスまたはブラウザではプレビューを表示できません。"
+  },
+  "calendar": {
+    "month_format": "yyyy年M月",
+    "previous_month": "前の月",
+    "next_month": "次の月",
+    "choose_day": "選択：",
+    "unavailable_day": "選択不可："
+  }
+}

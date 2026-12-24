@@ -15,11 +15,28 @@ listed here is a decision, not a bug. When a change makes or reverses one, rewri
 | builder-api client, chain, validation, encoding, flows | `src/data/lib/creators/` |
 | Environment values (contracts and chain per network) | `src/data/lib/creators/config/env/` |
 | builder-api base: the page's node (`/builder-api/v1`) | `src/data/lib/creators/builder/transport.ts` |
-| Copy (English) | `src/data/lib/creators/intl/en.json`, through `useTranslation().t` |
+| Copy | `src/data/lib/creators/intl/<language>.json`, through `useTranslation().t` (see [Languages](#languages)) |
 | Browser suite | `tooling/creators-e2e` |
 
 Unit tests run with the Sites suite (`pnpm exec vitest run src/features/creators src/data/lib/creators`). The browser
 suite drives these pages with every service faked; see its README.
+
+## Languages
+
+The pages show in the language chosen in the site's footer (`SitesLocaleContext`): `en`, `es`, `fr`, `zh`, `ko` or `ja`.
+`CreatorsShell` loads that language's file and waits for it; English shows only when the file fails to load.
+
+- **To add a text**, put it in `en.json` and, under the same key, translated in the other five files. To remove one,
+  remove it from all six. `intl/translations.test.ts` fails, naming the language and the keys, when a translation lacks
+  a key, has one that `en.json` doesn't, or has other variables, select options or tags than the English text.
+- **When you change an English text, update its five translations too.** No check notices one left behind.
+- **Plurals** take the forms of each language: `one` and `other` in Spanish and French, only `other` in Chinese, Korean
+  and Japanese.
+- **Numbers, prices and dates** take the locale from `useIntl()`.
+- **The tabs and the page titles** have their copy in `components/SubNav/SubNav.tsx` and
+  `src/core/lib/seo/creator-hub-meta.ts`: the server renders them.
+- **In English on purpose:** analytics values, logs, what is sent to a service or posted to the forum, the
+  wearable-validator's messages, and the names and messages a service returns.
 
 ## Cross-cutting
 
