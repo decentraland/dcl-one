@@ -94,7 +94,8 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   engine checks access, so a 404 from that builder means it lacks the route, not the collection;
   from any other builder a 404 means the collection is not found.
 - **Draft changes are applied while the session runs.** The bridge lists each loaded collection
-  again every 10 seconds (30 above 100 items; a 429 doubles that, up to 60, and holds back a nudge
+  again every 10 seconds (30 above 100 items; a 429 doubles that, or waits as long as its
+  `Retry-After` asks, up to 60, and holds back a nudge
   until it runs out, then lists as that nudge, as it does after a nudge whose own listing failed), on
   the wall clock, so the first frame of a tab shown again lists at once, and a clock set back lists
   at once too.
@@ -103,33 +104,38 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   `/play` shell, a top-level page of the same origin, relays it to the app, which asks the bridge
   to list that collection now. The note is only a hint: it carries no item data, and an id the
   session did not launch with is ignored. Each item is compared with the version last handed over;
-  nothing changed sends nothing. A poll holds back an item naming a file hash no collection was
+  nothing changed tells the page nothing. A poll holds back an item naming a file hash no collection was
   handed before until a second poll lists it the same way, since a save stores the item before its
-  files; a nudge, sent once the files are stored, applies at once. The bridge asks the engine to read an item
-  applied with new files again on the next two refreshes, for an upload slower than the sightings
-  that applied it, and on the first nudge after it, for an upload slower than those; the first
-  nudge after the first load asks this of every item. The engine registers such an unchanged item
-  again only when a read of its files or its smart wearable scene failed, so a healthy draft is not
-  restarted or rebuilt. A change is handed to the engine as the complete list again. The engine registers an
+  files; a nudge, sent once the files are stored, applies at once, and one that comes before the
+  first load ends runs once it has. Every refresh hands the list to the engine, even when nothing
+  changed (a nudge also reads again a picture that could not be read): the engine registers again an unchanged item one of whose files answered 404 under the
+  collection's base (read before its upload ended, recorded by the same private-read tracker that
+  records refused reads), so a healthy draft is not restarted or rebuilt. A change is handed to
+  the engine as the complete list again. The engine registers an
   edited item under a new entity hash, as every registration, so every file gets a new asset path
   and is read again, and keeps the previous version's files until the next registration, for a build still
   reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and
   keeps its stored permission answers, which are kept under its scene id without the random part.
+  An emote playing when its draft is registered again runs on its old clip, with its old prop up
+  and its sound stopped, until the new version and its sound are in, then restarts from the top
+  on the new clip, prop and sound; the old prop goes once the new one shows.
   The engine alone decides which drafts it takes out, and names their urns in its answer or its
   failed event; the bridge takes exactly those off the look: off the open Backpack's unsaved look
   and off the player, so Revert or a save in progress does not put them back. A deleted item, or one the engine no
   longer keeps, is unregistered, unless another collection holds it, then taken off the look. A
   refresh that drops an item first lists the other collections, so an item moved between two
-  previewed collections stays registered and worn. A listing answered 401, 403 or 404 again at least
+  previewed collections stays registered and worn; while one of them cannot be listed (in a
+  backoff, or its listing failed), the item stays until it can. A listing answered 401, 403 or 404 again at least
   one refresh interval after a first such answer, with no other answer between them, is handed to the
   engine as the collection's failure, and no access and not found take the drafts out; a clock step
   or a node outage also answers 401, so a single one is listed again. A listing that has not answered within 10 seconds counts as a failed
   one, and that collection's deadline then doubles, up to 60 seconds, so a slow builder's answers
-  still apply. A listing outage keeps refreshing; a collection the engine fails as unavailable keeps its drafts
+  still apply, and halves again, down to 10, with each answer in time. A listing outage keeps refreshing; a collection the engine fails as unavailable keeps its drafts
   and is no longer refreshed in that session. Each applied change shows a 5-second HUD toast
-  naming the items ("Preview updated: …", "Removed from the preview: …"); three failed listings in
+  naming the items ("Preview updated: …", "Removed from the preview: …", or "N items changed in the
+  preview" for both); three failed listings in
   a row show a sticky error toast until a listing succeeds; it stays up when such a collection then
-  fails. A changed or once-failed picture of an applied item is read at once, and the lists and the
+  fails on an outage, and comes down when it is refused, since the builder answered. A changed or once-failed picture of an applied item is read at once, and the lists and the
   equipped set are sent again when it arrives. Outside one browser (another profile or
   device, or the native client) the poll alone applies changes, within 10 to 20 seconds, or 30 to 60
   above 100 items.

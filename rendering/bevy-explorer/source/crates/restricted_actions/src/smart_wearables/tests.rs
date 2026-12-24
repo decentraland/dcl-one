@@ -347,18 +347,3 @@ fn a_wearable_replaced_under_a_new_hash_resolves_again_and_keeps_its_stop() {
     assert!(!model.effective().values().any(|urn| *urn == cape));
     assert!(!model.replaced("urn:unknown", Some("x")));
 }
-
-#[test]
-fn only_a_failure_of_the_scene_from_the_named_collection_counts() {
-    let mut model = logged_in();
-    equip(&mut model, &[HAT]);
-    let urn = normalize_urn(HAT);
-    model.set_phase(&urn, ready("bafyhat"));
-    let failed = |_: &str| (PortableState::Failed, None);
-    assert!(model.failed_from(&urn, "bafyhat", failed));
-    assert!(
-        !model.failed_from(&urn, "bafyold", failed),
-        "a failure of another registration's scene"
-    );
-    assert!(!model.failed_from(&urn, "bafyhat", |_| (PortableState::Running, None)));
-}

@@ -8,7 +8,8 @@ const http = vi.hoisted(() => {
     constructor(
       readonly status: number,
       readonly body: string,
-      statusText?: string
+      statusText?: string,
+      readonly retryAfterMs?: number
     ) {
       super(`HTTP ${status}: ${statusText ?? body}`)
     }
@@ -44,6 +45,15 @@ vi.mock('../../bridge-scene/src/system-helpers', () => ({
   relay: (_name: string, open: () => Promise<AsyncIterable<unknown>>, onItem: (item: unknown) => Promise<void>) => {
     streams.open = open
     streams.onItem = onItem
+  },
+  throttleByDt: (interval: number, fn: () => void) => {
+    let cooldown = 0
+    return (dt: number) => {
+      cooldown -= dt
+      if (cooldown > 0) return
+      cooldown = interval
+      fn()
+    }
   },
   // a wait ends only when a test ends it; a listing's deadline is far longer than the picture wait
   waitMs: async (ms: number) =>
@@ -640,7 +650,7 @@ describe('refreshing a collection', () => {
       answer: (...next: unknown[]) => replies.splice(0, replies.length, ...next),
       poll: async () => {
         now += modules.builder.refreshTiming.intervalMs
-        for (const system of page.systems) system(0)
+        for (const system of page.systems) system(1)
         await vi.waitFor(() => expect(http.signedBody.mock.calls.length).toBeGreaterThan(0))
         await new Promise((resolve) => setTimeout(resolve, 0))
         await new Promise((resolve) => setTimeout(resolve, 0))
@@ -648,46 +658,47 @@ describe('refreshing a collection', () => {
     }
   }
 
-  it('sends nothing for an unchanged listing, and a metadata change at once', async () => {
+  it('tells the page nothing for an unchanged listing, and a metadata change at once', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     expect(registered).toHaveLength(1)
     // the builder's file order is not an edit
     s.answer(listing({ ...wearable(ITEM_A, 'Hat'), contents: { 'thumbnail.png': 'bafythumb', 'model.glb': 'bafymodel' } }))
     await s.poll()
-    expect(registered).toHaveLength(1)
+    expect(registered[1]).toEqual(registered[0])
     expect(s.updates()).toEqual([])
 
     s.answer(listing(wearable(ITEM_A, 'Cap')))
     await s.poll()
-    expect(registered).toHaveLength(2)
-    expect(JSON.parse(registered[1].items[0].metadata).name).toBe('Cap')
+    expect(registered).toHaveLength(3)
+    expect(JSON.parse(registered[2].items[0].metadata).name).toBe('Cap')
     expect(s.updates()).toEqual([{ kind: 'selfPreviewUpdate', updated: ['Cap'], removed: [] }])
     expect((await s.builder.builderDrafts([C1], 'wearable')).map((d) => d.name)).toEqual(['Cap'])
   })
 
   it('waits for a second identical sighting of a new file on a poll, and restarts on a different one', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
+    const handed = () => registered.filter((r) => JSON.stringify(r) !== JSON.stringify(registered[0]))
     s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew1' })))
     await s.poll()
-    expect(registered).toHaveLength(1)
+    expect(handed()).toEqual([])
     s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew2' })))
     await s.poll()
-    expect(registered).toHaveLength(1)
+    expect(handed()).toEqual([])
     await s.poll()
-    expect(registered).toHaveLength(2)
-    expect(registered[1].items[0].contents).toContainEqual(['model.glb', 'bafynew2'])
+    expect(handed()).toHaveLength(1)
+    expect(handed()[0].items[0].contents).toContainEqual(['model.glb', 'bafynew2'])
   })
 
   it('applies a held change at once on a nudge, and ignores an id outside the session', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew' })))
     await s.poll()
-    expect(registered).toHaveLength(1)
+    expect(registered.at(-1)?.items[0].contents).not.toContainEqual(['model.glb', 'bafynew'])
     const calls = http.signedBody.mock.calls.length
     await s.page.ask('builderCollectionChanged', { collectionId: C2 })
     expect(http.signedBody.mock.calls.length).toBe(calls)
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
-    await vi.waitFor(() => expect(registered).toHaveLength(2))
+    await vi.waitFor(() => expect(registered.at(-1)?.items[0].contents).toContainEqual(['model.glb', 'bafynew']))
   })
 
   it('takes off the look and forgets a draft the engine dropped', async () => {
@@ -743,7 +754,7 @@ describe('refreshing a collection', () => {
     s.answer(listing(wearable(ITEM_A, 'Hat')))
     await s.poll()
     expect(s.updates().at(-1)).toEqual({ kind: 'selfPreviewUpdate', updated: [], removed: [] })
-    expect(registered).toHaveLength(1)
+    expect(registered.every((r) => JSON.stringify(r) === JSON.stringify(registered[0]))).toBe(true)
   })
 
   it('takes the notice down when the builder answers again with a change', async () => {
@@ -769,6 +780,17 @@ describe('refreshing a collection', () => {
     expect(http.signedBody.mock.calls.length).toBe(calls + 1)
   })
 
+  it('waits as long as the builder asks when that is longer', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(new http.HttpError(429, '', undefined, 45_000), listing(wearable(ITEM_A, 'Hat')))
+    await s.poll()
+    const calls = http.signedBody.mock.calls.length
+    for (let n = 0; n < 4; n++) await s.poll()
+    expect(http.signedBody.mock.calls.length).toBe(calls)
+    await s.poll()
+    expect(http.signedBody.mock.calls.length).toBe(calls + 1)
+  })
+
   it('drops a refresh the old account started', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     let release: (() => void) | null = null
@@ -779,7 +801,7 @@ describe('refreshing a collection', () => {
       return listing(wearable(ITEM_A, 'Cap'))
     })
     now += s.builder.refreshTiming.intervalMs
-    for (const system of s.page.systems) system(0)
+    for (const system of s.page.systems) system(1)
     await vi.waitFor(() => expect(release).not.toBeNull())
     for (const listener of account.listeners) listener()
     release!()
@@ -788,56 +810,16 @@ describe('refreshing a collection', () => {
     expect(s.updates()).toEqual([])
   })
 
-  it('has the engine read a newly applied file again on the next two refreshes', async () => {
+  it('hands an unchanged list to the engine on every refresh, and tells the page nothing', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
-    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew' })))
-    await s.poll()
+    // the engine registers again a draft whose files it read before their upload ended
     await s.poll()
     expect(registered).toHaveLength(2)
-    expect(registered[1].reread).toBeUndefined()
+    expect(registered[1]).toEqual(registered[0])
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     await vi.waitFor(() => expect(registered).toHaveLength(3))
-    expect(registered[2].reread).toEqual([ITEM_A])
-    // and once more on the next poll, then no more
-    await s.poll()
-    expect(registered[3].reread).toEqual([ITEM_A])
-    await s.poll()
-    expect(registered).toHaveLength(4)
-  })
-
-  it('reads a polled file again on the nudge that follows an upload slower than the rereads', async () => {
-    const s = await session([wearable(ITEM_A, 'Hat')])
-    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew' })))
-    for (let n = 0; n < 4; n++) await s.poll()
-    // applied on the second sighting, then read again twice: all before the upload ended
-    expect(registered.map((c) => c.reread)).toEqual([undefined, undefined, [ITEM_A], [ITEM_A]])
-    await s.poll()
-    expect(registered).toHaveLength(4)
-    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
-    await vi.waitFor(() => expect(registered).toHaveLength(5))
-    expect(registered[4].reread).toEqual([ITEM_A])
-    // a nudge with nothing new after it reads nothing again
-    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(registered).toHaveLength(5)
-  })
-
-  it("reads an item again on its own nudge after another item's nudge applied it", async () => {
-    const s = await session([wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body')])
-    // the first nudge rereads the first load
-    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
-    await vi.waitFor(() => expect(registered).toHaveLength(2))
-    s.answer(listing(wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body', { 'model.glb': 'bafynewb' })))
-    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
-    await vi.waitFor(() => expect(registered).toHaveLength(3))
-    expect(registered[2].reread).toBeUndefined()
-    // the timed rereads run out before the upload ends
-    await s.poll()
-    await s.poll()
-    expect(registered.slice(3).map((c) => c.reread)).toEqual([[ITEM_B], [ITEM_B]])
-    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
-    await vi.waitFor(() => expect(registered).toHaveLength(6))
-    expect(registered[5].reread).toEqual([ITEM_B])
+    expect(registered[2]).toEqual(registered[0])
+    expect(s.updates()).toEqual([])
   })
 
   it('polls nothing while no player is signed in', async () => {
@@ -845,7 +827,7 @@ describe('refreshing a collection', () => {
     const calls = http.signedBody.mock.calls.length
     account.player = null
     now += s.builder.refreshTiming.intervalMs
-    for (const system of s.page.systems) system(0)
+    for (const system of s.page.systems) system(1)
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     expect(http.signedBody.mock.calls.length).toBe(calls)
   })
@@ -866,9 +848,9 @@ describe('refreshing a collection', () => {
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     release!()
-    // the first nudge reads the first load's files again; the one more applies the edit
+    // the first nudge hands the unchanged list again; the one more applies the edit
     await vi.waitFor(() => expect(registered).toHaveLength(3))
-    expect(registered[1].reread).toEqual([ITEM_A])
+    expect(registered[1].items).toEqual(registered[0].items)
     expect(JSON.parse(registered[2].items[0].metadata).name).toBe('Cap')
     expect(http.signedBody.mock.calls.length).toBe(calls + 2)
   })
@@ -1041,18 +1023,18 @@ describe('refreshing a collection', () => {
     await vi.waitFor(() => expect(http.signedBody.mock.calls.length).toBe(2))
     await new Promise((resolve) => setTimeout(resolve, 0))
     await s.poll()
-    await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ reread: [ITEM_A] }))
+    await vi.waitFor(() => expect(registered).toHaveLength(2))
   })
 
   it('keeps polling after the device clock is set back', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     const calls = http.signedBody.mock.calls.length
     now -= 3_600_000
-    for (const system of s.page.systems) system(0)
+    for (const system of s.page.systems) system(1)
     await vi.waitFor(() => expect(http.signedBody.mock.calls.length).toBe(calls + 1))
   })
 
-  it('keeps the not-updating notice up when an unreachable collection then fails', async () => {
+  it('takes the not-updating notice down when an unreachable collection is then refused', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(err(503))
     for (let n = 0; n < 3; n++) await s.poll()
@@ -1060,7 +1042,20 @@ describe('refreshing a collection', () => {
     await s.poll()
     await s.poll()
     await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ failed: 'no-access' }))
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await vi.waitFor(() =>
+      expect(s.updates()).toEqual([
+        { kind: 'selfPreviewUpdate', updated: [], removed: [], error: 'unreachable' },
+        { kind: 'selfPreviewUpdate', updated: [], removed: [] }
+      ])
+    )
+  })
+
+  it('keeps the not-updating notice up when an unreachable collection then fails on an outage', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(503))
+    for (let n = 0; n < 3; n++) await s.poll()
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'unavailable', dropped: [] } satisfies SelfPreviewEvent)
+    await vi.waitFor(() => expect(s.page.sent.filter((m) => m.kind === 'selfPreview').at(-1)).toMatchObject({ failures: [{ collectionId: C1, reason: 'unavailable' }] }))
     expect(s.updates()).toEqual([{ kind: 'selfPreviewUpdate', updated: [], removed: [], error: 'unreachable' }])
   })
 
@@ -1074,6 +1069,14 @@ describe('refreshing a collection', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     }
     expect(clock.deadlineMs).toEqual([10_000, 20_000, 40_000, 60_000])
+    // and a shorter one again once it answers in time
+    s.answer(listing(wearable(ITEM_A, 'Hat')))
+    await s.poll()
+    await vi.waitFor(() => expect(clock.deadlineMs).toHaveLength(5))
+    for (const end of clock.deadlines.splice(0)) end()
+    await s.poll()
+    await vi.waitFor(() => expect(clock.deadlineMs).toHaveLength(6))
+    expect(clock.deadlineMs.slice(4)).toEqual([60_000, 30_000])
   })
 
   it('holds a nudge that came during a backoff and runs it when the backoff ends', async () => {
@@ -1086,7 +1089,7 @@ describe('refreshing a collection', () => {
     expect(http.signedBody.mock.calls.length).toBe(calls)
     await s.poll()
     await s.poll()
-    await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ reread: [ITEM_A] }))
+    await vi.waitFor(() => expect(registered).toHaveLength(2))
   })
 
   it('reads a worn draft\'s new picture at once and sends the lists again with it', async () => {
@@ -1102,6 +1105,46 @@ describe('refreshing a collection', () => {
     s.builder.nudgeBuilderCollection(C1)
     await vi.waitFor(() => expect(changes).toBe(2))
     expect(reads).toEqual([ITEM_A])
+  })
+
+  it('runs a nudge that comes while the first load runs once it ends', async () => {
+    const { builder } = await load({ ...NONE, builderCollections: [C1] })
+    let release = () => {}
+    http.signedBody.mockImplementation(async () => listing(wearable(ITEM_A, 'Hat')))
+    http.signedBody.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return listing(wearable(ITEM_A, 'Hat'))
+    })
+    const loading = builder.loadBuilderCollections([C1])
+    await vi.waitFor(() => expect(http.signedBody).toHaveBeenCalledTimes(1))
+    builder.nudgeBuilderCollection(C1)
+    release()
+    await loading
+    await vi.waitFor(() => expect(registered).toHaveLength(2))
+  })
+
+  it('keeps an item that left while another collection cannot be listed, until it can', async () => {
+    const modules = await load({ ...NONE, builderCollections: [C1, C2] })
+    const lists = new Map<string, unknown>([
+      [`/v1/collections/${C1}/items`, listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C2}/items`, listing()]
+    ])
+    http.signedBody.mockImplementation(async (url: string) => {
+      const reply = lists.get(url.replace(host.builder, ''))
+      if (reply instanceof http.HttpError) throw reply
+      return reply
+    })
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const page = ctxFor((ctx) => modules.selfPreview.registerSelfPreview(ctx))
+    await page.ask('hello')
+    lists.set(`/v1/collections/${C1}/items`, listing())
+    lists.set(`/v1/collections/${C2}/items`, err(503))
+    await page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered).toHaveLength(3))
+    expect(registered.at(-1)?.items.map((i) => i.id)).toEqual([ITEM_A])
+    expect(look.unequipped.flat()).toEqual([])
   })
 
   it('never refreshes before the first load ends', async () => {

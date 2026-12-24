@@ -54,7 +54,7 @@ describe('self preview domain', () => {
     for (const [updated, removed, text] of [
       [['Hat'], [], 'Preview updated: Hat'],
       [['Hat', 'Cape'], [], 'Preview updated: 2 items'],
-      [['Hat'], ['Cape'], 'Preview updated: 2 items'],
+      [['Hat'], ['Cape'], '2 items changed in the preview'],
       [[], ['Cape'], 'Removed from the preview: Cape'],
       [[], ['Hat', 'Cape'], '2 items removed from the preview']
     ] as const) {

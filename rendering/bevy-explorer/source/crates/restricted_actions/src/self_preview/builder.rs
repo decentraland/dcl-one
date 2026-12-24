@@ -3,10 +3,9 @@
 //! grant with the session's identity, and registers each item as an off-chain `builder-preview`
 //! collectible whose files are read under a private prefix. No scene sees the grant.
 
-use crate::{portables::PortableScenesView, smart_wearables::SmartWearables};
 use alloy_core::primitives::Address;
 use bevy::{
-    asset::{AsyncReadExt, UntypedAssetLoadFailedEvent},
+    asset::AsyncReadExt,
     ecs::system::SystemParam,
     platform::time::Instant,
     prelude::*,
@@ -136,8 +135,8 @@ pub(super) struct Held {
     /// The hash of the registration before, kept until the next one: a build of it may still be
     /// reading its files, and dropping them under it would record a failure for the urn.
     retired: Option<String>,
-    /// Whether a read of this registration's files failed; only such an unchanged item, or one
-    /// whose smart wearable scene from this registration failed, is registered again on a repeat.
+    /// Whether a file of this registration answered 404, read before its upload ended; only such
+    /// an unchanged item is registered again on a repeat.
     failed: bool,
 }
 
@@ -154,13 +153,19 @@ impl Held {
 }
 
 /// Unregisters `held`, unless another collection holds the same item: one moved between two
-/// previewed collections keeps its urn.
+/// previewed collections keeps its urn, and only the files the urn no longer reads go.
 /// Returns the urn it took out, if it did.
 fn drop_draft(drafts: &mut Drafts, held: &Held, elsewhere: &[Held]) -> Option<String> {
     if elsewhere
         .iter()
         .any(|h| h.kind == held.kind && h.id == held.id)
     {
+        let current = drafts.current_hash(held.kind, &held.id);
+        for hash in held.hashes() {
+            if current.as_deref() != Some(hash.as_str()) {
+                drop_files(&drafts.ipfs, &hash);
+            }
+        }
         return None;
     }
     drafts.unregister(held.kind, &held.id, &held.hashes());
@@ -468,6 +473,21 @@ impl Drafts<'_> {
         self.tell(kind, id);
     }
 
+    /// The hash `id`'s urn reads its files under now.
+    fn current_hash(&self, kind: PreviewItemKind, id: &str) -> Option<String> {
+        let urn = builder_preview_urn(id);
+        match kind {
+            PreviewItemKind::Wearable => {
+                collectibles::urn::CollectibleUrn::<Wearable>::new_quiet(&urn)
+                    .ok()
+                    .and_then(|urn| self.wearables.inline_hash(&urn).map(str::to_owned))
+            }
+            PreviewItemKind::Emote => collectibles::urn::CollectibleUrn::<Emote>::new_quiet(&urn)
+                .ok()
+                .and_then(|urn| self.emotes.inline_hash(&urn).map(str::to_owned)),
+        }
+    }
+
     fn tell(&mut self, kind: PreviewItemKind, id: &str) {
         match kind {
             PreviewItemKind::Wearable => replaced(&mut self.replaced_wearables, id),
@@ -478,14 +498,14 @@ impl Drafts<'_> {
 
 /// Makes the registered drafts `entry`'s kept items, read under its base: one the list no longer
 /// holds, or that no longer registers, is dropped, and one that changed is registered under a new
-/// hash. Whoever shows a changed one is told; so is whoever shows a kept one `reread` names. An
-/// item `elsewhere` holds stays registered.
+/// hash. Whoever shows a changed one is told; so is whoever shows a kept one `again` names, which
+/// is registered again. An item `elsewhere` holds stays registered.
 /// Returns the urns taken out.
 fn apply_items(
     entry: &mut Registered,
     builder_api: &str,
     drafts: &mut Drafts,
-    reread: impl Fn(&PreviewItem) -> bool,
+    again: impl Fn(&PreviewItem) -> bool,
     elsewhere: &[Held],
 ) -> Vec<String> {
     drafts.ipfs.add_private_prefix(
@@ -510,7 +530,7 @@ fn apply_items(
             .iter()
             .find(|h| h.kind == item.kind && h.id == item.id);
         // re-parsing a list's unchanged items would cost a frame on the web for nothing
-        if let Some(held) = previous.filter(|h| h.print == print && !reread(item)) {
+        if let Some(held) = previous.filter(|h| h.print == print && !again(item)) {
             entry.registered.push(held.clone());
             continue;
         }
@@ -828,11 +848,15 @@ impl PreviewCollections {
         senders: &mut EventSenders,
     ) {
         let entry = &mut self.collections[at];
+        // collections read without a grant share one base, so moving it would move the others too
+        let unsigned = entry.state == CollectionState::Unsigned;
         entry.state = CollectionState::Failed(reason);
         entry.grant = None;
         entry.recover_retry = None;
-        let dead = dead_base(&builder_api(), &entry.id);
-        move_to(entry, &drafts.ipfs, dead);
+        if !unsigned {
+            let dead = dead_base(&builder_api(), &entry.id);
+            move_to(entry, &drafts.ipfs, dead);
+        }
         let dropped = if lost(reason) {
             drop_drafts(&mut self.collections, at, drafts)
         } else {
@@ -844,55 +868,26 @@ impl PreviewCollections {
     }
 }
 
-/// Marks the drafts whose files failed to load; their path names the registration's hash.
-pub(super) fn note_failed_reads(
-    mut failed: EventReader<UntypedAssetLoadFailedEvent>,
-    mut state: ResMut<PreviewCollections>,
-) {
-    for event in failed.read() {
-        let path = event.path.to_string();
-        for held in state
-            .collections
-            .iter_mut()
-            .flat_map(|entry| entry.registered.iter_mut())
-        {
-            held.failed |= path.contains(&held.hash);
-        }
-    }
-}
-
-/// Before a repeat is applied, marks the drafts it names whose smart wearable scene from their
-/// current registration failed.
-pub(super) fn note_failed_scenes(
-    mut events: EventReader<SystemApi>,
-    smart_wearables: Res<SmartWearables>,
-    view: PortableScenesView,
-    mut state: ResMut<PreviewCollections>,
-) {
-    for event in events.read() {
-        let SystemApi::SetPreviewCollection(collection, _) = event else {
-            continue;
-        };
-        let Some(reread) = &collection.reread else {
-            continue;
-        };
-        let Some(entry) = state
-            .collections
-            .iter_mut()
-            .find(|entry| entry.id == collection.collection_id)
-        else {
-            continue;
-        };
-        for held in entry
-            .registered
-            .iter_mut()
-            .filter(|held| held.kind == PreviewItemKind::Wearable && reread.contains(&held.id))
-        {
-            held.failed |= smart_wearables.model.failed_from(
-                &builder_preview_urn(&held.id),
-                &held.hash,
-                |id| view.scene_state(id),
-            );
+/// Marks the draft whose file `remote` answered 404 under its collection's base, so the next
+/// listing registers it again.
+fn mark_missing(collections: &mut [Registered], remote: &str) {
+    let Some(at) = remote.rfind('/') else {
+        return;
+    };
+    let (base, file) = (&remote[..=at], &remote[at + 1..]);
+    for entry in collections
+        .iter_mut()
+        .filter(|entry| entry.base_url == base)
+    {
+        let Registered {
+            items, registered, ..
+        } = entry;
+        for held in registered.iter_mut() {
+            held.failed |= items.iter().any(|item| {
+                item.kind == held.kind
+                    && item.id == held.id
+                    && item.contents.iter().any(|(_, hash)| hash == file)
+            });
         }
     }
 }
@@ -964,7 +959,6 @@ pub(super) fn set_preview_collection(
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature. Registering a healthy
             // draft again would restart its smart wearable and rebuild whoever wears it
-            let reread = collection.reread.as_deref().unwrap_or_default();
             let failed: Vec<String> = entry
                 .registered
                 .iter()
@@ -975,7 +969,7 @@ pub(super) fn set_preview_collection(
                 entry,
                 &builder_api(),
                 &mut drafts,
-                |item| reread.contains(&item.id) && failed.contains(&item.id),
+                |item| failed.contains(&item.id),
                 &elsewhere,
             );
             sender.send(Ok(entry.registered_answer(dropped)));
@@ -1195,6 +1189,9 @@ pub(super) fn drive_grants(
                 entry.old_base = None;
             }
         }
+    }
+    for remote in drafts.ipfs.take_private_missing() {
+        mark_missing(&mut state.collections, &remote);
     }
     for entry in &mut state.collections {
         // a waiting recovery answers the refusal; `denied` stays for it

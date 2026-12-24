@@ -553,5 +553,36 @@ describe('taking drafts off the look', () => {
     player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat'] }
     await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(2))
     expect(setAvatar.mock.calls[1][0]).toEqual({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: [] } })
+    expect(draft.hasDraft()).toBe(false)
+  })
+
+  it('keeps holding a removal while the player shows another contract\'s item of the same ids', async () => {
+    const mine = 'urn:decentraland:matic:collections-v2:0xaaa:0:1'
+    player = { ...account('0xabc'), wearables: [mine, 'urn:hat'] }
+    setAvatar.mockResolvedValue(1)
+    const { draft } = await bridge()
+    await draft.unequip(['urn:hat'])
+    player = { ...account('0xabc'), wearables: ['urn:decentraland:matic:collections-v2:0xbbb:0:1'] }
+    expect(draft.currentLook()?.wearables).toEqual([mine])
+  })
+
+  it('reads the player after two closes failed and the Backpack was reverted', async () => {
+    player = { ...account('0xabc'), wearables: ['urn:shirt'] }
+    const first = deferred()
+    const second = deferred()
+    setAvatar.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const { draft, request } = await bridge()
+    draft.editLook({ wearables: ['urn:shirt', 'urn:hat'] })
+    const closeA = request({ kind: 'commitAvatar' })
+    await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(1))
+    draft.editLook({ wearables: ['urn:shirt', 'urn:cap'] })
+    const closeB = request({ kind: 'commitAvatar' })
+    await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(2))
+    first.reject(new Error('refused'))
+    await closeA
+    second.reject(new Error('refused'))
+    await closeB
+    await request({ kind: 'revertAvatar' })
+    expect(draft.currentLook()?.wearables).toEqual(['urn:shirt'])
   })
 })

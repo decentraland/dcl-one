@@ -5,7 +5,7 @@
 
 mod builder;
 
-use bevy::{asset::UntypedAssetLoadFailedEvent, prelude::*};
+use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use builder::PreviewCollections;
 use collectibles::{
@@ -18,18 +18,12 @@ use comms::profile::{outfits::OutfitsState, CurrentUserProfile};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use input_manager::SystemActionStreams;
 use ipfs::IpfsResource;
-use scene_runner::{
-    initialize_scene::{LiveScenes, PortableScenes, SceneLoadRetry},
-    HudFocus, HudFullscreen,
-};
+use scene_runner::{HudFocus, HudFullscreen};
 use serde_json::json;
 use system_bridge::SystemApi;
 use wallet::Wallet;
 
-use crate::{
-    explorer_ui::{track_explorer_ui, ExplorerUiState},
-    smart_wearables::SmartWearables,
-};
+use crate::explorer_ui::{track_explorer_ui, ExplorerUiState};
 
 pub(crate) struct SelfPreviewPlugin;
 
@@ -83,22 +77,10 @@ impl Plugin for SelfPreviewPlugin {
                         .after(track_explorer_ui),
                     // a headless server shows no collectibles, so it registers no draft and signs nothing
                     (
-                        builder::note_failed_scenes
-                            .run_if(
-                                resource_exists::<SmartWearables>
-                                    .and(resource_exists::<SceneLoadRetry>)
-                                    .and(resource_exists::<LiveScenes>)
-                                    .and(resource_exists::<PortableScenes>),
-                            )
-                            .before(builder::set_preview_collection),
-                        builder::note_failed_reads
-                            .run_if(resource_exists::<Events<UntypedAssetLoadFailedEvent>>)
-                            .before(builder::set_preview_collection),
                         builder::set_preview_collection,
                         builder::drive_grants,
                         builder::answer_thumbnails,
                     )
-                        .in_set(SceneSets::RestrictedActions)
                         .run_if(resource_exists::<Collectibles<Wearable>>),
                 ),
             );

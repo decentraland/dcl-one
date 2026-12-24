@@ -1754,6 +1754,11 @@ impl IpfsIo {
         self.private.take_denied()
     }
 
+    /// The URLs of private files that answered 404 since the last call.
+    pub fn take_private_missing(&self) -> Vec<String> {
+        self.private.take_missing()
+    }
+
     pub fn private_reads(&self) -> PrivateReads {
         self.private.reads()
     }

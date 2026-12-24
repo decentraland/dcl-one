@@ -7,6 +7,7 @@
 import { BevyApi } from '../bevy-api'
 import { builderFailures, loadBuilderCollections, nudgeBuilderCollection, pollBuilderCollections, registerBuilderPreview } from './builderPreview'
 import type { Ctx } from '../bridge'
+import { throttleByDt } from '../system-helpers'
 import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
 
 const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: false }
@@ -64,7 +65,8 @@ export function registerSelfPreview(ctx: Ctx): void {
       ctx.send({ kind: 'selfPreviewUpdate', ...update })
     }
   )
-  ctx.push(pollBuilderCollections)
+  // each check reads the player and the watches; a listing is due every few seconds at most
+  ctx.push(throttleByDt(1, pollBuilderCollections))
   ctx.on('builderCollectionChanged', (msg) => {
     nudgeBuilderCollection(msg.collectionId)
   })

@@ -4,7 +4,7 @@
 
 use common::sync::{MutexExt, RwLockExt};
 
-/// The most denied bases kept until the self-preview session takes them.
+/// The most denied bases, and missing files, kept until the self-preview session takes them.
 const MAX_DENIED: usize = 64;
 
 #[derive(Default)]
@@ -17,6 +17,7 @@ pub(crate) struct PrivateRemotes {
 #[derive(Default)]
 struct State {
     denied: Vec<String>,
+    missing: Vec<String>,
     ok: u64,
     refused: u64,
 }
@@ -71,6 +72,14 @@ impl PrivateRemotes {
         let mut state = self.state.lock_ignore_poison();
         match status {
             None => state.ok += 1,
+            // read before its upload ended
+            Some(404) => {
+                if !state.missing.iter().any(|known| known == remote)
+                    && state.missing.len() < MAX_DENIED
+                {
+                    state.missing.push(remote.to_owned());
+                }
+            }
             Some(401) => {
                 state.refused += 1;
                 // the files' base: the remote without its hash
@@ -88,6 +97,10 @@ impl PrivateRemotes {
 
     pub(crate) fn take_denied(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock_ignore_poison().denied)
+    }
+
+    pub(crate) fn take_missing(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock_ignore_poison().missing)
     }
 
     pub(crate) fn reads(&self) -> PrivateReads {
@@ -151,5 +164,17 @@ mod tests {
         );
         assert!(remotes.take_denied().is_empty());
         assert_eq!(remotes.reads(), PrivateReads { ok: 1, denied: 2 });
+    }
+
+    #[test]
+    fn a_404_reports_its_url_once_and_only_a_private_one() {
+        let remotes = remotes();
+        remotes.record(GRANTED, Some(404));
+        remotes.record(GRANTED, Some(404));
+        remotes.record(GRANTED, Some(500));
+        remotes.record("https://peer.example.test/contents/x", Some(404));
+        assert_eq!(remotes.take_missing(), [GRANTED]);
+        assert!(remotes.take_missing().is_empty());
+        assert!(remotes.take_denied().is_empty());
     }
 }

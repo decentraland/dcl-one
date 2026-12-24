@@ -31,10 +31,11 @@ let latestClose = 0
 let committedClose = 0
 let latestSubmission = 0
 let draftAccount: (() => boolean) | undefined
-// The equip last sent to the engine and its account: the player keeps showing the look before it for
-// a few ticks after setAvatar resolves, and a removal read from that would be undone. Kept until the
-// player shows it, for at most SENT_HOLD_MS, so an equip another path sends is not hidden for long.
-let sent: { account: string; look: Equip; at: number } | null = null
+// The equip last sent to the engine, its account and whether an unequip sent it: the player keeps
+// showing the look before it for a few ticks after setAvatar resolves, and a removal read from that
+// would be undone. Kept until the player shows it, for at most SENT_HOLD_MS, so an equip another
+// path sends is not hidden for long. Only an unequip reads a close's; the Backpack reads an unequip's.
+let sent: { account: string; look: Equip; at: number; unequip: boolean } | null = null
 const SENT_HOLD_MS = 5_000
 type Equip = Pick<AvatarLook, 'wearables' | 'emotes' | 'forceRender'>
 function clearAccountLook(): void {
@@ -43,6 +44,7 @@ function clearAccountLook(): void {
   standIn = null
   submitted.clear()
   takenOff.length = 0
+  closing.clear()
   sent = null
   draftAccount = undefined
 }
@@ -52,7 +54,7 @@ function checkDraftAccount(): void {
   if (draftAccount && !draftAccount()) clearAccountLook()
 }
 
-function playerLook(): AvatarLook | null {
+function playerLook(anySent = false): AvatarLook | null {
   const p = getPlayer()
   if (p == null) return null
   const live: AvatarLook = {
@@ -65,26 +67,27 @@ function playerLook(): AvatarLook | null {
     forceRender: (p.forceRender ?? []).map(String)
   }
   if (sent != null && (sent.account !== p.userId || sameEquip(live, sent.look) || Date.now() - sent.at > SENT_HOLD_MS)) sent = null
-  return sent == null ? live : { ...live, ...sent.look }
+  return sent == null || !(anySent || sent.unequip) ? live : { ...live, ...sent.look }
 }
 
-// the profile stores base emotes by short name, so items compare by their last urn segment
-const itemKey = (urn: string): string => (urn.split(':').pop() ?? '').toLowerCase()
+// the profile stores base items by short name
+const BASE_PREFIX = /^urn:decentraland:off-chain:base-(avatars|emotes):/
+const itemKey = (urn: string): string => urn.toLowerCase().replace(BASE_PREFIX, '')
 function sameEquip(a: Equip, b: Equip): boolean {
   const sorted = (urns: string[]): string => JSON.stringify(urns.map(itemKey).sort())
   return sorted(a.wearables) === sorted(b.wearables) && sorted(a.forceRender) === sorted(b.forceRender) &&
     JSON.stringify(a.emotes.map(itemKey)) === JSON.stringify(b.emotes.map(itemKey))
 }
 
-async function sendEquip(look: Equip, data: Parameters<typeof BevyApi.setAvatar>[0]): Promise<void> {
+async function sendEquip(look: Equip, data: Parameters<typeof BevyApi.setAvatar>[0], unequip: boolean): Promise<void> {
   const account = getPlayer()?.userId
-  const before = sent
-  if (account != null) sent = { account, look, at: Date.now() }
+  if (account != null) sent = { account, look, at: Date.now(), unequip }
   try {
     await BevyApi.setAvatar(data)
     if (sent?.look === look) sent.at = Date.now()
   } catch (e) {
-    if (sent?.look === look) sent = before
+    // the engine put the deployed look back on the player, so nothing is held
+    if (sent?.look === look) sent = null
     throw e
   }
 }
@@ -125,8 +128,12 @@ export async function forceRenderStillWorn(forceRender: string[], wearables: str
 
 // each unequip reads the look the one before it set, so two of them don't undo each other
 let unequipping: Promise<void> = Promise.resolve()
-// the urns of each unequip, so a close deploying a look read before one can take them off again
+// the urns of each unequip while a close deploys, so a close deploying a look read before one can
+// take them off again
 const takenOff: string[][] = []
+// the closes deploying, each with the draft it deploys: an unequip that edits that draft hands its
+// close the edit, so the close still ends the draft
+const closing = new Set<{ edited: AvatarLook }>()
 // the catalyst has no deadline of its own, and a lookup that never answers would hold every unequip
 const LOOKUP_TIMEOUT_MS = 10_000
 
@@ -137,20 +144,19 @@ export function unequip(urns: string[]): Promise<void> {
 }
 
 async function takeOff(urns: string[]): Promise<void> {
-  takenOff.push(urns)
   const gone = new Set(urns.map(itemUrn))
   const kept = (urn: string): boolean => !gone.has(itemUrn(urn))
   const wears = (look: AvatarLook | null): look is AvatarLook => look != null && !(look.wearables.every(kept) && look.emotes.every(kept))
   const before = currentLook()
   // with a Backpack draft open the player may wear the urns too, and Revert would bring them back
-  const from = wears(before) ? before : playerLook()
+  const from = wears(before) ? before : playerLook(true)
   if (!wears(from)) return
   const account = getPlayer()?.userId
   const timedOut = waitMs(LOOKUP_TIMEOUT_MS).then(() => from.forceRender)
   const worn = await Promise.race([forceRenderStillWorn(from.forceRender, from.wearables.filter(kept)), timedOut]).catch(() => from.forceRender)
   if (getPlayer()?.userId !== account) return
   // a close that started during the lookup may deploy a look read before it
-  takenOff.push(urns)
+  if (closing.size > 0) takenOff.push(urns)
   const unforced = from.forceRender.filter((c) => !worn.includes(c))
   // applied to the looks as they are now: an equip may have come during the lookup
   const strip = (look: AvatarLook): Pick<AvatarLook, 'wearables' | 'emotes' | 'forceRender'> => ({
@@ -160,13 +166,17 @@ async function takeOff(urns: string[]): Promise<void> {
   })
   if (hasDraft()) {
     const look = currentLook()
-    if (wears(look)) editLook(strip(look))
+    if (wears(look)) {
+      const was = draft
+      editLook(strip(look))
+      for (const c of closing) if (c.edited === was && draft != null) c.edited = draft
+    }
     if (deployed != null) deployed = { ...deployed, ...strip(deployed) }
   }
-  const player = playerLook()
+  const player = playerLook(true)
   if (!wears(player)) return
   const look = strip(player)
-  await sendEquip(look, { equip: { wearableUrns: look.wearables, emoteUrns: look.emotes, forceRender: look.forceRender } })
+  await sendEquip(look, { equip: { wearableUrns: look.wearables, emoteUrns: look.emotes, forceRender: look.forceRender } }, true)
 }
 
 /** Whether the look has unsaved edits. */
@@ -219,6 +229,8 @@ export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>)
     const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
     const close = ++latestClose
     const unequips = takenOff.length
+    const flight = { edited }
+    closing.add(flight)
     try {
       const from = Array.from(submitted.values()).pop() ?? deployed
       const changedWearables = edited.bodyShape !== from.bodyShape ||
@@ -233,7 +245,7 @@ export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>)
       if (patch.base || patch.equip) {
         latestSubmission = close
         submitted.set(close, look)
-        await sendEquip({ wearables: look.wearables, emotes: look.emotes, forceRender: look.forceRender }, patch)
+        await sendEquip({ wearables: look.wearables, emotes: look.emotes, forceRender: look.forceRender }, patch, false)
         if (!isCurrent() || close < committedClose) return
         committedClose = close
         deployed = look
@@ -243,7 +255,7 @@ export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>)
         if (late.length > 0) await unequip(late)
         if (msg.source != null) ctx.send({ kind: 'avatarSaved', source: msg.source })
       }
-      if (draft && sameLook(draft, edited)) draft = null
+      if (draft && sameLook(draft, flight.edited)) draft = null
       if (look.wearables.length !== edited.wearables.length) {
         await sendEquipped().catch((e: unknown) => console.error('[avatar] refresh equipped wearables', e))
       }
@@ -253,6 +265,8 @@ export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>)
       ctx.send({ kind: 'avatarSaveFailed', message: String(e) })
     } finally {
       submitted.delete(close)
+      closing.delete(flight)
+      if (closing.size === 0) takenOff.length = 0
     }
   })
 

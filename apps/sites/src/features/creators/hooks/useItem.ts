@@ -23,8 +23,9 @@ export function useMoveItem(address: string | undefined) {
       void queryClient.invalidateQueries(privateDomain('collection-items-all'))
       void queryClient.invalidateQueries(privateDomain('collection'))
       void queryClient.invalidateQueries(privateDomain('collections'))
-      if (item.collectionId) nudgeCollectionPreview(item.collectionId)
+      // the destination first, so a /play tab previewing both lists the item there before it leaves
       nudgeCollectionPreview(collectionId)
+      if (item.collectionId) nudgeCollectionPreview(item.collectionId)
     },
     onError: (error, { item }) => track('bd_item_move_failed', { item_id: item.id, error: errorCode(error) })
   })

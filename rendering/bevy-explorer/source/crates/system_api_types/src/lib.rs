@@ -228,12 +228,6 @@ pub struct PreviewCollection {
     /// One of the session's launch collection ids.
     pub collection_id: String,
     pub items: Vec<PreviewItem>,
-    /// Items to read again, though unchanged, because an earlier read may have come before their
-    /// upload ended. The engine registers such an item again only when a read of its files or its
-    /// smart wearable scene failed; a healthy draft is kept as it is.
-    #[serde(default)]
-    #[ts(optional)]
-    pub reread: Option<Vec<String>>,
     /// The listing failed for this reason: the engine fails the collection, as it does a refused
     /// renewal, instead of registering `items`.
     #[serde(default)]

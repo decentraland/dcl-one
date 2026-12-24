@@ -1,9 +1,6 @@
 use super::*;
 use crate::self_preview::test_ipfs as ipfs;
-use bevy::{
-    asset::{io::AssetReaderError, AssetLoadError, AssetPath},
-    ecs::system::SystemState,
-};
+use bevy::ecs::system::SystemState;
 use system_bridge::SelfPreviewOptions;
 
 const API: &str = "https://builder-api.example.test";
@@ -44,7 +41,6 @@ fn collection(items: Vec<PreviewItem>) -> PreviewCollection {
     PreviewCollection {
         collection_id: COLLECTION.to_owned(),
         items,
-        reread: None,
         failed: None,
     }
 }
@@ -503,11 +499,9 @@ fn app(collection: Registered) -> App {
         .init_resource::<EventSenders>()
         .init_resource::<PreviewCollections>()
         .init_resource::<Told>()
-        .add_event::<UntypedAssetLoadFailedEvent>()
         .add_systems(
             Update,
             (
-                note_failed_reads,
                 set_preview_collection,
                 drive_grants,
                 |mut events: EventReader<CollectibleReplaced<Wearable>>, mut told: ResMut<Told>| {
@@ -804,6 +798,42 @@ fn collections_without_a_grant_share_no_base() {
     assert_ne!(state.collections[0].base_url, state.collections[1].base_url);
     move_to(&mut state.collections[0], &ipfs, granted());
     assert_eq!(ipfs.rebase(&granted(), "x"), 1, "only its own files moved");
+}
+
+#[test]
+fn failing_a_collection_read_without_a_grant_leaves_the_others_files_in_place() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let ipfs = (*drafts.ipfs).clone();
+    let unsigned = builder_unsigned_base(API);
+    let other = "1f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+    let mut state = PreviewCollections::default();
+    for id in [COLLECTION, other] {
+        let mut entry = entry(unsigned.clone(), CollectionState::Unsigned, None);
+        entry.id = id.to_owned();
+        ipfs.add_collection(
+            id.to_owned(),
+            ContentMap(Default::default()),
+            Some(ipfs::IpfsModifier {
+                base_url: Some(unsigned.clone()),
+            }),
+            None,
+        );
+        state.collections.push(entry);
+    }
+    state.fail(
+        0,
+        PreviewFailureReason::Unavailable,
+        &mut drafts,
+        &mut EventSenders::default(),
+    );
+    assert_eq!(state.collections[1].state, CollectionState::Unsigned);
+    assert_eq!(
+        ipfs.rebase(&unsigned, "x"),
+        2,
+        "nothing moved off the shared base"
+    );
 }
 
 #[test]
@@ -1187,6 +1217,28 @@ fn an_item_moved_to_another_previewed_collection_stays_registered() {
     );
 }
 
+/// the collection an item moved to registered it again: the one it left releases its own files
+#[test]
+fn an_item_moved_and_registered_again_elsewhere_releases_the_files_it_left() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut from = entry(granted(), CollectionState::Registered, None);
+    let mut to = entry(granted(), CollectionState::Registered, None);
+    to.id = "22222222-2222-4222-8222-222222222222".to_owned();
+    let ipfs = world.resource::<IpfsResource>().clone();
+    apply(&mut world, &mut system, &mut from, false);
+    apply(&mut world, &mut system, &mut to, false);
+    assert_eq!(ipfs.rebase(&granted(), &granted()), 2);
+    from.items.clear();
+    let mut drafts = system.get_mut(&mut world);
+    assert!(apply_items(&mut from, API, &mut drafts, |_| false, &to.registered).is_empty());
+    assert_eq!(
+        ipfs.rebase(&granted(), &granted()),
+        1,
+        "only the registration the urn reads is kept"
+    );
+}
+
 #[test]
 fn a_failed_listing_fails_the_collection_and_takes_its_drafts_out() {
     let mut app = app(entry(
@@ -1238,7 +1290,7 @@ fn a_repeat_reads_again_only_the_items_it_names() {
 }
 
 #[test]
-fn a_repeat_registers_an_unchanged_draft_again_only_after_a_read_of_it_failed() {
+fn a_repeat_registers_an_unchanged_draft_again_only_after_one_of_its_files_was_missing() {
     let mut app = app(entry(
         granted(),
         CollectionState::Registered,
@@ -1247,10 +1299,10 @@ fn a_repeat_registers_an_unchanged_draft_again_only_after_a_read_of_it_failed() 
     let hash = |app: &mut App| state(app).collections[0].registered[0].hash().to_owned();
     let repeat = |app: &mut App| {
         let (sender, _) = RpcResultSender::channel();
-        let mut again = collection(vec![item()]);
-        again.reread = Some(vec![ITEM.to_owned()]);
-        app.world_mut()
-            .send_event(SystemApi::SetPreviewCollection(again, sender));
+        app.world_mut().send_event(SystemApi::SetPreviewCollection(
+            collection(vec![item()]),
+            sender,
+        ));
         app.update();
     };
     app.update();
@@ -1267,12 +1319,22 @@ fn a_repeat_registers_an_unchanged_draft_again_only_after_a_read_of_it_failed() 
         "nothing restarts"
     );
 
-    let path = format!("$ipfs/$content_file/{first}/model.glb");
-    app.world_mut().send_event(UntypedAssetLoadFailedEvent {
-        id: AssetId::<Mesh>::default().untyped(),
-        path: AssetPath::from(path.clone()),
-        error: AssetLoadError::AssetReaderError(AssetReaderError::NotFound(path.into())),
-    });
+    // a 404 under another base, or of a file the item doesn't name, is not its own
+    mark_missing(
+        &mut state(&mut app).collections,
+        &format!("{API}/v1/storage/preview/other/contents/bafkreimodel"),
+    );
+    mark_missing(
+        &mut state(&mut app).collections,
+        &format!("{}bafkreiother", granted()),
+    );
+    repeat(&mut app);
+    assert_eq!(hash(&mut app), first);
+
+    mark_missing(
+        &mut state(&mut app).collections,
+        &format!("{}bafkreimodel", granted()),
+    );
     repeat(&mut app);
     assert_ne!(hash(&mut app), first);
     assert_eq!(

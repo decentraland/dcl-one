@@ -47,7 +47,8 @@ export function updateNotice(update: Omit<SelfPreviewUpdateMessage, 'kind'>): { 
   if (update.error === 'unreachable') return { text: SELF_PREVIEW_UNREACHABLE, error: true }
   const { updated, removed } = update
   if (updated.length === 1 && removed.length === 0) return { text: `Preview updated: ${updated[0]}`, error: false }
-  if (updated.length > 0) return { text: `Preview updated: ${updated.length + removed.length} items`, error: false }
+  if (updated.length > 0 && removed.length === 0) return { text: `Preview updated: ${updated.length} items`, error: false }
+  if (updated.length > 0) return { text: `${updated.length + removed.length} items changed in the preview`, error: false }
   if (removed.length === 1) return { text: `Removed from the preview: ${removed[0]}`, error: false }
   if (removed.length > 1) return { text: `${removed.length} items removed from the preview`, error: false }
   return null

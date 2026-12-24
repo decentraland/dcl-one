@@ -12,12 +12,6 @@ export type PreviewCollection = {
  */
 collectionId: string, items: Array<PreviewItem>, 
 /**
- * Items to read again, though unchanged, because an earlier read may have come before their
- * upload ended. The engine registers such an item again only when a read of its files or its
- * smart wearable scene failed; a healthy draft is kept as it is.
- */
-reread?: Array<string>, 
-/**
  * The listing failed for this reason: the engine fails the collection, as it does a refused
  * renewal, instead of registering `items`.
  */

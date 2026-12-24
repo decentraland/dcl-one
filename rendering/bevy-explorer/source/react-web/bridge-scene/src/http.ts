@@ -45,10 +45,22 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly body: string,
-    statusText?: string
+    statusText?: string,
+    /** The answer's `Retry-After`, in milliseconds, when it gave one in seconds. */
+    readonly retryAfterMs?: number
   ) {
     super(`HTTP ${status}: ${statusText ?? body}`)
   }
+}
+
+function retryAfterMs(headers: unknown): number | undefined {
+  let value: unknown
+  if (headers != null && typeof (headers as { get?: unknown }).get === 'function') {
+    value = (headers as { get(name: string): unknown }).get('retry-after')
+  } else if (headers != null && typeof headers === 'object') {
+    value = Object.entries(headers).find(([name]) => name.toLowerCase() === 'retry-after')?.[1]
+  }
+  return typeof value === 'string' && /^\d{1,6}$/.test(value.trim()) ? Number(value.trim()) * 1000 : undefined
 }
 
 // Catalyst/public GET. MUST go through the engine's kernelFetch, not the browser's fetch():
@@ -88,7 +100,7 @@ export async function signedBodyWithState<T>(
     },
     meta: META
   })
-  if (!result.ok) throw new HttpError(result.status, result.body, result.statusText)
+  if (!result.ok) throw new HttpError(result.status, result.body, result.statusText, retryAfterMs(result.headers))
   const population = populationState(result.headers)
   if (!result.body) return { body: undefined, population }
   return { body: JSON.parse(result.body) as T, population }

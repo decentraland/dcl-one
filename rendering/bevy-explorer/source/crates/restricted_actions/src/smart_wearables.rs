@@ -312,18 +312,6 @@ impl Model {
         stoppable && self.stopped.insert(urn.to_owned())
     }
 
-    /// Whether `urn`'s scene, loaded from `collection`, failed. `scene` gives a scene's state by id.
-    pub fn failed_from(
-        &self,
-        urn: &str,
-        collection: &str,
-        scene: impl Fn(&str) -> (PortableState, Option<String>),
-    ) -> bool {
-        self.entries.get(urn).is_some_and(
-            |entry| matches!(&entry.phase, Phase::Ready { collection: from } if from == collection),
-        ) && matches!(self.state_of(urn, scene), Some((PortableState::Failed, _)))
-    }
-
     /// Clear a stop, or retry a failure.
     pub fn restart(&mut self, urn: &str) -> bool {
         let Some(entry) = self.entries.get_mut(urn) else {
