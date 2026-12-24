@@ -660,13 +660,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         for workflow in ['inspector', 'desktop']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             version_paths = re.search(r'change_path: "([^"]+)"', source)[1].split()
-            # Both bundles import the whole public `@dcl/one-ui` entry, so a version counts every shared UI input.
-            paths = renderer_filter if workflow == 'desktop' else shared_filter
-            self.assertEqual(ui_paths(version_paths), {path.removesuffix('/**') for path in paths}, workflow)
+            # The desktop version counts every shared UI input. The Inspector publishes to npm on each bump, so it counts
+            # only what it uses: test_creator_hub_ci.py checks its imports against these paths.
+            used = {'library/ui/foundations', 'library/ui/components/Tooltip', 'library/ui/package.json'}
+            shared = {path.removesuffix('/**') for path in renderer_filter}
+            self.assertEqual(ui_paths(version_paths), used if workflow == 'inspector' else shared, workflow)
             if workflow == 'inspector':
                 self.assertIn(atoms, version_paths)
-                self.assertIn('apps/creator-hub/tsconfig.one-ui.json', version_paths)
-                self.assertIn('apps/creator-hub/pnpm-workspace.yaml', version_paths)
                 note_paths = re.search(r"paths: '([^']+)'", source)[1].split(',')
                 sections = re.search(r"section_names: '([^']+)'", source)[1].split(',')
                 self.assertEqual(set(version_paths), set(note_paths))

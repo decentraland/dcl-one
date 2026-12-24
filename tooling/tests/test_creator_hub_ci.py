@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -96,6 +97,50 @@ def library_imports(sources, aliases):
 
 LIBRARY_ALIASES = {'@shop/': ROOT / 'library/shop', '@web-core/': ROOT / 'library/web-core',
                    '@catalyst-api/': ROOT / 'library/catalyst-api', '@dcl/one-ui': ROOT / 'library/ui/index.ts'}
+
+
+def one_ui_sources(name):
+    """The files that define `name` for the public `@dcl/one-ui` entry: the one its named export points at, or the
+    foundations files that export it. Empty for a name the entry takes from anywhere else."""
+    ui = ROOT / 'library/ui'
+    for names, target in re.findall(r"export (?:type )?\{([^}]*)\} from '\./([^']+)'", (ui / 'index.ts').read_text()):
+        if name in re.findall(r'(\w+)\s*(?:,|$)', names.strip()):
+            return [path for path in (ui / f'{target}{suffix}' for suffix in ('.ts', '.tsx', '/index.ts'))
+                    if path.is_file()]
+    exported = re.compile(rf'^export (?:(?:const|function|type|interface) {name}\b|(?:type )?\{{[^}}]*\b{name}\b)',
+                          re.MULTILINE)
+    return [path for path in (ui / 'foundations').rglob('*.ts*')
+            if not re.search(r'\.(test|spec|figma)\.', path.name) and exported.search(path.read_text())]
+
+
+def missing_release_paths(sources, change_path):
+    """What `sources` use from the library that no path of `change_path` covers."""
+    def covered(path):
+        return any(path == listed or path.startswith(listed + '/') for listed in change_path)
+
+    missing = set()
+    for source in sources:
+        if re.search(r'\.(test|spec)\.', source.name):
+            continue
+        text = source.read_text()
+        for clause, spec in re.findall(r"""^(?:import|export)\s+([^'";]*?)\s*(?:from\s+)?['"]([^'"]+)['"]""", text,
+                                       re.MULTILINE):
+            if spec.startswith(('@shop/', '@web-core/', '@catalyst-api/', '@dcl/one-ui/')):
+                missing.add(spec)
+            if spec != '@dcl/one-ui':
+                continue
+            named = re.fullmatch(r'(?:type\s+)?\{(.*)\}', clause, re.DOTALL)
+            if not named:
+                missing.add(f'{clause} from {spec}')
+                continue
+            for name in re.findall(r'(?:^|,)\s*(?:type\s+)?(\w+)', named[1]):
+                files = one_ui_sources(name)
+                if not files:
+                    missing.add(name)
+                reached = {path.relative_to(ROOT).as_posix() for path in files}
+                reached |= {path for path, _ in library_imports(files, LIBRARY_ALIASES)}
+                missing |= {path for path in reached if not covered(path)}
+    return missing
 
 
 class SelectionTest(unittest.TestCase):
@@ -359,6 +404,28 @@ class SelectionFileTest(unittest.TestCase):
             with self.subTest(imported=path, by=importer):
                 got = resolve(path)
                 self.assertEqual((got.inspector, got.offline), (ci.ALL, True))
+
+    def test_the_inspector_release_paths_cover_what_it_uses_from_the_library(self):
+        workflow = (ROOT / '.github/workflows/creator-hub-inspector.yml').read_text()
+        change_path = re.search(r'^ +change_path: "([^"]+)"$', workflow, re.MULTILINE)[1].split()
+        sources = [path for folder in (INSPECTOR + 'src', CH + 'renderer/src/atoms')
+                   for path in (ROOT / folder).rglob('*.ts*')]
+        self.assertEqual(missing_release_paths(sources, change_path), set())
+        for path in ('library/ui/foundations', 'library/ui/components/Tooltip'):
+            with self.subTest(removed=path):
+                self.assertTrue(missing_release_paths(sources, [kept for kept in change_path if kept != path]))
+
+    def test_an_import_outside_the_inspector_release_paths_is_reported(self):
+        release = ['library/ui/foundations', 'library/ui/components/Tooltip']
+        for text, missing in (("import { GeneralMenu, Tooltip } from '@dcl/one-ui';", False),
+                              ("import {\n  GeneralMenu,\n  Button,\n} from '@dcl/one-ui';", True),
+                              ("import { SearchBar as Search } from '@dcl/one-ui';", True),
+                              ("import * as ui from '@dcl/one-ui';", True),
+                              ("import { money } from '@shop/model/money';", True)):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / 'Source.tsx'
+                source.write_text(text)
+                self.assertEqual(bool(missing_release_paths([source], release)), missing)
 
     def test_every_file_the_live_specs_import_requires_the_live_suite(self):
         e2e = ROOT / CH / 'e2e'
