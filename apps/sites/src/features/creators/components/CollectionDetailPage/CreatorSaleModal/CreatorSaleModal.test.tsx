@@ -298,6 +298,22 @@ describe('when a creator discounts a collection from the builder', () => {
     expect(screen.getByTestId('creator-sale-success-modal')).toBeInTheDocument()
   })
 
+  it('should keep the form open on a second Escape while the calendar folds', () => {
+    // An animation that never ends holds the calendar mid-fold.
+    HTMLElement.prototype.animate = () => ({ cancel: () => {} }) as unknown as Animation
+    try {
+      const { onClose } = open()
+      fireEvent.click(screen.getByTestId('creator-sale-when'))
+      const dialog = screen.getByTestId('creator-sale-modal')
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.getByTestId('creator-sale-range-picker')).toBeInTheDocument()
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(onClose).not.toHaveBeenCalled()
+    } finally {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+    }
+  })
+
   // With reduced motion (or a long press) the calendar is already folded when the click lands on the backdrop.
   it('should only fold the calendar on a backdrop click that started with it open', async () => {
     const matchMedia = window.matchMedia

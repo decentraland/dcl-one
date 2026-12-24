@@ -614,6 +614,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         type="button"
         role="combobox"
         className={styles.control}
+        title={iconOnly && icon ? chosenOptions[0]?.label : undefined}
         data-testid={testId}
         data-value={testId && !multiple ? (value ?? undefined) : undefined}
         disabled={disabled}

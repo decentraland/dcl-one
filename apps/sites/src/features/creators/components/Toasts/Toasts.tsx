@@ -14,7 +14,7 @@ const ICONS = {
   info: <InfoIcon className={styles.icon} data-type="info" />
 }
 
-function ToastItem({ toast }: { toast: Toast }) {
+function ToastItem({ toast, layer }: { toast: Toast; layer: HTMLElement | null }) {
   const dismissToast = useNotifications(state => state.dismissToast)
   const { t } = useTranslation()
   const { type } = toast
@@ -27,6 +27,7 @@ function ToastItem({ toast }: { toast: Toast }) {
       messageKey={toast.id}
       duration={toast.durationMs}
       onClose={() => dismissToast(toast.id)}
+      layer={layer}
       closeButton
       closeLabel={t('modal.close')}
       data-testid="toast"
@@ -46,11 +47,6 @@ function ToastStack({ toasts }: { toasts: Toast[] }) {
     const parent = layer ?? home.current
     if (!parent || host.parentElement === parent) return
     parent.append(host)
-    // A moved toast gets no leave or blur event, and would keep waiting for a reader who is no longer on it.
-    for (const toast of host.querySelectorAll('[data-testid="toast"] > *')) {
-      toast.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }))
-      toast.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
-    }
   }, [host, layer])
   useLayoutEffect(() => () => host.remove(), [host])
   return (
@@ -58,7 +54,7 @@ function ToastStack({ toasts }: { toasts: Toast[] }) {
       {createPortal(
         <div className={styles.stack} data-testid="toasts">
           {toasts.map(toast => (
-            <ToastItem key={toast.id} toast={toast} />
+            <ToastItem key={toast.id} toast={toast} layer={layer} />
           ))}
         </div>,
         host

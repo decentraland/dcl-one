@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderToString } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -116,6 +116,23 @@ describe('Toast', () => {
       act(() => void vi.advanceTimersByTime(5000))
       expect(close).not.toHaveBeenCalled()
       act(() => screen.getByRole('button', { name: 'Close' }).blur())
+      act(() => void vi.advanceTimersByTime(250))
+      expect(close).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops waiting for a pointer it left behind when its layer changes', () => {
+      vi.useFakeTimers()
+      const close = vi.fn()
+      const toast = (layer: Element | null) => (
+        <Toast duration={1000} layer={layer} onClose={close}>
+          Saved
+        </Toast>
+      )
+      const { rerender } = render(toast(null))
+      fireEvent.pointerEnter(screen.getByText('Saved'))
+      act(() => void vi.advanceTimersByTime(5000))
+      expect(close).not.toHaveBeenCalled()
+      rerender(toast(document.body))
       act(() => void vi.advanceTimersByTime(250))
       expect(close).toHaveBeenCalledTimes(1)
     })

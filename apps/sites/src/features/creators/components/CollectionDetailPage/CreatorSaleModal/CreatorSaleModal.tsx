@@ -831,7 +831,7 @@ export function CreatorSaleModal({
                 <Icon name="arrow-drop-down" size={24} aria-hidden data-open={whenOpen ? '' : undefined} />
               </button>
               {whenOpen && whenAnchor && (
-                <CalendarLayer anchorRef={anchor} style={whenAnchor} onEscape={() => whenPicker.current?.close()}>
+                <CalendarLayer anchorRef={anchor} style={whenAnchor} picker={whenPicker}>
                   <RangePicker
                     stretch
                     handle={whenPicker}
@@ -1021,19 +1021,32 @@ export function CreatorSaleModal({
   )
 }
 
-/** The calendar's box over its trigger, in the dialog's layer: Escape folds the calendar before it closes the dialog. */
+/** The calendar's box over its trigger, in the dialog's layer: while it shows, Escape folds it and leaves the dialog open. */
 function CalendarLayer({
   anchorRef,
   style,
-  onEscape,
+  picker,
   children
 }: {
   anchorRef: RefObject<HTMLDivElement | null>
   style: CSSProperties
-  onEscape: () => void
+  picker: RefObject<RangePickerHandle | null>
   children: ReactNode
 }) {
-  const layer = useModalEscape(true, onEscape)
+  const layer = useModalEscape(false, () => {})
+  useEffect(() => {
+    if (!layer) return
+    let drop: () => void
+    // The dialog drops a layer once Escape reaches it, but the calendar still shows while it folds.
+    const listen = () => {
+      drop = layer.register(() => {
+        listen()
+        picker.current?.close()
+      })
+    }
+    listen()
+    return () => drop()
+  }, [layer, picker])
   return createPortal(
     <div className={styles.whenAnchor} ref={anchorRef} style={style}>
       {children}

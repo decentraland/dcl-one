@@ -196,12 +196,8 @@
   font-weight: 400;
 }
 
-/* Shares TextAction's look; on cards its tap area overhangs the line instead of making the row taller. */
+/* On cards its tap area overhangs the line instead of making the row taller. */
 .forumLink {
-  @media not all and (max-width: 991px) {
-    margin-right: 0;
-  }
-
   @media (max-width: 991px) {
     min-height: 0;
     margin: -12px 0;

@@ -1225,6 +1225,7 @@ describe('a list drawn outside its container (portalTarget)', () => {
     render(<Portaled iconOnly />)
     const trigger = screen.getByTestId('currency')
     expect(trigger).toHaveAccessibleName(/Currency/)
+    expect(trigger).toHaveAttribute('title', 'MANA')
     expect(within(trigger).getByTestId('mana-icon')).toBeInTheDocument()
   })
 })
