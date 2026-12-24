@@ -317,6 +317,12 @@ pub(crate) mod testing {
     }
 
     pub(crate) fn listen(slot_capacity: usize) -> Listening {
+        listen_polling(slot_capacity, 1)
+    }
+
+    /// The WebTransport thread takes what is sent when a client does something, or after
+    /// `service_timeout_ms`.
+    pub(crate) fn listen_polling(slot_capacity: usize, service_timeout_ms: u64) -> Listening {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let hash = Sha256::digest(cert.cert.der()).to_vec();
         let (wt, events) = WtHost::start(WtConfig {
@@ -327,7 +333,7 @@ pub(crate) mod testing {
             slot_capacity,
             max_message_bytes: 4096,
             max_datagram_bytes: 1200,
-            service_timeout_ms: 1,
+            service_timeout_ms,
             server_full_reason: 6,
         })
         .unwrap();
@@ -597,17 +603,11 @@ mod tests {
                     total += cost;
                 }
             }
-            let queued = |transports: &Transports| {
-                transports.enet.queued_bytes() + transports.wt.as_ref().unwrap().queues().bytes()
-            };
-            let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
-            while queued(&transports) < total {
-                assert!(Instant::now() < deadline, "not all queued");
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
+            assert_eq!(transports.queued_bytes(), total);
 
             transports.max_queued_bytes = total - QUEUE / 2;
-            while queued(&transports) > total - QUEUE {
+            let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+            while transports.queued_bytes() > total - QUEUE {
                 assert!(Instant::now() < deadline, "the queue was never freed");
                 transports.end_longest_queue_past_the_total();
             }
@@ -651,13 +651,85 @@ mod tests {
         });
     }
 
+    /// Bytes a reliable message of `payload` bytes counts for a WebTransport session.
+    fn counted(payload: usize) -> usize {
+        payload + STREAM_HEADER_SIZE + QUEUED_FRAME_OVERHEAD
+    }
+
+    async fn freed(transports: &Transports) {
+        let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+        while transports.queued_bytes() > 0 {
+            let left = transports.queued_bytes();
+            assert!(Instant::now() < deadline, "{left} bytes never freed");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    #[test]
+    fn a_reliable_message_counts_once_from_when_it_is_sent_until_it_is_written_or_dropped() {
+        let hang_ms = crate::casts::millis(crate::shared::test_wait::HANG_GUARD);
+        let listening = testing::listen_polling(1, hang_ms);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, 1).await;
+            let (peer, session) = &connected[0];
+            let message = |payload| Packet::reliable(0, vec![7; payload]);
+
+            // The WebTransport thread sleeps: the client does nothing.
+            for sent in 1..=3 {
+                assert!(transports.send(*peer, message(1000)).await.unwrap());
+                assert_eq!(transports.queued_for(*peer), sent * counted(1000));
+                assert_eq!(transports.queued_bytes(), sent * counted(1000));
+            }
+            transports
+                .send_application(*peer, message(1000))
+                .await
+                .unwrap();
+            assert_eq!(transports.queued_for(*peer), 4 * counted(1000));
+
+            // Written, once the client opens its stream.
+            let (mut send, _recv) = session.open_bi().await.unwrap();
+            send.write_all(&stream_frame(b"input")).await.unwrap();
+            freed(&transports).await;
+
+            // Dropped: one is over `max_message_bytes`, and the session closes before the other.
+            assert!(transports.send(*peer, message(5000)).await.unwrap());
+            assert!(transports.send(*peer, message(1000)).await.unwrap());
+            let both = counted(5000) + counted(1000);
+            assert_eq!(transports.queued_for(*peer), both);
+            session.close(0, b"");
+            freed(&transports).await;
+        });
+    }
+
+    #[test]
+    fn messages_for_a_stopped_webtransport_thread_do_not_stay_counted() {
+        let listening = testing::listen(1);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, 1).await;
+            let peer = connected[0].0;
+            // It stops once nobody listens to its events.
+            transports.wt_events = None;
+            let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+            let message = || Packet::reliable(0, vec![7; 1000]);
+            while transports.send(peer, message()).await.unwrap() {
+                assert!(Instant::now() < deadline, "the thread never stopped");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            freed(&transports).await;
+            assert!(!transports.send(peer, message()).await.unwrap());
+            assert_eq!(transports.queued_bytes(), 0);
+        });
+    }
+
     fn longest(sessions: &SessionQueues) -> u64 {
         let live = sessions.live();
         live.into_iter().max_by_key(|&(_, bytes)| bytes).unwrap().0
     }
 
-    /// Sends `frames` to `peer` and waits until `total` bytes are queued for all peers: the
-    /// WebTransport threads queue and free on their own time.
+    /// Sends `frames` to `peer` and waits until `total` bytes are queued for all peers: a
+    /// WebTransport session frees its queue on its own time.
     async fn queue(transports: &mut Transports, peer: u32, frames: usize, total: usize) {
         for _ in 0..frames {
             let packet = Packet::reliable(0, vec![7; 1000]);
@@ -666,8 +738,7 @@ mod tests {
         let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
         loop {
             transports.end_longest_queue_past_the_total();
-            let sessions = transports.wt.as_ref().unwrap().queues().bytes();
-            let queued = transports.enet.queued_bytes() + sessions;
+            let queued = transports.queued_bytes();
             if queued == total {
                 break;
             }

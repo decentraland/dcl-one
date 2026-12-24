@@ -25,7 +25,7 @@ const ENET_PEER_TIMEOUT_MS: u32 = 5000;
 /// five seconds, however much is queued for it.
 pub(crate) const MAX_PEER_QUEUED_BYTES: usize = 12 * 1024 * 1024;
 /// What ENet and [`Queued`] allocate for a reliable message besides its bytes: the command (96),
-/// the packet (48), the boxed payload (40), and what the allocator adds to each.
+/// the packet (48), the boxed payload (48), and what the allocator adds to each.
 pub(crate) const PACKET_OVERHEAD: usize = 256;
 /// How often the socket warns about the datagrams errors cost it; the metric counts every one.
 const SOCKET_ERROR_WARNING_INTERVAL: Duration = Duration::from_secs(10);

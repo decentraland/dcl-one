@@ -23,7 +23,7 @@ use web_transport_quinn::{Request, Session, quinn};
 
 use super::framing::STREAM_HEADER_SIZE;
 use crate::pulse::server::DEFAULT_MAX_PEERS;
-use crate::pulse::transport::send_queue::{PeerQueue, Queued};
+use crate::pulse::transport::send_queue::{Charge, PeerQueue, Queued};
 
 /// Buffer size for a single reliable-stream read. Raw chunks are forwarded as-is.
 const STREAM_READ_BUF: usize = 16 * 1024;
@@ -206,6 +206,12 @@ impl SessionQueues {
             .map_or(0, |peer| peer.queue.bytes())
     }
 
+    /// Counts a frame of `bytes` for a session from now on; `None` when it has closed.
+    pub(crate) fn charge(&self, peer_id: u64, bytes: usize) -> Option<Charge> {
+        let queue = self.peers.get(&peer_id)?.queue.clone();
+        Some(queue.charge(bytes))
+    }
+
     /// Whether a datagram still waits for a session's link. Until none does, the reliable stream
     /// gets only the room they leave in a packet.
     pub(crate) fn link_behind(&self, peer_id: u64) -> bool {
@@ -345,19 +351,20 @@ impl Host {
         self.events_rx.recv_timeout(timeout).ok()
     }
 
-    /// Queue raw bytes for the peer's reliable bidi stream.
-    pub fn send_stream(&self, peer_id: u64, data: &[u8]) -> SendOutcome {
-        self.send_stream_bytes(peer_id, Bytes::copy_from_slice(data))
-    }
-
+    /// Queues raw bytes, counted by [`SessionQueues::charge`], for the peer's reliable bidi stream.
     /// Retains the byte owner's allocation and queue permits until the stream write completes.
     /// Closes a session whose queue is past the [`StreamQueueLimit`].
-    pub fn send_stream_bytes(&self, peer_id: u64, data: Bytes) -> SendOutcome {
+    pub(crate) fn send_stream_bytes(
+        &self,
+        peer_id: u64,
+        data: impl Into<Bytes>,
+        charge: Charge,
+    ) -> SendOutcome {
         let queued = {
             let Some(handle) = self.peers.get(&peer_id) else {
                 return SendOutcome::NoPeer;
             };
-            let frame = Queued::new(data, handle.queue.clone());
+            let frame = Queued::charged(data.into(), charge);
             if handle.abandoned.is_cancelled()
                 || handle.cmd_tx.send(PeerCommand::Stream(frame)).is_err()
             {
@@ -777,8 +784,10 @@ mod tests {
         };
         // The client never opens the reliable stream, so these wait in the queue.
         for payload in [1, 2, 3] {
+            let frame = frame(payload);
+            let charge = host.queues().charge(peer_id, frame.len()).unwrap();
             assert_eq!(
-                host.send_stream(peer_id, &frame(payload)),
+                host.send_stream_bytes(peer_id, frame, charge),
                 SendOutcome::Sent
             );
         }
@@ -800,9 +809,10 @@ mod tests {
     #[test]
     fn a_send_to_a_peer_with_no_session_has_no_peer_as_its_outcome() {
         let (host, _hash) = listen();
-        assert_eq!(host.send_stream(99, b"frame"), SendOutcome::NoPeer);
+        assert!(host.queues().charge(99, 5).is_none());
+        let charge = PeerQueue::new(Arc::default(), 0).charge(5);
         assert_eq!(
-            host.send_stream_bytes(99, Bytes::from_static(b"frame")),
+            host.send_stream_bytes(99, &b"frame"[..], charge),
             SendOutcome::NoPeer
         );
         assert_eq!(host.send_datagram(99, b"datagram"), SendOutcome::NoPeer);

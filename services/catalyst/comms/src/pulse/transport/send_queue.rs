@@ -23,38 +23,52 @@ impl PeerQueue {
     pub(crate) fn bytes(&self) -> usize {
         self.bytes.load(Ordering::Relaxed)
     }
+
+    /// Counts a message of `bytes` from now on.
+    pub(crate) fn charge(self: Arc<Self>, bytes: usize) -> Charge {
+        let bytes = bytes + self.overhead;
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        self.total.fetch_add(bytes, Ordering::Relaxed);
+        Charge { queue: self, bytes }
+    }
+}
+
+/// What one message counts in its peer's queue, until this is dropped.
+pub(crate) struct Charge {
+    queue: Arc<PeerQueue>,
+    bytes: usize,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.queue.bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.queue.total.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// A message counted in its peer's queue until the transport drops it: delivered, or given up.
 pub(crate) struct Queued<M: AsRef<[u8]>> {
     message: M,
-    queue: Arc<PeerQueue>,
+    _charge: Charge,
 }
 
 impl<M: AsRef<[u8]>> Queued<M> {
     pub(crate) fn new(message: M, queue: Arc<PeerQueue>) -> Self {
-        let queued = Self { message, queue };
-        let cost = queued.cost();
-        queued.queue.bytes.fetch_add(cost, Ordering::Relaxed);
-        queued.queue.total.fetch_add(cost, Ordering::Relaxed);
-        queued
+        let charge = queue.charge(message.as_ref().len());
+        Self::charged(message, charge)
     }
 
-    fn cost(&self) -> usize {
-        self.as_ref().len() + self.queue.overhead
+    /// `message`, which `charge` already counts.
+    pub(crate) fn charged(message: M, charge: Charge) -> Self {
+        Self {
+            message,
+            _charge: charge,
+        }
     }
 }
 
 impl<M: AsRef<[u8]>> AsRef<[u8]> for Queued<M> {
     fn as_ref(&self) -> &[u8] {
         self.message.as_ref()
-    }
-}
-
-impl<M: AsRef<[u8]>> Drop for Queued<M> {
-    fn drop(&mut self) {
-        let cost = self.cost();
-        self.queue.bytes.fetch_sub(cost, Ordering::Relaxed);
-        self.queue.total.fetch_sub(cost, Ordering::Relaxed);
     }
 }
