@@ -20,7 +20,7 @@ import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
-import { latestOffChainMarketplace, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceForTrade, marketplaceName } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
@@ -211,7 +211,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
  * Otherwise it may be: the permission couldn't be read.
  */
 function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
-  const name = `Decentraland Marketplace ${marketplaceVersion({ contract, chainId }) ?? ""}`.trim();
+  const name = marketplaceName({ contract, chainId });
   return (
     <DialogHint testId="shop-sell-approval">
       Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
