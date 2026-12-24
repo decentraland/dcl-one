@@ -614,7 +614,7 @@ export function CreatorSaleModal({
                     {i.priceCredits === null && i.manaWei !== undefined ? (
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
-                          <CurrencyIcon currency="mana" size={14} />
+                          <CurrencyIcon currency="mana" size={12} />
                           {formatMana(i.manaWei, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
@@ -625,7 +625,7 @@ export function CreatorSaleModal({
                     ) : (
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
-                          <CurrencyIcon size={14} />
+                          <CurrencyIcon size={12} />
                           {formatCredits(i.priceCredits as number, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
@@ -1104,7 +1104,7 @@ export function CreatorSaleModal({
   )
 }
 
-/** The modal's scrim, which gives the tips inside it their layer (useOverlayLayer): above the page, outside the card. */
+/** The modal's scrim, which gives the tips inside it their layer (useOverlayLayer); portaled like Modal so the site header can't cover it. */
 function SaleScrim({
   layer,
   scrimRef,
@@ -1115,9 +1115,10 @@ function SaleScrim({
   scrimRef: (element: HTMLDivElement | null) => void
   children: ReactNode
 } & Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'role'>) {
-  return (
+  return createPortal(
     <div {...rest} className={modal.scrim} ref={scrimRef} role="presentation">
       <OverlayLayer layer={layer}>{children}</OverlayLayer>
-    </div>
+    </div>,
+    portalRoot()
   )
 }

@@ -37,12 +37,13 @@
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 4px 4px 8px;
+  gap: 4px;
+  padding: 4px 8px;
   border-radius: var(--radius-chip);
-  background: var(--dcl-transparencies-black-40);
-  font-size: 14px;
+  background: var(--dcl-transparencies-black-60);
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--dcl-neutrals-snow);
 }
 
@@ -55,14 +56,14 @@
   border: 0;
   background: none;
   color: inherit;
-  font-size: 16px;
+  font-size: 12px;
   cursor: pointer;
 
   /* A 44px touch target around the small glyph. */
   &::after {
     content: "";
     position: absolute;
-    inset: -14px;
+    inset: -16px;
   }
 
   &:disabled {
