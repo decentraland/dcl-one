@@ -1430,6 +1430,85 @@ describe("Remove from sale", () => {
     return { row, previous, signed };
   }
 
+  it.each(["removed", "replaced", "reverted", "unknown"])("follows the submitted removal when the only row refreshes (%s)", async (result) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const wallet = fakeWallet();
+    const { row, previous } = overlapping(wallet, 2);
+    let orders = [previous];
+    const read = vi.fn(() => ({ body: { data: orders, total: orders.length } }));
+    const unknown = result === "unknown";
+    if (unknown) wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    else pendingRemoval();
+    const { client } = mountShop({ path: page("105313"), who: "web3", wallet, routes: [
+      nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: read },
+    ] });
+    await remove();
+    const waiting = unknown ? "shop-remove-unknown" : "shop-remove-pending";
+    await screen.findByTestId(waiting);
+    orders = result === "replaced" ? [{ ...previous, id: "replacement" }] : [];
+    read.mockClear();
+    await act(() => client.invalidateQueries({ queryKey: ["private", wallet.address.toLowerCase(), "shop", "seller-listings"] }));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(read).toHaveBeenCalled();
+    expect(screen.getByTestId(waiting)).toBeInTheDocument();
+
+    const hash = "0x" + "1".padStart(64, "0");
+    setChain({ reverted: new Set(result === "reverted" ? [hash] : []) });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    const expected = unknown ? "This listing is no longer active." : result === "reverted" ? "The network rejected it." : "This listing was removed.";
+    expect(screen.getByTestId("shop-remove")).toHaveTextContent(expected);
+    expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([unknown ? 0 : 1, 0, 0]);
+  });
+
+  it.each(["unchanged", "replaced"])("guards the choice after a signed retry returns 404 (initial listing %s)", async (initial) => {
+    const wallet = fakeWallet();
+    const { row, previous, signed } = overlapping(wallet, 2);
+    const trade = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105313", chainId: 137 }, priceWei: BigInt(signed.price), expiresAtMs: Date.now() + 60_000 });
+    let missing = false;
+    let orders = [previous, signed];
+    const routes: FakeRoute[] = [
+      nfts(row),
+      { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: orders, total: orders.length } }) },
+      { method: "GET", path: /^\/v1\/trades\/sale-b$/, reply: () => missing ? { status: 404, body: { ok: false } } : { body: { ok: true, data: { ...trade, id: signed.tradeId, contract: MARKET } } } },
+    ];
+    relayOk = false;
+    refusal = () => Promise.reject(new TypeError("no response"));
+    const open = () => mountShop({ path: page("105313"), who: "web3", wallet, routes });
+    open();
+    fireEvent.click(await screen.findByRole("radio", { name: /Signed listing/ }));
+    await remove();
+    await screen.findByTestId("shop-remove-unknown");
+    cleanup();
+    const signatures = wallet.signed.length;
+    const { client } = open();
+    fireEvent.click(await screen.findByRole("radio", { name: /Signed listing/ }));
+    fireEvent.click(await dialog().findByRole("button", { name: "Try again" }));
+    missing = true;
+    await remove();
+    const inactive = await screen.findByTestId("shop-remove-blocked");
+    expect(inactive).toHaveTextContent("This listing is no longer active.");
+    expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+    if (initial === "replaced") {
+      expect(within(inactive).getAllByRole("radio")).toHaveLength(2);
+      orders = [{ ...previous, id: "replacement" }, signed];
+      await act(() => client.invalidateQueries({ queryKey: ["private", wallet.address.toLowerCase(), "shop", "seller-listings"] }));
+      await waitFor(() => expect(dialog().queryAllByRole("radio").length).toBe(0));
+      expect(within(screen.getByTestId("shop-remove-blocked")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+      expect([wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([signatures, 1, 0]);
+      return;
+    }
+    fireEvent.click(within(inactive).getByRole("radio", { name: /On-chain listing/ }));
+    const confirm = within(await screen.findByTestId("shop-remove-confirm"));
+    expect(confirm.getByRole("radio", { name: /On-chain listing/ })).toBeChecked();
+    expect(confirm.getByRole("button", { name: "Remove listing" })).toBeEnabled();
+    expect([wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([signatures, 1, 0]);
+    await remove();
+    await screen.findByTestId("shop-remove-done");
+    expect(wallet.sent.map((call) => call.to.toLowerCase())).toEqual([previous.marketplaceAddress]);
+    expect([wallet.signed.length, relayed.length]).toEqual([signatures, 1]);
+  });
+
   it("keeps the signed option available when the other listing requires a network switch", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     const { row, previous, signed } = overlapping(wallet, 2);
