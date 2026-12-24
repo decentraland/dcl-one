@@ -1993,7 +1993,8 @@ The table, its index and the sequence `ops.imposter_bake_claims` arrive
 through the additive object pass. Step `0145_imposter_bake_archives` gives a
 table that predates them `version` and `key` with their check, and moves its
 primary key from the realm's tile to the archive
-(`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset. From that
+(`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset. Both
+columns keep a default until no process runs the earlier binary. From that
 step until it is replaced, a replica of the earlier binary queues nothing: its
 enqueue fails with a warning, and its misses are answered as before. While it
 holds the sweep's lease, its sweep removes a realm's rows of one tile together,

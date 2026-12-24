@@ -2304,8 +2304,6 @@ const MAIN_STEP_LOCKS: &str = r#"
 0144 builder.collection_events ACCESS EXCLUSIVE
 0145 ops.imposter_bakes ACCESS EXCLUSIVE
 0145 ops.imposter_bakes ACCESS EXCLUSIVE
-0145 ops.imposter_bakes ACCESS EXCLUSIVE
-0145 ops.imposter_bakes ACCESS EXCLUSIVE
 0145 ops.imposter_bakes constraint imposter_bakes_pkey
 0145 ops.imposter_bakes ACCESS EXCLUSIVE
 0145 ops.imposter_bakes constraint imposter_bakes_realm_check
