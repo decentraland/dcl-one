@@ -88,6 +88,15 @@ across workers:
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
   a texture without `COPY_DST` is re-created even at an unchanged size.
+- **Throwaway** (Bevy 0.19): stock 0.16 creates two clustered lighting buffers per view every
+  frame. `prepare_clusters` reuses the view's bindings and clears both lists and counts.
+  Each storage buffer keeps its peak capacity and uploads its peak byte count
+  every frame until the view is removed, even when fewer lights are visible.
+  Drop this patch on upgrade to 0.19 or later, where the Explorer's devices cluster lights on
+  the GPU. A 0.19 or 0.20 port cherry-picks
+  [upstream #25869](https://github.com/bevyengine/bevy/pull/25869) (`59a4d89f9e`), which reuses
+  the buffers of that path. From the release that includes it, drop both. Carry this patch only
+  if the port turns GPU clustering off.
 - Bloom shares one texture view per mip between its bind groups and render passes.
   Each camera reserves its texture from the pool every frame. It rebuilds the
   views when the texture ID changes.
@@ -101,6 +110,11 @@ across workers:
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.
+- **Throwaway** (Bevy 0.17, upstream #19667). Per-material specialization and queue
+  systems read `VisibleMaterialGroups` in visibility order. Main and prepass consumers
+  run after `group_visible_materials` in `PrepareMeshes`. Shadow consumers run after
+  `group_shadow_materials`, which follows `prepare_lights` in `ManageViews` and uses
+  each light view's own caster list. Drop both passes together with type-erased materials.
 - **Throwaway** (Bevy 0.17, upstream #19667). The render world prepares the two prepass
   view bind groups once per frame. Their layouts
   depend only on the render device. Each material still specializes its own prepass pipelines.
@@ -219,7 +233,9 @@ across workers:
   -p bevy_transform -p bevy_text --lib --features
   bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`,
   and `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
+  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
+  For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
+  visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
@@ -244,6 +260,10 @@ across workers:
   so a target accessor's declared `count` never sizes an allocation: a zero-filled or sparse
   target holds at most one displacement per vertex. Upstream reads the full `count`; keep this
   patch on migration until upstream bounds it too.
+- A primitive's morph-target image takes the glTF's `load_meshes` usage and transfer priority
+  (patch 0048); upstream gives it the default usage. Scenes and wearables load meshes cpu-side
+  only, so a mesh sent to the GPU goes through `common::util::upload_mesh`, which sends its
+  target image too: a morph mesh whose target image is not in the render world is not drawn.
 - Texture decode is skipped when `load_materials` is empty, with a 1x1 placeholder under the
   normal label: headless servers keep geometry without pixels.
 - `Rgba16Unorm` textures are converted to 8-bit, preserving sampler and sRGB (the web can't

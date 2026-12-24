@@ -1568,6 +1568,14 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "curation::slack::TIMEOUT",
         "curation::slack::MAX_NAME",
         "curation::slack::MAX_QUOTE",
+        "curation::slack_threads::CLAIM_HOLDS",
+        "curation::slack_threads::CLAIM_POLL",
+        "curation::slack_threads::SYNC_ROUNDS",
+        "validator::report::MAX_TEXT",
+        "validator::report::MAX_ALT",
+        "validator::report::SHARE_WAIT",
+        "validator::report::SHARE_POLL",
+        "validator::report::SHARE_SETTLE",
         "curation::writes::MAX_MESSAGE",
         "curation::writes::MAX_NOTE",
         "review::COMMENTS_PER_COLLECTION",
@@ -1611,6 +1619,15 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
     .map(|name| format!("{name}: a constant neither in the table nor listed as no bound of it"))
     .collect::<Vec<_>>();
     let defaults = l::Limits::default();
+    let hours = |n: u64| std::time::Duration::from_secs(n * 3_600);
+    assert_eq!(
+        defaults.newsletter_emails.budget(),
+        (l::NEWSLETTER_PER_EMAIL, hours(24))
+    );
+    assert_eq!(
+        defaults.newsletter_node.budget(),
+        (l::NEWSLETTER_PER_NODE, hours(1))
+    );
     let now = std::time::Instant::now();
     for (name, budget, per) in [
         ("SOURCE_READS", &defaults.source_reads, l::SOURCE_READS),
@@ -1623,16 +1640,6 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
             "NEWSLETTER_PER_SOURCE",
             &defaults.newsletter_sources,
             l::NEWSLETTER_PER_SOURCE,
-        ),
-        (
-            "NEWSLETTER_PER_EMAIL",
-            &defaults.newsletter_emails,
-            l::NEWSLETTER_PER_EMAIL,
-        ),
-        (
-            "NEWSLETTER_PER_NODE",
-            &defaults.newsletter_node,
-            l::NEWSLETTER_PER_NODE,
         ),
         (
             "SOURCE_UPLOAD_MIB",

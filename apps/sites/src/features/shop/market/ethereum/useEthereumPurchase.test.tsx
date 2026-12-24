@@ -34,6 +34,7 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
 }));
 
 const { purchaseStore, resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
+const { useEthereumAction } = await import("../components/useEthereumAction");
 
 const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
 const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
@@ -152,6 +153,37 @@ describe("useEthereumPurchase", () => {
         await waitFor(() => expect(result.current.send?.kind).toBe(current ? "complete" : "failed"));
         expect(chain.sent).toHaveLength(current ? 2 : 1);
       });
+    });
+
+    it.each([
+      ["stay on what it sent, in an action's dialog", true],
+      ["go back to idle, anywhere else", false],
+    ])("should %s, when the capability goes mid-way, and sign nothing more", async (_, action) => {
+      const { env } = paying(() => capability.on);
+      // Its first step waits for its block until `mine`.
+      const mined = chain.broadcast;
+      let mine = () => {};
+      chain.broadcast = (raw) => {
+        const hash = mined(raw);
+        const receipt = chain.receipts.get(hash)!;
+        chain.receipts.delete(hash);
+        mine = () => void chain.receipts.set(hash, receipt);
+        return hash;
+      };
+      const slow = { ...env, sleep: () => new Promise<void>((resolve) => setTimeout(resolve, 5)) };
+      const reviewed = { purchase: NAME };
+      const useDialog = () => useEthereumAction({ reviewed, account: wallet.account, purpose: "unlist", done: "unlisted", feeTestId: "fee", onClose: () => {}, env: slow }).view;
+      const { result, rerender } = renderHook(action ? useDialog : () => useEthereumPurchase(NAME, slow), { wrapper });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+      act(() => void result.current.confirm());
+      await waitFor(() => expect(chain.sent).toHaveLength(1));
+      capability.on = false;
+      rerender();
+      expect(result.current).toMatchObject(action ? { send: { kind: "sending" }, mustStayOpen: true } : { send: null, mustStayOpen: false });
+      mine();
+      if (action) await waitFor(() => expect(result.current.send?.kind).toBe("failed"));
+      else await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(chain.sent).toHaveLength(1);
     });
 
     it("should forget the in-app wallets of every account but the one signed in, also once the page is left", async () => {
@@ -281,7 +313,7 @@ describe("useEthereumPurchase", () => {
       env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a1", hash: hash as Hex, nonce: 4, maxFee: "1", sentAt: env.now() }]);
       chain.known.add(hash);
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
-      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}` }));
+      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}`, earlierTransfer: false }));
       expect(result.current).toMatchObject({ review: null, send: null });
       chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
       act(() => void result.current.refresh());

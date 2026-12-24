@@ -199,6 +199,8 @@ try {
     }
   }
   // console lines that set the build up for this run, such as an engine tunable under comparison
+  // the clock follows UTC: every run is measured under the same sun, unless `--setup` sets another
+  log(`time: ${JSON.stringify(await run('/time 10 0 --force'))}`)
   for (const line of values.setup) log(`setup ${line}: ${JSON.stringify(await run(line))}`)
 
   for (const cap of caps) {

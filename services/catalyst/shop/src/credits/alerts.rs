@@ -1271,8 +1271,23 @@ fn items_list(items: &[(&str, &str)], shop: &str) -> String {
     format!("{}{more}", shown.join(", "))
 }
 
+pub(super) fn shop_checkout_label(source: &str) -> Option<&'static str> {
+    match source {
+        "website:cart" => Some("  ·  Web  ·  Cart"),
+        "website:buy_now" => Some("  ·  Web  ·  Buy now"),
+        "mobile:cart" => Some("  ·  Mobile  ·  Cart"),
+        "mobile:buy_now" => Some("  ·  Mobile  ·  Buy now"),
+        "in_world:cart" => Some("  ·  In-world Shop  ·  Cart"),
+        "in_world:buy_now" => Some("  ·  In-world Shop  ·  Buy now"),
+        _ => None,
+    }
+}
+
 /// ` · via <surface>` when the checkout named one.
 fn via(payload: &Value) -> String {
+    if let Some(label) = payload["source"].as_str().and_then(shop_checkout_label) {
+        return label.to_owned();
+    }
     payload["source"]
         .as_str()
         .map(|source| match source {

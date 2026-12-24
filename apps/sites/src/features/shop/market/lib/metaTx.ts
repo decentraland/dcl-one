@@ -16,7 +16,7 @@ import { refusedBeforeBroadcast, readRelayRefusal, relayCooldown, type RelayRefu
 import { pageOverride } from "@web-core/shop-chain-env";
 import type { ContractData } from "@shop/market/lib/contracts";
 import { rpc } from "./rpc";
-import { bounded, chainSalt, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
+import { bounded, chainSalt, isTxReverted, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
 
 const NONCE_ABI = parseAbi(["function getNonce(address user) view returns (uint256 nonce)"]);
 const EXECUTE_ABI = parseAbi([
@@ -50,6 +50,11 @@ export class MetaTransactionError extends Error {
  */
 export function relayRejectsCall(error: MetaTransactionError): boolean {
   return error.code === "invalid_transaction" && error.reason !== "stale_meta_transaction_nonce";
+}
+
+/** The chain rejected the call, or the relay says it would: for a cancellation, most often of a listing already sold or removed. */
+export function callRejected(error: unknown): boolean {
+  return isTxReverted(error) || (error instanceof MetaTransactionError && relayRejectsCall(error));
 }
 
 /**

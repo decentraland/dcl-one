@@ -3811,6 +3811,78 @@ async fn stripped_world_realms_reach(path: &str) {
     assert_eq!(status, StatusCode::NO_CONTENT, "{metadata} {body}");
 }
 
+/// On a node with a public host, a revocation signed for a realm host the
+/// node does not serve answers 400 and keeps the key, in a world and in
+/// Genesis City, as the other verbs do; one signed for a served host revokes.
+#[tokio::test]
+async fn a_revocation_checks_the_signed_realm_host() {
+    let Some(pool) = scratch().await else { return };
+    let (world_room, world_metadata) = seeded_world_scene(&pool).await;
+    let name = world_room.realm.world().unwrap().display().to_string();
+    let (_, genesis_room, genesis_metadata) = seeded_scene(&pool).await;
+    let cases = [
+        (
+            world_room,
+            world_metadata,
+            [
+                "worlds-content-server.node.example".to_owned(),
+                format!("alias.example/world/{name}"),
+            ],
+            [
+                "worlds-content-server.example".to_owned(),
+                format!("other.example/world/{name}"),
+            ],
+        ),
+        (
+            genesis_room,
+            genesis_metadata,
+            ["node.example".to_owned(), "alias.example".to_owned()],
+            [
+                "peer.example".to_owned(),
+                "node.example.other.test".to_owned(),
+            ],
+        ),
+    ];
+    for (room, mut metadata, served, elsewhere) in cases {
+        let policy = actor_policy(&pool, &[]);
+        let tune = |state: &mut CommsState| {
+            state.policy = Arc::new(policy);
+            state.settings.realm_hosts = crate::gatekeeper::moderation::context::realm_hosts(
+                Some("https://node.example"),
+                None,
+                Some("alias.example"),
+            )
+            .unwrap();
+        };
+        let h = harness_tuned(pool.clone(), Some(room), StubPolicy::default(), None, tune).await;
+        for served in served {
+            metadata["realm"]["hostname"] = json!(served);
+            let key = stream_link(&h, KEY, &metadata).await;
+            for elsewhere in &elsewhere {
+                let mut foreign = metadata.clone();
+                foreign["realm"]["hostname"] = json!(elsewhere);
+                for method in ["DELETE", "GET", "POST", "PUT"] {
+                    let (status, body) = h
+                        .signed(KEY, method, "/scene-stream-access", &foreign, None)
+                        .await;
+                    assert_eq!(
+                        status,
+                        StatusCode::BAD_REQUEST,
+                        "{method} {foreign}: {body}"
+                    );
+                    assert_eq!(body["error"], "Signed realm is not served by this node");
+                }
+                assert!(key_is_active(&pool, &key).await, "{foreign}");
+            }
+            let (status, body) = h
+                .signed(KEY, "DELETE", "/scene-stream-access", &metadata, None)
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{metadata} {body}");
+            assert!(!key_is_active(&pool, &key).await, "{metadata}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_stream_link_takes_the_stripped_world_realm_of_unity_and_the_web() {
     stripped_world_realms_reach("/cast/generate-stream-link").await

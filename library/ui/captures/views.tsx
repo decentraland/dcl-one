@@ -446,7 +446,7 @@ const SHOP_ETHEREUM: CaptureView[] = [
   {
     id: 'shop/ethereum/complete',
     title: 'Purchase complete',
-    shows: ['Purchase complete!', 'Bought fee paid · 0.0011 ETH', 'My items Continue shopping'],
+    shows: ['Purchase complete!', 'Bought fee paid · 0.0011 ETH', 'My items', 'Continue shopping'],
     render: () => (
       <ShopEthereumSend
         state={{

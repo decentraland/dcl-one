@@ -296,7 +296,7 @@ describe('mainnet NAME registration', () => {
       slot.shown()!.handlers.onEndCheckout!()
       await vi.waitFor(async () => expect((await journal.read(buyer))[0].released).toMatchObject({ basis: kind, hash }))
     } else {
-      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining('Check now') }))
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining('Check again') }))
       expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
     }
     expect(provider.request).not.toHaveBeenCalled()
@@ -360,7 +360,7 @@ describe('mainnet NAME registration', () => {
       height++
       slot.shown()!.handlers.onCheckAgain!()
       await vi.waitFor(async () => expect((await journal.read(buyer))[0].ownership).toEqual({ height: toHex(height), blockHash, owner }))
-      expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining(owner === buyer ? 'registered to your address' : 'stays on hold') })
+      expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining(owner === buyer ? 'registered to your address' : 'you can’t start another checkout of this NAME here') })
       expect(nameSnapshot((await journal.read(buyer))[0])).toMatchObject({ state: 'pending', hold: 'label' })
     }
   })
@@ -436,7 +436,7 @@ describe('mainnet NAME registration', () => {
     try {
       await act(async () => { await rail.buy(request); pay(slot) })
       expect(within(screen.getByRole('dialog')).queryByRole('link')).toBeNull()
-      expect(screen.getByRole('button', { name: 'Check now' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeVisible()
       await act(async () => bind(hash))
       expect(screen.getByRole('heading', { name: step === 'approve' ? 'Approving MANA' : 'Registering your NAME' })).toBeVisible()
       const label = /view on etherscan/i

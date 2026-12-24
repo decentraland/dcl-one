@@ -84,8 +84,8 @@ pub async fn build_state_for_role(
     };
     if !deny_list.is_armed() {
         tracing::warn!(
-            "DENY_LIST_URL is unset \u{2014} the wallet denylist is DISARMED and no address \
-             will be blocked. This used to fall back to Decentraland's production \
+            "DENY_LIST_URL is unset \u{2014} the wallet denylist is DISARMED and only the \
+             operator's own entries are blocked. This used to fall back to Decentraland's production \
              denylist; set DENY_LIST_URL to a list this deployment controls to re-arm it."
         );
     }

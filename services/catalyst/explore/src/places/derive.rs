@@ -117,6 +117,15 @@ fn str_array(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The longest title and description, in characters, a listing keeps.
+/// [`UPSERT_LOCAL_WORLDS`] cuts at the same lengths.
+pub(super) const MAX_TITLE_CHARS: usize = 512;
+pub(super) const MAX_DESCRIPTION_CHARS: usize = 4096;
+
+fn cut(text: String, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
 /// Creator categories follow the upstream active catalogue: at most three,
 /// deduplicated in tag order. Editorial categories are operator authority, and
 /// `poi` comes from the points-of-interest list ([`super::poi`]).
@@ -148,15 +157,21 @@ pub fn derive(
 ) -> Option<DerivedPlace> {
     let m = scene_json(metadata);
     let scene = m.get("scene")?;
+    // The pointers are where the entity is deployed; the metadata is the
+    // scene's own text. A stored row is not re-validated, so the declared base
+    // counts only as one of the pointers, and an entity on none is no place.
     let base = non_empty(scene.get("base").and_then(Value::as_str))
+        .filter(|base| pointers.contains(base))
         .or_else(|| pointers.first().cloned())?;
     let display = m.get("display");
-    let title = non_empty(display.and_then(|d| d.get("title")).and_then(Value::as_str));
+    let title = non_empty(display.and_then(|d| d.get("title")).and_then(Value::as_str))
+        .map(|title| cut(title, MAX_TITLE_CHARS));
     let description = non_empty(
         display
             .and_then(|d| d.get("description"))
             .and_then(Value::as_str),
-    );
+    )
+    .map(|description| cut(description, MAX_DESCRIPTION_CHARS));
     let contact = m.get("contact");
     let contact_name = non_empty(contact.and_then(|c| c.get("name")).and_then(Value::as_str));
     let contact_email = non_empty(contact.and_then(|c| c.get("email")).and_then(Value::as_str));
@@ -165,9 +180,10 @@ pub fn derive(
             .and_then(|p| p.get("contentRating"))
             .and_then(Value::as_str),
     );
+    // The declared parcels keep their order when they are exactly the pointers.
     let mut positions = str_array(scene.get("parcels"));
-    if positions.is_empty() {
-        positions.push(base.clone());
+    if positions.len() != pointers.len() || positions.iter().any(|p| !pointers.contains(p)) {
+        positions = pointers.to_vec();
     }
     let tags = str_array(m.get("tags"));
     let image = thumbnail_hash.map(|h| {
@@ -530,15 +546,15 @@ const UPSERT_LOCAL_WORLDS: &str = r#"
                        ELSE '{}'::jsonb END,
            timezone('UTC', now()), u.world_name, true
     FROM (
-        SELECT w.name AS id, w.description, w.owner, w.content_rating,
+        SELECT w.name AS id, t.description, w.owner, w.content_rating,
                COALESCE(w.categories, '{}') AS categories, s.created_at AS deployed_at,
                COALESCE(NULLIF(btrim(s.meta->'scene'->>'base'), ''), s.parcels[1], '0,0') AS base_position,
-               COALESCE(w.title, NULLIF(btrim(s.meta->'display'->>'title'), '')) AS title,
+               t.title,
                CASE WHEN lower(btrim(s.meta->'worldConfiguration'->>'name')) = w.name
                     THEN btrim(s.meta->'worldConfiguration'->>'name') ELSE w.name END AS world_name,
                jsonb_build_object(
-                   'title', COALESCE(w.title, NULLIF(btrim(s.meta->'display'->>'title'), '')),
-                   'description', w.description,
+                   'title', t.title,
+                   'description', t.description,
                    'image', CASE WHEN COALESCE(w.thumbnail_hash, thumb.hash) IS NOT NULL
                                  THEN rtrim($1, '/') || '/contents/' || COALESCE(w.thumbnail_hash, thumb.hash) END,
                    'owner', w.owner,
@@ -572,6 +588,10 @@ const UPSERT_LOCAL_WORLDS: &str = r#"
             ORDER BY ws.created_at DESC, ws.entity_id
             LIMIT 1
         ) s
+        CROSS JOIN LATERAL (
+            SELECT left(COALESCE(w.title, NULLIF(btrim(s.meta->'display'->>'title'), '')), 512) AS title,
+                   left(w.description, 4096) AS description
+        ) t
         -- Read the thumbnail path from the selected metadata once per scene.
         LEFT JOIN LATERAL (
             SELECT file->>'hash' AS hash
@@ -2254,11 +2274,16 @@ mod tests {
         }})
     }
 
+    /// The pointers of a deployment whose metadata this is.
+    fn parcels_of(metadata: &Value) -> Vec<String> {
+        str_array(metadata["v"]["scene"].get("parcels"))
+    }
+
     #[test]
     fn derives_from_v_wrapped_scene() {
         let p = derive(
             "0xABC",
-            &["135,2".to_string()],
+            &parcels_of(&wrapped()),
             None,
             &wrapped(),
             Some("hash123"),
@@ -2279,7 +2304,16 @@ mod tests {
         assert_eq!(p.raw["source"], "content");
         assert_eq!(p.raw["world"], false);
         assert!(p.raw.get("local").is_none());
-        let local = derive("0xABC", &[], None, &wrapped(), None, "/content", true).unwrap();
+        let local = derive(
+            "0xABC",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         assert_eq!(local.raw["local"], true);
     }
 
@@ -2290,7 +2324,16 @@ mod tests {
         metadata["v"]["runtimeVersion"] = json!("6");
         metadata["v"]["tags"] =
             json!(["poi", "game", "game", "art", "social", "music", "featured"]);
-        let mut place = derive("0xDEPLOYER", &[], None, &metadata, None, "/content", true).unwrap();
+        let mut place = derive(
+            "0xDEPLOYER",
+            &parcels_of(&metadata),
+            None,
+            &metadata,
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         // The entity metadata names no creator: the signed deployer is served,
         // and `metadata_creator` still says the scene named none.
         assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
@@ -2329,7 +2372,16 @@ mod tests {
         apply_scene_file(&mut place, &json!({ "creator": "0xAUTHOR" }), &metadata);
         assert_eq!(place.creator_address.as_deref(), Some("0xAUTHOR"));
         // Without a stored scene.json the entity metadata's creator is served.
-        let unread = derive("0xDEPLOYER", &[], None, &metadata, None, "/content", true).unwrap();
+        let unread = derive(
+            "0xDEPLOYER",
+            &parcels_of(&metadata),
+            None,
+            &metadata,
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         assert_eq!(unread.creator_address.as_deref(), Some("0xMETA"));
         assert_eq!(unread.raw["creator_address"], "0xMETA");
         for place in [&place, &unread] {
@@ -2344,8 +2396,16 @@ mod tests {
         blank["v"]["owner"] = json!("  ");
         blank["v"]["creator"] = json!("");
         for metadata in [wrapped(), blank] {
-            let place =
-                derive("0xDEPLOYER", &[], None, &metadata, None, "/content", false).unwrap();
+            let place = derive(
+                "0xDEPLOYER",
+                &parcels_of(&metadata),
+                None,
+                &metadata,
+                None,
+                "/content",
+                false,
+            )
+            .unwrap();
             assert_eq!(place.raw["owner"], "0xdeployer");
             assert_eq!(place.raw["creator_address"], "0xdeployer");
             assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
@@ -2354,7 +2414,16 @@ mod tests {
             assert_eq!(place.raw["metadata_creator"], Value::Null);
             assert_eq!(place.raw["deployer"], "0xdeployer");
             // A deployment without a deployer has nobody to serve.
-            let unsigned = derive(" ", &[], None, &metadata, None, "/content", false).unwrap();
+            let unsigned = derive(
+                " ",
+                &parcels_of(&metadata),
+                None,
+                &metadata,
+                None,
+                "/content",
+                false,
+            )
+            .unwrap();
             assert_eq!(unsigned.raw["owner"], Value::Null);
             assert_eq!(unsigned.raw["creator_address"], Value::Null);
             assert_eq!(unsigned.creator_address, None);
@@ -2368,8 +2437,16 @@ mod tests {
         let mut metadata = wrapped();
         metadata["v"]["owner"] = json!(over);
         metadata["v"]["creator"] = json!(longest);
-        let mut place =
-            derive("0xDEPLOYER", &[], None, &metadata, None, "/content", false).unwrap();
+        let mut place = derive(
+            "0xDEPLOYER",
+            &parcels_of(&metadata),
+            None,
+            &metadata,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         // Served: the signed deployer instead of the overlong owner, which is not kept.
         assert_eq!(place.raw["owner"], "0xdeployer");
         assert_eq!(place.raw["metadata_owner"], Value::Null);
@@ -2428,6 +2505,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_titles_and_descriptions_are_cut_alike_in_the_column_and_the_document() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "listing_text",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let title = "é".repeat(MAX_TITLE_CHARS + 1);
+        let description = "é".repeat(MAX_DESCRIPTION_CHARS + 1);
+        let deployment = scene(pool, "long", "1,1", &["1,1"], None).await;
+        scene(pool, "short", "2,2", &["2,2"], None).await;
+        world(pool, "long.dcl.eth", None, "unrestricted").await;
+        world(pool, "short.dcl.eth", None, "unrestricted").await;
+        sqlx::query(
+            "UPDATE content.deployments SET entity_metadata = jsonb_set(entity_metadata::jsonb,
+                 '{v,display}', jsonb_build_object('title', $2::text, 'description', $3::text))::json
+             WHERE id = $1",
+        )
+        .bind(deployment)
+        .bind(&title)
+        .bind(&description)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH w AS (UPDATE worlds.worlds SET title = NULL, description = $2
+                        WHERE name = 'long.dcl.eth')
+             UPDATE worlds.world_scenes SET entity = jsonb_set(entity, '{metadata,display}',
+                 jsonb_build_object('title', $1::text))
+             WHERE world_name = 'long.dcl.eth'",
+        )
+        .bind(&title)
+        .bind(&description)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut index = None;
+        assert_eq!(walk(pool, &mut index, None, true).await.unwrap().derived, 4);
+        let rows = || {
+            sqlx::query_as::<_, (String, String, String, Value)>(
+                "SELECT xmin::text, title, description, raw FROM explore.place WHERE base_position = '1,1'
+                 UNION ALL
+                 SELECT xmin::text, title, description, raw FROM explore.place_world_local
+                 WHERE id = 'long.dcl.eth'",
+            )
+            .fetch_all(pool)
+        };
+        let first = rows().await.unwrap();
+        assert_eq!(first.len(), 2);
+        for (_, title, description, raw) in &first {
+            assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
+            assert_eq!(description.chars().count(), MAX_DESCRIPTION_CHARS);
+            assert_eq!(raw["title"], title.as_str());
+            assert_eq!(raw["description"], description.as_str());
+        }
+
+        // The cut text is what the next passes compare: they write nothing.
+        walk(pool, &mut index, None, false).await.unwrap();
+        let mut edit = pool.begin().await.unwrap();
+        mark_world_dirty(&mut edit, "long.dcl.eth").await.unwrap();
+        mark_world_dirty(&mut edit, "short.dcl.eth").await.unwrap();
+        edit.commit().await.unwrap();
+        assert_eq!(
+            refresh_queued_worlds(pool, "/content", None).await.unwrap(),
+            2
+        );
+        assert_eq!(rows().await.unwrap(), first);
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn creator_filters_match_the_creator_a_scene_names_else_its_signed_deployer() {
         use axum::body::{Body, to_bytes};
         use tower::ServiceExt;
@@ -2444,14 +2596,32 @@ mod tests {
         let mut meta = wrapped();
         meta["v"]["scene"]["base"] = json!("-149,77");
         meta["v"]["scene"]["parcels"] = json!(["-149,77"]);
-        let mut derived = derive(deployer, &[], None, &meta, None, "/content", false).unwrap();
+        let mut derived = derive(
+            deployer,
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         apply_scene_file(&mut derived, &json!({ "creator": author }), &meta);
         let derived_id = derived.id.clone();
         // A second scene names no creator: its own deployer is served.
         let lone_deployer = "0x00000000000000000000000000000000000D0002";
         meta["v"]["scene"]["base"] = json!("-149,79");
         meta["v"]["scene"]["parcels"] = json!(["-149,79"]);
-        let mut unnamed = derive(lone_deployer, &[], None, &meta, None, "/content", false).unwrap();
+        let mut unnamed = derive(
+            lone_deployer,
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         apply_scene_file(&mut unnamed, &json!({}), &meta);
         let unnamed_id = unnamed.id.clone();
         upsert_page(&pool, vec![derived, unnamed], None)
@@ -2615,7 +2785,16 @@ mod tests {
         meta["v"]["scene"]["base"] = json!(base);
         meta["v"]["scene"]["parcels"] = json!(parcels);
         meta["v"]["owner"] = json!(owner);
-        let mut place = derive(deployer, &[], None, &meta, None, "/content", false).unwrap();
+        let mut place = derive(
+            deployer,
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         apply_scene_file(&mut place, &json!({ "creator": creator }), &meta);
         place
     }
@@ -2856,7 +3035,7 @@ mod tests {
             meta["v"]["contact"] = json!({ "name": contact });
             derive(
                 deployer,
-                &[],
+                &parcels_of(&meta),
                 None,
                 &meta,
                 Some("hash123"),
@@ -3028,14 +3207,34 @@ mod tests {
         );
         meta["v"]["scene"]["base"] = json!(base);
         meta["v"]["scene"]["parcels"] = json!([base]);
-        let place = derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap();
+        let place = derive(
+            "0xauthor",
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         let id = place.id.clone();
         upsert_page(&pool, vec![place], None).await.unwrap();
         sqlx::query("UPDATE explore.place SET categories = array_append(categories, 'featured') WHERE id = $1").bind(&id).execute(&pool).await.unwrap();
         meta["v"]["tags"] = json!(["music"]);
         upsert_page(
             &pool,
-            vec![derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap()],
+            vec![
+                derive(
+                    "0xauthor",
+                    &parcels_of(&meta),
+                    None,
+                    &meta,
+                    None,
+                    "/content",
+                    true,
+                )
+                .unwrap(),
+            ],
             None,
         )
         .await
@@ -3050,7 +3249,18 @@ mod tests {
         meta["v"]["tags"] = json!(["unknown", "poi"]);
         upsert_page(
             &pool,
-            vec![derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap()],
+            vec![
+                derive(
+                    "0xauthor",
+                    &parcels_of(&meta),
+                    None,
+                    &meta,
+                    None,
+                    "/content",
+                    true,
+                )
+                .unwrap(),
+            ],
             None,
         )
         .await
@@ -3078,7 +3288,18 @@ mod tests {
         );
         meta["v"]["scene"]["base"] = json!(base);
         meta["v"]["scene"]["parcels"] = json!([base]);
-        let derived = || derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap();
+        let derived = || {
+            derive(
+                "0xauthor",
+                &parcels_of(&meta),
+                None,
+                &meta,
+                None,
+                "/content",
+                true,
+            )
+            .unwrap()
+        };
         let id = derived().id.clone();
         upsert_page(&pool, vec![derived()], None).await.unwrap();
         let image = |pool: PgPool, id: String| async move {
@@ -3129,7 +3350,16 @@ mod tests {
         let at = DateTime::parse_from_rfc3339("2026-03-01T10:00:00Z")
             .expect("parse")
             .naive_utc();
-        let p = derive("0x1", &[], Some(at), &wrapped(), None, "/content", false).expect("derives");
+        let p = derive(
+            "0x1",
+            &parcels_of(&wrapped()),
+            Some(at),
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .expect("derives");
         let wire = json!(DateTime::<Utc>::from_naive_utc_and_offset(at, Utc));
         assert_eq!(p.raw["deployed_at"], wire);
         assert_eq!(p.raw["created_at"], wire);
@@ -3138,8 +3368,26 @@ mod tests {
 
     #[test]
     fn id_is_stable_for_base_position() {
-        let a = derive("0x1", &[], None, &wrapped(), None, "/content", false).unwrap();
-        let b = derive("0x2", &[], None, &wrapped(), None, "/content", false).unwrap();
+        let a = derive(
+            "0x1",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
+        let b = derive(
+            "0x2",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         assert_eq!(a.id, b.id);
         assert_eq!(a.id, super::super::parcel_place_id("135,2"));
     }
@@ -3147,6 +3395,38 @@ mod tests {
     #[test]
     fn no_scene_yields_none() {
         assert!(derive("0x1", &[], None, &json!({"v": {}}), None, "/content", false).is_none());
+    }
+
+    #[test]
+    fn the_entity_pointers_decide_where_a_place_stands() {
+        let ptrs = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let scene = |base: &str, parcels: Value| json!({ "v": { "scene": { "base": base, "parcels": parcels } } });
+        let place = |pointers: &[&str], meta: &Value| {
+            derive("0x1", &ptrs(pointers), None, meta, None, "/content", false)
+        };
+
+        // Metadata naming parcels the entity is not deployed to is not followed.
+        let elsewhere = place(&["10,10"], &scene("0,0", json!(["0,0", "0,1"]))).unwrap();
+        assert_eq!(elsewhere.base_position, "10,10");
+        assert_eq!(elsewhere.id, super::super::parcel_place_id("10,10"));
+        assert_eq!(elsewhere.raw["base_position"], "10,10");
+        assert_eq!(elsewhere.raw["positions"], json!(["10,10"]));
+
+        // A wider or narrower parcel list gives way to the pointers; a base
+        // among them is kept.
+        let wider = place(&["5,5", "5,6"], &scene("5,6", json!(["5,5", "5,6", "5,7"]))).unwrap();
+        assert_eq!(wider.base_position, "5,6");
+        assert_eq!(wider.raw["positions"], json!(["5,5", "5,6"]));
+        let narrower = place(&["5,5", "5,6"], &scene("5,6", json!(["5,6"]))).unwrap();
+        assert_eq!(narrower.raw["positions"], json!(["5,5", "5,6"]));
+
+        // Metadata that names exactly the pointers keeps its own order.
+        let same = place(&["5,5", "5,6"], &scene("5,6", json!(["5,6", "5,5"]))).unwrap();
+        assert_eq!(same.base_position, "5,6");
+        assert_eq!(same.raw["positions"], json!(["5,6", "5,5"]));
+
+        // An entity on no pointer stands nowhere.
+        assert!(place(&[], &scene("0,0", json!(["0,0"]))).is_none());
     }
 
     #[test]
@@ -3469,7 +3749,16 @@ mod tests {
 
     #[test]
     fn stored_categories_match_only_the_creator_prefix_and_unique_editorial_suffix() {
-        let mut scene = derive("0xabc", &[], None, &wrapped(), None, "/content", false).unwrap();
+        let mut scene = derive(
+            "0xabc",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         scene.raw["categories"] = json!(["art", "music"]);
         let mut stored = StoredScene {
             id: scene.id.clone(),
@@ -4629,6 +4918,164 @@ mod tests {
         db.drop().await;
     }
 
+    /// The moderation flag is a projected column outside raw. An unchanged
+    /// entity must not hide a change to that column or trigger a redeploy notice.
+    #[tokio::test]
+    async fn a_world_highlight_alone_is_written_once_by_either_refresh() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "world_highlight",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let name = "highlight.dcl.eth";
+        world(pool, name, None, "unrestricted").await;
+        let cfg = notices();
+        let read = || {
+            sqlx::query_as::<_, (bool, String, Value)>(
+                "SELECT highlighted, xmin::text, raw FROM explore.place_world_local WHERE id = $1",
+            )
+            .bind(name)
+            .fetch_one(pool)
+        };
+        pass(pool, Some(&cfg)).await;
+        let (highlighted, original, raw) = read().await.unwrap();
+        assert!(!highlighted);
+        sqlx::query(
+            "INSERT INTO explore.place_moderation (place_id, highlighted, set_by)
+             VALUES ($1, true, '0x00000000000000000000000000000000000000aa')",
+        )
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+        mark_world_dirty(&mut pool.acquire().await.unwrap(), name)
+            .await
+            .unwrap();
+        assert_eq!(
+            refresh_queued_worlds(pool, "/content", Some(&cfg))
+                .await
+                .unwrap(),
+            1
+        );
+        let (highlighted, edited, same) = read().await.unwrap();
+        assert!(highlighted);
+        assert_ne!(edited, original);
+        assert_eq!(same, raw);
+        pass(pool, Some(&cfg)).await;
+        assert_eq!(read().await.unwrap().1, edited);
+
+        sqlx::query("DELETE FROM explore.place_moderation WHERE place_id = $1")
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
+        pass(pool, Some(&cfg)).await;
+        let (highlighted, cleared, same) = read().await.unwrap();
+        assert!(!highlighted);
+        assert_ne!(cleared, edited);
+        assert_eq!(same, raw);
+        assert_eq!(queued(pool).await, vec![("new".into(), name.into())]);
+        db.drop().await;
+    }
+
+    /// A queued deployment must wait from the moment the full pass collects
+    /// its projected ids until the stale-row delete has finished using them.
+    #[tokio::test]
+    async fn a_world_deployed_during_pruning_survives_the_queued_retry() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "world_prune",
+            crate::db::scratch::Schema::Full,
+            4,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        world(pool, "old.dcl.eth", None, "unrestricted").await;
+        let edited = "edited.dcl.eth";
+        world(pool, edited, None, "unrestricted").await;
+        pass(pool, None).await;
+        sqlx::query("DELETE FROM worlds.world_scenes WHERE world_name = 'old.dcl.eth'")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE worlds.worlds SET title = 'Renamed' WHERE name = $1")
+            .bind(edited)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let hold_row = async |name: &str| {
+            let mut tx = pool.begin().await.unwrap();
+            let pid: i32 = sqlx::query_scalar(
+                "SELECT pg_backend_pid() FROM explore.place_world_local WHERE id = $1 FOR UPDATE",
+            )
+            .bind(name)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            (tx, pid)
+        };
+        let (upsert, upsert_pid) = hold_row(edited).await;
+        let (prune, prune_pid) = hold_row("old.dcl.eth").await;
+        let full = tokio::spawn({
+            let pool = pool.clone();
+            async move { pass(&pool, None).await }
+        });
+        let blocked_by = async |pid: i32| {
+            crate::shared::test_wait::until(async || {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            }).await
+        };
+
+        // The current upsert's snapshot cannot see this deployment. If it
+        // could refresh before the prune, its projected row would be lost.
+        assert!(blocked_by(upsert_pid).await, "upsert did not block");
+        let new = "new.dcl.eth";
+        world(pool, new, None, "unrestricted").await;
+        mark_world_dirty(&mut pool.acquire().await.unwrap(), new)
+            .await
+            .unwrap();
+        let expect_timeout = async || {
+            let error = refresh_queued_worlds(pool, "/content", None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("55P03")
+            );
+        };
+        expect_timeout().await;
+        upsert.rollback().await.unwrap();
+        assert!(blocked_by(prune_pid).await, "prune did not block");
+        expect_timeout().await;
+        prune.rollback().await.unwrap();
+        assert_eq!(full.await.unwrap().pruned, 1);
+        assert_eq!(
+            refresh_queued_worlds(pool, "/content", None).await.unwrap(),
+            1
+        );
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM explore.place_world_local ORDER BY id")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(ids, [edited, new]);
+        db.drop().await;
+    }
+
     /// A world this node publishes is a catalogue row of the local leg, keyed by
     /// its name as upstream keys worlds, and the only row of that world: the
     /// mirrored one goes and the places mirror does not bring it back. A world
@@ -5140,11 +5587,9 @@ mod tests {
         let scene_meta =
             |base: &str| json!({ "v": { "scene": { "base": base, "parcels": [base] } } });
         let no_scene = json!({ "v": { "display": { "title": "no scene" } } });
-        for (entity, meta, hours_ago) in [
-            ("bafyinvalid", scene_meta("7,7"), 1),
-            ("bafyoldinvalid", scene_meta("8,8"), 48),
-        ] {
-            let id = raw_scene(&pool, entity, meta, &[], hours_ago).await;
+        for (entity, base, hours_ago) in [("bafyinvalid", "7,7", 1), ("bafyoldinvalid", "8,8", 48)]
+        {
+            let id = raw_scene(&pool, entity, scene_meta(base), &[base], hours_ago).await;
             sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
                 .bind(id).bind(&hash).execute(&pool).await.unwrap();
         }
@@ -5182,7 +5627,7 @@ mod tests {
         );
         // The invalid scene redeployed within the hour is another entity on
         // the same place: its error is not reported again.
-        let again = raw_scene(&pool, "bafyinvalidagain", scene_meta("7,7"), &[], 0).await;
+        let again = raw_scene(&pool, "bafyinvalidagain", scene_meta("7,7"), &["7,7"], 0).await;
         sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
             .bind(again).bind(&hash).execute(&pool).await.unwrap();
         sqlx::query("UPDATE content.deployments SET deleter_deployment = $1 WHERE entity_id = 'bafyinvalid'")

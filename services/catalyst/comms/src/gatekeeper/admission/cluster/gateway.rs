@@ -228,7 +228,7 @@ impl ClusterGateway for StateGateway {
         // The dispatch transaction already checked ownership. Finish that exact
         // attempt even if the term has since closed, so its outcome can settle.
         self.state
-            .room_service()
+            .island_removals()
             .remove_participant_with_cutoff(room, identity, revoke_tokens_minted_before)
             .await
             .map_err(|error| match error {
@@ -237,6 +237,9 @@ impl ClusterGateway for StateGateway {
                 }
                 crate::gatekeeper::livekit::RoomServiceError::RemovalRejected => {
                     GatewayError::DefiniteRejection
+                }
+                crate::gatekeeper::livekit::RoomServiceError::RemovalNotSent => {
+                    GatewayError::NotSent
                 }
                 _ => GatewayError::Unknown,
             })

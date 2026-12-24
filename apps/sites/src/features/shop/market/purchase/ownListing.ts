@@ -3,9 +3,10 @@
 
 import type { ShopClient } from "@shop/api/shop";
 import { type MyAsset, type Order } from "@shop/market/lib/api";
-import { LEGACY_MARKETPLACE_ABI, isOrderMarketplace, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { LEGACY_MARKETPLACE_ABI, isOrderMarketplace, marketplaceForTrade, orderMarketplaces } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import { type ChainId, isPolygon } from "@shop/model/chain";
+import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
 import { readContract } from "../lib/rpc";
 import { fetchTrade, TRADE_ASSET, TradeNotFoundError, type Trade } from "../lib/trades";
 
@@ -27,11 +28,16 @@ export const sameListing = (a: ListingRef | null, b: ListingRef | null): boolean
 
 /** `seller`'s signed listing `id` of `token`, at one of its chain's marketplaces. */
 export async function fetchOwnTrade(id: string, seller: string, token: ListedToken, signal?: AbortSignal): Promise<Trade | null> {
-  const trade = await fetchTrade(id, signal).catch((e: unknown) => {
+  return verifyOwnTrade(id, seller, token, signal).catch((e: unknown) => {
     // Gone from the node: it was sold, or taken down.
     if (e instanceof TradeNotFoundError) return null;
     throw e;
   });
+}
+
+/** Preserve a 404 for callers that distinguish an absent trade from a mismatched response. */
+export async function verifyOwnTrade(id: string, seller: string, token: ListedToken, signal?: AbortSignal): Promise<Trade | null> {
+  const trade = await fetchTrade(id, signal);
   if (!trade) return null;
   const isIt =
     trade.id === id &&
@@ -66,17 +72,59 @@ export function recoveryOrder(body: unknown, token: ListedToken & { owner: strin
   };
 }
 
-async function stillOpen(order: RecoveryOrder, seller: string, token: ListedToken): Promise<boolean> {
-  if (!sameToken(order, token) || !sameAddress(order.owner, seller) || !isOrderMarketplace(token.chainId, order.marketplaceAddress)) return false;
-  const [id, owner, nft, price, expiry] = await readContract({
+export class BookCheckFailed extends Error {}
+
+async function readSlot(marketplaceAddress: string, token: ListedToken) {
+  const [id, owner, nft, price, expiry] = await bounded(readContract({
     chainId: token.chainId as ChainId,
-    address: order.marketplaceAddress,
+    address: marketplaceAddress,
     abi: LEGACY_MARKETPLACE_ABI,
     functionName: "orderByAssetId",
     args: [token.contractAddress, BigInt(token.tokenId)],
-  }) as [string, string, string, bigint, bigint];
-  return id.toLowerCase() === order.id && sameAddress(owner, seller) && sameAddress(nft, token.contractAddress)
-    && price.toString() === order.price && expiry.toString() === order.rawExpiry && expiry > BigInt(Math.floor(Date.now() / 1000));
+  }), READ_TIMEOUT_MS) as [string, string, string, bigint, bigint];
+  // Match open_for_seller in the Shop. Only an entirely empty slot proves absence.
+  if (BigInt(owner) === 0n) {
+    if (BigInt(id) || BigInt(nft) || price || expiry) throw new BookCheckFailed();
+    return null;
+  }
+  if (!sameAddress(nft, token.contractAddress) || !BigInt(id) || !price) throw new BookCheckFailed();
+  return { id: id.toLowerCase(), owner, price, expiry };
+}
+
+/** A known conflict wins immediately, even when a second book outlasts the permission check.
+ * Only a complete set of negative reads can clear a replacement. */
+export async function otherOrder(token: ListedToken & { owner: string }, replacing?: SellerOrder): Promise<RecoveryOrder | undefined> {
+  const books = orderMarketplaces(token.chainId);
+  if (!books.length) throw new BookCheckFailed();
+  return new Promise((resolve, reject) => {
+    const reads = books.map(async (market) => {
+      const slot = await readSlot(market, token);
+      if (!slot || !sameAddress(slot.owner, token.owner) || slot.expiry <= BigInt(Math.floor(Date.now() / 1000))) return;
+      if (replacing && !replacing.tradeId && sameAddress(market, replacing.marketplaceAddress) && slot.id === replacing.id.toLowerCase()) return;
+      const order = recoveryOrder({ legacyOrder: {
+        marketplaceAddress: market, orderId: slot.id, price: String(slot.price), expiresAt: String(slot.expiry),
+      } }, token);
+      if (!order) throw new BookCheckFailed();
+      resolve(order);
+    });
+    void Promise.allSettled(reads).then((results) => {
+      if (results.some((read) => read.status === "rejected")) reject(new BookCheckFailed());
+      else resolve(undefined);
+    });
+  });
+}
+
+export async function orderGone(market: string, id: string, token: ListedToken & { owner: string }): Promise<boolean> {
+  if (!isOrderMarketplace(token.chainId, market)) return false;
+  const slot = await readSlot(market, token);
+  return !slot || slot.id !== id.toLowerCase() || !sameAddress(slot.owner, token.owner);
+}
+
+async function stillOpen(order: RecoveryOrder, seller: string, token: ListedToken): Promise<boolean> {
+  if (!sameToken(order, token) || !sameAddress(order.owner, seller) || !isOrderMarketplace(token.chainId, order.marketplaceAddress)) return false;
+  const slot = await readSlot(order.marketplaceAddress, token);
+  return !!slot && slot.id === order.id && sameAddress(slot.owner, seller) && slot.price.toString() === order.price &&
+    slot.expiry.toString() === order.rawExpiry && slot.expiry > BigInt(Math.floor(Date.now() / 1000));
 }
 
 export function orderRef(order: SellerOrder): ListingRef {

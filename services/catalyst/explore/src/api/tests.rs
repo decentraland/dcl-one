@@ -2049,8 +2049,62 @@ fn opensea_reads_no_chain_or_cryptokitties_without_an_rpc_upstream() {
 }
 
 #[tokio::test]
+async fn realm_about_only_advertises_a_configured_fixed_adapter() {
+    let fixed = "archipelago:wss://node.example/ws";
+    let derived = "archipelago:archipelago:wss://node.example/ws";
+    let adapter = "fixed-adapter:archipelago:wss://node.example/ws";
+    let offline = "offline:offline";
+    for (configured, pinned, expected, expected_fixed) in [
+        (Some(adapter), None, adapter, None),
+        (Some(adapter), Some("  "), adapter, None),
+        (Some(""), Some("  "), offline, None),
+        (None, Some(fixed), derived, Some(fixed)),
+        (
+            None,
+            Some(" archipelago:wss://node.example/ws/ "),
+            "archipelago:archipelago:wss://node.example/ws/",
+            Some("archipelago:wss://node.example/ws/"),
+        ),
+        (Some(adapter), Some(fixed), adapter, Some(fixed)),
+        (Some(offline), None, offline, None),
+        (None, Some(offline), offline, Some(offline)),
+        (None, None, offline, None),
+    ] {
+        let mut vars = vec![
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("REALM_NAME", "other"),
+        ];
+        if let Some(value) = configured {
+            vars.push(("COMMS_ADAPTER", value));
+        }
+        if let Some(value) = pinned {
+            vars.push(("COMMS_FIXED_ADAPTER", value));
+        }
+        let config = Config::parse_env_for_tests(vars).unwrap();
+        let node = node_without_db(Settings::from_config(&config, Sources::defaults())).await;
+        node.state.content.sync.set_state(SyncState::Syncing);
+        let app = router(node.state.clone());
+        for alias in ["main/about", "main", "about"] {
+            let path = format!("/realm-provider-ea/{alias}");
+            let (status, doc) = call_json(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(doc["configurations"]["realmName"], "other", "{path}");
+            assert_eq!(doc["comms"]["adapter"], expected, "{path}");
+            assert_eq!(
+                doc["comms"].get("fixedAdapter"),
+                expected_fixed.map(Value::from).as_ref(),
+                "{path} with {configured:?} and {pinned:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
-    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    // The captured document includes an explicit fixed adapter.
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.comms_fixed_adapter = Some("archipelago:wss://node.example/ws".into());
+    let node = node_without_db(settings).await;
     let app = router(node.state.clone());
 
     let ping = app
@@ -2126,6 +2180,55 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
     );
 }
 
+#[tokio::test]
+async fn realm_provider_probes_use_the_server_key_and_keep_metrics_private() {
+    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    let service = service_routers(node.state.clone())
+        .into_iter()
+        .find(|(prefix, _)| *prefix == realm_provider::PREFIX)
+        .unwrap()
+        .1;
+    for (app, prefix) in [
+        (service, ""),
+        (router(node.state.clone()), "/realm-provider-ea"),
+    ] {
+        for (path, expected) in [("/ping", "/ping"), ("/health/live", "alive")] {
+            let (status, headers, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+            assert_eq!(body, expected.as_bytes());
+        }
+        for path in ["/health/ready", "/health/startup"] {
+            let path = format!("{prefix}{path}");
+            let (status, headers, body) = call(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/health+json; charset=utf-8"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"status": "pass", "details": {"server": {"status": "pass"}}})
+            );
+            assert_eq!(
+                call(&app, "POST", &path, None).await.0,
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+            let (status, _, body) = call(&app, "HEAD", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.is_empty());
+        }
+        let (status, doc) = call_json(&app, "GET", &format!("{prefix}/status"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(doc["currentTime"].is_i64());
+        for path in ["/metrics", "/health/unknown", "/main/preview-wearables"] {
+            let (status, _, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, b"Not found");
+        }
+    }
+}
+
 struct MutableRealmCore {
     status: Mutex<(bool, u64)>,
     probes: std::sync::atomic::AtomicUsize,
@@ -2162,21 +2265,30 @@ async fn realm_discovery_cases(with_core: bool) {
     }
     let cases = if with_core {
         vec![
-            (true, 42, true),
-            (true, 0, true),
-            (false, 42, true),
-            (true, 42, false),
+            (true, 42, SyncState::Syncing, "Syncing"),
+            (true, 0, SyncState::Syncing, "Syncing"),
+            (false, 42, SyncState::Syncing, "Syncing"),
+            (true, 42, SyncState::Bootstrapping, "Bootstrapping"),
+            // Partial sync already advertises Syncing on the wire.
+            (
+                true,
+                42,
+                SyncState::PartiallySynced {
+                    ready_types: vec!["scene".into()],
+                },
+                "Syncing",
+            ),
+            (true, 42, SyncState::Failed, "Failed"),
+            (false, 0, SyncState::Failed, "Failed"),
+            (true, 3, SyncState::Syncing, "Syncing"),
         ]
     } else {
-        vec![(false, 0, true)]
+        vec![(false, 0, SyncState::Syncing, "Syncing")]
     };
-    for (core_healthy, count, syncing) in cases {
+    for (core_healthy, count, state, wire_state) in cases {
         *core.status.lock() = (core_healthy, count);
-        node.state.content.sync.set_state(if syncing {
-            SyncState::Syncing
-        } else {
-            SyncState::Bootstrapping
-        });
+        let syncing = wire_state == "Syncing";
+        node.state.content.sync.set_state(state);
         for path in [
             "/realm-provider-ea/main/about",
             "/realm-provider-ea/main",
@@ -2188,6 +2300,10 @@ async fn realm_discovery_cases(with_core: bool) {
             assert_eq!(doc["comms"]["healthy"], core_healthy, "{path}");
             assert_eq!(doc["comms"]["usersCount"], count, "{path}");
             assert_eq!(doc["bff"]["userCount"], count, "{path}");
+            assert_eq!(
+                doc["content"]["synchronizationStatus"], wire_state,
+                "{path}"
+            );
             assert_eq!(doc["content"]["healthy"], syncing, "{path}");
             assert_eq!(doc["healthy"], syncing && core_healthy, "{path}");
             assert_eq!(doc["acceptingUsers"], syncing && core_healthy, "{path}");
@@ -2208,6 +2324,12 @@ async fn realm_discovery_cases(with_core: bool) {
             core.probes.load(Ordering::SeqCst) - before,
             usize::from(with_core)
         );
+        // The service probe is independent of discovery eligibility and does not sample Pulse.
+        let before = core.probes.load(Ordering::SeqCst);
+        let (status, probe) = call_json(&app, "GET", "/realm-provider-ea/health/ready", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(probe["status"], "pass");
+        assert_eq!(core.probes.load(Ordering::SeqCst), before);
     }
 }
 
@@ -2669,6 +2791,41 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
         doc,
         json!({"users": [{"wallet": "0x0000000000000000000000000000000000000002"}, {"wallet": "0xlocal"}]})
     );
+    for (wallet, entry) in [
+        ("0xABC0000000000000000000000000000000000001", Some(false)),
+        ("0xLocal", Some(true)),
+        ("0x0000000000000000000000000000000000000002", None),
+    ] {
+        assert_eq!(node.state.denylist.local(wallet), entry, "{wallet}");
+    }
+    let mirrored = "0x0000000000000000000000000000000000000002";
+    for (wallet, present, done, entry) in [
+        ("0xLocal", false, denylist::LocalEntry::Undone, None),
+        (
+            "0xLocal",
+            false,
+            denylist::LocalEntry::Exempted,
+            Some(false),
+        ),
+        ("0xLocal", true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, false, denylist::LocalEntry::Exempted, Some(false)),
+    ] {
+        assert_eq!(
+            denylist::set_local(&db.pool, wallet, present)
+                .await
+                .unwrap(),
+            done,
+            "{wallet}"
+        );
+        node.state.denylist.reload(&db.pool).await.unwrap();
+        assert_eq!(
+            node.state.denylist.local(wallet),
+            entry,
+            "taking off a wallet undoes the operator's own entry and exempts any other"
+        );
+    }
+    denylist::clear_local(&db.pool, mirrored).await.unwrap();
     assert!(
         !node
             .state

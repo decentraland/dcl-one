@@ -470,6 +470,7 @@ export function registerBevyRenderer(): void {
           ctrl: modifiers.isMultiSelect() && !modifiers.isShift(),
           alt: false,
         }),
+        editorCamera: bevy.editorCamera,
         iframe: engine.iframe,
         engineWindow: engine.engineWindow as unknown as Window,
         hostWindow: window,

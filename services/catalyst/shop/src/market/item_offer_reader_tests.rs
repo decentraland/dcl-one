@@ -170,6 +170,9 @@ fn requests() -> Vec<String> {
         "minPriceCredits=10&maxPriceCredits=90&sortBy=most_expensive",
         "discounted=true",
         "discounted=false",
+        "network=ETHEREUM",
+        "network=MATIC",
+        "network=ETHEREUM&sortBy=cheapest&first=1",
     ]
     .into_iter()
     .map(str::to_string)
@@ -248,6 +251,7 @@ impl Fx {
         feed: FeedClock,
     ) -> Vec<Value> {
         let mut first = Vec::new();
+        let (mut all, mut by_network) = (0, 0);
         for query in requests() {
             let f = parse_unified_filters(&pairs(&query));
             let today = page(tx, build_unified_items_sql(&f, rate(), feed)).await;
@@ -269,12 +273,53 @@ impl Fx {
                     "{label}: the gated read on `{query}`, live {live:?}"
                 );
             }
+            if let Some(network) = query.strip_prefix("network=").filter(|n| !n.contains('&')) {
+                assert!(
+                    today.0.iter().all(|row| row["network"] == network),
+                    "{label}: only {network} on `{query}`"
+                );
+                by_network += today.1;
+            }
             if query.is_empty() {
-                first = today.0;
+                (first, all) = today;
             }
         }
+        assert_eq!(by_network, all, "{label}: each item is on one network");
+        self.listings_keep_their_network(tx, label, feed).await;
         self.grid_agrees(tx, label, gate, feed).await;
         first
+    }
+
+    /// The feed read per listing (no `groupBy=item`) on `tx` at `feed`: each
+    /// network's page holds only its own listings, and the two are the
+    /// whole feed.
+    async fn listings_keep_their_network(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        label: &str,
+        feed: FeedClock,
+    ) {
+        let mut totals = Vec::new();
+        for query in ["", "network=ETHEREUM", "network=MATIC"] {
+            let f = parse_unified_filters(&pairs(query));
+            let (rows, total) = counted_page(
+                fetch(tx, build_unified_listings_sql(&f, rate(), feed))
+                    .await
+                    .unwrap(),
+            );
+            if let Some(network) = query.strip_prefix("network=") {
+                for row in &rows {
+                    let row = serde_json::to_value(map_unified_listing(row)).unwrap();
+                    assert_eq!(row["network"], network, "{label}: listings on `{query}`");
+                }
+            }
+            totals.push(total);
+        }
+        assert_eq!(
+            totals[1] + totals[2],
+            totals[0],
+            "{label}: each listing is on one network"
+        );
     }
 
     /// The items grid (`/v3/catalog/items`) on `tx` at `feed`, under
