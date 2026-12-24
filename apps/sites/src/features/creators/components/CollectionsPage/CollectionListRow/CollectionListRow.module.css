@@ -33,6 +33,21 @@
 
   @media (max-width: 768px) {
     grid-template-columns: 60px fit-content(50%) auto minmax(0, 1fr);
+
+    /* The role goes on the status line, under the item count: beside the name it would shrink to an ellipsis. */
+    &:has(.role) {
+      grid-template-columns: 60px minmax(0, 1fr) auto;
+
+      & [data-testid="collection-row-items"] {
+        justify-self: end;
+      }
+      & .statusCell {
+        grid-area: 2 / 2;
+      }
+      & .role {
+        grid-area: 2 / 3;
+      }
+    }
   }
 }
 
