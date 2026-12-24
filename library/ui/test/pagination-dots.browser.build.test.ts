@@ -26,6 +26,16 @@ const dots = (row: string) =>
     })
   })()`)
 
+async function accessibleArrows() {
+  const tree = (await browser.session.send('Accessibility.getFullAXTree')) as {
+    nodes: { ignored: boolean; role?: { value: string }; name?: { value: string } }[]
+  }
+  return tree.nodes
+    .filter((node) => !node.ignored && node.role?.value === 'button')
+    .map((node) => node.name?.value)
+    .filter((name) => name === 'Previous slide' || name === 'Next slide')
+}
+
 const press = async (dot: Dot) => {
   for (const type of ['mousePressed', 'mouseReleased'] as const)
     await browser.session.send('Input.dispatchMouseEvent', {
@@ -99,7 +109,7 @@ describe('when Weekly Rituals clips its slides', () => {
       const root = document.querySelector('#weekly-rituals')
       root.scrollIntoView({ block: 'center' })
       const slide = root.querySelector('[aria-roledescription="slide"]').getBoundingClientRect()
-      const arrows = [...root.querySelectorAll('button[data-appearance]')].filter(a => a.offsetWidth)
+      const arrows = [...root.querySelectorAll('button[data-appearance]')].filter(a => getComputedStyle(a).display !== 'none')
       return {
         arrows: arrows.length,
         dots: root.querySelectorAll('[data-spacing] > button').length,
@@ -110,6 +120,7 @@ describe('when Weekly Rituals clips its slides', () => {
         })
       }
     })()`)
+      expect(await accessibleArrows()).toEqual(width < 991 ? [] : ['Previous slide', 'Next slide'])
       expect(controls).toEqual({ arrows: width < 991 ? 0 : 2, dots: 3, beside: true })
     }
   )
@@ -317,22 +328,24 @@ describe.each(['catch-the-vibe', 'jump-into', 'weekly-rituals'])('when swiping %
         browser.evaluate<string>(
           `${root}.querySelector('[aria-roledescription="slide"]').getAttribute('aria-label')`
         )
-      const { x, y, arrows } = await browser.evaluate<{
+      const { x, y } = await browser.evaluate<{
         x: number
         y: number
-        arrows: number
       }>(`(() => {
       const rail = ${root}
       const slide = rail.querySelector('[aria-roledescription="slide"]')
       slide.scrollIntoView({ block: 'center' })
       const box = slide.getBoundingClientRect()
-      return { x: box.left + box.width * 0.65, y: box.top + box.height * 0.4,
-        arrows: [...rail.querySelectorAll('button[data-appearance]')].filter(b => b.offsetWidth).length }
+      return { x: box.left + box.width * 0.65, y: box.top + box.height * 0.4 }
     })()`)
-      expect(arrows).toBe(0)
+      expect(await accessibleArrows()).toEqual([])
       expect(await page()).toBe('Slide 1 of 3')
       await swipe(x, y, -150, 0)
       await vi.waitFor(async () => expect(await page()).toBe('Slide 2 of 3'))
+      const hit = await browser.evaluate<string | null>(
+        `document.elementFromPoint(${x}, ${y})?.closest('[aria-roledescription="slide"]')?.getAttribute('aria-label') ?? null`
+      )
+      expect(hit).toBe('Slide 2 of 3')
       const before = await browser.evaluate<number>('scrollY')
       await swipe(x, y, 0, 150)
       await vi.waitFor(async () =>
