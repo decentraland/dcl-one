@@ -452,9 +452,10 @@ them (ENet). The limits count the messages and what the transport allocates for 
 | All peers of both transports | 128 MiB | `pulse/transport/multi.rs`, `MAX_QUEUED_BYTES` |
 
 Each of the first two is more than twice what a player joining a realm with every other place taken
-is sent at once; ENet allocates more for each message. A peer past its own limit is disconnected,
-and past the limit for all peers the one with the longest queue is. Its queue is freed at once and
-it gets the `graceful` code, after which clients reconnect to the current states.
+is sent at once; ENet allocates more for each message. A peer past its own limit is disconnected.
+Past the limit for all peers the one with the longest queue is, and nobody else while its queue is
+being freed, for at most a second (`RELEASE_TIME`). A disconnected peer gets the `graceful` code,
+after which clients reconnect to the current states.
 
 Positions are not reliable messages. Over WebTransport at most 64 KiB of them wait for a slow link
 (`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). The oldest are dropped first, so
