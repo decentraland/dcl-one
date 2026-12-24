@@ -279,6 +279,34 @@ async fn a_campaign_write_records_its_writer_and_what_it_replaced() {
     assert_eq!(rows[6].3["items"], json!([format!("{APPROVED}-1")]));
 }
 
+/// Two first saves of one campaign: the later one records what the other stored.
+#[tokio::test]
+async fn first_saves_of_a_campaign_at_once_record_each_other() {
+    let Some(state) = market().await else {
+        return;
+    };
+    let campaign = |name: &str| -> CampaignUpsert {
+        serde_json::from_value(json!({ "name": name, "mainTag": "jollydays", "enabled": true }))
+            .unwrap()
+    };
+    let saves = (0..8).map(|i| {
+        let (pool, body) = (state.pool.clone(), campaign(&format!("Save {i}")));
+        async move { upsert_campaign(&pool, "jollydays", &body, "test").await }
+    });
+    for saved in futures::future::join_all(saves).await {
+        saved.unwrap();
+    }
+    let previous: Vec<Value> = sqlx::query_scalar(
+        "SELECT detail->'previous' FROM ops.admin_audit WHERE action = 'campaign.save'",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(previous.len(), 8);
+    let new = previous.iter().filter(|p| p.is_null()).count();
+    assert_eq!(new, 1, "one save found no campaign");
+}
+
 fn upload(bytes: Vec<u8>, bearer: Option<&str>) -> Request<Body> {
     let mut req = Request::builder()
         .method("POST")

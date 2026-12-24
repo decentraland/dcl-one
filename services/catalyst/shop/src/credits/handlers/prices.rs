@@ -1,7 +1,8 @@
 //! `POST /prices/quote`: the Credits price of up to 60 items and 60 raw wei
-//! amounts, the item quotes memoised 60 s per `(collection, item)` (a miss
-//! that fails at any step prices to `null`), the misses and the amounts
-//! repriced in one batched statement.
+//! amounts, the item quotes memoised 60 s per `(collection, item)` (an item
+//! without a price is `null`), the misses and the amounts repriced in one
+//! batched statement. A batch that could not be read is a 503 for the whole
+//! request and is not memoised.
 
 use std::time::Duration;
 

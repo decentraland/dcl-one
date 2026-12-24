@@ -448,8 +448,13 @@ pub async fn upsert_campaign(
         .ok_or_else(|| ApiError::internal("the campaign vanished after its upsert"))
 }
 
-/// The campaign's stored row, locked for this transaction's write.
+/// The campaign's stored row, locked for this transaction's write. The advisory
+/// lock also orders the first saves of an id, which have no row to lock.
 async fn lock_campaign(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.campaigns:' || $1, 0))")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     Ok(
         sqlx::query_scalar("SELECT to_jsonb(c) FROM shop.campaigns c WHERE id = $1 FOR UPDATE")
             .bind(id)
