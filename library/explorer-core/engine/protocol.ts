@@ -2483,11 +2483,11 @@ export interface WatchSkyTimeRequest {
 export interface SkyTime {
   /** The hour the sky shows, 0 to 24. */
   hours: number
-  /** The scene the player stands in holds the time of day and the player may not change it. */
+  /** The scene the player stands in, or the realm, holds the time of day and the player may not change it. */
   locked: boolean
   /** The speed of the player's clock; 0 when it is stopped. */
   speed: number
-  /** The player's clock sets the sky: no scene's time does. */
+  /** The player's clock sets the sky: no scene's or realm's time does. */
   followsClock: boolean
 }
 

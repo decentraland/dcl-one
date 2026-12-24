@@ -33,7 +33,7 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering},
         Arc, Weak,
     },
 };
@@ -1272,9 +1272,6 @@ fn readiness_retry_delay(
 pub struct IpfsIo {
     /// How long a realm change waits for each answer of the new realm, `REALM_ANSWER_LIMIT`.
     realm_answer_limit: Duration,
-    /// Whether a connected realm has been published: before one (boot), a failed change publishes
-    /// its realm as disconnected.
-    realm_published: AtomicBool,
     /// Effective preview-only delay before a real outbound request, without holding a slot.
     preview_delay_ms: AtomicU32,
     is_preview: bool, // determines whether we always retry failed assets immediately
@@ -1340,7 +1337,6 @@ impl IpfsIo {
             #[cfg(not(target_arch = "wasm32"))]
             allowed_file_roots: Default::default(),
             realm_answer_limit: REALM_ANSWER_LIMIT,
-            realm_published: AtomicBool::new(false),
             client: platform::http_client_builder()
                 .connect_timeout(Duration::from_secs(5))
                 .use_native_tls()
@@ -1495,7 +1491,7 @@ impl IpfsIo {
             .await;
         if let Err(e) = &res {
             error!("failed to set realm: {e}");
-            if !self.realm_published.load(Ordering::SeqCst) {
+            if self.context.read().await.about.is_none() {
                 self.realm_config_sender
                     .send(Some(RealmConfig {
                         about_url: new_realm.clone(),
@@ -1532,7 +1528,6 @@ impl IpfsIo {
         let mut write = self.context.blocking_write();
         write.base_url = String::default();
         write.about = Some(about.clone());
-        self.realm_published.store(true, Ordering::SeqCst);
         self.realm_config_sender
             .send(Some(RealmConfig {
                 about_url: "manual value".to_owned(),
@@ -1564,7 +1559,7 @@ impl IpfsIo {
         secret: Option<String>,
     ) -> Result<(), anyhow::Error> {
         let limit = self.realm_answer_limit;
-        let no_answer = |what: &str| anyhow!("the realm's {what} did not answer within {limit:?}");
+        let no_answer = |what: &str| anyhow!("{what} did not answer within {limit:?}");
         let (final_url, mut about) = platform::within(limit, async {
             let mut retries = 0;
             loop {
@@ -1595,18 +1590,19 @@ impl IpfsIo {
             }
         })
         .await
-        .unwrap_or_else(|| Err(no_answer("about")))?;
+        // the player reads this one
+        .unwrap_or_else(|| Err(no_answer("the realm")))?;
 
         if let Err(e) = platform::within(limit, self.update_scene_urns(&mut about, &new_realm))
             .await
-            .unwrap_or_else(|| Err(no_answer("scene list")))
+            .unwrap_or_else(|| Err(no_answer("the realm's scene list")))
         {
             error!("failed to update scene urns: {e}");
         }
         let spawn_parcel =
             match platform::within(limit, self.world_spawn_parcel(&about, &new_realm))
                 .await
-                .unwrap_or_else(|| Err(no_answer("manifest")))
+                .unwrap_or_else(|| Err(no_answer("the realm's manifest")))
             {
                 Ok(spawn_parcel) => spawn_parcel,
                 Err(e) => {
@@ -1628,7 +1624,6 @@ impl IpfsIo {
         write.base_url = base_url.unwrap_or(&final_url).to_owned();
         write.about_url = final_url.clone();
         write.about = Some(about.clone());
-        self.realm_published.store(true, Ordering::SeqCst);
         self.realm_config_sender
             .send(Some(RealmConfig {
                 about_url: final_url,
@@ -3253,18 +3248,14 @@ mod tests {
     fn silent_realm(
         mut about: Option<String>,
     ) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (sender, unanswered) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                BufReader::new(&stream)
-                    .lines()
-                    .map(|line| line.unwrap())
-                    .take_while(|line| !line.is_empty())
-                    .for_each(drop);
+                read_request_headers(&stream);
                 match about.take() {
                     Some(about) => stream.write_all(about.as_bytes()).unwrap(),
                     None if sender.send(stream).is_err() => break,
@@ -3309,7 +3300,10 @@ mod tests {
         // an about that never comes: the change fails before the HUD's two-minute limit, and the
         // player stays in the realm they are in
         let (silent, _unanswered) = silent_realm(None);
-        change_realm_and_wait(&mut app, &silent).expect_err("no about");
+        assert_eq!(
+            change_realm_and_wait(&mut app, &silent),
+            Err("the realm did not answer within 2s".to_owned())
+        );
         assert_eq!(
             app.world().resource::<CurrentRealm>().about_url,
             format!("{home}/about")

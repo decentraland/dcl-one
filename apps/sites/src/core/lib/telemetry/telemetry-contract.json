@@ -3810,6 +3810,7 @@
             "offerAccept",
             "operatorGrant",
             "purchase",
+            "rentalListing",
             "tradeCancel",
             "transfer",
             "unknown"
@@ -3857,6 +3858,7 @@
             "grant",
             "legacy",
             "purchase",
+            "rental",
             "send",
             "trade",
             "transfer"

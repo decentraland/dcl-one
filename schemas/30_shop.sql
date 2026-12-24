@@ -17852,8 +17852,8 @@ CREATE UNIQUE INDEX item_notify_outbox_pending_once ON shop.item_notify_outbox (
 -- The worker's due set: WHERE status = 'pending' AND next_attempt_at <= now ORDER BY next_attempt_at, id LIMIT 100 FOR UPDATE SKIP LOCKED.
 CREATE INDEX item_notify_outbox_due_idx ON shop.item_notify_outbox (next_attempt_at, id) WHERE status = 'pending';
 
--- `on_sale` requires stock, a store minter and an approved collection in
--- `shop.items`. It is NULL until the first observation sets the baseline.
+-- `on_sale` says the item's creator sells it, from the store or through an
+-- open signed order. It is NULL until the first observation sets the baseline.
 -- `observed_at` records that baseline or the latest persisted change.
 -- Unchanged polls leave the timestamp alone. Only the false-to-true
 -- transition notifies waitlisted users (the upstream ITEM_PUBLISHED event).
