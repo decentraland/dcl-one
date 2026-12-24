@@ -14478,7 +14478,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "78985309f669f456fffdc7afffebae90fca1069374184ac7d009f9bf30c64cbc"
+      "sha256": "a426bbc70dbdaf21cb7fdbfb9d1f17da9bcb14c00e09d4e8bfc94b615f8bb934"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
