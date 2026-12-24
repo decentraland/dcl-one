@@ -615,6 +615,11 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_WRITE_ADMIN_ADDRESSES", default_value = "")]
     pub credits_write_admin_addresses: String,
 
+    /// Enable wallet-signed on-demand grants only for the configured Credits
+    /// audience. Empty keeps the POST handler unregistered.
+    #[arg(long, env = "CREDITS_ON_DEMAND_GRANT_AUDIENCE", default_value = "")]
+    pub credits_on_demand_grant_audience: String,
+
     /// Shared discretionary grant ceiling in USD cents per UTC day. Missing,
     /// invalid or inconsistent values disable grants on this replica.
     #[arg(long, env = "DAILY_GRANTER_LIMIT_CENTS", default_value = "")]

@@ -2014,7 +2014,7 @@ establish a speedup from enabling triggers or predict production latency.
 
 One deployment uses one site origin and one row per enabled app in
 `explore_api.feature_flags`. The [shared publisher](docs/adr/2026-12-15-shared-feature-flags.md)
-can request four JSON documents per round, each capped at 4 MiB on input.
+can request up to five JSON documents per round, each capped at 4 MiB on input.
 The leased `feature-flags-publish` job requests the distinct documents in
 parallel at the shortest configured interval, floored at ten seconds. With the default intervals
 this is 60 seconds when Shop or Credits is enabled, 240 seconds for Social
@@ -2028,6 +2028,7 @@ Shop before deployment. See the [rollout checks](docs/adr/2026-12-15-shared-feat
 | App key | Source and consumers |
 | --- | --- |
 | `dapps` | `FF_URL`, `SHOP_FEATURE_FLAGS_URL` and `CREDITS_FEATURE_FLAGS_URL` select the same file for Social, Shop and Credits when enabled. |
+| `core` | Only a deployment configured for signed on-demand grants requests this file from `CREDITS_FEATURE_FLAGS_URL`. Signed grants and their retries check `core-shop-usd-credits` on the primary after locking the policy. Missing, stale, malformed or failed evidence stops signed issuance. The console uses the issuer policy independently. |
 | `explorer` | `EXPLORER_FEATURE_FLAGS_SOURCE_URL` with Explorer mirrors enabled, or the Explorer file under `CREDITS_FEATURE_FLAGS_URL`. |
 | `builder` | The sibling of the Explorer mirror source, when configured. Builder reads it on the caller's connection. |
 | `events` | `EVENTS_FEATURE_FLAGS_URL` enables this file independently of Explorer mirrors. Event reads refresh Foundation names from this row every five minutes when in use. |
@@ -7310,6 +7311,16 @@ migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
 ## On-demand Credits workload
+
+A configured Credits host can expose `POST /users/{address}/credits`
+through the `/credits` mount. It uses the same transaction as the operator
+console. Authenticate the signed method, public path, audience, timestamp
+and body digest before interpreting the body. Check the request lifetime
+and earliest delegation expiry again at the database decision. The
+receipt binds the service audience and exact body digest to the operation.
+Only a currently authorized signer can read it through a retry. The
+[issuance decision](docs/adr/2026-12-24-on-demand-credits.md) defines
+the authority and the handover requirements.
 
 An operator submits one confirmed grant at a time, including each row of
 a batch. A lost response can bring the same operation to another replica.
