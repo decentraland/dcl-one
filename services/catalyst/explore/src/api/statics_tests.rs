@@ -1606,6 +1606,82 @@ async fn opensea_remembers_a_token_that_ran_out_of_time() {
     assert_eq!((again, twice), ((nothing, stored), once));
 }
 
+/// A database that does not answer holds no request past its deadline, and no
+/// document that was found.
+#[tokio::test]
+async fn opensea_answers_while_the_database_does_not() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    stub.fallback
+        .lock()
+        .insert("1".into(), (200, json!({"nft": {"name": "1"}})));
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         VALUES ('matic', $1, '2', '{\"nft\": {\"name\": \"2\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = |chain: &str, id: &str| {
+        let path = format!("/opensea/api/v2/chain/{chain}/contract/{CONTRACT}/nfts/{id}");
+        let app = app.clone();
+        tokio::spawn(async move {
+            let asked = call(&app, &path, &[]);
+            let answered = tokio::time::timeout(Duration::from_secs(11), asked).await;
+            answered.ok().map(|(status, _, body)| {
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                (status.as_u16(), body["nft"]["name"].clone())
+            })
+        })
+    };
+    let mut items = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.items IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *items)
+        .await
+        .unwrap();
+    let found = ask("ethereum", "1");
+    while stub.hits("/rpc") == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (waits_for_it, own_data) = (ask("ethereum", "1"), ask("matic", "2"));
+    // Both read the table of documents meanwhile.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut documents = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE explore.opensea_nft IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *documents)
+        .await
+        .unwrap();
+    let unread = ask("ethereum", "3");
+    gate.close();
+    let answers = [
+        found.await.unwrap(),
+        waits_for_it.await.unwrap(),
+        own_data.await.unwrap(),
+        unread.await.unwrap(),
+    ];
+    documents.rollback().await.unwrap();
+    items.rollback().await.unwrap();
+    db.teardown().await;
+    assert_eq!(
+        answers,
+        [
+            Some((200, json!("1"))),
+            Some((503, Value::Null)),
+            Some((200, json!("2"))),
+            Some((503, Value::Null)),
+        ]
+    );
+}
+
 /// A token nobody has is asked for once: a request that waited for the first
 /// one takes its answer.
 #[tokio::test]

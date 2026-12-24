@@ -33,8 +33,9 @@
 //! stored, and at most `REMOTE_IN_FLIGHT` requests of a process ask the remote
 //! legs at once, of them `PER_NETWORK` for one client network and
 //! `PER_CONTRACT` for one contract. One that gets no slot within `SLOT_WAIT`,
-//! or no answer within `ANSWER_WITHIN`, answers its stored copy, or 503. So
-//! does, for `SLOW_TTL`, a token whose remote legs or fallback ran out of time.
+//! or no answer within `ANSWER_WITHIN`, the reads of the database included,
+//! answers its stored copy, or 503. So does, for `SLOW_TTL`, a token whose
+//! remote legs or fallback ran out of time.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
@@ -66,7 +67,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::api::Shared;
 use crate::api::map::meta;
@@ -123,6 +124,8 @@ const _: () = assert!(
     IPFS_TIMEOUT.as_millis() * (IPFS_GATEWAYS.len() as u128)
         < ANSWER_WITHIN.as_millis() - FALLBACK_SHARE.as_millis()
 );
+/// What an answer waits for its own storing, also past `ANSWER_WITHIN`.
+const STORE_WITHIN: Duration = Duration::from_secs(2);
 
 static STORED: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
     FleetLimiter::new(
@@ -762,16 +765,23 @@ async fn write_cache(
 }
 
 /// Stores an answer: this node's own (one row per existing token), or a remote
-/// one within `STORED_CAP` and the day's budget.
+/// one within `STORED_CAP` and the day's budget. Gives up after `STORE_WITHIN`.
 async fn store(state: &Shared, req: &NftRequest, document: &str, source: Source) {
-    if source != Source::Local {
-        let kib = u32::try_from(document.len().div_ceil(1024)).unwrap_or(u32::MAX);
-        if document.len() > STORED_CAP || STORED.reserve(&state.pool, "node", kib).await.is_err() {
-            return;
+    let written = timeout(STORE_WITHIN, async {
+        if source != Source::Local {
+            let kib = u32::try_from(document.len().div_ceil(1024)).unwrap_or(u32::MAX);
+            if document.len() > STORED_CAP
+                || STORED.reserve(&state.pool, "node", kib).await.is_err()
+            {
+                return Ok(());
+            }
         }
-    }
-    if let Err(e) = write_cache(&state.pool, req, document, source).await {
-        tracing::warn!(error = %e, "writing explore.opensea_nft");
+        write_cache(&state.pool, req, document, source).await
+    });
+    match written.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "writing explore.opensea_nft"),
+        Err(_) => tracing::warn!("writing explore.opensea_nft ran out of time"),
     }
 }
 
@@ -959,12 +969,13 @@ pub async fn answer(
     let entered = Instant::now();
     let deadline = entered + ANSWER_WITHIN;
     let fresh_after = now - chrono::Duration::from_std(FRESH_FOR).unwrap_or(chrono::Duration::MAX);
-    let cached = match read_cache(&state.pool, req).await {
-        Ok(c) => c,
-        Err(e) => {
+    let cached = match timeout_at(deadline, read_cache(&state.pool, req)).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
             tracing::warn!(error = %e, "reading explore.opensea_nft");
             None
         }
+        Err(_) => return busy(),
     };
     if let Some(c) = &cached
         && c.resolved_at >= fresh_after
@@ -979,7 +990,10 @@ pub async fn answer(
         Some(c) => json_response(StatusCode::OK, c.document.clone()),
         None => otherwise,
     };
-    let own_failed = match local(state, req).await {
+    let Ok(own) = timeout_at(deadline, local(state, req)).await else {
+        return stored_or(busy());
+    };
+    let own_failed = match own {
         Ok(Local::Found(found)) => {
             let own = resolved(req, *found, Source::Local);
             if !own.cacheable {
@@ -1017,10 +1031,12 @@ pub async fn answer(
         return stored_or(busy());
     };
     // The request that held the key may have answered this one.
-    if let Ok(Some(c)) = read_cache(&state.pool, req).await
-        && c.resolved_at >= fresh_after
-    {
-        return json_response(StatusCode::OK, c.document);
+    match timeout_at(deadline, read_cache(&state.pool, req)).await {
+        Ok(Ok(Some(c))) if c.resolved_at >= fresh_after => {
+            return json_response(StatusCode::OK, c.document);
+        }
+        Ok(_) => {}
+        Err(_) => return stored_or(busy()),
     }
     if let Some(body) = state.opensea.misses.get_fresh(&key) {
         return json_response(StatusCode::NOT_FOUND, body);
