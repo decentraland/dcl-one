@@ -2071,6 +2071,7 @@
       "open_land": "Abrir página del LAND",
       "holdings_loading": "Buscando Worlds y LAND sin nada publicado…",
       "holdings_failed": "No se pudieron listar algunos Worlds y LAND.",
+      "reread_failed": "No se pudieron volver a leer tus lugares, así que esta lista puede estar desactualizada.",
       "admins_failed": "No se pudieron listar los lugares de los que eres admin."
     },
     "where": {

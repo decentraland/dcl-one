@@ -67,5 +67,5 @@ export function useSceneAction() {
       setBusy(false);
     }
   }, []);
-  return { busy, error, run, clearError: () => setError(null) };
+  return { busy, error, run };
 }

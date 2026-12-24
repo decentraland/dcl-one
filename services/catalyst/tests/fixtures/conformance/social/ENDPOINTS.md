@@ -244,13 +244,13 @@ the moderator role.
 | POST | `/get-server-scene-adapter` | signed, authoritative server | error shape only | `get-server-scene-adapter-unauth` |
 | GET | `/scene-participants` | `pointer`, `realm_name` (default `main` with a pointer) | yes | `scene-participants`, `-default-realm`, `-world`, `-400-no-params` |
 | POST | `/mute` | | no: write | |
-| GET | `/scene-admin` | `admin`; signed as scene or as the server: the signed scene names the place, a scene that is not deployed answers 400. Here a `place_id` (upstream reads none) must name the signed scene, by its entity id or by its place, else 400 | yes (signed) | `scene-admin-unauth` (400 `{"ok":false,"message":"Invalid Auth Chain"}`), `-signed-wrong-signer` (400 "Invalid metadata content"), `-signed-scene` (200: the place's admin list for the Genesis Plaza scene) |
-| POST/DELETE | `/scene-admin` | | no: write | |
+| GET | `/scene-admin` | `admin`; signed as scene, as the server or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`): the signed scene names the place, a scene that is not deployed answers 400. Here a `place_id` (upstream reads none) must name the signed scene, by its entity id or by its place, else 400 | yes (signed) | `scene-admin-unauth` (400 `{"ok":false,"message":"Invalid Auth Chain"}`), `-signed-wrong-signer` (400 "Invalid metadata content"), `-signed-scene` (200: the place's admin list for the Genesis Plaza scene) |
+| POST/DELETE | `/scene-admin` | signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`) | no: write | |
 | GET | `/scene-admin/places` | dcl-one only (no upstream route): signed by the wallet as `dcl:creator-tool`, no scene; its own active admin grants (`gatekeeper-auth.md`) | no: no upstream counterpart | |
-| GET | `/scene-bans` | `limit` (default 20), `offset`; signed as scene, admin | shape only | `scene-bans-unauth`, `-signed-wrong-signer`, `-signed-scene` (401 "User does not have permission to list scene bans") |
-| GET | `/scene-bans/addresses` | signed as scene, admin | shape only | `scene-bans-addresses-unauth`, `-signed-scene` |
-| POST/DELETE | `/scene-bans` | | no: write | |
-| GET/POST/PUT/DELETE | `/scene-stream-access` | signed as scene, admin | GET shape only | `scene-stream-access-unauth` |
+| GET | `/scene-bans` | `limit` (default 20), `offset`; signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`), admin | shape only | `scene-bans-unauth`, `-signed-wrong-signer`, `-signed-scene` (401 "User does not have permission to list scene bans") |
+| GET | `/scene-bans/addresses` | signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`), admin | shape only | `scene-bans-addresses-unauth`, `-signed-scene` |
+| POST/DELETE | `/scene-bans` | signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`) | no: write | |
+| GET/POST/PUT/DELETE | `/scene-stream-access` | signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`), admin | GET shape only | `scene-stream-access-unauth` |
 | POST | `/livekit-webhook` | LiveKit signature | no: write | |
 | GET | `/private-messages/token` | signed as explorer | unauth shape only: the signed form mints a token for the wallet | `private-messages-token-unauth` |
 | PATCH | `/users/{address}/private-messages-privacy` | bearer | no: write | |
@@ -262,10 +262,10 @@ the moderator role.
 | GET | `/community-voice-chat/{communityId}/status` | bearer | error shape only | `community-voice-chat-status-401-no-token` |
 | POST/DELETE/PATCH | `/community-voice-chat/{communityId}[/users/{address}[/speak-request\|speaker\|mute]]` | bearer | no: write | |
 | POST | `/cast/streamer-token`, `/cast/watcher-token`, `/cast/presentation-bot-token` | | no: write (mint) | |
-| GET | `/cast/generate-stream-link` | signed as scene, admin | not captured: generates a key | |
+| GET | `/cast/generate-stream-link` | signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`), admin | not captured: generates a key | |
 | GET | `/cast/stream-info/{streamingKey}` | | yes | `cast-stream-info-invalid-key` (400) |
-| GET | `/cast/presenters` | signed as scene | shape only | `cast-presenters-unauth` (400) |
-| PUT/DELETE | `/cast/presenters/{participantIdentity}` | | no: write | |
+| GET | `/cast/presenters` | signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`) | shape only | `cast-presenters-unauth` (400) |
+| PUT/DELETE | `/cast/presenters/{participantIdentity}` | signed as scene or by the wallet as `dcl:creator-tool` (`gatekeeper-auth.md`) | no: write | |
 | GET | `/users/{address}/bans` | | yes | `user-bans`, `-unknown-address`, `-bad-address` (200 `{"data":{"isBanned":false}}` for every input) |
 | POST/DELETE | `/users/{address}/bans`; POST `/users/{address}/warnings` | signed, moderator | no: write | |
 | GET | `/users/{address}/warnings` | signed, moderator | shape only | `user-warnings-401-unauth`, `-signed-not-moderator` |

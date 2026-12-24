@@ -8,7 +8,6 @@ import {
   emptyHoldings,
   holdingPath,
   liveCounts,
-  parsePlaceKey,
   placeKey,
   placePath,
   scenePlaceHref,
@@ -36,16 +35,6 @@ describe('placeKey', () => {
   it('should key a world scene by world and base parcel, and a Genesis City scene by parcel', () => {
     expect(placeKey({ world: 'plaza.dcl.eth', x: 0, y: 0 })).toBe('world:plaza.dcl.eth@0,0');
     expect(placeKey({ x: -10, y: 20 })).toBe('land:-10,20');
-  });
-
-  it('should read back what it wrote', () => {
-    expect(parsePlaceKey('world:plaza.dcl.eth@3,-4')).toEqual({
-      world: 'plaza.dcl.eth',
-      x: 3,
-      y: -4,
-    });
-    expect(parsePlaceKey('land:-10,20')).toEqual({ x: -10, y: 20 });
-    expect(parsePlaceKey('estate:1')).toBeNull();
   });
 });
 

@@ -245,6 +245,12 @@ export type WeeklyVisitors = {
 
 const daysBetween = (from: number, to: number) => Math.round((to - from) / MS_PER_DAY);
 
+/** The UTC midnight of the calendar day a local-midnight period starts on (`parsePeriod`). */
+const utcMidnight = (local: number) => {
+  const day = new Date(local);
+  return Date.UTC(day.getFullYear(), day.getMonth(), day.getDate());
+};
+
 /**
  * The last complete week and the week right before it. A week is complete once seven days have
  * passed from its start by `exportedAt`, when known; the week before counts only when it is the
@@ -263,7 +269,7 @@ export function toWeeklyVisitors(
   return {
     lastWeek: last?.value ?? null,
     weekBefore: last && before && daysBetween(before.date, last.date) === 7 ? before.value : null,
-    week: last?.date ?? null,
+    week: last ? utcMidnight(last.date) : null,
   };
 }
 

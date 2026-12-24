@@ -175,51 +175,38 @@ impl Moderation {
     /// [`MAX_OWN_ADMIN_GRANTS`] (`GET /scene-admin/places`). A grant keyed by an
     /// active world-scene identity carries that scene's world, entity and
     /// parcels from `explore.world_scene_place`; a Genesis grant is keyed by
-    /// its base parcel, and any other key (a retired identity) carries none.
+    /// its base parcel. A grant keyed by an identity with no active scene (a
+    /// retired one) is left out before the limit, so it never takes a place.
     pub async fn own_admin_grants(&self, admin: &Address) -> Result<Vec<OwnAdminGrant>, ApiError> {
-        let rows: Vec<(String, String, NaiveDateTime)> = sqlx::query_as(
-            "SELECT place_id, added_by, added_at FROM social.scene_admins \
-             WHERE active AND admin_address = $1 \
-             ORDER BY added_at DESC, place_id LIMIT $2",
+        type Row = (
+            String,
+            String,
+            NaiveDateTime,
+            Option<String>,
+            Option<String>,
+            Option<Vec<String>>,
+        );
+        // The CASE casts only a key shaped like a UUID, so a parcel key never
+        // reaches `::uuid`.
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT a.place_id, a.added_by, a.added_at, p.world_name, p.entity_id, p.parcels              FROM social.scene_admins a              LEFT JOIN explore.world_scene_place p ON p.active AND p.identity = CASE                WHEN a.place_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'                THEN a.place_id::uuid END              WHERE a.active AND a.admin_address = $1                AND (p.identity IS NOT NULL                  OR a.place_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')              ORDER BY a.added_at DESC, a.place_id LIMIT $2",
         )
         .bind(admin.as_str())
         .bind(MAX_OWN_ADMIN_GRANTS)
         .fetch_all(&self.pool)
         .await?;
-        let identities: Vec<Uuid> = rows
-            .iter()
-            .filter_map(|(place_id, _, _)| Uuid::parse_str(place_id).ok())
-            .collect();
-        let scenes: Vec<(Uuid, String, String, Vec<String>)> = if identities.is_empty() {
-            Vec::new()
-        } else {
-            sqlx::query_as(
-                "SELECT identity, world_name, entity_id, parcels FROM explore.world_scene_place \
-                 WHERE active AND identity = ANY($1)",
-            )
-            .bind(&identities)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        let scenes: std::collections::HashMap<String, (String, String, Vec<String>)> = scenes
-            .into_iter()
-            .map(|(identity, world, entity, parcels)| {
-                (identity.to_string(), (world, entity, parcels))
-            })
-            .collect();
         Ok(rows
             .into_iter()
-            .map(|(place_id, added_by, added_at)| {
-                let scene = scenes.get(&place_id).cloned();
-                OwnAdminGrant {
+            .map(
+                |(place_id, added_by, added_at, world, entity_id, parcels)| OwnAdminGrant {
                     added_by,
                     created_at: added_at.and_utc().timestamp_millis(),
-                    world: scene.as_ref().map(|(world, _, _)| world.clone()),
-                    entity_id: scene.as_ref().map(|(_, entity, _)| entity.clone()),
-                    parcels: scene.map(|(_, _, parcels)| parcels),
+                    world,
+                    entity_id,
+                    parcels,
                     place_id,
-                }
-            })
+                },
+            )
             .collect())
     }
 

@@ -45,9 +45,6 @@ export class SceneToolError extends Error {
   }
 }
 
-export const isNotConfigured = (error: unknown) =>
-  error instanceof SceneToolError && error.status === -1;
-
 let genesisRealm: Promise<string> | null = null;
 
 /** The realm name of Genesis City on this network, from the catalyst's `/about`. */

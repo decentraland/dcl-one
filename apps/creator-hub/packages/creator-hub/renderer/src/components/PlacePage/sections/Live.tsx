@@ -219,7 +219,12 @@ function Screens({ place, refresh }: Props) {
                     screen={screen}
                     name={name}
                     onSave={async src => {
-                      await sceneScreens.put(place, { ...screen, src }, refresh);
+                      // A new video plays at once, as the in-world Admin Tools start it, even on a paused screen.
+                      await sceneScreens.put(
+                        place,
+                        { ...screen, src, ...(src ? { playing: true } : {}) },
+                        refresh,
+                      );
                       await reload();
                     }}
                   />

@@ -61,15 +61,6 @@ export function placeKey({ world, x, y }: MetricLocation): string {
   return world ? `world:${world}${ID_SEPARATOR}${coords}` : `land:${coords}`;
 }
 
-export function parsePlaceKey(key: string): MetricLocation | null {
-  const [kind, rest] = key.split(':', 2);
-  if (!rest || (kind !== 'world' && kind !== 'land')) return null;
-  const [name, coords] = kind === 'world' ? rest.split(ID_SEPARATOR) : [undefined, rest];
-  const parsed = parseCoords(coords ?? '');
-  if (!parsed) return null;
-  return name ? { world: name, ...parsed } : parsed;
-}
-
 export const placeLocation = (place: Pick<Place, 'world' | 'base'>): MetricLocation =>
   place.world ? { world: place.world, ...place.base } : { ...place.base };
 

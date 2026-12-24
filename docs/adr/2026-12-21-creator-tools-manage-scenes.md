@@ -127,10 +127,10 @@ These stay as they are:
   In a session's last five minutes none is made, and the section asks the creator to
   sign in again. The service needs no change.
 - **What it shows.** The place list holds the scenes the wallet owns, may deploy
-  as a World collaborator, or manages as LAND owner or manager. A scene where the
-  wallet is only a scene admin is not listed yet, so Storage, which never admits a
-  scene admin, is never offered to one. The server's answer is final: a 401 or 403
-  turns the section read-only with the reason.
+  as a World collaborator, or manages as LAND owner or manager, and the scenes it
+  is only an admin of (above). Storage, which never admits a scene admin, is never
+  offered on those. The server's answer is final: a 401 or 403 turns the section
+  read-only with the reason.
 
 ## Alternatives
 
@@ -148,8 +148,10 @@ These stay as they are:
 
 ## Consequences
 
-- One signer constant and the allow-lists of the handlers above change. Nothing
-  changes in the Explorer, the database or the authority rules.
+- One signer constant and the allow-lists of the handlers above change, and one
+  route, `GET /scene-admin/places`, is added. The database gains one partial index,
+  `social.scene_admins_admin_idx`, for that route. Nothing changes in the Explorer
+  or the authority rules.
 - The gatekeeper can tell an in-world action from a desktop one by the signer.
 - Tests show that each route listed accepts the creator-tool signer for the same
   wallets it accepts from a scene and refuses the same others. They also show that

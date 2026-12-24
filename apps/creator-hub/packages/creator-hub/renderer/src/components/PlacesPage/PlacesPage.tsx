@@ -83,7 +83,6 @@ function Totals({ rows, analytics }: { rows: PlaceRow[]; analytics: boolean }) {
   );
 }
 
-/** A click on the row opens the place, unless it landed on one of the row's own controls. */
 /** Opens the World or LAND page, where settings, access and roles live. */
 function holdingOption(place: Place, navigate: (path: string) => void) {
   const path = holdingPath(place);
@@ -92,6 +91,7 @@ function holdingOption(place: Place, navigate: (path: string) => void) {
   return [{ text, handler: () => navigate(path) }];
 }
 
+/** A click on the row opens the place, unless it landed on one of the row's own controls. */
 const fromControl = (event: MouseEvent) =>
   (event.target as HTMLElement).closest('a, button, [role="menu"], [role="menuitem"]') !== null;
 
@@ -226,6 +226,8 @@ export function PlacesPage() {
   const { isSignedIn, isSigningIn, signIn, wallet } = useAuth();
   const { isEnabled } = useFeatureFlags();
   const analytics = isEnabled(FeatureFlag.ANALYTICS);
+  const flagsStatus = useSelector(state => state.featureFlags.status);
+  const flagsSettled = flagsStatus === 'succeeded' || flagsStatus === 'failed';
   const { status, error, filter, sortBy, searchQuery, exportedAt, watchlist } = useSelector(
     state => state.places,
   );
@@ -262,24 +264,61 @@ export function PlacesPage() {
       {t('places.list.admins_failed')}
     </Alert>
   );
+  const holdingsNotice = (holdingsStatus === 'failed' || !streamOnlyListed) && (
+    <Alert
+      severity="warning"
+      action={
+        <Button
+          variant="text"
+          onClick={() => dispatch(placesActions.fetchPlaces({ fresh: true }))}
+        >
+          {t('places.actions.retry')}
+        </Button>
+      }
+    >
+      {t('places.list.holdings_failed')}
+    </Alert>
+  );
+  // A read again that failed keeps the list on screen, which may be out of date.
+  const rereadNotice = status === 'succeeded' && error && (
+    <Alert
+      severity="warning"
+      action={
+        <Button
+          variant="text"
+          onClick={() => dispatch(placesActions.fetchPlaces({ fresh: true }))}
+        >
+          {t('places.actions.retry')}
+        </Button>
+      }
+    >
+      {t('places.list.reread_failed')}
+    </Alert>
+  );
   const hasStorageStats = useSelector(state => state.management.storageStats !== null);
   const sorts = useMemo(
     () => SORTS.filter(sort => analytics || sort.value !== 'visitors'),
     [analytics],
   );
 
-  // Without Analytics there are no visitor numbers to sort by, so the list sorts by name.
+  // Without Analytics there are no visitor numbers to sort by, so the list sorts by name. Until the
+  // flags load, Analytics is not known to be off.
   useEffect(() => {
-    if (!analytics && sortBy === 'visitors') dispatch(placesActions.setSortBy('name'));
-  }, [analytics, sortBy, dispatch]);
+    if (flagsSettled && !analytics && sortBy === 'visitors') {
+      dispatch(placesActions.setSortBy('name'));
+    }
+  }, [flagsSettled, analytics, sortBy, dispatch]);
 
   // Read again on every visit: a publish, an unpublish on a World or LAND page or a LAND transfer
-  // refresh only their own stores. The list on screen stays while the read runs.
+  // refresh only their own stores. The list on screen stays while the read runs, and the read is a
+  // fresh one, so it joins no read started before the change.
   const reread = useRef(true);
   useEffect(() => {
     if (!isSignedIn) return;
-    if (status === 'idle' || (reread.current && status !== 'loading')) {
+    if (status === 'idle') {
       dispatch(placesActions.fetchPlaces());
+    } else if (reread.current && status !== 'loading') {
+      dispatch(placesActions.fetchPlaces({ fresh: true }));
     }
     reread.current = false;
   }, [isSignedIn, status, dispatch]);
@@ -344,8 +383,15 @@ export function PlacesPage() {
                 onClick: () => dispatch(placesActions.fetchPlaces()),
               }}
             />
+          ) : rows.length === 0 &&
+            holdingCount === 0 &&
+            (holdingsStatus === 'idle' || holdingsStatus === 'loading') ? (
+            // The empty Worlds and LAND may still fill the list.
+            <Loader size={70} />
           ) : rows.length === 0 && holdingCount === 0 ? (
             <>
+              {rereadNotice}
+              {holdingsNotice}
               {adminsNotice}
               <EmptyState
                 icon="world"
@@ -360,6 +406,7 @@ export function PlacesPage() {
             </>
           ) : (
             <>
+              {rereadNotice}
               <Totals
                 rows={rows}
                 analytics={analytics}
@@ -428,21 +475,7 @@ export function PlacesPage() {
                   {t('places.list.holdings_loading')}
                 </Text>
               )}
-              {(holdingsStatus === 'failed' || !streamOnlyListed) && (
-                <Alert
-                  severity="warning"
-                  action={
-                    <Button
-                      variant="text"
-                      onClick={() => dispatch(placesActions.fetchPlaces({ fresh: true }))}
-                    >
-                      {t('places.actions.retry')}
-                    </Button>
-                  }
-                >
-                  {t('places.list.holdings_failed')}
-                </Alert>
-              )}
+              {holdingsNotice}
               {adminsNotice}
               {visible.length === 0 && holdings.length === 0 && (
                 <Text

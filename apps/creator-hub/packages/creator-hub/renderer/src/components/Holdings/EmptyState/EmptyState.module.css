@@ -11,16 +11,6 @@
   height: auto;
 }
 
-.inlineLink {
-  color: var(--brand);
-  text-decoration: underline;
-}
-
-.inlineLink:hover {
-  color: #f26276;
-}
-
-.inlineLink:focus-visible,
 .readMore:focus-visible {
   outline: 2px solid var(--palette-info-light);
   outline-offset: 2px;

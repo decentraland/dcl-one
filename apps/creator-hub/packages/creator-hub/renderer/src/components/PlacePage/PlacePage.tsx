@@ -152,9 +152,21 @@ export function PlacePage() {
   const { status, error } = useSelector(state => state.places);
   const place = useSelector(state => selectors.getPlace(state, placeId));
 
+  // A loaded list can predate a publish: a place missing from it is read once more before the page
+  // says it does not exist.
+  const [reread, setReread] = useState<{ id: string; done: boolean } | null>(null);
   useEffect(() => {
-    if (isSignedIn && status === 'idle') dispatch(placesActions.fetchPlaces());
-  }, [isSignedIn, status, dispatch]);
+    if (!isSignedIn) return;
+    if (status === 'idle') {
+      dispatch(placesActions.fetchPlaces());
+    } else if (status === 'succeeded' && !place && reread?.id !== placeId) {
+      setReread({ id: placeId, done: false });
+      const settle = () =>
+        setReread(current => (current?.id === placeId ? { id: placeId, done: true } : current));
+      void dispatch(placesActions.fetchPlaces({ fresh: true })).then(settle, settle);
+    }
+  }, [isSignedIn, status, place, placeId, reread?.id, dispatch]);
+  const rereading = status === 'succeeded' && !(reread?.id === placeId && reread.done);
 
   /** After a stale-scene answer: read the place list again and hand back this place's deployment. */
   const refresh = useCallback(async (): Promise<SceneTarget | null> => {
@@ -185,7 +197,7 @@ export function PlacePage() {
         title={t('places.sign_in')}
       />
     );
-  } else if (!place && (status === 'idle' || status === 'loading')) {
+  } else if (!place && (status === 'idle' || status === 'loading' || rereading)) {
     body = <Loader size={70} />;
   } else if (!place) {
     body = (

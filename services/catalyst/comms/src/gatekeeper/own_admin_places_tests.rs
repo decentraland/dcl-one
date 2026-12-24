@@ -77,6 +77,35 @@ async fn a_creator_tool_lists_only_the_signers_own_active_grants() {
     )
     .await;
     grant(&pool, &retired, &me, &granter, "2026-03-01 10:00:00", false).await;
+    // Still active, on a world scene identity with no active scene: left out.
+    let gone = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO explore.world_scene_place (world_name, identity, entity_id, parcels, active) \
+         VALUES ($1, $2, NULL, ARRAY['5,5'], false)",
+    )
+    .bind(&world)
+    .bind(gone)
+    .execute(&pool)
+    .await
+    .unwrap();
+    grant(
+        &pool,
+        &gone.to_string(),
+        &me,
+        &granter,
+        "2026-03-15 10:00:00",
+        true,
+    )
+    .await;
+    grant(
+        &pool,
+        &Uuid::new_v4().to_string(),
+        &me,
+        &granter,
+        "2026-03-20 10:00:00",
+        true,
+    )
+    .await;
     grant(
         &pool,
         &format!("{n},0"),

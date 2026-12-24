@@ -165,6 +165,47 @@ describe('PlacesPage', () => {
     });
   });
 
+  describe('when the wallet has no published scene and its Worlds and LAND are still read', () => {
+    it('should wait for them before saying it has no places', () => {
+      const store = renderPage([]);
+      const args = { address: '0xdead', places: [], lands: [] };
+      act(() => {
+        store.dispatch(fetchEmptyHoldings.pending('later', args));
+      });
+
+      expect(screen.queryByText('No places yet')).toBeNull();
+    });
+  });
+
+  describe('when the wallet has no published scene and its Worlds and LAND cannot be read', () => {
+    it('should say so beside the empty state, with a way to try again', () => {
+      const store = renderPage([]);
+      const args = { address: '0xdead', places: [], lands: [] };
+      act(() => {
+        store.dispatch(fetchEmptyHoldings.pending('failed', args));
+        store.dispatch(fetchEmptyHoldings.rejected(new Error('names down'), 'failed', args));
+      });
+
+      expect(screen.getByText('No places yet')).toBeTruthy();
+      expect(screen.getByText('Some Worlds and LAND could not be listed.')).toBeTruthy();
+    });
+  });
+
+  describe('when reading the loaded list again fails', () => {
+    it('should keep the list and say it may be out of date', () => {
+      const store = renderPage([GATE]);
+      act(() => {
+        store.dispatch(fetchPlaces.pending('again'));
+        store.dispatch(fetchPlaces.rejected(new Error('down'), 'again'));
+      });
+
+      expect(rowNames()).toEqual(['Gate']);
+      expect(
+        screen.getByText('Your places could not be read again, so this list may be out of date.'),
+      ).toBeTruthy();
+    });
+  });
+
   describe('when the places are loaded', () => {
     it('should list the places by name while no visitors are known', () => {
       renderPage();

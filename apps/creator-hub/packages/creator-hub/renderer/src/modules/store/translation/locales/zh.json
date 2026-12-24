@@ -2071,6 +2071,7 @@
       "open_land": "打开 LAND 页面",
       "holdings_loading": "正在查找尚未发布内容的 World 和 LAND…",
       "holdings_failed": "部分 World 和 LAND 无法列出。",
+      "reread_failed": "无法重新读取你的地点，此列表可能已过时。",
       "admins_failed": "无法列出你担任管理员的地点。"
     },
     "where": {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { MetricsWindow } from '../../../shared/types/place-analytics';
 
@@ -524,6 +524,15 @@ describe('toWeeklyVisitors', () => {
       weekBefore: 100,
       week: Date.parse('2026-12-07T00:00:00Z'),
     });
+  });
+
+  it('should date the week by its calendar day in a zone east or west of UTC', () => {
+    const metrics = weekly([{ period: '2026-12-14', series: 'all', value: 5 }]);
+    for (const zone of ['Europe/Madrid', 'Asia/Tokyo', 'America/Los_Angeles']) {
+      vi.stubEnv('TZ', zone);
+      expect(toWeeklyVisitors(metrics).week).toBe(Date.parse('2026-12-14T00:00:00Z'));
+    }
+    vi.unstubAllEnvs();
   });
 
   it('should answer nothing for a place with no weekly visitors', () => {

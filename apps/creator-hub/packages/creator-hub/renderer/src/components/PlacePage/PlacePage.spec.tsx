@@ -180,10 +180,12 @@ describe('PlacePage', () => {
   });
 
   describe('when the place is not one of the wallet', () => {
-    it('should say it was not found and offer the way back to Places', () => {
+    it('should read the list once more, then say it was not found and offer the way back', async () => {
       renderPage('/places/uuid-unknown');
 
-      expect(screen.getByRole('heading', { name: 'Place not found' })).toBeTruthy();
+      // A loaded list can predate a publish: the page waits for one more read before deciding.
+      expect(screen.queryByRole('heading', { name: 'Place not found' })).toBeNull();
+      expect(await screen.findByRole('heading', { name: 'Place not found' })).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Back to Places' })).toBeTruthy();
     });
   });
@@ -341,7 +343,7 @@ describe('PlacePage', () => {
       await waitFor(() =>
         expect(sceneScreens.put).toHaveBeenCalledWith(
           expect.anything(),
-          { entity: 520, src: 'https://video.example/a.m3u8' },
+          { entity: 520, src: 'https://video.example/a.m3u8', playing: true },
           expect.anything(),
         ),
       );

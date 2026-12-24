@@ -15128,9 +15128,11 @@ with the grants a place removal ended at its `removed_at` on any scene of
 the world). `GET /scene-admin/places` reads one wallet's own active grants,
 newest first and at most 1,000 (`place_id`, `added_by`, `added_at`), on the
 partial index `scene_admins_admin_idx` (`admin_address`, `added_at DESC`
-where `active`), and then the active `explore.world_scene_place` rows
-(`identity`, `world_name`, `entity_id`, `parcels`) whose identity is one of
-those keys, by primary key, so a creator tool can name a world scene's place.
+where `active`), joined by primary key to the active
+`explore.world_scene_place` row (`identity`, `world_name`, `entity_id`,
+`parcels`) of a key shaped like a UUID, so a creator tool can name a world
+scene's place. A UUID key with no active row (a retired identity) is left out
+before the limit.
 Only a creator tool signed in as that wallet asks: a guest session is
 refused, and no request names another wallet. Writes are rare:
 one row for `POST` or `DELETE /scene-admin`, and the place removal cleanup.
@@ -15150,7 +15152,7 @@ Invariants:
   those on the base parcel of a Genesis place when no enabled `explore.place`
   row (`world`, `disabled`, `base_position`) has that base. A retired
   world-scene identity is not bound to a deployment again, so no request
-  reads its grants.
+  of a scene reads its grants, and `GET /scene-admin/places` leaves them out.
 - The release script `schemas/releases/scene-admin-place-keys.sql` moves the
   grants of active deployments (a world scene's active identity, a Genesis
   deployment that is not deleted) from the entity id to the place. Stop all old

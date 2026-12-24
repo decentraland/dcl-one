@@ -229,7 +229,8 @@ export const fetchPlaces = createAsyncThunk(
           !args?.fresh && land.status === 'succeeded'
             ? land.data
             : (await dispatch(fetchLandList({ address })).unwrap()).land;
-        const readNames = () => dispatch(fetchContributableNames({ address })).unwrap();
+        const readNames = () =>
+          dispatch(fetchContributableNames({ address, strict: true })).unwrap();
         return { ...(await collectPlaces(address, lands, readNames)), lands };
       })();
       const current = { address, fresh, joinable: true, read };

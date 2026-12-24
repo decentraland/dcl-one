@@ -246,10 +246,6 @@ export async function readEvents(
   }
 }
 
-/**
- * Follows the scene's new log lines until `signal` aborts. Resolves when the server ends the
- * stream; rejects with the server's reason when it refuses.
- */
 /** The message of the tail's `error` event, `{"error": "..."}`. */
 export function tailErrorReason(data: string) {
   try {
@@ -261,6 +257,10 @@ export function tailErrorReason(data: string) {
   return data;
 }
 
+/**
+ * Follows the scene's new log lines until `signal` aborts. Resolves when the server ends the
+ * stream; rejects with the server's reason when it refuses.
+ */
 export async function tailLogs(
   place: Pick<Place, 'world' | 'base'>,
   filters: Pick<LogQuery, 'level' | 'q'>,

@@ -47,7 +47,10 @@ function contentUrl(place: Pick<Place, 'kind'>) {
 
 async function json(url: string, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`${url} answered ${response.status}`);
+  }
   return response.json();
 }
 
