@@ -303,7 +303,7 @@
   }
   async function run(el){
     var action=el.getAttribute('data-admin-action');
-    if(!action || el.disabled) return;
+    if(!action || (el.matches('button') && el.disabled)) return;
     var confirmMsg=el.getAttribute('data-confirm');
     var out=resultEl(el);
     var body=gather(el);

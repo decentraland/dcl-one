@@ -14163,6 +14163,15 @@ writer commits. Avoid a tight retry loop under sustained write load.
 Once acquired, the lock can briefly queue new purchases while the final
 relay tables and their initial indexes are created and the transaction commits.
 
+Before upgrading a serving database that lacks `credits.grant_receipts`,
+verify that both `economy.relay_requests` and `economy.relay_recovery`
+already exist. If either is missing, install the relay schema in a separate
+committed upgrade first or drain purchases for the combined upgrade.
+Creating a relay table holds the reservation log lock during the subsequent
+ledger lock wait of up to 2.5 seconds and through commit or rollback.
+Each retry can queue purchases again. Existing relay tables require
+no such parent lock.
+
 On existing tables, the migration checks `transactions_user_created_idx`,
 `transactions_free_created_idx`, `relay_recovery_due_idx`,
 `relay_requests_call_idx` and `relay_requests_expiry_idx` after that commit.

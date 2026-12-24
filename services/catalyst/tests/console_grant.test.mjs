@@ -9,32 +9,38 @@ const html = readFileSync('services/catalyst/src/ops/admin/console.html', 'utf8'
 const script = html.slice(html.indexOf('(function(){', html.indexOf('// Operator controls')), html.lastIndexOf('</script>'))
 
 // Each load discards the DOM and script globals, retaining only this tab's storage.
-function load(storage, post, actor = 'operator', confirm = () => true) {
+function load(storage, post, actor = 'operator', confirm = () => true, places = false) {
   const button = { addEventListener(_, fn) { this.click = fn } }
   const discard = { ...button }
   const revoke = {}
   const output = { classList: { add() {}, remove() {} } }
-  const elements = Object.entries({
+  const elements = Object.entries(places ? { place_id: 'fixture', disabled: 'true' } : {
     address: '', amount: '', reason: '', annotation: '', operationId: ''
   }).map(([name, value]) => ({ name, value, select() {} }))
   elements.namedItem = name => elements.find(input => input.name === name)
   const form = {
-    elements, matches: () => true, closest: () => form,
-    getAttribute: name => name === 'data-admin-action' ? '/admin/api/credits/grant' : null,
+    elements, matches: selector => selector === 'form', closest: () => form,
+    getAttribute(name) {
+      if (places && name === 'data-confirm') return 'Record this place decision?'
+      if (name !== 'data-admin-action') return null
+      return places ? '/admin/api/places/place-disable' : '/admin/api/credits/grant'
+    },
     querySelectorAll(name) { return name === 'button[data-admin-action]' ? [revoke] : [] },
     querySelector(name) {
-      if (name === '[data-new-grant-id]') return button
+      if (name === '[data-new-grant-id]') return places ? null : button
       if (name === '[data-discard-grant]') return discard
       return output
     },
     addEventListener(_, fn) { this.submit = () => fn({ preventDefault() {} }) }
   }
+  // HTMLFormElement exposes a named control as a property of the form.
+  if (places) form.disabled = elements.namedItem('disabled')
   button.form = form
   runInNewContext(script, {
     document: {
       getElementById: id => id === 'admin-who' ? { textContent: actor } : null,
       querySelectorAll: selector => {
-        if (selector === '[data-new-grant-id]') return [button]
+        if (selector === '[data-new-grant-id]') return places ? [] : [button]
         return selector === 'form[data-admin-action]' ? [form] : []
       }
     },
@@ -151,4 +157,22 @@ test('a refused retry preserves the pending inputs until the operator confirms r
     assert.equal(input.value, '')
     assert.equal(input.readOnly, false)
   }
+})
+
+test('the Places form submits both values of its control named disabled', async () => {
+  const sent = []
+  const confirmations = []
+  const { form } = load(new Map(), body => {
+    sent.push(body)
+    return { ok: true, json: async () => ({ ok: true }) }
+  }, 'operator', message => {
+    confirmations.push(message)
+    return true
+  }, true)
+  for (const value of ['true', 'false']) {
+    form.disabled.value = value
+    await form.submit()
+  }
+  assert.deepEqual(confirmations, ['Record this place decision?', 'Record this place decision?'])
+  assert.deepEqual(sent, [{ place_id: 'fixture', disabled: 'true' }, { place_id: 'fixture', disabled: 'false' }])
 })
