@@ -57,6 +57,7 @@ fn keyed_zip(x: i32, y: i32, key: u128, fill: u8) -> Vec<u8> {
         version: 1,
         imposters: Default::default(),
         crc: key,
+        degraded: false,
     };
     zips::stored_zip_bytes(&[
         (

@@ -1545,23 +1545,6 @@ CREATE TABLE ops.imposter_bakes (
     CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0),
     CONSTRAINT imposter_bakes_archive_check CHECK (version >= 0 AND key ~ '^[0-9a-f]{32}$')
 );
--- The imposter archives that hold a scene that failed to run or load
--- (`explore::imposters::bake_rows`): its own tiles, and every tile baked from
--- one of them. A bake writes those it made once it has published them, and
--- reads those inside its tile before it starts, so the tiles it builds on them
--- are marked too. A row is never updated; nothing deletes rows yet.
-CREATE TABLE ops.imposter_degraded (
-    version smallint NOT NULL,
-    level smallint NOT NULL,
-    x integer NOT NULL,
-    y integer NOT NULL,
-    key text NOT NULL,
-    recorded_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
-    CONSTRAINT imposter_degraded_pkey PRIMARY KEY (version, level, x, y, key),
-    CONSTRAINT imposter_degraded_version_check CHECK (version >= 1),
-    CONSTRAINT imposter_degraded_level_check CHECK (level BETWEEN 0 AND 5),
-    CONSTRAINT imposter_degraded_key_check CHECK (key ~ '^[0-9a-f]{32}$')
-);
 -- The open rows, in claim order: the claim and the depth counts.
 CREATE INDEX imposter_bakes_claim_idx ON ops.imposter_bakes (rebake, queued_at, level, x, y)
     WHERE status IN ('queued', 'baking');

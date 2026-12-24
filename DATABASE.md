@@ -1738,11 +1738,10 @@ Invariants:
   `failures = 0`. A bake that kept nothing because its
   archives could not be published, or conflict with healthy published ones,
   rests it for the cooldown with `failures` unchanged. A renderer that fails
-  or runs past the timeout has the archives it finished published, and their
-  degraded marks recorded. A timeout that published an archive that was not
+  or runs past the timeout has the archives it finished published. A timeout that published an archive that was not
   there rests the row for the cooldown with `failures` unchanged: the tile
   only needs more time. A renderer that ends well without the archive the row
-  asks for is no success either: what it made is published and marked, and it
+  asks for is no success either: what it made is published, and it
   counts as a failure unless zips of it could not be published. Any other
   failed bake
   adds one to `failures` and rests the row for the cooldown, or for
@@ -1822,36 +1821,6 @@ enqueue fails with a warning, and its misses are answered as before. While it
 holds the sweep's lease, its sweep removes a realm's rows of one tile together,
 so a row of another key queued meanwhile can go with a rested one, and the
 tile's next miss queues it again.
-
-## Degraded imposter archives workload
-
-`ops.imposter_degraded` (`schemas/60_ops.sql`, root-owned; read and written
-only by `explore/src/imposters/bake_rows.rs`) names the imposter archives
-(`version`, `level`, `x`, `y`, `key`) that hold a scene that failed to run or
-load: the scene's own level-0 tiles and every tile baked from one of them. The
-archive itself carries no mark.
-
-Workload (expected, not measured):
-
-- **Writes.** The baker of the row queue, after a bake that published
-  archives, also one that then failed or ran out of time: one
-  `INSERT … SELECT FROM unnest(…) ON CONFLICT DO NOTHING` of the kept archives
-  the renderer names as degraded, none when it names none. A row is never
-  updated. A write that fails is logged and stored as the bake row's error
-  text; the archives stay published, unmarked.
-- **Reads.** The same baker, once per claim, before the bake: the rows of the
-  claim's version inside its tile (`level` at most the tile's, `x` and `y` in
-  its span), by the primary key's prefix (`version`, `level`, `x`). A read that
-  fails gives the claim back to the queue for a poll.
-- **Size.** A failed scene adds a row for each of its parcels and one for each
-  tile above them that is baked, up to level 5. Nothing deletes rows yet; a
-  recovery that bakes a marked archive again will.
-- **Invariant.** A bake is given every recorded archive inside its tile, so a
-  tile it builds on one of them, downloaded or baked, is recorded too.
-- **No foreign key.** An archive is a file of the publications, not a row.
-
-The table arrives through the additive object pass; no reset. A node without
-`IMPOSTERS_DIR` records nothing.
 
 ## Remote content deny lists
 

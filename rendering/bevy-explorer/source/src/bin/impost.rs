@@ -5,8 +5,8 @@
 //! The Catalyst's bake queue runs it for one tile at a time
 //! (`services/catalyst/explore/src/imposters/bake.rs`), with `--expect-key` naming the key a
 //! client asked for: when the realm's scenes there give another, it exits with
-//! [`STALE_KEY_EXIT`] before anything is kept, and `--degraded` naming the archives a scene that
-//! failed is baked into.
+//! [`STALE_KEY_EXIT`] before anything is kept. A tile that holds a scene that failed says so in its
+//! spec.
 //!
 //! Built without the default features, so without the multiplayer transports, beside the scene
 //! host it runs scenes in:
@@ -17,8 +17,6 @@
 //! ```
 
 use std::{path::PathBuf, str::FromStr};
-
-use bevy::platform::collections::HashSet;
 
 use bevy::prelude::*;
 use clap::Parser;
@@ -31,7 +29,7 @@ use common::{
 };
 use dcl_deno_ipc::init_capture_runtime;
 use imposters::{
-    bake_scene::{DegradedImposters, ImposterBakeList},
+    bake_scene::ImposterBakeList,
     imposter_spec::{zip_path, Archive, BAKE_VERSION},
     render::{RetryImposter, SceneImposter},
     DclImposterPlugin,
@@ -80,11 +78,6 @@ struct Args {
     /// Also write the baked tiles here as a store's archives.
     #[arg(long)]
     zip_output: Option<PathBuf>,
-    /// A file of archive names (`VERSION/LEVEL/X,Y.KEY.zip`, one a line) that hold a scene that
-    /// failed: read when it exists, and added to as this bake makes one from a failed scene or a
-    /// listed archive, each before the archive is complete.
-    #[arg(long, value_name = "file")]
-    degraded: Option<PathBuf>,
 }
 
 /// The services a bake must never reach: comms, accounts and the chain, and the feature flags,
@@ -130,21 +123,6 @@ impl FromStr for ExpectedKey {
     }
 }
 
-/// The archives of this build's version named in a `--degraded` file; those of other versions
-/// are left out.
-fn read_degraded(text: &str) -> Result<HashSet<(usize, IVec2, u128)>, String> {
-    let mut archives = HashSet::default();
-    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let archive = Archive::from_path(line)
-            .ok_or_else(|| format!("{line:?} is not VERSION/LEVEL/X,Y.KEY.zip"))?;
-        if archive.version == BAKE_VERSION {
-            let parcel = IVec2::new(archive.x, archive.y);
-            archives.insert((archive.level.into(), parcel, archive.key));
-        }
-    }
-    Ok(archives)
-}
-
 fn parse_parcel(parcel: &str) -> Result<IVec2, String> {
     parcel
         .parse::<IVec2Arg>()
@@ -180,19 +158,6 @@ fn main() -> AppExit {
         eprintln!("impost: {error}");
         return AppExit::error();
     }
-    let degraded = match args.degraded.as_deref().filter(|path| path.exists()) {
-        None => HashSet::default(),
-        Some(path) => match std::fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| read_degraded(&text))
-        {
-            Ok(archives) => archives,
-            Err(error) => {
-                eprintln!("impost: {}: {error}", path.display());
-                return AppExit::error();
-            }
-        },
-    };
     // As the satellite capture does: a confined host that compiles the interpreter before any
     // scene starts, so a runtime that cannot run scenes fails the bake, not each scene.
     if let Err(error) = init_capture_runtime() {
@@ -257,8 +222,7 @@ fn main() -> AppExit {
         download: !args.no_download,
         asked: (args.expect_key.as_ref()).map(|expected| (expected.parcel(), expected.level())),
     });
-    app.insert_resource(DegradedImposters::new(degraded, args.degraded))
-        .insert_resource(ExpectedArchive(expected_archive));
+    app.insert_resource(ExpectedArchive(expected_archive));
     if let Some(expected) = &args.expect_key {
         let last = expected.parcel() + IVec2::splat((1 << expected.level()) - 1);
         app.world_mut()
@@ -378,60 +342,6 @@ mod tests {
                 Archive::new(1, 3, -16, 104, u128::MAX).unwrap()
             ))
         );
-    }
-
-    #[test]
-    fn each_degraded_mark_is_added_to_the_list_at_once() {
-        let list = std::env::temp_dir().join(format!("impost-degraded-{}", std::process::id()));
-        let seed = "v1/0/-8,112.00000000000000000000000000000001.zip\n";
-        std::fs::write(&list, seed).unwrap();
-        let seeded = (0, IVec2::new(-8, 112), 1);
-        let marked = (3, IVec2::new(-16, 104), u128::MAX);
-        let mut degraded = DegradedImposters::new(HashSet::from_iter([seeded]), Some(list.clone()));
-        degraded.mark(seeded.0, seeded.1, seeded.2).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&list).unwrap(),
-            seed,
-            "listed already"
-        );
-        degraded.mark(marked.0, marked.1, marked.2).unwrap();
-        degraded.mark(marked.0, marked.1, marked.2).unwrap();
-        let text = std::fs::read_to_string(&list).unwrap();
-        std::fs::remove_file(&list).unwrap();
-        assert_eq!(
-            text,
-            format!("{seed}v1/3/-16,104.ffffffffffffffffffffffffffffffff.zip\n")
-        );
-        assert_eq!(
-            read_degraded(&text),
-            Ok(HashSet::from_iter([seeded, marked]))
-        );
-    }
-
-    #[test]
-    fn a_mark_that_cannot_be_listed_is_an_error_each_time() {
-        let mut degraded = DegradedImposters::new(HashSet::default(), Some(std::env::temp_dir()));
-        for _ in 0..2 {
-            assert!(degraded.mark(0, IVec2::ZERO, 1).is_err());
-        }
-    }
-
-    #[test]
-    fn a_degraded_list_skips_other_versions_and_refuses_malformed_lines() {
-        assert_eq!(
-            read_degraded("v9/0/0,0.00000000000000000000000000000001.zip\n\n"),
-            Ok(HashSet::default())
-        );
-        for line in [
-            "v1/0/0,0.00000000000000000000000000000001",
-            "v1/0/0,0.zip",
-            "v1/0/0,0.1.zip",
-            "v1/x/0,0.00000000000000000000000000000001.zip",
-            "v1/0/0.00000000000000000000000000000001.zip",
-            "v1/0,0.00000000000000000000000000000001.zip",
-        ] {
-            assert!(read_degraded(line).is_err(), "{line}");
-        }
     }
 
     /// A tile outside the realm ends the run as stale; before the realm loads nothing does.

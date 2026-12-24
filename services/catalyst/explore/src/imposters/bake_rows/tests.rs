@@ -223,27 +223,6 @@ async fn expiry_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     );
 }
 
-/// The degraded archives a bake of a tile reads are those of its version
-/// inside it, its own included, whichever replica recorded them; recording
-/// one twice keeps one.
-async fn degraded_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
-    let tile = ImposterKey::new(1, 2, 8, 4, KEY).unwrap();
-    let own = ImposterKey::new(1, 2, 8, 4, KEY ^ 1).unwrap();
-    let below = ImposterKey::new(1, 0, 11, 7, KEY).unwrap();
-    let beside = ImposterKey::new(1, 0, 12, 4, KEY).unwrap();
-    let above = ImposterKey::new(1, 3, 8, 0, KEY).unwrap();
-    let other_version = ImposterKey::new(2, 0, 9, 5, KEY).unwrap();
-    assert_eq!(b.degraded_within(&tile).await.unwrap(), vec![]);
-    a.record_degraded(&[own, below, beside, above, other_version])
-        .await
-        .unwrap();
-    a.record_degraded(&[below]).await.unwrap();
-    a.record_degraded(&[]).await.unwrap();
-    let mut within = b.degraded_within(&tile).await.unwrap();
-    within.sort_by_key(|archive| archive.tile.level);
-    assert_eq!(within, vec![below, own]);
-}
-
 /// What a row is: an archive, for the realm that asked. A realm's miss of
 /// another key of a tile it has queued replaces that row in its place, and one
 /// of a tile it has baking waits; a failed or rested archive holds back no
@@ -490,8 +469,6 @@ async fn the_memory_rows_keep_the_queue_contracts() {
     let rows = MemoryBakeRows::shared();
     version_contract(&*rows, &*rows).await;
     let rows = MemoryBakeRows::shared();
-    degraded_contract(&*rows, &*rows).await;
-    let rows = MemoryBakeRows::shared();
     queue_contract(&*rows, &*rows).await;
     let rows = MemoryBakeRows::shared();
     expiry_contract(&*rows, &*rows).await;
@@ -555,7 +532,6 @@ async fn the_postgres_rows_keep_the_queue_contracts_across_two_pools() {
         .await
         .unwrap();
     archive_contract(&a, &b).await;
-    degraded_contract(&a, &b).await;
     sqlx::query("DELETE FROM ops.imposter_bakes")
         .execute(&pool)
         .await
@@ -1774,14 +1750,6 @@ impl BakeRows for FlakyRows {
 
     async fn snapshot(&self, max_failures: u32) -> Result<Snapshot> {
         self.rows.snapshot(max_failures).await
-    }
-
-    async fn degraded_within(&self, archive: &ImposterKey) -> Result<Vec<ImposterKey>> {
-        self.rows.degraded_within(archive).await
-    }
-
-    async fn record_degraded(&self, archives: &[ImposterKey]) -> Result<()> {
-        self.rows.record_degraded(archives).await
     }
 }
 

@@ -27,7 +27,9 @@ fn read_spec(bytes: &[u8], spec_member: &str) -> Result<Spec> {
     serde_json::from_slice(&buf).context("reading the spec")
 }
 
-pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
+/// The spec of the archive of `key` in `bytes`, once the archive meets the
+/// contract.
+pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<Spec> {
     let members = key.member_names();
     let archive = zip::ZipArchive::new(Cursor::new(bytes)).context("unreadable zip")?;
     for name in archive.file_names() {
@@ -63,7 +65,7 @@ pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
     if !found.imposters.is_empty() && !held(volume) {
         return Err(anyhow!("missing zip member {volume}"));
     }
-    Ok(())
+    Ok(found)
 }
 
 pub fn stored_zip_bytes(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
@@ -90,8 +92,25 @@ pub fn test_zip_bytes(x: i32, y: i32, key: u128) -> Vec<u8> {
 
 #[cfg(test)]
 pub fn test_zip_bytes_of(version: u16, x: i32, y: i32, key: u128) -> Vec<u8> {
+    test_zip_bytes_with(x, y, test_spec(version, key))
+}
+
+/// The archive of a tile that holds a scene that failed.
+#[cfg(test)]
+pub fn test_degraded_zip_bytes(x: i32, y: i32, key: u128) -> Vec<u8> {
+    let spec = Spec {
+        version: dcl_imposter_tiles::BAKE_VERSION,
+        imposters: Default::default(),
+        crc: key,
+        degraded: true,
+    };
+    test_zip_bytes_with(x, y, serde_json::to_vec(&spec).unwrap())
+}
+
+#[cfg(test)]
+fn test_zip_bytes_with(x: i32, y: i32, spec: Vec<u8>) -> Vec<u8> {
     stored_zip_bytes(&[
-        (format!("{x},{y}-spec.json"), test_spec(version, key)),
+        (format!("{x},{y}-spec.json"), spec),
         (format!("{x},{y}.boimp"), vec![1u8; 64]),
         (format!("{x},{y}-floor.boimp"), vec![2u8; 32]),
     ])
@@ -105,6 +124,7 @@ pub fn test_spec(version: u16, key: u128) -> Vec<u8> {
         version,
         imposters: Default::default(),
         crc: key,
+        degraded: false,
     })
     .unwrap()
 }
@@ -198,6 +218,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 crc: KEY,
+                degraded: false,
             };
             let mut members = vec![(key.spec_member_name(), serde_json::to_vec(&spec).unwrap())];
             members.extend(textures.iter().map(|name| (name.to_string(), vec![1])));

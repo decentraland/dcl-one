@@ -142,6 +142,9 @@ pub struct Spec {
     pub imposters: BTreeMap<String, SpecImposter>,
     /// The tile's key, a bare number of up to 128 bits.
     pub crc: u128,
+    /// Whether the tile holds a scene that failed: one of its own, or of a tile it was baked from.
+    #[serde(default)]
+    pub degraded: bool,
 }
 
 /// One imposter of a [`Spec`], in world units.
@@ -253,12 +256,16 @@ mod tests {
                 },
             )]),
             crc: u128::MAX,
+            degraded: true,
         };
-        let json = r#"{"version":1,"imposters":{"-8,112":{"scale":1.5,"region_min":[-128.0,0.0,-1904.0],"region_max":[0.0,109.25,-1792.0],"overhang":2.5}},"crc":340282366920938463463374607431768211455}"#;
+        let json = r#"{"version":1,"imposters":{"-8,112":{"scale":1.5,"region_min":[-128.0,0.0,-1904.0],"region_max":[0.0,109.25,-1792.0],"overhang":2.5}},"crc":340282366920938463463374607431768211455,"degraded":true}"#;
         assert_eq!(serde_json::to_string(&spec).ok().as_deref(), Some(json));
         assert_eq!(serde_json::from_str(json).ok(), Some(spec));
         let unnamed = serde_json::from_str::<Spec>(r#"{"imposters":{},"crc":7}"#).ok();
-        assert_eq!(unnamed.map(|spec| (spec.version, spec.crc)), Some((0, 7)));
+        assert_eq!(
+            unnamed.map(|spec| (spec.version, spec.crc, spec.degraded)),
+            Some((0, 7, false))
+        );
     }
 
     const KEY: u128 = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;

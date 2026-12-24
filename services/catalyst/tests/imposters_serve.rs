@@ -34,6 +34,7 @@ fn archive_bytes(key: &ImposterKey, fill: u8) -> Vec<u8> {
         version: key.version,
         imposters: Default::default(),
         crc: key.key,
+        degraded: false,
     };
     zips::stored_zip_bytes(&[
         (

@@ -770,7 +770,7 @@ async fn prefer_published(
 /// carries the key's spec member, and the spec names the key and its bake
 /// version.
 pub(crate) fn verify_archive(bytes: &[u8], key: &ImposterKey) -> anyhow::Result<()> {
-    zips::verify_zip(bytes, key)
+    zips::verify_zip(bytes, key).map(drop)
 }
 
 /// The archive published under `key`, if any, verified against it (a

@@ -40,8 +40,8 @@
 //! key of the tile is another row, which neither holds back. A bake
 //! that kept nothing because its archives could not be published, or
 //! conflict with healthy ones, rests without counting. A renderer that fails
-//! or outlives the timeout has the archives it finished published, with their
-//! degraded marks; it counts as a failure unless it timed out having placed
+//! or outlives the timeout has the archives it finished published;
+//! it counts as a failure unless it timed out having placed
 //! an archive that was not there. So has one that ends without the archive it
 //! was asked for, which counts unless the publications refused zips of it. A realm that is not
 //! ready gives the tile back uncounted, and so does a lost lease or a
@@ -58,7 +58,7 @@ use tokio_util::sync::CancellationToken;
 use dcl_imposter_tiles::BAKE_VERSION;
 
 use crate::imposters::bake::{
-    self, BakeConfig, BakeConflict, BakeTarget, Baked, PublishUnavailable, StaleKey, Unfinished,
+    self, BakeConfig, BakeConflict, BakeTarget, PublishUnavailable, StaleKey, Unfinished,
 };
 use crate::imposters::key::{ImposterKey, TileKey};
 use crate::jobs::{Fence, Jobs, file_maintenance::FileMaintenance};
@@ -264,12 +264,6 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept>;
     /// The open rows of every realm and the archives refused at `max_failures`.
     async fn snapshot(&self, max_failures: u32) -> Result<Snapshot>;
-    /// The archives of `archive`'s version inside its tile (its own and those
-    /// below it) recorded as holding a scene that failed.
-    async fn degraded_within(&self, archive: &ImposterKey) -> Result<Vec<ImposterKey>>;
-    /// Records `archives` as holding a scene that failed; one recorded
-    /// before stays as it was.
-    async fn record_degraded(&self, archives: &[ImposterKey]) -> Result<()>;
 }
 
 /// The production queue: `ops.imposter_bakes`.
@@ -725,58 +719,6 @@ impl BakeRows for PgBakeRows {
         }
         Ok(snapshot)
     }
-
-    async fn degraded_within(&self, archive: &ImposterKey) -> Result<Vec<ImposterKey>> {
-        let tile = archive.tile;
-        let extent = 1i32 << tile.level;
-        let rows: Vec<(i16, i32, i32, String)> = sqlx::query_as(
-            "SELECT level, x, y, key FROM ops.imposter_degraded \
-              WHERE version = $1 AND level <= $2 \
-                AND x >= $3 AND x < $4 AND y >= $5 AND y < $6",
-        )
-        .bind(version_of(archive))
-        .bind(level_of(&tile))
-        .bind(tile.x)
-        .bind(tile.x.saturating_add(extent))
-        .bind(tile.y)
-        .bind(tile.y.saturating_add(extent))
-        .fetch_all(&self.pool)
-        .await
-        .context("reading the degraded imposter archives")?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(level, x, y, key)| {
-                let tile = stored_tile(level, x, y).ok()?;
-                stored_archive(version_of(archive), tile, &key).ok()
-            })
-            .collect())
-    }
-
-    async fn record_degraded(&self, archives: &[ImposterKey]) -> Result<()> {
-        if archives.is_empty() {
-            return Ok(());
-        }
-        let versions: Vec<i16> = archives.iter().map(version_of).collect();
-        let levels: Vec<i16> = archives.iter().map(|a| level_of(&a.tile)).collect();
-        let xs: Vec<i32> = archives.iter().map(|a| a.tile.x).collect();
-        let ys: Vec<i32> = archives.iter().map(|a| a.tile.y).collect();
-        let keys: Vec<String> = archives.iter().map(ImposterKey::hex).collect();
-        sqlx::query(
-            "INSERT INTO ops.imposter_degraded (version, level, x, y, key) \
-             SELECT * FROM unnest($1::smallint[], $2::smallint[], $3::integer[], \
-                                  $4::integer[], $5::text[]) \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(versions)
-        .bind(levels)
-        .bind(xs)
-        .bind(ys)
-        .bind(keys)
-        .execute(&self.pool)
-        .await
-        .context("recording the degraded imposter archives")?;
-        Ok(())
-    }
 }
 
 /// One class's guards on a replica: a flood of rebake asks spends none of
@@ -1123,7 +1065,6 @@ impl RowBakes {
             };
             let archive = claim.archive;
             let tile = archive.tile;
-            let degraded = self.rows.degraded_within(&archive).await;
             let end = if target.holds(&archive).await {
                 // Baked meanwhile, under a tile above or by an earlier claim.
                 tracing::info!(archive = %archive.rel(), "bake not run, archive already published");
@@ -1132,22 +1073,17 @@ impl RowBakes {
                     rest: Duration::ZERO,
                     error: None,
                 }
-            } else if let Err(e) = &degraded {
-                tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake deferred, degraded archives unread");
-                End::Release(self.policy.poll)
             } else if let Err(reason) = bake::realm_ready(&self.http, &claim.realm).await {
                 tracing::info!(tile = %tile.label(), %reason, "bake deferred, realm not ready");
                 End::Release(self.policy.realm_retry)
             } else {
-                let seed = degraded.as_deref().unwrap_or_default();
-                match bake::run_bake(cfg, target, &claim.realm, archive, seed, &cancel).await {
+                match bake::run_bake(cfg, target, &claim.realm, archive, &cancel).await {
                     Ok(baked) => {
-                        tracing::info!(archive = %archive.rel(), count = baked.kept, degraded = baked.degraded.len(), "bake harvested");
-                        let error = self.record_degraded(&archive, &baked).await;
+                        tracing::info!(archive = %archive.rel(), count = baked.kept, degraded = baked.degraded, "bake harvested");
                         End::Rest {
                             failures: 0,
                             rest: self.policy.cooldown,
-                            error,
+                            error: None,
                         }
                     }
                     Err(e) if e.is::<bake::Cancelled>() => End::Release(Duration::ZERO),
@@ -1178,15 +1114,9 @@ impl RowBakes {
                         }
                     }
                     Err(e) => {
-                        let mut error = format!("{e:#}");
+                        let error = format!("{e:#}");
                         tracing::warn!(tile = %tile.label(), %error, "bake failed");
                         let unfinished = e.downcast_ref::<Unfinished>();
-                        if let Some(unfinished) = unfinished
-                            && let Some(unrecorded) =
-                                self.record_degraded(&archive, &unfinished.baked).await
-                        {
-                            error = format!("{error}; {unrecorded}");
-                        }
                         // The next bake of a tile that only needs more time
                         // goes on from what this one published.
                         let (failures, rest) = if unfinished.is_some_and(Unfinished::uncounted) {
@@ -1207,17 +1137,6 @@ impl RowBakes {
                 return;
             }
         }
-    }
-
-    /// Records the degraded archives a bake published, and answers why it
-    /// could not: they are published either way, only their mark is lost.
-    async fn record_degraded(&self, archive: &ImposterKey, baked: &Baked) -> Option<String> {
-        let error = format!(
-            "{:#}",
-            self.rows.record_degraded(&baked.degraded).await.err()?
-        );
-        tracing::warn!(archive = %archive.rel(), %error, "the bake's degraded archives were not recorded");
-        Some(error)
     }
 
     /// Writes how the claimed bake ended, again every poll while the write
@@ -1323,8 +1242,6 @@ mod memory {
         pub(crate) reads: AtomicUsize,
         /// How far this table's clock runs ahead of the process's.
         ahead: parking_lot::Mutex<Duration>,
-        /// `ops.imposter_degraded`.
-        pub(crate) degraded: parking_lot::Mutex<std::collections::HashSet<ImposterKey>>,
     }
 
     impl MemoryBakeRows {
@@ -1605,23 +1522,6 @@ mod memory {
                 }
             }
             Ok(snapshot)
-        }
-
-        async fn degraded_within(&self, archive: &ImposterKey) -> Result<Vec<ImposterKey>> {
-            self.up()?;
-            Ok(self
-                .degraded
-                .lock()
-                .iter()
-                .filter(|d| d.version == archive.version && archive.tile.covers(&d.tile))
-                .copied()
-                .collect())
-        }
-
-        async fn record_degraded(&self, archives: &[ImposterKey]) -> Result<()> {
-            self.up()?;
-            self.degraded.lock().extend(archives.iter().copied());
-            Ok(())
         }
     }
 }

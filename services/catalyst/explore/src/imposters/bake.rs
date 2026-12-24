@@ -866,7 +866,7 @@ impl BakeQueue {
             } else if let Err(reason) = realm_ready(&self.http, &realm).await {
                 tracing::info!(tile = %tile.label(), %reason, "bake deferred, realm not ready");
             } else {
-                match run_bake(&self.cfg, &self.target, &realm, archive, &[], &cancel).await {
+                match run_bake(&self.cfg, &self.target, &realm, archive, &cancel).await {
                     Err(e) if e.is::<Cancelled>() => {
                         self.requeue(&archive, &wanted, &claim);
                         return;
@@ -875,8 +875,7 @@ impl BakeQueue {
                         tracing::info!(archive = %archive.rel(), "bake skipped, the realm's scenes give the tile another key");
                     }
                     Ok(baked) => {
-                        // No table to record them in without publications.
-                        tracing::info!(tile = %tile.label(), count = baked.kept, degraded = baked.degraded.len(), "bake harvested");
+                        tracing::info!(tile = %tile.label(), count = baked.kept, degraded = baked.degraded, "bake harvested");
                         self.quarantine.record_success(&archive);
                         self.record_baked(archive);
                     }
@@ -951,20 +950,9 @@ pub fn bake_args(
         "4".to_string(),
         "--zip-output".to_string(),
         staging.display().to_string(),
-        "--degraded".to_string(),
-        staging.join(DEGRADED_FILE).display().to_string(),
     ]);
     args
 }
-
-/// The file in a bake's staging that names the archives holding a scene that
-/// failed: those inside the tile recorded before, then each the bake makes,
-/// added before that archive is complete (impost's `--degraded`).
-const DEGRADED_FILE: &str = "degraded.txt";
-
-/// The most a degraded list may hold: a name for each of
-/// [`HARVEST_MAX_ENTRIES`] archives, with room to spare.
-const DEGRADED_FILE_MAX_BYTES: usize = 1 << 20;
 
 /// A bake's kept archives, and those of them that hold a scene that failed.
 #[derive(Debug, Default)]
@@ -972,7 +960,7 @@ pub struct Baked {
     pub kept: usize,
     /// Those of `kept` that were not there before.
     pub placed: usize,
-    pub degraded: Vec<ImposterKey>,
+    pub degraded: usize,
 }
 
 impl From<Harvested> for Baked {
@@ -998,7 +986,6 @@ pub async fn run_bake(
     target: &BakeTarget,
     server: &str,
     archive: ImposterKey,
-    degraded: &[ImposterKey],
     cancel: &CancellationToken,
 ) -> Result<Baked> {
     let tile = archive.tile;
@@ -1014,11 +1001,6 @@ pub async fn run_bake(
     };
     let staging_dir = staging.path.clone();
     let staging_path = staging_dir.as_path();
-    let seed: String = degraded.iter().map(|d| d.rel() + "\n").collect();
-    if let Err(e) = tokio::fs::write(staging_path.join(DEGRADED_FILE), seed).await {
-        staging.discard().await;
-        return Err(e).context("writing the bake's degraded archives");
-    }
 
     let mut argv: Vec<String> = cfg.wrapper.split_whitespace().map(String::from).collect();
     argv.push(cfg.bin.clone());
@@ -1200,26 +1182,8 @@ pub(crate) struct Harvested {
     pub conflicted: usize,
     /// Staged entries refused: a link, no regular file, too large.
     pub refused: usize,
-    /// The kept archives the renderer names as holding a scene that failed.
-    pub degraded: Vec<ImposterKey>,
-}
-
-/// The archives a renderer's degraded list names, in this list's order; a
-/// line that names none is skipped.
-fn read_degraded(staging: &Path) -> Vec<ImposterKey> {
-    let path = staging.join(DEGRADED_FILE);
-    let bytes = match read_staged(&path, DEGRADED_FILE_MAX_BYTES) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, "the bake's degraded list is unreadable; its archives are not marked");
-            return Vec::new();
-        }
-    };
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .filter_map(|line| dcl_imposter_tiles::Archive::from_path(line.trim()))
-        .map(ImposterKey::from)
-        .collect()
+    /// Those of `kept` whose spec says they hold a scene that failed.
+    pub degraded: usize,
 }
 
 /// Directory entries one harvest walks at most, across its version and level
@@ -1296,7 +1260,6 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
     let Ok(versions) = std::fs::read_dir(&imposters) else {
         return Ok(harvested);
     };
-    let mut kept = std::collections::HashSet::new();
     'walk: for version in versions.flatten() {
         walked += 1;
         if walked > HARVEST_MAX_ENTRIES {
@@ -1338,10 +1301,13 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                         continue;
                     }
                 };
-                if let Err(e) = super::verify_archive(&bytes, &key) {
-                    tracing::warn!(file = %name, error = %format!("{e:#}"), "harvest zip failed verification");
-                    continue;
-                }
+                let degraded = match super::zips::verify_zip(&bytes, &key) {
+                    Ok(spec) => spec.degraded,
+                    Err(e) => {
+                        tracing::warn!(file = %name, error = %format!("{e:#}"), "harvest zip failed verification");
+                        continue;
+                    }
+                };
                 let rel = key.rel();
                 if let Some(published) = &target.published {
                     // Harvest runs on a blocking thread of the runtime.
@@ -1366,7 +1332,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                         Ok(outcome @ (Outcome::Placed | Outcome::Kept)) => {
                             harvested.kept += 1;
                             harvested.placed += usize::from(outcome == Outcome::Placed);
-                            kept.insert(key);
+                            harvested.degraded += usize::from(degraded);
                         }
                         Ok(Outcome::Conflict(_)) => harvested.conflicted += 1,
                         Err(e) => {
@@ -1381,7 +1347,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                     store.land_blocking(&rel, &bytes)?;
                     harvested.kept += 1;
                     harvested.placed += usize::from(!held);
-                    kept.insert(key);
+                    harvested.degraded += usize::from(degraded);
                 }
             }
         }
@@ -1397,12 +1363,6 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
             refused = harvested.refused,
             "staged bake output refused (the first ones logged)"
         );
-    }
-    if !kept.is_empty() {
-        harvested.degraded = read_degraded(staging)
-            .into_iter()
-            .filter(|archive| kept.contains(archive))
-            .collect();
     }
     Ok(harvested)
 }
@@ -1452,7 +1412,7 @@ mod tests {
         tile: TileKey,
         cancel: &CancellationToken,
     ) -> Result<usize> {
-        run_bake(cfg, target, TEST_REALM, asked(tile), &[], cancel)
+        run_bake(cfg, target, TEST_REALM, asked(tile), cancel)
             .await
             .map(|baked| baked.kept)
     }
@@ -1507,8 +1467,6 @@ mod tests {
                 "4",
                 "--zip-output",
                 "/s/j1",
-                "--degraded",
-                "/s/j1/degraded.txt"
             ]
         );
     }
@@ -1613,7 +1571,7 @@ mod tests {
         std::fs::create_dir_all(&fixtures).unwrap();
         std::fs::write(
             fixtures.join("2,4.00000000000003090000000000000309.zip"),
-            zips::test_zip_bytes(2, 4, k(777)),
+            zips::test_degraded_zip_bytes(2, 4, k(777)),
         )
         .unwrap();
         std::fs::write(
@@ -1621,10 +1579,8 @@ mod tests {
             zips::test_zip_bytes(3, 5, k(999)),
         )
         .unwrap();
-        // 2,4 holds a scene that failed: its archive joins the degraded list,
-        // which is first kept as the bake was given it.
         let body = format!(
-            "out=\"\"\ndeg=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  if [ \"$1\" = \"--degraded\" ]; then deg=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/v1/0\"\ncp '{f}/2,4.00000000000003090000000000000309.zip' \"$out/imposters/v1/0/\"\ncp '{f}/3,5.00000000000003e700000000000003e7.zip' \"$out/imposters/v1/0/\"\nif [ -n \"$deg\" ]; then cp \"$deg\" '{f}/given-degraded.txt'; echo 'v1/0/2,4.00000000000003090000000000000309.zip' >> \"$deg\"; fi",
+            "out=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/v1/0\"\ncp '{f}/2,4.00000000000003090000000000000309.zip' \"$out/imposters/v1/0/\"\ncp '{f}/3,5.00000000000003e700000000000003e7.zip' \"$out/imposters/v1/0/\"",
             f = fixtures.display()
         );
         write_script(&dir.0, "fake-impost.sh", &body)
@@ -1763,42 +1719,28 @@ mod tests {
         ran()
     }
 
-    /// A bake is given the degraded archives inside its tile, and those it
-    /// made that it names as degraded are recorded once published; the ones
-    /// it was given and did not make stay as they were.
+    /// A bake counts the archives it kept whose spec says degraded.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_bake_reads_and_records_its_degraded_archives() {
-        let dir = tempdir("bake-worker-degraded");
-        let shared = dir.0.join("shared");
-        std::fs::create_dir_all(&shared).unwrap();
-        let published = PublishedStore::open(
-            shared,
-            crate::publication::IMPOSTERS,
-            crate::publication::MemoryLedger::shared(),
+    async fn a_bake_counts_its_degraded_archives() {
+        let dir = tempdir("bake-degraded");
+        let cfg = test_cfg(&shared_bake_script(&dir));
+        let target = BakeTarget::legacy(store(&dir));
+        let archive = asked(TileKey::new(0, 2, 4).unwrap());
+        let baked = run_bake(
+            &cfg,
+            &target,
+            TEST_REALM,
+            archive,
+            &CancellationToken::new(),
         )
+        .await
         .unwrap();
-        let rows = MemoryBakeRows::shared();
-        let realm = ready_realm().await;
-        let tile = TileKey::new(0, 2, 4).unwrap();
-        let inside = ImposterKey::new(1, 0, 2, 4, k(5)).unwrap();
-        let outside = ImposterKey::new(1, 0, 9, 9, k(5)).unwrap();
-        rows.record_degraded(&[inside, outside]).await.unwrap();
-        let runs =
-            bake_through_the_worker(&dir, published, rows.clone(), &realm, asked(tile)).await;
-        assert_eq!(runs, 1);
-        assert_eq!(
-            std::fs::read_to_string(dir.0.join("fixtures/given-degraded.txt")).unwrap(),
-            format!("{}\n", inside.rel())
-        );
-        assert_eq!(
-            *rows.degraded.lock(),
-            std::collections::HashSet::from([inside, outside, asked(tile)])
-        );
+        assert_eq!((baked.kept, baked.degraded), (2, 1));
     }
 
     /// A renderer that ends well without the archive it was asked for has the
-    /// ones it made published and marked, and counts as a failure: a success
+    /// ones it made published, and counts as a failure: a success
     /// would reset the count, and the tile would be baked for nothing for ever.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1822,10 +1764,6 @@ mod tests {
         assert_eq!(runs, 1);
         assert_eq!(rows.row(&above), Some((1, 1)), "a failure");
         assert!(published.present(&made.rel()).await, "kept all the same");
-        assert_eq!(
-            *rows.degraded.lock(),
-            std::collections::HashSet::from([made])
-        );
     }
 
     /// A bake the ledger could not record is not the tile's failure, but the
@@ -2046,7 +1984,7 @@ mod tests {
     fn unfinished_bake_script(dir: &TempDir, crash: &Path) -> String {
         let fixtures = dir.0.join("fixtures");
         std::fs::create_dir_all(&fixtures).unwrap();
-        let finished = zips::test_zip_bytes(2, 4, k(777));
+        let finished = zips::test_degraded_zip_bytes(2, 4, k(777));
         let name = |x: i32, y: i32, key: u128| format!("{x},{y}.{key:032x}.zip");
         let no_spec = [("2,4-floor.boimp".to_string(), vec![2u8; 32])];
         for (file, bytes) in [
@@ -2063,11 +2001,9 @@ mod tests {
         let body = format!(
             r#"while [ $# -gt 0 ]; do
   if [ "$1" = "--zip-output" ]; then out="$2"; fi
-  if [ "$1" = "--degraded" ]; then deg="$2"; fi
   shift
 done
 mkdir -p "$out/imposters/v1/0" "$out/imposters/v1/1"
-echo 'v1/0/{done}' >> "$deg"
 cp '{f}/{done}' '{f}/{cut}' "$out/imposters/v1/0/"
 cp '{f}/parent-{done}' "$out/imposters/v1/1/{done}"
 if [ ! -f '{crash}' ]; then exec sleep 60; fi
@@ -2083,7 +2019,7 @@ exit 1"#,
     }
 
     /// A bake that runs out of time or fails publishes the archives it had
-    /// finished, with their degraded marks, and none it had not. A timeout
+    /// finished, and none it had not. A timeout
     /// counts as a failure only when it published nothing new; a renderer
     /// that fails always does.
     #[cfg(unix)]
@@ -2145,10 +2081,6 @@ exit 1"#,
             assert!(!published.present(&cut.rel()).await, "cut short");
             assert!(!published.present(&asked(tile).rel()).await, "no spec");
             assert_eq!(published.present(&late.rel()).await, crashes);
-            assert_eq!(
-                *rows.degraded.lock(),
-                std::collections::HashSet::from([finished])
-            );
         }
         cancel.cancel();
         worker.await.unwrap();
@@ -2399,7 +2331,7 @@ exit 1"#,
         assert_eq!(ran(), 2, "one render per holder");
         assert_eq!(
             std::fs::read(&archive).unwrap(),
-            zips::test_zip_bytes(2, 4, k(777))
+            zips::test_degraded_zip_bytes(2, 4, k(777))
         );
         assert_eq!(rows.row(&asked(tile)).unwrap().0, 0);
         assert_eq!(staged_bakes(&workspace), 0);
@@ -2469,11 +2401,14 @@ exit 1"#,
                 .queued(),
             "recorded as baked: the tile rests"
         );
-        for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
+        for (x, y, crc, baked) in [
+            (2, 4, 777, zips::test_degraded_zip_bytes(2, 4, k(777))),
+            (3, 5, 999, zips::test_zip_bytes(3, 5, k(999))),
+        ] {
             let key = crate::imposters::key::ImposterKey::new(1, 0, x, y, k(crc)).unwrap();
             assert_eq!(
                 std::fs::read(published.path(&key.rel()).unwrap()).unwrap(),
-                zips::test_zip_bytes(x, y, k(crc))
+                baked
             );
         }
         assert_eq!(staged_bakes(&workspace), 0);
@@ -2544,7 +2479,7 @@ exit 1"#,
                 unpublished: 0,
                 conflicted: 0,
                 refused: 0,
-                degraded: Vec::new(),
+                degraded: 0,
             }
         );
         for (version, x) in [(1, 2), (2, 3)] {
@@ -2655,7 +2590,7 @@ exit 1"#,
                 unpublished: 0,
                 conflicted: 0,
                 refused: 7,
-                degraded: Vec::new(),
+                degraded: 0,
             }
         );
         let files: Vec<_> = std::fs::read_dir(shared.join("v1/0"))

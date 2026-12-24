@@ -558,6 +558,8 @@ pub struct ImposterManagerData {
 pub struct SpecStateReady {
     pub imposter_data: Option<(ImposterSpec, PathBuf)>,
     pub floor_data: Option<PathBuf>,
+    /// [`BakedScene::degraded`].
+    pub degraded: bool,
 }
 
 #[derive(PartialEq, Debug)]
@@ -672,6 +674,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                     ImposterSpecState::Ready(SpecStateReady {
                         imposter_data,
                         floor_data,
+                        degraded: baked_scene.degraded,
                     })
                 }
             }
@@ -690,6 +693,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 return ImposterSpecState::Ready(SpecStateReady {
                     imposter_data: None,
                     floor_data: None,
+                    degraded: false,
                 });
             }
 

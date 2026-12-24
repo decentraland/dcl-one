@@ -76,11 +76,9 @@ and spellings that said which directory a request read.
   loads or never gets ready, or whose models or shaders are not all ready to
   draw when its picture is taken, is baked with what it had, and the tile is
   published. The archives holding it, its own tiles and every tile baked from
-  one of them, are rows of `ops.imposter_degraded`, not part of the archive.
-  A bake is given those inside its tile (`impost --degraded`), so a tile it
-  builds on a downloaded one is marked too, and records the ones it made once
-  they are published. The renderer lists each before its archive is complete,
-  so a bake stopped at any moment leaves none unlisted.
+  one of them, say so in their spec (`degraded`), so the mark goes wherever
+  the archive does: a tile built on a downloaded one is marked too. No table
+  lists them; a recovery finds them by reading the published specs.
 - **A bake that does not finish keeps what it finished.** When the renderer
   fails or runs past the timeout, the archives it completed are published.
   An archive gets its spec last and is refused without one, so a partial one

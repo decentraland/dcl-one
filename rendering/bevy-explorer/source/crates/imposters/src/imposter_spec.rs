@@ -41,6 +41,10 @@ pub struct BakedScene {
     pub imposters: HashMap<IVec2, ImposterSpec>,
     /// The tile's key (`ScenePointers::crc`).
     pub crc: u128,
+    /// A scene of the tile, or of one it was baked from, failed (it broke, never loaded or never
+    /// got ready, one of its models or textures failed to load, or a camera was made to bake
+    /// before all it sees could be drawn): what it had is baked.
+    pub degraded: bool,
 }
 
 impl From<BakedScene> for Spec {
@@ -61,6 +65,7 @@ impl From<BakedScene> for Spec {
                 })
                 .collect(),
             crc: scene.crc,
+            degraded: scene.degraded,
         }
     }
 }
@@ -88,6 +93,7 @@ impl TryFrom<Spec> for BakedScene {
             version: spec.version,
             imposters,
             crc: spec.crc,
+            degraded: spec.degraded,
         })
     }
 }
@@ -98,6 +104,7 @@ impl Default for BakedScene {
             version: BAKE_VERSION,
             imposters: Default::default(),
             crc: 0,
+            degraded: false,
         }
     }
 }
@@ -156,24 +163,21 @@ pub(crate) fn floor_path(
     path
 }
 
-/// An archive's name in a store, below its root's `imposters/`.
-pub(crate) fn archive_name(level: usize, parcel: IVec2, crc: u128) -> String {
-    Archive {
-        version: BAKE_VERSION,
-        level: level as u8,
-        x: parcel.x,
-        y: parcel.y,
-        key: crc,
-    }
-    .path()
-}
-
 /// Where a store keeps a tile's archive. The key names the tile's scenes, so every realm with
 /// those scenes there shares it; the unpacked cache has no key in its names and stays per realm.
 pub fn zip_path(root: Option<&Path>, parcel: IVec2, level: usize, crc: Option<u128>) -> PathBuf {
     let mut path = root.map(ToOwned::to_owned).unwrap_or_default();
     path.push("imposters");
-    path.push(archive_name(level, parcel, crc.unwrap()));
+    path.push(
+        Archive {
+            version: BAKE_VERSION,
+            level: level as u8,
+            x: parcel.x,
+            y: parcel.y,
+            key: crc.unwrap(),
+        }
+        .path(),
+    );
     path
 }
 
@@ -386,16 +390,17 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_keeps_a_whole_128_bit_key() {
-        let spec = BakedScene {
-            crc: u128::MAX,
-            ..default()
-        };
-        let json = serde_json::to_string(&spec).unwrap();
-        assert_eq!(
-            serde_json::from_str::<BakedScene>(&json).unwrap().crc,
-            u128::MAX
-        );
+    fn a_spec_keeps_a_whole_128_bit_key_and_its_degraded_mark() {
+        for degraded in [false, true] {
+            let spec = BakedScene {
+                crc: u128::MAX,
+                degraded,
+                ..default()
+            };
+            let json = serde_json::to_string(&spec).unwrap();
+            let read = serde_json::from_str::<BakedScene>(&json).unwrap();
+            assert_eq!((read.crc, read.degraded), (u128::MAX, degraded));
+        }
     }
 
     #[test]
