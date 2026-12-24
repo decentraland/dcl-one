@@ -34,7 +34,7 @@ import { SendRefusedError } from "../../market/ethereum/sender";
 import { liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
-import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
@@ -134,7 +134,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateOpen();
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const overCeiling = amount !== null && amount > OFFERS_CEILING;
   // The permission is read again on the press, so a read that fails under the review doesn't hold it back.
   const ready = amount !== null && !overCeiling && !invalidDate && estate.ready && approval.data !== undefined;
@@ -181,8 +181,13 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     try {
       const mayMove = await standing(seller!);
       if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
+      if (mayMove) qc.setQueryData(approvalKey, true);
+      // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!dateAfterToday(expiresAt, now())) {
+        setStage({ kind: "form" });
+        return false;
+      }
       if (!mayMove) return true;
-      qc.setQueryData(approvalKey, true);
       setStage({ kind: "review" });
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });
@@ -202,6 +207,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   }
 
   async function list() {
+    if (stage.kind === "review" && !dateAfterToday(expiresAt, now())) return setStage({ kind: "form" });
     if (!provider || !seller || !ready || amount === null || busy || block) return;
     // Held to its date and to the switch from here to each time it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());
@@ -369,7 +375,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready}>
+            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready && !invalidDate}>
               {fitsManaAction(label) ? <ShopManaAction action="Sell for" amount={label} network={network} /> : "Put up for sale"}
             </DialogButton>
           </DialogCtas>

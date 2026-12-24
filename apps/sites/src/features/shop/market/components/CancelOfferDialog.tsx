@@ -31,9 +31,10 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { onChainTrade, type Trade } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { bidPrice, cancelBid, isBidExpired, isBidTrade, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
+import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OFFER_UNCONFIRMED_TEXT, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
+import { USD_OFFER_TEXT, usdPrice } from "./AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useSignsInApp } from "./kit";
 import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
@@ -45,7 +46,8 @@ type Phase =
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
   | { kind: "unknown"; wait?: string }
-  | { kind: "error"; message: ReactNode; retry: boolean; closeLabel?: string }
+  /** `headline`: what is known of the offer, when the failure can't say that it is still there. */
+  | { kind: "error"; headline?: string; message: ReactNode; retry: boolean; closeLabel?: string }
   | { kind: "done"; txHash: string };
 
 /**
@@ -92,24 +94,32 @@ function usePreparedCancel(on: boolean, bid: Bid, account: string | null, again:
   return prepared;
 }
 
+const NOT_CANCELLED = "Your offer wasn't cancelled.";
+/** An earlier cancellation, from before a reload, may have gone out, or the offer may be taken: it doesn't say that the offer stands. */
+const COULD_NOT_CANCEL = "We couldn't cancel this offer.";
+
 /** How a cancellation that threw ended. `web3`: the wallet can send it itself. */
 function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  /** Nothing is left to try: the only way on is to close. */
+  const over = (headline: string, message: string, closeLabel = "Close"): Phase => ({ kind: "error", retry: false, headline, message, closeLabel });
   const throttle = relayThrottleText(error);
   if (throttle) return { kind: "error", retry: true, message: throttle };
   // Paying for a call the network would reject would lose the fee.
   if (error instanceof MetaTransactionError && relayRejectsCall(error))
-    return { kind: "error", retry: false, closeLabel: "Close", message: "The relay rejected the request, so nothing was sent." };
+    return over(COULD_NOT_CANCEL, "The relay rejected the request, so nothing was sent. Your offer may have been accepted or cancelled already.");
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
-  if (error instanceof OfferMismatchError || error instanceof OfferClosedError) return { kind: "error", retry: false, message: error.message };
+  if (error instanceof OfferClosedError) return over("This offer isn't open any more.", "There's nothing left to cancel.");
+  // Closing it reads the offers again.
+  if (error instanceof OfferMismatchError) return over("We couldn't check this offer.", OFFER_UNCONFIRMED_TEXT, "Refresh");
   const failed = (message: string): Phase => ({ kind: "error", retry: true, message });
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Cancelling with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
   // What a contract rejects is most often an offer already taken or cancelled: paying for another try would lose the fee.
-  if (isTxReverted(error)) return { kind: "error", retry: false, message: "The network rejected it. Your offer may have been accepted or cancelled already." };
-  return failed(friendlyError(error, "We couldn't cancel it. Try again in a moment."));
+  if (isTxReverted(error)) return over(COULD_NOT_CANCEL, "The network rejected it. Your offer may have been accepted or cancelled already.");
+  return { kind: "error", retry: true, headline: COULD_NOT_CANCEL, message: friendlyError(error, "Try again in a moment.") };
 }
 
 /** `managed`: an email account's in-app signer signs it, and sends nothing itself. */
@@ -133,6 +143,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   const signer = useSignerBlock({ what: "Cancelling an offer", managed, sendsOn: pays ? (bid.chainId as ChainId) : null });
   const block: Block | null = account && moved ? { text: "This account isn't the one that made the offer." } : signer;
   const price = bidPrice(bid);
+  const usd = bidUsd(bid);
   const network = chainLabel(bid.chainId);
   const named = <TokenNameText token={asset} />;
   const busy = phase.kind === "working";
@@ -232,7 +243,8 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     unknown: "We couldn't tell whether the cancellation went out.",
     done: "Your offer was cancelled.",
   };
-  const row = <TokenAsset token={asset} price={price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
+  const row = <TokenAsset token={asset} price={usd !== null ? usdPrice(usd) : price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
+  const inDollars = usd === null ? null : <DialogHint testId="shop-cancel-offer-in-usd">{USD_OFFER_TEXT}</DialogHint>;
   // Doing nothing is free while the offer is open: it ends by itself.
   const avoid = isBidExpired(bid) ? null : <DialogHint>You can avoid the network fee by letting your offer expire on {formatDate(bid.expiresAt)}.</DialogHint>;
   const fee = <FeeRow label="Network fee" value={`Paid in ${gasTokenSymbol(bid.chainId as ChainId)} from your wallet`} testId="shop-cancel-offer-fee" />;
@@ -264,6 +276,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-cancel-offer-confirm">
           {row}
+          {inDollars}
           {relayed ? <FeeRow label="Network fee" value="No fee" testId="shop-cancel-offer-fee" /> : fee}
           {relayed ? null : avoid}
           {prepared.kind === "reading" ? <p role="status">Checking your offer…</p> : null}
@@ -298,6 +311,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "pays" && !block ? (
         <DialogBody testId="shop-cancel-offer-pays">
           {row}
+          {inDollars}
           <DialogWarning alert>Cancelling with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}.</DialogWarning>
           {fee}
           {avoid}
@@ -334,7 +348,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="Your offer wasn't cancelled." message={phase.message} closeLabel={phase.closeLabel} onClose={close} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.headline ?? NOT_CANCELLED} message={phase.message} closeLabel={phase.closeLabel} onClose={close} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody testId="shop-cancel-offer-done" text="Your offer is no longer active. Your MANA stays in your account.">

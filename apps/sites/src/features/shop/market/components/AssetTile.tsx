@@ -10,14 +10,25 @@ import type { ReactNode } from "react";
 import { ShopCard, ShopCardPrice, ChromeLink, ShopNameCardArt } from "@dcl/one-ui";
 import { shopPath } from "@shop/route-pages";
 import type { MyAsset } from "@shop/market/lib/api";
+import { formatMana, type ManaWei } from "@shop/model/money";
 import { CardViewLink } from "../../discovery/components/AssetCard";
 import PriceTag from "../../discovery/components/PriceTag";
 import { ManaAmount, manaNetworkOf } from "./kit";
 import kind from "../../names/NameKind.module.css";
 
-/** A price in dollars, paid in MANA at the rate when it sells, as its seller sees it. */
-export const usdPrice = (usdWei: bigint): string => `$${(Number(usdWei / 10n ** 16n) / 100).toFixed(2)}`;
+/** A price in dollars, paid in MANA at the rate when it sells, as its seller sees it: exact, with two decimals at least. */
+export function usdPrice(usdWei: bigint): string {
+  // Dollars are signed with MANA's 18 decimals.
+  const [whole, rest = ""] = formatMana(usdWei as ManaWei, { group: true }).split(".");
+  return `$${whole}.${rest.padEnd(2, "0")}`;
+}
 export const USD_PRICE_TEXT = "This price is set in dollars. The buyer pays that value in MANA.";
+export const USD_OFFER_TEXT = "This offer is set in dollars. You pay that value in MANA.";
+
+/** A stored offer's price in dollars, as its bidder sees it. */
+export const UsdOfferPrice = ({ usdWei }: { usdWei: bigint }) => (
+  <span className="mk-usd">{usdPrice(usdWei)}</span>
+);
 
 export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): ReactNode {
   const price = asset.listing?.price;
