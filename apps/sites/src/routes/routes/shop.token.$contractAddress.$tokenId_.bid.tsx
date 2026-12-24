@@ -1,4 +1,5 @@
 import Page from "@/features/shop/market/pages/TokenBid";
+import { ReportedGate } from "@/features/shop/market/ReportedGate";
 
 import { shopLoader } from "../shop/loader.server";
 import { ShopPage, shopClientLoader, shopHeaders, shopMeta } from "../shop/page";
@@ -13,7 +14,9 @@ export const headers = shopHeaders;
 export default function ShopTokenBidRoute() {
   return (
     <ShopPage>
-      <Page />
+      <ReportedGate>
+        <Page />
+      </ReportedGate>
     </ShopPage>
   );
 }

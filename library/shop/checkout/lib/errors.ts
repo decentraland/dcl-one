@@ -74,14 +74,14 @@ export function relayWaitText(e: unknown): string | undefined {
   return `Too many fee-free requests. ${when ? `Wait until ${when.replace(/^at /, "")} before trying again.` : "Wait before trying again."}`;
 }
 
-/** A refusal of a token reported as stolen, or of an Estate whose parcels can't be checked now (the node's `code`). */
+/**
+ * A refusal of a token reported as stolen, or of an Estate whose parcels can't be checked now. Each of the node's routes
+ * answers it in an envelope of its own, with the same sentence (services/catalyst/shop/src/reported.rs).
+ */
 export function reportedText(e: unknown): string | null {
-  if ((e as ErrLike | null)?.name === "ReportedTokenError") return ERROR_COPY.reported;
-  if (!isShopApiError(e)) return null;
-  const { code } = e;
-  if (code === "token_reported") return ERROR_COPY.reported;
-  if (code === "reported_check_unavailable") return ERROR_COPY.reportedUnknown;
-  return null;
+  const err = e as (ErrLike & { body?: unknown }) | null;
+  const said = [err?.message, (err?.body as { message?: unknown } | null | undefined)?.message];
+  return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown].find((line) => said.includes(line)) ?? null;
 }
 
 /** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
