@@ -64,6 +64,8 @@ export type ShopEthereumReviewProps = {
   /** A rent (`rent`): its price is for `rentDays` days, and confirming rents it. A purchase when missing. */
   purpose?: 'purchase' | 'rent'
   rentDays?: number
+  /** What the page adds under the item before the price: a rent's operator, with what its address reads as. */
+  details?: ReactNode
   onConfirm(): void
   onClose(): void
   /** While the confirmation is being sent: the button shows it, and nothing can be confirmed twice. */
@@ -117,6 +119,7 @@ export function ShopEthereumReview({
   blocked,
   purpose = 'purchase',
   rentDays,
+  details,
   onConfirm,
   onClose,
   busy,
@@ -149,6 +152,7 @@ export function ShopEthereumReview({
             </span>
           </span>
         </div>
+        {details}
         <dl className={dialog.box}>
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>{rent && rentDays !== undefined ? `Price for ${rentDays} ${rentDays === 1 ? 'day' : 'days'}` : 'Price'}</dt>

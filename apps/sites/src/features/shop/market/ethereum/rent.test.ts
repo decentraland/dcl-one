@@ -208,6 +208,45 @@ describe("a rent on Ethereum", () => {
       expect((accepted(raws.at(-1)!).args![1] as string).toLowerCase()).toBe(SOMEBODY);
     });
 
+    it("should read nothing at the account's own address when it is the operator", async () => {
+      allowance = 7n * PER_DAY;
+      const asked: string[] = [];
+      chain.code = (address) => {
+        asked.push(address.toLowerCase());
+        return "0x";
+      };
+      const s = store(rent());
+      await s.refresh();
+      expect(s.snapshot().review?.rent).toEqual({ operator: account, days: 7, contract: false, onPolygon: false });
+      expect(asked).not.toContain(account);
+    });
+
+    it.each([
+      ["a contract only on Polygon", (address: string, chainId: number) => (address.toLowerCase() === SOMEBODY && chainId !== TEST_CHAIN ? "0x6001" : "0x"), true],
+      ["Polygon unread", (address: string, chainId: number) => {
+        if (address.toLowerCase() === SOMEBODY && chainId !== TEST_CHAIN) throw new Error("polygon down");
+        return "0x";
+      }, null],
+    ] as const)("should say of another operator what Polygon has at its address: %s", async (_, code, onPolygon) => {
+      allowance = 7n * PER_DAY;
+      chain.code = code;
+      const s = store(rent({ operator: SOMEBODY }));
+      await s.refresh();
+      expect(s.snapshot().review?.rent).toEqual({ operator: SOMEBODY, days: 7, contract: false, onPolygon });
+    });
+
+    it("should give no review while the code at another operator's address can't be read", async () => {
+      allowance = 7n * PER_DAY;
+      chain.code = (address, chainId) => {
+        if (address.toLowerCase() === SOMEBODY && chainId === TEST_CHAIN) throw new Error("node down");
+        return "0x";
+      };
+      const s = store(rent({ operator: SOMEBODY }));
+      await s.refresh();
+      expect(s.snapshot().review).toBeNull();
+      expect(raws).toHaveLength(0);
+    });
+
     it("should refuse a listing signed for another Rentals contract", async () => {
       const s = store(rent({}, { rentalContractAddress: SOMEBODY }));
       await s.refresh();

@@ -44,14 +44,18 @@ function open(result = parcelResult({ rental: rentalListing() }), env?: Ethereum
     </ShopHarness>,
   );
 }
-/** Picks 30 days and opens the email account's rent. */
-async function rent() {
+/** Picks 30 days and opens the email account's rent, keeping the account as the operator unless `choose` names another. */
+async function rent(choose: "own" | "stay" | ((dialog: HTMLElement) => void) = "own") {
   fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
   const pay = screen.getByRole("region", { name: "Pay with MANA" });
   expect(pay).toHaveTextContent("Total30");
   const button = within(pay).getByRole("button", { name: "Rent" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
+  if (choose === "stay") return;
+  const operator = await screen.findByRole("dialog", { name: /Choose the operator/ });
+  if (choose !== "own") choose(operator);
+  fireEvent.click(within(operator).getByRole("button", { name: "Continue" }));
 }
 
 describe("an email account's rent on Ethereum", () => {
@@ -69,7 +73,7 @@ describe("an email account's rent on Ethereum", () => {
     expect(await screen.findByRole("region", { name: "Pay with MANA" })).toBeInTheDocument();
     expect(screen.queryByText(/web3 wallet/)).toBeNull();
     await rent();
-    expect(lastPurchase()).toMatchObject({ kind: "rent", index: 1, days: 30, item: { kind: "LAND" } });
+    expect(lastPurchase()).toMatchObject({ kind: "rent", index: 1, days: 30, operator: TENANT.toLowerCase(), item: { kind: "LAND" } });
     const checks = await screen.findByRole("dialog", { name: "Rent on Ethereum" });
     expect(checks).toHaveTextContent("This LAND is rented on Ethereum. Your email account pays it directly");
     fireEvent.click(within(checks).getByRole("button", { name: "Continue" }));
@@ -136,7 +140,8 @@ describe("an email account's rent on Ethereum", () => {
   it("should show the LAND rented, with its transaction, once the rent went through", async () => {
     show({ review: null, done: { kind: "rented", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
     open();
-    await rent();
+    // The store's view is this one whatever is asked: the dialog leaves before its first step.
+    await rent("stay");
     expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
   });
@@ -162,5 +167,90 @@ describe("an email account's rent on Ethereum", () => {
     open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
     await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "kept", key: purchaseKey(sent, 1), item: { name: "Parcel 12,-4", kind: "LAND" } }));
     expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
+  });
+
+  describe("its operator", () => {
+    const WALLET = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed";
+    const CHECKSUMMED = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    const type = (dialog: HTMLElement, text: string) => fireEvent.change(within(dialog).getByRole("textbox", { name: "Operator address" }), { target: { value: text } });
+
+    it("should be the account by default, in a field that can't be edited until the box is unticked", async () => {
+      open();
+      await rent((dialog) => {
+        const field = within(dialog).getByRole("textbox", { name: "Operator address" });
+        expect(field).toBeDisabled();
+        expect(field).toHaveValue(TENANT);
+        expect(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" })).toBeChecked();
+        expect(dialog).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. To use another wallet, untick the box.");
+      });
+      expect(lastPurchase()).toMatchObject({ kind: "rent", operator: TENANT.toLowerCase() });
+    });
+
+    it("should say nothing of an empty field after unticking, and wait for an address", async () => {
+      open();
+      await rent("stay");
+      const dialog = await screen.findByRole("dialog", { name: /Choose the operator/ });
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
+      const field = within(dialog).getByRole("textbox", { name: "Operator address" });
+      expect(field).toBeEnabled();
+      expect(field).toHaveValue("");
+      expect(field).not.toHaveAttribute("aria-invalid", "true");
+      expect(dialog).not.toHaveTextContent("Enter a valid address.");
+      expect(dialog).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. Check the address: they'll have that permission, not you.");
+      expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
+      expect(hook.seen.filter(Boolean)).toEqual([]);
+    });
+
+    it.each([
+      ["no address", "0x12", "Enter a valid address."],
+      ["a mistyped capital", CHECKSUMMED.replace("aAeb", "aaEb"), "Check this address: one of its characters looks mistyped."],
+      ["a burn address", "0x000000000000000000000000000000000000dEaD", "This address can't be the LAND's operator. Enter a wallet address."],
+      ["the Rentals contract", NET.rentals, "This address can't be the LAND's operator. Enter a wallet address."],
+    ])("should refuse %s once it is typed, and send nothing", async (_, text, error) => {
+      open();
+      await rent("stay");
+      const dialog = await screen.findByRole("dialog", { name: /Choose the operator/ });
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
+      type(dialog, text);
+      expect(dialog).toHaveTextContent(error);
+      expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
+      expect(hook.seen.filter(Boolean)).toEqual([]);
+    });
+
+    it.each([
+      ["in small letters", WALLET],
+      ["with its checksum", CHECKSUMMED],
+    ])("should rent for another wallet typed %s, sent in small letters, and show it whole in the review", async (_, text) => {
+      show({ review: { ...REVIEW, rent: { operator: WALLET, days: 30, contract: false, onPolygon: false } } });
+      open();
+      await rent((dialog) => {
+        fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
+        type(dialog, text);
+      });
+      expect(lastPurchase()).toMatchObject({ kind: "rent", operator: WALLET });
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "Rent on Ethereum" })).getByRole("button", { name: "Continue" }));
+      const review = await screen.findByRole("dialog", { name: "Confirm your rental" });
+      expect(within(review).getByTestId("shop-rent-operator-address")).toHaveTextContent(WALLET);
+      expect(review).toHaveTextContent("Operator");
+      expect(within(review).queryByRole("alert")).toBeNull();
+    });
+
+    it.each([
+      [{ contract: true, onPolygon: false }, "shop-rent-operator-contract", "This address is a contract. It can deploy scenes to this LAND only if it can sign them."],
+      [{ contract: false, onPolygon: true }, "shop-rent-operator-other-chain", "This address is a contract on Polygon, but not on Ethereum. It may not be able to deploy scenes to this LAND."],
+      [{ contract: false, onPolygon: null }, "shop-rent-operator-other-chain-unread", "We couldn't check whether this address is a contract on Polygon. If it is, it may not be able to deploy scenes to this LAND."],
+    ])("should warn in the review of what was read at the operator's address (%o), and still let it rent", async (read, testId, text) => {
+      show({ review: { ...REVIEW, rent: { operator: WALLET, days: 30, ...read } } });
+      open();
+      await rent((dialog) => {
+        fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
+        type(dialog, WALLET);
+      });
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "Rent on Ethereum" })).getByRole("button", { name: "Continue" }));
+      const review = await screen.findByRole("dialog", { name: "Confirm your rental" });
+      expect(within(review).getByTestId(testId)).toHaveTextContent(text);
+      fireEvent.click(within(review).getByRole("button", { name: "Authorize and rent" }));
+      expect(did.confirm).toHaveBeenCalledOnce();
+    });
   });
 });

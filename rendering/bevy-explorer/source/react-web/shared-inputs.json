@@ -20419,7 +20419,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "6e9463647ea677d19d458ce6b39ef57becfb3d94eacbdf52d2fdfe2945e8cd5b"
+      "sha256": "a802e178158fca4d1608dfe188b8bf1280b4719ad4143548676b9ad52414fd45"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",

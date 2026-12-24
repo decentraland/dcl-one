@@ -7,13 +7,17 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { readEstateAsShown } from "@shop/land/estate";
+import { chainLabel, type ChainId } from "@shop/model/chain";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import type { RentalListing } from "@shop/land/rentalTerms";
-import { useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogWarning, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { readsAgainOnOpen } from "../detail/lib/ethereumPay";
 import { useEthereumFunding } from "../mana/useEthereumFunding";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../market/ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../market/ethereum/venue";
+import { AddressCard } from "../market/components/tokenDialog";
+import { otherChain } from "../market/purchase/recipient";
+import { RentOperator } from "./RentOperator";
 import { useResource } from "./useResource";
 
 /** Failures the account saw with the dialog open: opening it again reviews the rent again. */
@@ -33,6 +37,8 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
   const { account } = useShopWallet();
   const kept = "kind" in rent ? rent : null;
   const asked = "kind" in rent ? null : rent;
+  // Who will deploy to it while it is rented: chosen first, as the review reads what is at that address. A kept rent has its own.
+  const [operator, setOperator] = useState<string | null>(null);
   // An Estate is rented with the parcels the page shows: read again, with its fingerprint, before the review.
   const estate = useResource(
     asked?.estate ? (signal) => readEstateAsShown(rpcReader(asked.rental.chainId), asked.rental.contractAddress, asked.rental.tokenId, asked.estate!.parcels, signal) : null,
@@ -40,14 +46,14 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
   );
   const purchase = useMemo<EthereumPurchase | null>(() => {
     if (kept) return kept;
-    if (!asked) return null;
+    if (!asked || operator === null) return null;
     const period = asked.rental.periods[asked.index];
     if (!period) return null;
-    const base = { kind: "rent" as const, rental: asked.rental, index: asked.index, days: period.maxDays, item };
+    const base = { kind: "rent" as const, rental: asked.rental, index: asked.index, days: period.maxDays, operator, item };
     if (!asked.estate) return base;
     if (estate.status !== "ready" || !estate.data?.asShown) return null;
     return { ...base, fingerprint: estate.data.fingerprint, parcels: asked.estate.parcels.length };
-  }, [kept, asked, item, estate.status, estate.data]);
+  }, [kept, asked, operator, item, estate.status, estate.data]);
   const view = useEthereumPurchase(purchase, env);
   useLeaveHold(view.mustStayOpen);
   const [reviewing, setReviewing] = useState(false);
@@ -73,6 +79,7 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
   }, [rented, onRented, view.txUrl]);
 
   if (rented) return null;
+  if (asked && operator === null && account) return <RentOperator account={account} subject={item.name} onContinue={setOperator} onClose={onClose} />;
   if (asked?.estate && estate.status === "error") return <ShopEthereumNotice reason="estate-unread" onRetry={estate.reload} onClose={onClose} />;
   if (asked?.estate && estate.status === "ready" && estate.data && !estate.data.asShown) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
@@ -102,6 +109,7 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
         item={item}
         {...view.review}
         rentDays={view.review.rent.days}
+        details={<RentOperatorRead read={view.review.rent} chainId={(asked ? asked.rental.chainId : Number(kept!.key.split(":")[0])) as ChainId} />}
         usd={view.usd}
         blocked={view.historyBlocked ? "history" : null}
         busy={view.busy}
@@ -122,5 +130,32 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
       onRetry={() => void view.refresh()}
       onClose={onClose}
     />
+  );
+}
+
+/**
+ * The operator, whole, as the rent names it, and what the review read at its address: a contract, or a contract only on
+ * the other chain, may not be able to sign a deployment for the LAND. Nothing is read for the account itself.
+ */
+function RentOperatorRead({ read, chainId }: { read: { operator: string; contract: boolean; onPolygon: boolean | null }; chainId: ChainId }) {
+  const other = chainLabel(otherChain(chainId));
+  const network = chainLabel(chainId);
+  return (
+    <>
+      <AddressCard label="Operator" address={read.operator} testId="shop-rent-operator-address" />
+      {read.contract ? (
+        <DialogWarning testId="shop-rent-operator-contract" alert>
+          This address is a contract. It can deploy scenes to this LAND only if it can sign them.
+        </DialogWarning>
+      ) : read.onPolygon ? (
+        <DialogWarning testId="shop-rent-operator-other-chain" alert>
+          This address is a contract on {other}, but not on {network}. It may not be able to deploy scenes to this LAND.
+        </DialogWarning>
+      ) : read.onPolygon === null ? (
+        <DialogWarning testId="shop-rent-operator-other-chain-unread">
+          We couldn&apos;t check whether this address is a contract on {other}. If it is, it may not be able to deploy scenes to this LAND.
+        </DialogWarning>
+      ) : null}
+    </>
   );
 }
