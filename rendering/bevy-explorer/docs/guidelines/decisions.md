@@ -2530,10 +2530,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to
     about 0.71 with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
   - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
-    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
-    one-shots keep playing under an area: the movement scene can't tell that an area hides the
-    avatar. Blocking and banning don't reach the loops either way: they play for the local player
-    only, whom neither hides.
+    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the movement scene
+    silences the local player's while the engine reports the avatar hidden
+    (`AvatarMovementInfo.hidden`): the loops stop, and the one-shots, the steps', jumps', landings'
+    and slide's with them, are not sent, so the clients that play the animation hear none of them
+    either. A glider still out when the avatar shows again fades its loops in. Blocking and banning
+    don't reach the loops either way: they play for the local player only, whom neither hides.
 - **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
   a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
   and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound

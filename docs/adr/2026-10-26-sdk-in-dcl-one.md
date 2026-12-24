@@ -48,12 +48,17 @@ It installs with pnpm as one workspace with a single lockfile
 - The SDK here is `decentraland/js-sdk-toolchain` `main` plus the part of its `experimental-bevy`
   layer the bridge scene uses: pointer drag events and the react-ecs drag listeners, `videoTexture`
   on a UI background and `getPlayer().forceRender`, each documented as supported only by the Bevy
-  Explorer. The rest of that layer (react-ecs scroll and render-to-texture, `setGltfMesh`, shaped
-  raycasts) has no helper here; its fields stay in `library/protocol` and the generated components.
+  Explorer. The raycast helpers also take its shaped raycasts (`shape`, and `includeWorld` for
+  other scenes' colliders), which the movement scene's ground casts use. The rest of that layer
+  (react-ecs scroll and render-to-texture, `setGltfMesh`) has no helper here; its fields stay in
+  `library/protocol` and the generated components.
 - The SDK exports every component `library/protocol` defines, including those only the Bevy
   Explorer implements (`GltfNode`, `GltfNodeState`, `UiScrollResult`, `UiCanvas`, `GlobalLight`,
   `PostProcessing`, `AvatarMovement`, `AvatarMovementInfo`, `UiLayoutFeedback`,
   `ExplorerConfiguration`) and `MapPin`, so a scene that uses one builds with the SDK from here.
+  The movement scene, which reads `AvatarMovementInfo` and replies with `AvatarMovement`, and the
+  bridge scene, which sets `PostProcessing`, build with pull request previews of it (the
+  `@dcl-regenesislabs/sdk` version in their `package.json`).
 - `protoc` comes from `SDK_PROTOC` when set: a name on `PATH` (`SDK_PROTOC=protoc` in the Nix
   shell, or brew's on a Mac without Rosetta) or a path, resolved to an absolute path. It is not
   `PROTOC`, which prost reads for the Rust crates. CI leaves it unset and uses the SDK's download
