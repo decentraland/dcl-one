@@ -811,6 +811,20 @@ describe("when an email account takes its listing down on the web Shop", () => {
     await waitFor(() => expect(token.reads).toBeGreaterThan(before));
   });
 
+  it.each([
+    ["its list can't be read", { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ status: 503, body: { error: "down" } }) }, "We couldn't verify your active listings."],
+    ["the listing itself can't be read", { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ status: 503, body: { error: "down" } }) }, "We couldn't verify your active listings."],
+    ["the listing is gone from its list", book(), "The listing of Neon Jacket isn't the one you were looking at."],
+  ] as [string, FakeRoute, string][])("should show no price and cancel nothing when %s", async (_, failing, text) => {
+    const { wallet, host } = emailAccount();
+    const others = [book(jacket(wallet)), await oldTrade(wallet)].filter((route) => String(route.path) !== String(failing.path));
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), failing, ...others] });
+    const blocked = await screen.findByTestId("shop-remove-blocked");
+    expect(blocked).toHaveTextContent(text);
+    expect(within(blocked).getByText("Price unavailable")).toBeInTheDocument();
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   describe("and it is priced in dollars", () => {
     const HINT = "This price is set in dollars. The buyer pays that value in MANA.";
     const inDollars = (wallet: FakeWallet) => {
@@ -857,11 +871,49 @@ describe("when an email account takes its listing down on the web Shop", () => {
       expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
     });
 
-    it("should still not let its price be changed", async () => {
+    it("should show the price and the hint of the listing chosen, and cancel that one, when it has several", async () => {
       const { wallet, host } = emailAccount();
-      mountShop({ path: `/shop/token/${BOOK.collection}/105312/sell`, who: "web2", wallet, host, routes: [nfts(inDollars(wallet)), book(inDollars(wallet)), tradeReads(await signedInDollars(wallet)), publish()] });
-      expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
-      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+      const inMana = await signedListing(wallet);
+      const dollars = await signedInDollars(wallet, { id: "old-2" });
+      const rows = [jacket(wallet).order!, { ...inDollars(wallet).order!, id: "order-2", tradeId: "old-2" }].map((row) => ({ ...row, marketplaceAddress: MARKET }));
+      const list: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: rows, total: rows.length } }) };
+      const other: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-2$/, reply: () => ({ body: { ok: true, data: dollars } }) };
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), list, tradeReads(inMana), other] });
+      const confirm = within(await screen.findByTestId("shop-remove-confirm"));
+      // Only its row in the list.
+      expect(await confirm.findAllByText("$12.50")).toHaveLength(1);
+      expect(confirm.queryByText(HINT)).toBeNull();
+      fireEvent.click(confirm.getAllByRole("radio")[1]!);
+      expect(await confirm.findByText(HINT)).toBeInTheDocument();
+      expect(confirm.getAllByText("$12.50")).toHaveLength(2);
+      fireEvent.click(confirm.getAllByRole("radio")[0]!);
+      await waitFor(() => expect(confirm.queryByText(HINT)).toBeNull());
+      expect(confirm.getAllByText("$12.50")).toHaveLength(1);
+      fireEvent.click(confirm.getAllByRole("radio")[1]!);
+      await confirm.findByText(HINT);
+      await remove();
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+      expect(relayedCalls()).toEqual(["cancelSignature"]);
+      expect(cancelledSignature()).toBe(dollars.signature);
+    });
+
+    it("should change its price from dollars to the MANA typed, taking down exactly that listing", async () => {
+      const { wallet, host } = emailAccount();
+      const trade = await signedInDollars(wallet);
+      const posted: unknown[] = [];
+      mountShop({ path: `/shop/token/${BOOK.collection}/105312/sell`, who: "web2", wallet, host, routes: [nfts(inDollars(wallet)), book(inDollars(wallet)), tradeReads(trade), publish(posted)] });
+      const input = await screen.findByRole("textbox", { name: "Price" });
+      const sell = within(screen.getByTestId("shop-sell"));
+      expect(input).toHaveValue("");
+      expect(sell.getByText("$12.50")).toBeInTheDocument();
+      fireEvent.change(input, { target: { value: "30" } });
+      fireEvent.click(sell.getByRole("button", { name: "Continue" }));
+      fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: "Sell for 30 MANA" }));
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(relayedCalls()).toContain("cancelSignature");
+      expect(JSON.stringify(wallet.signed)).toContain(trade.signature.slice(2, 130));
+      expect(posted).toHaveLength(1);
+      expect((posted[0] as Trade).received).toMatchObject([{ assetType: 1, amount: MANA(30) }]);
     });
   });
 
@@ -879,7 +931,9 @@ describe("when an email account takes its listing down on the web Shop", () => {
     const row = jacket(wallet);
     const listed = { ...row, order: { ...row.order!, price: MANA(2) } };
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(listed as typeof row), await oldTrade(wallet)] });
-    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at. Open it again to see how it is now.");
+    const blocked = await screen.findByTestId("shop-remove-blocked");
+    expect(blocked).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at. Open it again to see how it is now.");
+    expect(within(blocked).getByText("Price unavailable")).toBeInTheDocument();
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
   });
 

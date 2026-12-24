@@ -157,7 +157,9 @@ impl Plugin for GlobalCrdtPlugin {
             .get_resource::<common::structs::NoRenderApp>()
             .is_none()
         {
-            app.add_systems(Update, handle_foreign_audio);
+            // the app's saved settings when inserted first, hearing on otherwise
+            app.init_resource::<common::structs::AudioSettings>()
+                .add_systems(Update, handle_foreign_audio);
         }
         app.add_systems(
             Update,
@@ -1957,6 +1959,7 @@ fn remove_transport_from_foreign_audio_source(
 }
 
 fn handle_foreign_audio(
+    audio: Res<common::structs::AudioSettings>,
     transports: Query<(Entity, &Transport)>,
     mut q: Query<(
         &mut ForeignAudioSource,
@@ -2013,12 +2016,22 @@ fn handle_foreign_audio(
         });
         #[cfg(not(feature = "livekit"))]
         let in_call_with = false;
-        if in_call_with || blocked_or_banned {
-            if let Some(current) = source.current_transport.take() {
-                if let Some(control) = transports.get(&current) {
-                    let _ = control.try_send(ChannelControl::VoiceUnsubscribe(player.address));
+        // With Hear others off nobody nearby is heard: their tracks are released, not just
+        // silenced, and taken back once it is on. Their streams stay known meanwhile.
+        if in_call_with || blocked_or_banned || !audio.hear_nearby_voice {
+            if let Some(current) = source.current_transport {
+                // A full control channel keeps the track, and the stream it asked for, until the
+                // release is sent again next frame: hearing back on meanwhile keeps the voice.
+                let released = transports.get(&current).is_none_or(|control| {
+                    !matches!(
+                        control.try_send(ChannelControl::VoiceUnsubscribe(player.address)),
+                        Err(mpsc::error::TrySendError::Full(_))
+                    )
+                });
+                if released {
+                    source.current_transport = None;
+                    source.audio_receiver = None;
                 }
-                source.audio_receiver = None;
             }
         } else if source.current_transport.is_none() {
             // request a new source
@@ -3691,7 +3704,8 @@ mod tests {
 
     fn voice_app() -> (App, Entity, Entity, mpsc::Receiver<ChannelControl>) {
         let mut app = App::new();
-        app.add_systems(Update, handle_foreign_audio);
+        app.init_resource::<common::structs::AudioSettings>()
+            .add_systems(Update, handle_foreign_audio);
         let context = app.world_mut().spawn(GlobalCrdtState::new(None)).id();
         let (sender, _) = mpsc::channel(1);
         let (control, control_rx) = mpsc::channel(8);
@@ -3773,6 +3787,109 @@ mod tests {
             .remove::<crate::BlockedOrBanned>();
         app.update();
         assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+    }
+
+    fn set_hear_others(app: &mut App, on: bool) {
+        app.world_mut()
+            .resource_mut::<common::structs::AudioSettings>()
+            .hear_nearby_voice = on;
+    }
+
+    #[test]
+    fn hear_others_off_releases_nearby_tracks_and_on_takes_them_back() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+
+        set_hear_others(&mut app, false);
+        app.update();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["unsubscribe"]);
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        let source = sources.single(app.world()).unwrap();
+        assert!(source.current_transport.is_none() && source.audio_receiver.is_none());
+        // the stream stays known, so turning hearing back on needs no rejoin
+        assert!(source.available_transports.contains(&transport));
+
+        set_hear_others(&mut app, true);
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+    }
+
+    #[test]
+    fn a_release_that_finds_the_control_channel_full_is_sent_again() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+        let control = app
+            .world()
+            .get::<Transport>(transport)
+            .unwrap()
+            .control
+            .clone()
+            .unwrap();
+        while control
+            .try_send(ChannelControl::VoiceUnsubscribe(Address::ZERO))
+            .is_ok()
+        {}
+
+        set_hear_others(&mut app, false);
+        app.update();
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        assert_eq!(
+            sources.single(app.world()).unwrap().current_transport,
+            Some(transport)
+        );
+
+        let peer = Address::repeat_byte(0xab);
+        let drained = std::iter::from_fn(|| controls.try_recv().ok())
+            .filter(|control| matches!(control, ChannelControl::VoiceUnsubscribe(a) if *a == peer))
+            .count();
+        assert_eq!(drained, 0);
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["unsubscribe"]);
+        assert!(sources
+            .single(app.world())
+            .unwrap()
+            .current_transport
+            .is_none());
+    }
+
+    #[test]
+    fn hearing_back_on_before_a_full_release_goes_out_keeps_the_voice() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+        let control = app
+            .world()
+            .get::<Transport>(transport)
+            .unwrap()
+            .control
+            .clone()
+            .unwrap();
+        while control
+            .try_send(ChannelControl::VoiceUnsubscribe(Address::ZERO))
+            .is_ok()
+        {}
+
+        set_hear_others(&mut app, false);
+        app.update();
+        set_hear_others(&mut app, true);
+        app.update();
+
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        let source = sources.single(app.world()).unwrap();
+        assert_eq!(source.current_transport, Some(transport));
+        // the stream it asked for still arrives: the voice was never released
+        assert!(source.audio_receiver.is_some());
+    }
+
+    #[test]
+    fn a_player_is_not_subscribed_while_hear_others_is_off() {
+        let (mut app, _, _, mut controls) = voice_app();
+        set_hear_others(&mut app, false);
+        app.update();
+        assert!(voice_controls(&mut controls).is_empty());
     }
 
     #[test]

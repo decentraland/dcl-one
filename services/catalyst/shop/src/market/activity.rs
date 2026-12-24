@@ -406,7 +406,8 @@ fn bid_to_event(b: &Bid, ty: &str) -> ActivityEvent {
         contract_address: Some(b.contract_address.clone()),
         token_id: b.token_id.clone(),
         item_id: b.item_id.clone(),
-        price: Some(b.price.clone()),
+        // The feed's prices are MANA: one in dollars is only in the bid itself.
+        price: b.price_in_usd.is_none().then(|| b.price.clone()),
         counterparty: if ty == "bid_placed" {
             Some(b.seller.clone())
         } else {
@@ -494,6 +495,38 @@ mod tests {
     use crate::market::wire::{ChainId, Network};
     use axum::http::StatusCode;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_bid_in_dollars_gives_the_feed_no_mana_price() {
+        let bid = |dollars| Bid {
+            id: "b".into(),
+            bidder: "0xa".into(),
+            price: "100".into(),
+            price_in_usd: dollars,
+            created_at: 1,
+            updated_at: 1,
+            fingerprint: String::new(),
+            status: "open".into(),
+            seller: "0xb".into(),
+            network: Network::Matic,
+            chain_id: ChainId::MaticMainnet,
+            contract_address: "0xc".into(),
+            expires_at: 2,
+            token_id: None,
+            item_id: Some("1".into()),
+            trade_id: None,
+            trade_contract_address: None,
+            bid_address: None,
+            blockchain_id: None,
+            block_number: None,
+        };
+        let mana = bid_to_event(&bid(None), "bid_placed");
+        assert_eq!(mana.price.as_deref(), Some("100"));
+        assert!(mana.details["bid"].get("priceInUsd").is_none());
+        let dollars = bid_to_event(&bid(Some(true)), "bid_placed");
+        assert_eq!(dollars.price, None);
+        assert_eq!(dollars.details["bid"]["priceInUsd"], true);
+    }
 
     #[tokio::test]
     async fn incomplete_activities_keep_pages_and_name_each_failed_leg() {

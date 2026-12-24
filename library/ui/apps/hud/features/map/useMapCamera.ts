@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PARCEL_UNITS, coordsToPosition, parcelWithinBounds, type Vec2 } from '@explorer-core/features/map/mapCoords'
-import { nextDetailView, type DetailView } from '@explorer-core/features/map/satelliteTiles'
+import { nextDetailView, type DetailView, type DetailViewSource } from '@explorer-core/features/map/satelliteTiles'
 // The page is drawn inside a scaled overlay, so a client px is not a layout px.
 import { layoutScale } from '@explorer-core/lib/hudScale'
 import {
@@ -34,7 +34,7 @@ export interface MapCamera {
   viewportRef: (el: HTMLDivElement | null) => void
   /** What the satellite detail layer must cover, as an external store: it changes when the view
    *  leaves the rectangle last reported or crosses into another detail level, not on every frame. */
-  detail: { subscribe: (listener: () => void) => () => void; getSnapshot: () => DetailView | null }
+  detail: DetailViewSource
   level: number
   /** The map-unit rectangle in view, refreshed when it moves by a meaningful amount. */
   visible: { xMin: number; yMin: number; xMax: number; yMax: number }
