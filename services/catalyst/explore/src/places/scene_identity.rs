@@ -10,8 +10,8 @@
 //! is deactivated. A new identity is derived from the deployment that creates
 //! it ([`super::world_deployment_place_id`]), the value Places derives too;
 //! the identities minted before that rule are random and stay as they are.
-//! An operator's disable and content rating of the retired identity that last
-//! held a parcel of the footprint carry over to the new one.
+//! The disable and the content rating an operator decided last for the retired
+//! identities of the footprint's parcels carry over to the new one.
 //! Every `worlds.world_scenes` write calls [`assign`] for the scenes it wrote
 //! and [`retire_orphans`] after its deletes, in its own transaction under the
 //! world row; storage rows are never deleted here.
@@ -121,9 +121,10 @@ pub async fn assign(
     Ok(Some(minted))
 }
 
-/// Copies onto the new identity `minted` what an operator decided last (its
-/// disable and content rating) for the scenes that held its parcels: of the
-/// last decided one per parcel, a disabled one first, then the newest.
+/// Copies onto the new identity `minted` the disable and the content rating
+/// an operator decided last for the scenes that held its parcels, each on its
+/// own: of the last decision per parcel the newest, and a disable before an
+/// enable.
 async fn carry_moderation(
     conn: &mut PgConnection,
     world: &str,
@@ -131,15 +132,22 @@ async fn carry_moderation(
     parcels: &[String],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO explore.place_moderation (place_id, disabled, content_rating, reason, set_by, updated_at, disabled_at) \
-         SELECT $1, last.disabled, last.content_rating, last.reason, last.set_by, last.updated_at, last.disabled_at \
-         FROM (SELECT DISTINCT ON (x.parcel) m.* \
-               FROM explore.world_scene_place p CROSS JOIN LATERAL unnest(p.parcels) AS x(parcel) \
-               JOIN explore.place_moderation m ON m.place_id = p.identity::text \
-               WHERE p.world_name = $2 AND NOT p.active AND x.parcel = ANY($3::text[]) \
-                 AND (m.disabled IS NOT NULL OR m.content_rating IS NOT NULL) \
-               ORDER BY x.parcel, p.updated_at DESC, m.disabled DESC NULLS LAST) last \
-         ORDER BY last.disabled DESC NULLS LAST, last.updated_at DESC LIMIT 1 \
+        "WITH held AS ( \
+           SELECT x.parcel, p.updated_at AS retired_at, m.* \
+           FROM explore.world_scene_place p CROSS JOIN LATERAL unnest(p.parcels) AS x(parcel) \
+           JOIN explore.place_moderation m ON m.place_id = p.identity::text \
+           WHERE p.world_name = $2 AND NOT p.active AND x.parcel = ANY($3::text[])), \
+         disable AS ( \
+           SELECT * FROM (SELECT DISTINCT ON (parcel) * FROM held WHERE disabled IS NOT NULL \
+                          ORDER BY parcel, retired_at DESC, disabled DESC) last \
+           ORDER BY disabled DESC, updated_at DESC LIMIT 1), \
+         rating AS ( \
+           SELECT * FROM (SELECT DISTINCT ON (parcel) * FROM held WHERE content_rating IS NOT NULL \
+                          ORDER BY parcel, retired_at DESC, updated_at DESC) last \
+           ORDER BY updated_at DESC LIMIT 1) \
+         INSERT INTO explore.place_moderation (place_id, disabled, content_rating, reason, set_by, updated_at, disabled_at) \
+         SELECT $1, d.disabled, r.content_rating, d.reason, COALESCE(d.set_by, r.set_by), GREATEST(d.updated_at, r.updated_at), d.disabled_at \
+         FROM disable d FULL JOIN rating r ON true \
          ON CONFLICT (place_id) DO NOTHING",
     )
     .bind(minted.to_string())
@@ -291,7 +299,7 @@ mod tests {
             sqlx::query(
                 "INSERT INTO explore.place_moderation (place_id, disabled, content_rating, highlighted, reason, set_by, disabled_at) \
                  VALUES ($1, $2, $3, true, 'moderation', 'operator', CASE WHEN $2 THEN timezone('UTC', now()) END) \
-                 ON CONFLICT (place_id) DO UPDATE SET disabled = EXCLUDED.disabled, content_rating = EXCLUDED.content_rating, disabled_at = EXCLUDED.disabled_at",
+                 ON CONFLICT (place_id) DO UPDATE SET disabled = EXCLUDED.disabled, content_rating = COALESCE(EXCLUDED.content_rating, explore.place_moderation.content_rating), disabled_at = EXCLUDED.disabled_at",
             )
             .bind(id.to_string())
             .bind(disabled)
@@ -355,6 +363,114 @@ mod tests {
         decide(merged, false, None).await;
         undeploy().await;
         let enabled = deploy(world, "e5", &["0,2", "9,9"]).await;
-        assert_eq!(decided(enabled).await, carried(false, None));
+        assert_eq!(decided(enabled).await, carried(false, Some("R")));
+    }
+
+    /// The disable and the rating of a new identity come each from the last
+    /// decision on it: per parcel the last one made, whoever held the parcel
+    /// after; over several parcels the newest, and a disable before an enable.
+    #[tokio::test]
+    async fn a_new_identity_takes_the_disable_and_the_rating_each_on_its_own() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        type Fields = (Option<bool>, Option<&'static str>);
+        type Scenes = [(&'static str, Fields)];
+        // The retired scenes in the order they were retired and decided, each
+        // on one parcel; `(None, None)` is one without a decision.
+        let cases: [(&str, &Scenes, Fields); 6] = [
+            (
+                "an enabled scene and a newer rated one",
+                &[("0,0", (Some(false), None)), ("0,1", (None, Some("R")))],
+                (Some(false), Some("R")),
+            ),
+            (
+                "a disabled scene and a rated one",
+                &[
+                    ("0,0", (Some(false), Some("T"))),
+                    ("0,1", (Some(true), None)),
+                ],
+                (Some(true), Some("T")),
+            ),
+            (
+                "a disabled rated scene and a newer rated one",
+                &[
+                    ("0,0", (Some(true), Some("R"))),
+                    ("0,1", (Some(false), Some("E"))),
+                ],
+                (Some(true), Some("E")),
+            ),
+            (
+                "a later holder that was only rated",
+                &[("0,0", (Some(true), None)), ("0,0", (None, Some("E")))],
+                (Some(true), Some("E")),
+            ),
+            (
+                "a later holder without a decision",
+                &[("0,0", (Some(true), Some("R"))), ("0,0", (None, None))],
+                (Some(true), Some("R")),
+            ),
+            (
+                "a later holder that was enabled",
+                &[
+                    ("0,0", (Some(true), Some("R"))),
+                    ("0,0", (Some(false), Some("T"))),
+                ],
+                (Some(false), Some("T")),
+            ),
+        ];
+        let mut carried = Vec::new();
+        for (n, (_, retired, _)) in cases.iter().enumerate() {
+            let world = format!("merge{n}.dcl.eth");
+            for (minute, (parcel, (disabled, rating))) in (0i32..).zip(*retired) {
+                let identity = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO explore.world_scene_place (world_name, identity, parcels, active, updated_at) \
+                     VALUES ($1, $2, ARRAY[$3], false, timestamp '2026-01-01' + make_interval(mins => $4))",
+                )
+                .bind(&world)
+                .bind(identity)
+                .bind(parcel)
+                .bind(minute)
+                .execute(&pool)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO explore.place_moderation (place_id, disabled, content_rating, set_by, updated_at) \
+                     SELECT $1, $2, $3, 'operator', timestamp '2026-01-01' + make_interval(mins => $4) \
+                     WHERE $2 IS NOT NULL OR $3 IS NOT NULL",
+                )
+                .bind(identity.to_string())
+                .bind(disabled)
+                .bind(rating)
+                .bind(minute)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            let mut conn = pool.acquire().await.unwrap();
+            let footprint = ["0,0".to_owned(), "0,1".to_owned()];
+            let minted = assign(&mut conn, &world, "e", &footprint)
+                .await
+                .unwrap()
+                .unwrap();
+            let fields: (Option<bool>, Option<String>) = sqlx::query_as(
+                "SELECT disabled, content_rating FROM explore.place_moderation WHERE place_id = $1",
+            )
+            .bind(minted.to_string())
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            carried.push(fields);
+        }
+        let wrong: Vec<_> = cases
+            .iter()
+            .zip(&carried)
+            .filter(|((_, _, (disabled, rating)), got)| {
+                (*disabled, *rating) != (got.0, got.1.as_deref())
+            })
+            .map(|((case, _, expected), got)| (case, expected, got))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
