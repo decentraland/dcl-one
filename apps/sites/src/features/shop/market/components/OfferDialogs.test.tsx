@@ -958,6 +958,16 @@ describe("an email account's cancellation of its own offer", () => {
       expect([posts, bidder.signed.length]).toEqual([0, 0]);
     });
 
+    it("should cancel nothing from an email wallet when the signature isn't the bidder's for that very trade", async () => {
+      const bidder = A();
+      const { stored, row } = await dollarOffer(bidder);
+      // Signed with the chain's MANA, served naming another address.
+      serve(bidder, { ...stored, sent: [{ ...stored.sent[0]!, contractAddress: `0x${"de".padStart(40, "0")}` }] } as Trade);
+      open(bidder, row);
+      expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+      expect([posts, bidder.signed.length, bidder.sent.length]).toEqual([0, 0, 0]);
+    });
+
     it("should cancel nothing when an offer in MANA was signed with another token", async () => {
       const bidder = A();
       const { stored, row } = await offer(bidder);
