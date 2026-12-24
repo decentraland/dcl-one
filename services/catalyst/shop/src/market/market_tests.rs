@@ -4290,6 +4290,69 @@ async fn bid_notifications(pool: &PgPool, address: &str) -> Vec<(uuid::Uuid, Val
         .unwrap()
 }
 
+/// A stored bid priced in dollars is read by its bidder alone, and says so:
+/// the item's page and its creator neither list nor count it.
+#[tokio::test]
+async fn a_stored_dollar_bid_is_read_by_its_bidder_alone() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let contract = contract_of(&tag(), 6);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let signer = listings::test_support::signer().address().to_checksum(None);
+    seed_item_row(&pool, &contract, "1", CREATOR).await;
+    let mut ids = Vec::new();
+    for (kind, salt) in [(1, "0x21"), (2, "0x22")] {
+        let mut bid = listings::test_support::parse(
+            &item_bid_json(&signer, &contract, "1")
+                .replace(r#""assetType": 1"#, &format!(r#""assetType": {kind}"#))
+                .replace("0x1234", salt),
+        );
+        listings::test_support::sign(&mut bid, &marketplace);
+        ids.push(
+            listings::insert_trade(&pool, &bid, "MATIC", marketplace.address)
+                .await
+                .unwrap(),
+        );
+    }
+    let rows = |filters: Vec<(&'static str, String)>| {
+        let (state, contract) = (state.clone(), contract.clone());
+        async move {
+            let mut pairs = vec![
+                ("contractAddress".to_string(), contract),
+                ("network".to_string(), "MATIC".to_string()),
+            ];
+            pairs.extend(filters.into_iter().map(|(k, v)| (k.to_string(), v)));
+            let f = super::bids::parse_filters(&pairs).unwrap();
+            let mut conn = state.pool.acquire().await.unwrap();
+            let mut rows: Vec<_> =
+                super::bids::trades_rows(&mut conn, &state, &f, chrono::Utc::now(), &[])
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|b| (b.id, b.price_in_usd))
+                    .collect();
+            rows.sort();
+            rows
+        }
+    };
+    let mana = (ids[0].clone(), None);
+    let mut both = vec![mana.clone(), (ids[1].clone(), Some(true))];
+    both.sort();
+    let only_mana = vec![mana];
+    let (me, creator) = (signer.to_lowercase(), CREATOR.to_string());
+    assert_eq!(rows(vec![]).await, only_mana);
+    assert_eq!(rows(vec![("seller", creator.clone())]).await, only_mana);
+    assert_eq!(rows(vec![("itemId", "1".into())]).await, only_mana);
+    assert_eq!(rows(vec![("bidder", me)]).await, both);
+    assert!(rows(vec![("bidder", creator)]).await.is_empty());
+    for id in &ids {
+        delete_trade(&pool, id).await;
+    }
+}
+
 #[tokio::test]
 async fn a_local_bid_notifies_the_item_creator_once() {
     let Some(state) = state_with_db(Settings::for_tests()).await else {

@@ -538,18 +538,18 @@ export async function acceptPreparedOffer(opts: {
 
 /**
  * Whether `trade` is the signed offer `bid` shows: its bidder's, at the marketplace it names, paying the MANA it shows for that
- * one token or item on that chain, and nothing else. A row whose price can't be read can still be cancelled: its trade is then
+ * one token or item on that chain, and nothing else. A stored offer priced in dollars matches on that price. A row whose price can't be read can still be cancelled: its trade is then
  * matched on everything but the amount.
  */
 function isOffersTrade(trade: Trade, bid: Bid): boolean {
   const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
   const [paid, ...morePaid] = trade.sent;
   const [given, ...moreGiven] = trade.received;
-  const shown = bidPrice(bid);
+  const shown = signedPrice(bid);
   const pays =
     !!paid &&
     morePaid.length === 0 &&
-    paid.assetType === TRADE_ASSET.ERC20 &&
+    paid.assetType === priceAsset(bid) &&
     sameAddress(paid.contractAddress, manaToken(bid.chainId).address) &&
     (shown === null || parseManaWei(paid.amount) === shown);
   const gets =
@@ -576,11 +576,11 @@ function isOffersTrade(trade: Trade, bid: Bid): boolean {
  * again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
  */
 async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<boolean> {
-  const shown = bidPrice(bid);
+  const shown = signedPrice(bid);
   const [paid, ...morePaid] = trade.sent;
   const [given, ...moreGiven] = trade.received;
   if (!isPolygon(trade.chainId) || !isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
-  if (!paid || morePaid.length > 0 || paid.assetType !== TRADE_ASSET.ERC20 || parseManaWei(paid.amount) !== shown) return false;
+  if (!paid || morePaid.length > 0 || paid.assetType !== priceAsset(bid) || parseManaWei(paid.amount) !== shown) return false;
   if (!given || moreGiven.length > 0) return false;
   // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
   if (!Number.isSafeInteger(trade.checks.expiration) || wholeSeconds(trade.checks.expiration) !== wholeSeconds(bid.expiresAt)) return false;
@@ -663,13 +663,22 @@ export function checkFingerprint(bid: Pick<Bid, "fingerprint">, fingerprint: str
   return true;
 }
 
-/** The bid's MANA, exactly; null for a malformed row. */
-export function bidPrice(bid: Pick<Bid, "price">) {
-  return parseManaWei(bid.price);
+/** The bid's MANA, exactly; null for a malformed row, or one priced in dollars (`bidUsd`), which nobody can accept here. */
+export function bidPrice(bid: Pick<Bid, "price" | "priceInUsd">): ManaWei | null {
+  return bid.priceInUsd ? null : parseManaWei(bid.price);
 }
 
+/** The dollars of a stored bid priced in them, in wei; null for any other, or a malformed row. */
+export function bidUsd(bid: Pick<Bid, "price" | "priceInUsd">): bigint | null {
+  return bid.priceInUsd ? parseManaWei(bid.price) : null;
+}
+
+/** The amount its trade signs, in the asset `priceAsset` says. */
+const signedPrice = (bid: Bid): bigint | null => (bid.priceInUsd ? bidUsd(bid) : bidPrice(bid));
+const priceAsset = (bid: Bid) => (bid.priceInUsd ? TRADE_ASSET.USD_PEGGED_MANA : TRADE_ASSET.ERC20);
+
 /** What its owner gets for accepting a bid: null for one whose price can't be read, or is nothing. It can't be accepted. */
-export function acceptablePrice(bid: Pick<Bid, "price">): ManaWei | null {
+export function acceptablePrice(bid: Pick<Bid, "price" | "priceInUsd">): ManaWei | null {
   const price = bidPrice(bid);
   return price !== null && price > 0n ? price : null;
 }

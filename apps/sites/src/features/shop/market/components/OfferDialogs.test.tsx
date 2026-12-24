@@ -20,7 +20,7 @@ import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
-import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
+import { createBidTrade, resetPendingPermissionsForTests, TRADE_ASSET, tradeTypedData, type Trade } from "../lib/trades";
 import { WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
@@ -902,6 +902,75 @@ describe("an email account's cancellation of its own offer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect([posts, bidder.signed.length]).toEqual([0, 0]);
+  });
+
+  describe("when it is a stored offer in dollars", () => {
+    const TEXT = "This offer is set in dollars. You pay that value in MANA.";
+    /** The offer of `offer`, signed for 100 dollars, with its row as the server gives it to its bidder. */
+    async function dollarOffer(bidder: ReturnType<typeof fakeWallet>) {
+      const { stored, row } = await offer(bidder);
+      const unsigned: Trade = { ...stored, sent: [{ ...stored.sent[0]!, assetType: TRADE_ASSET.USD_PEGGED_MANA, amount: MANA(100) } as Trade["sent"][number]] };
+      const typed = JSON.stringify(tradeTypedData(unsigned, latestOffChainMarketplace(CHAIN.POLYGON)), (_, value: unknown) => (typeof value === "bigint" ? value.toString() : value));
+      const signature = (await bidder.request({ method: "eth_signTypedData_v4", params: [bidder.address, typed] })) as string;
+      bidder.signed.length = 0;
+      return { stored: { ...unsigned, signature }, row: { ...row, price: MANA(100), priceInUsd: true } };
+    }
+
+    it("should show its dollars and what they mean, and cancel exactly that trade", async () => {
+      const bidder = A();
+      const { stored, row } = await dollarOffer(bidder);
+      serve(bidder, stored);
+      open(bidder, row);
+      await waitFor(() => expect(cancelButton()).toBeEnabled());
+      expect(screen.getByText("$100.00")).toBeInTheDocument();
+      expect(screen.getByTestId("shop-cancel-offer-in-usd")).toHaveTextContent(TEXT);
+      fireEvent.click(cancelButton());
+      expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+      expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);
+      expect(posts).toBe(1);
+    });
+
+    it.each<[string, (row: Bid) => Bid]>([
+      ["the row says MANA", ({ priceInUsd: _, ...row }) => row],
+      ["the row shows another amount", (row) => ({ ...row, price: MANA(99) })],
+      ["the row's amount can't be read", (row) => ({ ...row, price: "invalid" })],
+    ])("should cancel nothing when %s", async (_when, shown) => {
+      const bidder = A();
+      const { stored, row } = await dollarOffer(bidder);
+      serve(bidder, stored);
+      open(bidder, shown(row));
+      expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+      expect([posts, bidder.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should cancel nothing when the row says dollars and the trade is in MANA", async () => {
+      const bidder = A();
+      const { stored, row } = await offer(bidder);
+      serve(bidder, stored);
+      open(bidder, { ...row, priceInUsd: true });
+      expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+      expect([posts, bidder.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should be cancelled from a browser wallet too, and only as the row shows it", async () => {
+      const bidder = A();
+      const { stored, row } = await dollarOffer(bidder);
+      serve(bidder, stored);
+      const cancel = (bid: Bid) => cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
+      await expect(cancel({ ...row, priceInUsd: undefined })).rejects.toBeInstanceOf(OfferMismatchError);
+      expect(posts).toBe(0);
+      await cancel(row);
+      expect(posts).toBe(1);
+    });
+
+    it("should never be accepted, whatever the row says of its price", async () => {
+      const bidder = bidderWallet();
+      const { stored, row } = await dollarOffer(bidder);
+      const owner = A();
+      serve(owner, stored);
+      for (const bid of [row, { ...row, priceInUsd: undefined }]) await expect(acceptBid({ review: reviewAttempt(), provider: owner, bid, wait: noWait } as never)).rejects.toThrow();
+      expect([posts, owner.signed.length, owner.sent.length]).toEqual([0, 0, 0]);
+    });
   });
 
   it("should say that an offer that is gone isn't open, and send nothing", async () => {

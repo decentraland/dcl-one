@@ -89,7 +89,7 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 
 /**
  * What one of `account`'s open bids takes from `spender`'s allowance: nothing for a legacy bid (another contract holds its
- * own) or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
+ * own), a stored one priced in dollars, or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
  * one that isn't an open bid of the account, that is neither a trade nor a legacy bid, or whose terms can't be told. The
  * server's clock says which are open: a bid this device's clock has past its date still counts.
  */
@@ -103,6 +103,8 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
   // Cancelled on the chain, and the server doesn't know yet.
   if (isOfferCancelled(offerKey(bid))) return 0n;
+  // Priced in dollars: it can't be accepted, so it needs no allowance.
+  if (bid.priceInUsd) return 0n;
   const price = parseManaWei(bid.price);
   if (price === null || price <= 0n) throw new Error("A bid without its price.");
   if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= 0 || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid without its date.");
