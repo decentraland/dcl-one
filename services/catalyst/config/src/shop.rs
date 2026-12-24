@@ -802,7 +802,7 @@ pub struct ShopConfig {
     pub credits_name_route_rate_tolerance_bps: u32,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
-    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them), the MANA top-up routes refuse, and the node refuses to start with a card
+    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them). The node refuses to start with a card
     /// rail, a mock card, a relay fallback, an uncapped relay or no revoker. The relay's writes
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
@@ -827,8 +827,10 @@ pub struct ShopConfig {
     pub credits_trial_relay_all_wallets: bool,
 
     /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
-    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. The rest of the trial
-    /// stays (no card rail, the revoker, the capped relay). Ignored outside a trial.
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. Needs
+    /// CREDITS_TRIAL_RELAY_ALL_WALLETS=true, or the node refuses to start: the relay would refuse
+    /// the new buyers' purchases. The rest of the trial stays (no card rail, the revoker, the
+    /// capped relay). Ignored outside a trial.
     #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_all_buyers: bool,
 
@@ -967,14 +969,6 @@ pub struct ShopConfig {
     /// The first block a full replay reads; unset, the chain's known start (137: 70459461, 80002: 20612932).
     #[arg(long, env = "CREDITS_USAGE_START_BLOCK")]
     pub credits_usage_start_block: Option<u64>,
-
-    /// MANA top-ups mined before this block are refused; unset, any block.
-    #[arg(long, env = "CREDITS_TOPUP_START_BLOCK")]
-    pub credits_topup_start_block: Option<u64>,
-
-    /// Blocks a MANA top-up transfer needs on top of it before it is credited.
-    #[arg(long, env = "CREDITS_TOPUP_MIN_CONFIRMATIONS", default_value_t = 64)]
-    pub credits_topup_min_confirmations: u64,
 
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,

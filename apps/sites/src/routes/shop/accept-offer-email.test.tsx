@@ -123,6 +123,7 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
   const provider = managedShopProvider(wallet.address, sign, async () => undefined, undefined, undefined, resale);
   const trades = reads ?? [await signedOffer()];
   let n = 0;
+  let silent = false;
   const jacket = () => nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: owner?.() ?? wallet.address, ...(onSale ? { onSale: { price: MANA(9), tradeId: "own-1" } } : {}) });
   const offered = bid({ id: "b1", bidder: bidder.address, seller: wallet.address, expiresAt: ENDS, tradeContractAddress: MARKET, ...row });
   const listed = { ...jacket().order, marketplaceAddress: MARKET, expiresAt: ENDS };
@@ -135,10 +136,10 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
       { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket()], total: 1 } }) },
       orders ?? { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: onSale ? [listed] : [], total: onSale ? 1 : 0 } }) },
       { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [offered], total: 1, page: 0, pages: 1, limit: 100 } } }) },
-      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= silentFrom ? new Promise<never>(() => undefined) : n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
+      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= silentFrom ? ((silent = true), new Promise<never>(() => undefined)) : n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
     ],
   });
-  return { wallet, reads: () => n };
+  return { wallet, reads: () => n, silent: () => silent };
 }
 
 const review = async () => {
@@ -281,12 +282,14 @@ describe("when an email account accepts an offer on its wearable", () => {
   });
 
   it("should end with nothing sent when the last read of the offer never answers", async () => {
-    const { wallet } = await open({ silentFrom: 1 });
+    const { wallet, silent } = await open({ silentFrom: 1 });
     const confirm = await review();
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
     try {
       press(confirm);
-      expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByTestId("shop-accept-status")).toHaveTextContent("Checking the offer…"));
+      // Its time runs from that read, which waits for the one of the permission: moved on before, the clock would skip nothing.
+      await waitFor(() => expect(silent()).toBe(true));
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
       nothing(wallet);

@@ -7,6 +7,8 @@ type StaticCard = { title: string; description: string; image?: string };
 /**
  * decentraland.org's cards for its marketing and legal pages (sites-deployer `OpenGraphStaticPageRoute`),
  * by served path. The document title is `{title} | Decentraland`.
+ * Two entries intentionally differ from sites-deployer. `/credits-terms` has its own card, and
+ * `/creator-fund` reuses the local image already specified for `/creator-fund-terms`.
  */
 export const STATIC_PAGE_CARDS = {
   "/creator-fund-terms": {

@@ -22,6 +22,10 @@ type SignBody =
       chainId: number;
     };
 
+function isChainId(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
 // POST only: an explicit GET answer keeps React Router's "no loader" error, and the
 // stack it adds in development, out of the response, so dev and prod answer alike.
 export function loader() {
@@ -59,11 +63,11 @@ export async function action({ request }: Route.ActionArgs) {
   }
 
   if (body.kind === "message") {
-    if (typeof body.message !== "string") {
-      return data({ error: "missing message" }, { status: 400 });
+    if (typeof body.message !== "string" || (body.chainId !== undefined && !isChainId(body.chainId))) {
+      return data({ error: "missing message or invalid chainId" }, { status: 400 });
     }
   } else if (body.kind === "typedData") {
-    if (!body.typedData || typeof body.chainId !== "number") {
+    if (!body.typedData || !isChainId(body.chainId)) {
       return data({ error: "missing typedData/chainId" }, { status: 400 });
     }
   } else {

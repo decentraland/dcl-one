@@ -133,6 +133,14 @@ describe('ShopEthereumNotice for offers', () => {
   })
 })
 
+it('should say of an acceptance that met too many lost tries that they were for the item, with no new try', () => {
+  render(<ShopEthereumSend purpose="accept" state={{ kind: 'failed', reason: 'rejected', cause: 'too-many-tries', steps: [] }} onTryAgain={noop} onClose={noop} />)
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
+  )
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+})
+
 describe('ShopOffersUnauthorized', () => {
   it('should offer to authorize them, or to see where that stands once sent', () => {
     const onOpen = vi.fn()
@@ -149,6 +157,11 @@ describe('ShopEthereumSend, by what is sent', () => {
     ['offer', 'approve', 'Authorizing your MANA', "Your offer wasn't sent", "Your offer wasn't sent and your MANA wasn't spent."],
     ['approval', 'approve', 'Authorizing your MANA', "Your MANA wasn't authorized", "Your MANA wasn't spent."],
     ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.'],
+    ['unlist', 'unlist', 'Removing your listing', "Your listing wasn't removed", "so your listing wasn't removed."],
+    ['take-back', 'take-back', 'Claiming your LAND back', "Your LAND wasn't claimed back", 'so your LAND is still in the Rentals contract.'],
+    ['allow', 'allow', 'Allowing the marketplace', "The marketplace wasn't allowed", "so the marketplace can't move your items."],
+    ['allow-rentals', 'allow-rentals', 'Allowing the Rentals contract', "The Rentals contract wasn't allowed", "so your LAND can't be listed for rent yet."],
+    ['accept', 'accept', 'Accepting the offer', "The offer wasn't accepted", "so the item wasn't sold."],
     ['transfer', 'transfer', 'Transfer in progress', "The transfer didn't go through", "so it didn't go to that address."]
   ] as const)('should name it in the title for %s and say what its failure leaves', (purpose, step, sending, failed, left) => {
     const { rerender } = render(<ShopEthereumSend purpose={purpose} state={{ kind: 'sending', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
@@ -190,6 +203,16 @@ describe('ShopEthereumSend for a transfer', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent(/can still go through/)
   })
 
+  it('should say, as the fee of an acceptance moves, that the earlier send it replaces can still go through', () => {
+    const moved = { kind: 'fee-moved' as const, steps: [{ step: 'accept' as const, state: 'waiting' as const }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }
+    const { container, rerender } = render(<ShopEthereumSend purpose="accept" state={{ ...moved, replaces: true }} onConfirmFee={noop} onClose={noop} />)
+    expect(container.ownerDocument.body).toHaveTextContent(
+      "This try wasn't sent. An earlier sale or transfer of this item hasn't shown up on the network. Confirming this fee replaces it, but the earlier one could still go through instead."
+    )
+    rerender(<ShopEthereumSend purpose="accept" state={moved} onConfirmFee={noop} onClose={noop} />)
+    expect(container.ownerDocument.body).toHaveTextContent('Nothing was sent and nothing was charged.')
+  })
+
   it("should say that the address is one of Decentraland's contracts, with no new try at it", () => {
     failed({ cause: 'decentraland-contract' })
     expect(screen.getByRole('status')).toHaveTextContent(
@@ -220,6 +243,40 @@ describe('ShopEthereumSend for a transfer', () => {
       out(state, [ANA])
       expect(screen.getByRole('status')).toHaveTextContent(`${why} What you sent before to ${ANA} can still go through.`)
       expect(screen.getByRole('status')).not.toHaveTextContent(/nothing/i)
+    })
+
+    it('should say what a NAME left halfway is left with, and that it was the transfer that stopped, not its record step', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[ANA]}
+          stillHeld
+          stillGiven
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'record', state: 'confirmed', fee: 10n ** 14n }, { step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `The transfer was stopped before it was sent. What you sent before to ${ANA} can still go through. The NAME is still yours, but the other account already decides where it points. Trying again takes one step.`
+      )
+    })
+
+    it('should say it of a one-step try too, when neither could be read', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[ANA]}
+          stillHeld={null}
+          stillGiven={null}
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `This try was stopped before it was sent. What you sent before to ${ANA} can still go through. We couldn't check who has the NAME or who controls it now.`
+      )
     })
 
     it('should name each of them', () => {
@@ -257,12 +314,13 @@ describe('ShopEthereumSend for a transfer', () => {
   describe('of a NAME whose record went first', () => {
     const given = { step: 'record', state: 'confirmed', fee: 10n ** 14n } as const
     const LEFT = 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
-    const halfway = (state: object, stillHeld: boolean | null, stillGiven: boolean | null = true) =>
+    const halfway = (state: object, stillHeld: boolean | null, stillGiven: boolean | null = true, left = true) =>
       render(
         <ShopEthereumSend
           purpose="transfer"
           stillHeld={stillHeld}
           stillGiven={stillGiven}
+          halfway={left}
           state={{ kind: 'failed', reason: 'rejected', steps: [], ...state } as ShopEthereumSendState}
           onClose={noop}
         />
@@ -329,6 +387,16 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
+    it.each([
+      ['too many lost tries', 'too-many-tries', [{ step: 'transfer', state: 'waiting' }], false, 'The NAME is still yours, but control of it changed.'],
+      ['too many lost tries once it was handed over', 'too-many-tries', [given, { step: 'transfer', state: 'waiting' }], false, 'The NAME is still yours, but control of it changed after it was handed over.'],
+      ["an address that can't receive it", 'cannot-receive', [given, { step: 'transfer', state: 'waiting' }], true, 'The NAME is still yours, but the other account already decides where it points.']
+    ] as const)('should offer no new try for %s, whatever was read of the NAME', (_, cause, steps, stillGiven, left) => {
+      halfway({ cause, steps }, true, stillGiven)
+      expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`${left.replace(/[.]/g, '\\.')}$`))
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
       halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
       expect(screen.getByRole('status')).toHaveTextContent(
@@ -369,7 +437,7 @@ describe('ShopEthereumSend for a transfer', () => {
       [null, null, "We couldn't check who has the NAME or who controls it now."]
     ] as const)('should say of a one-step try only what was read (held %s, given %s)', (stillHeld, stillGiven, text) => {
       halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, stillHeld, stillGiven)
-      if (stillHeld !== null || stillGiven !== null) expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).toHaveTextContent(text)
       expect(screen.getByRole('status')).not.toHaveTextContent(/takes one step/)
     })
 
@@ -388,7 +456,7 @@ describe('ShopEthereumSend for a transfer', () => {
     })
 
     it('should say nothing of a record for a one-step transfer that is no NAME halfway', () => {
-      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, null, null)
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, null, null, false)
       expect(screen.getByRole('status')).toHaveTextContent("The network turned the transfer down, so it didn't go to that address.")
       expect(screen.getByRole('status')).not.toHaveTextContent(/already decides|still yours|couldn't check/)
     })
@@ -453,5 +521,35 @@ describe('ShopEthereumSend for a transfer', () => {
         expect(screen.getByRole('dialog')).not.toHaveTextContent(/one step|already decides/)
       })
     })
+  })
+})
+
+describe('a listing taken down that somebody bought first', () => {
+  it('should say so, and that nothing was charged', () => {
+    render(<ShopEthereumSend purpose="unlist" state={{ kind: 'failed', reason: 'rejected', cause: 'bought', steps: [{ step: 'unlist', state: 'waiting' }] }} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Someone already bought it, so nothing was sent. Nothing was charged.')
+    expect(screen.getByText('Removing the listing: not sent yet')).toBeInTheDocument()
+  })
+})
+
+describe('an offer that can no longer be accepted', () => {
+  it.each([
+    ['offer-ended', 'This offer is no longer available, so nothing was sent. Nothing was charged.'],
+    ['bidder-short', "The buyer can't pay this offer right now, so nothing was sent. Nothing was charged."],
+    ['moved', "This isn't in your account anymore, so nothing was sent. Nothing was charged."]
+  ] as const)('should say why for %s', (cause, text) => {
+    render(<ShopEthereumSend purpose="accept" state={{ kind: 'failed', reason: 'rejected', cause, steps: [{ step: 'accept', state: 'waiting' }] }} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent(text)
+  })
+})
+
+describe('a rental listing or a LAND that somebody rented first', () => {
+  it.each([
+    ['unlist', 'Removing the listing: not sent yet'],
+    ['take-back', 'Claiming it back: not sent yet']
+  ] as const)('should say so for %s, and that nothing was charged', (step, waiting) => {
+    render(<ShopEthereumSend purpose={step} state={{ kind: 'failed', reason: 'rejected', cause: 'rented', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Someone rented it, so nothing was sent. Nothing was charged.')
+    expect(screen.getByText(waiting)).toBeInTheDocument()
   })
 })

@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use alloy_primitives::{Address, U256, address, keccak256};
+use alloy_sol_types::abi::AbiDecoderConfig;
 use alloy_sol_types::{SolCall, sol};
 
 use super::meta_tx::{OFF_CHAIN_MARKETPLACE_DOMAIN_NAME, audited_domains_for};
@@ -47,6 +48,13 @@ sol! {
 
     function safeTransferFrom(address from, address to, uint256 tokenId, bytes data) external;
 
+    function safeBatchTransferFrom(
+        address from,
+        address to,
+        uint256[] tokenIds,
+        bytes data
+    ) external;
+
     function register(string _name, address _beneficiary) external;
 
     function approve(address spender, uint256 amount) external returns (bool);
@@ -76,6 +84,32 @@ pub const ERC721_TRANSFER_TOPIC0: [u8; 32] = [
 pub const EXEC_META_TX_SELECTORS: [[u8; 4]; 2] =
     [[0x0c, 0x53, 0xc5, 0x1c], [0xd8, 0xed, 0x1a, 0xcc]];
 
+/// The memory one call sent by a caller may take to decode. ABI offsets may
+/// share data, so a small call can expand to far more than its own size; the
+/// decoder's default bound is 1 GiB.
+const CALL_MEMORY: usize = 8 << 20;
+
+/// Decodes the calls a request carries, within [`CALL_MEMORY`].
+pub trait DecodeCall: SolCall {
+    /// The call, its selector first.
+    fn decode_call(data: &[u8]) -> alloy_sol_types::Result<Self> {
+        Self::abi_decode_with_config(data, AbiDecoderConfig::new().memory_limit(CALL_MEMORY))
+    }
+
+    /// The call from its arguments alone.
+    fn decode_call_args(data: &[u8]) -> alloy_sol_types::Result<Self> {
+        Self::abi_decode_raw_with_config(data, AbiDecoderConfig::new().memory_limit(CALL_MEMORY))
+    }
+
+    /// The call, only in the encoding this node would write.
+    fn decode_call_exact(data: &[u8]) -> alloy_sol_types::Result<Self> {
+        let config = AbiDecoderConfig::new().memory_limit(CALL_MEMORY);
+        Self::abi_decode_with_config(data, config.validate(true))
+    }
+}
+
+impl<C: SolCall> DecodeCall for C {}
+
 pub fn is_execute_meta_tx(full_data: &[u8]) -> bool {
     full_data.len() >= 4
         && EXEC_META_TX_SELECTORS.contains(&[
@@ -87,16 +121,16 @@ pub fn is_execute_meta_tx(full_data: &[u8]) -> bool {
 }
 
 pub fn decode_meta_tx(full_data: &[u8]) -> Option<Vec<u8>> {
-    executeMetaTransactionCall::abi_decode(full_data)
+    executeMetaTransactionCall::decode_call(full_data)
         .ok()
         .map(|c| c.functionSignature.to_vec())
 }
 
 pub fn decode_meta_tx_user_address(full_data: &[u8]) -> Option<Address> {
-    if let Ok(call) = executeMetaTransactionCall::abi_decode(full_data) {
+    if let Ok(call) = executeMetaTransactionCall::decode_call(full_data) {
         return Some(call.userAddress);
     }
-    combined_sig::executeMetaTransactionCall::abi_decode(full_data)
+    combined_sig::executeMetaTransactionCall::decode_call(full_data)
         .ok()
         .map(|call| call.userAddress)
 }
@@ -109,7 +143,7 @@ pub struct DecodedMetaTx {
 }
 
 pub fn decode_meta_tx_full(full_data: &[u8]) -> Option<DecodedMetaTx> {
-    if let Ok(call) = executeMetaTransactionCall::abi_decode(full_data) {
+    if let Ok(call) = executeMetaTransactionCall::decode_call(full_data) {
         let mut signature = Vec::with_capacity(65);
         signature.extend_from_slice(call.sigR.as_slice());
         signature.extend_from_slice(call.sigS.as_slice());
@@ -120,7 +154,7 @@ pub fn decode_meta_tx_full(full_data: &[u8]) -> Option<DecodedMetaTx> {
             signature,
         });
     }
-    combined_sig::executeMetaTransactionCall::abi_decode(full_data)
+    combined_sig::executeMetaTransactionCall::decode_call(full_data)
         .ok()
         .map(|call| DecodedMetaTx {
             user_address: call.userAddress,
@@ -603,8 +637,9 @@ impl ChainPrices {
         Self { chain, mana }
     }
 
-    /// A price a listing may ask: the rule a listing's publication follows
-    /// (`market::listings::is_mana_price`), USD-pegged MANA or the chain's MANA.
+    /// A price a listing may ask: USD-pegged MANA or the chain's MANA
+    /// (`market::listings::is_mana_price`). `POST /v1/trades` takes dollars
+    /// only in a creator's item order; a stored resale in dollars still settles.
     fn is_listing_price(&self, asset: &offchain::Asset) -> bool {
         let (Some(asset_type), Some(chain)) = (asset_type(asset), self.chain) else {
             return false;
@@ -754,33 +789,34 @@ impl SaleMethod {
         let read = |price: Option<U256>| SalePrice::Priced(price.unwrap_or(U256::ZERO));
         match self {
             SaleMethod::Buy => {
-                read(buyCall::abi_decode(inner).ok().map(|call| {
+                read(buyCall::decode_call(inner).ok().map(|call| {
                     min_entry_amount(call.itemsToBuy.into_iter().map(|item| item.prices))
                 }))
             }
             SaleMethod::ExecuteOrder => {
-                read(executeOrderCall::abi_decode(inner).ok().map(|c| c.price))
+                read(executeOrderCall::decode_call(inner).ok().map(|c| c.price))
             }
             SaleMethod::SafeExecuteOrder => read(
-                estate::safeExecuteOrderCall::abi_decode(inner)
+                estate::safeExecuteOrderCall::decode_call(inner)
                     .ok()
                     .map(|c| c.price),
             ),
-            SaleMethod::PlaceBid => read(placeBidCall::abi_decode(inner).ok().map(|c| c._price)),
+            SaleMethod::PlaceBid => read(placeBidCall::decode_call(inner).ok().map(|c| c._price)),
             SaleMethod::PlaceBidWithFingerprint => read(
-                estate::placeBidCall::abi_decode(inner)
+                estate::placeBidCall::decode_call(inner)
                     .ok()
                     .map(|c| c._price),
             ),
-            SaleMethod::Accept => match offchain::acceptCall::abi_decode(inner) {
+            SaleMethod::Accept => match offchain::acceptCall::decode_call(inner) {
                 Ok(call) => accept_price(&call._trades, chain_id).into(),
                 Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
             },
-            SaleMethod::AcceptWithCoupon => match offchain::acceptWithCouponCall::abi_decode(inner)
-            {
-                Ok(call) => coupon_accept_price(&call._trades, &call._coupons, chain_id).into(),
-                Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
-            },
+            SaleMethod::AcceptWithCoupon => {
+                match offchain::acceptWithCouponCall::decode_call(inner) {
+                    Ok(call) => coupon_accept_price(&call._trades, &call._coupons, chain_id).into(),
+                    Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
+                }
+            }
         }
     }
 }

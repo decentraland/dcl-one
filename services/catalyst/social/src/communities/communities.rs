@@ -5,7 +5,7 @@
 //! and may filter by its own membership. Deletion is the soft `active =
 //! false` (members keep their rows, grant nothing: `standing`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::rpc::http::Kind;
 use axum::Json;
@@ -873,17 +873,18 @@ pub async fn update_community(
         Some(ids) => {
             let unique = super::places::canonical_place_ids(&ids);
             // lower(): rows written before ids were canonicalized keep their standing
-            let held: Vec<String> = try_resp!(map_db(
+            let held: HashSet<String> = try_resp!(map_db(
                 sqlx::query_scalar(
                     "SELECT lower(place_id) FROM social.community_places WHERE community_id = $1"
                 )
                 .bind(uuid)
                 .fetch_all(&state.pool)
                 .await
+                .map(|ids| ids.into_iter().collect())
             ));
             let new: Vec<String> = unique
                 .iter()
-                .filter(|id| !held.contains(id))
+                .filter(|id| !held.contains(*id))
                 .cloned()
                 .collect();
             if let Err(e) = state.validate_places_ownership(&new, &signer).await {

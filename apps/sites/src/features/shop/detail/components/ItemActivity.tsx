@@ -179,7 +179,7 @@ function OwnersPanel({ contractAddress, itemId }: { contractAddress: string; ite
   );
 }
 
-function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref, onMakeOffer }: { contractAddress: string; itemId: string; tokenId: string | null; network: "polygon" | "ethereum"; bidHref: string; onMakeOffer?: () => void }) {
+function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref, reviewHref, onMakeOffer }: { contractAddress: string; itemId: string; tokenId: string | null; network: "polygon" | "ethereum"; bidHref: string; reviewHref?: string; onMakeOffer?: () => void }) {
   const [sort, setSort] = useState<ShopOfferSort>("highest");
   const [page, setPage] = useState(0);
   const navigate = useNavigate();
@@ -210,6 +210,7 @@ function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref, onMak
       onPage={setPage}
       network={network}
       bidHref={bidHref}
+      reviewHref={reviewHref}
       Link={ActivityLink}
       accountHref={accountHref}
       profiles={profiles}
@@ -231,6 +232,8 @@ export type ItemActivityProps = {
   network: "polygon" | "ethereum";
   viewer: string | null;
   bidHref: string;
+  /** For the token's owner, who may accept its offers: the page that does. */
+  reviewHref?: string;
   /** Opens the page's offer dialog in place of following `bidHref`. */
   onMakeOffer?: () => void;
   tab: ActivityTab;
@@ -253,7 +256,7 @@ export default function ItemActivity(props: ItemActivityProps) {
       ) : tab === "owners" ? (
         <OwnersPanel contractAddress={props.contractAddress} itemId={props.itemId} />
       ) : (
-        <OffersPanel contractAddress={props.contractAddress} itemId={props.itemId} tokenId={props.tokenId ?? null} network={props.network} bidHref={props.bidHref} onMakeOffer={props.onMakeOffer} />
+        <OffersPanel contractAddress={props.contractAddress} itemId={props.itemId} tokenId={props.tokenId ?? null} network={props.network} bidHref={props.bidHref} reviewHref={props.reviewHref} onMakeOffer={props.onMakeOffer} />
       )}
     </ShopItemActivity>
   );

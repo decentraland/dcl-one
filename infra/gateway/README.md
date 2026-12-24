@@ -95,8 +95,8 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `GATEWAY_DOMAIN` | `localhost` | Base domain |
-| `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
+| `GATEWAY_DOMAIN` | `localhost` | Base domain. Give the API the same value when it is not the `PUBLIC_URL` host or a subdomain of it |
+| `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts. Give the API the same value: with a public `PUBLIC_URL` it refuses scene requests signed for a realm host it does not know ([worlds compatibility](../../services/catalyst/docs/worlds-compatibility.md)) |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations. Requests are spread over them, except `/auth-api/socket.io` and `/social-rpc`, which reach one of them by client address |
 | `GATEWAY_ACTIVE_READINESS` | `false` | Probe individually addressable Catalyst processes and use only admitted addresses in the full gateway |
 | `GATEWAY_HEADLESS_APIS` | `false` | Discover the API and connector pods of one headless Service. Requires active readiness and a separate presenter |
