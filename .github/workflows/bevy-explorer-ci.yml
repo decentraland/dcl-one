@@ -1073,6 +1073,20 @@ jobs:
       - name: Windowless satellite renderer with its shipping feature
         run: cargo clippy --locked -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/satellite-capture.jsonl
         shell: bash
+      # The web build's toolchain, installed beside the job's own and not in its place, at the version that
+      # tooling/versions.toml pins. build-std compiles rust-src: its files take the toolchain's date, as in the web build.
+      - name: Install the web build's toolchain with Clippy
+        run: |
+          toolchain=$(python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["tools"]["rust-nightly-wasm"]["version"])' < "$GITHUB_WORKSPACE/tooling/versions.toml")
+          rustup toolchain install "$toolchain" --profile minimal --target wasm32-unknown-unknown --component clippy,rust-src
+          d=$(rustc "+$toolchain" -vV | sed -n 's/^commit-date: //p')
+          find "$(rustc "+$toolchain" --print sysroot)/lib/rustlib/src" -type f -exec touch -t "${d//-/}0000" {} +
+          echo "WASM_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      # The steps above skip code behind `cfg(target_arch = "wasm32")`. This lints both web modules in one feature
+      # graph, as apps/bevy-explorer/build-web.py compiles them.
+      - name: Web engine and scene modules on wasm
+        run: cargo "+$WASM_TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --lib -p decentra-bevy -p dcl_scene_wasm --no-default-features --features=decentra-bevy/livekit,decentra-bevy/social --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/wasm.jsonl
+        shell: bash
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       # Main saves an entry for each change of the workspace. A pull request of this repository
