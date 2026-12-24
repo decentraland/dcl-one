@@ -17,7 +17,7 @@
 
   /* Without an actions column: the name and the item count over the status, beside the items. */
   @media (max-width: 900px) {
-    grid-template-columns: 60px fit-content(50%) auto minmax(0, 1fr) auto;
+    grid-template-columns: 60px fit-content(40%) auto minmax(0, 1fr) auto;
     gap: var(--dcl-space-4) var(--dcl-space-12);
     padding: var(--dcl-space-12);
 
@@ -62,10 +62,21 @@
 }
 
 .nameCell {
-  display: flex;
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
   align-items: center;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-4) var(--dcl-space-12);
   min-width: 0;
+
+  /* A shared collection's role sits under its name: beside it, the column would leave the name a few letters. */
+  @media not all and (max-width: 900px) {
+    &:has(.role) .thumb {
+      grid-row: 1 / 3;
+    }
+    &:has(.role) .rowLink {
+      align-self: end;
+    }
+  }
 
   @media (max-width: 900px) {
     display: contents;
@@ -73,7 +84,6 @@
 }
 
 .thumb {
-  flex: none;
   width: 60px;
   height: 60px;
   overflow: hidden;
@@ -93,8 +103,12 @@
 }
 
 .role {
+  align-self: start;
+  justify-self: start;
+
   @media (max-width: 900px) {
     grid-area: 1 / 4;
+    align-self: center;
     justify-self: end;
   }
 }
