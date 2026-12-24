@@ -8497,7 +8497,7 @@ A creator pays a standard collection's publication fee with credits through
 (`shop/src/credits/publication.rs`). The authorization is one row of
 `credits.authorizations` with one row of `credits.authorization_lines`, written
 by the reservation the purchase authorizations use (`authorize.rs`
-`reserve_group`): the wallet row locked, then one statement that reads the
+`reserve_credit_group`): the wallet row locked, then one statement that reads the
 request's key, the wallet's live pledges and their count and inserts only when
 the charge fits the balance and fewer than 10 credits are live, then the line,
 in the same transaction. A wallet authorizes a publication a few times in its

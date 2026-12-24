@@ -129,6 +129,8 @@ mod daily_summary_tests;
 #[cfg(test)]
 mod dispute_restoration_tests;
 #[cfg(test)]
+mod fixtures;
+#[cfg(test)]
 mod iap_tests;
 #[cfg(test)]
 mod metrics_tests;

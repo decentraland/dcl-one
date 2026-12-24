@@ -258,31 +258,9 @@ pub async fn order_status(
     let path = format!("/credits/orders/{}", order_id);
     let signer = signer_from(&state, &headers, "get", &path, &original).await?;
 
-    let (order, available) = state
-        .credits
-        .get_order_with_balance(&order_id, signer.as_str())
-        .await?
-        .ok_or_else(|| ApiError::not_found(ORDER_NOT_FOUND))?;
-
-    let status = wire_status(&order.status);
-    let credits_granted = if status == "credited" {
-        crate::credits::money::whole_credits(&order.credits)
-    } else {
-        0
-    };
-    let new_balance = available;
-    let error = if status == "failed" {
-        order.failure_reason.clone().unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    Ok(Json(CreditsOrderStatusOut {
-        status: status.to_string(),
-        credits_granted,
-        new_balance,
-        error,
-    }))
+    order_status_out(&state, &order_id, signer.as_str())
+        .await
+        .map(Json)
 }
 
 async fn order_status_out(
