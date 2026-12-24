@@ -23011,7 +23011,7 @@
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
-      "sha256": "c4e6f9ed504ad827c94b6e95f589c8c60a5e50c00099ef8e6eae22297e80b18f"
+      "sha256": "80dc7c8d813ba4acb48507095ba515ed0d05657e5454c20e4b11ca6cffe1f20d"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.tsx",
