@@ -787,6 +787,8 @@ type Lookup = Shared<BoxFuture<'static, Result<reqwest::Client, LookupError>>>;
 enum LookupError {
     Refused(String),
     Unresolved(String),
+    /// The runtime of the request that started it ended first.
+    Cancelled,
 }
 
 /// Takes the host out of the lookups in flight, also when its lookup panics.
@@ -1105,7 +1107,13 @@ impl Outbound {
                 wait = wait.min(KEPT_PIN_WAIT);
             }
         }
-        let found = tokio::time::timeout(wait, self.lookup_of(&key)).await;
+        let found = tokio::time::timeout(wait, async {
+            match self.lookup_of(&key).await {
+                Err(LookupError::Cancelled) => self.lookup_of(&key).await,
+                done => done,
+            }
+        })
+        .await;
         match found.unwrap_or_else(|_| {
             Err(LookupError::Unresolved(format!(
                 "{host} did not resolve within {wait:?}"
@@ -1116,6 +1124,9 @@ impl Outbound {
             Err(LookupError::Unresolved(why)) => {
                 self.kept_client(&key).ok_or(SendError::Unresolved(why))
             }
+            Err(LookupError::Cancelled) => self.kept_client(&key).ok_or_else(|| {
+                SendError::Unresolved(format!("the lookup of {host} was cancelled"))
+            }),
         }
     }
 
@@ -1135,7 +1146,15 @@ impl Outbound {
             outbound.look_up(&name).await
         });
         let lookup = task
-            .map(|done| done.unwrap_or_else(|e| Err(LookupError::Unresolved(e.to_string()))))
+            .map(|done| {
+                done.unwrap_or_else(|e| {
+                    Err(if e.is_cancelled() {
+                        LookupError::Cancelled
+                    } else {
+                        LookupError::Unresolved(e.to_string())
+                    })
+                })
+            })
             .boxed()
             .shared();
         lookups.insert(host.to_owned(), lookup.clone());
@@ -2232,6 +2251,37 @@ mod tests {
             [200; 4]
         );
         assert_eq!(names.asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_ends_with_its_runtime_is_started_again() {
+        let stub = redirect_stub().await;
+        let names = Names::answering([V4]);
+        *names.held.lock() = Some(Arc::default());
+        let out = names.outbound(HttpClientCfg::default());
+        let end = Arc::new(tokio::sync::Notify::new());
+        let (first, ended) = (out.clone(), end.clone());
+        let other = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                tokio::select! {
+                    _ = ok_of(&first, stub) => {}
+                    () = ended.notified() => {}
+                }
+            });
+        });
+        while names.asked() == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        *names.held.lock() = None;
+        // The request waits on that lookup before its runtime ends.
+        let (answer, ()) = tokio::join!(ok_of(&out, stub), async { end.notify_one() });
+        assert_eq!(answer.unwrap(), 200);
+        assert_eq!(names.asked(), 2);
+        other.join().unwrap();
     }
 
     #[tokio::test]
