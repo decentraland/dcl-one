@@ -2153,8 +2153,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     and a phase lasts whole frames, which would add about 3.5 frames to a life. The tweens are
     shorter by that, so on even frames a lump shows for its 0.1 to 0.3 s to half a frame. The scene
     counts on frames as long as the median of its last 7 ticks', so a long frame on the throw does not
-    change the flight; frames that change length during the flight still do. A flight takes at least 5
-    frames: at 30 fps a life under 0.17 s shows for 0.17 s.
+    change the flight; frames that change length during the flight still do. A new
+    frame rate counts from its 4th tick on: a burst thrown before that lives too long as the rate
+    drops and too short as it rises. A flight takes at least 5 frames: at 30 fps a life under 0.17 s
+    shows for 0.17 s.
   - unity-explorer turns a lump from white to light blue over its life. A tween cannot change a
     colour, and writing the material each tick for each lump would cost more than it shows, so ours
     keep one colour: the gradient's at a third of the life, the mean age of the lump as it is drawn,
@@ -2162,7 +2164,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - unity-explorer blends the ring's lumps in and out by their alpha as they grow and shrink, and
     fades them within 1 m of the surfaces behind them (soft particles). Ours are opaque and shrink
     away: the engine's scene materials have no fade by the depth behind them, and the ring lasts
-    0.3 s.
+    0.3 s. The lumps live as long, but unity-explorer's are faint before they end, so in captures
+    our ring shows about 0.04 s longer.
   - unity-explorer's dust widens a lump smaller than a pixel and fades it instead (`SubpixelAA`).
     Ours just shrinks: a lump that small shows little either way.
   - The engine's sun, sky and ambient light colour the lumps, with no correction toward
@@ -2210,10 +2213,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the avatar's speed takes it by then, or at the sole of a foot that is down already;
     unity-explorer's starts at the ground a cast finds under the animated foot. The foot's reported
     pose is still in its swing, up to 0.15 m a frame ahead of where a run's foot lands and above the
-    ground, which would also hide less of each lump and make the puff look larger. On stairs and
-    slopes the puff of a foot still in its swing starts at the player's height, not at that of the step
-    or the slope where the foot lands: going up it starts below the surface, going down above it. On a
-    30 degree slope a run's puff is up to about 0.2 m off.
+    ground, which would also hide less of each lump and make the puff look larger. So the
+    puff's place from the body differs: in captures a walk's shows 0.11 m ahead of the player against
+    0.23 m in unity-explorer, a run's 0.38 m behind against 0.25 m. On stairs and slopes the puff of a
+    foot still in its swing starts at the player's height, not at that of the step or the slope where
+    the foot lands: going up it starts below the surface, going down above it. On a 30 degree slope a
+    run's puff is up to about 0.2 m off.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s

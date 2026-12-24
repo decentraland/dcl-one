@@ -147,7 +147,9 @@ Git LFS. Where the mesh comes from and its license are in the
 [decisions guide](../../docs/guidelines/decisions.md#deliberate-divergences-from-unity).
 
 Known limitation: the lumps are entities of the scene in the world, not children of the avatar, so
-where an avatar modifier area hides the avatar, the dust and the ring still play.
+where an avatar modifier area hides the avatar, the dust and the ring still play, until the scene is
+told its avatar is hidden ([#5689](https://github.com/decentraland/dcl-one/issues/5689) "Movement
+scene: know when the player's avatar is hidden").
 
 Other players get no effects: the scene does not see when they jump, land, step or glide.
 
