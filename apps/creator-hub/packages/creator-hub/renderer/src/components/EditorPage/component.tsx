@@ -718,10 +718,19 @@ export function EditorPage() {
     [settings, updateAppSettings],
   );
 
+  // Play shows the scene as it is saved, so a blueprint that is being edited comes first.
+  const settleBlueprint = useCallback(
+    async () =>
+      !settings.experimentalBlueprints ||
+      ((await iframeRef.current?.scene.settleBlueprint()) ?? true),
+    [settings.experimentalBlueprints],
+  );
+
   const handleShowMobileQR = useCallback(async () => {
     if (!project) return;
 
     previewSplitButtonRef.current?.close();
+    if (!(await settleBlueprint())) return;
 
     try {
       const data = await getMobileQR(settings.previewOptions);
@@ -737,15 +746,16 @@ export function EditorPage() {
         ),
       );
     }
-  }, [project, getMobileQR, settings.previewOptions, dispatch]);
+  }, [project, settleBlueprint, getMobileQR, settings.previewOptions, dispatch]);
 
   const handleCloseMobileQR = useCallback(() => {
     setMobileQRData(null);
   }, []);
 
   const handleOpenPreview = useCallback(async () => {
+    if (!(await settleBlueprint())) return;
     await handleActionWithWarningCheck(handleOpenPreviewWithErrorHandling);
-  }, [handleActionWithWarningCheck, handleOpenPreviewWithErrorHandling]);
+  }, [settleBlueprint, handleActionWithWarningCheck, handleOpenPreviewWithErrorHandling]);
 
   // The thumbnail comes from a screenshot over the scene RPC — Babylon captures
   // its canvas, Bevy captures via its engine's `/screenshot` command. Both are

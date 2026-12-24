@@ -3,6 +3,7 @@ import type { Entity } from '@dcl/ecs';
 
 import type { Documents } from '../../lib/sdk/blueprints';
 import { NO_DOCUMENTS } from '../../lib/sdk/blueprints';
+import { setUnsavedBlueprint } from '../../lib/logic/unsaved-blueprint';
 import type { BlueprintTabs } from './context';
 import { UnsavedChangesModal } from './UnsavedChangesModal';
 
@@ -18,6 +19,7 @@ type Question = {
   name: string;
   /** Goes on once the creator chose to save, or not to. */
   onAnswer: (isSaved: boolean) => Promise<void>;
+  onCancel?: () => void;
 };
 
 const NOT_SUBSCRIBED = () => () => {};
@@ -75,6 +77,35 @@ export function useTabs({ documents, isLoaded, run }: Options) {
     };
   }, [documents, state, run]);
 
+  useEffect(() => {
+    if (!documents) return;
+    const getUnsaved = () => {
+      const { tabs, active } = documents.getState();
+      return tabs.find(tab => tab.id === active && tab.isDirty);
+    };
+    return setUnsavedBlueprint({
+      isUnsaved: () => !!getUnsaved(),
+      ask: () =>
+        new Promise(resolve => {
+          const tab = getUnsaved();
+          if (!tab) return resolve(true);
+          setQuestion({
+            ...tab,
+            onAnswer: async isSaved => {
+              try {
+                if (isSaved) await documents.save(tab.id);
+                resolve(true);
+              } catch (error) {
+                resolve(false);
+                throw error;
+              }
+            },
+            onCancel: () => resolve(false),
+          });
+        }),
+    });
+  }, [documents]);
+
   const answer = useCallback(
     (isSaved: boolean) => {
       setQuestion(null);
@@ -88,7 +119,10 @@ export function useTabs({ documents, isLoaded, run }: Options) {
       name={question.name}
       onSave={() => answer(true)}
       onDiscard={() => answer(false)}
-      onCancel={() => setQuestion(null)}
+      onCancel={() => {
+        setQuestion(null);
+        question.onCancel?.();
+      }}
     />
   );
   return { tabs, dialog };

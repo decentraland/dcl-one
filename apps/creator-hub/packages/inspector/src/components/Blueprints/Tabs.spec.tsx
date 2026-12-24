@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Entity } from '@dcl/ecs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { askToSaveBlueprint, hasUnsavedBlueprint } from '../../lib/logic/unsaved-blueprint';
 import type { Documents, DocumentsState } from '../../lib/sdk/blueprints';
 import { EMPTY_STATE } from '../../lib/sdk/blueprints';
 import { BlueprintsContext } from './context';
@@ -14,7 +15,7 @@ vi.mock('./useSceneName', () => ({ useSceneName: () => 'Castle' }));
 // The panels that are hidden, of which the UI designer is one.
 vi.mock('../../redux/hooks', () => ({ useAppSelector: () => ({ ui_designer: true }) }));
 
-const run = async (edit: () => Promise<unknown>) => void (await edit());
+const run = async (edit: () => Promise<unknown>) => void (await edit().catch(() => {}));
 
 /** Open blueprints that only remember what is done to them. */
 function createFakeDocuments(state: Partial<DocumentsState>) {
@@ -75,6 +76,12 @@ const open = (active: string | null) => {
 };
 const click = (name: string) =>
   act(async () => void fireEvent.click(screen.getByRole('button', { name })));
+
+/** Chooses in the question about what is not saved. */
+const choose = async (name: string) => {
+  const dialog = await screen.findByRole('dialog');
+  await act(async () => void fireEvent.click(within(dialog).getByRole('button', { name })));
+};
 
 describe('the tabs of open blueprints', () => {
   beforeEach(() => void (document.title = ''));
@@ -157,13 +164,42 @@ describe('the tabs of open blueprints', () => {
     expect(documents.save).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Save', true],
+    ['Don’t save', true],
+    ['Cancel', false],
+  ])('should tell the host whether to play: %s', async (answer, isPlaying) => {
+    const documents = open('gate');
+    expect(hasUnsavedBlueprint()).toBe(true);
+    let answered: Promise<boolean>;
+    act(() => void (answered = askToSaveBlueprint()));
+    await choose(answer);
+    expect(await answered!).toBe(isPlaying);
+    expect(documents.save).toHaveBeenCalledTimes(answer === 'Save' ? 1 : 0);
+  });
+
+  it('should not let the host play when saving fails', async () => {
+    const documents = open('gate');
+    documents.save.mockRejectedValueOnce(new Error('disk full'));
+    let answered: Promise<boolean>;
+    act(() => void (answered = askToSaveBlueprint()));
+    await choose('Save');
+    expect(await answered!).toBe(false);
+  });
+
+  it('should let the host play at once while the scene or a saved blueprint is on screen', async () => {
+    open('door');
+    expect(hasUnsavedBlueprint()).toBe(false);
+    expect(await askToSaveBlueprint()).toBe(true);
+    cleanup();
+    expect(hasUnsavedBlueprint()).toBe(false);
+  });
+
   it('should play the scene once the question is answered', async () => {
     const documents = open('gate');
     await click('Play');
     expect(document.title).toBe('');
-    const dialog = await screen.findByRole('dialog');
-    const save = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Save')!;
-    await act(async () => void fireEvent.click(save));
+    await choose('Save');
     await waitFor(() => expect(document.title).toBe('playing'));
     expect(documents.save).toHaveBeenCalledWith('gate');
     expect(documents.activate).toHaveBeenCalledWith(null);

@@ -61,3 +61,55 @@ describe('SceneRpcClient errors', () => {
     });
   });
 });
+
+describe('SceneRpcClient settleBlueprint', () => {
+  let client: SceneRpcClient;
+  let inspector: RPC<string, any, any>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const host = new InMemoryTransport();
+    const iframe = new InMemoryTransport();
+    host.connect(iframe);
+    iframe.connect(host);
+    client = new SceneRpcClient(host);
+    inspector = new RPC('SceneRpcInbound', iframe);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('should go on with an inspector that knows no blueprints', async () => {
+    expect(await client.settleBlueprint()).toBe(true);
+  });
+
+  it('should go on when no inspector answers', async () => {
+    inspector.handle('has_unsaved_blueprint', () => new Promise(() => undefined));
+    const settled = client.settleBlueprint();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await settled).toBe(true);
+  });
+
+  it('should ask nothing while everything is saved', async () => {
+    const ask = vi.fn(async () => false);
+    inspector.handle('has_unsaved_blueprint', async () => false);
+    inspector.handle('ask_to_save_blueprint', ask);
+    expect(await client.settleBlueprint()).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'should wait for the creator for as long as it takes: %s',
+    async answer => {
+      inspector.handle('has_unsaved_blueprint', async () => true);
+      inspector.handle(
+        'ask_to_save_blueprint',
+        () => new Promise(resolve => setTimeout(() => resolve(answer), 10 * 60_000)),
+      );
+      const settled = client.settleBlueprint();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(await settled).toBe(answer);
+    },
+  );
+});

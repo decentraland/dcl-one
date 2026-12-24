@@ -19,6 +19,7 @@ import * as debugLogStore from '../../logic/debug-log-store';
 import * as mobileDebugStore from '../../logic/mobile-debug-store';
 import { publishSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
 import { requestSmartItemUpdate } from '../../logic/smart-item-update-requests';
+import { askToSaveBlueprint, hasUnsavedBlueprint } from '../../logic/unsaved-blueprint';
 import { setFeatureFlags } from '../../../redux/feature-flags';
 import { type EnumEntity } from '../../sdk/enum-entity';
 import {
@@ -121,6 +122,8 @@ enum Method {
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
   UPDATE_SMART_ITEMS = 'update_smart_items',
+  HAS_UNSAVED_BLUEPRINT = 'has_unsaved_blueprint',
+  ASK_TO_SAVE_BLUEPRINT = 'ask_to_save_blueprint',
   SET_RECORDING = 'set_recording',
 }
 
@@ -188,6 +191,8 @@ type Params = {
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
   [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
+  [Method.HAS_UNSAVED_BLUEPRINT]: Record<string, never>;
+  [Method.ASK_TO_SAVE_BLUEPRINT]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
 };
 
@@ -234,6 +239,8 @@ type Result = {
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
   [Method.UPDATE_SMART_ITEMS]: void;
+  [Method.HAS_UNSAVED_BLUEPRINT]: boolean;
+  [Method.ASK_TO_SAVE_BLUEPRINT]: boolean;
   [Method.SET_RECORDING]: { ok: true };
 };
 
@@ -423,6 +430,10 @@ export class SceneServer extends RPC<Method, Params, Result> {
     // Only asks for the update: it can wait on the creator and on downloads, far past the host's
     // request timeout, so how it goes is told with `notify_smart_items`.
     this.handle('update_smart_items', async () => requestSmartItemUpdate());
+
+    // Two calls, as the second one is answered only once the creator does.
+    this.handle('has_unsaved_blueprint', async () => hasUnsavedBlueprint());
+    this.handle('ask_to_save_blueprint', async () => askToSaveBlueprint());
 
     // The 3D viewport's screen rect (inspector-window coords), so the host can crop a
     // compositor screenshot to just the viewport — the Bevy screenshot fallback (#1526).
