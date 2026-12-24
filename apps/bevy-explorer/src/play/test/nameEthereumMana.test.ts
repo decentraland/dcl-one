@@ -360,14 +360,36 @@ describe('mainnet NAME registration', () => {
       height++
       slot.shown()!.handlers.onCheckAgain!()
       await vi.waitFor(async () => expect((await journal.read(buyer))[0].ownership).toEqual({ height: toHex(height), blockHash, owner }))
-      expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining(owner === buyer ? 'registered to your address' : 'you can’t start another checkout of this NAME here') })
+      expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining(owner === buyer ? 'registered to your address' : owner ? 'registered to another address' : 'you can’t start another checkout of this NAME here') })
       expect(nameSnapshot((await journal.read(buyer))[0])).toMatchObject({ state: 'pending', hold: 'label' })
       // Buy on web only while the NAME is free: not once it is registered, to the buyer or to anyone else.
       expect(slot.shown()!.handlers.onEndCheckout === undefined).toBe(owner !== null)
+      // Opening the same NAME again shows this checkout: it starts no other.
+      await rail.buy({ ...request, name: original.label })
+      const rows = await journal.read(buyer)
+      expect(rows.map(row => [row.id, row.handoffs.length])).toEqual([[original.id, 1]])
+      expect(slot.shown()?.view).toMatchObject({ step: 'namePending', ended: true })
     }
   })
 
-  it.each([['the buyer', buyer], ['another address', other]])('drops a web permission once a finalized read finds the NAME registered to %s, and refuses a new one', async (_who, owner) => {
+  it.each([
+    // A registration may already have charged (its answer lost, then the NAME transferred): no promise either way.
+    ['register', 'We can’t confirm whether your original registration went through. Check your wallet for a 100 MANA charge and any gas fees.'],
+    ['approve', 'Your MANA approval can still go through and cost gas, but it won’t take your MANA or get you this NAME.']
+  ] as const)('tells a buyer whose ended %s request is still open that another address registered the NAME', async (step, sentence) => {
+    const { ctx, terms, slot } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const original = await journal.handoff(input(), async () => step)
+    await journal.release(original, 'hashless', Date.now(), () => true)
+    await journal.observe((await journal.read(buyer))[0], { height: toHex(18), blockHash, owner: other })
+    const rail = createLiveNamePurchase(ctx, terms, async () => { throw Error('offline') })
+    await rail.buy({ ...request, name: original.label })
+    expect(slot.shown()?.view).toMatchObject({ step: 'namePending', ended: true, message: `At finalized Ethereum block 18, this NAME was registered to another address. ${sentence}` })
+    if (step === 'register') expect((slot.shown()?.view as { message: string }).message).not.toMatch(/won’t take your MANA/)
+    expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
+  })
+
+  it.each([['the buyer', buyer], ['another address', other]])('suspends a web permission while a finalized read finds the NAME registered to %s, refuses a new one, and restores it once the NAME is available', async (_who, owner) => {
     const { ctx, terms, slot } = setup('direct')
     const journal = nameManaJournal(ctx.storage, ctx.locks)
     const original = await journal.handoff(input(), async () => 'register')
@@ -383,6 +405,10 @@ describe('mainnet NAME registration', () => {
     expect(await rail.snapshot(observed)).not.toHaveProperty('retry')
     // A consent given from the record shown before that read is refused under the lock, against the stored one.
     await expect(journal.allowWeb(shown, 'hashless', Date.now(), () => true)).rejects.toThrow(shopBusy().message)
+    // A newer finalized read finds it available: the same attempt's permission counts again, as it was given.
+    const available = await journal.observe(observed, { height: toHex(3), blockHash, owner: null })
+    expect(journal.allowsWeb(available)).toBe(true)
+    expect(await rail.snapshot(available)).toMatchObject({ retry: 'web' })
   })
 
   it.each(['safe', 'bundler', 'generic'] as const)('refuses %s before an approval even with empty code, answering Credits', async kind => {

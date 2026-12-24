@@ -317,7 +317,7 @@ export function ShopPurchaseDialog({
         ? `Ethereum takes about 15 minutes to confirm it. Then you’ll register ${t.name}.dcl.eth. You can close this window: we keep checking.`
         : `Ethereum takes about 15 minutes to confirm your registration of ${t.name}.dcl.eth. You can close this window: we keep checking.`)
       const etherscan = txLink(t.hash, 'View on Etherscan')
-      // What each choice does, where both are offered: checking again only asks, and ending stops nothing already sent.
+      // What each choice does, where both are offered: checking again only asks, and ending stops no request open in the wallet or already sent.
       const choices = onCheckAgain && onEndCheckout
         ? view.ended ? 'You can check again, or buy this NAME on the web instead.' : 'You can check again, or end this checkout. Ending it doesn’t cancel a request that is open in your wallet or already sent.'
         : null
