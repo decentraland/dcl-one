@@ -1,7 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import * as components from '@dcl/ecs/dist/components';
 
-import { createStageContainer } from '../../sdk/stage';
+import { createStageContainer, PARKED } from '../../sdk/stage';
 import { BevySceneContext } from './BevySceneContext';
 import type { EngineWindow } from './console';
 import { createForwardEditBridge } from './forward-edits';
@@ -12,7 +12,7 @@ const BOX = { mesh: { $case: 'box' as const, box: { uvs: [] } } };
 type Reply = (cmd: string, args: string[]) => Promise<string> | string;
 
 /** An editor with an engine that writes down what it is told, as `entity Component`. */
-function openEditor(reply: Reply = () => '') {
+function openEditor(reply: Reply = () => '', isArmed: (() => boolean) | null = () => true) {
   const context = new BevySceneContext();
   const { engine, Transform, Name } = context;
   const sent: { cmd: string; args: string[] }[] = [];
@@ -20,7 +20,8 @@ function openEditor(reply: Reply = () => '') {
   const bridge = createForwardEditBridge({
     context,
     engineWindow: {} as EngineWindow,
-    shouldForward: () => true,
+    // Without it, the first seconds count as the scene that loads.
+    shouldForward: isArmed ?? undefined,
     hideCameraAttachments: () => true,
     onError,
     send: async (cmd, args) => {
@@ -136,6 +137,72 @@ describe('what is new to the engine', () => {
     await update();
     expect(getSets(engine.PlayerEntity).map(({ name }) => name)).toEqual(['Transform']);
     expect(sent.some(({ cmd }) => cmd === 'new_entity')).toBe(false);
+  });
+});
+
+describe('what is taken back while the engine is behind', () => {
+  /** An editor whose engine doesn't answer `held` until it is let go. */
+  function openSlowEditor(held: string) {
+    const answers: (() => void)[] = [];
+    const editor = openEditor(cmd =>
+      cmd === held ? new Promise(resolve => answers.push(() => resolve('["a.glb","b.glb"]'))) : '',
+    );
+    const letGo = async () => {
+      while (answers.length) {
+        answers.splice(0).forEach(answer => answer());
+        await settle();
+      }
+    };
+    return { ...editor, letGo };
+  }
+
+  it('should not put back a model whose edits were still waiting when it was removed', async () => {
+    const { engine, Name, GltfContainer, MeshRenderer, getSets, update, letGo } =
+      openSlowEditor('scene_content');
+    const entity = engine.addEntity();
+    Name.create(entity, { value: 'Crate' });
+    await update();
+    GltfContainer.create(entity, { src: 'a.glb' });
+    await update();
+    GltfContainer.getMutable(entity).src = 'b.glb';
+    MeshRenderer.create(entity, BOX);
+    await update();
+    GltfContainer.deleteFrom(entity);
+    MeshRenderer.deleteFrom(entity);
+    await update();
+    await letGo();
+    expect(getSets(entity).map(({ name }) => name)).not.toContain('GltfContainer');
+    expect(getSets(entity).map(({ name }) => name)).not.toContain('MeshRenderer');
+  });
+
+  it('should get the model that is set again after that', async () => {
+    const { engine, Name, GltfContainer, getSets, update, letGo } = openSlowEditor('scene_content');
+    const entity = engine.addEntity();
+    Name.create(entity, { value: 'Crate' });
+    GltfContainer.create(entity, { src: 'a.glb' });
+    await update();
+    GltfContainer.deleteFrom(entity);
+    await update();
+    GltfContainer.create(entity, { src: 'b.glb' });
+    await update();
+    await letGo();
+    const models = getSets(entity).filter(({ name }) => name === 'GltfContainer');
+    expect(models.map(({ value }) => value.src)).toEqual(['b.glb']);
+  });
+
+  it('should not make an entity that was deleted while it waited for its turn', async () => {
+    const { engine, Name, Transform, sent, update, letGo } = openSlowEditor('new_entity');
+    const entities = Array.from({ length: 300 }, () => engine.addEntity());
+    for (const entity of entities) {
+      Name.create(entity, { value: `Crate ${entity}` });
+      Transform.create(entity);
+    }
+    await update();
+    for (const entity of entities) engine.removeEntity(entity);
+    await update();
+    sent.length = 0;
+    await letGo();
+    expect(sent).toEqual([]);
   });
 });
 
@@ -256,6 +323,36 @@ describe('opening a blueprint with models', () => {
       silence: (cmd: string) => void (silent = cmd),
     };
   }
+
+  it('should have the place out of view before any part, however many there are', async () => {
+    const { parts, sent, update } = openBlueprint(600, () => '');
+    await update();
+    await vi.waitFor(() =>
+      expect(sent.filter(({ cmd }) => cmd === 'new_entity')).toHaveLength(parts.length + 2),
+    );
+    const made = sent.filter(({ cmd }) => cmd === 'new_entity');
+    expect(made[0].args).toContain(String(PARKED));
+  });
+
+  it('should make the parts of one that was open before the editor sends anything', async () => {
+    vi.useFakeTimers();
+    try {
+      const context = openEditor(() => '', null);
+      const { generateEntity } = createStageContainer(() => {});
+      const entity = generateEntity();
+      context.engine.entityContainer.updateUsedEntity(entity);
+      context.Name.create(entity, { value: 'Gate' });
+      const house = context.engine.addEntity();
+      context.Name.create(house, { value: 'House' });
+      void context.engine.update(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const made = context.sent.filter(({ cmd }) => cmd === 'new_entity');
+      expect(made.some(({ args }) => args.includes(String(entity)))).toBe(true);
+      expect(made.some(({ args }) => args.includes(String(house)))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('should take until the engine shows them all', async () => {
     const answers: (() => void)[] = [];

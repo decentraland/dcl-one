@@ -434,9 +434,11 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         armed = true;
         // Everything the load burst brought in exists in the engine already (it
         // loaded the same composite), so the arm replays must not `/new_entity` it —
-        // that collides ("id N already live"), same as after a reload.
+        // that collides ("id N already live"), same as after a reload. A blueprint that is
+        // open by then is in no composite, so the engine still has to get it.
         for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
-          instantiated.add(entity);
+          if (isStaged(entity)) forwardNewEntity(entity);
+          else instantiated.add(entity);
         }
         reconcileEditorOverridesOnArm();
       }, ARM_DELAY_MS);
@@ -461,7 +463,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     // `queues` grows one (resolved-Promise) entry per entity ever touched and is
     // never reclaimed over a long editing session.
     void next.then(() => {
-      if (queues.get(entity) === next) queues.delete(entity);
+      if (queues.get(entity) !== next) return;
+      queues.delete(entity);
+      removedAt.delete(entity);
     });
     queues.set(entity, next);
   };
@@ -491,8 +495,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // Decided inside the queued task, after any runtime-visibility capture queued
   // ahead of it has landed (see captureRuntimeVisibility).
   const forwardEditorVisibility = (entity: Entity) =>
-    forwardUnlessBroughtIn(entity, () => sendEditorVisibility(entity));
-  const sendEditorVisibility = async (entity: Entity) => {
+    forwardUnlessBroughtIn(entity, askedAt => sendEditorVisibility(entity, askedAt));
+  const sendEditorVisibility = async (entity: Entity, askedAt: number) => {
     attachmentChanges.settle();
     const hideValue = context.editorComponents.Hide.getOrNull(entity) as
       | { value?: boolean }
@@ -502,7 +506,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       !!hideValue?.value || hiddenCameraAttachments.has(entity) || toolHidden.has(entity);
     const runtime = runtimeVisibility.get(entity);
     if (!hidden) runtimeVisibility.delete(entity);
-    await forwardSet(entity, 'VisibilityComponent', { visible: !hidden && (runtime ?? true) });
+    const value = { visible: !hidden && (runtime ?? true) };
+    await forwardSet(entity, 'VisibilityComponent', value, askedAt);
   };
 
   // Editor `Placeholder` (#1372) — an inspector-only component `{ src }` holding a
@@ -541,12 +546,12 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   const forwardPlaceholder = (entity: Entity, deleted: boolean, stopped = isStopped()) => {
     const src = deleted ? null : shownPlaceholderSrc(entity, stopped);
     if (src) placeholdersShown = true;
-    forwardUnlessBroughtIn(entity, async () => {
+    forwardUnlessBroughtIn(entity, async askedAt => {
       const authored = read(entity, GLTF_CONTAINER);
       if (src) {
-        await forwardSet(entity, 'GltfContainer', { src });
+        await forwardSet(entity, 'GltfContainer', { src }, askedAt);
       } else if (authored != null) {
-        await forwardSet(entity, 'GltfContainer', authored);
+        await forwardSet(entity, 'GltfContainer', authored, askedAt);
       } else {
         fire(`delete_component ${entity} GltfContainer`, 'delete_component', [
           String(entity),
@@ -681,7 +686,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // scene. What is not to be seen goes under one entity that is far below and has no size, which
   // also takes its lights and colliders along, and comes back without loading anything.
   let stageRoot: Entity | null = null;
-  let hasParkingSpot = false;
+  let parkingSpot: Promise<void> | null = null;
   const RESERVED = 512;
   const isOutOfView = (entity: Entity, transform: EngineTransform): boolean => {
     if (transform.parent || (entity as number) < RESERVED || entity === PARKED) return false;
@@ -691,9 +696,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     isOutOfView(entity, transform)
       ? { ...transform, parent: PARKED }
       : lowerStage(entity, transform);
-  const ensureParkingSpot = async () => {
-    if (hasParkingSpot) return;
-    hasParkingSpot = true;
+  const makeParkingSpot = async () => {
     const transform = {
       position: { x: 0, y: -500, z: 0 },
       rotation: { x: 0, y: 0, z: 0, w: 1 },
@@ -701,8 +704,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       parent: 0,
     };
     try {
-      const args = newEntityArgs(PARKED, { value: 'Out of view' });
-      await createInEngine(() => send('new_entity', args));
+      // Not in turn with the others, which wait for it.
+      await send('new_entity', newEntityArgs(PARKED, { value: 'Out of view' }));
     } catch (error) {
       if (!isIdCollision(error)) onError(`new_entity ${PARKED}`, error);
     }
@@ -712,6 +715,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       onError(`set_component ${PARKED} Transform`, error);
     }
   };
+  const ensureParkingSpot = () => (parkingSpot ??= makeParkingSpot());
   /** The entities at the top level, with those that only the scene's code knows. */
   const getTops = (): Map<Entity, EngineTransform> => {
     const tops = new Map<Entity, EngineTransform>();
@@ -784,13 +788,14 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   };
   /** After a reload, the engine has what the scene has, where the scene has it. */
   const restoreStage = () => {
-    hasParkingSpot = false;
+    parkingSpot = null;
     if (stageRoot !== null)
       void forwardTops([...getTops()].filter(([entity]) => !isStaged(entity)));
   };
 
   const forgetEntity = (entity: Entity) => {
     dropGltf(entity);
+    noteRemoval(entity);
     instantiated.delete(entity);
     broughtInAt.delete(entity);
     hiddenCameraAttachments.delete(entity);
@@ -856,7 +861,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
             onError(`delete_component ${ROOT_ENTITY} ${engineName}`, error);
           }
         } else if (value != null) {
-          await forwardSet(ROOT_ENTITY, engineName, value);
+          await forwardSet(ROOT_ENTITY, engineName, value, askSerial);
         }
       }
       try {
@@ -979,11 +984,19 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
    * instantiated. */
   const ensureInstantiated = async (entity: Entity): Promise<Instantiation> => {
     if (instantiated.has(entity)) return 'known';
-    const name = context.Name.getOrNull(entity);
-    if (name == null) return 'failed'; // no Name yet — can't anchor; a later Name PUT will
+    if (!context.Name.has(entity)) return 'failed'; // can't anchor yet; a later Name PUT will
     instantiated.add(entity);
     try {
-      await createInEngine(() => send('new_entity', newEntityArgs(entity, name)));
+      const isCreated = await createInEngine(async () => {
+        const name = context.Name.getOrNull(entity);
+        if (name == null) return false; // Deleted while it waited for its turn.
+        await send('new_entity', newEntityArgs(entity, name));
+        return true;
+      });
+      if (!isCreated) {
+        instantiated.delete(entity);
+        return 'failed';
+      }
       reportedInstantiationFailures.delete(entity);
       return 'created';
     } catch (error) {
@@ -1005,6 +1018,20 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // brought in is part of what it got, so that is not sent again.
   let askSerial = 0;
   const broughtInAt = new Map<Entity, number>();
+  // A removal reaches the engine at once, while a set can wait a while for its file or for the
+  // entity. So a set that was asked for before the removal must not put the component back.
+  // Kept only while the entity has something waiting.
+  const removedAt = new Map<Entity, Map<string, number>>();
+  const WHOLE_ENTITY = '';
+  const noteRemoval = (entity: Entity, engineName = WHOLE_ENTITY) => {
+    if (!queues.has(entity)) return;
+    const removals = removedAt.get(entity) ?? new Map<string, number>();
+    removedAt.set(entity, removals.set(engineName, ++askSerial));
+  };
+  const isRemovedSince = (entity: Entity, engineName: string, askedAt: number) => {
+    const removals = removedAt.get(entity);
+    return [engineName, WHOLE_ENTITY].some(name => askedAt < (removals?.get(name) ?? 0));
+  };
 
   /** What the engine is to have of a component of the entity, or null for nothing. */
   const getValueInView = (entity: Entity, ecsName: string, engineName: string): unknown => {
@@ -1021,30 +1048,33 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   /** Instantiates the entity if the engine doesn't have it, and then sends all it has. */
   const bringIn = async (entity: Entity): Promise<Instantiation> => {
+    if (isStaged(entity) && !instantiated.has(entity)) void ensureParkingSpot();
+    const startedAt = askSerial;
     const result = await ensureInstantiated(entity);
     if (result === 'known' || result === 'failed') return result;
+    if (isRemovedSince(entity, WHOLE_ENTITY, startedAt)) return 'failed';
     broughtInAt.set(entity, askSerial);
     // First, so that what is hidden is never drawn.
-    await sendEditorVisibility(entity);
+    await sendEditorVisibility(entity, askSerial);
     for (const [ecsName, engineName] of Object.entries(ENGINE_COMPONENT_NAMES)) {
       // Decided by the editor, not by the authored value: sent above.
       if (engineName === 'VisibilityComponent') continue;
       const value = getValueInView(entity, ecsName, engineName);
-      if (value != null) await forwardSet(entity, engineName, value);
+      if (value != null) await forwardSet(entity, engineName, value, askSerial);
     }
     return result;
   };
 
   /** Queues what sends a part of the entity, for when bringing it in did not send that. */
-  const forwardUnlessBroughtIn = (entity: Entity, sendPart: () => Promise<void>) => {
+  const forwardUnlessBroughtIn = (entity: Entity, sendPart: (askedAt: number) => Promise<void>) => {
     const askedAt = ++askSerial;
     enqueue(entity, async () => {
       await bringIn(entity);
-      if (askedAt > (broughtInAt.get(entity) ?? 0)) await sendPart();
+      if (askedAt > (broughtInAt.get(entity) ?? 0)) await sendPart(askedAt);
     });
   };
   const forwardComponent = (entity: Entity, engineName: string, value: unknown) =>
-    forwardUnlessBroughtIn(entity, () => forwardSet(entity, engineName, value));
+    forwardUnlessBroughtIn(entity, askedAt => forwardSet(entity, engineName, value, askedAt));
 
   const forwardNewEntity = (entity: Entity, onInstantiated?: (result: Instantiation) => void) => {
     enqueue(entity, async () => {
@@ -1102,6 +1132,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         // the scene is loaded again. So it stays there, with nothing on it, until its tab closes.
         dropGltf(entity);
         for (const engineName of EDITOR_ADDED_COMPONENTS) {
+          noteRemoval(entity, engineName);
           fire(`delete_component ${entity} ${engineName}`, 'delete_component', [
             String(entity),
             engineName,
@@ -1162,6 +1193,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       }
 
       if (op === CrdtMessageType.DELETE_COMPONENT) {
+        noteRemoval(entity, engineName);
         if (engineName === 'GltfContainer') dropGltf(entity);
         fire(`delete_component ${entity} ${engineName}`, 'delete_component', [
           String(entity),
@@ -1195,7 +1227,13 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   /** Send one engine component, refreshing the content map first for GltfContainer
    * (its `src` points at a project file the engine must be able to resolve). */
-  async function forwardSet(entity: Entity, engineName: string, current: unknown): Promise<void> {
+  async function forwardSet(
+    entity: Entity,
+    engineName: string,
+    current: unknown,
+    askedAt: number,
+  ): Promise<void> {
+    if (isRemovedSince(entity, engineName, askedAt)) return;
     let payload = current;
     let servable = true;
     let gltfSrc: string | undefined;
@@ -1212,10 +1250,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         ...g,
         visibleMeshesCollisionMask: (g.visibleMeshesCollisionMask ?? 0) | CL_POINTER,
       };
-      const removals = gltfRemovals.get(entity);
       servable = await refreshContentForGltf(entity, g.src);
-      // Removed while its file was awaited (an undo of the edit that set it): too late now.
-      if (gltfRemovals.get(entity) !== removals) return;
       gltfSrc = g.src;
     } else if (engineName === 'MeshCollider') {
       // Same idea for an authored MeshCollider: OR CL_POINTER into its mask so the
@@ -1232,6 +1267,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       payload = placeInView(entity, current as EngineTransform);
       if (payload !== current) await ensureParkingSpot();
     }
+    // Removed in the meantime, as by an undo of the edit that set it: too late now.
+    if (isRemovedSince(entity, engineName, askedAt)) return;
     const setArgs = [String(entity), engineName, JSON.stringify(toEngineJson(payload))];
     if (engineName === 'GltfContainer') sentGltf.set(entity, setArgs);
     try {
@@ -1251,12 +1288,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       return undefined;
     }
   };
-  /** How often each entity's model was removed, so a set or a late reload begun before a
-   * removal does not put the model back (an undo removes the model right after its set). */
-  const gltfRemovals = new Map<Entity, number>();
   function dropGltf(entity: Entity): void {
     sentGltf.delete(entity);
-    gltfRemovals.set(entity, (gltfRemovals.get(entity) ?? 0) + 1);
+    noteRemoval(entity, 'GltfContainer');
   }
   const getSceneFiles = createSceneFiles(send);
   const LATE_FILE_POLL_MS = 500;
@@ -1526,6 +1560,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       queues.clear();
       instantiated.clear();
       broughtInAt.clear();
+      removedAt.clear();
     },
     setSceneFrozen,
     syncSceneClock,

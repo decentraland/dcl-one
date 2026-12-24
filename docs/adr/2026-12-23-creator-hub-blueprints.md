@@ -75,6 +75,8 @@ entity inside it, and an **override** is a value changed on one copy.
     is on screen. Under Bevy it is drawn 1,000 m below the scene, in a plain room with a grid that
     the editor's own scene draws, so the landscape and the sky are out of sight. Only what is sent
     to the engine is moved: positions in the editor and in the files don't know of it.
+    The last picture stays until the engine says that it draws the blueprint's models, or for
+    5 seconds.
 12. **An open blueprint is saved only when the creator says so,** since saving changes every copy.
     Play and Publish use what is saved, so both ask first when the one on screen isn't.
     Edits that are not saved are kept as a draft in `.editor/blueprints/<id>.json`, and the picture
