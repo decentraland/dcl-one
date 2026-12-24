@@ -1114,6 +1114,12 @@ mod tests {
             .bind(root_key).bind(now_utc()-chrono::Duration::seconds(1)).execute(pool).await.unwrap();
     }
 
+    /// Keeps a failed root from being due before [`force_due`]: its random delay may be 0 ms.
+    async fn hold_root(pool: &PgPool, root_key: &str) {
+        sqlx::query("UPDATE social.livekit_removal_intents SET next_attempt_at=$2 WHERE root_key=$1 AND target_key='' AND claim_id IS NULL")
+            .bind(root_key).bind(now_utc()+chrono::Duration::hours(1)).execute(pool).await.unwrap();
+    }
+
     async fn step(state: &CommsState, root_key: &str) -> usize {
         let mut errors = 0;
         for row in claim(&state.pool, Some(&[root_key.to_owned()]))
@@ -1233,6 +1239,7 @@ mod tests {
         let (cursor, unread): (String, Value) = sqlx::query_as("SELECT cursor_room,scope FROM social.livekit_removal_intents WHERE root_key=$1 AND target_key=''")
             .bind(&root_key).fetch_one(&pool).await.unwrap();
         assert_eq!((cursor.as_str(), unread), ("d", serde_json::json!(["b"])));
+        hold_root(&pool, &root_key).await;
         assert_eq!(step(&state, &root_key).await, 0);
         let mut removed = fixture.lock().removed.clone();
         removed.sort();
@@ -1319,6 +1326,7 @@ mod tests {
             );
         }
         assert_eq!(step(&state, &root_key).await, 1);
+        hold_root(&pool, &root_key).await;
         assert_eq!(step(&state, &root_key).await, 0);
         assert_eq!(fixture.lock().removed, [actor.as_str()]);
         let (cursor, scope): (String, Value) = sqlx::query_as("SELECT cursor_room,scope FROM social.livekit_removal_intents WHERE root_key=$1 AND target_key=''")
@@ -1369,6 +1377,7 @@ mod tests {
             f.unreachable = Some(("a", Duration::from_millis(4500)));
         }
         assert_eq!(step(&state, &root_key).await, 1);
+        hold_root(&pool, &root_key).await;
         assert_eq!(step(&state, &root_key).await, 0);
         assert_eq!(fixture.lock().removed, [actor.as_str()]);
         assert!(current_root(&pool, &root_key).await, "room a is still due");
