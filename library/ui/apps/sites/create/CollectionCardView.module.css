@@ -55,7 +55,7 @@
   top: 8px;
   left: 8px;
   /* The mosaic behind is arbitrary art: the tint alone would not keep the label readable. */
-  background: var(--dcl-transparencies-black-60);
+  --reply-badge-background: var(--dcl-transparencies-black-60);
 }
 
 .body {

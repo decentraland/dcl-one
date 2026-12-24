@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
-import { Tag } from '@dcl/one-ui'
-import { LinkIcon } from '../Icons'
+import { GeneralLink, Tag } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { InfoTooltip } from '../Tooltip'
 import { CollectionDisplayStatus, getCollectionDisplayStatus, type Collection } from '@/data/lib/creators/collections'
@@ -23,7 +22,7 @@ export function CollectionStatusPill({ collection, status: statusOverride, hint 
       className={styles.pill}
       data-testid="collection-status"
       data-status={status}
-      icon={status === CollectionDisplayStatus.LINKED ? <LinkIcon /> : undefined}
+      icon={status === CollectionDisplayStatus.LINKED ? <GeneralLink size={16} /> : undefined}
       trailing={hint && <InfoTooltip placement="right" content={hint} testId="collection-status-hint" />}
     >
       {t(`collection_status.${status}`)}
