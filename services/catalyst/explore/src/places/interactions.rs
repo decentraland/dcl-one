@@ -482,26 +482,34 @@ pub async fn set_favorite_in(
 ) -> Result<(), ApiError> {
     let user = user.to_lowercase();
     lock_counts(&mut *tx, entity_id).await?;
-    if favorite {
+    let written = if favorite {
         sqlx::query(r#"INSERT INTO explore.user_favorites ("user", entity_id, created_at) VALUES ($1, $2, $3) ON CONFLICT ("user", entity_id) DO NOTHING"#)
             .bind(&user)
             .bind(entity_id)
             .bind(now())
             .execute(&mut *tx)
-            .await?;
+            .await?
     } else {
         sqlx::query(r#"DELETE FROM explore.user_favorites WHERE "user" = $1 AND entity_id = $2"#)
             .bind(&user)
             .bind(entity_id)
             .execute(&mut *tx)
-            .await?;
+            .await?
+    };
+    if written.rows_affected() > 0 {
+        recount(&mut *tx, entity_id).await?;
     }
-    recount(&mut *tx, entity_id).await
+    Ok(())
 }
 
+/// The `user_activity` of a vote whose voting power is not stored yet; it
+/// weighs nothing.
+const UNSCORED: f64 = -1.0;
+
 /// Sets `user`'s like (`Some(true)`), dislike (`Some(false)`) or neither
-/// (`None`) of `entity_id`. Idempotent. A new or flipped vote has no voting
-/// power yet: the instant it answers is what [`set_like_power`] takes.
+/// (`None`) of `entity_id`. Idempotent. The instant it answers is that of a
+/// vote still without voting power (a new or flipped one, or a repeated one
+/// whose score was never stored), for [`set_like_power`].
 pub async fn set_like(
     pool: &PgPool,
     entity_id: &str,
@@ -523,43 +531,52 @@ pub async fn set_like_in(
 ) -> Result<Option<NaiveDateTime>, ApiError> {
     let user = user.to_lowercase();
     lock_counts(&mut *tx, entity_id).await?;
-    let voted_at = match like {
+    let (voted_at, changed) = match like {
         // `UserLikesModel.like` (`UserLikes/model.ts:10-51`): a new row, or
-        // the flipped one; an unchanged row stays. The row's `source` records
-        // its origin and stays.
+        // the flipped one; an unchanged row stays, its instant too when it
+        // still waits for its score. The row's `source` records its origin
+        // and stays.
         Some(value) => {
-            sqlx::query_scalar(
-                r#"INSERT INTO explore.user_likes ("user", entity_id, "like", user_activity, source, created_at, updated_at)
-                   VALUES ($1, $2, $3, 0, 'local', $4, $4)
+            let voted_at: Option<NaiveDateTime> = sqlx::query_scalar(
+                r#"INSERT INTO explore.user_likes AS l ("user", entity_id, "like", user_activity, source, created_at, updated_at)
+                   VALUES ($1, $2, $3, $5, 'local', $4, $4)
                    ON CONFLICT ("user", entity_id) DO UPDATE
-                   SET "like" = EXCLUDED."like", user_activity = EXCLUDED.user_activity, updated_at = EXCLUDED.updated_at
-                   WHERE explore.user_likes."like" <> EXCLUDED."like"
+                   SET "like" = EXCLUDED."like", user_activity = EXCLUDED.user_activity,
+                       updated_at = CASE WHEN l."like" = EXCLUDED."like" THEN l.updated_at ELSE EXCLUDED.updated_at END
+                   WHERE l."like" <> EXCLUDED."like" OR l.user_activity = $5
                    RETURNING updated_at"#,
             )
             .bind(&user)
             .bind(entity_id)
             .bind(value)
             .bind(now())
+            .bind(UNSCORED)
             .fetch_optional(&mut *tx)
-            .await?
+            .await?;
+            (voted_at, voted_at.is_some())
         }
         // The counter row's `imported` stays, so a settled entity keeps
         // answering from the facts once this voter is gone from them.
         None => {
-            sqlx::query(r#"DELETE FROM explore.user_likes WHERE "user" = $1 AND entity_id = $2"#)
-                .bind(&user)
-                .bind(entity_id)
-                .execute(&mut *tx)
-                .await?;
-            None
+            let gone = sqlx::query(
+                r#"DELETE FROM explore.user_likes WHERE "user" = $1 AND entity_id = $2"#,
+            )
+            .bind(&user)
+            .bind(entity_id)
+            .execute(&mut *tx)
+            .await?;
+            (None, gone.rows_affected() > 0)
         }
     };
-    recount(&mut *tx, entity_id).await?;
+    if changed {
+        recount(&mut *tx, entity_id).await?;
+    }
     Ok(voted_at)
 }
 
 /// Weighs the vote `user` cast at `voted_at` with its voting power, unless
-/// another write replaced or withdrew that vote since.
+/// another write replaced or withdrew that vote since. Of two answers for one
+/// vote the higher stays, since a failed request scores 0.
 pub async fn set_like_power(
     pool: &PgPool,
     entity_id: &str,
@@ -570,7 +587,7 @@ pub async fn set_like_power(
     let mut tx = pool.begin().await?;
     lock_counts(&mut tx, entity_id).await?;
     let weighed = sqlx::query(
-        r#"UPDATE explore.user_likes SET user_activity = $4 WHERE "user" = $1 AND entity_id = $2 AND updated_at = $3"#,
+        r#"UPDATE explore.user_likes SET user_activity = GREATEST(user_activity, $4, 0) WHERE "user" = $1 AND entity_id = $2 AND updated_at = $3"#,
     )
     .bind(user.to_lowercase())
     .bind(entity_id)
@@ -579,16 +596,16 @@ pub async fn set_like_power(
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    if weighed > 0 {
+    if weighed > 0 && user_activity >= MIN_USER_ACTIVITY {
         recount(&mut tx, entity_id).await?;
     }
     tx.commit().await?;
     Ok(())
 }
 
-/// Asks Snapshot for the power of a vote that changed and stores it; a vote
-/// it cannot weigh stands with none. It runs to its end when the caller
-/// leaves: the vote is not scored again while it stands.
+/// Asks Snapshot for the power of a vote that has none and stores it, 0 when
+/// it cannot be had. It runs to its end when the caller leaves: only a repeat
+/// of the vote would ask again.
 async fn score_like(
     state: &SharedState,
     entity_id: &str,
@@ -601,11 +618,8 @@ async fn score_like(
     let (state, entity_id, user) = (state.clone(), entity_id.to_owned(), user.to_owned());
     let scored = task::spawn(async move {
         let power = state.voting_power.fetch_score(&user).await;
-        if power > 0.0
-            && let Err(error) =
-                set_like_power(&state.pool, &entity_id, &user, voted_at, power).await
-        {
-            tracing::warn!(%error, entity_id, "a vote keeps no voting power");
+        if let Err(error) = set_like_power(&state.pool, &entity_id, &user, voted_at, power).await {
+            tracing::warn!(%error, entity_id, "a vote has no voting power until it is repeated");
         }
     });
     let _ = scored.await;
@@ -734,8 +748,8 @@ async fn patch_favorites(
 
 /// `updateLike` (`UserLikes/routes.ts:38-102`) and `updateWorldLikes`
 /// (`updateWorldLikes.ts:34-99`): body, auth, (UUID refusal,) entity, delete
-/// on `null` else the upsert, the recount, the signer's voting power on a
-/// changed vote, the re-read.
+/// on `null` else the upsert, the recount, the signer's voting power for a
+/// vote without one, the re-read.
 async fn patch_likes(
     state: SharedState,
     method: Method,
@@ -1890,10 +1904,10 @@ mod tests {
         (router(Arc::new(state)), stub)
     }
 
-    /// Returns once `stub` has been asked for a score.
-    async fn asked_once(stub: &Mutex<ScoreStub>) {
+    /// Returns once `stub` has been asked for a score `times` times.
+    async fn asked(stub: &Mutex<ScoreStub>, times: usize) {
         let reached = async {
-            while stub.lock().unwrap().calls.is_empty() {
+            while stub.lock().unwrap().calls.len() < times {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
@@ -1936,7 +1950,7 @@ mod tests {
                     call(&app, "PATCH", &path, Some(json!({ "like": true })), true).await
                 }
             });
-            asked_once(&stub).await;
+            asked(&stub, 1).await;
             stub.lock().unwrap().held = None;
             stub.lock().unwrap().scores.insert(voter.clone(), 50.0);
             vote(&place, next.clone()).await;
@@ -1975,11 +1989,14 @@ mod tests {
                 call(&app, "PATCH", &path, Some(json!({ "like": true })), true).await
             }
         });
-        asked_once(&stub).await;
+        asked(&stub, 1).await;
         left.abort();
         let _ = left.await;
-        vote(place, json!(true)).await;
-        held.close();
+        let release = async {
+            asked(&stub, 2).await;
+            held.close();
+        };
+        tokio::join!(vote(place, json!(true)), release);
         let weighed = async {
             while like_activity(&pool, &voter, place).await != Some(500.0) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -1989,6 +2006,86 @@ mod tests {
             .await
             .expect("the vote is weighed");
         remove_entities(&pool, &places).await;
+    }
+
+    /// A vote whose score was never stored (the process stopped, or the write
+    /// failed) is scored when its voter repeats it; one Snapshot answered zero
+    /// for is not asked again.
+    #[tokio::test]
+    async fn a_repeated_vote_is_scored_when_the_first_one_was_not() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let voter = lower(&wallet());
+        let place = uuid::Uuid::new_v4().to_string();
+        seed_mirrored(&pool, &place, (0, 0), (0, 0)).await;
+        let path = format!("/api/places/{place}/likes");
+        let mut seen = Vec::new();
+        for (like, score) in [(true, 500.0), (false, 0.0)] {
+            set_like(&pool, &place, &voter, Some(like)).await.unwrap();
+            stub.lock().unwrap().scores.insert(voter.clone(), score);
+            for _ in 0..2 {
+                stub.lock().unwrap().calls.clear();
+                let body = Some(json!({ "like": like }));
+                let (status, body) = call(&app, "PATCH", &path, body, true).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let asked = stub.lock().unwrap().calls.len();
+                seen.push((
+                    asked,
+                    like_activity(&pool, &voter, &place).await,
+                    counts_row(&pool, &place).await.3,
+                ));
+            }
+        }
+        remove_entities(&pool, &[place]).await;
+        assert_eq!(
+            seen,
+            [
+                (1, Some(500.0), Some(1.0)),
+                (0, Some(500.0), Some(1.0)),
+                (1, Some(0.0), None),
+                (0, Some(0.0), None),
+            ]
+        );
+    }
+
+    /// A request that changes no fact leaves the entity's counts as they are.
+    #[tokio::test]
+    async fn a_repeat_that_changes_nothing_recounts_nothing() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let entity = uuid::Uuid::new_v4().to_string();
+        let user = lower(&wallet());
+        let counted_at = async || -> NaiveDateTime {
+            sqlx::query_scalar(
+                "SELECT updated_at FROM explore.place_interaction_counts WHERE entity_id = $1",
+            )
+            .bind(&entity)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let mut moved = Vec::new();
+        for favorite in [true, false] {
+            set_favorite(&pool, &entity, &user, favorite).await.unwrap();
+            let before = counted_at().await;
+            set_favorite(&pool, &entity, &user, favorite).await.unwrap();
+            moved.push(counted_at().await != before);
+        }
+        for like in [Some(true), Some(false), None] {
+            if let Some(at) = set_like(&pool, &entity, &user, like).await.unwrap() {
+                set_like_power(&pool, &entity, &user, at, 500.0)
+                    .await
+                    .unwrap();
+            }
+            let before = counted_at().await;
+            set_like(&pool, &entity, &user, like).await.unwrap();
+            moved.push(counted_at().await != before);
+        }
+        remove_entities(&pool, &[entity]).await;
+        assert_eq!(moved, [false; 5]);
     }
 
     /// The same order for federation envelopes: a vote is written, then
@@ -2024,7 +2121,7 @@ mod tests {
         let held = Arc::new(tokio::sync::Semaphore::new(0));
         stub.lock().unwrap().held = Some(held.clone());
         let overtaken = async {
-            asked_once(&stub).await;
+            asked(&stub, 1).await;
             stub.lock().unwrap().held = None;
             let withdrawn = vote(0).await;
             held.close();
