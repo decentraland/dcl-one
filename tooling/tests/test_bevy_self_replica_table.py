@@ -575,6 +575,14 @@ class SelfReplicaTableTest(unittest.TestCase):
         got = json.loads(out.read_text(encoding='utf-8'))
         self.assertEqual(sorted(got['before']['events']), sorted(got['events']))
 
+    def test_event_rows_print_every_number_of_the_event(self):
+        path = self.dir / 'custom__events.jsonl'
+        srt.synthetic_events(path)
+        text = srt.event_lists({'one': srt.measure(str(path), with_events=True)[2]})
+        for title in ('v_back, m/s | Ghost moves | Rest drift, cm', 'Take-off lag, ms | Dip, cm | g ratio'):
+            self.assertIn(f'| {title} |', text)
+        self.assertIn('| 0.90 |', text)  # the jump's g ratio, drawn 10 % lower
+
     def perceive(self, name='custom__p.jsonl', **kw):
         """The perception metrics of a write_perfect recording, by edges mode."""
         path = self.dir / name
@@ -698,6 +706,47 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertAlmostEqual(aside['m9_e_perp_max'], 5.0, delta=0.2)
         self.assertLess(self.perceive(at=corner, until=3.0)['-']['m9_e_perp_max'], 0.1)
 
+    def test_m9_a_turn_the_ghost_does_not_make(self):
+        def at(t):
+            return 0.0, 0.0, 0.0, 90 * min(max((t - 1.5) / 0.25, 0.0), 1.0), True
+        for share, unmade in ((0.0, 1), (40 / 90, 1), (1.0, 0)):
+            with self.subTest(share=share):
+                got = self.perceive(at=at, until=3.5, ghost=lambda tau, v: (*v[:3], v[3] * share, v[4]))['-']
+                self.assertEqual((got['m9_turns'], got['m9_unmade']), (1, unmade))
+                rows = srt.perception_table([('-', got)], 0).splitlines()
+                self.assertEqual(['✗' in r for r in rows if 'does not make' in r], [bool(unmade)])
+
+    def test_m6_a_stop_the_ghost_does_not_settle_at(self):
+        def past(tau, v):  # stays 30 cm past the stop point
+            return (v[0] + min(max(tau - 2.4, 0.0), 0.1) * 3, *v[1:])
+        for ghost, unsettled in ((past, 1), (None, 0)):
+            got = self.perceive(at=lambda t: run_along_x(t, end=2.5), until=5.0, ghost=ghost)['-']
+            self.assertEqual((got['m6_stops'], got['m6_unsettled']), (1, unsettled))
+
+    def test_m7_no_dip_of_a_take_off_within_a_frame(self):
+        def at(t):
+            s = t - 1.0 - 0.5 / 60
+            y = 5 * s - 10 * s * s if 0 < s < 0.5 else 0.0
+            return 0.0, y, 0.0, 0.0, y < srt.LANDED
+        got = self.perceive(at=at, until=2.5)['-']
+        self.assertEqual(got['m7_jumps'], 1)
+        self.assertAlmostEqual(got['m7_dip_cm'], 0.0, delta=0.01)
+
+    def test_m8_no_rest_drift_of_the_players_own_ease_out(self):
+        def at(t):
+            x = run_along_x(t, end=2.5)[0] + (0.8 * (1 - math.exp(-(t - 2.5) / 0.2)) if t > 2.5 else 0.0)
+            return x, 0.0, 0.0, -90.0, True
+        got = self.perceive(at=at, until=6.0)['-']
+        self.assertEqual(got['m6_stops'], 1)
+        self.assertAlmostEqual(got['m8_rest_drift_cm'], 0.0, delta=0.01)
+
+    def test_a_hard_resets_jump_is_no_smooth_motion(self):
+        got = self.perceive(at=run_along_x, until=8.0, tau_of=lambda t: t - (0.2 if t < 4.0 else 0.1),
+                            play=lambda tau: {'hardReset': 3.9 <= tau + 1e-9 < 3.9 + 1 / 60})['-']
+        self.assertEqual(got['m10_hard_resets'], 1)
+        self.assertEqual(got['m2_seen_per_s'], 0.0)
+        self.assertLess(got['m1_smooth_max'], 0.02)
+
     def test_m10_rate_steps_c3_and_hard_resets(self):
         def tau_of(t):  # 200 ms behind, catching up 100 ms at rate 1.1 between 2 and 3 s
             return t - (0.2 if t < 2 else 0.1 if t >= 3 else 0.2 - 0.1 * (t - 2))
@@ -716,6 +765,15 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertAlmostEqual(got['m11_lat_obs_share'], 100.0)
         self.assertAlmostEqual(got['m11_lat_src_p95'], 0.0, delta=1e-6)
         self.assertEqual(got['m11_lat_src_share'], 0.0)
+
+    def test_m11_both_sides_over_the_same_edges_mode(self):
+        def at(t):  # facing 30° off its way from 4 s on, where the edges mode changes
+            return (*run_along_x(t)[:3], -90.0 + (30.0 if t >= 4.0 else 0.0), True)
+        marks = [{'type': 'playback', 't': 4.2, 'playback': {'edges': 'two-piece'}}]
+        got = self.perceive(at=at, until=8.0, playback='shared', marks=marks)
+        for mode, share in (('shared', 0.0), ('two-piece', 100.0)):
+            for side in ('obs', 'src'):
+                self.assertAlmostEqual(got[mode][f'm11_lat_{side}_share'], share, delta=1, msg=f'{mode} {side}')
 
     def test_m12_the_ghosts_pulse_is_less_smooth_than_the_player(self):
         def surge(t):  # 4 m/s with a gentle surge of 0.5 m/s every 5 s: |a| < 1 m/s^2
@@ -820,6 +878,19 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertAlmostEqual(got['live']['fitMs'], 400.0, delta=1)
         self.assertTrue(got['live']['fitAtBound'])
         self.assertAlmostEqual(got['numbers']['L'], srt.measure(str(one))[1]['L'] + 500, delta=2)
+
+    def test_live_offset_between_frames_and_past_its_search(self):
+        # each offset is also one frame back at an offset a frame lower; the whole offset is the one to print
+        _, a, b = self.split()
+        lines = read_jsonl(b)
+        for offset, want, bound in ((62.4, 62.4, False), (74.4, 74.4, False), (405.0, 400.0, True)):
+            with self.subTest(offset=offset):
+                write_jsonl(b, [dict(d, ghost=dict(d['ghost'], play=dict(
+                    d['ghost']['play'], tSrc=d['ghost']['play']['tSrc'] + (offset - 40) / 1000)))
+                    if d.get('ghost') else d for d in lines])
+                live = srt.measure(live=(str(a), str(b)))[0].live
+                self.assertAlmostEqual(live['fitMs'], want, delta=1)
+                self.assertEqual(live['fitAtBound'], bound)
 
     def test_live_offset_without_moving_frames_warns(self):
         one = self.dir / 'custom__stand.jsonl'

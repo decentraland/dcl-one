@@ -49,7 +49,8 @@ one recording (`--before`). Swapping the two files measures the other client.
            (`ghost.play.tSrc`, when the state reached the server model) less the uplink, fitted per
            network segment inside [one-way delay, one-way delay + jitter] by the smallest median
            distance while the player moves, and one recorded frame earlier when the player's send
-           carries the pose of the frame before (`tSent` decides). 95th percentile over the frames
+           carries the pose of the frame before (`tSent` decides; a live pair has none, and its fitted
+           offset holds that frame too). 95th percentile over the frames
            kept (below).
   Extrap   extrapolating, % of moving frames: the share of frames whose playback is past the newest
            state (`ghost.play.extrapolating`), over the frames where the player moves at the
@@ -84,7 +85,8 @@ window. Times are the player's clock, s.
              v_back, m/s     the ghost's fastest speed back against that direction, frame to frame
              ghost_move      from the settle to the player's next start: the runs of frames in which the
                              ghost moves faster than 0.1 m/s between two frames
-             rest drift, cm  the ghost's horizontal path over those frames
+             rest drift, cm  the ghost's horizontal path over those frames, less the player's own at the
+                             same playheads (0 when the player's is longer)
   Turn     the player's facing (`yaw`) turning faster than 90°/s for >= 50 ms (runs of one sense less
            than 50 ms apart joined), extended both ways while faster than 10°/s.
              angle, deg      the facing's change from the turn's start to its end
@@ -95,7 +97,8 @@ window. Times are the player's clock, s.
                              the time the player's does (both interpolated linearly): > 0 the ghost turns
                              later than the state it plays. The ghost frames read start 0.3 s before the
                              turn's start, or at the end of the turn before if later, so its facing before
-                             the turn is seen
+                             the turn is seen. `not made` when the ghost's facing, seen before the player's
+                             crossing and after the turn's end, never crosses the middle
              E max, cm       the largest E (as E P95) over the playheads from the turn's start to 0.3 s past
                              its end
   Jump     a take-off of the player, a jump or an air jump: its climb from one frame to the next grows
@@ -112,9 +115,9 @@ window. Times are the player's clock, s.
              lag, ms         when the ghost's climb, between two frames (at the middle of their playheads),
                              first passes half the player's first climb, less the take-off; from 0.15 s
                              before it
-             dip, cm         how far the ghost is below the player's height at the take-off over the
-                             playheads within 0.15 s of it (a take-off from the ground; the recording has no
-                             floor height, so it holds on a level floor only)
+             dip, cm         how far the ghost's lowest point is below the player's lowest at the same
+                             playheads, those within 0.15 s of the take-off (a take-off from the ground; the
+                             recording has no floor height, so it holds on a level floor only)
              g ratio         the ghost's g over the player's: each side's height over the arc (take-off to
                              landing or the next take-off, 50 ms in from each end) fitted by a parabola,
                              g = -2 c; the player's on its clock, the ghost's on the observer's clock over
@@ -123,6 +126,8 @@ window. Times are the player's clock, s.
 
 `--perception` adds the perception metrics M1-M13 and their bars, a column per edges mode: the
 header's `playback.edges`, then each `playback` line's (`-`, `edges not recorded`, without one).
+`--json` also gives M1's Δv P99 per kind of event (`m1_by_event_p99`), the seconds of smooth motion
+(`m2_smooth_s`) and M3's count of windows (`m3_windows`).
 With `--before` the two runs' columns stand side by side. A matrix gives a table per profile, each
 row joining its scenarios as the row says (median, smallest, largest or sum). A value past its bar
 is marked ✗ where the bar holds (some hold at N0-N1 or N0-N2 only; `clean` is N0, `n<k>-...` N<k>,
@@ -132,7 +137,8 @@ in its frames or a hard reset) and the steady frames (the frames kept, above, pa
 Steady frames split again into the events' windows (0.15 s each way of a take-off, a landing, a
 start or stop of the player through 0.5 m/s, a turn of its path, faster than 90°/s for >= 50 ms,
 and an impulse, its horizontal velocity changing by >= 1 m/s over 0.1 s) and smooth motion (no
-event, the player moving, |a| < 1 m/s² within 0.2 s each way of the playhead). v_o is the ghost's
+event, the player moving, |a| < 1 m/s² within 0.2 s each way of the playhead, no gap or hard reset
+by the first frame 0.075 s or more after, as far as Δv reads). v_o is the ghost's
 velocity from the frame before; v_S the player's at the playhead.
 
   M1   Δv (as Δv P99, every frame) over smooth motion, event windows and the start: P95, P99, max and
@@ -146,23 +152,25 @@ velocity from the frame before; v_S the player's at the playhead.
        low-passes of 40 ms each; RMS and largest distance. Bar: largest <= 0.4 m/s.
   M5   the receiver's pairs: not in the recording (n/a).
   M6   the stops above, the largest of each: overshoot (overrun, cm) <= 5 cm, return <= 5 cm (target
-       2), v_back <= 0.4 m/s, settle.
+       2), v_back <= 0.4 m/s, settle; and the unsettled stops, which have no settle, ghost_move or rest
+       drift, bar 0 at N0-N2.
   M7   the jumps above: lag, the largest size <= 1 ghost frame (the median frame time); dip <= 1 cm;
        g ratio within 0.92..1.30; and the rig's `peak_cm`.
   M8   over steady frames: backward, runs of >= 2 frames with v_o along the player's direction below
        -0.2 m/s while it moves; freeze, runs of >= 0.1 s with |v_o| < 0.1 m/s while |v_S| >= 1 m/s;
        ghost_move and rest drift of the stops. Bar: 0 at N0-N2 (rest drift <= 0.5 cm, 1 px at 5 m).
   M9   heading: the share of steady frames with |v_o| and |v_S| above 1 m/s whose directions are more
-       than 45° apart, bar 0 at N0-N1; turn_over (yaw overshoot) <= 5° and turn lag (yaw lag) <= 30 ms
-       of the facing's turns; E⊥, the ghost's distance across the player's direction at the playhead,
-       over the path's turns to 0.3 s past their end, P95 and largest (no bar: not tightened).
+       than 45° apart, bar 0 at N0-N1; the facing's turns not made, bar 0; turn_over (yaw
+       overshoot) <= 5° and turn lag (yaw lag) <= 30 ms of the facing's turns; E⊥, the ghost's
+       distance across the player's direction at the playhead, over the path's turns to 0.3 s
+       past their end, P95 and largest (no bar: not tightened).
   M10  the rate's largest change from one frame to the next (`play.rate`; a hard reset or a frame
        without a rate starts over), C3 r(t) = (playhead(t + 0.5 s) - playhead(t - 0.5 s)) / 1 s over
        steady frames whose whole second has the player moving and no hard reset, P1 >= 0.90 and
        P99 <= 1.06, and the hard resets.
-  M11  the sideways speed |v| |sin(yaw - course)| of the ghost (v_o) and of the player (frame to frame),
-       moving at >= 0.5 m/s: P95 and the share above 0.2 m/s. The foot slip against the clip's tempo
-       needs each clip's stride (n/a).
+  M11  the sideways speed |v| |sin(yaw - course)| of the ghost (v_o) and of the player (frame to frame, at
+       the same steady frames' playheads), moving at >= 0.5 m/s: P95 and the share above
+       0.2 m/s. The foot slip against the clip's tempo needs each clip's stride (n/a).
   M12  over runs of >= 1 s of smooth motion: LDLJ (log dimensionless jerk of the horizontal velocity)
        and SPARC (spectral arc length of the speed, 10 Hz, 5 %), each side's velocity read as L reads
        it; median over the runs. Comparative only.
@@ -231,7 +239,7 @@ C3_SPAN = 1.0            # M10 C3: r(t) over this, s
 SLIP = 0.2               # M11: a sideways speed above this, m/s
 EVENT_METRICS = (("stops", "Stops", 0), ("over_cm", "Overrun max, cm", 1), ("over_ms", "Overrun max, ms", 0),
                  ("return_cm", "Return max, cm", 1), ("settle_ms", "Settle max, ms", 0), ("unsettled", "Unsettled", 0),
-                 ("turns", "Turns", 0), ("yaw_over", "Yaw overshoot max, deg", 1),
+                 ("turns", "Turns", 0), ("unmade", "Turns not made", 0), ("yaw_over", "Yaw overshoot max, deg", 1),
                  ("yaw_lag_p50", "Yaw lag P50, ms", 0), ("turn_e_max", "Turn E max, cm", 1),
                  ("jumps", "Jumps", 0), ("apex_cm", "Apex error, cm", 1), ("apex_ms", "Apex time error, ms", 0))
 
@@ -413,8 +421,9 @@ def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked, fit=None):
     """The player's time the ghost plays at each ghost frame: `tSrc` less the uplink, fitted per network
     segment inside [oneWayMs, oneWayMs + jitterMs], and STAGE_FRAMES recorded frames back when the
     player's send carries the pose of the frame before (`tSent`, which holds no uplink, decides; without
-    it, the fit of the segment with the most moving frames). `fit`, a dict, receives per segment
-    `segments`: (start s, low ms, high ms, the uplink taken ms, whether it is the middle for want of
+    it, the fit of the segment with the most moving frames). A live recording takes no frame back: without
+    `tSent` a frame back at one offset is the same playhead as none at a larger one. `fit`, a dict,
+    receives per segment `segments`: (start s, low ms, high ms, the uplink taken ms, whether it is the middle for want of
     moving frames)."""
     taken = []
     segs = [(0.0, *rec.pulse())]
@@ -423,6 +432,7 @@ def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked, fit=None):
     seg_of = np.searchsorted([s[0] for s in segs], gt, side="right") - 1
     u_hat = np.array([(segs[i][1] + segs[i][2] / 2) / 1000 for i in seg_of])
     votes = []
+    live = bool(_obj(rec.header.get("net")).get("live"))
 
     def moving_frames(idx, ow):
         base = rec.g_tsrc[idx] - ow / 1000
@@ -444,10 +454,11 @@ def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked, fit=None):
         if ok.sum() >= 10:
             cands = np.arange(ow, ow + jit + 0.5, 1.0)
             u, cost0 = best(o, tsrc, cands, 0)
-            u1, cost1 = best(o, tsrc, cands, STAGE_FRAMES)
-            if cost1 < cost0:
-                u = u1
-            votes.append((int(ok.sum()), STAGE_FRAMES if cost1 < cost0 else 0))
+            if not live:
+                u1, cost1 = best(o, tsrc, cands, STAGE_FRAMES)
+                if cost1 < cost0:
+                    u = u1
+                votes.append((int(ok.sum()), STAGE_FRAMES if cost1 < cost0 else 0))
             taken.append([u, False])
         else:
             u = ow + jit / 2
@@ -644,7 +655,8 @@ def find_stops(rec, ctx, ts, sps, smask):
             if ri.size >= 2:
                 steps = hnorm(go[ri[1:]] - go[ri[:-1]])
                 moves = len(runs((steps / np.diff(gt[ri]) > GHOST_MOVE) & (np.diff(ri) == 1)))
-                drift = float(steps[np.diff(ri) == 1].sum()) * 100
+                own = hnorm(np.diff(src.at(tau[ri]), axis=0))
+                drift = max(0.0, float((steps - own)[np.diff(ri) == 1].sum())) * 100
         out.append({"t": tau_s, "stand_s": tau_end - tau_s, "over_cm": max(0.0, float(along.max())) * 100,
                     "over_ms": float(dur[along > NEAR].sum()) * 1000,
                     "return_cm": max(0.0, float(along.max() - along[-1])) * 100,
@@ -708,16 +720,20 @@ def find_turns(rec, ctx, ts, smask):
         cs = sgn * (yaw_src(sg) - mid)
         co = sgn * (po - mid)
         ic, oc = np.flatnonzero(cs >= 0), np.flatnonzero(co >= 0)
-        lag = NAN
-        if ic.size and ic[0] > 0 and oc.size and oc[0] > 0:
-            i, j = ic[0], oc[0]
+        lag, unmade = NAN, False
+        if ic.size and ic[0] > 0:
+            i = ic[0]
             tau_c = crossing(sg[i - 1], sg[i], cs[i - 1], cs[i])
-            tau_o = crossing(tau[idx[j - 1]], tau[idx[j]], co[j - 1], co[j])
-            lag = float(tau_o - tau_c) * 1000
+            if oc.size and oc[0] > 0:
+                j = oc[0]
+                tau_o = crossing(tau[idx[j - 1]], tau[idx[j]], co[j - 1], co[j])
+                lag = float(tau_o - tau_c) * 1000
+            else:  # seen on both sides of the player's crossing, the ghost never crosses
+                unmade = bool(tau[idx].min() <= tau_c and after.any())
         e = use & (tau >= ta) & (tau <= tb + TURN_E_AFTER)
         e_max = float(hnorm(go[e] - src.at(tau[e])).max()) * 100 if e.any() else NAN
         out.append({"t": ta, "dur_ms": (tb - ta) * 1000, "angle": ye - ys, "yaw_over": over, "lag_ms": lag,
-                    "e_max_cm": e_max})
+                    "unmade": unmade, "e_max_cm": e_max})
     return out
 
 
@@ -776,12 +792,12 @@ def find_jumps(rec, ctx):
             if up.size and up[0] > 0:
                 i = up[0]
                 lag = (crossing(mid[i - 1], mid[i], climb[i - 1], climb[i]) - t_to) * 1000
-        # the dip under the take-off: the ghost's lowest point over the player's height there (a take-off
-        # from the ground only; the floor under the ghost is not recorded, so a level floor is assumed)
+        # the dip under the take-off: the ghost's lowest point below the player's lowest at the same playheads
+        # (a take-off from the ground only; the floor is not recorded, so a level one is assumed)
         dip = NAN
         around = use & (np.abs(tau - t_to) <= JUMP_NEAR)
         if rec.p_grounded[a] and around.any():
-            dip = max(0.0, float(py[a] - go[around, 1].min())) * 100
+            dip = max(0.0, float(ctx["src"].at(tau[around])[:, 1].min() - go[around, 1].min())) * 100
         # g_eff: a parabola through each side's height over the airborne arc, 50 ms in from each end; the
         # ghost's on the observer's clock, so a ghost that plays the arc slower than the player draws a lower g
         g_ratio = NAN
@@ -808,16 +824,13 @@ def event_summary(ev):
     def finite(rows, k):
         return [r[k] for r in rows if math.isfinite(r[k])]
 
-    def most(rows, k):
-        vals = finite(rows, k)
-        return max(vals) if vals else NAN
-
     apex = max((r for r in ju if math.isfinite(r["apex_cm"])), key=lambda r: abs(r["apex_cm"]), default=None)
-    return {"stops": len(st), "over_cm": most(st, "over_cm"), "over_ms": most(st, "over_ms"),
-            "return_cm": most(st, "return_cm"), "settle_ms": most(st, "settle_ms"),
+    return {"stops": len(st), "over_cm": _most(st, "over_cm"), "over_ms": _most(st, "over_ms"),
+            "return_cm": _most(st, "return_cm"), "settle_ms": _most(st, "settle_ms"),
             "unsettled": sum(1 for r in st if r["unsettled"]),
-            "turns": len(tu), "yaw_over": most(tu, "yaw_over"), "yaw_lag_p50": median(finite(tu, "lag_ms")),
-            "turn_e_max": most(tu, "e_max_cm"),
+            "turns": len(tu), "unmade": sum(1 for r in tu if r["unmade"]),
+            "yaw_over": _most(tu, "yaw_over"), "yaw_lag_p50": median(finite(tu, "lag_ms")),
+            "turn_e_max": _most(tu, "e_max_cm"),
             "jumps": len(ju), "apex_cm": apex["apex_cm"] if apex else NAN, "apex_ms": apex["apex_ms"] if apex else NAN}
 
 
@@ -862,10 +875,10 @@ def on_grid(mask, gt, grid):
     return np.interp(grid, gt, mask.astype(float)) >= 1 - 1e-9
 
 
-def low_pass(x, dt, tau=None):
-    """Two first-order low-passes of time constant `tau` (PERCEIVED_TAU) in a row along axis 0 (M4: the eye
+def low_pass(x, dt):
+    """Two first-order low-passes of time constant PERCEIVED_TAU in a row along axis 0 (M4: the eye
     smooths speed over about 40 ms, Werkhoven et al. 1992), each starting at the first value."""
-    a = 1 - math.exp(-dt / (PERCEIVED_TAU if tau is None else tau))
+    a = 1 - math.exp(-dt / PERCEIVED_TAU)
     for _ in range(2):
         y = np.empty_like(x)
         y[0] = x[0]
@@ -888,17 +901,18 @@ def ldlj(vel, dt):
     return -math.log(dur ** 3 / peak ** 2 * total)
 
 
-def sparc(speed, fs, pad=4, fc=10.0, amp=0.05):
-    """Spectral arc length of a speed profile (SPARC, Balasubramanian et al. 2015); closer to 0 is smoother."""
-    nfft = int(2 ** (math.ceil(math.log2(len(speed))) + pad))
+def sparc(speed, fs):
+    """Spectral arc length of a speed profile (SPARC, Balasubramanian et al. 2015); closer to 0 is smoother.
+    It reads the spectrum up to 10 Hz, above 5 % of its peak, zero-padded 16 times."""
+    nfft = int(2 ** (math.ceil(math.log2(len(speed))) + 4))
     f = np.arange(nfft) * fs / nfft
     mag = np.abs(np.fft.fft(speed, nfft))
     if mag.max() <= 0:
         return NAN
     mag = mag / mag.max()
-    sel = f <= fc
+    sel = f <= 10.0
     f, mag = f[sel], mag[sel]
-    above = np.flatnonzero(mag >= amp)
+    above = np.flatnonzero(mag >= 0.05)
     f, mag = f[above[0]:above[-1] + 1], mag[above[0]:above[-1] + 1]
     if f.size < 2:
         return 0.0
@@ -960,6 +974,10 @@ def perception_frames(rec, ctx):
     since = gt - np.maximum.accumulate(np.where(restart, gt, -np.inf))
     start = (since < START) & ~masked
     steady = use & ~start
+    # a frame before a restart whose Δv reads past it: no smooth motion
+    count = np.cumsum(restart)
+    read_to = np.searchsorted(gt, gt + (VJ_WINDOW + VJ_SPAN) / 2).clip(max=gt.size - 1)
+    before = count[read_to] > count
     # smooth: |a_S| < 1 m/s^2 within 0.2 s each way of the playhead, while the player moves
     h = src.hv
     acc = np.linalg.norm(src.vel(ts + h) - src.vel(ts - h), axis=1) / (2 * h)
@@ -981,7 +999,7 @@ def perception_frames(rec, ctx):
     vo[1:] = np.diff(go, axis=0) / np.diff(gt)[:, None]
     have_vo = np.zeros(gt.size, bool)
     have_vo[1:] = ~masked[1:] & ~masked[:-1]
-    return dict(start=start, steady=steady, smooth=steady & calm_at & (sp_s >= MOVING) & ~in_event,
+    return dict(start=start, steady=steady, smooth=steady & ~before & calm_at & (sp_s >= MOVING) & ~in_event,
                 in_event=steady & in_event, kinds={k: steady & mk for k, mk in kinds.items()}, events=events,
                 dv=dv, valid=valid, vo=vo, have_vo=have_vo, v_s=v_s, sp_s=sp_s,
                 tangent=v_s / np.maximum(sp_s, 1e-9)[:, None], err=go - src.at(tau), dur=np.append(np.diff(gt), 0.0))
@@ -1057,7 +1075,7 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     st = [r for r in ev["stops"] if played(r["t"])]
     ju = [r for r in ev["jumps"] if played(r["t"])]
     tu = [r for r in ev["turns"] if played(r["t"])]
-    m["m6_stops"] = len(st)
+    m["m6_stops"], m["m6_unsettled"] = len(st), sum(1 for r in st if r["unsettled"])
     m["m6_over_cm"], m["m6_return_cm"] = _most(st, "over_cm"), _most(st, "return_cm")
     m["m6_v_back"], m["m6_settle_ms"] = _most(st, "v_back"), _most(st, "settle_ms")
     m["m7_jumps"] = len(ju)
@@ -1079,7 +1097,7 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     both = have & (hnorm(vo) > HEADING_SPEED) & (F["sp_s"] > HEADING_SPEED)
     off = (course_deg(vo[both]) - course_deg(F["v_s"][both]) + 180) % 360 - 180
     m["m9_heading_pct"] = 100.0 * float((np.abs(off) > HEADING_OFF).mean()) if both.any() else NAN
-    m["m9_turns"] = len(tu)
+    m["m9_turns"], m["m9_unmade"] = len(tu), sum(1 for r in tu if r["unmade"])
     m["m9_turn_over"], m["m9_turn_lag_ms"] = _most(tu, "yaw_over"), _most(tu, "lag_ms", size=True)
     corner = np.zeros(gt.size, bool)
     for kind, a, b in F["events"]:
@@ -1094,11 +1112,10 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     # M11: the sideways part of each side's speed
     turn_ok = have & np.isfinite(rec.g_yaw) & (hnorm(vo) >= MOVING)
     lat_o = lateral(hnorm(vo[turn_ok]), rec.g_yaw[turn_ok], course_deg(vo[turn_ok]))
-    pv = np.zeros_like(rec.p_pos)
-    pv[1:] = np.diff(rec.p_pos, axis=0) / np.diff(rec.p_t)[:, None]
-    p_ok = np.zeros(rec.p_t.size, bool)
-    p_ok[1:] = (hnorm(pv[1:]) >= MOVING) & np.isfinite(rec.p_yaw[1:]) & ~ctx["src_masked"](rec.p_t[1:])
-    lat_s = lateral(hnorm(pv[p_ok]), rec.p_yaw[p_ok], course_deg(pv[p_ok]))
+    pv, faced = frame_vel(rec.p_t, rec.p_pos, tau), np.isfinite(rec.p_yaw)
+    p_ok = have & (hnorm(pv) >= MOVING) & faced.any()
+    p_yaw = np.interp(tau[p_ok], rec.p_t[faced], unwrap_deg(rec.p_yaw[faced])) if p_ok.any() else np.array([])
+    lat_s = lateral(hnorm(pv[p_ok]), p_yaw, course_deg(pv[p_ok]))
     m["m11_lat_obs_p95"], m["m11_lat_src_p95"] = q(lat_o, 95), q(lat_s, 95)
     m["m11_lat_obs_share"] = 100.0 * float((lat_o > SLIP).mean()) if lat_o.size else NAN
     m["m11_lat_src_share"] = 100.0 * float((lat_s > SLIP).mean()) if lat_s.size else NAN
@@ -1199,6 +1216,7 @@ PERCEPTION = (
     ("m6_return_cm", "M6 stop return max, cm", 1, "max", "≤ 5 (target 2)", _le(5), None),
     ("m6_v_back", "M6 stop v_back max, m/s", 2, "max", "≤ 0.4", _le(0.4), None),
     ("m6_settle_ms", "M6 stop settle max, ms", 0, "max", "", None, None),
+    ("m6_unsettled", "M6 stops the ghost does not settle at", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m7_jumps", "M7 jumps", 0, "sum", "", None, None),
     ("m7_lag_ms", "M7 take-off lag max size, ms", 0, "max", "≤ 1 frame", "frame", None),
     ("m7_dip_cm", "M7 dip at take-off max, cm (level floor)", 1, "max", "≤ 1", _le(1), None),
@@ -1211,6 +1229,7 @@ PERCEPTION = (
     ("m8_rest_drift_cm", "M8 rest_drift max, cm", 2, "max", "0 (≤ 0.5: 1 px at 5 m; N0–N2)", _le(0.5), 2),
     ("m9_heading_pct", "M9 heading > 45°, % of moving frames", 2, "med", "0 (N0–N1)", _le(0), 1),
     ("m9_turns", "M9 facing turns", 0, "sum", "", None, None),
+    ("m9_unmade", "M9 facing turns the ghost does not make", 0, "sum", "0", _le(0), None),
     ("m9_turn_over", "M9 turn_over yaw max, deg", 1, "max", "≤ 5", _le(5), None),
     ("m9_turn_lag_ms", "M9 turn lag max size, ms", 0, "max", "≤ 30", _le(30), None),
     ("m9_e_perp_p95", "M9 E⊥ on path turns P95, cm", 1, "med", "not tightened", None, None),
@@ -1306,7 +1325,7 @@ def wall_zero(rec):
     return float(statistics.median(wz)) if wz else None
 
 
-def merge_live(src_path, obs_path, label="live"):
+def merge_live(src_path, obs_path):
     """One `dcl-self-replica/2` recording from two live ones: `player` from the source's (the client that
     moves), `ghost` from the observer's (the source as the other client draws it), both on the clock of the
     source's t = 0. The observer's frames are kept while their playhead, at any offset the fit may take
@@ -1371,7 +1390,7 @@ def merge_live(src_path, obs_path, label="live"):
     header = {"type": "header", "format": "dcl-self-replica/2",
               "clock": "real seconds since the source's recording started", "offsetEast": 0,
               "delayMode": mode or o["header"].get("delayMode"), "playback": o["header"].get("playback"),
-              "net": {"profile": label, "pulse": {"oneWayMs": 0, "jitterMs": LIVE_FIT_MS}, "live": True},
+              "net": {"profile": "live", "pulse": {"oneWayMs": 0, "jitterMs": LIVE_FIT_MS}, "live": True},
               "live": {"source": s["header"].get("wallet"), "observer": o["header"].get("wallet"),
                        "shiftS": round(shift, 6), "wzSource": zs, "wzObserver": zo, "otherPeerFrames": others,
                        "outsideFrames": outside}}
@@ -1546,15 +1565,21 @@ def event_lists(events):
     def settle(r):
         return "unsettled" if r["unsettled"] else efmt(r["settle_ms"], 0)
 
-    out = block("Stops", ["t, s", "Stand, s", "Overrun, cm", "Overrun, ms", "Return, cm", "Settle, ms"], "stops",
-                [num("t", 2), num("stand_s", 2), num("over_cm", 1), num("over_ms", 0), num("return_cm", 1), settle])
+    def yaw_lag(r):
+        return "not made" if r["unmade"] else efmt(r["lag_ms"], 0)
+
+    out = block("Stops", ["t, s", "Stand, s", "Overrun, cm", "Overrun, ms", "Return, cm", "Settle, ms",
+                           "v_back, m/s", "Ghost moves", "Rest drift, cm"], "stops",
+                [num("t", 2), num("stand_s", 2), num("over_cm", 1), num("over_ms", 0), num("return_cm", 1), settle,
+                 num("v_back", 2), num("ghost_move", 0), num("rest_drift_cm", 2)])
     out += [""] + block("Turns", ["t, s", "Angle, deg", "Duration, ms", "Yaw overshoot, deg", "Yaw lag, ms",
                                   "E max, cm"], "turns",
-                        [num("t", 2), num("angle", 0), num("dur_ms", 0), num("yaw_over", 1), num("lag_ms", 0),
+                        [num("t", 2), num("angle", 0), num("dur_ms", 0), num("yaw_over", 1), yaw_lag,
                          num("e_max_cm", 1)])
-    out += [""] + block("Jumps", ["t, s", "Airtime, s", "Height, m", "Apex error, cm", "Apex time error, ms"],
+    out += [""] + block("Jumps", ["t, s", "Airtime, s", "Height, m", "Apex error, cm", "Apex time error, ms",
+                                  "Take-off lag, ms", "Dip, cm", "g ratio"],
                         "jumps", [num("t", 2), num("air_s", 2), num("height_m", 2), num("apex_cm", 1),
-                                  num("apex_ms", 0)])
+                                  num("apex_ms", 0), num("lag_ms", 0), num("dip_cm", 1), num("g_ratio", 2)])
     return "\n".join(out)
 
 
