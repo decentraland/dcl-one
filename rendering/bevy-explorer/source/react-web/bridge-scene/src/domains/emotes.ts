@@ -7,7 +7,7 @@
 import { getPlayer } from '@dcl/sdk/players'
 import { triggerEmote } from '~system/RestrictedActions'
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
+import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl, type ItemDef } from './collections'
 import { resolveShopUrls } from './marketplace'
 import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
@@ -101,6 +101,11 @@ function equipUrn(urn: string): string {
   return tokenUrnByItem.get(itemUrn(urn)) ?? urn
 }
 
+/** A collection emote as the catalyst describes it, by its item urn. */
+function collectionEmote(baseUrl: string, item: string, def: ItemDef | undefined): Pick<Emote, 'urn' | 'name' | 'rarity' | 'thumbnail'> {
+  return { urn: item, name: def?.name ?? '', rarity: def?.rarity ?? 'base', thumbnail: thumbnailUrl(baseUrl, item) }
+}
+
 // Resolve a profile's equipped-emotes list (deployed avatar.emotes: {slot, urn}[], from the catalyst
 // profile lambda) into displayable Emote[] — DECOUPLED from getPlayer(), so it works for any address
 // (self or another user's passport), not just nearby/local players. Base emotes resolve locally
@@ -119,15 +124,7 @@ export async function resolveEquippedEmotes(entries: Array<{ slot: number; urn: 
       return { slot: e.slot, urn: full, name: baseEmoteName(full), rarity: 'base', thumbnail: thumbnailUrl(baseUrl, full) }
     }
     const item = itemUrn(full)
-    const def = resolved.get(item)
-    return {
-      slot: e.slot,
-      urn: item,
-      name: def?.name ?? '',
-      rarity: def?.rarity ?? 'base',
-      thumbnail: thumbnailUrl(baseUrl, item),
-      shopUrl: shopUrls.get(item)
-    }
+    return { slot: e.slot, ...collectionEmote(baseUrl, item, resolved.get(item)), shopUrl: shopUrls.get(item) }
   })
 }
 
@@ -194,7 +191,7 @@ export function registerEmotes(ctx: Ctx): void {
       const previewed = items.flatMap((urn): Emote[] => {
         const def = defs.get(urn)
         if (def == null) return []
-        return [{ urn, name: def.name ?? baseEmoteName(urn), rarity: def.rarity ?? 'base', thumbnail: thumbnailUrl(base, urn), slot: slotByItem.get(urn) }]
+        return [{ ...collectionEmote(base, urn, def), slot: slotByItem.get(urn) }]
       })
       ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...previewed] })
       if (failed.size > 0) throw new Error(`no answer for ${failed.size} preview emotes`)

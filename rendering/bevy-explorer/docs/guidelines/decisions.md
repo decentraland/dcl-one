@@ -2685,7 +2685,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A self-preview session saves nothing.** While `--self-preview-wearables` or
   `--self-preview-emotes` is set (builder collections alone do not start a session yet), every
   profile edit, whatever asked for it (the Backpack's close, a scene, the emote wheel), is applied
-  locally and answered as done but never deployed, and outfit saves are refused: the session's look
+  locally and answered as done but never deployed, and an account's outfit saves are refused (a
+  guest's stay in the session, as always): the session's look
   is local and peers keep seeing the published profile. Unity blocks the Backpack's save.
   A malformed collection id or URN is skipped with a warning, for emotes as for wearables, and the
   HUD says the session saves nothing ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)).

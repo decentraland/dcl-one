@@ -545,11 +545,12 @@ does not own and saves nothing; `selfPreviewBuilderCollections` alone starts no 
   the grid fails with Retry and the Emotes tab lists the base emotes and asks again when reopened;
   a URN that could not be looked up does the same. A list whose values were all invalid shows no
   owned item.
-- **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
+- **Notices**: a sticky, dismissible toast on landing (once per session, taken down by a sign-out), and a `status` notice
   named `Preview session` in the Backpack's card, never cut off in a 16:9 window.
-- **Outfits**: a save the engine refuses while previewing shows the engine's reason
-  (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error.
-- Mock: `?mock=1&mockSelfPreview=on` (`failed` adds a failure). Tests:
+- **Outfits**: a save the engine refuses while previewing (its `previewRefusal` error) shows the
+  engine's reason (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error. A
+  guest's saves stay in the session, as always.
+- Mock: `?mock=1&mockSelfPreview=on`. Tests:
   `src/test/bridgeSelfPreview.test.ts`, `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
 - Not yet baselined: the toast and the Backpack's notice.
 

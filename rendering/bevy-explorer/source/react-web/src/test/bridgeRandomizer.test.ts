@@ -128,6 +128,14 @@ describe('bridge randomizer', () => {
     expect(history()).toEqual({ kind: 'outfitHistory', canUndo: true, canRedo: false, rolling: false })
   })
 
+  it('asks only for the owned and base catalogs, never a self-preview list', async () => {
+    catalyst({ upper_body: owned('upper_body', 2), hat: owned('hat', 1) })
+    const { req } = await setup(0.62)
+    await req('randomizeOutfit')
+    expect(fetchPage).toHaveBeenCalled()
+    expect(fetchPage.mock.calls.every(([, p]) => p.ownedOnly === true)).toBe(true)
+  })
+
   it('updates the bar after an undo whose re-send failed', async () => {
     catalyst({ upper_body: owned('upper_body', 2) })
     const { req, history } = await setup(0)

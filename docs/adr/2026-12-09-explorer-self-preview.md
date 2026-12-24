@@ -55,6 +55,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   like any other, and comms announces no profile for it during the session.
 - Emotes are not filtered: playing a preview emote sends its URN to peers like any emote, and a
   peer that can resolve the URN plays it.
+- A previewed smart wearable follows the existing desktop client's rule: once equipped it runs its
+  scene as a portable experience, behind the usual permission prompts, like an owned one. The
+  catalyst definition the grid reads lists no files, so the grid does not mark it as smart.
 - The Backpack randomizer still draws from the owned and base catalogs; what it rolls stays local.
 - The HUD says so twice: a sticky, dismissible toast on landing, and a notice inside the Backpack
   while it is open ("You are previewing unpublished items. Changes to your avatar and profile are

@@ -234,8 +234,9 @@ pub struct ClientOptions {
     pub self_preview_builder_collections: Option<String>,
 
     /// Self preview: comma-separated wearable URNs; the Backpack's wearables grid lists only
-    /// these. Profile changes stay local to the session and outfit changes are refused: nothing is
-    /// deployed, and other players see the last published profile
+    /// these. Profile changes stay local to the session and an account's outfit saves are refused
+    /// (a guest's stay in the session, as always): nothing is deployed, and other players see the
+    /// last published profile
     #[arg(long, value_name = "urn,urn", help_heading = DEBUG)]
     pub self_preview_wearables: Option<String>,
 
