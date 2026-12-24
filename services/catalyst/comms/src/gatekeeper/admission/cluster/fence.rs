@@ -218,6 +218,8 @@ pub trait RealmAssignmentLease: Send {
     fn previous_token_expires_at_unix(&self) -> Option<u64> {
         None
     }
+    /// The assignment this lease found is still current: nothing is left to commit.
+    async fn confirm(&mut self) {}
     async fn commit(self: Box<Self>, assignment: AssignmentDocument) -> Result<(), FenceError>;
 }
 
@@ -628,6 +630,7 @@ impl AssignmentFence for PgAssignmentFence {
                     }
                     let desired = slot.desired.lock();
                     let healthy = state.attempt.is_none()
+                        && !state.unsettled
                         && state
                             .owned
                             .as_ref()
@@ -948,6 +951,9 @@ impl SelectedRetirementTarget {
 #[derive(Default)]
 struct SelectedBinding {
     renewed_at: Option<tokio::time::Instant>,
+    /// The row was leased and its assignment is neither committed nor confirmed yet:
+    /// maintenance stays due, so work that stopped in between is retried.
+    unsettled: bool,
     allocator_below: Option<i64>,
     key: Option<SelectedKey>,
     owned: Option<RealmRow>,
@@ -1133,6 +1139,8 @@ impl PgAssignmentFence {
         if let Some(attempt) = slot.attempt.take() {
             if current.is_some_and(|row| row.same_fact(&attempt.after)) {
                 slot.owned = Some(attempt.after.compact());
+                // As after a commit that answered: its assignment is still to be written.
+                slot.unsettled = true;
                 if let Some(key) = attempt.key {
                     slot.key = Some(key);
                 }
@@ -1309,6 +1317,8 @@ impl PgAssignmentFence {
         } else {
             tx.commit().await.map_err(|_| FenceError::Unavailable)?;
         }
+        // Also without a renewal: this lease may have to mint again.
+        slot.unsettled = true;
         let owned = slot.owned.clone().ok_or(FenceError::Conflict)?;
         drop(slot);
         let mut lease = self.lock(&snapshot.wallet, &snapshot.session).await?;
@@ -1853,6 +1863,20 @@ impl RealmAssignmentLease for PgRealmLease {
         self.previous_token_expires_at_unix
     }
 
+    async fn confirm(&mut self) {
+        let Some(selected) = &self.selected else {
+            return;
+        };
+        let mut slot = selected.slot.state.lock().await;
+        if slot
+            .owned
+            .as_ref()
+            .is_some_and(|row| row.same_fact(&selected.row))
+        {
+            slot.unsettled = false;
+        }
+    }
+
     async fn commit(self: Box<Self>, assignment: AssignmentDocument) -> Result<(), FenceError> {
         if self.selected.is_some() {
             tokio::time::timeout(FENCE_CALL_TIMEOUT, self.commit_assignment(assignment))
@@ -2004,6 +2028,7 @@ impl PgRealmLease {
             && let Some(attempt) = slot.attempt.take()
         {
             slot.owned = Some(attempt.after.compact());
+            slot.unsettled = false;
         }
         Ok(())
     }
@@ -2283,7 +2308,32 @@ mod tests {
                 .await
                 .is_empty()
         );
-        tokio::time::advance(Duration::from_secs(1)).await;
+        slot.state.lock().await.unsettled = true;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            vec![(wallet.into(), hint.session.clone())],
+            "a renewed row without its assignment is due"
+        );
+        {
+            let mut state = slot.state.lock().await;
+            state.unsettled = false;
+            let mut moved = state.owned.clone().unwrap();
+            moved.revision += 1;
+            state.attempt = Some(RealmAttempt {
+                before: state.owned.clone(),
+                after: moved.clone(),
+                key: None,
+                _credit: fence.mutation_credit().unwrap(),
+            });
+            PgAssignmentFence::reconcile_attempt(&mut state, Some(&moved));
+            assert!(state.owned.as_ref().unwrap().same_fact(&moved));
+            assert!(
+                state.unsettled,
+                "so is one whose commit was found to have landed"
+            );
+        }
+        slot.state.lock().await.unsettled = false;
+        tokio::time::advance(Duration::from_secs(5)).await;
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())]
