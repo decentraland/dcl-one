@@ -82,7 +82,8 @@ describe('when a consumer loads shared foundations', () => {
     'spacing/spacing.css',
     'layout/layout.css',
     'typography/inter.css',
-    'typography/text-styles.module.css'
+    'typography/text-styles.module.css',
+    'modal-glow.module.css'
   ])('and the stylesheet is %s', (file) => {
     let source: string
 
