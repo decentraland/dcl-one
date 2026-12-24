@@ -9,7 +9,7 @@ use alloy_core::primitives::Address;
 use bevy::prelude::Resource;
 use common::sync::MutexExt;
 use serde::Serialize;
-use web_time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::Instant;
 
 use super::{
     event::{EventKind, EventPage, EventQuery, Tier},
@@ -76,13 +76,13 @@ impl DiagnosticsSink {
             return;
         }
         let at_ms = self.inner.start.elapsed().as_millis() as u64;
-        let unix_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
-        self.inner
-            .rings
-            .lock_ignore_poison()
-            .push(at_ms, unix_ms, wallet, kind, detail_on);
+        self.inner.rings.lock_ignore_poison().push(
+            at_ms,
+            crate::unix_millis(),
+            wallet,
+            kind,
+            detail_on,
+        );
     }
 
     /// Reads the kept events that match the query.
@@ -138,10 +138,5 @@ mod tests {
             .join()
             .unwrap();
         assert_eq!(sink.status().black_box_events, 1);
-    }
-
-    fn _sink_is_send_and_sync() {
-        fn check<T: Send + Sync + 'static>() {}
-        check::<DiagnosticsSink>();
     }
 }

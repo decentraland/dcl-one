@@ -24,7 +24,7 @@ use dcl_component::proto_components::pulse;
 use serde::Serialize;
 
 use super::{PulseDecoder, PulseEvent, PulseSampleKind, Subject};
-use crate::diagnostics::EventKind;
+use crate::diagnostics::{EventKind, EventText};
 
 /// How long a departed wallet keeps its counters.
 const DEPARTED_KEEP: Duration = Duration::from_secs(600);
@@ -98,7 +98,7 @@ pub(crate) struct PeerSnapshot {
     pub wallet: Address,
     pub present: bool,
     pub subject_id: Option<u32>,
-    pub realm: Option<String>,
+    pub realm: Option<EventText>,
     /// The parcel the held state stands in, as `[x, z]`.
     pub parcel: Option<[i32; 2]>,
     pub profile_version: Option<i32>,
@@ -111,7 +111,7 @@ pub(crate) struct PeerSnapshot {
     pub pending_resync: Option<PendingResync>,
     /// Since a probe went that no state has answered yet.
     pub probe_out_ms: Option<u64>,
-    pub emote: Option<String>,
+    pub emote: Option<EventText>,
     pub counters: PeerCounters,
 }
 
@@ -309,7 +309,7 @@ impl PulseDecoder {
             wallet: subject.wallet,
             present: true,
             subject_id: Some(subject_id),
-            realm: Some(subject.realm.to_string()),
+            realm: Some((&*subject.realm).into()),
             parcel: Some([parcel.x, parcel.y]),
             profile_version: Some(subject.profile_version),
             sequence: Some(subject.last_seq),
@@ -325,7 +325,11 @@ impl PulseDecoder {
             probe_out_ms: subject
                 .probed_at
                 .map(|at| millis(now.saturating_duration_since(at))),
-            emote: subject.emote.active.as_ref().map(|(urn, _)| urn.clone()),
+            emote: subject
+                .emote
+                .active
+                .as_ref()
+                .map(|(urn, _)| urn.as_str().into()),
             counters: self.ledger.counters(subject.wallet),
         }
     }

@@ -3097,6 +3097,20 @@ fn a_join_a_gap_its_reply_and_a_leave_are_counted() {
     );
 }
 
+/// `/pulse_peers` lists every peer, so one peer's emote id must not flood or reorder the reply.
+#[test]
+fn a_peers_emote_is_described_cut_and_on_one_line() {
+    let t = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_home(SUBJECT, WALLET), t);
+    let urn = format!("a\u{202E}b{}", "c".repeat(5000));
+    decoder.handle_at(emote_started(2, 1100, &urn, 1.0), t);
+
+    let peer = decoder.peer(wallet(), t).expect("held");
+    let cut = format!("a b{}\u{2026}", "c".repeat(253));
+    assert_eq!(peer.emote.as_deref(), Some(cut.as_str()));
+}
+
 /// A held peer is described from its subject: where it is, how far its state lags the newest
 /// tick, when it was last heard, the probe out for it, and the emote it plays.
 #[test]

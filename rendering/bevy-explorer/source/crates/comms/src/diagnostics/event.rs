@@ -1,8 +1,13 @@
 //! The diagnostics event model.
 
+use std::ops::Deref;
+
 use alloy_core::primitives::Address;
 use clap::ValueEnum;
-use common::text::{capped, unbroken};
+use common::{
+    scrub::credentials,
+    text::{capped, unbroken},
+};
 use serde::Serialize;
 
 /// How an event is kept: lifecycle events are always recorded, detail events
@@ -25,15 +30,24 @@ pub(crate) enum Layer {
 /// The most characters an event keeps of text it did not word.
 const MAX_TEXT_CHARS: usize = 256;
 
-/// Text of an event that a peer, a server, a library or the user worded. It comes at any length,
-/// and the rings bound how many events they keep, not their bytes, so it is [`capped`].
+/// Text of an event or of a peer's entry that a peer, a server, a library or the user worded. It
+/// comes at any length, and the rings bound how many events they keep, not their bytes, so it is
+/// [`capped`]; and with anything in it, so its [`credentials`] are replaced first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct EventText(String);
 
 impl From<&str> for EventText {
     fn from(text: &str) -> Self {
-        Self(capped(text, MAX_TEXT_CHARS, unbroken))
+        Self(capped(&credentials(text), MAX_TEXT_CHARS, unbroken))
+    }
+}
+
+impl Deref for EventText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
     }
 }
 
@@ -139,8 +153,9 @@ pub enum EventKind {
         known_seq: u32,
         attempt: u32,
     },
-    /// The gap a resync was asked for closed: with the server's answer, a delta or a `full` state,
-    /// or with a late datagram that came before it.
+    /// The state held moved on while a resync was out: with the server's answer, a delta or a
+    /// `full` state, or with a late datagram that came before it. When a gap remains, a new
+    /// `ResyncRequested` follows.
     ResyncAnswered {
         subject_id: u32,
         sequence: u32,
@@ -191,8 +206,8 @@ pub enum EventKind {
         emote: bool,
         input: bool,
     },
-    /// No input is held any more: how many were since this was last recorded, and for how long in
-    /// all, as the driver measured.
+    /// No input is held any more, or the connection ended: how many were since this was last
+    /// recorded, and for how long in all, as the driver measured.
     UplinkInputHeld {
         holds: u64,
         held_ms: u64,
@@ -260,7 +275,7 @@ pub(crate) struct DiagnosticEvent {
     /// Milliseconds since the app started.
     pub at_ms: u64,
     /// Wall-clock milliseconds since the Unix epoch.
-    pub unix_ms: u64,
+    pub unix_ms: i64,
     pub tier: Tier,
     pub layer: Layer,
     /// Lowercase `0x` hex, as every console reply writes wallets.
@@ -552,8 +567,9 @@ mod tests {
 
     /// A peer's emote id and a server's error come at any length and with any characters, and the
     /// rings bound events, not bytes: such text is cut, shows that it was, and stays on its line.
+    /// A credential in it is not kept.
     #[test]
-    fn foreign_text_is_cut_and_kept_on_one_line() {
+    fn foreign_text_is_cut_scrubbed_and_kept_on_one_line() {
         let urn = |text: &str| {
             let kind = EventKind::EmoteStarted {
                 subject_id: 1,
@@ -568,6 +584,10 @@ mod tests {
         assert_eq!(urn(&longest), longest);
         assert_eq!(urn(&"\u{44f}".repeat(5000)), format!("{longest}\u{2026}"));
         assert_eq!(urn("a\u{202E}b\nc"), "a b c");
+        assert_eq!(
+            urn("wss://example.com/room?access_token=sk-example123&x=1"),
+            "wss://example.com/room?access_token=REDACTED&x=1"
+        );
     }
 
     /// The arms of [`tag_of`].
@@ -590,7 +610,7 @@ mod tests {
             let event = DiagnosticEvent {
                 seq,
                 at_ms: 2000 + index as u64,
-                unix_ms: 3000 + index as u64,
+                unix_ms: 3000 + index as i64,
                 tier: kind.tier(),
                 layer: kind.layer(),
                 wallet: Some(wallet),

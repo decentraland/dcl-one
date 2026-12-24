@@ -262,6 +262,29 @@ struct UplinkSeen {
 }
 
 impl UplinkSeen {
+    /// Records the input holds the driver counted since the last record, with their length. Those
+    /// that ended while detail was off are passed over. The web's driver counts none.
+    fn record_input_holds(&mut self, sink: &DiagnosticsSink) {
+        let UplinkSnapshot {
+            input_holds,
+            input_held_for,
+            ..
+        } = self.report;
+        if input_holds <= self.input_holds {
+            return;
+        }
+        let held_for = input_held_for.saturating_sub(self.input_held_for);
+        sink.record(
+            None,
+            EventKind::UplinkInputHeld {
+                holds: input_holds - self.input_holds,
+                held_ms: held_for.as_millis() as u64,
+            },
+        );
+        self.input_holds = input_holds;
+        self.input_held_for = input_held_for;
+    }
+
     /// Records each budget whose overruns rose past the count last recorded, if at `now` the last
     /// record is [`OVERRUN_RECORD_SPACING_SECS`] old.
     fn record_overruns(&mut self, sink: &DiagnosticsSink, now: f64) {
@@ -667,14 +690,15 @@ impl PulseSession {
         Ok(())
     }
 
-    /// Record the driver's last word on a connection about to be dropped, with whatever rise the
-    /// spacing held back.
+    /// Record the driver's last word on a connection about to be dropped: whatever rise the spacing
+    /// held back, and the input holds up to the one it ends in.
     fn record_last_uplink(&mut self) {
         let mut seen = self.last_uplink.take().unwrap_or_default();
         if let Some(report) = self.link.as_ref().and_then(|link| link.uplink()) {
             seen.report = report;
         }
         seen.record_overruns(&self.diagnostics, f64::INFINITY);
+        seen.record_input_holds(&self.diagnostics);
     }
 
     /// Forward an inbound Pulse update for a peer standing in `parcel` of `realm`, re-homing it
@@ -1412,7 +1436,7 @@ fn follow_grant(
                     session.grant_carried = None;
                     renew_connection(session, sinks, now);
                 }
-                _ => grants.renew_if_due(unix_millis(), now),
+                _ => grants.renew_if_due(crate::unix_millis(), now),
             }
         }
     }
@@ -1716,6 +1740,33 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
     taken_over
 }
 
+/// Record that the driver took the handshake, of `size` bytes. The realm its initial state carries
+/// is announced now, not when signing started: a failed signing sends none.
+fn handshake_sent(session: &mut PulseSession, size: usize) {
+    info!(
+        "pulse: {} sent, {size} bytes",
+        session.role.handshake_label()
+    );
+    let role = if session.is_player() {
+        "player"
+    } else {
+        "listener"
+    };
+    session
+        .diagnostics
+        .record(None, EventKind::PulseHandshakeSent { bytes: size, role });
+    session.announced_realm.clone_from(&session.initial_realm);
+    if let Some(realm) = &session.announced_realm {
+        session.diagnostics.record(
+            None,
+            EventKind::PulseRealmAnnounced {
+                realm: realm.as_str().into(),
+                by: "handshake",
+            },
+        );
+    }
+}
+
 /// Advance the connection one step. `Down` (re)builds the driver; `Connecting` waits passively for
 /// the transport-up status; signing waits additionally for an identity (`PulseConfig` may be present
 /// before login). A connection carries one handshake: a sign error or a response timeout closes it,
@@ -1754,7 +1805,7 @@ fn drive_connection(
             // a listener dials only with a grant it can use, when one is required
             if matches!(session.role, PulseRole::Listener(_))
                 && grants.is_required()
-                && !grants.ready_to_dial(unix_millis(), now)
+                && !grants.ready_to_dial(crate::unix_millis(), now)
             {
                 return;
             }
@@ -1829,39 +1880,16 @@ fn drive_connection(
                 match result {
                     Ok(bytes) => {
                         let size = bytes.len();
-                        if let Some(link) = session.link.as_mut() {
+                        let sent = session.link.as_mut().is_some_and(|link| {
                             link.send(PulseFrame {
                                 bytes,
                                 reliability: PulseReliability::Reliable,
                                 kind: FrameKind::Control,
-                            });
-                        }
-                        info!(
-                            "pulse: {} sent, {size} bytes",
-                            session.role.handshake_label()
-                        );
-                        session.diagnostics.record(
-                            None,
-                            EventKind::PulseHandshakeSent {
-                                bytes: size,
-                                role: if session.is_player() {
-                                    "player"
-                                } else {
-                                    "listener"
-                                },
-                            },
-                        );
-                        // The realm the handshake's initial state carries is announced now that
-                        // it went out, not when signing started: a failed signing sends none.
-                        session.announced_realm.clone_from(&session.initial_realm);
-                        if let Some(realm) = &session.announced_realm {
-                            session.diagnostics.record(
-                                None,
-                                EventKind::PulseRealmAnnounced {
-                                    realm: realm.as_str().into(),
-                                    by: "handshake",
-                                },
-                            );
+                            })
+                        });
+                        // A driver that has just ended takes none: the next pump sees its end.
+                        if sent {
+                            handshake_sent(session, size);
                         }
                         session.enter(Connection::AwaitingResponse {
                             timeout_at: now + HANDSHAKE_RESPONSE_TIMEOUT_SECS,
@@ -2100,19 +2128,9 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
     if !previous.stalled && latest.stalled {
         seen.stalled_since = now;
     }
-    // The driver counts a hold from its start, so holds are recorded once none goes on; those that
-    // ended while detail was off are passed over. The web's driver counts none.
-    if !latest.held_input && latest.input_holds > seen.input_holds {
-        let held_for = latest.input_held_for.saturating_sub(seen.input_held_for);
-        sink.record(
-            None,
-            EventKind::UplinkInputHeld {
-                holds: latest.input_holds - seen.input_holds,
-                held_ms: held_for.as_millis() as u64,
-            },
-        );
-        seen.input_holds = latest.input_holds;
-        seen.input_held_for = latest.input_held_for;
+    // The driver counts a hold from its start, so holds are recorded once none goes on.
+    if !latest.held_input {
+        seen.record_input_holds(sink);
     }
     if sink.detail_enabled() {
         match (previous.stalled, latest.stalled) {
@@ -3060,14 +3078,6 @@ async fn build_handshake_request(
         profile_version,
         initial_state,
     })
-}
-
-fn unix_millis() -> i64 {
-    web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
 }
 
 /// The signed-fetch auth chain both handshakes carry: sign `connect:/{server_id}:{ts}:{}` with the

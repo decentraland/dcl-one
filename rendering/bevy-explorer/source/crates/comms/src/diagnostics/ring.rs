@@ -40,7 +40,7 @@ impl Rings {
     pub(crate) fn push(
         &mut self,
         at_ms: u64,
-        unix_ms: u64,
+        unix_ms: i64,
         wallet: Option<Address>,
         kind: EventKind,
         detail_on: bool,

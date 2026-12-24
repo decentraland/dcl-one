@@ -404,7 +404,8 @@ Every event has `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional `wallet` a
 Lifecycle events are always recorded; detail events only while `/multiplayer_diagnostics on`.
 Events carry no connection strings, tokens or handshake bytes. Text the event did
 not word itself (`realm`, `urn`, `error`, `reason`, `host`, `note`) is cut to 256 characters, then
-ends in `…`, and a character that would break or reorder its line becomes a space.
+ends in `…`; a character that would break or reorder its line becomes a space, and the value of a
+credential becomes `REDACTED`. The `realm` and `emote` of a `/pulse_peers` entry are treated the same.
 
 Lifecycle events (layer `pulse` unless noted):
 
@@ -438,7 +439,7 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `peerTeleported` | `subjectId`, `realm` |
 | `sequenceGap` | `subjectId`, `heldSeq`, `baselineSeq`, `newSeq` |
 | `resyncRequested` | `subjectId`, `knownSeq`, `attempt` |
-| `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full`: the gap closed, with the server's answer or with a late datagram that came before it, so `waitedMs` can be shorter than the server took |
+| `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full`: the state held moved on, with the server's answer or with a late datagram that came before it, so `waitedMs` can be shorter than the server took; when a gap remains, a new `resyncRequested` follows at `attempt` 1, and `pendingResync` starts over |
 | `probeSent` | `subjectId`, `knownSeq`: a peer gone silent was asked for; when a state from the regular stream comes first, no `probeAnswered` follows, so a probe without one does not show a silent server |
 | `probeAnswered` | `subjectId`, `sequence`, `waitedMs` |
 | `emoteStarted` | `subjectId`, `urn` |
@@ -446,10 +447,10 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `profileVersionAnnounced` | `subjectId`, `version` |
 | `undecodableMessage` | `error` |
 | `pulseTeleportOwed` | `realm`: the player stands outside the parcel grid, so the teleport to where they stand waits for their return; a realm the server was not told of yet is still announced at once, from the grid's nearest edge |
-| `uplinkStalled` | `unacknowledged`, `roundTripMs` |
+| `uplinkStalled` | `unacknowledged`, `roundTripMs`: with no `uplinkResumed` after it, the stall lasted until the connection ended |
 | `uplinkResumed` | `stalledMs` |
 | `uplinkHeld` | `teleport`, `emote`, `input` |
-| `uplinkInputHeld` | `holds`, `heldMs`: recorded once no input is held any more; how many were since the last such event, and for how long in all, as the driver measured |
+| `uplinkInputHeld` | `holds`, `heldMs`: recorded once no input is held any more, and as the connection ends; how many were since the last such event, and for how long in all, as the driver measured |
 
 The web build produces no `uplinkStalled`, `uplinkResumed` or `uplinkInputHeld`: WebTransport
 exposes no acknowledgements, so its uplink report measures no stall and counts no input holds.

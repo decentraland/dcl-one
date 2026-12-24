@@ -417,7 +417,7 @@ mod tests {
 
         assert_eq!(emote_text(None), "peer not present");
         assert_eq!(emote_text(Some(&peer)), "not emoting");
-        peer.emote = Some("wave".to_owned());
+        peer.emote = Some("wave".into());
         assert_eq!(emote_text(Some(&peer)), "wave");
         // Departed: still described, with what was counted for it.
         peer.present = false;

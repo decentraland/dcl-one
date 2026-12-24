@@ -11,7 +11,7 @@ mod ring;
 mod sink;
 
 pub use event::EventKind;
-pub(crate) use event::{EventQuery, Layer};
+pub(crate) use event::{EventQuery, EventText, Layer};
 pub use sink::DiagnosticsSink;
 
 /// Registers the diagnostics sink and its console commands and debug section.

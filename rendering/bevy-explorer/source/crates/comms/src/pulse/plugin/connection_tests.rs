@@ -368,10 +368,10 @@ impl Harness {
         self.world.entity_mut(self.user).remove::<OutOfWorld>();
     }
 
-    /// Pumps at `now` until the handshake is signed and sent — the IO pool does that off this
-    /// thread — and returns what it asks. A connection that is not signing it is not going to
-    /// send it: a sign error closes it.
-    fn signed_handshake(&mut self, now: f64) -> pulse::HandshakeRequest {
+    /// Pumps at `now` until the handshake is signed and handed to the driver — the IO pool signs it
+    /// off this thread. A connection that is not signing it is not going to send it: a sign error
+    /// closes it.
+    fn sign_handshake(&mut self, now: f64) {
         let deadline = Instant::now() + Duration::from_secs(30);
         self.pump_at(now);
         while !matches!(self.session().state, Connection::AwaitingResponse { .. }) {
@@ -384,6 +384,11 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(1));
             self.pump_at(now);
         }
+    }
+
+    /// [`Self::sign_handshake`], and what the handshake sent asks.
+    fn signed_handshake(&mut self, now: f64) -> pulse::HandshakeRequest {
+        self.sign_handshake(now);
         let sent = self.sent();
         let [(FrameKind::Control, pulse::client_message::Message::Handshake(handshake))] =
             sent.as_slice()
@@ -2952,6 +2957,20 @@ fn the_handshake_realm_is_announced_when_the_handshake_is_sent() {
     assert_eq!(events_of(&harness, "pulseRealmAnnounced").len(), 1);
 }
 
+/// A driver that has ended takes no handshake: none is recorded as sent, nor its realm as
+/// announced.
+#[test]
+fn a_handshake_the_driver_did_not_take_is_not_recorded() {
+    let mut harness = Harness::idle();
+    harness.session_mut().last_state = Some(pose());
+    harness.driver.outbound = transport::pulse_channels(1).1.outbound;
+
+    harness.sign_handshake(4.5);
+
+    assert!(events_of(&harness, "pulseHandshakeSent").is_empty());
+    assert!(events_of(&harness, "pulseRealmAnnounced").is_empty());
+}
+
 /// A scene can reposition the player every frame: a teleport announces a realm only when it
 /// moves the player into another one, so the black box keeps its history.
 #[test]
@@ -3445,6 +3464,34 @@ fn input_holds_are_recorded_as_the_driver_counted_them() {
         report(&mut harness, false, 4, 280, 12.2),
         [(1, 30), (2, 150)]
     );
+}
+
+/// A hold the connection ends in is recorded as it ends, with the length the driver last measured.
+#[test]
+fn an_input_hold_the_connection_ends_in_is_recorded() {
+    let mut harness = Harness::established(1.0);
+    harness.session().diagnostics.set_detail(true);
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            held_input: true,
+            input_holds: 1,
+            input_held_for: Duration::from_secs(20),
+            ..default()
+        },
+    );
+    harness.pump_at(2.0);
+    assert!(events_of(&harness, "uplinkInputHeld").is_empty());
+
+    harness.report(PulseStatus::Disconnected(PulseDisconnect::None));
+    harness.pump_at(3.0);
+
+    let holds = events_of(&harness, "uplinkInputHeld");
+    let [hold] = holds.as_slice() else {
+        panic!("{holds:#?}")
+    };
+    assert_eq!(hold["holds"], 1);
+    assert_eq!(hold["heldMs"], 20_000);
 }
 
 /// The web driver reports a waiting input but counts no holds: its holds are shown as held

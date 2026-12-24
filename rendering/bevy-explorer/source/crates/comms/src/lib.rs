@@ -86,6 +86,15 @@ use self::livekit::{plugin::LivekitPlugin, StartLivekit};
 
 use common::base_domain::Service;
 
+/// Wall-clock milliseconds since the Unix epoch.
+fn unix_millis() -> i64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
 fn gatekeeper_url() -> String {
     common::base_domain::url(Service::CommsGatekeeper, "/get-scene-adapter")
 }
