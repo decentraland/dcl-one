@@ -2434,6 +2434,7 @@ async fn run_uses_the_configured_simulation_base_tick() {
     assert!(running.await.unwrap_err().is_cancelled());
 }
 
+mod join_crowd;
 mod listener_grant;
 mod metrics_capacity;
 mod metrics_lifecycle;

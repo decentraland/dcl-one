@@ -193,6 +193,13 @@ impl SessionQueues {
         self.total.load(Ordering::Relaxed)
     }
 
+    /// Bytes queued for one session; 0 when it has closed.
+    pub(crate) fn queued_for(&self, peer_id: u64) -> usize {
+        self.peers
+            .get(&peer_id)
+            .map_or(0, |peer| peer.queue.bytes())
+    }
+
     /// The bytes queued for each session that has not been ended.
     pub(crate) fn live(&self) -> Vec<(u64, usize)> {
         self.peers

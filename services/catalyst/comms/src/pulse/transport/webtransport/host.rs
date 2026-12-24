@@ -28,8 +28,8 @@ use crate::pulse::transport::webtransport::framing::{
 };
 use crate::pulse::transport::{Event, Packet};
 
-/// More than twice what a player joining the most crowded realm the player limit allows is sent at
-/// once (`simulation/tests/join_burst.rs`): a client gets there by hardly reading for minutes.
+/// More than twice what a player joining the most crowded realm the player limit allows is sent in
+/// all (`simulation/tests/join_burst.rs`): a client gets there by hardly reading for minutes.
 pub(crate) const MAX_SESSION_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 const STREAM_QUEUE_LIMIT: StreamQueueLimit = StreamQueueLimit {
     bytes: MAX_SESSION_QUEUED_BYTES,
@@ -297,6 +297,12 @@ impl WtHost {
 
     pub(in crate::pulse::transport) fn queues(&self) -> &SessionQueues {
         &self.queues
+    }
+
+    /// Bytes of the reliable frames that wait for `peer`; 0 for a slot with no session.
+    pub(in crate::pulse::transport) fn queued_for(&self, peer: u32) -> usize {
+        let session = self.application.peers.get(&peer).map(|p| p.connection);
+        session.map_or(0, |session| self.queues.queued_for(session))
     }
 
     /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.

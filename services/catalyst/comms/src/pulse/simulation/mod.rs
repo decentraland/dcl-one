@@ -20,6 +20,10 @@ use crate::pulse::snapshot::{
     ChangeMoment, EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState,
     SceneClip, SceneContent, SnapshotBoard, TickBoards,
 };
+use crate::pulse::transport::host::PACKET_OVERHEAD;
+
+mod join_budget;
+pub(crate) use join_budget::JoinBudget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketMode {
@@ -75,6 +79,8 @@ pub struct PeerState {
     /// Latched by accepted realm changes until this observer is simulated.
     pub observer_views_invalidated: bool,
     pub resync_requests: Option<HashMap<u32, u32>>,
+    /// Bytes of reliable messages that waited for this peer as the tick began.
+    pub queued_bytes: usize,
 }
 
 impl PeerState {
@@ -93,6 +99,7 @@ impl PeerState {
             scene_listener_scope: None,
             observer_views_invalidated: false,
             resync_requests: None,
+            queued_bytes: 0,
         }
     }
 
@@ -551,6 +558,9 @@ pub struct PeerSimulation {
     collector: InterestCollector,
 
     observer_features: u32,
+    observer_queued: usize,
+    /// Set before each tick; a simulation without a transport has no limit.
+    pub(crate) join_budget: JoinBudget,
     delta_batch_buffer: Vec<BatchSubject>,
     delta_batch_legacy: Vec<PlayerStateDeltaTier0>,
 
@@ -595,6 +605,8 @@ impl PeerSimulation {
             expired: Vec::new(),
             collector: InterestCollector::default(),
             observer_features: 0,
+            observer_queued: 0,
+            join_budget: JoinBudget::new(usize::MAX, 0),
             delta_batch_buffer: Vec::new(),
             delta_batch_legacy: Vec::new(),
             tick_scan_cache: HashMap::new(),
@@ -691,6 +703,7 @@ impl PeerSimulation {
             };
 
             self.observer_features = peers.get(&observer_id).map(|s| s.features).unwrap_or(0);
+            self.observer_queued = peers.get(&observer_id).map_or(0, |s| s.queued_bytes);
             self.delta_batch_buffer.clear();
             self.delta_batch_legacy.clear();
 
@@ -740,6 +753,10 @@ impl PeerSimulation {
                 false
             };
 
+            if self.observer_views[&observer_id].len() < collector.count() {
+                // The nearest first: there may not be room for every new one.
+                collector.entries.sort_by_key(|entry| entry.tier.value());
+            }
             self.process_visible_subjects(
                 observer_id,
                 boards,
@@ -855,6 +872,10 @@ impl PeerSimulation {
             }
 
             if is_new {
+                if !self.join_budget.admits(self.observer_queued) {
+                    continue;
+                }
+                let sent = self.outbox.len();
                 let view = self.handle_new_subject(
                     observer_id,
                     entry,
@@ -869,6 +890,13 @@ impl PeerSimulation {
                     .entry(observer_id)
                     .or_default()
                     .insert(entry.subject, view);
+                // Counted as ENet does, which takes more for a message than WebTransport.
+                let queued = self.outbox[sent..]
+                    .iter()
+                    .map(|out| out.message.encoded_len() + PACKET_OVERHEAD)
+                    .sum();
+                self.observer_queued += queued;
+                self.join_budget.take(queued);
                 continue;
             }
 

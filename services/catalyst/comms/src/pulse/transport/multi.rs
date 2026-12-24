@@ -1,4 +1,5 @@
 use crate::pulse::hardening::DisconnectReason;
+use crate::pulse::simulation::JoinBudget;
 use crate::pulse::transport::Packet;
 use crate::pulse::transport::host::{Event, Host, HostTraffic};
 use crate::pulse::transport::silence::RelaySilence;
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Bytes the reliable messages of all peers, on both transports, may take while they wait: a
-/// quarter of the memory a Pulse process is given.
+/// quarter of the memory a Pulse process is given. [`JoinBudget`] keeps joins below it.
 const MAX_QUEUED_BYTES: usize = 128 * 1024 * 1024;
 /// How long the queue of an ended WebTransport session, which its own thread frees, may keep the
 /// total passed before the next peer is ended. It takes milliseconds.
@@ -142,12 +143,37 @@ impl Transports {
         Ok(taken)
     }
 
+    /// Bytes of the reliable messages that wait for all peers.
+    pub(crate) fn queued_bytes(&self) -> usize {
+        let sessions = self.wt.as_ref().map(WtHost::queues);
+        self.enet.queued_bytes() + sessions.map_or(0, SessionQueues::bytes)
+    }
+
+    /// Bytes of the reliable messages that wait for `peer`.
+    pub(crate) fn queued_for(&self, peer: u32) -> usize {
+        if self.owns_wt(peer) {
+            self.wt.as_ref().map_or(0, |wt| wt.queued_for(peer))
+        } else {
+            self.enet.queued_for(enet_peer(peer))
+        }
+    }
+
+    /// What the next tick may queue to bring players into view.
+    pub(crate) fn join_budget(&self) -> JoinBudget {
+        JoinBudget::new(self.max_queued_bytes, self.queued_bytes())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_queued_bytes(&mut self, bytes: usize) {
+        self.max_queued_bytes = bytes;
+    }
+
     /// Past [`MAX_QUEUED_BYTES`], ends the peer with the longest queue of both transports: that
     /// frees the most, and a peer that keeps up has a short one.
     fn end_longest_queue_past_the_total(&mut self) {
         let sessions = self.wt.as_ref().map(WtHost::queues);
         let enet = self.enet.queued_bytes();
-        if enet + sessions.map_or(0, SessionQueues::bytes) <= self.max_queued_bytes {
+        if self.queued_bytes() <= self.max_queued_bytes {
             self.releasing_since = None;
             return;
         }
@@ -491,6 +517,8 @@ mod tests {
             queue(&mut transports, long, 50, 60 * enet + 50 * web).await;
             queue(&mut transports, short, 10, 60 * enet + 60 * web).await;
             assert_eq!(ended(&mut transports), (0, 0));
+            let queued = [0, long, short].map(|peer| transports.queued_for(peer));
+            assert_eq!(queued, [60 * enet, 50 * web, 10 * web]);
 
             // The frame that passes the total is for a short queue, which keeps it.
             queue(&mut transports, short, 1, 61 * web).await;

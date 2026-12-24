@@ -1670,6 +1670,10 @@ impl PulseServer {
             let departed = std::mem::take(&mut self.avatar_departures);
             self.flush(transports, departed).await?;
         }
+        self.simulation.join_budget = transports.join_budget();
+        for (peer, state) in &mut self.peers {
+            state.queued_bytes = transports.queued_for(*peer);
+        }
         let outbox = self.simulate(now);
         self.flush(transports, outbox).await?;
 

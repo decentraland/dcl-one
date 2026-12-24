@@ -20,8 +20,8 @@ const NATIVE_RECEIVE_POLICY: enet::ReceivePolicy = enet::ReceivePolicy {
     maximum_queued_commands: 256,
 };
 const ENET_PEER_TIMEOUT_MS: u32 = 5000;
-/// More than twice what a player joining the most crowded realm the player limit allows is sent at
-/// once (`simulation/tests/join_burst.rs`). ENet keeps a peer that acknowledges anything within
+/// More than twice what a player joining the most crowded realm the player limit allows is sent in
+/// all (`simulation/tests/join_burst.rs`). ENet keeps a peer that acknowledges anything within
 /// five seconds, however much is queued for it.
 pub(crate) const MAX_PEER_QUEUED_BYTES: usize = 12 * 1024 * 1024;
 /// What ENet and [`Queued`] allocate for a reliable message besides its bytes: the command (96),
@@ -538,6 +538,12 @@ impl Host {
     /// Bytes of the reliable packets no peer has acknowledged yet, for all peers.
     pub(super) fn queued_bytes(&self) -> usize {
         self.queued_total.load(Ordering::Relaxed)
+    }
+
+    /// The same for `peer` alone; 0 for a slot this host does not have.
+    pub(super) fn queued_for(&self, peer: PeerId) -> usize {
+        let queue = self.queues.get(usize::from(peer));
+        queue.map_or(0, |queue| queue.bytes())
     }
 
     /// The peer with the most of those bytes, and how many. `None` when there are none.
