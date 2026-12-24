@@ -10,8 +10,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use super::{RpcServer, RpcServerPort};
 use crate::rpc::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
 use crate::rpc::drpc::rpc_protocol::{
-    CreatePort, CreatePortResponse, DestroyPort, Request, RequestModule, Response, RpcMessageTypes,
-    StreamMessage,
+    CreatePort, CreatePortResponse, DestroyPort, RemoteError, Request, RequestModule, Response,
+    RpcMessageTypes, StreamMessage,
     parse::{build_message_identifier, parse_header},
 };
 use crate::rpc::drpc::service_module_definition::ServiceModuleDefinition;
@@ -191,26 +191,74 @@ async fn a_port_belongs_to_the_connection_that_created_it() {
         }
         .encode_to_vec()
     };
+    let request = Request {
+        message_identifier: header(RpcMessageTypes::Request, 2),
+        port_id: port.port_id(),
+        ..Default::default()
+    };
     let reply = async || {
         let reply = tokio::time::timeout(Duration::from_secs(5), second.receive());
         reply.await.unwrap().unwrap()
     };
-    let not_found = Some((RpcMessageTypes::RemoteErrorResponse, 2));
+    let refused_port = async || {
+        let error = RemoteError::decode(reply().await.as_slice()).unwrap();
+        (parse_header(&error.encode_to_vec()), error.error_code)
+    };
+    let not_found = (Some((RpcMessageTypes::RemoteErrorResponse, 2)), 2);
 
-    second.send(destroy(1, port.port_id())).await.unwrap();
-    second.send(load(2, port.port_id())).await.unwrap();
-    assert_eq!(parse_header(&reply().await), not_found);
-    port.load_module::<Module>("Module").await.unwrap();
-
+    // With a port of its own, the second connection still does not reach the first one's.
     let create = CreatePort {
         message_identifier: header(RpcMessageTypes::CreatePort, 1),
         port_name: "second".to_string(),
     };
     second.send(create.encode_to_vec()).await.unwrap();
     let own = CreatePortResponse::decode(reply().await.as_slice()).unwrap();
+    second.send(request.encode_to_vec()).await.unwrap();
+    assert_eq!(refused_port().await, not_found);
+    second.send(load(2, port.port_id())).await.unwrap();
+    assert_eq!(refused_port().await, not_found);
+    second.send(destroy(1, port.port_id())).await.unwrap();
+    second.send(load(2, own.port_id)).await.unwrap();
+    let loaded = parse_header(&reply().await);
+    assert_eq!(loaded, Some((RpcMessageTypes::RequestModuleResponse, 2)));
+    port.load_module::<Module>("Module").await.unwrap();
+
     second.send(destroy(3, own.port_id)).await.unwrap();
     second.send(load(2, own.port_id)).await.unwrap();
-    assert_eq!(parse_header(&reply().await), not_found);
+    assert_eq!(refused_port().await, not_found);
+}
+
+#[tokio::test]
+async fn closing_a_connection_removes_only_its_ports() {
+    let mut server = server();
+    let (closed, mut observed) = unbounded_channel();
+    server.set_on_transport_closes_handler(move |_, id| closed.send(id).unwrap());
+    let events = server.get_server_events_sender();
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let (client, transport) = MemoryTransport::create();
+        events.send_attach_transport(Arc::new(transport)).unwrap();
+        clients.push(client);
+    }
+    let session = async {
+        for client in &clients {
+            client.receive().await.unwrap();
+            let create = CreatePort {
+                message_identifier: build_message_identifier(RpcMessageTypes::CreatePort as u32, 1),
+                port_name: "own".to_string(),
+            };
+            client.send(create.encode_to_vec()).await.unwrap();
+            client.receive().await.unwrap();
+        }
+        clients.remove(0);
+        observed.recv().await.unwrap()
+    };
+    let closed = tokio::select! {
+        () = server.run() => unreachable!(),
+        closed = tokio::time::timeout(Duration::from_secs(5), session) => closed.unwrap(),
+    };
+    assert_eq!(server.ports.len(), 1);
+    assert!(!server.ports.contains_key(&closed));
 }
 
 /// Connected callbacks follow attach order even when an older ServerReady
