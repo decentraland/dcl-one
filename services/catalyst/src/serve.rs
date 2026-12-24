@@ -1559,8 +1559,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let subscriptions = Arc::new(shop::subscriptions::State::new(
         pool.clone(),
         Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
+        market.clone(),
         shop::subscriptions::Settings {
-            shop_base_url: config.shop.shop_base_url.clone(),
+            links: shop::subscriptions::Links {
+                shop_url: config.shop.shop_base_url.clone(),
+                assets_url: config.shop_email_assets_url(),
+                preferences_url: config.social.account_base_url.clone(),
+            },
             delivery_interval: Duration::from_secs(config.shop.shop_notify_delivery_interval_secs),
             skip_delivery: config.shop.shop_notify_skip_delivery,
             watch_interval: Duration::from_secs(config.shop.shop_notify_watch_interval_secs),
@@ -2276,8 +2281,9 @@ mod shop_cors_mount_tests {
         let subscriptions = Arc::new(shop::subscriptions::State::new(
             pool.clone(),
             Arc::new(UnconfiguredMailer),
+            market.clone(),
             shop::subscriptions::Settings {
-                shop_base_url: String::new(),
+                links: shop::subscriptions::Links::default(),
                 delivery_interval: std::time::Duration::from_secs(60),
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),

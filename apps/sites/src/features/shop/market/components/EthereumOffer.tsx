@@ -14,7 +14,7 @@ import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { landCategoryOf } from "@shop/land/contracts";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceName } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { chainLabel } from "@shop/model/chain";
 import { formatMana, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
@@ -332,7 +332,6 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh() },
                 status: (
                   <>
-                    {busy ? <p role="status">{stage.text}</p> : null}
                     {stage.kind === "form" && stage.error ? <Alert tone="error">{stage.error}</Alert> : null}
                     {stage.kind === "form" && !stage.error ? updated.line : null}
                     {view.waitsForAnother ? (
@@ -353,7 +352,6 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                     ) : null}
                   </>
                 ),
-                busy,
                 // Every open offer can't be paid out of this balance: it can still go out, and says so.
                 beyondBalance:
                   settled && total !== null && funds !== "checking" && funds.mana.balance !== null && funds.mana.balance >= amount && total > funds.mana.balance
@@ -365,11 +363,12 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                     ? {
                         total: formatMana(total, { group: true }),
                         parts: openWei > 0n ? { offer: formatMana(amount, { group: true }), others: formatMana(openWei, { group: true }) } : undefined,
-                        contract: { name: latestOffChainMarketplace(chainId).name, href: explorerAddressUrl(chainId, spender) ?? undefined },
+                        contract: { name: marketplaceName({ contract: spender, chainId }), href: explorerAddressUrl(chainId, spender) ?? undefined },
                         chain: chainLabel(chainId),
                       }
                     : undefined,
-                canSend: ready && !busy,
+                canSend: ready,
+                sending: stage.kind === "busy" ? { lead: stage.text } : undefined,
                 onSend: () => send(covered ? null : (wallet) => latest.current.confirmWith(wallet, view.review, updated.onUpdated)),
               };
 
