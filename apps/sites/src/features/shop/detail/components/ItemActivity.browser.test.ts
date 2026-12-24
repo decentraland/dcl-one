@@ -182,30 +182,32 @@ describe("when the activity's tabs, prices and pagination are drawn", () => {
 
 type Columns = Record<string, { headers: number[]; cells: number[][] }>;
 
-/** Where each column title starts, and where that column's content starts in every row. */
+/** Where each column title starts, and where that column's content starts in every row: its centre for the owners' issue number. */
 async function columns(): Promise<Columns> {
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 3200, deviceScaleFactor: 1, mobile: false });
   await page.load();
   await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 10 && document.querySelectorAll('#frame-offer [data-testid="activity-offer"]').length === 1`);
   return page.evaluate<Columns>(`(() => {
     const out = {};
-    const start = (e) => {
+    const at = (centred) => (e, i) => {
       const range = document.createRange();
       range.selectNodeContents(e);
-      return Math.round(range.getBoundingClientRect().left);
+      const { left, width } = range.getBoundingClientRect();
+      return Math.round(centred && i === 1 ? left + width / 2 : left);
     };
     for (const id of ["listings", "owners", "owners-alone", "offer", "sales"]) {
       const table = document.querySelector('#frame-' + id + ' [role="table"]');
-      const headers = [...table.querySelectorAll('[role="columnheader"]')].map(start);
+      const place = at(id.startsWith("owners"));
+      const headers = [...table.querySelectorAll('[role="columnheader"]')].map(place);
       const rows = [...table.querySelectorAll('li[role="row"]')];
-      out[id] = { headers, cells: rows.map((row) => [...row.querySelectorAll('[role="cell"]')].filter((c) => c.getBoundingClientRect().width > 0).slice(0, headers.length).map(start)) };
+      out[id] = { headers, cells: rows.map((row) => [...row.querySelectorAll('[role="cell"]')].filter((c) => c.getBoundingClientRect().width > 0).slice(0, headers.length).map(place)) };
     }
     return out;
   })()`);
 }
 
 describe("when the tables' columns are drawn on desktop", () => {
-  it("should start every column title where its column's content starts", async () => {
+  it("should line up every column title with its column's content", async () => {
     for (const [table, { headers, cells }] of Object.entries(await columns())) {
       expect(cells.length, table).toBeGreaterThan(0);
       // A pixel of rounding: the MANA mark sits off the whole pixel.

@@ -61,8 +61,15 @@
 
 .header[data-chevron],
 .row[data-kind="owner"] {
-  /* The chevron's own width, not `auto`: the header has none, and its columns would start later than the rows'. */
-  grid-template-columns: repeat(2, minmax(0, 1fr)) 32px;
+  /* The issue number sits by the chevron, centred under its title. The chevron's own width, not `auto`: the header has
+     none, and its columns would sit elsewhere than the rows'. */
+  grid-template-columns: minmax(0, 1fr) 160px 32px;
+}
+
+.header[data-chevron] > :nth-child(2),
+.row[data-kind="owner"] > .desktopOnly {
+  justify-content: center;
+  text-align: center;
 }
 
 .header:not([data-action], [data-chevron], [data-sales]),
