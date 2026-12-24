@@ -136,7 +136,11 @@ short.
 
 The ring and its sound play on the press of an air jump, also for one the ground cancels while the
 avatar holds its height, before the launch: the press has happened, so the event stands. The next
-airtime can begin with a walk off an edge, so rings can come as close as the air jump's cooldown.
+airtime can begin with a walk off an edge, so rings can come as close as the air jump's cooldown. A
+press whose own step reaches the ground is the exception: the landing cancels it at once and it
+counts no jump (`src/vertical.ts`), so it plays neither the ring, the sound nor the air jump clip. Its
+air jump stays unspent, so past a ledge a later press in that fall air jumps instead of opening the
+glider.
 
 `dust-lump.glb` is one mesh of 136 vertices and 268 triangles, about 3 m across, so a lump's scale is
 about a third of its width. It was converted once from an FBX file by a script that is not kept: the

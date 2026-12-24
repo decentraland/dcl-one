@@ -9,10 +9,6 @@ const LUMP = {
   lifetime: [0.1, 0.3] as Range, // drawn for each lump
   size: [0, 0.1] as Range, // drawn for each lump: the mesh's scale before its curve
   speed: 2, // times its curve
-  smoothness: 1,
-  metallic: 0,
-  // linear RGB, multiplied over the life from the first to the second
-  colour: [[1, 1, 1], [0.4292452931404114, 0.8341065049171448, 1]],
 }
 
 export const REFERENCE = {

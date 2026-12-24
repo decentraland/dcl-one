@@ -2188,7 +2188,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The ring and its sound play on the press of an air jump, also for one the ground cancels while
     the avatar holds its height, before the launch; unity-explorer counts the jump on the press
     too and the ground resets it, so the event has happened. Rings can come as close as the air
-    jump's cooldown.
+    jump's cooldown. A press whose own step reaches the ground is the exception: the landing
+    cancels it at once and it counts no jump (`vertical.ts`), so it plays neither the ring, the
+    sound nor the air jump clip. Its air jump stays unspent, so past a ledge a later press in that
+    fall air jumps instead of opening the glider.
   - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
     (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
     small to sound puffs nothing.
@@ -2208,7 +2211,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     frames to come no longer than 0.1 s, so a long frame or a low frame rate takes a step no more
     than 0.2 s before the clip reaches its mark. A step the sound hears matches the one the dust
     took for that foot even when the clip changed in between, so it puffs once; one the dust did not
-    take, as a clip changes under it, puffs with its sound.
+    take, as a clip changes under it, puffs with its sound. The dust takes a step before the sounds
+    hear it, so a step the sounds then skip still puffs: rarely at a steady frame rate, more often
+    on uneven frames or with changes of gait.
   - The puff starts at the height of the player's feet, where the clip has the foot on its mark and
     the avatar's speed takes it by then, or at the sole of a foot that is down already;
     unity-explorer's starts at the ground a cast finds under the animated foot. The foot's reported
