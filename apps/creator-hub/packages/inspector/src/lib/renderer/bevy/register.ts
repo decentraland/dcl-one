@@ -469,6 +469,7 @@ export function registerBevyRenderer(): void {
           ctrl: modifiers.isMultiSelect() && !modifiers.isShift(),
           alt: false,
         }),
+        editorCamera: bevy.editorCamera,
         iframe: engine.iframe,
         engineWindow: engine.engineWindow as unknown as Window,
         hostWindow: window,
@@ -481,10 +482,6 @@ export function registerBevyRenderer(): void {
       // the gizmo, and comes back when editing resumes.
       toolSurface.setSuspended(!bevy.interaction.isEditingEnabled());
       bevy.interaction.onEditingChange(enabled => toolSurface.setSuspended(!enabled));
-      const syncFreeCamera = () =>
-        toolSurface.setFreeCamera(bevy.editorCamera.getMode() === 'free');
-      syncFreeCamera();
-      const offFreeCamera = bevy.editorCamera.onModeChange(syncFreeCamera);
 
       // Editor camera: the toggle posts the chosen mode to the agent, which
       // enacts the fly-camera takeover in the engine. The agent also streams the
@@ -841,7 +838,6 @@ export function registerBevyRenderer(): void {
           disconnectWheelZoom();
           disconnectFlyInput();
           disconnectInputFocus();
-          offFreeCamera();
           offEditCameraVisibilityMode();
           offEditCameraVisibilityRun();
           disconnectShiftSnap();

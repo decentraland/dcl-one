@@ -17,6 +17,7 @@ import type {
   ToolOverlayLine,
 } from '@dcl/inspector-bevy-protocol';
 import type {
+  RendererEditorCamera,
   RendererToolSurface,
   ToolKeyEvent,
   ToolPointerEvent,
@@ -48,10 +49,12 @@ import { dispatchToolKey } from '../tool-keys';
  * While the user edits with the free camera, or a tool works in the viewport, the camera
  * turns only while the right button is held: the engine would also lock the cursor and keep
  * turning after a quick right click, and every click beside the viewport would go to it. The
- * bridge tells the agent whether a lock is allowed (it turns any other lock off), and drops
- * the browser's pointer lock when the button goes up, on Esc, when the pointer leaves the
- * viewport, when the engine or the app loses focus, and when that editing starts with a lock
- * already on. The player camera and a running scene keep the engine's own rules.
+ * bridge tells the agent whether a lock is allowed, and the agent turns off any other lock.
+ * When a lock stops being allowed, the bridge also drops the browser's pointer lock. That
+ * happens when such editing starts, and when a held right button is let go or its hold ends
+ * early: on Esc, when the pointer leaves the viewport, or when the engine or the app loses
+ * focus. Without a held button those three change nothing. The player camera and a running
+ * scene keep the engine's own rules.
  */
 
 interface Channel {
@@ -70,6 +73,8 @@ export interface BevyToolSurfaceOptions {
   /** Modifier keys (the agent cannot read them); for Shift and Ctrl, only until the engine's
    * own pointer or key events say. */
   modifiers: () => { shift: boolean; ctrl: boolean; alt: boolean };
+  /** Whether the editor's free camera is on, or the player's. */
+  editorCamera: Pick<RendererEditorCamera, 'getMode' | 'onModeChange'>;
   /** The engine iframe, for `pointerleave`. */
   iframe?: Pick<HTMLElement, 'addEventListener' | 'removeEventListener'>;
   /** The engine's window, for its button presses (`retarget` after a reboot). */
@@ -116,8 +121,6 @@ export type BevyToolSurface = RendererToolSurface & {
    * pointer goes to the scene, as the gizmo does; they come back when editing resumes.
    */
   setSuspended(suspended: boolean): void;
-  /** Whether the editor's free camera is on, not the player's. */
-  setFreeCamera(free: boolean): void;
   /** Listen to a rebooted engine's window. */
   retarget(engineWindow: Pick<Window, 'addEventListener' | 'removeEventListener'>): void;
   disconnect(): void;
@@ -154,6 +157,8 @@ const MODEL_NOT_SHOWN = /could not load|not shown in time/;
 
 /** The mouse button that turns the camera while held. */
 const CAMERA_BUTTON = 2;
+/** That button's bit in `MouseEvent.buttons`. */
+const CAMERA_BUTTONS_BIT = 2;
 
 const sameTransform = (a: ToolTransform, b: ToolTransform) =>
   a.position.x === b.position.x &&
@@ -209,7 +214,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   const hidden = new Set<Entity>();
   let capture = false;
   let suspended = false;
-  let freeCamera = false;
+  let connected = true;
   /** The latest ray the agent reported; a button event carries it. */
   let ray: ToolPointerEvent['ray'] | null = null;
   /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
@@ -406,7 +411,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   let lockAllowed = true;
   /** Call after anything the rule reads has changed. */
   const syncCameraLock = () => {
-    const editing = (freeCamera || capture || listeners.size > 0) && !suspended;
+    const freeCamera = options.editorCamera.getMode() === 'free';
+    const editing = connected && !suspended && (freeCamera || capture || listeners.size > 0);
     const allowed = cameraHeld || !editing;
     if (allowed === lockAllowed) return;
     lockAllowed = allowed;
@@ -477,6 +483,13 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     }
     emit({ phase: 'down', ray, button, modifiers: modifiersNow() });
   };
+  // With another mouse button down, the browser reports a press or a release as a move that
+  // names the button. Plain moves name none, so they do not bring back a hold that Esc ended.
+  const onMove = (event: Event) => {
+    const { button, buttons } = event as MouseEvent;
+    noteHeld(event);
+    if (button === CAMERA_BUTTON) setCameraHeld((buttons & CAMERA_BUTTONS_BIT) !== 0);
+  };
   const onUp = (event: Event) => {
     const { button } = event as MouseEvent;
     if (button === CAMERA_BUTTON) setCameraHeld(false);
@@ -519,7 +532,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     const method = on ? 'addEventListener' : 'removeEventListener';
     engineWindow?.[method]('keydown', onKey, true);
     engineWindow?.[method]('keyup', onKey, true);
-    engineWindow?.[method]('pointermove', noteHeld, true);
+    engineWindow?.[method]('pointermove', onMove, true);
     engineWindow?.[method]('pointerdown', onDown, true);
     engineWindow?.[method]('pointerup', onUp, true);
     engineWindow?.[method]('pointercancel', onCancel, true);
@@ -529,6 +542,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   options.hostWindow?.addEventListener('pointerup', onUp, true);
   options.hostWindow?.addEventListener('blur', onHostBlur);
   options.iframe?.addEventListener('pointerleave', onLeave);
+  const offCameraMode = options.editorCamera.onModeChange(syncCameraLock);
+  syncCameraLock();
 
   return {
     get preview() {
@@ -648,10 +663,6 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         post({ kind: 'set-tool-overlay', id, lines: suspended ? [] : lines });
       }
     },
-    setFreeCamera(free) {
-      freeCamera = free;
-      syncCameraLock();
-    },
     resend() {
       postPointerMode();
       post({ kind: 'set-camera-lock-allowed', allowed: lockAllowed });
@@ -668,7 +679,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     },
     disconnect() {
       capture = false;
-      freeCamera = false;
+      connected = false;
+      offCameraMode();
       listeners.clear();
       keyListeners.clear();
       postPointerMode();

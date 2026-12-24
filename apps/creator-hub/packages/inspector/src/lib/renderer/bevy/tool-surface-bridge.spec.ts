@@ -1,6 +1,6 @@
 import type { Entity } from '@dcl/ecs';
 
-import type { ToolPointerEvent } from '../types';
+import type { EditorCameraMode, ToolPointerEvent } from '../types';
 import { encodeEditorMeshPut } from '@dcl/inspector-bevy-protocol';
 
 import { createBevyToolSurface, editorMeshOf, instancesCommand } from './tool-surface-bridge';
@@ -38,6 +38,23 @@ describe('editorMeshOf', () => {
   });
 });
 
+/** The renderer's camera toggle: `setMode` is what the toolbar and Shift+C do. */
+const editorCamera = (mode: EditorCameraMode = 'avatar') => {
+  const handlers = new Set<(mode: EditorCameraMode) => void>();
+  return {
+    getMode: () => mode,
+    setMode(next: EditorCameraMode) {
+      mode = next;
+      for (const handler of handlers) handler(next);
+    },
+    onModeChange(handler: (mode: EditorCameraMode) => void) {
+      handlers.add(handler);
+      return () => void handlers.delete(handler);
+    },
+    listening: () => handlers.size,
+  };
+};
+
 describe('createBevyToolSurface', () => {
   let posted: any[];
   let onmessage: ((ev: { data: unknown }) => void) | null;
@@ -64,8 +81,8 @@ describe('createBevyToolSurface', () => {
 
   const ray = { origin: { x: 1, y: 10, z: 2 }, direction: { x: 0, y: -1, z: 0 } };
   const sendRay = () => onmessage?.({ data: { to: 'page', msg: { kind: 'tool-ray', ...ray } } });
-  const press = (target: EventTarget, type: string, button = 0) =>
-    target.dispatchEvent(Object.assign(new Event(type), { button }));
+  const press = (target: EventTarget, type: string, button = 0, buttons = 0) =>
+    target.dispatchEvent(Object.assign(new Event(type), { button, buttons }));
   const sent = (kind: string) => posted.map(p => p.msg).filter(m => m.kind === kind);
 
   beforeEach(() => {
@@ -77,6 +94,7 @@ describe('createBevyToolSurface', () => {
     hostWindow = new EventTarget();
     iframe = new EventTarget();
     surface = createBevyToolSurface({
+      editorCamera: editorCamera(),
       forward: () => forward,
       modifiers: () => ({ shift: true, ctrl: false, alt: false }),
       engineWindow: engineWindow as unknown as Window,
@@ -94,6 +112,7 @@ describe('createBevyToolSurface', () => {
     const surfaceAnswering = (answer: (cmd: string, args: string[]) => Promise<string>) => {
       surface.disconnect();
       surface = createBevyToolSurface({
+        editorCamera: editorCamera(),
         forward: () => forward,
         modifiers: () => ({ shift: false, ctrl: false, alt: false }),
         engineWindow: engineWindow as unknown as Window,
@@ -295,7 +314,7 @@ describe('createBevyToolSurface', () => {
     ['a tool works in the viewport', startTool],
     [
       'the free camera edits with no tool',
-      (tool: ReturnType<typeof createBevyToolSurface>) => tool.setFreeCamera(true),
+      (_tool: unknown, camera: ReturnType<typeof editorCamera>) => camera.setMode('free'),
     ],
   ])('the camera button while %s', (_name, startEditing) => {
     let released: ReturnType<typeof vi.fn>;
@@ -316,7 +335,9 @@ describe('createBevyToolSurface', () => {
       engineWin = new EventTarget();
       hostWin = new EventTarget();
       frame = new EventTarget();
+      const camera = editorCamera();
       tool = createBevyToolSurface({
+        editorCamera: camera,
         forward: () => forward,
         modifiers: () => ({ shift: false, ctrl: false, alt: false }),
         engineWindow: engineWin as unknown as Window,
@@ -325,7 +346,7 @@ describe('createBevyToolSurface', () => {
         channel: { ...channel, postMessage: (m: unknown) => posts.push(m) },
         releasePointerLock: released,
       });
-      startEditing(tool);
+      startEditing(tool, camera);
       posts = [];
       released.mockClear();
       press(engineWin, 'pointerdown', 2);
@@ -341,6 +362,7 @@ describe('createBevyToolSurface', () => {
     it.each([
       ['the button goes up in the viewport', () => press(engineWin, 'pointerup', 2)],
       ['the button goes up outside the viewport', () => press(hostWin, 'pointerup', 2)],
+      ['the button goes up with another one down', () => press(engineWin, 'pointermove', 2, 1)],
       [
         'Esc is pressed',
         () => engineWin.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })),
@@ -368,6 +390,28 @@ describe('createBevyToolSurface', () => {
       press(engineWin, 'pointerup', 2);
       expect(allowed()).toEqual([true, false, true, false]);
       expect(released).toHaveBeenCalledTimes(2);
+    });
+
+    it('should let the engine lock the mouse for a press made with another button down', () => {
+      press(engineWin, 'pointerup', 2);
+      press(engineWin, 'pointerdown', 0, 1);
+      press(engineWin, 'pointermove', 2, 3);
+      expect(allowed()).toEqual([true, false, true]);
+      press(engineWin, 'pointermove', 2, 1);
+      expect(allowed()).toEqual([true, false, true, false]);
+    });
+
+    it.each([
+      [
+        'Esc',
+        () => engineWin.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })),
+      ],
+      ['leaving the viewport', () => frame.dispatchEvent(new Event('pointerleave'))],
+    ])('should not bring back a hold that %s ended when the pointer moves on', (_, end) => {
+      press(engineWin, 'pointermove', 0, 3);
+      end();
+      press(engineWin, 'pointermove', -1, 3);
+      expect(allowed()).toEqual([true, false]);
     });
 
     it('should leave the brush button alone', () => {
@@ -409,20 +453,22 @@ describe('createBevyToolSurface', () => {
   describe('the camera button in the player camera', () => {
     let released: ReturnType<typeof vi.fn>;
     let player: ReturnType<typeof createBevyToolSurface>;
+    let camera: ReturnType<typeof editorCamera>;
     let engineWin: EventTarget;
 
     beforeEach(() => {
       released = vi.fn();
       engineWin = new EventTarget();
+      camera = editorCamera('free');
       player = createBevyToolSurface({
+        editorCamera: camera,
         forward: () => forward,
         modifiers: () => ({ shift: false, ctrl: false, alt: false }),
         engineWindow: engineWin as unknown as Window,
         channel,
         releasePointerLock: released,
       });
-      player.setFreeCamera(true);
-      player.setFreeCamera(false);
+      camera.setMode('avatar');
       posted = [];
       released.mockClear();
       press(engineWin, 'pointerdown', 2);
@@ -431,13 +477,31 @@ describe('createBevyToolSurface', () => {
 
     afterEach(() => player.disconnect());
 
+    it('should start from the camera the renderer has', () => {
+      const free = createBevyToolSurface({
+        editorCamera: editorCamera('free'),
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        channel,
+      });
+      expect(sent('set-camera-lock-allowed')).toEqual([
+        { kind: 'set-camera-lock-allowed', allowed: false },
+      ]);
+      free.disconnect();
+    });
+
     it('should keep the lock of a quick right click', () => {
       expect(sent('set-camera-lock-allowed')).toEqual([]);
       expect(released).not.toHaveBeenCalled();
     });
 
+    it('should stop following the camera once disconnected', () => {
+      player.disconnect();
+      expect(camera.listening()).toBe(0);
+    });
+
     it.each([
-      ['the free camera', () => player.setFreeCamera(true)],
+      ['the free camera', () => camera.setMode('free')],
       ['a tool', () => startTool(player)],
     ])('should end that lock on a change to %s', (_, change) => {
       change();
@@ -580,6 +644,7 @@ describe('createBevyToolSurface', () => {
       calls = [];
       replies = [];
       surface = createBevyToolSurface({
+        editorCamera: editorCamera(),
         forward: () => forward,
         modifiers: () => ({ shift: false, ctrl: false, alt: false }),
         engineWindow: engineWindow as unknown as Window,
@@ -673,6 +738,7 @@ describe('createBevyToolSurface', () => {
       calls = [];
       replies = [];
       surface = createBevyToolSurface({
+        editorCamera: editorCamera(),
         forward: () => forward,
         modifiers: () => ({ shift: false, ctrl: false, alt: false }),
         engineWindow: engineWindow as unknown as Window,
@@ -753,6 +819,7 @@ describe('createBevyToolSurface', () => {
         const sent: string[][] = [];
         surface.disconnect();
         surface = createBevyToolSurface({
+          editorCamera: editorCamera(),
           forward: () => forward,
           modifiers: () => ({ shift: false, ctrl: false, alt: false }),
           engineWindow: engineWindow as unknown as Window,
@@ -800,6 +867,7 @@ describe('createBevyToolSurface', () => {
         let settle: (reply: string) => void = () => undefined;
         surface.disconnect();
         surface = createBevyToolSurface({
+          editorCamera: editorCamera(),
           forward: () => forward,
           modifiers: () => ({ shift: false, ctrl: false, alt: false }),
           engineWindow: engineWindow as unknown as Window,
