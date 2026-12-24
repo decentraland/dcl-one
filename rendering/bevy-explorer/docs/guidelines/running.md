@@ -405,12 +405,12 @@ State, in every build:
   It shows the completed model while a replacement loads and explains missing readings.
 - `/self_preview_state`: the self-preview session as JSON: `active`, the counts of
   `builderCollections`, `wearables`, `emotes` and `skipped` (malformed values left out),
-  `forceOpenBackpack` as `[asked, sent]`, `localEdits` (look changes applied locally) and
-  `refusedOutfits`. The session is set at launch by `--self-preview-wearables <urn,urn>`,
+  `forceOpenBackpack` as `[asked, opened]`; `/profile_requests` adds `localEdits` (look changes a
+  session applied locally) and `refusedOutfits`. The session is set at launch by `--self-preview-wearables <urn,urn>`,
   `--self-preview-emotes <urn,urn>`, `--self-preview-builder-collections <uuid,uuid>` and
   `--force-open-backpack` (on the web `?selfPreviewWearables=`, `?selfPreviewEmotes=`,
   `?selfPreviewBuilderCollections=`, `?forceOpenBackpack`); a wearable or emote list makes it
-  `active`, and it then saves no profile or outfit
+  `active`, and it then publishes no profile or outfit
   ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The debug panel's
   "Self preview" section shows the same.
 - `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start

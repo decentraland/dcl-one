@@ -1581,7 +1581,8 @@ fn get_user_data(
             .address()
             .filter(|owner| address.as_h160() == Some(*owner))
         {
-            // the HUD shows its own edits, including a self-preview session's local ones
+            // the local player's own view, a self-preview session's local edits included, for every
+            // scene that asks: what peers see is `peer_profile()`
             let committed = profile
                 .own_view()
                 .filter(|profile| profile.content.eth_address.as_h160() == Some(owner));
@@ -3114,6 +3115,8 @@ fn system_and_scene_self_reads_during_an_optimistic_edit() {
 
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), UserProfilePlugin))
+        // owned by `SelfPreviewPlugin`, which the profile systems' apps always add
+        .init_resource::<common::self_preview::SelfPreview>()
         .insert_resource(wallet)
         .insert_resource(current)
         .init_resource::<AppConfig>()
