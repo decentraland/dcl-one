@@ -14393,8 +14393,8 @@ reported while it holds a reported parcel, which only the LAND index knows.
   (`land_token_id`, the 11 reported parcels) filtered by `estate_token_id`,
   on the published snapshot (`ready_snapshot`), whose transaction ends with
   the read. It runs only when a signed trade, a MANA quote, a rental
-  listing or a card purchase names an Ethereum Estate; any other token
-  reads nothing. It writes nothing.
+  listing, a card purchase or `GET /v1/reported-tokens/…` (one per token
+  page) names an Ethereum Estate; any other token reads nothing. It writes nothing.
 - **Invariants:** an index that can't answer (a stale or missing
   publication, another registry, a failed read) is unknown and refuses the
   Estate with a 503, never a pass. A database without a LAND cursor (a node

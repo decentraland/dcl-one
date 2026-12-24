@@ -74,6 +74,15 @@ export function relayWaitText(e: unknown): string | undefined {
   return `Too many fee-free requests. ${when ? `Wait until ${when.replace(/^at /, "")} before trying again.` : "Wait before trying again."}`;
 }
 
+/** A refusal of a token reported as stolen, or of an Estate whose parcels can't be checked now (the node's `code`). */
+export function reportedText(e: unknown): string | null {
+  if (!isShopApiError(e)) return null;
+  const { code } = e;
+  if (code === "token_reported") return ERROR_COPY.reported;
+  if (code === "reported_check_unavailable") return ERROR_COPY.reportedUnknown;
+  return null;
+}
+
 /** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
 export function isRejection(e: unknown): boolean {
   const err = (e ?? {}) as ErrLike;
@@ -93,6 +102,8 @@ export const ERROR_COPY = {
   insufficient: `You don't have enough ${CURRENCY.name} for this purchase.`,
   soldOrRemoved: "This listing was sold or removed.",
   cantBuyOwn: "You can't buy your own listing.",
+  reported: "This item was reported as stolen, so this can't be completed.",
+  reportedUnknown: "This Estate's parcels can't be checked right now. Try again in a few minutes.",
 } as const;
 
 export function wrongNetworkText(current: number, required: number): string {
@@ -107,6 +118,8 @@ export function friendlyError(e: unknown, fallback: string, opts: { sale?: boole
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);
   if (limit) return limit;
+  const reported = reportedText(e);
+  if (reported) return reported;
   if (isWrongNetworkError(e)) return wrongNetworkText(e.current, e.required);
   if (isWalletUnauthorizedError(e)) return ERROR_COPY.walletUnauthorized;
   if (opts.sale) {
