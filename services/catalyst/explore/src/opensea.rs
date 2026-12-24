@@ -30,8 +30,9 @@
 //! item issue past its supply) is a 404 that asks nothing further. A document
 //! over `STORED_CAP` or past the day's `STORED_KIB_PER_DAY` is served, not
 //! stored, and at most `REMOTE_IN_FLIGHT` requests of a process ask the remote
-//! legs at once. One that gets no slot within `SLOT_WAIT`, or no answer within
-//! `ANSWER_WITHIN`, answers its stored copy, or 503.
+//! legs at once, of them `PER_NETWORK` for one client network and
+//! `PER_CONTRACT` for one contract. One that gets no slot within `SLOT_WAIT`,
+//! or no answer within `ANSWER_WITHIN`, answers its stored copy, or 503.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
@@ -44,27 +45,32 @@
 //! only over a configured RPC upstream: with none (an island) the resolver
 //! answers from this node's data alone.
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::shared::routing::{erase, get};
 use alloy_primitives::U256;
 use anyhow::Context as _;
-use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Router};
 use base64::Engine as _;
 use bytes::Bytes;
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout_at};
 
 use crate::api::Shared;
 use crate::api::map::meta;
 use crate::api::registry::slots;
 use crate::shared::cache::TtlMap;
+use crate::shared::client_ip::{distinct_client_ip, source_key};
 use crate::shared::fleet_limit::FleetLimiter;
 
 pub const DEFAULT_FALLBACK: &str = "https://opensea.decentraland.org";
@@ -99,6 +105,8 @@ const STORED_CAP: usize = 256 * 1024;
 /// What the node stores of the remote legs' documents, in KiB a day.
 const STORED_KIB_PER_DAY: u32 = 64 * 1024;
 const REMOTE_IN_FLIGHT: usize = 32;
+const PER_NETWORK: usize = 8;
+const PER_CONTRACT: usize = 16;
 /// Under the 30 s the Explorer waits; it does not ask again after a 503.
 const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 25 });
 /// Shorter, so that a slot taken last still has time to answer.
@@ -157,12 +165,40 @@ impl Settings {
     }
 }
 
+/// Up to `each` slots per key; a key stays while a request holds or awaits one.
+struct Shares {
+    each: usize,
+    keys: parking_lot::Mutex<HashMap<String, Weak<Semaphore>>>,
+}
+
+impl Shares {
+    fn new(each: usize) -> Self {
+        Self {
+            each,
+            keys: Default::default(),
+        }
+    }
+
+    fn of(&self, key: &str) -> Arc<Semaphore> {
+        let mut keys = self.keys.lock();
+        keys.retain(|_, share| share.strong_count() > 0);
+        let share = keys.entry(key.to_owned()).or_default();
+        share.upgrade().unwrap_or_else(|| {
+            let new = Arc::new(Semaphore::new(self.each));
+            *share = Arc::downgrade(&new);
+            new
+        })
+    }
+}
+
 /// What the resolver keeps between requests: the fallback's remembered 404s,
 /// one resolution per key at a time and the remote resolutions' slots.
 pub struct Runtime {
     misses: TtlMap<String, Bytes>,
     locks: crate::keyed_locks::KeyedLocks<String>,
-    remote: tokio::sync::Semaphore,
+    remote: Semaphore,
+    networks: Shares,
+    contracts: Shares,
 }
 
 impl Default for Runtime {
@@ -170,7 +206,9 @@ impl Default for Runtime {
         Self {
             misses: TtlMap::bounded(FALLBACK_MISS_TTL, FALLBACK_MISS_ENTRIES),
             locks: crate::keyed_locks::KeyedLocks::default(),
-            remote: tokio::sync::Semaphore::new(REMOTE_IN_FLIGHT),
+            remote: Semaphore::new(REMOTE_IN_FLIGHT),
+            networks: Shares::new(PER_NETWORK),
+            contracts: Shares::new(PER_CONTRACT),
         }
     }
 }
@@ -825,6 +863,11 @@ fn busy() -> Response {
     resp
 }
 
+/// What is left of `SLOT_WAIT`.
+fn slot_wait(entered: Instant) -> Duration {
+    (entered + SLOT_WAIT).saturating_duration_since(Instant::now())
+}
+
 enum Outside {
     Found(String, Source),
     NotFound(Bytes),
@@ -835,8 +878,8 @@ enum Outside {
 /// The remote legs, unless this node's own data could not be read, then the
 /// fallback, in one of the process's slots.
 async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: Instant) -> Outside {
-    let wait = (entered + SLOT_WAIT).saturating_duration_since(Instant::now());
-    let Some(_slot) = slots(&[&state.opensea.remote], wait).await else {
+    let contract = state.opensea.contracts.of(&req.contract);
+    let Some(_slot) = slots(&[&contract, &state.opensea.remote], slot_wait(entered)).await else {
         return Outside::Failed(busy());
     };
     let mut cut_off = false;
@@ -878,8 +921,14 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
 
 /// The cache, this node's own data, then what is outside it, one request per
 /// key at a time; the stale copy when that fails or takes past
-/// `ANSWER_WITHIN`. `now` is the request clock.
-pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Response {
+/// `ANSWER_WITHIN`. `network` names the client's when it is known; `now` is the
+/// request clock.
+pub async fn answer(
+    state: &Shared,
+    req: &NftRequest,
+    network: Option<&str>,
+    now: NaiveDateTime,
+) -> Response {
     let entered = Instant::now();
     let fresh_after = now - chrono::Duration::from_std(FRESH_FOR).unwrap_or(chrono::Duration::MAX);
     let cached = match read_cache(&state.pool, req).await {
@@ -926,6 +975,12 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
             true
         }
     };
+    // Before the key, which requests of other networks may wait for.
+    let share = network.map(|network| state.opensea.networks.of(network));
+    let share: Vec<&Semaphore> = share.as_deref().into_iter().collect();
+    let Some(_share) = slots(&share, slot_wait(entered)).await else {
+        return stored_or(busy());
+    };
     let deadline = entered + ANSWER_WITHIN;
     let lock = state.opensea.locks.claim(&key);
     let Ok(_guard) = timeout_at(deadline, lock.lock()).await else {
@@ -956,12 +1011,23 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
 
 async fn get_nft(
     State(state): State<Shared>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Path((chain, contract, id)): Path<(String, String, String)>,
 ) -> Response {
-    match NftRequest::parse(&chain, &contract, &id) {
-        Some(req) => answer(&state, &req, chrono::Utc::now().naive_utc()).await,
-        None => errors(StatusCode::NOT_FOUND, "unknown route"),
-    }
+    let Some(req) = NftRequest::parse(&chain, &contract, &id) else {
+        return errors(StatusCode::NOT_FOUND, "unknown route");
+    };
+    let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    let network = distinct_client_ip(&headers, peer, &state.settings.trusted_proxy_cidrs)
+        .map(|ip| source_key(&ip));
+    answer(
+        &state,
+        &req,
+        network.as_deref(),
+        chrono::Utc::now().naive_utc(),
+    )
+    .await
 }
 
 async fn health() -> Response {

@@ -1388,7 +1388,10 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
     let dir = tmp_dir();
     let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
     let app = router(node);
-    let path = |id: u32| format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+    let path = |id: u32| {
+        let contract = format!("0x{:040x}", id % 3 + 1);
+        format!("/opensea/api/v2/chain/ethereum/contract/{contract}/nfts/{id}")
+    };
     let started: Vec<_> = (0..33)
         .map(|id| {
             let (app, path) = (app.clone(), path(id));
@@ -1414,6 +1417,65 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
     assert_eq!(statuses[32], StatusCode::SERVICE_UNAVAILABLE);
 
     db.teardown().await;
+}
+
+/// Of the 32 slots a client network takes at most 8 and a contract at most 16.
+/// A client that leaves gives its slot back, and a request that waits for its
+/// network's share holds up no other network's request of the same token.
+#[tokio::test]
+async fn opensea_shares_its_slots_between_networks_and_contracts() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let ask = |network: u8, contract: u32, id: u32| {
+        let mut request = axum::http::Request::builder()
+            .uri(format!(
+                "/opensea/api/v2/chain/ethereum/contract/0x{contract:040x}/nfts/{id}"
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let peer = SocketAddr::from(([203, 0, 113, network], 1));
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        tokio::spawn(app.clone().oneshot(request))
+    };
+    // The requests outside once `expected` are, and none follows.
+    let outside = async |expected: usize| {
+        let reached = async {
+            while stub.hits("/rpc") < expected {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), reached).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stub.hits("/rpc")
+    };
+    let mut asked: Vec<_> = (0..8).map(|id| ask(1, id % 4 + 1, id)).collect();
+    let mut seen = vec![outside(8).await];
+    asked.extend((8..40).map(|id| ask(1, id % 4 + 1, id)));
+    seen.push(outside(8).await);
+    for left in asked.drain(..8) {
+        left.abort();
+    }
+    seen.push(outside(16).await);
+    asked.push(ask(2, 39 % 4 + 1, 39));
+    seen.push(outside(17).await);
+    asked.extend((3..23).map(|network| ask(network, 9, 100 + u32::from(network))));
+    seen.push(outside(33).await);
+    gate.close();
+    for request in asked {
+        let _ = request.await.unwrap();
+    }
+    db.teardown().await;
+    assert_eq!(seen, [8, 8, 16, 17, 33]);
 }
 
 /// With nothing answering outside, a request ends by its deadline, also one

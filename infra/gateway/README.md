@@ -61,6 +61,10 @@ one client (a trusted proxy's `X-Real-IP` or a public peer), its network. Behind
 an unlisted private gateway only the wallet limit applies, and fresh wallets cost
 nothing, so set `HTTP_TRUSTED_PROXY_CIDRS` to keep the per-network report limit.
 
+The token metadata resolver (`/opensea`) asks outside the node for at most 32
+tokens at once per process, 8 of them for one client network by the same rule.
+Set `HTTP_TRUSTED_PROXY_CIDRS` so that it knows the networks.
+
 The transaction relay's per-client burst limit (`RATE_LIMIT_MAX_REQUESTS` per
 `RATE_LIMIT_WINDOW_MS`, 30 a minute by default) applies the same rule: only a
 public peer or a trusted proxy's public `X-Real-IP` names a client. Behind an
