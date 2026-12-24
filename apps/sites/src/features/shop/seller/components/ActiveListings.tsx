@@ -6,7 +6,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { formatDate, manaNetworkOf } from "../../market/components/kit";
-import { tradePrice } from "../../market/lib/trades";
+import { priceAmount, tradePrice } from "../../market/lib/trades";
 import { type RecoveryOrder, type SellerOrder, fetchOwnListings, fetchOwnTrade, orderKey } from "../../market/purchase/ownListing";
 
 const listingKeys = {
@@ -55,7 +55,7 @@ export function useSignedPrice(order: SellerOrder | null) {
   return useQuery({
     ...listingAmountOptions(order ?? NO_ORDER),
     enabled: !!order?.tradeId,
-    select: (price) => (price && order && parseManaWei(order.price) === (price.kind === "mana" ? price.wei : price.usdWei) ? price : null),
+    select: (price) => (price && order && parseManaWei(order.price) === priceAmount(price) ? price : null),
   });
 }
 

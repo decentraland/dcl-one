@@ -864,6 +864,9 @@ export function tradePrice(trade: Pick<TradeCreation, "received" | "sent" | "typ
   return { kind: "mana", wei: BigInt(leg.amount) };
 }
 
+/** The amount of `price`, in its own currency. */
+export const priceAmount = (price: { kind: "mana"; wei: bigint } | { kind: "usdPegged"; usdWei: bigint }): bigint => (price.kind === "mana" ? price.wei : price.usdWei);
+
 export function isResaleTrade(trade: Pick<TradeCreation, "sent" | "type">): boolean {
   return trade.type === "public_nft_order" || trade.sent.some((a) => a.assetType === TRADE_ASSET.ERC721);
 }
