@@ -25,6 +25,16 @@ pub async fn get_world(pool: &PgPool, world: &WorldName) -> Result<Option<WorldR
     Ok(row.as_ref().map(world_from_row))
 }
 
+/// The owner `worlds.owner` records, under whom the grants of `world` were written.
+pub async fn recorded_owner(pool: &PgPool, world: &WorldName) -> Result<Option<Address>, ApiError> {
+    let owner: Option<Option<String>> =
+        sqlx::query_scalar("SELECT owner FROM worlds.worlds WHERE name = $1")
+            .bind(world.key())
+            .fetch_optional(pool)
+            .await?;
+    Ok(owner.flatten().and_then(|o| Address::parse(&o).ok()))
+}
+
 /// Whether upstream's `getRawWorldRecords` leaves `world` out, `name != ALL(getBannedNames())`:
 /// a world named exactly like a `BLOCKED_WORLD_NAMES` entry (a whole name) or
 /// like a list entry without its first .eth and .dcl (a bare name) is left out.

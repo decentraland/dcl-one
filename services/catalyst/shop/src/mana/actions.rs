@@ -488,7 +488,7 @@ pub async fn post_action(
             &format!("chain {chain_id} is not one the Shop settles on"),
         );
     };
-    let reader = match state.reader(chain.chain_id).await {
+    let reader = match state.reader(chain.chain_id, None).await {
         Ok(reader) => reader,
         Err(refusal) => {
             tracing::warn!(error = %refusal, "refusing to prepare an action through a mismatched chain endpoint");

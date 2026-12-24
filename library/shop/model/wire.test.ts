@@ -19,6 +19,17 @@ describe("an offer's split", () => {
   });
 });
 
+describe("an offer's outages", () => {
+  it("name each fact the server can miss, and an unknown one leaves no offer", () => {
+    const wire = JSON.parse(JSON.stringify(encodePurchaseOffer(storeMint(web3())), (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+    for (const missing of ["contractRegistry", "collectionItem", "nameRegistry", "manaUsdRate", "chainEndpoint"]) {
+      const unavailable = [{ method: "mana", missing }];
+      expect(decodePurchaseOffer({ ...wire, unavailable })?.unavailable).toEqual(unavailable);
+    }
+    expect(decodePurchaseOffer({ ...wire, unavailable: [{ method: "mana", missing: "other" }] })).toBeNull();
+  });
+});
+
 describe("a MANA quote's USD price", () => {
   // The bodies `a_mana_quote_carries_a_usd_price_only_when_it_has_one` (services/catalyst/shop/src/mana/wire.rs) asserts.
   const PEGGED = { method: "mana", amount: "2469000000000000000", usdCents: 124 };

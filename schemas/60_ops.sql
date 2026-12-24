@@ -180,8 +180,7 @@ CREATE TABLE credits.ledger (
 -- The wallet's ledger page (/admin/credits/ledger?address= ORDER BY id DESC
 -- LIMIT/OFFSET) and the reconciler's per-wallet signed sums.
 CREATE INDEX ledger_address_id_idx ON credits.ledger (address, id DESC);
--- The refund window: SUM(spend) - SUM(refund) of one tx_ref for one wallet
--- (refund_in_tx clamps a refund to what that cause actually debited).
+-- The rows of one cause (tx_ref) for one wallet, which the TS import reads.
 CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref IS NOT NULL;
 
 -- Idempotent money writes: the three old tables (grant / spend / refund
