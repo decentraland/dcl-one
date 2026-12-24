@@ -240,7 +240,10 @@ async fn announce_started(
         }
     };
     let broadcast = async {
-        notify(ctx.db().pool(), event, audience).await;
+        // Suspended since the gate: nobody could join. The live update checks at its delivery.
+        if let Ok(Some(_)) = ctx.db().community_voice_scope(cid).await {
+            notify(ctx.db().pool(), event, audience).await;
+        }
     };
     let analytics = async {
         if let Some(state) = ctx.communities() {

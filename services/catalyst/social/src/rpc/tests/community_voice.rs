@@ -1428,3 +1428,39 @@ async fn a_suspended_community_announces_no_room() {
     assert!(voice_updates(&mut to_guest).is_empty());
     rig.drop().await;
 }
+
+/// A community suspended while its room opened: the room is there, and nobody is told.
+#[tokio::test]
+async fn a_start_that_crossed_a_suspension_notifies_nobody() {
+    let Some(rig) = Rig::new(false).await else {
+        return;
+    };
+    rig.ctx
+        .topology()
+        .set_members_for_tests([rig.member.as_str()]);
+    let notified = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT address FROM social.notifications \
+             WHERE type = 'community_voice_chat_started' AND metadata->>'communityId' = $1",
+        )
+        .bind(&rig.cid)
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap()
+    };
+    let mut to_member = rig.ctx.pubsub().subscribe(&rig.member);
+    *rig.voice.suspend_during_start.lock() = true;
+    assert_eq!(rig.start(&rig.owner).await, "Ok");
+    assert_eq!(notified().await, Vec::<String>::new());
+    assert!(voice_updates(&mut to_member).is_empty());
+
+    assert_eq!(rig.end(&rig.owner).await, "Ok");
+    sqlx::query("UPDATE social.communities SET suspended = FALSE, suspended_at = NULL, suspended_by = NULL WHERE id = $1")
+        .bind(rig.community)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    assert_eq!(rig.start(&rig.owner).await, "Ok");
+    assert_eq!(notified().await, [rig.member.as_str()]);
+    rig.drop().await;
+}
