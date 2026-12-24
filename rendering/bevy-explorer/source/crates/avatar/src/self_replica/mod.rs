@@ -2680,12 +2680,7 @@ mod tests {
                 "{} frames past the newest state",
                 held.len()
             );
-            // the end of a correction may still close under it, slower than anything at rest
-            assert!(
-                held.iter()
-                    .all(|drawn| drawn.vel.length() < comms::pulse::REST_SPEED),
-                "{held:?}"
-            );
+            assert!(held.iter().all(|drawn| drawn.vel == Vec3::ZERO), "{held:?}");
         }
     }
 

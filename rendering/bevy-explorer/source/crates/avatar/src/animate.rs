@@ -44,8 +44,7 @@ use common::{
         EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar,
         MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, Rolloff,
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
-        SceneDrivenAnimationRequest, EMOTE_TRANSITION_SECONDS, PRIMARY_AVATAR_LIGHT_LAYER,
-        PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
+        EMOTE_TRANSITION_SECONDS, PRIMARY_AVATAR_LIGHT_LAYER, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
     util::TryPushChildrenEx,
 };
@@ -66,7 +65,7 @@ use scene_runner::{
 };
 
 #[cfg(feature = "explorer")]
-use crate::foreign_dynamics::{RemoteGait, RemoteRecovery};
+use crate::foreign_dynamics::{RemoteGait, RemotePace};
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
@@ -100,8 +99,6 @@ pub struct AvatarAnimState {
     /// The timestamp of the local player's full-body emote command that a non-idle movement
     /// animation holds, with the time (`Time::elapsed_secs_f64`) the hold began.
     held_emote: Option<(i64, f64)>,
-    /// The gait shown on a remote avatar while it recovers from lost states ([`recovery_gait`]).
-    recovery_gait: Option<MoveKind>,
 }
 
 /// Game (virtual) seconds, from the frame the hold starts, that a non-idle movement animation may
@@ -158,92 +155,6 @@ pub(crate) fn fallback_gait(damped_speed: f32) -> MoveKind {
         }
     } else {
         MoveKind::Idle
-    }
-}
-
-/// How far past a threshold of [`fallback_gait`] the speed goes before a recovering avatar changes
-/// its gait, m/s, so a speed near one does not flicker between two gaits.
-const RECOVERY_GAIT_BAND: f32 = 0.3;
-/// The most a recovering avatar hurries the clip its sender plays. A catch-up is drawn below that,
-/// but a state sent as its sender sped up can read any share of the speed drawn.
-const RECOVERY_PACE_MAX: f32 = 2.0;
-/// The drawn speeds at which a recovering avatar takes up the gait it was sent: from this share of
-/// the sent speed up to this multiple of the fastest a catch-up is drawn at
-/// ([`SentMotion::catch_up`]), which a steady one holds.
-const RECOVERY_SENT_TAKEN: (f32, f32) = (0.5, 1.05);
-/// Those it keeps that gait at once it shows it: wider, so it does not flicker.
-const RECOVERY_SENT_KEPT: (f32, f32) = (0.4, 1.2);
-
-/// What one state of a remote avatar says of its sender's motion on the ground.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SentMotion {
-    pub gait: Option<MoveKind>,
-    /// Across the ground, m/s, the motion of the ground under the sender included; zero at rest.
-    pub speed: f32,
-    /// The fastest a catch-up to it is drawn, as a multiple of that speed.
-    pub catch_up: f32,
-}
-
-/// The gait of a remote avatar recovering from lost states, by the damped speed it is drawn at.
-/// Drawn about as fast as its sender moved, it is the sender's: the sent speed can hold the
-/// ground's motion, or a pace the sender's scene set, which no fixed threshold reads. Otherwise it
-/// is the drawn speed's ([`drawn_gait`]), and a sender's walk drawn slower stays a walk.
-fn recovery_gait(shown: MoveKind, sent: SentMotion, damped_speed: f32) -> MoveKind {
-    let drawn = drawn_gait(shown, damped_speed);
-    let Some(gait) = sent
-        .gait
-        .filter(|gait| *gait != MoveKind::Idle && drawn != MoveKind::Idle && sent.speed > 0.0)
-    else {
-        return drawn;
-    };
-    let (slowest, fastest) = if shown == gait {
-        RECOVERY_SENT_KEPT
-    } else {
-        RECOVERY_SENT_TAKEN
-    };
-    let share = damped_speed / sent.speed;
-    if share <= fastest * sent.catch_up && (share >= slowest || gait == MoveKind::Walk) {
-        gait
-    } else {
-        drawn
-    }
-}
-
-/// [`fallback_gait`], changed from the gait `shown` only [`RECOVERY_GAIT_BAND`] past a threshold.
-fn drawn_gait(shown: MoveKind, damped_speed: f32) -> MoveKind {
-    let runs = matches!(shown, MoveKind::Jog | MoveKind::Run);
-    let still = if shown == MoveKind::Idle {
-        FALLBACK_STILL_SPEED + RECOVERY_GAIT_BAND
-    } else {
-        FALLBACK_STILL_SPEED
-    };
-    let walk = if runs {
-        FALLBACK_WALK_SPEED - RECOVERY_GAIT_BAND
-    } else {
-        FALLBACK_WALK_SPEED + RECOVERY_GAIT_BAND
-    };
-    if damped_speed <= still {
-        MoveKind::Idle
-    } else if damped_speed <= walk {
-        MoveKind::Walk
-    } else if runs {
-        shown
-    } else {
-        MoveKind::Jog
-    }
-}
-
-/// Whether the clip a sender's scene plays shows `gait`, given the gait it sends.
-fn scene_clip_shows(
-    gait: MoveKind,
-    sent: Option<MoveKind>,
-    req: &SceneDrivenAnimationRequest,
-) -> bool {
-    let clip = |gait| gait_clip(gait).map(|(urn, _)| urn);
-    if req.idle {
-        gait == MoveKind::Idle
-    } else {
-        sent.is_some_and(|sent| clip(sent) == clip(gait))
     }
 }
 
@@ -1044,8 +955,7 @@ pub struct ActiveEmote {
     transition_seconds: f32,
     initial_audio_mark: Option<f32>,
     /// Whether a `triggerSceneEmote` should be allowed to take over. Mirrors the movement
-    /// scene's `idle` flag while a scene drives the avatar, whether its clip plays or a
-    /// recovery's gait does; true otherwise.
+    /// scene's `idle` flag when `source == SceneMovementAnim`; otherwise unused.
     overridable: bool,
     /// Set by the animate system when the scene publishes a `playback_time` this frame.
     /// Consumed exactly once by `play_current_emote`.
@@ -1171,7 +1081,8 @@ pub fn animate(
         ),
         Without<FrozenPose>,
     >,
-    #[cfg(feature = "explorer")] remote_gaits: Query<(&RemoteGait, &RemoteRecovery)>,
+    #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
+    #[cfg(feature = "explorer")] remote_paces: Query<&RemotePace>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -1305,7 +1216,8 @@ pub fn animate(
         // A non-overridable movement animation holds a full-body request, the local player's for
         // at most `EMOTE_HOLD_LIMIT_SECS`, after which it is recorded in `LastEmoteCommand` so it
         // is never taken.
-        if !active_emote.overridable {
+        if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
+        {
             let now = time.elapsed_secs_f64();
             let request = emote.filter(|_| is_player && emote_changed && requested_emote.is_some());
             let request_timestamp = request.map(|command| command.timestamp);
@@ -1375,17 +1287,6 @@ pub fn animate(
         // fallback for scene-driven anims (in case the URN fails to resolve) and as the
         // final default when nothing else claims the avatar.
         let time_to_peak = (jump_height * -gravity * 2.0).sqrt() / -gravity;
-        // A remote avatar's sent gait and, while it recovers from lost states, the motion its
-        // sender sent (see `foreign_dynamics::recovery`).
-        #[cfg(feature = "explorer")]
-        let (sent_gait, recovery) = remote_gaits
-            .get(avatar_ent)
-            .map_or((None, None), |(gait, recovery)| {
-                (gait.move_kind(), recovery.0)
-            });
-        #[cfg(not(feature = "explorer"))]
-        let (sent_gait, recovery): (Option<MoveKind>, Option<SentMotion>) = (None, None);
-        let shown_gait = anim_state.recovery_gait.take();
         let just_jumped = dynamic_state.jump_time
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
         let (velocity_emote, velocity_move_kind) =
@@ -1463,25 +1364,18 @@ pub fn animate(
             } else {
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
-                let (gait, pace) = if let Some(sent) = recovery {
-                    // The drawn speed whichever way the body faces, backwards only when it moves
-                    // more than 120° off its facing.
-                    let shown = shown_gait.or(sent_gait).unwrap_or_default();
-                    let gait = recovery_gait(shown, sent, damped_velocity_len);
-                    anim_state.recovery_gait = Some(gait);
-                    let backwards = directional_velocity_len < -0.5 * damped_velocity_len;
-                    let sign = if backwards { -1.0 } else { 1.0 };
-                    (gait, sign * damped_velocity_len)
-                } else {
-                    // A remote avatar shows the gait its sender sends; every other avatar, and a
-                    // remote one without a sent gait, the gait of its speed.
-                    (
-                        sent_gait.unwrap_or_else(|| fallback_gait(damped_velocity_len)),
-                        directional_velocity_len,
-                    )
-                };
+                // A remote avatar shows the gait its sender sends; every other avatar, and a
+                // remote one without a sent gait, the gait of its speed.
+                #[cfg(feature = "explorer")]
+                let gait = remote_gaits
+                    .get(avatar_ent)
+                    .ok()
+                    .and_then(|gait| gait.move_kind())
+                    .unwrap_or_else(|| fallback_gait(damped_velocity_len));
+                #[cfg(not(feature = "explorer"))]
+                let gait = fallback_gait(damped_velocity_len);
                 let (urn, speed) = match gait_clip(gait) {
-                    Some((urn, clip_speed)) => (urn, pace / clip_speed),
+                    Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
                     None => (&*URN_IDLE, 1.0),
                 };
                 (
@@ -1519,18 +1413,6 @@ pub fn animate(
                 source: ActiveEmoteSource::TriggeredEmote,
                 ..Default::default()
             }
-        } else if let Some(req) = scene_anim.filter(|req| {
-            anim_state
-                .recovery_gait
-                .zip(recovery)
-                .is_some_and(|(gait, sent)| !scene_clip_shows(gait, sent.gait, req))
-        }) {
-            // The scene's clip belongs to the sender's motion, not to the one a recovery draws.
-            dynamic_state.move_kind = velocity_move_kind;
-            ActiveEmote {
-                overridable: req.idle,
-                ..velocity_emote
-            }
         } else if let Some(scene_anim_req) =
             scene_anim.and_then(|req| EmoteUrn::new(req.urn.as_str()).ok().map(|urn| (req, urn)))
         {
@@ -1544,13 +1426,11 @@ pub fn animate(
             // which is empty for requests received over the network.
             let is_new_anim = active_emote.source != ActiveEmoteSource::SceneMovementAnim
                 || active_emote.urn != urn;
-            // A recovery that keeps the sender's moving clip plays it at the drawn speed.
-            let pace = match (anim_state.recovery_gait, recovery) {
-                (Some(gait), Some(sent)) if gait != MoveKind::Idle && sent.speed > 0.0 => {
-                    (damped_velocity_len / sent.speed).min(RECOVERY_PACE_MAX)
-                }
-                _ => 1.0,
-            };
+            // A remote avatar plays its sender's clip at the share of the sent speed it is drawn at.
+            #[cfg(feature = "explorer")]
+            let pace = remote_paces.get(avatar_ent).map_or(1.0, |pace| pace.0);
+            #[cfg(not(feature = "explorer"))]
+            let pace = 1.0;
             ActiveEmote {
                 playback: EmotePlayback {
                     urn,
@@ -3908,75 +3788,6 @@ mod scene_sound_tests {
             matches!(state, Some(LoadState::Loading)),
             "the next play loads the clip: {state:?}"
         );
-    }
-}
-
-#[cfg(test)]
-mod recovery_gait_tests {
-    use super::*;
-
-    /// A speed that wavers about a threshold keeps the gait shown; one well past it changes it.
-    #[test]
-    fn a_recovering_gait_does_not_flicker_at_a_threshold() {
-        use MoveKind::{Idle, Jog, Run, Walk};
-        for (shown, speed, gait) in [
-            (Idle, 0.3, Idle),
-            (Idle, 0.5, Walk),
-            (Walk, 0.3, Walk),
-            (Walk, 0.05, Idle),
-            (Walk, 2.8, Walk),
-            (Walk, 3.0, Jog),
-            (Jog, 2.4, Jog),
-            (Run, 2.4, Run),
-            (Run, 2.2, Walk),
-            (Run, 0.05, Idle),
-        ] {
-            assert_eq!(drawn_gait(shown, speed), gait, "{shown:?} at {speed}");
-        }
-    }
-
-    /// A walk sent at 7.5 m/s, on ground that moves, stays a walk at every speed a run-on or a
-    /// catch-up of it is drawn at, and halts in idle. A speed its sender did not walk at is read
-    /// by itself, and a gait that is no motion never holds the avatar.
-    #[test]
-    fn a_recovering_gait_is_the_sender_s_about_its_speed() {
-        use MoveKind::{Idle, Jog, Run, Walk};
-        let sent = |gait, speed| SentMotion {
-            gait: Some(gait),
-            speed,
-            catch_up: 1.7,
-        };
-        let slow_catch_up = SentMotion {
-            catch_up: 1.3,
-            ..sent(Walk, 2.0)
-        };
-        for (shown, sent, speed, gait) in [
-            (Walk, sent(Walk, 7.5), 7.5, Walk),
-            (Walk, sent(Walk, 7.5), 12.7, Walk),
-            (Walk, sent(Walk, 7.5), 2.95, Walk),
-            (Walk, sent(Walk, 7.5), 0.05, Idle),
-            (Idle, sent(Walk, 7.5), 3.0, Walk),
-            (Walk, sent(Walk, 1.5), 6.0, Jog),
-            (Run, sent(Run, 6.0), 2.5, Run),
-            (Run, sent(Run, 6.0), 2.2, Walk),
-            // between the shares, the gait shown stays
-            (Walk, sent(Run, 6.0), 2.7, Walk),
-            (Run, sent(Run, 6.0), 2.7, Run),
-            (Jog, sent(Walk, 2.0), 3.8, Jog),
-            // a catch-up at its fastest
-            (Jog, sent(Walk, 2.0), 1.7 * 2.0, Walk),
-            (Jog, slow_catch_up, 1.7 * 2.0, Jog),
-            (Walk, sent(Walk, 2.0), 3.8, Walk),
-            (Run, sent(Idle, 0.0), 6.0, Run),
-            (Idle, sent(Idle, 0.0), 6.0, Jog),
-            (Idle, sent(Walk, 0.0), 6.0, Jog),
-        ] {
-            assert_eq!(
-                recovery_gait(shown, sent, speed),
-                gait,
-                "{shown:?}, sent {sent:?}, at {speed}"
-            );
-        }
     }
 }
 

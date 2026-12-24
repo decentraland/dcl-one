@@ -125,6 +125,8 @@ pub struct RemotePose {
     /// The clip the avatar plays and the transition it takes into it ([`Clip::Other`] when the
     /// selection names none of the source's clips); `None` while it has no selection.
     pub anim: Option<(Clip, f32)>,
+    /// The speed the clip plays at, as a multiple of its own; zero while it has no selection.
+    pub clip_speed: f32,
     /// The playback's account of the frame: its playhead (server seconds), its delay and whether
     /// it jumped or ran past what arrived. `None` from a receiver without a playhead.
     pub playback: Option<PlaybackProbe>,

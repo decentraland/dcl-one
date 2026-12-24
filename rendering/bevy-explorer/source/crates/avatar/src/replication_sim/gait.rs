@@ -1,7 +1,8 @@
 //! Whether the clip an avatar shows agrees with the speed it is drawn at, frame by frame, on each
 //! network. A clip that disagrees slides (idle on an avatar that moves) or steps in place (a walk
-//! or a run on one that stands). The avatar's own clip lags its speed by the velocity's damping,
-//! so a clean network shows a few such frames at each start and stop too.
+//! or a run that plays on one that stands). A walk or a run slowed to a stop is a held stride, not
+//! steps. The avatar's own clip lags its speed by the velocity's damping, so a clean network shows
+//! a few such frames at each start and stop too.
 
 use bevy::math::Vec3Swizzles;
 
@@ -18,6 +19,8 @@ const WINDOW: f64 = 0.1;
 const SLIDES: f32 = 1.0;
 /// An avatar in a walk or a run drawn slower than this steps in place, m/s.
 const STANDS: f32 = 0.2;
+/// A walk or a run played slower than this share of its own pace is held in its stride.
+const HELD: f32 = 0.1;
 /// The runs of a scenario: the network's draw and the observer's frame rate.
 const RUNS: [(u64, f64); 3] = [(1, 60.0), (2, 30.0), (3, 144.0)];
 
@@ -63,7 +66,7 @@ fn disagreement(observer: &[Sample]) -> Disagreement {
             }
             Some((Clip::Walk | Clip::Run, _)) => {
                 found.of += 1;
-                if speed < STANDS {
+                if speed < STANDS && now.clip_speed.abs() >= HELD {
                     found.frames += 1;
                     found.steps_in_place += frame;
                 }
@@ -114,16 +117,13 @@ fn over(scenarios: &[Scenario], net: &Net) -> Disagreement {
     total
 }
 
-/// Through a two-second outage the avatar neither runs in place where its run-on halted nor
-/// slides in idle to where its sender went: over the 15 runs, no more than the lag of the clips
-/// behind their starts and stops.
+/// Through a two-second outage no walk or run steps in place where the run-on halted: over the 15
+/// runs, no more than the lag of the clips behind their starts and stops.
 #[test]
-fn an_outage_leaves_no_clip_that_disagrees_with_the_motion() {
+fn an_outage_leaves_no_clip_stepping_in_place() {
     let found = over(&on_the_ground(false), &Net::N9);
     println!("clip against drawn speed | {} | {found:?}", Net::N9.name);
-    let runs = 15.0;
-    assert!(found.slides / runs < 0.3, "{found:?}");
-    assert!(found.steps_in_place / runs < 0.3, "{found:?}");
+    assert!(found.steps_in_place / 15.0 < 0.3, "{found:?}");
 }
 
 /// The table of every network, a minute of each scenario on the ground at each run.

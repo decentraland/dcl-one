@@ -10,17 +10,15 @@
 //!    colliders.
 //! 4. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
-//! 5. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
-//!    movement state to the animation state. While the avatar recovers from lost states on the
-//!    ground, the velocity is the one it is drawn at.
+//! 5. [`write_remote_poses`] writes the pose to the transform, and the velocity it is drawn at and
+//!    the movement state to the animation state.
 //! 6. [`silence_probe::probe_silent_avatars`] asks Pulse for the state of an avatar whose newest
 //!    state moves and that has heard nothing since: the delta that stopped it may be lost.
 //!
 //! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne.
-//! Where the state carries none, it comes from the path's velocity: its derivative at the
-//! playhead. The clip's pace follows that speed.
-//! While the avatar recovers from lost states ([`recovery`]), gait and pace follow the speed it is
-//! drawn at, corrections included.
+//! Where the state carries none, it comes from the speed the body is drawn moving at. The clip's
+//! pace always follows that speed: a clip the engine picks by its own, one the sender's scene
+//! plays by its share of the speed sent ([`RemotePace`]). In the air both play as sent.
 //! A scene's clip that came with a Pulse state plays when the playhead reaches that state
 //! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
 //! applied from the newest received state, not from the playhead.
@@ -49,7 +47,7 @@ use crate::{
     remote_timeline::{
         buffer::{Inserted, SampleBuffer, NOMINAL_INTERVAL_SECS},
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
-        curve::{steady_secs, EdgeMode, PoseSampler, RenderedPose, RunOn},
+        curve::{EdgeMode, PoseSampler, RenderedPose, RunOn},
         delay::{DelayController, PlayheadStep},
         legacy_animation::{Announced, Locomotion, StateSampler},
         Pose, Sample, SampleKind,
@@ -101,10 +99,10 @@ const BLEND_IDLE: f32 = 0.05;
 /// interval, so a new lean blends in instead of snapping.
 const TILT_BLEND_SECS: f32 = 0.1;
 
+pub(crate) mod pace;
+pub(crate) use pace::RemotePace;
 pub(crate) mod playback_probe;
 pub(crate) use playback_probe::PlaybackProbe;
-pub(crate) mod recovery;
-pub(crate) use recovery::RemoteRecovery;
 pub(crate) mod remote_playback;
 pub(crate) use remote_playback::RemotePlayback;
 pub(crate) mod silence_probe;
@@ -426,8 +424,6 @@ pub(crate) struct RemoteTimeline {
     states: StateSampler,
     /// This frame's movement state, from [`sample_remote_poses`].
     locomotion: Option<Locomotion>,
-    /// Whether this frame's pose recovers from lost states, from [`sample_remote_poses`].
-    recovery: recovery::Recovery,
     /// How far off its path this frame's run-on past the newest state is drawn, from
     /// [`slide_remote_run_ons`]: what the avatar's capsule ran into along it moved it there. Zero
     /// with nothing in its way, or off a run-on.
@@ -487,7 +483,6 @@ impl RemoteTimeline {
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
-            recovery: recovery::Recovery::default(),
             blocked: Vec3::ZERO,
             swept: None,
         }
@@ -621,16 +616,6 @@ impl RemoteTimeline {
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
-        if let Some(pose) = &self.pose {
-            let sent = RemoteGait(self.locomotion.and_then(|state| state.movement_blend));
-            self.recovery.step(
-                pose,
-                self.buffer.points(),
-                step.t_play,
-                sent.move_kind() != Some(MoveKind::Idle),
-                steady_secs(self.sampler.shaping().reach),
-            );
-        }
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
     }
 }
@@ -947,7 +932,7 @@ fn ingest_remote_samples(
             timeline,
             AvatarDynamicState::default(),
             RemoteGait::default(),
-            RemoteRecovery::default(),
+            RemotePace::default(),
             pending,
         ));
     }
@@ -1182,7 +1167,7 @@ fn write_remote_poses(
         &mut Transform,
         &mut AvatarDynamicState,
         &mut RemoteGait,
-        &mut RemoteRecovery,
+        &mut RemotePace,
         Option<&mut PendingSceneAnim>,
     )>,
     time: Res<Time>,
@@ -1194,7 +1179,7 @@ fn write_remote_poses(
         mut actual,
         mut dynamic_state,
         mut gait,
-        mut recovery,
+        mut pace,
         mut maybe_pending,
     ) in avatars.iter_mut()
     {
@@ -1204,15 +1189,14 @@ fn write_remote_poses(
         // No lower than the world's floor, as the local player is held: a run-on down with no
         // collider in its way stops there.
         actual.translation = pose.position.with_y(pose.position.y.max(0.0));
-        // The path's own velocity, without the correction offset's motion: the gait follows the
-        // movement played, not the corrections. A recovery on the ground is the exception: there
-        // the gait follows what is drawn. In the air the state stays as sent.
-        dynamic_state.velocity = pose.velocity;
-        let drawn = timeline.drawn_velocity().filter(|_| locomotion.grounded);
-        if let Some(drawn) = drawn {
-            dynamic_state.velocity = drawn.with_y(pose.velocity.y);
-        }
-        *recovery = timeline.recovering();
+        // On the ground the legs follow the motion drawn, corrections included. In the air the
+        // velocity stays the path's own.
+        dynamic_state.velocity = if locomotion.grounded {
+            pose.drawn_velocity.with_y(pose.velocity.y)
+        } else {
+            pose.velocity
+        };
+        *pace = timeline.pace();
         apply_locomotion(&mut dynamic_state, &locomotion);
         gait.0 = locomotion.movement_blend;
 

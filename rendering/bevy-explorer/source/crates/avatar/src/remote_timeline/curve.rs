@@ -140,24 +140,6 @@ impl Shaping {
             share * f64::from(speed)
         }
     }
-
-    /// The fastest a catch-up is drawn across the ground, as a multiple of the sender's speed.
-    pub(crate) fn catch_up_share(&self) -> f64 {
-        1.0 + self.closing_share
-    }
-
-    /// The longest correction a run-on's own error leaves across the ground, m: the run-on's
-    /// reach at the sender's `speed`, or at the closing floor for a slower one. A longer one
-    /// brings the avatar back from lost states.
-    fn run_on_error(&self, speed: f32) -> f64 {
-        self.reach.max(EXTRAPOLATE_REACH_SECS) * f64::from(speed).max(self.closing_floor)
-    }
-}
-
-/// How long past the newest point a run-on of `reach` seconds keeps the sent velocity, seconds;
-/// then it fades.
-pub(crate) fn steady_secs(reach: f64) -> f64 {
-    0.5 * reach
 }
 
 /// How a segment that crosses an edge is drawn. An edge is a take-off or a landing (the grounded
@@ -555,7 +537,7 @@ fn tangent(points: &[Point], k: usize, i: usize, span: f64, axis: usize) -> f64 
 /// pair is no carry yet: a push or a correction of a standing player sends the same. A sender
 /// whose velocity is how the body moves ([`Point::full_velocity`]) sends the ground's in it, and
 /// is never read as carried.
-pub(crate) fn carried(points: &[Point], k: usize) -> bool {
+fn carried(points: &[Point], k: usize) -> bool {
     if k < 2 || points[k].full_velocity {
         return false;
     }
@@ -725,8 +707,7 @@ fn braking_rate(previous: Vec3, current: Vec3, span: f32) -> f64 {
 /// per second) to a halt, under the extrapolation's fade, `1` for half the `reach` and then
 /// `e^{−t/FADE}`, `FADE` the other half.
 fn braked_travel(ahead: f64, rate: f64, reach: f64) -> (f64, f64) {
-    let linear_secs = steady_secs(reach);
-    let fade = reach - linear_secs;
+    let (linear_secs, fade) = (0.5 * reach, 0.5 * reach);
     let stop = if rate > 0.0 {
         1.0 / rate
     } else {
@@ -781,14 +762,11 @@ pub(crate) struct RenderedPose {
     /// The path's own velocity, without the offset's motion.
     pub(crate) velocity: Vec3,
     /// The velocity across the ground this frame's step was drawn at, path and offset together;
-    /// `None` when the pose starts or snaps here.
-    pub(crate) drawn_velocity: Option<Vec3>,
+    /// the path's own where the pose starts or snaps.
+    pub(crate) drawn_velocity: Vec3,
     /// The path's heading plus [`Self::yaw_offset`], radians in `[−π, π)`.
     pub(crate) yaw: f32,
     pub(crate) offset: Vec3,
-    /// The offset across the ground is longer than a run-on's own error leaves
-    /// ([`Shaping::run_on_error`]), at the fastest the sender moved while it was open.
-    pub(crate) offset_large: bool,
     /// The heading's correction offset.
     pub(crate) yaw_offset: f32,
     pub(crate) extrapolating: bool,
@@ -844,9 +822,6 @@ pub(crate) struct PoseSampler {
     drawn: Option<Vec3>,
     /// The sender's speeds over the points of the buffer revision they were read for.
     speeds: Option<(u64, SenderSpeeds)>,
-    /// The fastest the sender moved across the ground since the offset there was last closed, m/s:
-    /// the points it ran over leave the buffer before a correction after its stop closes.
-    offset_speed: f32,
 }
 
 impl PoseSampler {
@@ -867,7 +842,6 @@ impl PoseSampler {
             blocked_at: None,
             drawn: None,
             speeds: None,
-            offset_speed: 0.0,
         }
     }
 
@@ -1061,17 +1035,14 @@ impl PoseSampler {
                 self.across.offset -= step.as_dvec3() * (1.0 - reach / length);
             }
         }
-        let offset_across = self.across.offset.length();
-        if offset_across < OFFSET_NEGLIGIBLE {
-            self.offset_speed = 0.0;
-        }
-        self.offset_speed = self.offset_speed.max(speeds.across);
         let offset = (self.across.offset + self.height.offset).as_vec3();
         let drawn_velocity = self
             .drawn
             .replace(now.position + offset)
             .filter(|_| !snapped && dt_real > 0.0)
-            .map(|drawn| horizontal(now.position + offset - drawn) / dt_real as f32);
+            .map_or(horizontal(now.velocity), |drawn| {
+                horizontal(now.position + offset - drawn) / dt_real as f32
+            });
         let yaw_offset = wrap_angle(self.heading.offset.x as f32);
         Some(RenderedPose {
             position: now.position + offset,
@@ -1079,7 +1050,6 @@ impl PoseSampler {
             drawn_velocity,
             yaw: wrap_angle(now.yaw + yaw_offset),
             offset,
-            offset_large: offset_across > shaping.run_on_error(self.offset_speed),
             yaw_offset,
             extrapolating: now.extrapolating,
         })
@@ -1267,7 +1237,7 @@ fn closing_cap(speeds: &SenderSpeeds, shaping: &Shaping) -> f64 {
 /// stamps, which carry the jitter of the sender's uplink, so a queue that fills and drains packs
 /// states 100 ms apart into a few milliseconds and stretches the gaps around them.
 fn drawn_cap(speeds: &SenderSpeeds, shaping: &Shaping) -> f64 {
-    shaping.catch_up(speeds.across, shaping.catch_up_share())
+    shaping.catch_up(speeds.across, 1.0 + shaping.closing_share)
 }
 
 /// How fast a sender that walks on moving ground went across it at point `i`, m/s: the chord's
@@ -1280,7 +1250,7 @@ fn drawn_cap(speeds: &SenderSpeeds, shaping: &Shaping) -> f64 {
 /// path cannot draw moves one pair, and a state the uplink held up moves one pair further and the
 /// next one less, so neither reads as a carry. Nor does a sender whose velocity is how the body
 /// moves ([`Point::full_velocity`]).
-pub(crate) fn carried_walk_speed(points: &[Point], i: usize) -> f32 {
+fn carried_walk_speed(points: &[Point], i: usize) -> f32 {
     let end = &points[i];
     if end.full_velocity {
         return 0.0;
