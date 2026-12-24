@@ -3873,7 +3873,7 @@
             "hand-written-components",
             "hand-written-icons"
           ],
-          "sha256": "48b3c6b055de585ec2a72eeb3414964cd9339a35b83c4f877797f81cc402ef3a"
+          "sha256": "926c61e816869edcff96f2b243d03e5a520ca50e88db67745b26706e27ffad24"
         },
         "library/ui/figma/src/public-foundations.test.ts": {
           "fds": null,
@@ -4802,6 +4802,13 @@
         "origin": {
           "kind": "generated",
           "revision": "9c6dfbe61b2c218ff0b820841aac722df4ebd8aa"
+        }
+      },
+      "modal-glow.module.css": {
+        "sha256": "2db8747b0fbc11fe6a99d21bfec870a211d4f9e8dece8d3ee81aea14adef9f1d",
+        "origin": {
+          "kind": "source",
+          "repository": "https://github.com/decentraland/dcl-one"
         }
       },
       "source.json": {

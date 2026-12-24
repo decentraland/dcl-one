@@ -13,6 +13,7 @@
 @layer dcl.components {
   .root {
     composes: nativeWeb from '../ScrollThumb/ScrollThumb.module.css';
+    composes: modalGlow from '../../foundations/modal-glow.module.css';
     position: fixed;
     inset: 0;
     box-sizing: border-box;
@@ -390,18 +391,7 @@
   /* The Modal Glow surface, shared by the message layout (Figma web-modal and explorer-modal without a title bar,
    * with or without a `variant`), the titled and the purchase layouts. */
   .root:is(:not([data-layout]), [data-layout='titled'], [data-layout='purchase']) {
-    background:
-      radial-gradient(
-        62% 45% at 92% -12%,
-        color-mix(in srgb, var(--dcl-rarities-mythic) 30%, transparent) 0%,
-        transparent 100%
-      ),
-      radial-gradient(
-        85% 30% at 50% 112%,
-        color-mix(in srgb, var(--dcl-rarities-mythic) 42%, transparent) 0%,
-        transparent 100%
-      ),
-      var(--dcl-bg-surface-brand);
+    background: var(--dcl-gradient-modal-glow), var(--dcl-bg-surface-brand);
   }
 
   .root[data-layout='titled'][open] {

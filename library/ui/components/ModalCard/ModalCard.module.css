@@ -8,22 +8,12 @@
    for that). */
 @layer dcl.components {
   .card {
+    composes: modalGlow from '../../foundations/modal-glow.module.css';
     /* Capped against the host's box, not the viewport: viewport units ignore an ancestor's scale, so a card capped
        in dvh would be taller than a scaled screen. Taller content scrolls inside the card. */
     max-height: calc(100% - 40px);
     overflow-y: auto;
-    background:
-      radial-gradient(
-        62% 45% at 92% -12%,
-        color-mix(in srgb, var(--dcl-rarities-mythic) 30%, transparent) 0%,
-        transparent 100%
-      ),
-      radial-gradient(
-        85% 30% at 50% 112%,
-        color-mix(in srgb, var(--dcl-rarities-mythic) 42%, transparent) 0%,
-        transparent 100%
-      ),
-      var(--dcl-bg-surface-brand);
+    background: var(--dcl-gradient-modal-glow), var(--dcl-bg-surface-brand);
     border: 0;
     outline: none;
     border-radius: var(--dcl-radius-xl);

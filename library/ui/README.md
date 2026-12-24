@@ -43,6 +43,8 @@ Monochrome icons inherit `currentColor`, and active-state pairs expose `active`.
 
 `GeneralPaste` is a hand-written library addition (`foundations/icon-additions.tsx`): it draws the current general/paste glyph in `currentColor`, while the pinned capture's drawing is older and paints in fixed white. The generated icon stays in `iconComponents` and the Review, which show the capture. `GeneralStream` is another addition there: the generator skips general/stream because two masters share the name, so the 24px master is written by hand, in `currentColor`.
 
+The Modal Glow of Figma's `web-modal` and `explorer-modal` is a hand-written addition too (`foundations/modal-glow.module.css`), since the capture has no style for it. A dialog surface composes its `modalGlow` class and layers `var(--dcl-gradient-modal-glow)` over its own background colour.
+
 ## Button
 
 Import `Button` and `ButtonProps` from `@dcl/one-ui`. Labelled primary and outline actions accept `tone="danger"`. Without `href` it renders a native button (`type="button"` by default); with `href` it renders an anchor and forwards cancellable native events. Links targeting a new or named browsing context retain the supplied `rel` tokens and add `noopener noreferrer`, including case-insensitive special targets.
