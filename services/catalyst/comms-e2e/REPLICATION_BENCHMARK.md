@@ -105,12 +105,19 @@ A load that fails is kept in `attempts/` and repeated, three times unless `--att
   `b.jsonl` is what the observer saw of the sender.
 - `meta.json`: the revisions of both clients and the server, the seed, every mark with its wall
   clock time, and for each case its networks, distance, how late the keys arrived and when each
-  direction key was down (`keys`), the traffic on each link (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
+  direction key was down (`keys`), idle traffic (`idleWire`), script traffic (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
   60 s). A case runs from the mark `k=<case>` to `k=<case>:done`, repeats of a hold are
   `k=<case>#0` to `#2`, and `done` ends a whole load.
 - `clients-0/`: the logs of the clients.
 
 The measures come from the tools in the explorer's `local-harness/replication`.
+
+Each case measures five seconds at rest after placement and the three-second settling period.
+`idleWire` uses the case's delay and jitter. Loss, holds and other scripted faults begin with
+`wire`. Both Pulse sessions must be authenticated at the start and end of idle.
+Both intervals must see packets in both directions on both clients. In each interval
+`a` is the sender and `b` the observer. Read `uplink.kbit_s` and `downlink.kbit_s` per client.
+`total_kbit_s` sums both directions across both clients. Compare idle and script rates separately.
 
 The traffic counts are of UDP datagrams between the client and its link: received from the client
 before a fault, sent to it after one. The IP bytes add the UDP and base IP headers (28 or 48 bytes

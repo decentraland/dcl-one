@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -90,6 +90,13 @@ struct Pair<T> {
 }
 
 #[derive(Serialize)]
+struct Traffic {
+    a: WireBandwidth,
+    b: WireBandwidth,
+    total_kbit_s: f64,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CaseRecord {
     label: String,
@@ -104,7 +111,9 @@ struct CaseRecord {
     /// Between the two players as the script started.
     distance_m: f64,
     keys: Keys,
-    wire: Pair<WireBandwidth>,
+    /// Five seconds at rest on the steady path, before the script and its faults.
+    idle_wire: Traffic,
+    wire: Traffic,
     /// Client flows each link saw begin from the connection made for this case to its end.
     flows: Pair<u64>,
     /// `/pulse_state` as the script ended; its `resyncs` are those of the last 60 s.
@@ -506,10 +515,15 @@ impl Rig {
     /// Notes what the recordings and links say of the load, and why it does not count.
     fn judge(&self, meta: &mut Meta, played: &[&Played], recordings: &Pair<Recording>) {
         let slowed: Vec<(f64, f64)> = meta.cases.iter().filter_map(|one| one.slowed).collect();
-        let wire = |of: fn(&Pair<WireBandwidth>) -> WireBandwidth| {
+        let wire = |of: fn(&Traffic) -> WireBandwidth| {
             let cases = meta.cases.iter();
             cases
-                .map(|record| (record.label.clone(), of(&record.wire)))
+                .flat_map(|record| {
+                    [
+                        (format!("{} idle", record.label), of(&record.idle_wire)),
+                        (record.label.clone(), of(&record.wire)),
+                    ]
+                })
                 .collect::<Vec<_>>()
         };
         let flows = |of: fn(&Pair<u64>) -> u64, direction: Direction| {
@@ -932,6 +946,12 @@ async fn play_case(
     // the observer's playback adapts to the path's delay before the script starts; what the case
     // times or draws from there on starts with it
     tokio::time::sleep(Duration::from_secs(3)).await;
+    // Leave the script marks and the start of timed faults at the first input.
+    check_sessions(clients).await?;
+    let idle_start = snapshots(links)?;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let idle_wire = snapshots(links)?.bandwidth_since(idle_start)?;
+    check_sessions(clients).await?;
     let (start, observer) = tokio::try_join!(position(a), position(b))?;
     let off = (start[0] - track.start[0]).hypot(start[2] - track.start[2]);
     ensure!(off < 2.0, "the sender stands {off:.1} m from its start");
@@ -985,10 +1005,8 @@ async fn play_case(
         slowed,
         distance_m: (start[0] - observer[0]).hypot(start[2] - observer[2]),
         keys,
-        wire: Pair {
-            a: after.a.bandwidth_since(before.a)?,
-            b: after.b.bandwidth_since(before.b)?,
-        },
+        idle_wire,
+        wire: after.bandwidth_since(before)?,
         flows: Pair {
             a: flows_after.a - flows_before.a,
             b: flows_after.b - flows_before.b,
@@ -1002,6 +1020,31 @@ async fn play_case(
 
 fn session_fps(fps: f64) -> String {
     format!("/session_graphics fps {fps}")
+}
+
+async fn check_sessions(clients: &Pair<impl Console>) -> Result<()> {
+    let (a, b) = tokio::try_join!(
+        query(&clients.a, "/pulse_state"),
+        query(&clients.b, "/pulse_state")
+    )?;
+    for (name, state) in [("sender", a), ("observer", b)] {
+        if let Some(reason) = gates::session(name, &state) {
+            bail!("idle: {reason}");
+        }
+    }
+    Ok(())
+}
+
+impl Pair<WireSnapshot> {
+    fn bandwidth_since(self, before: Self) -> Result<Traffic> {
+        let a = self.a.bandwidth_since(before.a)?;
+        let b = self.b.bandwidth_since(before.b)?;
+        Ok(Traffic {
+            a,
+            b,
+            total_kbit_s: a.uplink.kbit_s + a.downlink.kbit_s + b.uplink.kbit_s + b.downlink.kbit_s,
+        })
+    }
 }
 
 fn snapshots(links: &Pair<FaultLink>) -> Result<Pair<WireSnapshot>> {
@@ -1303,6 +1346,7 @@ mod tests {
             a: link("sender").await,
             b: link("observer").await,
         };
+        let before_connect = snapshots(&links).unwrap();
         let clients = Pair {
             a: Fake::new(&links.a),
             b: Fake::new(&links.b),
@@ -1314,6 +1358,24 @@ mod tests {
         })
         .await
         .unwrap();
+        clients
+            .b
+            .connected
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let refusal = check_sessions(&clients).await.unwrap_err();
+        assert!(refusal.to_string().contains("observer"));
+        clients
+            .b
+            .connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let setup = snapshots(&links)
+            .unwrap()
+            .bandwidth_since(before_connect)
+            .unwrap();
+        assert_eq!(setup.a.uplink.udp_payload_bytes, 5);
+        assert_eq!(setup.b.uplink.udp_payload_bytes, 5);
+        let expected = setup.a.uplink.kbit_s + setup.b.uplink.kbit_s;
+        assert!((setup.total_kbit_s - expected).abs() < 1e-9);
         let delayed = links.a.counters().delayed;
 
         let connections = Mutex::new(Vec::new());
@@ -1349,6 +1411,11 @@ mod tests {
             .await
             .unwrap();
             assert_eq!((record.flows.a, record.flows.b), (1, 1), "{name}");
+            for idle in [record.idle_wire.a, record.idle_wire.b] {
+                assert!(idle.duration_seconds >= 5.0);
+                assert_eq!(idle.uplink.packets, 0, "the handshake preceded idle");
+            }
+            assert!(record.wire.a.duration_seconds < record.idle_wire.a.duration_seconds);
         }
         assert_eq!(
             *connections.lock(),
