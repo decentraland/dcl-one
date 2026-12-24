@@ -9,6 +9,10 @@ use bevy::prelude::*;
 use comms::pulse::REST_SPEED;
 
 use super::RemoteTimeline;
+use crate::remote_timeline::{
+    buffer::Point,
+    curve::{fitted, Fitted},
+};
 
 /// The most a clip is hurried. A catch-up is drawn below that, but a state sent as its sender sped
 /// up can read any share of the speed drawn.
@@ -37,8 +41,7 @@ impl RemotePace {
 }
 
 impl RemoteTimeline {
-    /// This frame's [`RemotePace`], by the velocity of the state being played: the last one the
-    /// playhead reached, which brought the clip too.
+    /// This frame's [`RemotePace`], by the speed sent for the moment being played.
     pub(super) fn pace(&self) -> RemotePace {
         let grounded = self.locomotion.is_some_and(|state| state.grounded);
         let (Some(pose), Some(step), true) = (self.pose, self.step, grounded) else {
@@ -46,11 +49,33 @@ impl RemoteTimeline {
         };
         let points = self.buffer.points();
         let reached = points.partition_point(|point| point.s <= step.t_play);
-        let sent = points
-            .get(reached.saturating_sub(1))
-            .and_then(|state| state.velocity)
-            .map_or(0.0, |velocity| velocity.with_y(0.0).length());
+        let sent = points.get(reached.saturating_sub(1)).map_or(0.0, |last| {
+            sent_speed(last, points.get(reached), step.t_play)
+        });
         RemotePace::of(pose.drawn_velocity.length(), sent)
+    }
+}
+
+/// The speed across the ground, m/s, that was sent for the time `t`, `last` being the state reached
+/// and `next` the one after it. It changes as the path between them is drawn, so a start or a stop
+/// without a loss is no catch-up.
+fn sent_speed(last: &Point, next: Option<&Point>, t: f64) -> f32 {
+    let across = |velocity: Vec3| velocity.with_y(0.0).length();
+    let Some(from) = last.velocity else {
+        return 0.0;
+    };
+    let Some((next, to)) = next
+        .filter(|next| !next.snap && last.s <= t)
+        .and_then(|next| Some((next, next.velocity?)))
+    else {
+        return across(from);
+    };
+    let share = ((t - last.s) / (next.s - last.s)) as f32;
+    match fitted(last, next) {
+        Fitted::Smooth => across(from.lerp(to, share)),
+        // Past a step down the clip of the faster state still plays, and slows with the avatar.
+        Fitted::Stepped { share: step } if share >= step => across(from).max(across(to)),
+        Fitted::Stepped { .. } | Fitted::Line => across(from),
     }
 }
 
@@ -101,16 +126,21 @@ mod tests {
         Seat,
     }
 
-    /// A sender that moves north at [`SPEED`] until `stop`, then stands.
+    /// How fast a sender that starts gains speed, m/s², as the movement scene does on the ground.
+    const START_ACCEL: f32 = 20.0;
+
+    /// A sender that moves north at `speed` until `stop`, then stands.
     struct Sender {
+        /// When it starts from rest, at [`START_ACCEL`]; `None`: it moves from the first state on.
+        start: Option<f64>,
         stop: f64,
+        /// m/s.
+        speed: f32,
         /// `None`: no scene plays its clips, and the engine picks them.
         clips: Option<SceneClips>,
         /// None of its states is lost.
         lossless: bool,
         airborne: bool,
-        /// The velocity it sends while it moves, m/s.
-        sent_speed: f32,
         /// The speed it plays its scene's clips at.
         clip_speed: f32,
     }
@@ -118,20 +148,40 @@ mod tests {
     impl Default for Sender {
         fn default() -> Self {
             Self {
+                start: None,
                 stop: f64::INFINITY,
+                speed: SPEED,
                 clips: None,
                 lossless: false,
                 airborne: false,
-                sent_speed: SPEED,
                 clip_speed: 1.0,
             }
         }
     }
 
     impl Sender {
+        /// Its speed at `t`, m/s, and how far north it has come, m.
+        fn motion(&self, t: f64) -> (f32, f32) {
+            let moving = (t.min(self.stop) - self.start.unwrap_or(0.0)).max(0.0) as f32;
+            let gaining = self.start.map_or(0.0, |_| self.speed / START_ACCEL);
+            let north = if moving < gaining {
+                0.5 * START_ACCEL * moving * moving
+            } else {
+                self.speed * (moving - 0.5 * gaining)
+            };
+            let speed = if t >= self.stop {
+                0.0
+            } else if moving < gaining {
+                START_ACCEL * moving
+            } else {
+                self.speed
+            };
+            (speed, north)
+        }
+
         fn state(&self, avatar: Entity, t: f64) -> PlayerPositionEvent {
-            let moves = t < self.stop;
-            let north = SPEED * t.min(self.stop) as f32;
+            let (speed, north) = self.motion(t);
+            let moves = speed > 0.0;
             let anim = self.clips.map(|clips| {
                 let (name, idle) = match clips {
                     SceneClips::Seat => ("Seat", false),
@@ -153,11 +203,7 @@ mod tests {
                 timestamp: t,
                 translation: DclTranslation::from_bevy_translation(Vec3::new(0.0, 5.0, -north)),
                 rotation: DclQuat::default(),
-                velocity: if moves {
-                    Vec3::NEG_Z * self.sent_speed
-                } else {
-                    Vec3::ZERO
-                },
+                velocity: Vec3::NEG_Z * speed,
                 grounded: Some(!self.airborne),
                 jump_count: 0,
                 fall: Default::default(),
@@ -432,6 +478,32 @@ mod tests {
                 if clips.is_some() || d.t < 3.0 {
                     let own = clips.map_or(RUN_CLIP_SPEED / SPEED, |_| 1.0);
                     assert!((d.clip_speed * own - 1.0).abs() < 0.02, "{clips:?}: {d:?}");
+                }
+            }
+        }
+    }
+
+    /// A start from rest takes a few states to its full speed. The avatar is drawn speeding up
+    /// between them, and with nothing lost that hurries no clip.
+    #[test]
+    fn a_start_without_a_loss_hurries_no_clip() {
+        for speed in [1.5, SPEED, 8.0] {
+            // the first moving state goes out one frame after the start
+            for start in [1.0 - FRAME, 1.0 - 0.5 * SPACING] {
+                let drawn = play(
+                    Sender {
+                        start: Some(start),
+                        speed,
+                        clips: Some(SceneClips::Gait),
+                        lossless: true,
+                        ..Default::default()
+                    },
+                    3.0,
+                );
+                let run: Vec<&Drawn> = drawn.iter().filter(|d| d.clip == Clip::Run).collect();
+                assert!(run.len() > 60, "{speed} m/s: {} frames of run", run.len());
+                for d in run {
+                    assert!(d.clip_speed < 1.1, "{speed} m/s from {start} s: {d:?}");
                 }
             }
         }

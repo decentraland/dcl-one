@@ -85,7 +85,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        arm: [with, without]
+        arm: [with, without, reached]
     runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04_16CORE || 'ubuntu-24.04-16core' }}
     env:
       # Use system Git for LiveKit's libyuv submodule; libgit2's macOS TLS fetch can fail.
@@ -276,10 +276,20 @@ jobs:
           open(p,'w').write(t)
           PY
           git diff
+      - name: Read the reached state's velocity alone
+        if: matrix.arm == 'reached'
+        run: |
+          python3 - <<'PY'
+          p='crates/avatar/src/foreign_dynamics/pace.rs'; t=open(p).read()
+          a='sent_speed(last, points.get(reached), step.t_play)'
+          assert t.count(a)==1; t=t.replace(a,'sent_speed(last, None, step.t_play)')
+          open(p,'w').write(t)
+          PY
+          git diff
       - name: Build the avatar tests
         run: cargo test -p avatar --lib --profile ci-test --locked --no-run
       - name: Tracked tests
         run: cargo test -p avatar --lib --profile ci-test --locked --no-fail-fast -- --nocapture --test-threads=1 remote_timeline replication_sim self_replica foreign_dynamics animate
       - name: Report over every scenario and network
-        if: always()
+        if: always() && matrix.arm != 'reached'
         run: cargo test -p avatar --lib --profile ci-test --locked -- --nocapture --ignored --exact replication_sim::gait::every_network_s_disagreement
