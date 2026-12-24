@@ -33,7 +33,8 @@
 //!   predicate (`World/model.ts` `upsertWorld`, `updateHighlighted`);
 //! - every rating decision appends an `explore.place_content_ratings` row
 //!   (`updateRating.ts:60-68`, `updateWorldRating.ts:71-79`), written
-//!   whether or not the row took it, and a disable or a rating upgrade
+//!   whether or not the row took it (`places::scene_identity` copies it for
+//!   a world scene's new identity), and a disable or a rating upgrade
 //!   captures a webhook notice (`Slack/utils.ts:103-140`, `:226-266`) on
 //!   the `places` channel of the moderation outbox
 //!   (`crate::moderation_hooks`), which delivers it.

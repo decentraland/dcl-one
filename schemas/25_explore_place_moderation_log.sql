@@ -8,7 +8,9 @@
 -- transaction whether or not the catalogue row accepted the write (upstream
 -- inserted it beside an `UPDATE` that could match nothing). Workload: a
 -- handful of operator decisions a day, read by the console's per-entity
--- history; never updated or deleted. `entity_type` tells a world's name
+-- history; never updated or deleted. A world scene's new identity gets a copy
+-- of the row its carried rating counts from (`places::scene_identity`), so one
+-- decision can stand under several ids. `entity_type` tells a world's name
 -- from a place's uuid. No FK to the catalogue: the history outlives a row
 -- the sweep drops. `update_rating` is the stored code (`RP` for pending).
 CREATE TABLE explore.place_content_ratings (
