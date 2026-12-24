@@ -34,6 +34,12 @@ const DOUBLE_JUMPS: [&str; 6] = [
     "DoubleJump_Run_Right",
 ];
 
+/// The movement scene's clips of the falls and the hard landing, by file name without extension.
+pub const LONG_FALL_CLIP: &str = "Long_Fall_Loop";
+pub const SLIDE_CLIP: &str = "Slide";
+pub const HARD_LANDING_ENTER_CLIP: &str = "Hard_Landing_Enter";
+pub const HARD_LANDING_LOOP_CLIP: &str = "Hard_Landing_Loop";
+
 /// What the file name of a clip of the movement scene (`movement-scene/assets/animations`) says
 /// about the avatar's motion. Any other clip is [`Self::None`]. [`Self::of_other_scene_clip`] reads
 /// the clips of any other scene.
@@ -51,6 +57,12 @@ pub enum ClipMotion {
     GlideOpening,
     Gliding,
     GlideClosing,
+    LongFall,
+    /// Down a face too steep to stand on.
+    Slide,
+    /// The hard landing that holds the avatar where a long fall ended. Its last clip, the getting
+    /// up, plays once the hold is over and is no motion.
+    Stunned,
 }
 
 impl ClipMotion {
@@ -64,6 +76,9 @@ impl ClipMotion {
             | "Gliding_Idle_Jump_EndRig"
             | "Gliding_Jog_Jump_EndRig"
             | "Gliding_Run_Jump_EndRig" => Self::GlideClosing,
+            LONG_FALL_CLIP => Self::LongFall,
+            SLIDE_CLIP => Self::Slide,
+            HARD_LANDING_ENTER_CLIP | HARD_LANDING_LOOP_CLIP => Self::Stunned,
             _ => Self::None,
         }
     }
@@ -94,14 +109,33 @@ impl ClipMotion {
         match self {
             Self::Jump => 1,
             Self::DoubleJump | Self::GlideOpening | Self::Gliding => 2,
-            Self::None | Self::GlideClosing => 0,
+            Self::None | Self::GlideClosing | Self::LongFall | Self::Slide | Self::Stunned => 0,
         }
+    }
+
+    /// Whether the clip shows a fall that a hard landing can end.
+    pub fn may_land_hard(self) -> bool {
+        matches!(self, Self::LongFall | Self::Slide | Self::GlideOpening)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_movement_scene_has_the_clips_named_here() {
+        let clips = std::path::Path::new(env!("DCL_ONE_ROOT"))
+            .join("rendering/bevy-explorer/source/movement-scene/assets/animations");
+        for name in [
+            LONG_FALL_CLIP,
+            SLIDE_CLIP,
+            HARD_LANDING_ENTER_CLIP,
+            HARD_LANDING_LOOP_CLIP,
+        ] {
+            assert!(clips.join(format!("{name}.glb")).is_file(), "{name}");
+        }
+    }
 
     #[test]
     fn the_movement_scenes_clips_name_their_motion() {
@@ -123,7 +157,7 @@ mod tests {
             ("Run_Jump_Mid.glb", ClipMotion::Jump),
             ("Run_Jump_Fall_Loop.glb", ClipMotion::None),
             ("Run_Jump_End.glb", ClipMotion::None),
-            ("Long_Fall_Loop.glb", ClipMotion::None),
+            ("Long_Fall_Loop.glb", ClipMotion::LongFall),
             ("DoubleJump_Base.glb", ClipMotion::DoubleJump),
             ("DoubleJump_Base_Right.glb", ClipMotion::DoubleJump),
             ("DoubleJump_Jog.glb", ClipMotion::DoubleJump),
@@ -137,9 +171,10 @@ mod tests {
             ("Gliding_Idle_Jump_EndRig.glb", ClipMotion::GlideClosing),
             ("Gliding_Jog_Jump_EndRig.glb", ClipMotion::GlideClosing),
             ("Gliding_Run_Jump_EndRig.glb", ClipMotion::GlideClosing),
-            // a hard landing is no motion the clip names
-            ("Hard_Landing_Enter.glb", ClipMotion::None),
-            ("Hard_Landing_Loop.glb", ClipMotion::None),
+            ("Slide.glb", ClipMotion::Slide),
+            ("Hard_Landing_Enter.glb", ClipMotion::Stunned),
+            ("Hard_Landing_Loop.glb", ClipMotion::Stunned),
+            // plays once the stun is over
             ("Hard_Landing_Exit.glb", ClipMotion::None),
         ] {
             assert_eq!(
@@ -183,6 +218,7 @@ mod tests {
             ("Jump_Start.glb", ClipMotion::None),
             ("Gliding_AvatarForwardRig.glb", ClipMotion::None),
             ("Hard_Landing_Enter.glb", ClipMotion::None),
+            ("Slide.glb", ClipMotion::None),
             ("gl", ClipMotion::None),
         ] {
             assert_eq!(ClipMotion::of_other_scene_clip(clip), motion, "{clip}");

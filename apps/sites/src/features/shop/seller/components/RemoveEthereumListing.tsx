@@ -50,7 +50,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   const selected = choice ?? (orders.length === 1 ? orders[0] : undefined);
   const gone = !!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice));
   const older = !!selected && !selected.tradeId;
-  const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account, { usdPegged: true });
+  const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account);
   // The one read for the listing chosen now: a choice just changed has none yet.
   const listing = prepared.kind === "ready" && prepared.listing.id === selected?.tradeId ? prepared.listing : null;
   const reviewed = useMemo<Removal | null>(() => {

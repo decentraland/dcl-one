@@ -127,7 +127,8 @@ lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
 Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
-a web link and jumping to coordinates, opened from a link in a chat message; the teleport card's loading,
+a web link and jumping to coordinates, opened from a link in a chat message, and the web link's also from a
+link on a player's profile; the teleport card's loading,
 loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
 `chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
 
@@ -1045,7 +1046,7 @@ state but a waiting one on the local user's message and in a conversation that t
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
 
-## Chat link prompts
+## Chat and profile link prompts
 
 A link in a chat message asks before it acts (`features/chat/chatLinkPrompts.tsx`): a World name before
 the realm changes, coordinates before the teleport (the card names the parcel's place, or `x,y` when there
@@ -1054,8 +1055,11 @@ link prompt shows the parsed host whole, never cut, and the parsed URL. Its "Alw
 domain" box trusts the link's scheme and host for the rest of the session: a later link with the same
 scheme and host opens without the prompt, after the same scheme checks (https only on the native HUD,
 http and https on the web). The trust lives in memory only, is never stored, and the session's sign-out
-forgets it, so the next account is asked again. Tests:
-`library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+forgets it, so the next account is asked again. A link a player put on their profile, on the passport's
+Overview and in the profile panel, asks with the same prompt and shares its trusted hosts; no host is
+trusted beforehand. Such an anchor takes its props from `lib/promptedLink.ts`, which leaves the browser no
+other way to open it. Tests, in `library/ui/apps/hud/test/hosted`: `chatLinkPrompts.test.tsx`,
+`chatLinkTrust.session.test.tsx` and `profileLinks.test.tsx`.
 
 ## User menu
 
