@@ -59,31 +59,11 @@ fn loader_armed(scene: &Path) -> Option<bool> {
     }
 }
 
-/// The run's capability token, as the landing page hands it to its own
-/// scripts: a same-origin navigation on a loopback host gets the `<meta>`.
-async fn page_token(client: &reqwest::Client, base: &str) -> String {
-    let html = client
-        .get(format!("{base}/"))
-        .header("accept", "text/html")
-        .header("sec-fetch-site", "none")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-dest", "document")
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let marker = "<meta name=\"dcl-scene-cli-token\" content=\"";
-    let at = html
-        .find(marker)
-        .expect("the landing page carries the token")
-        + marker.len();
-    html[at..][..html[at..].find('"').unwrap()].to_string()
-}
-
-async fn flip(client: &reqwest::Client, base: &str, on: bool) {
-    let token = page_token(client, base).await;
+async fn flip(client: &reqwest::Client, scene: &Path, base: &str, on: bool) {
+    // The run's capability token, as a program of this user reads it: where
+    // the preview left it in the project.
+    let token = dcl_scene_cli::preview_token::for_base(scene, base)
+        .expect("the preview leaves its token in the project's .dcl-one");
     let resp = client
         .post(format!("{base}/scene-json"))
         .header("authorization", format!("Bearer {token}"))
@@ -162,7 +142,7 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
     assert_eq!(loader_armed(&scene), Some(false));
     assert!(!logged(&log, "authoritative host attached"));
 
-    flip(&client, &base, true).await;
+    flip(&client, &scene, &base, true).await;
     assert_eq!(flag(&scene), Some(json!(true)));
     wait_until("the host in the room", &log, || {
         logged(&log, "host joined the room")
@@ -176,7 +156,7 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
     assert_eq!(server_state(&client, &base).await, "running");
     println!("PASS the switch attached the server with no restart");
 
-    flip(&client, &base, false).await;
+    flip(&client, &scene, &base, false).await;
     assert_eq!(flag(&scene), None, "off is the absent key");
     wait_until("the host leaving", &log, || logged(&log, "host detached")).await;
     assert_eq!(loader_armed(&scene), Some(false));

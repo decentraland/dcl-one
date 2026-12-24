@@ -1250,10 +1250,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const scene = 'bafkreigenesisplazahash'
       const realm = 'https://realm-provider.decentraland.org/main'
       for (const [ty, allowed] of [['Fetch', true], ['OpenUrl', false], ['MovePlayer', true]] as const) {
-        reply({ kind: 'permissionUsed', ty, sceneName: 'Genesis Plaza', scene, realm, allowed })
+        reply({ kind: 'permissionUsed', ty, sceneName: 'Genesis Plaza', scene, realm, isPortable: false, allowed })
       }
       // and the scene holding the camera, for the list's "In force now"
-      reply({ kind: 'permissionUsed', ty: 'ForceCamera', sceneName: 'Genesis Plaza', scene, realm, allowed: true, inForce: true })
+      reply({ kind: 'permissionUsed', ty: 'ForceCamera', sceneName: 'Genesis Plaza', scene, realm, isPortable: false, allowed: true, inForce: true })
+      // with ?mockportables=1 the jetpack too: it changes the movement, and its saved refusal is used
+      if (new URLSearchParams(location.search).get('mockportables') === '1') {
+        const jetpack = { kind: 'permissionUsed', sceneName: 'Jetpack', scene: 'bafkmockjetpack-sw-male', realm, isPortable: true } as const
+        reply({ ...jetpack, ty: 'SetLocomotion', allowed: true, inForce: true })
+        reply({ ...jetpack, ty: 'OpenUrl', allowed: false })
+      }
       setTimeout(
         () =>
           reply({
@@ -1678,7 +1684,15 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         kind: 'permissionRules',
         scene: msg.scene,
         realm: 'https://realm-provider.decentraland.org/main',
-        rules: { scene: [{ ty: 'MovePlayer', allow: 'Allow' }], realm: [], global: [{ ty: 'OpenUrl', allow: 'Deny' }] }
+        rules: { scene: [{ ty: 'MovePlayer', allow: 'Allow' }], realm: [], global: [{ ty: 'OpenUrl', allow: 'Deny' }] },
+        // ?mockportables=1 → the listed jetpack, and a startup portable the portables list leaves out
+        portables:
+          new URLSearchParams(location.search).get('mockportables') === '1'
+            ? [
+                { scene: 'bafkmockjetpack-sw-male', sceneName: 'Jetpack', kind: 'smartWearable', rules: [{ ty: 'OpenUrl', allow: 'Deny' }] },
+                { scene: 'b64-mockmovement', sceneName: 'Movement scene', kind: 'scene', rules: [{ ty: 'SendLocalFilePaths', allow: 'Allow' }] }
+              ]
+            : []
       })
       return
     }

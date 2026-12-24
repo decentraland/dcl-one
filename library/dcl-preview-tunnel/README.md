@@ -1,0 +1,46 @@
+# dcl-preview-tunnel
+
+The relay behind `dcl-scene-cli start --tunnel`: a creator's machine dials out one
+WebSocket trunk (`/t/_connect`), the relay allocates a public `/t/<id>` route and
+multiplexes inbound HTTP and WebSocket traffic back over the trunk. Configuration is by
+environment; `dcl-preview-tunnel --help` lists every variable.
+
+## Give the relay its own host
+
+A tunnel carries a whole local preview, pages and scripts included, and the relay serves
+them as they come. Whoever holds a tunnel token therefore runs script on the relay's
+origin. The embedded player at `/t/<id>/play/` needs that origin's storage, workers and
+cross-origin isolation, so the relay cannot sandbox the pages it relays.
+
+Host the relay accordingly:
+
+- Give it a hostname that serves nothing else: no node, no admin console, no site with a
+  signed-in session. Never mount `/t/` as a location on another site's virtual host.
+- Prefer a separate registrable domain (`tunnel-example.org` beside `example.org`) over a
+  subdomain of a site that sets domain-wide cookies.
+- Set `PUBLIC_BASE_URL` to that origin, `https://<tunnel-host>` with no path. The relay
+  refuses to start when it carries a path.
+- List your other sites in `TUNNEL_SITE_ORIGINS` (comma-separated). The relay refuses to
+  start when `PUBLIC_BASE_URL` is on the same host as one of them, on any port or scheme.
+  A node's `PUBLIC_URL`, when present in the relay's environment, is checked the same way.
+  Loopback hosts are exempt, for a relay beside a node on one machine.
+
+The check compares what you declare; it cannot see a reverse proxy that maps the relay
+under another site, so the first rule stands on its own.
+
+## What the relay enforces on every tunnel
+
+- Trunks need one of `TUNNEL_TOKENS`, unless `TUNNEL_ALLOW_ANONYMOUS=true` (a local relay
+  only).
+- A visitor's cookies and non-bearer `Authorization` never reach an agent.
+- Response headers with an origin-wide effect (`Set-Cookie`, `Service-Worker-Allowed`,
+  `Clear-Site-Data`, `Strict-Transport-Security`, reporting and client-hint headers) are
+  dropped, and a service worker script is served only under `/t/<id>/`.
+- Every relayed response carries `X-Content-Type-Options: nosniff`, replacing the agent's.
+
+## Limits
+
+Tunnels on one relay share its origin: a page in one tunnel can read the browser storage
+of another and fetch its routes. Hand tokens to people you would let do that. Separating
+tunnels takes one origin per tunnel (`<id>.<tunnel-host>`), which the relay does not
+implement.

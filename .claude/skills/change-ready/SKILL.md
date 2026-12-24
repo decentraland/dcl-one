@@ -56,11 +56,11 @@ For each layer that can repeat the work, write this trace, once with ordinary va
 | first | | | |
 | repeat | | | |
 
-Keep the traces in `.agent-work/`. The description gets one line per layer, or one for layers with the same proof and boundary. A layer without a test is an open item:
+Keep the traces in `.agent-work/`. The description gets one line per layer, or one for layers with the same proof and boundary. A layer without a test is an open item, unless an automated test cannot reach it: then the line names, in place of the test, what stops one, the repeat you did by hand and the result you saw. A hand check counts only when it did the repeat and showed the expected result, and it never replaces a test the area requires.
 
-`<layer> repeats: recomputes <values>; leaves <records> after a repeat across <boundary>; <test name>`
+`<layer> repeats: recomputes <values>; leaves <records> after a repeat across <boundary>; <test name | no automated test because <reason>, checked by hand: <steps and result>>`
 
-Fix a combination that breaks the guarantee. If you cannot fix it here, it stays an open item, however unlikely or harmless it looks, until it is fixed or the person who owns the contract accepts a change to it. Rewording is the answer only when this change's own text claimed more than was ever agreed; correct it everywhere it is written and tell the reviewer. Never reword a wire, authorization or crash/resume contract to fit the code.
+Fix a combination that breaks the guarantee. If you cannot fix it here, it stays an open item, however unlikely or harmless it looks, until it is fixed or the person who owns the contract accepts a change to it. A linked follow-up issue, written within the same public limits, lifts the draft requirement for a gap that the base has too and that this change neither worsens, relies on nor claims to fix; keep the proof from the base in `.agent-work/`. The gap itself stays open. Where the area's review instructions keep an inherited gap open until it is fixed or decided, as the [worker service review](../../../services/catalyst/docs/worker-services.md#worker-service-review) does, the draft waits for that too; a rule the gap breaks is not such an instruction by itself. A security problem gets neither the issue nor the proof there: it follows the private rule above. Rewording is the answer only when this change's own text claimed more than was ever agreed; correct it everywhere it is written and tell the reviewer. Never reword a wire, authorization or crash/resume contract to fit the code.
 
 ## 4. Test where it fails
 
@@ -80,4 +80,4 @@ After the last edit and before the push:
 
 After the push, update the description and reply on each finding that awaits an answer or whose result changed, with the commit and the test that shows a fix, or the reason, the pending decision or what you could not verify when there is none.
 
-With an open item left, the pull request stays a draft that lists it, within what the area's instructions, the security rule above and step 2 allow in public. A consumer you could not open does not hold the review once its line says the compatibility is unverified; one you know breaks does. This check replaces no other gate: [engine-pr-ready](../engine-pr-ready/SKILL.md) and [merge verification](../../../docs/pr-merge-verification.md) still apply.
+With an open item left that no follow-up issue covers under step 3, the pull request stays a draft that lists it, within what the area's instructions, the security rule above and step 2 allow in public. A consumer you could not open does not hold the review once its line says the compatibility is unverified; one you know breaks does. This check replaces no other gate: [engine-pr-ready](../engine-pr-ready/SKILL.md) and [merge verification](../../../docs/pr-merge-verification.md) still apply.

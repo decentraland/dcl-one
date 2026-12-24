@@ -464,6 +464,10 @@ fn deploy_scope(etype: &str) -> String {
     format!("content.deploy.{etype}")
 }
 
+/// How long a deploy refused by another process's hold waits for that process
+/// to store the same entity.
+const OTHER_COPY_WAIT: Duration = Duration::from_secs(2);
+
 /// The built-in per-pointer windows and key caps by entity type, upstream's
 /// (`getCacheConfigPerEntityMap` in `rate-limiter.ts`), used where no
 /// `DEPLOYMENT_RATE_LIMIT_*_<TYPE>` setting names the type.
@@ -914,6 +918,21 @@ impl WriteDeployer {
         .bind(entity_id)
         .fetch_optional(&self.pool)
         .await
+    }
+
+    /// The stored timestamp once another process deployed the entity, for at
+    /// most [`OTHER_COPY_WAIT`].
+    async fn await_deployed_elsewhere(&self, entity_id: &str) -> Option<i64> {
+        let stored = async {
+            loop {
+                // A read that fails is made again, as for an entity not stored yet.
+                if let Ok(Some(stored)) = self.deployed_timestamp(entity_id).await {
+                    return stored;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        tokio::time::timeout(OTHER_COPY_WAIT, stored).await.ok()
     }
 
     /// What a partial replay is checked against: a deployed entity's stored
@@ -1645,7 +1664,7 @@ impl WriteDeployer {
         let validation_us = crate::shared::casts::micros(validation_started.elapsed());
         // Claimed once validation passed, so a deploy without rights never holds a pointer;
         // the deploy function's per-pointer locks stay the binding serializer.
-        let _claim = self
+        let claim = self
             .claim_pointers(entity.entity_type.as_str(), &entity.pointers)
             .map_err(in_flight)?;
         let persist_started = Instant::now();
@@ -1662,6 +1681,16 @@ impl WriteDeployer {
         let reservation = match reservation {
             Ok(reservation) => reservation,
             Err(reason) => {
+                drop((claim, vfiles, uploads));
+                // A client's retry can meet the pointers its first copy holds
+                // in another process, about to be stored. Not a partial upload's:
+                // it holds the entity's lock, so no other partial copy is being stored.
+                if reason == "ttl"
+                    && ttl_anchor_ms.is_none()
+                    && let Some(stored) = self.await_deployed_elsewhere(entity_id).await
+                {
+                    return Ok(stored);
+                }
                 crate::series::rate_limited(entity.entity_type.as_str(), reason);
                 return Err(DeployFailure::Rejected(
                     RejectionKind::RateLimited,

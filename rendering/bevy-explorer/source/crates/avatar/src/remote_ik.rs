@@ -1,4 +1,6 @@
-//! One selection for remote foot placement and gaze.
+//! One camera ranking for remote foot placement, gaze and preview pose sampling.
+#[cfg(feature = "explorer")]
+use crate::pose_lod::{Band, PoseLod};
 use bevy::prelude::*;
 
 /// The camera as the last frame left it: the IK runs before this frame's camera is placed.
@@ -15,6 +17,8 @@ pub(super) struct RemoteDistance(pub Option<f32>);
 #[derive(Component, Default, Clone, Copy, PartialEq, Debug)]
 pub(super) struct RemoteIk {
     pub selected: bool,
+    #[cfg(feature = "explorer")]
+    pub band: Option<Band>,
 }
 
 #[cfg(feature = "explorer")]
@@ -82,14 +86,40 @@ pub(super) fn measure(
 
 #[cfg(feature = "explorer")]
 impl IkLimit {
-    pub(super) fn active(&self, config: &AppConfig, camera: &AvatarCamera) -> bool {
-        self.0 != 0 && config.avatar_cap() > self.0 && camera.0.is_some()
+    pub(super) fn active(&self, config: &AppConfig, camera: &AvatarCamera, sampling: bool) -> bool {
+        self.0 != 0 && (sampling || config.avatar_cap() > self.0) && camera.0.is_some()
+    }
+}
+
+#[cfg(feature = "explorer")]
+type Slot = (f32, Entity);
+
+#[cfg(feature = "explorer")]
+struct Boundary {
+    enter: Option<Slot>,
+    leave: Option<Slot>,
+}
+
+#[cfg(feature = "explorer")]
+impl Boundary {
+    fn new(slots: &mut [Slot], count: usize) -> Self {
+        use crate::max_avatars::cutoff;
+        Self {
+            enter: cutoff(slots, count),
+            leave: cutoff(slots, count + count.div_ceil(10)),
+        }
+    }
+
+    fn admits(&self, key: Slot, retained: bool) -> bool {
+        let cutoff = if retained { self.leave } else { self.enter };
+        cutoff.is_none_or(|first_out| key < first_out)
     }
 }
 
 #[cfg(feature = "explorer")]
 pub(super) fn rank(
     limit: Res<IkLimit>,
+    poses: Option<Res<PoseLod>>,
     config: Res<AppConfig>,
     camera: Res<AvatarCamera>,
     mut players: Query<
@@ -103,14 +133,18 @@ pub(super) fn rank(
         ),
         With<ForeignAvatar>,
     >,
-    mut slots: Local<Vec<(f32, Entity)>>,
+    mut slots: Local<Vec<Slot>>,
 ) {
-    let active = limit.active(&config, &camera);
+    let sampling = poses.is_some_and(|poses| poses.active);
+    let active = limit.active(&config, &camera, sampling);
     slots.clear();
     for (entity, mut state, distance, feet, head, paused) in &mut players {
         let eligible = !paused && (feet || head);
         if !eligible || !active {
-            state.set_if_neq(RemoteIk { selected: eligible });
+            state.set_if_neq(RemoteIk {
+                selected: eligible,
+                band: None,
+            });
         } else if let Some(squared) = distance.0 {
             slots.push((squared, entity));
         } else {
@@ -120,14 +154,31 @@ pub(super) fn rank(
     if slots.is_empty() {
         return;
     }
-    let enter = crate::max_avatars::cutoff(&mut slots, limit.0);
-    let leave = crate::max_avatars::cutoff(&mut slots, limit.0 + limit.0.div_ceil(10));
+    let full = Boundary::new(&mut slots, limit.0);
+    // Partition the same eligible rigs at each cumulative cutoff. No ordering
+    // within a band is needed, even when the camera moves.
+    let bands = sampling.then(|| {
+        const WIDTH: usize = 100;
+        [
+            Boundary::new(&mut slots, limit.0 + WIDTH),
+            Boundary::new(&mut slots, limit.0 + 2 * WIDTH),
+        ]
+    });
     for &key in slots.iter() {
         let (_, mut state, ..) = players.get_mut(key.1).unwrap();
-        let boundary = if state.selected { leave } else { enter };
-        state.set_if_neq(RemoteIk {
-            selected: boundary.is_none_or(|first_out| key < first_out),
+        let selected = full.admits(key, state.selected);
+        let band = bands.as_ref().map(|[near, mid]| {
+            if selected {
+                Band::Full
+            } else if near.admits(key, state.band.is_some_and(|band| band <= Band::Near)) {
+                Band::Near
+            } else if mid.admits(key, state.band.is_some_and(|band| band <= Band::Mid)) {
+                Band::Mid
+            } else {
+                Band::Far
+            }
         });
+        state.set_if_neq(RemoteIk { selected, band });
     }
 }
 
