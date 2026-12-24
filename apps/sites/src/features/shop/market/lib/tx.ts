@@ -93,9 +93,9 @@ export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
 
-/** The wallet declined (4001), or said so in words (EIP-1193 wallets vary). */
+/** The wallet declined (4001, or ethers' ACTION_REJECTED), or said so in words (EIP-1193 wallets vary). */
 export function declined(e: unknown): boolean {
-  if (isUserRejection(e)) return true;
+  if (isUserRejection(e) || (e as { code?: unknown } | null)?.code === "ACTION_REJECTED") return true;
   return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
 }
 

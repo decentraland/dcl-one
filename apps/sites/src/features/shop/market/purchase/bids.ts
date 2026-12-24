@@ -116,6 +116,17 @@ export class OfferMismatchError extends Error {
   }
 }
 
+/** What an account that didn't make the offer reads when it would cancel it. */
+export const NOT_THE_BIDDER_TEXT = "This account isn't the one that made the offer.";
+
+/** The wallet that would cancel the offer isn't the one that made it. Nothing was asked of it. */
+export class OfferAccountError extends Error {
+  override name = "OfferAccountError";
+  constructor() {
+    super(NOT_THE_BIDDER_TEXT);
+  }
+}
+
 /** What the bidder reads when their offer can't be confirmed as the one they signed. */
 export const OFFER_UNCONFIRMED_TEXT = "We couldn't confirm that this is the offer you signed. Refresh to check it again.";
 
@@ -632,7 +643,7 @@ export async function cancelBid(opts: {
 }): Promise<string> {
   const { bid } = opts;
   const bidder = await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
-  if (bidder !== bid.bidder.toLowerCase()) throw new Error("Only the account that placed this bid can cancel it.");
+  if (bidder !== bid.bidder.toLowerCase()) throw new OfferAccountError();
   if (isBidTrade(bid)) {
     const trade =
       opts.reviewed ??
@@ -642,9 +653,9 @@ export async function cancelBid(opts: {
     if (!isOffersTrade(trade, bid)) throw new OfferMismatchError();
     return guardStep(opts.provider, (to) => cancelTrade({ ...to, review: opts.review, trade, mode: opts.mode, wait: opts.wait }), opts.onAnswered);
   }
-  if (opts.mode === "gasless-only") throw new Error("This bid can only be cancelled from a web3 wallet.");
+  if (opts.mode === "gasless-only") throw new OfferMismatchError();
   const bidContract = LEGACY_BID[bid.chainId]?.address;
-  if (!bidContract || !bid.tokenId) throw new Error("This bid cannot be cancelled from the Shop: it names no Bid contract.");
+  if (!bidContract || !bid.tokenId) throw new OfferMismatchError();
   if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
   // The contract cancels whichever offer the bidder holds on the token: it has to be this one now. One that takes its place after
   // this read can't be told apart.

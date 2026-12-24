@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import { CHAIN, isPolygon, type ChainId } from "@shop/model/chain";
+import { friendlyError } from "@shop/checkout/lib/errors";
 import { fakeChain, fakeWallet, noWait } from "../testing";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -512,7 +513,10 @@ describe("cancelling a listing", () => {
       globalThis.fetch = original;
     }
     const stranger = fakeWallet({ key: `0x${"5".repeat(64)}` });
-    await expect(cancelTrade({ review: reviewAttempt(), provider: stranger, trade, wait: noWait })).rejects.toThrow(/signed/);
+    const refused = await cancelTrade({ review: reviewAttempt(), provider: stranger, trade, wait: noWait }).catch((e: unknown) => e);
+    expect(refused).toEqual(new Error("This account isn't the one that signed it."));
+    // No wallet was asked: it never reads as its owner's no.
+    expect(friendlyError(refused, "Try again in a moment.")).toBe("Try again in a moment.");
   });
 });
 
