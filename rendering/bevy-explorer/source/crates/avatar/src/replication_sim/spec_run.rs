@@ -14,8 +14,10 @@
 //! `move_to` over some time moves the source at one velocity; the rig sends no teleport, so one at
 //! once does not expand. A step that waits for a moment of a scene's clock stands until the rig's
 //! clock is there: it reads zero where every platform starts its loop. A case that starts at a place
-//! of its own plays on the scenery of that place, the Locomotion Track's ([`super::scenery`]). A case that holds a hop plays on past its script, the source standing, for
-//! the file's `after_hold_ms`, as the live runner records it. The rig places no observer, so a step
+//! of its own plays on the scenery of that place, the Locomotion Track's ([`super::scenery`]). A
+//! case that holds a hop plays on past its script, the source standing, for the file's
+//! `after_hold_ms`, as the live runner records it, and is played twice over on one connection, the
+//! second play recorded ([`warmed`]). The rig places no observer, so a step
 //! that lasts until the observer is at a distance (`aoi-exit`) does not expand, and the observer's
 //! tier is the case's for the whole run.
 //!
@@ -49,7 +51,7 @@ use super::{
 };
 use crate::{
     link_cases::{self, Case, Reference, Step, SCENARIOS},
-    link_sim::Net,
+    link_sim::{Net, Stall},
 };
 
 /// The key that toggles the walk, as the live drivers tap it.
@@ -298,6 +300,29 @@ pub(super) fn scenario(
     Ok((scenario, net))
 }
 
+/// `case`'s play and network as its run plays them. The live sessions play a case with a hold
+/// several times over on one connection, so the observer has measured how late the player's states
+/// come well before the jog that the hold cuts, and its delay barely moves as that jog starts. A
+/// run plays such a case twice, its hold in each play, and records the second
+/// ([`Scenario::warm_up`]): an observer new to the player halves its delay on the jog's first
+/// states and is still growing it back as the hold comes. A case without a hold plays once.
+#[cfg(test)]
+fn warmed(case: &Case, scenario: &Scenario, net: &Net) -> (Scenario, Net) {
+    if case.hold.is_none() {
+        return (scenario.repeated(1), *net);
+    }
+    let again = |stall: Stall| Stall {
+        every_ms: Some(scenario.duration * 1000.0),
+        ..stall
+    };
+    let mut net = *net;
+    net.observer_stall = net.observer_stall.map(again);
+    if let Some(up) = &mut net.sender_pulse {
+        up.stall = up.stall.map(again);
+    }
+    (scenario.warmed(), net)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -307,7 +332,7 @@ mod tests {
         cells::report,
         current::CurrentReceiver,
         dump,
-        metrics::measure_from,
+        metrics::measure,
         rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
         source::{SourceFrame, SOURCE_FRAME},
     };
@@ -773,19 +798,58 @@ mod tests {
         }
     }
 
+    /// The rate of a spec run's observer, frames a second.
+    const FPS: Frames = Frames::at(60.0);
+
+    /// The run of `case` with `seed`, its `scenario` under `net` ([`warmed`]), from the start of
+    /// the play it records.
+    fn recorded_play(case: &Case, scenario: &Scenario, net: &Net, seed: u64) -> Recording {
+        let (played, net) = warmed(case, scenario, net);
+        let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &played);
+        run(&played, &net, FPS, seed, &mut receiver).from(played.warm_up)
+    }
+
     fn spec_run_of(case: &'static Case, seed: u64) -> (Scenario, Net, Recording, Vec<String>) {
         let (scenario, net) = scenario(case, None, local()).unwrap();
-        let frames = Frames::at(60.0);
-        let recording = run(
-            &scenario,
-            &net,
-            frames,
-            seed,
-            &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
-        );
-        let m = measure_from(&recording, scenario.warm_up);
-        let lines = dump::lines(&case.name, &scenario, &net, frames, seed, &recording, &m);
+        let recording = recorded_play(case, &scenario, &net, seed);
+        let m = measure(&recording);
+        let lines = dump::lines(&case.name, &scenario, &net, FPS, seed, &recording, &m);
         (scenario, net, recording, lines)
+    }
+
+    /// The live observers' delay behind the server's clock over the jog before the hold of
+    /// `pause-1.0`, at the median, milliseconds: 177 ms over 39 plays in 13 sessions of two headed
+    /// web clients on a local server over a path of 67.5 ms a hop, 173 ms over 9 plays in three
+    /// sessions with no path.
+    const LIVE_DELAY_MS: f64 = 177.0;
+
+    /// The observer of a case with a hold has watched the player before, as a live one has: over
+    /// ten seeds its delay from a quarter of a second into the jog up to the hold stands within
+    /// 17 ms, the agreement's for a lag, of the live observers'. One new to the player plays that
+    /// stretch at 146 ms, so it draws the jog's start further behind and the rest of it further
+    /// ahead, and catches up after the hold later.
+    #[test]
+    fn a_hold_meets_an_observer_that_knows_the_player() {
+        let case = link_cases::find("pause-1.0").unwrap();
+        let hold = timeline("j4p").unwrap().hold.unwrap() / 1000.0;
+        let mut delays: Vec<f64> = (1..=10)
+            .flat_map(|seed| {
+                let (_, _, recording, _) = spec_run_of(case, seed);
+                let jog = hold - 0.75..hold;
+                recording
+                    .observer
+                    .into_iter()
+                    .filter(|sample| sample.t_play.is_some_and(|t| jog.contains(&t)))
+                    .filter_map(|sample| Some(1000.0 * sample.playback?.target_delay))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        delays.sort_by(f64::total_cmp);
+        let median = delays[delays.len() / 2];
+        assert!(
+            (median - LIVE_DELAY_MS).abs() <= 17.0,
+            "{median:.0} ms, the live observers {LIVE_DELAY_MS} ms"
+        );
     }
 
     /// The case of the spec run's fixture (`tooling/tests/test_bevy_rig_dump.py`): the shortest
@@ -846,9 +910,9 @@ mod tests {
             );
         }
         let case = link_cases::find("pause-3.0").unwrap();
-        let (scenario, _, recording, _) = spec_run_of(case, 1);
-        let rest = scenario.frames.last().unwrap().pos;
-        let stood = scenario.frames.iter().rev();
+        let (_, _, recording, _) = spec_run_of(case, 1);
+        let rest = recording.source.last().unwrap().pos;
+        let stood = recording.source.iter().rev();
         let stood = stood.take_while(|f| (f.pos - rest).length() < 1e-3).count();
         assert!(stood as f64 * SOURCE_FRAME > 9.0, "{stood} frames");
         // at the script's end the hold's catch-up is still on; by the run's the observer has arrived
@@ -1382,7 +1446,6 @@ mod tests {
             .ok()
             .filter(|s| !s.is_empty());
         let reference = link_cases::reference(reference.as_deref().unwrap_or("local")).unwrap();
-        let frames = Frames::at(60.0);
         for case in &link_cases::spec().cases {
             if only.as_ref().is_some_and(|only| {
                 !only
@@ -1403,17 +1466,9 @@ mod tests {
                 .as_deref()
                 .map_or(String::new(), |gap| format!(" | model gap: {gap}"));
             for seed in 1..=asked.unwrap_or_else(|| seeds(&case.name)) {
-                let recording = run(
-                    &scenario,
-                    &net,
-                    frames,
-                    seed,
-                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
-                );
-                let m = measure_from(&recording, scenario.warm_up);
-                dump::write(
-                    &dir, &case.name, &scenario, &net, frames, seed, &recording, &m,
-                );
+                let recording = recorded_play(case, &scenario, &net, seed);
+                let m = measure(&recording);
+                dump::write(&dir, &case.name, &scenario, &net, FPS, seed, &recording, &m);
                 println!("spec {} s{seed}{gap} | {}", case.name, report(&m));
             }
         }

@@ -305,6 +305,10 @@ The source plays under the movement scene, its clips on
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
 movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.
+A case with a hold is played twice over on one connection, its hold in each play, and the second play
+is written, its times counted from its start: live sessions repeat such a case, so their observer has
+measured the player's delay well before the hold. An observer new to the player halves its delay as the
+jog starts and is still growing it back when the hold comes.
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
 model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport

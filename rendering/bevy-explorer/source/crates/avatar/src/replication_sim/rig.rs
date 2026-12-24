@@ -160,6 +160,34 @@ pub struct Recording {
     pub path_delay: f64,
 }
 
+impl Recording {
+    /// The recording from `start` on, seconds on the run's clock, with its times, the server's
+    /// among them, counted from there: what came before only brought both clients to the state
+    /// they start it in.
+    pub fn from(mut self, start: f64) -> Self {
+        for side in [&mut self.source, &mut self.observer] {
+            // the frames' times are products and sums of the frame's length
+            side.retain(|sample| sample.t >= start - 1e-9);
+            for sample in side {
+                sample.t -= start;
+                if let Some(t_play) = &mut sample.t_play {
+                    *t_play -= start;
+                }
+                if let Some(probe) = &mut sample.playback {
+                    for server_secs in [&mut probe.t_play, &mut probe.newest_server_secs] {
+                        *server_secs = server_secs.map(|secs| secs - start);
+                    }
+                }
+                if let Some(pair) = &mut sample.pair {
+                    pair.from -= start;
+                    pair.to -= start;
+                }
+            }
+        }
+        self
+    }
+}
+
 /// What the receiver asked for after silences in a run, and the stops it was not told of.
 pub struct Probes {
     /// The deltas that stopped the source and were lost on the observer's hop.
