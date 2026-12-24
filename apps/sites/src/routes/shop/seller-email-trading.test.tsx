@@ -897,11 +897,23 @@ describe("when an email account takes its listing down on the web Shop", () => {
       expect(cancelledSignature()).toBe(dollars.signature);
     });
 
-    it("should still not let its price be changed", async () => {
+    it("should change its price from dollars to the MANA typed, taking down exactly that listing", async () => {
       const { wallet, host } = emailAccount();
-      mountShop({ path: `/shop/token/${BOOK.collection}/105312/sell`, who: "web2", wallet, host, routes: [nfts(inDollars(wallet)), book(inDollars(wallet)), tradeReads(await signedInDollars(wallet)), publish()] });
-      expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
-      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+      const trade = await signedInDollars(wallet);
+      const posted: unknown[] = [];
+      mountShop({ path: `/shop/token/${BOOK.collection}/105312/sell`, who: "web2", wallet, host, routes: [nfts(inDollars(wallet)), book(inDollars(wallet)), tradeReads(trade), publish(posted)] });
+      const input = await screen.findByRole("textbox", { name: "Price" });
+      const sell = within(screen.getByTestId("shop-sell"));
+      expect(input).toHaveValue("");
+      expect(sell.getByText("$12.50")).toBeInTheDocument();
+      fireEvent.change(input, { target: { value: "30" } });
+      fireEvent.click(sell.getByRole("button", { name: "Continue" }));
+      fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: "Sell for 30 MANA" }));
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(relayedCalls()).toContain("cancelSignature");
+      expect(JSON.stringify(wallet.signed)).toContain(trade.signature.slice(2, 130));
+      expect(posted).toHaveLength(1);
+      expect((posted[0] as Trade).received).toMatchObject([{ assetType: 1, amount: MANA(30) }]);
     });
   });
 
