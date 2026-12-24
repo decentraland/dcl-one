@@ -663,7 +663,9 @@ describe("when an email account sells its wearable on the web Shop", () => {
     row.order!.price = "not a price";
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(row)] });
     expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("We couldn't read the price of this listing, so it can't be changed right now.");
-    expect(await within(screen.getByTestId("shop-sell-blocked")).findByText("Price unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /^Price unavailable/ })).toBeInTheDocument();
+    // The title says it: the item's card doesn't say it again, nor that it is still checking.
+    expect(screen.getByTestId("shop-sell-blocked")).not.toHaveTextContent(/Price unavailable|Checking price/);
     expect([wallet.signed.length, relayed.length]).toEqual([0, 0]);
   });
 

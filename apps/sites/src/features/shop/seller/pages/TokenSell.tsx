@@ -247,7 +247,7 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean
   return signer;
 }
 
-const PRICE_UNREAD = "We couldn't read the price of this listing, so it can't be changed right now.";
+const PRICE_UNREAD: Block = { title: "Price unavailable", text: "We couldn't read the price of this listing, so it can't be changed right now." };
 
 function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   const qc = useQueryClient();
@@ -318,8 +318,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // An email account replaces only a signed listing, which the relay takes down with no fee.
   const emailBlock: Block | null = !relaysOnly || !replaces ? null : classic ? {
     text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing, so its price can&apos;t be changed from this account.</>,
-  } : current.price === null ? { text: PRICE_UNREAD } : null;
-  const priceBlock: Block | null = unreadable ? { text: PRICE_UNREAD } : null;
+  } : current.price === null ? PRICE_UNREAD : null;
+  const priceBlock: Block | null = unreadable ? PRICE_UNREAD : null;
   // The Marketplace's permission over the collection, read as the dialog opens: an email account is shown what it covers
   // before it is asked for, and asked for nothing it wasn't shown (`ensureApproval`'s `shown`).
   const marketplace = latestOffChainMarketplace(chainId);
@@ -615,11 +615,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     </>
   );
 
-  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock) || (!classic && block !== null && block === emailBlock));
+  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock) || (!classic && block !== null && block === emailBlock && !block.title));
   if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell
-      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : editing && block !== null && block === priceBlock ? "Price unavailable" : title[phase.kind]}
+      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : (editing && block?.title) || title[phase.kind]}
       titleIcon={phase.kind === "done" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       testId="shop-sell"
