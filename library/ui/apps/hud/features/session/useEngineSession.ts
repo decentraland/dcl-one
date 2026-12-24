@@ -232,8 +232,7 @@ function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfi
   return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName, nameColor: m.nameColor }))
 }
 
-// The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
-// A fallback only: the engine reports the time of day while the menu is open.
+// A fallback only, until the engine first reports the time of day while the menu is open.
 const SKYBOX_START_HOURS = 10
 
 const NEARBY_VOICE_RESTRICTION = 'Nearby voice disabled'

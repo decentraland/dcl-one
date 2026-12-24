@@ -43,12 +43,12 @@ struct RunningClock {
     pub speed: f32,
     /// The clock shows the day cycle's time, until a `/time` sets it elsewhere.
     pub on_day_cycle: bool,
-    /// Set by `/time --force`: the clock sets the sky whatever a scene asks for, until the next
-    /// `/time` that sets a time or a speed. The scene editor pins its own lighting this way.
+    /// Set by `/time --force`: the clock sets the sky whatever a scene or the realm asks for, until
+    /// the next `/time` that sets a time or a speed. The scene editor pins its own lighting this way.
     pub forced: bool,
     /// The player stopped the clock at a time with "Allow overriding scene controls" on: the
-    /// clock beats the time of the scene the player stands in, until a scene's time arrives
-    /// again or the clock runs again.
+    /// clock beats the time of the scene the player stands in and the realm's, until a scene's or
+    /// a realm's time arrives again or the clock runs again.
     pub player_holds: bool,
 }
 
@@ -92,7 +92,7 @@ fn sky_source(
     clock: &RunningClock,
     skybox: Option<&SkyboxTimeSource>,
     scene: Option<&SceneTimeSource>,
-    realm: Option<&RealmTime>,
+    realm_time: Option<f32>,
     allow_override: bool,
 ) -> SkySource {
     if clock.forced {
@@ -106,7 +106,7 @@ fn sky_source(
         SkySource::Skybox
     } else if scene_portable == Some(false) && scene_holds {
         SkySource::Scene
-    } else if realm.is_some() && scene_holds {
+    } else if realm_time.is_some() && scene_holds {
         SkySource::Realm
     } else if skybox_portable == Some(true) && portables_hold {
         SkySource::Skybox
@@ -165,14 +165,6 @@ struct SceneTimeSource {
     scene: Entity,
 }
 
-/// The realm's fixed time, on the time keeper while the player is on a realm that has one.
-#[derive(Component)]
-#[component(immutable)]
-struct RealmTime {
-    /// secs since midnight
-    time: f32,
-}
-
 #[derive(Component, Deref)]
 #[component(immutable)]
 struct SkyboxTime(PbSkyboxTime);
@@ -207,7 +199,7 @@ impl Plugin for DayNightPlugin {
                     (
                         fetch_time_from_skybox,
                         fetch_time_from_scene,
-                        fetch_time_from_realm.run_if(resource_changed::<CurrentRealm>),
+                        give_the_sky_to_the_realm.run_if(resource_changed::<CurrentRealm>),
                     )
                         .chain(),
                 ),
@@ -357,19 +349,14 @@ fn fetch_time_from_scene(
     }
 }
 
-fn fetch_time_from_realm(
-    mut commands: Commands,
+/// The time of a realm the player has just landed on takes the sky from the player.
+fn give_the_sky_to_the_realm(
     realm: Res<CurrentRealm>,
-    time_keeper: Single<(Entity, &mut RunningClock), With<TimeKeeper>>,
+    mut clock: Single<&mut RunningClock, With<TimeKeeper>>,
 ) {
-    let (time_keeper, mut clock) = time_keeper.into_inner();
-    if let Some(time) = realm.config.fixed_sky_time() {
+    if realm.config.fixed_sky_time().is_some() {
         debug!("Now using time from realm {}.", realm.about_url);
-        commands.entity(time_keeper).try_insert(RealmTime { time });
-        // the realm's time has arrived: it takes the sky from the player
         clock.player_holds = false;
-    } else {
-        commands.entity(time_keeper).try_remove::<RealmTime>();
     }
 }
 
@@ -440,24 +427,24 @@ fn follow_sky_source(
             Option<&SkyboxTimeSource>,
             Option<&SceneTime>,
             Option<&SceneTimeSource>,
-            Option<&RealmTime>,
         ),
         With<TimeKeeper>,
     >,
+    realm: Res<CurrentRealm>,
     config: Res<AppConfig>,
     mut time_of_day: ResMut<TimeOfDay>,
 ) {
-    let (mut clock, mut hold, skybox_time, skybox, scene_time, scene, realm) =
-        time_keeper.into_inner();
+    let (mut clock, mut hold, skybox_time, skybox, scene_time, scene) = time_keeper.into_inner();
+    let realm_time = realm.config.fixed_sky_time();
     let allow_override = config.allow_scene_control_override;
     if !allow_override && clock.player_holds {
         // turning the setting back on does not bring an old override back
         clock.player_holds = false;
     }
 
-    let source = sky_source(&clock, skybox, scene, realm, allow_override);
+    let source = sky_source(&clock, skybox, scene, realm_time, allow_override);
     let locked = scene_locks(source, skybox, scene, allow_override);
-    let target = match (source, skybox_time, scene_time, realm) {
+    let target = match (source, skybox_time, scene_time, realm_time) {
         (SkySource::Skybox, Some(skybox_time), _, _) => SkyTarget::Skybox {
             time: skybox_time.fixed_time as f32,
             mode: skybox_time.transition_mode(),
@@ -465,7 +452,7 @@ fn follow_sky_source(
         (SkySource::Scene, _, Some(scene_time), _) => SkyTarget::Scene {
             time: scene_time.time,
         },
-        (SkySource::Realm, _, _, Some(realm)) => SkyTarget::Realm { time: realm.time },
+        (SkySource::Realm, _, _, Some(time)) => SkyTarget::Realm { time },
         _ => SkyTarget::Clock,
     };
     // what a scene reads next to the time, the HUD's Skybox menu among them
@@ -635,15 +622,15 @@ fn push_time_of_day_from_running_clock(
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/time")]
 pub struct TimeOfDayConsoleCommand {
-    /// Resume the normal day cycle.
+    /// Run the clock again at its normal speed, from the time it was left at.
     #[arg(long, conflicts_with_all = ["time", "speed", "force"])]
     pub resume: bool,
-    /// Resume the normal day cycle at the time it has reached, not at the time the clock was
-    /// left at. The minimap's Auto switch uses it.
+    /// Put the clock back on the day cycle, at the time the cycle has reached. The minimap's Auto
+    /// switch uses it.
     #[arg(long, conflicts_with_all = ["time", "speed", "force", "resume"])]
     pub day_cycle: bool,
-    /// The time set here beats a scene's time, until the next `/time` that sets a time or a
-    /// speed. The scene editor's lighting uses it.
+    /// The time set here beats a scene's and the realm's time, until the next `/time` that sets a
+    /// time or a speed. The scene editor's lighting uses it.
     #[arg(long, requires = "time")]
     pub force: bool,
     pub time: Option<f32>,
@@ -660,10 +647,10 @@ fn timeofday_console_command(
             Option<&SceneTimeSource>,
             Option<&SkyboxTime>,
             Option<&SkyboxTimeSource>,
-            Option<&RealmTime>,
         ),
         With<TimeKeeper>,
     >,
+    realm: Res<CurrentRealm>,
     config: Res<AppConfig>,
     day_cycle: DayCycle,
 ) {
@@ -673,8 +660,9 @@ fn timeofday_console_command(
             input.reply_failed("the time and the speed must be finite numbers");
             return;
         }
-        let (mut running_clock, scene_time, scene_source, skybox_time, skybox_source, realm_time) =
+        let (mut running_clock, scene_time, scene_source, skybox_time, skybox_source) =
             time_keeper.into_inner();
+        let realm_time = realm.config.fixed_sky_time();
         let allow_override = config.allow_scene_control_override;
         let source = |running_clock: &RunningClock| {
             sky_source(
@@ -690,7 +678,7 @@ fn timeofday_console_command(
             match source(running_clock) {
                 SkySource::Skybox => skybox_time.map(|skybox_time| skybox_time.fixed_time as f32),
                 SkySource::Scene => scene_time.map(|scene_time| scene_time.time),
-                SkySource::Realm => realm_time.map(|realm_time| realm_time.time),
+                SkySource::Realm => realm_time,
                 SkySource::Clock => None,
             }
             .unwrap_or(running_clock.time)
@@ -712,7 +700,9 @@ fn timeofday_console_command(
         }
         let resumes = command.resume || command.day_cycle;
         if command.time.is_some() || command.speed.is_some() || resumes {
-            running_clock.on_day_cycle = command.day_cycle;
+            // `--resume` moves no clock, so one that is on the cycle stays there
+            running_clock.on_day_cycle =
+                command.day_cycle || (command.resume && running_clock.on_day_cycle);
             running_clock.forced = command.force;
             // only a stopped clock is a time the player chose: a running one, the HUD's Auto
             // included, hands the sky back to the scene
@@ -783,7 +773,7 @@ mod tests {
                     (
                         fetch_time_from_skybox,
                         fetch_time_from_scene,
-                        fetch_time_from_realm.run_if(resource_changed::<CurrentRealm>),
+                        give_the_sky_to_the_realm.run_if(resource_changed::<CurrentRealm>),
                     )
                         .chain(),
                     follow_sky_source,
@@ -1392,6 +1382,16 @@ mod tests {
         assert_eq!(speed, DEFAULT_CLOCK_SPEED);
         assert!(follows_clock);
         assert!(sky(&app) > NIGHT && sky(&app) < NIGHT + ONE_HOUR);
+    }
+
+    #[test]
+    fn resume_leaves_a_clock_that_is_on_the_day_cycle_there() {
+        let mut app = App::new();
+        start(&mut app);
+        time(&mut app, "--resume");
+        // a clock that counted these frames would run ahead of the cycle
+        run_a_minute(&mut app);
+        assert!(on_the_cycle(&mut app));
     }
 
     #[test]
