@@ -485,7 +485,7 @@ fn built_avatar(
         body_uses_colours,
         wearable_uses_colours,
         skinned,
-        ["Body", "Hat"],
+        ["Body", "Hat", "Hat"],
     )
 }
 
@@ -493,7 +493,7 @@ fn built_avatar_with_mesh_names(
     body_uses_colours: bool,
     wearable_uses_colours: bool,
     skinned: bool,
-    [body_name, hat_name]: [&'static str; 2],
+    [body_name, hat_node, hat_name]: [&'static str; 3],
 ) -> (App, [Handle<Mesh>; 3]) {
     use bevy::render::mesh::VertexAttributeValues;
 
@@ -595,7 +595,7 @@ fn built_avatar_with_mesh_names(
             .add(gltf_with_scene(Some(scene)))
     };
     let body_gltf = model(&mut app, "Body", body_name, &body_mesh);
-    let hat_gltf = model(&mut app, "Hat", hat_name, &hat_mesh);
+    let hat_gltf = model(&mut app, hat_node, hat_name, &hat_mesh);
     app.update();
     for gltf in [&body_gltf, &hat_gltf] {
         assert!(app.world().resource::<AssetServer>().is_loaded(gltf));
@@ -679,7 +679,11 @@ fn body_and_hat(app: &mut App) -> [Entity; 2] {
 
 #[test]
 fn a_wearable_mesh_named_like_a_bone_is_drawn_and_skinned() {
-    for names in [["Body", "HatMesh"], ["Avatar_Head", "Avatar_Hat"]] {
+    for names in [
+        ["Body", "Hat", "HatMesh"],
+        ["Avatar_Head", "Hat", "Avatar_Hat"],
+        ["Avatar_Head", "Avatar_Hat", "Avatar_Hat"],
+    ] {
         let (mut app, [body, hat, _]) = built_avatar_with_mesh_names(false, false, true, names);
         app.update();
         let world = app.world_mut();
@@ -691,17 +695,22 @@ fn a_wearable_mesh_named_like_a_bone_is_drawn_and_skinned() {
                 .asset_usage
                 .contains(RenderAssetUsages::RENDER_WORLD),
             "{} was never uploaded",
-            names[1]
+            names[2]
         );
 
-        let mut drawn =
-            world.query_filtered::<(&Mesh3d, &SkinnedMesh, Has<AnimationTarget>), With<MeshMaterial3d<SceneMaterial>>>();
+        let mut drawn = world.query_filtered::<
+            (&Mesh3d, &SkinnedMesh, &ChildOf, Has<AnimationTarget>),
+            With<MeshMaterial3d<SceneMaterial>>,
+        >();
         let [body_hips, hat_hips] = [body, hat].map(|handle| {
-            let (_, skin, animated) = drawn
+            let (_, skin, parent, animated) = drawn
                 .iter(world)
                 .find(|(mesh, ..)| mesh.0 == handle)
-                .unwrap();
+                .expect("the mesh and its scene material survive armature cleanup");
             assert!(!animated);
+            let parent_of = |entity| world.get::<ChildOf>(entity).unwrap().parent();
+            assert_eq!(parent_of(parent.parent()), parent_of(skin.joints[0]));
+            assert_eq!(parent_of(skin.joints[1]), skin.joints[0]);
             skin.joints[0]
         });
         assert_eq!(hat_hips, body_hips);
