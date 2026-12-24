@@ -450,7 +450,8 @@ pub async fn checks(
 
 /// The price side (what a bid sends, what an order receives) is one asset
 /// in the chain's MANA or USD-pegged MANA: LAND and every secondary sale
-/// settle in MANA.
+/// settle in MANA. Accepting a bid is stricter: `mana::actions` refuses one
+/// in dollars before this check.
 pub fn paid_in_mana(trade: &TradeIn, chain: &Chain) -> bool {
     let price = if trade.trade_type == "bid" {
         &trade.sent

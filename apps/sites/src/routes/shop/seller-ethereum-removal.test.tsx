@@ -154,6 +154,8 @@ describe("when an email account takes its listing on Ethereum down from its own 
     expect(dialog.queryByText(RATE)).toBeNull();
     fireEvent.click(dialog.getAllByRole("radio")[1]!);
     expect(await dialog.findByText(RATE)).toBeInTheDocument();
+    // Its row in the list, and the item's card.
+    expect(dialog.getAllByText("$12.50")).toHaveLength(2);
     expect(handed()!.action.args.trade.signature).toBe(inDollars.signature);
     fireEvent.click(dialog.getAllByRole("radio")[0]!);
     await waitFor(() => expect(handed()!.action.args.trade.signature).toBe(inMana.signature));
@@ -167,6 +169,15 @@ describe("when an email account takes its listing on Ethereum down from its own 
     const wallet = account();
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet, { price: MANA(13) })), await trade(wallet)]);
     expect(await blocked()).toHaveTextContent(text);
+    expect(within(await blocked()).getByText("Price unavailable")).toBeInTheDocument();
+    expect(handed()).toBeUndefined();
+  });
+
+  it("should show no price when its list can't be read", async () => {
+    const wallet = account();
+    const list: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ status: 503, body: { error: "down" } }) };
+    mount(wallet, [nfts(parcel(wallet)), list, reads(await signedListing(wallet))]);
+    expect(await blocked()).toHaveTextContent("We couldn't verify your active listings.");
     expect(within(await blocked()).getByText("Price unavailable")).toBeInTheDocument();
     expect(handed()).toBeUndefined();
   });

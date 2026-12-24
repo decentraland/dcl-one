@@ -17,7 +17,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptBid, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
+import { acceptablePrice, acceptBid, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { resetSentForTests } from "@shop/market/lib/sent";
@@ -338,6 +338,24 @@ describe("bids are MANA only", () => {
       expect(await open()).toBe(manaFromWhole(7));
     } finally {
       resetCancelledOffersForTests();
+      setShopClient(null);
+    }
+  });
+
+  it("reads a stored bid's dollars as dollars, never as MANA to accept", () => {
+    const bid = { price: (5n * 10n ** 18n).toString() };
+    expect([bidPrice(bid), bidUsd(bid), acceptablePrice(bid)]).toEqual([manaFromWhole(5), null, manaFromWhole(5)]);
+    expect([bidPrice, bidUsd, acceptablePrice].map((read) => read({ ...bid, priceInUsd: true }))).toEqual([null, 5n * 10n ** 18n, null]);
+  });
+
+  it("leaves out a stored one priced in dollars, which this Shop doesn't accept", async () => {
+    const wallet = fakeWallet().address.toLowerCase();
+    const bids = [mine("a", 5, { priceInUsd: true })(wallet), mine("b", 7)(wallet)];
+    const { setShopClient } = await import("@play/shop/api");
+    setShopClient({ market: { bids: async () => ({ ok: true, data: { results: bids, total: 2 } }) } } as never);
+    try {
+      expect(await readOpenOffers({ account: wallet, chainId: CHAIN.POLYGON, spender: MARKET })).toBe(manaFromWhole(7));
+    } finally {
       setShopClient(null);
     }
   });

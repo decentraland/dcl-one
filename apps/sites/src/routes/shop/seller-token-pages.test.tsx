@@ -15,6 +15,7 @@ import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { TRADE_ASSET, createManaListing, createUsdPeggedListing, ensureApproval, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
+import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
 import { fakeChain, fakeWallet, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { markListingCancelled } from "@/features/shop/market/lib/dead-listings";
@@ -229,6 +230,30 @@ describe("List a token for sale: a resale, MANA only", () => {
     fireEvent.change(dialog().getByLabelText("Expiration date"), { target: { value: "2020-01-01" } });
     expect(dialog().getByText("Choose a date after today.")).toBeInTheDocument();
     expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("stays on sale through the whole day chosen, the one its review names, and can't end today", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish(posted)] });
+    await price("2");
+    const pick = (days: number) => {
+      const day = new Date();
+      day.setDate(day.getDate() + days);
+      day.setHours(23, 59, 59, 0);
+      fireEvent.change(dialog().getByLabelText("Expiration date"), { target: { value: dateInputValue(day.getTime()) } });
+      return day;
+    };
+    pick(0);
+    expect(dialog().getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
+    const last = pick(1);
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const confirm = within(await screen.findByTestId("shop-sell-confirm"));
+    expect(confirm.getByTestId("shop-sell-until")).toHaveTextContent(last.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }));
+    fireEvent.click(confirm.getByRole("button", { name: "Sell for 2 MANA" }));
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+    expect(posted[0]).toMatchObject({ checks: { expiration: last.getTime() } });
   });
 
   const jacket = (wallet: ReturnType<typeof fakeWallet>, tradeId: string | null = "old-1") => {

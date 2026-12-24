@@ -58,7 +58,7 @@ import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, tradePrice } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
-import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
@@ -359,7 +359,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const expiresAtMs = dateInputMs(expiresAt);
   /** Whether the listing's date is still ahead, in the whole seconds the Marketplace holds. */
   const dateOpen = () => dateAhead(expiresAtMs, now());
-  const invalidDate = !Number.isFinite(expiresAtMs) || !dateOpen();
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const ready = book.isSuccess && !preparing && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
