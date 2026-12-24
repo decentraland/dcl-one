@@ -1111,18 +1111,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       return
     }
     const url = webNameUrl(name)
+    // It opens after the NAME's checks, with no click behind it, so it offers no "Don't show this again".
     const choice = await askShop(
       'You will be redirected to the web Shop',
-      <>
-        Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
-        <br />
-        <span className={styles.link}>{url.split('?')[0]}</span>
-      </>,
+      'Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.',
       [
         { id: 'cancel', label: 'CANCEL' },
         { id: 'check', label: 'CHECK EARLIER REQUEST' },
         { id: 'confirm', label: 'CONTINUE' }
-      ]
+      ],
+      { link: url.split('?')[0] }
     )
     if (choice === 'check') void purchase.buyName(name, 'live', input, { operation: earlier })
     else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
