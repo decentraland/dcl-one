@@ -7,18 +7,19 @@ use axum::Json;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Uri};
 use chrono::NaiveDateTime;
-use futures::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 use sqlx::Row;
 
 use crate::auth::is_eth_address;
 use crate::comms::world_identity::WorldName;
+use crate::policy::{Policy, issued_by_holder};
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::SignedPath;
 
 use super::SharedState;
 use super::auth::{map_auth_error_api, require_verified};
 use super::http::ApiError;
+use super::owners::Unresolved;
 use super::quota;
 
 #[derive(Debug, Serialize)]
@@ -41,20 +42,29 @@ pub struct ContributableDomains {
     pub count: usize,
 }
 
-/// The worlds of one list whose holder is read at a time.
-const HOLDER_READS: usize = 8;
-
-/// Whether the grants of `domain` still apply (`Policy::grants_stand`); 503 while the
-/// holder is unknown, as in the permission routes.
-async fn grants_stand(state: &SharedState, domain: &ContributorDomain) -> Result<bool, ApiError> {
-    let Ok(world) = WorldName::parse(&domain.name) else {
-        return Ok(true);
-    };
-    let stored = domain.owner.as_deref();
-    Ok(state
-        .policy
-        .grants_stand(None, &world, stored, false)
-        .await?)
+/// Leaves out the worlds whose grants ended (`Policy::grants_stand`). The list grants
+/// nothing, so a world whose holder is unknown stays in it.
+async fn leave_out_ended_grants(policy: &Policy, domains: &mut Vec<ContributorDomain>) {
+    let worlds: Vec<WorldName> = domains
+        .iter()
+        .filter(|domain| domain.owner.is_some())
+        .filter_map(|domain| WorldName::parse(&domain.name).ok())
+        .collect();
+    let mut holders = policy.shown_owners(&worlds).await;
+    let mut unresolved = Unresolved::of("wallet contribute");
+    domains.retain(|domain| {
+        let (Some(issuer), Ok(world)) = (&domain.owner, WorldName::parse(&domain.name)) else {
+            return true;
+        };
+        match holders.remove(world.key()) {
+            Some(Ok(holder)) => issued_by_holder(issuer, holder.as_ref()),
+            Some(Err(error)) => {
+                unresolved.add(&world, error);
+                true
+            }
+            None => true,
+        }
+    });
 }
 
 /// GET /wallet/contribute
@@ -93,7 +103,7 @@ pub async fn get_contributable_domains(
     .bind(auth.signer.as_str())
     .fetch_all(&state.pool)
     .await?;
-    let granted: Vec<ContributorDomain> = rows
+    let mut domains: Vec<ContributorDomain> = rows
         .iter()
         .map(|r| ContributorDomain {
             name: r.get("name"),
@@ -103,16 +113,7 @@ pub async fn get_contributable_domains(
             parcel_count: r.get("parcel_count"),
         })
         .collect();
-    let state = &state;
-    let domains: Vec<ContributorDomain> = futures::stream::iter(granted)
-        .map(|domain| async move {
-            let stand = grants_stand(state, &domain).await?;
-            Ok::<_, ApiError>(stand.then_some(domain))
-        })
-        .buffered(HOLDER_READS)
-        .try_filter_map(|domain| async move { Ok(domain) })
-        .try_collect()
-        .await?;
+    leave_out_ended_grants(&state.policy, &mut domains).await;
     Ok(Json(ContributableDomains {
         count: domains.len(),
         domains,

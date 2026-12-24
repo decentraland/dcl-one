@@ -429,8 +429,8 @@ Both select the worlds where the signer holds a grant, with `user_permissions` s
 `size` the deployed size as text, and `parcelCount` 0 when any grant is world-wide, else the smallest grant.
 dcl-one restricts `permission IN ('deployment','streaming')`, the only two types the table holds in either
 tree, and orders by name (upstream: group order). `owner` is `null` for worlds with no stored owner.
-A world whose NAME moved to another holder is left out until that holder grants again, and an unknown holder
-is a 503 (worlds-compatibility.md, "Grants end with the owner"); upstream lists the old grants.
+A world whose NAME moved to another holder is left out until that holder grants again, and a world whose holder
+is unknown stays (worlds-compatibility.md, "Grants end with the owner"); upstream lists the old grants.
 
 ---
 
