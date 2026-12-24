@@ -79,7 +79,7 @@ type Phase =
   /** The relay sent nothing: the owner may send it and pay the fee. */
   | { kind: "pays"; replacement?: CancellationAttempt }
   | { kind: "pending"; txHash: string; repeated?: boolean; attempt?: string }
-  | { kind: "unknown"; wait?: string }
+  | { kind: "unknown"; wait?: string; relayed: boolean }
   | { kind: "error"; message: ReactNode; retry: boolean; repeated?: boolean }
   | { kind: "done"; txHash: string; remaining: SellerOrder[] | null };
 
@@ -101,7 +101,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
   );
   if (error instanceof RemovalCheckFailed) return { kind: "error", retry: true, message: stillOnSale };
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, relayed: error.relayed };
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: <>Removing listings from this account isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
@@ -333,13 +333,15 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       View transaction
     </DialogLinkButton>
   ) : null;
+  // The step whose answer was lost went through the relay: the wallet's activity doesn't show it.
+  const viaRelay = relaysOnly || (phase.kind === "unknown" && phase.relayed);
   const title: Record<Phase["kind"], string> = {
     review: "Remove listing",
     inactive: "Remove listing",
     working: "Remove listing",
     pays: "Remove listing",
     pending: "Still confirming",
-    unknown: relaysOnly ? "Check your listing" : "Check your wallet",
+    unknown: viaRelay ? "Check your listing" : "Check your wallet",
     error: "Oops! Something went wrong",
     done: "Listing removed!",
   };
@@ -348,7 +350,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const status: Partial<Record<Phase["kind"], string>> = {
     working,
     pending: `${network} hasn't confirmed the cancellation yet.`,
-    unknown: relaysOnly ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
+    unknown: viaRelay ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
   const asset = <TokenAsset token={token} price={!token.isOnSale || recovery || held?.removed || phase.kind === "inactive" ? null : multiple ? signedPrice : priced} />;
@@ -452,15 +454,15 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
           wait={phase.wait}
           testId="shop-remove-unknown"
           text={
-            relaysOnly ? (
-              // An email account has no wallet activity to check: My items shows whether it is still for sale.
+            viaRelay ? (
+              // No wallet shows a step the relay had: My items shows whether it is still for sale.
               <>We couldn&apos;t tell whether the listing of {named} was taken down. Check My items before you try again.</>
             ) : (
               <>We couldn&apos;t tell whether the cancellation of {named} went out. Check your wallet&apos;s activity before you try again.</>
             )
           }
         >
-          {relaysOnly ? (
+          {viaRelay ? (
             <DialogCtas stack>
               <DialogButton variant="secondary" onClick={onClose}>
                 Close

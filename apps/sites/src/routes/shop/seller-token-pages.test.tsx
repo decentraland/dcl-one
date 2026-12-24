@@ -1216,7 +1216,7 @@ describe("Remove from sale", () => {
     ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
     ["a refusal that reads as the owner's", () => new Response(JSON.stringify({ ok: false, message: "User rejected the request.", error: "relay_unknown" }), { status: 503 })],
     ["a refusal that doesn't say that nothing was sent", () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_unknown" }), { status: 503 })],
-  ])("after %s from the relay it can't tell whether the cancellation went out: nothing more to press than Close", async (_what, answer) => {
+  ])("after %s from the relay it can't tell whether the listing was taken down, and offers My items, never a retry", async (_what, answer) => {
     const wallet = fakeWallet();
     const routes = await listing(wallet);
     relayOk = false;
@@ -1224,7 +1224,9 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await remove();
     const unknown = await screen.findByTestId("shop-remove-unknown");
-    expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    expect(unknown).toHaveTextContent("We couldn't tell whether the listing of Neon Jacket was taken down. Check My items before you try again.");
+    expect(screen.getByRole("dialog", { name: /^Check your listing/ })).toBeInTheDocument();
+    expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close", "Go to my items"]);
     expect(wallet.sent).toHaveLength(0);
   });
 
@@ -1498,7 +1500,7 @@ describe("Remove from sale", () => {
     await remove();
     const unknown = await screen.findByTestId("shop-remove-unknown");
     expect(unknown).toHaveTextContent("Too many fee-free requests");
-    expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close", "Go to my items"]);
     expect(wallet.sent).toHaveLength(0);
   });
 
@@ -1978,6 +1980,8 @@ describe("Remove from sale", () => {
     wallet.failNext("eth_sendTransaction", answer);
     await remove();
     expect(await screen.findByTestId("shop-remove-unknown")).toHaveTextContent("We couldn't tell whether the cancellation of Cyber Boots went out.");
+    expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
+    expect(within(screen.getByTestId("shop-remove-unknown")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
     expect(dialog().queryByRole("button", { name: /try again|remove/i })).toBeNull();
     cleanup();
     mountShop({ path: page("105313"), who: "web3", wallet, routes });
