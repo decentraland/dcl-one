@@ -160,7 +160,8 @@ grant and the role end in one transaction under the room lock, and the raised
 edit revision refuses an admission that read the grant before it ended. The role
 stays for a wallet that manages the scene without the grant, and for one whose
 role was given by hand by another wallet that still manages the scene. Each role
-records that wallet; one without a recorded granter ends with the grant.
+records that wallet; one without a recorded granter ends with the grant. An
+authority that cannot be read, a lease document included, refuses the removal.
 
 A legacy webhook without room SID does not acquire incarnation authority from
 whichever room happens to exist now. It may reuse an already established exact

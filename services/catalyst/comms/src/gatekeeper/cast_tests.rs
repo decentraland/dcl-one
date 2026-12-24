@@ -4710,6 +4710,64 @@ async fn a_removed_scene_admin_with_a_lease_keeps_presenting() {
     lease_server.abort();
 }
 
+/// Two replicas of a scene on whose parcel `holder` has a lease: the first reads
+/// the lease document, the second cannot.
+async fn lease_replicas(
+    pool: &PgPool,
+    scene: &Scene,
+    room: &ResolvedRoom,
+    holder: &str,
+) -> ([Harness; 2], tokio::task::JoinHandle<()>) {
+    let (url, server) = lease_document(&address_of(holder), &scene.parcel).await;
+    let replica = async |url: String| {
+        let policy = actor_policy(pool, &[]);
+        let tune = |state: &mut CommsState| {
+            state.policy = Arc::new(policy);
+            state.settings.lease_authorizations_url = Some(url);
+        };
+        let (pool, room) = (pool.clone(), Some(room.clone()));
+        harness_tuned(pool, room, StubPolicy::default(), None, tune).await
+    };
+    let unread = "http://127.0.0.1:9/authorizations.json".to_owned();
+    ([replica(url).await, replica(unread).await], server)
+}
+
+/// The leases say whether the admin, or whoever gave the role by hand, still
+/// manages the scene. While they cannot be read the removal is refused and
+/// changes nothing. A holder without a grant promotes as before.
+#[tokio::test]
+async fn unread_leases_refuse_the_removal_of_an_admin_who_presents() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let (holder, invited) = (random_key(), random_key());
+    let ([h, unread], lease_server) = lease_replicas(&pool, &scene, &room, &holder).await;
+    let room = &scene.room;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let promote = async |by: &str, who: &str| {
+        let path = format!("/cast/presenters/{}", address_of(who));
+        let (status, body) = h.signed(by, "PUT", &path, &signed, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let removal = async |h: &Harness, admin: &str| {
+        let body = json!({"admin": address_of(admin)});
+        h.signed(KEY, "DELETE", "/scene-admin", &signed, Some(body))
+            .await
+            .0
+    };
+    let mut answers = Vec::new();
+    for admin in [&holder, &invited] {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+        promote(&holder, admin).await;
+        answers.push(removal(&unread, admin).await);
+        answers.push(removal(&h, admin).await);
+        assert!(presents(&h, room, admin).await, "{}", address_of(admin));
+    }
+    let (refused, removed) = (StatusCode::SERVICE_UNAVAILABLE, StatusCode::NO_CONTENT);
+    assert_eq!(answers, [refused, removed, refused, removed]);
+    lease_server.abort();
+}
+
 /// LiveKit answers a delete only when the ingress worker stopped the push,
 /// which can take five seconds. The request that revokes does not wait for
 /// it: the cleanup runs in a task of its own. The publishers leave and the

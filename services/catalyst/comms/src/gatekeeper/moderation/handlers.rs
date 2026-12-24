@@ -272,7 +272,7 @@ async fn manages(
     place: &PlaceLookup<'_>,
     wallet: &Address,
 ) -> Result<bool, ApiError> {
-    match scene::scene_manager_decision(state, place, wallet).await {
+    match scene::strict_scene_manager_decision(state, place, wallet).await {
         crate::PermissionDecision::Allowed => Ok(true),
         crate::PermissionDecision::Refused(
             crate::AuthorityNotEstablished::RefusedLacksAuthority { .. },
