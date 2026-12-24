@@ -118,8 +118,8 @@ describe('ItemListRow', () => {
       rarity: undefined,
       data: { representations: [] }
     })
-    expect(screen.getByTestId('item-row-body-shape')).toHaveTextContent('—')
-    expect(screen.getByTestId('item-row-category')).toHaveTextContent('—')
+    expect(screen.getByTestId('item-row-body-shape')).toHaveTextContent('-')
+    expect(screen.getByTestId('item-row-category')).toHaveTextContent('-')
     expect(screen.getByTestId('item-row-rarity')).toBeEmptyDOMElement()
   })
 
@@ -143,7 +143,7 @@ describe('ItemListRow', () => {
 
   it('shows a dash for a wearable in a list with emotes', () => {
     renderRow({}, true)
-    expect(screen.getByTestId('item-row-play-mode')).toHaveTextContent('—')
+    expect(screen.getByTestId('item-row-play-mode')).toHaveTextContent('-')
   })
 
   it('has no price or sales cells while the collection has not been published', () => {
@@ -203,7 +203,7 @@ describe('ItemListRow', () => {
 
   it('shows a dash and offers to put on sale an item that is not on sale', () => {
     renderRow({ tokenId: '3' }, { withMarket: true, listing: null, canSell: true, onPutOnSale: vi.fn() })
-    expect(screen.getByTestId('item-row-price')).toHaveTextContent('—')
+    expect(screen.getByTestId('item-row-price')).toHaveTextContent('-')
     expect(screen.getByTestId('item-row-sales')).toHaveTextContent('0/100')
     expect(screen.getByRole('button', { name: /put on sale/i })).toBeEnabled()
   })
@@ -211,7 +211,7 @@ describe('ItemListRow', () => {
   it('shows no put on sale action to a viewer who may not sell', () => {
     renderRow({ tokenId: '3' }, { withMarket: true, listing: null, canSell: true })
     expect(screen.queryByRole('button', { name: /put on sale/i })).not.toBeInTheDocument()
-    expect(screen.getByTestId('item-row-sale-status')).toHaveTextContent('—')
+    expect(screen.getByTestId('item-row-sale-status')).toHaveTextContent('-')
     expect(screen.getByTestId('item-row-sale-status')).toHaveAttribute('data-empty')
   })
 
@@ -222,7 +222,7 @@ describe('ItemListRow', () => {
 
   it('shows every unit minted and a sold-out status for a sold-out item', () => {
     renderRow({ tokenId: '3', totalSupply: 100 }, { withMarket: true, listing: null })
-    expect(screen.getByTestId('item-row-price')).toHaveTextContent('—')
+    expect(screen.getByTestId('item-row-price')).toHaveTextContent('-')
     expect(screen.getByTestId('item-row-sales')).toHaveTextContent('100/100')
     expect(screen.getByTestId('item-row-sale-status')).toHaveTextContent(/sold out/i)
     expect(screen.getByTestId('item-row-sale-status')).not.toHaveAttribute('data-empty')

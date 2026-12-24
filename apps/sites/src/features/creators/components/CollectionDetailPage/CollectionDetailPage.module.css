@@ -1,19 +1,28 @@
 .page {
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: var(--dcl-space-24);
+  /* One screen under the shell's padding, so an empty state grows to fill it. */
+  min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h) - 2 * var(--page-pad-y));
+}
 
-  @media (max-width: 768px) {
-    gap: 24px;
-    padding-top: 12px;
-  }
+.fill {
+  flex: 1;
 }
 
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 32px;
+  gap: var(--dcl-space-16);
+  min-height: 40px;
+  /* Figma leaves 48px between the header and the toolbar, 24px between the toolbar and the table. */
+  margin-bottom: var(--dcl-space-24);
+
+  @media (max-width: 768px) {
+    min-height: 44px;
+    margin-bottom: 0;
+  }
 }
 
 .headerLeft {
@@ -30,9 +39,8 @@
   flex: none;
   width: 32px;
   height: 32px;
-  padding-right: 8px;
   border: 0;
-  border-radius: var(--radius-pill);
+  border-radius: var(--dcl-radius-sm);
   background: none;
   color: var(--dcl-neutrals-white);
 
@@ -62,17 +70,17 @@
 
 .title {
   min-width: 0;
-  font-size: 32px;
+  font-size: var(--dcl-font-size-heading-1);
   font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: 0.46px;
-  color: var(--dcl-neutrals-white);
+  line-height: 1.25;
+  color: var(--dcl-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 
   @media (max-width: 768px) {
-    font-size: 20px;
+    font-size: var(--dcl-font-size-heading-4);
+    font-weight: 600;
   }
 }
 
@@ -114,7 +122,7 @@
 .headerActions {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--dcl-space-12);
 
   /* Preview and publish are desktop-only; the ⋯ menu beside them stays on every screen. A tooltip wraps its trigger. */
   @media (max-width: 900px) {
@@ -130,7 +138,7 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: var(--dcl-space-16);
 }
 
 .subActions {
@@ -146,7 +154,7 @@
 .filterChips {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--dcl-space-8);
   min-width: 0;
 
   @media (max-width: 768px) {
@@ -158,40 +166,6 @@
     &::-webkit-scrollbar {
       display: none;
     }
-  }
-}
-
-.filterChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--dcl-transparencies-white-10);
-  color: var(--dcl-neutrals-snow);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  white-space: nowrap;
-  transition:
-    background 0.15s ease,
-    color 0.15s ease;
-
-  & svg {
-    width: 20px;
-    height: 20px;
-  }
-
-  &:hover {
-    background: var(--color-glass-hover);
-  }
-  &[data-active] {
-    background: var(--dcl-neutrals-snow);
-    color: var(--dcl-neutrals-shadow);
   }
 }
 
@@ -210,26 +184,40 @@
     & > [data-with-status] {
       min-width: 1200px;
     }
+    /* A discounted price holds the tag, the new price and the old one; the floors grow by what it takes. */
+    &:has([data-discounted]) > * {
+      --price-min: 168px;
+
+      min-width: 1160px;
+
+      &[data-with-play-mode] {
+        min-width: 1250px;
+      }
+      &[data-with-status] {
+        min-width: 1310px;
+      }
+      &[data-with-play-mode][data-with-status] {
+        min-width: 1400px;
+      }
+    }
   }
 }
 
 .listHeader {
-  padding: 12px 24px 12px 12px;
+  min-height: 39px;
+  padding: var(--dcl-space-12) var(--dcl-space-16);
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-60);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.57;
-  color: var(--dcl-neutrals-snow);
+  background: var(--dcl-neutrals-shadow);
+  color: var(--dcl-text-secondary);
 
   & > span:first-of-type {
     grid-column: span 2;
-    font-weight: 700;
-    font-size: 16px;
-    text-align: left;
   }
   & > span {
-    text-align: center;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   @media (max-width: 900px) {
@@ -243,12 +231,32 @@
   }
 }
 
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+  margin-top: var(--dcl-space-8);
+}
+
+.pager {
+  @media (max-width: 768px) {
+    min-width: max-content;
+  }
+}
+
+.showing {
+  min-width: 0;
+  color: var(--dcl-text-secondary);
+}
+
 .dropzone {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
+  flex: 1;
   min-height: 500px;
   padding: 48px 24px;
   border: 2px dashed var(--color-glass-line);
@@ -356,7 +364,7 @@
 .skeletonTitle {
   width: 320px;
   max-width: 100%;
-  height: 46px;
+  height: 40px;
   border-radius: var(--dcl-radius-md);
 
   @media (max-width: 768px) {
@@ -367,14 +375,14 @@
 
 .skeletonButton {
   width: 180px;
-  height: 46px;
+  height: 40px;
   border-radius: var(--dcl-radius-md);
 
   &[data-compact] {
     width: 150px;
   }
   &[data-icon] {
-    width: 46px;
+    width: 40px;
   }
 }
 
@@ -382,10 +390,14 @@
   width: 120px;
   height: 40px;
   border-radius: var(--radius-pill);
+
+  @media (max-width: 768px) {
+    height: 48px;
+  }
 }
 
 .skeletonListHeader {
-  height: 49px;
+  height: 39px;
   border-radius: var(--dcl-radius-md);
 
   @media (max-width: 768px) {
@@ -394,11 +406,11 @@
 }
 
 .skeletonRow {
-  height: 98px;
+  height: 84px;
   border-radius: var(--dcl-radius-md);
 
   @media (max-width: 768px) {
-    height: 74px;
+    height: 100px;
   }
 }
 

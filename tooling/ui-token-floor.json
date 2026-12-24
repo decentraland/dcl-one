@@ -327,10 +327,6 @@
     "primitives": 0,
     "tokens": 6
   },
-  "apps/sites/src/features/creators/components/RarityPill/RarityPill.module.css": {
-    "primitives": 0,
-    "tokens": 3
-  },
   "apps/sites/src/features/creators/components/RequiredPermissions/RequiredPermissions.module.css": {
     "primitives": 0,
     "tokens": 7

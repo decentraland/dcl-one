@@ -37,6 +37,8 @@ const STORIES: Record<CreatorsPage, string> = {
 
 // Pages that take the whole viewport, without the site's top bar and footer.
 const FULLSCREEN: readonly CreatorsPage[] = ['editor', 'livePreview']
+// Pages drawn over the collections background, with its two glows.
+const GLOW: readonly CreatorsPage[] = ['collections', 'collection']
 
 const Loading = () => (
   <div className={styles.loading} aria-busy="true">
@@ -78,8 +80,8 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   else if (gated) content = <NotFoundPage />
   else content = <Page />
 
-  const body = (
-    <div className={`${styles.root} ${sectionField}`} data-creators data-fullscreen={fullscreen || undefined}>
+  const frame = (
+    <>
       {!fullscreen && <SubNav />}
       <TranslationProvider
         locale={locale}
@@ -96,6 +98,12 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
         </main>
         <Toasts />
       </TranslationProvider>
+    </>
+  )
+
+  const body = (
+    <div className={`${styles.root} ${sectionField}`} data-creators data-fullscreen={fullscreen || undefined}>
+      {GLOW.includes(page) ? <div className={styles.glow}>{frame}</div> : frame}
     </div>
   )
 

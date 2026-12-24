@@ -27,7 +27,7 @@ describe('ItemSaleStatus', () => {
   it('shows a dash instead of the CTA to a viewer who may not sell', () => {
     renderStatus({ sales: { minted: 3, maxSupply: 100 }, listing: null, canSell: true })
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
-    expect(screen.getByTestId('item-sale-status')).toHaveTextContent('—')
+    expect(screen.getByTestId('item-sale-status')).toHaveTextContent('-')
   })
 
   it('disables putting an item on sale until the collection is approved for the first time', () => {

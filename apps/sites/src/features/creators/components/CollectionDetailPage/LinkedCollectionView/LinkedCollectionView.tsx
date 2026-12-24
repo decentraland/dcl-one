@@ -58,7 +58,7 @@ import {
   useItemCurations,
   useLinkedCollectionItems
 } from '../../../hooks/useLinkedCollection'
-import { useMediaQuery } from '@dcl/one-ui'
+import { Button as LibraryButton, Chip, Pager, useMediaQuery } from '@dcl/one-ui'
 import { useBeforeUnloadGuard } from '../../../hooks/useBeforeUnloadGuard'
 import { useSaveItem } from '../../../hooks/useSaveItem'
 import { useRefusalText } from '../../../hooks/useRefusalText'
@@ -78,7 +78,6 @@ import {
   EditIcon,
   ReportProblemOutlinedIcon as WarningIcon
 } from '../../Icons'
-import { Pagination } from '../../Pagination'
 import { Tooltip } from '../../Tooltip'
 import addItemsArt from '../../../assets/add-items.png'
 import { AddItemsModal } from '../AddItemsModal'
@@ -126,6 +125,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
   const [searchParams, setSearchParams] = useSearchParams()
   const filter = parseLinkedItemFilter(searchParams.get('filter'))
   const compact = useMediaQuery(media.noActions)
+  const isPhone = useMediaQuery(media.maxWidth('mobile'))
   const filesInputRef = useRef<HTMLInputElement>(null)
 
   const itemsPage = useLinkedCollectionItems(address, collection, page, filter)
@@ -497,9 +497,8 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
               asChild
               testId="linked-publish-blocker"
             >
-              <Button
-                type="button"
-                variant="primary"
+              <LibraryButton
+                size="md"
                 data-desktop-only
                 data-testid="publish-linked-items"
                 aria-disabled={publishBlocker ? true : undefined}
@@ -513,7 +512,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                 }}
               >
                 {t(`linked_collection.publish_action.${publishAction ?? 'publish'}`, { count: selectedCount })}
-              </Button>
+              </LibraryButton>
             </Tooltip>
           )}
           <CollectionActionsMenu
@@ -588,16 +587,14 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
       <div className={detail.subHeader}>
         <div className={detail.filterChips} data-testid="linked-filters">
           {filters.map(value => (
-            <button
-              className={detail.filterChip}
+            <Chip
               key={value}
-              type="button"
-              data-active={filter === value || undefined}
+              variant="pill-text"
+              selected={filter === value}
               data-testid={`linked-filter-${value}`}
+              label={t(`linked_collection.filter.${value}`)}
               onClick={() => changeFilter(value)}
-            >
-              {t(`linked_collection.filter.${value}`)}
-            </button>
+            />
           ))}
         </div>
         <div className={detail.subActions}>
@@ -657,7 +654,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
           )}
         </section>
       ) : isEmpty ? (
-        <section className={shared.panel} data-testid="collection-no-items">
+        <section className={`${shared.panel} ${detail.fill}`} data-testid="collection-no-items">
           <h2 className={shared.panelTitle}>{t('linked_collection.no_results.title')}</h2>
           <p className={shared.panelText}>{t('linked_collection.no_results.description')}</p>
         </section>
@@ -764,7 +761,21 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                 total
               })}
             </span>
-            {pages > 1 && <Pagination page={page} pages={pages} onPageChange={onPageChange} />}
+            {pages > 1 && (
+              <Pager
+                variant="catalogue"
+                placement="footer"
+                layout={isPhone ? 'counter' : undefined}
+                className={detail.pager}
+                page={page - 1}
+                count={pages}
+                onChange={next => onPageChange(next + 1)}
+                label={t('pagination.label')}
+                previousLabel={t('pagination.previous')}
+                nextLabel={t('pagination.next')}
+                counterLabel={(current, count) => t('pagination.page_of', { page: current, count })}
+              />
+            )}
           </div>
         </>
       )}
