@@ -201,10 +201,6 @@ impl DecentralandAppConfig {
         };
         let hosted = ipfs::world_access::requires_admission(&map_realm_name(&config.boot_server()));
         let arguments = &mut config.arguments;
-        if arguments.launch.preview && hosted {
-            warn!("preview is off for hosted Worlds because they require an admission check");
-            arguments.launch.preview = false;
-        }
         // Web links can hide the HUD. Native test and unattended runs have no player to ask.
         let player = cfg!(target_arch = "wasm32")
             || (cfg!(feature = "react-hud-cef")
@@ -213,6 +209,10 @@ impl DecentralandAppConfig {
                 && !arguments.client.autopilot);
 
         config.boot_world = hosted && player;
+        if arguments.launch.preview && config.boot_world {
+            warn!("preview is off for hosted Worlds because they require an admission check");
+            arguments.launch.preview = false;
+        }
         config
     }
 
@@ -1414,16 +1414,22 @@ mod tests {
     #[test]
     fn hosted_worlds_keep_admission_when_preview_is_requested() {
         for (realm, preview) in [
-            ("club.dcl.eth", false),
+            ("club.dcl.eth", !cfg!(feature = "react-hud-cef")),
             (
                 "https://worlds-content-server.decentraland.zone/world/club.dcl.eth",
-                false,
+                !cfg!(feature = "react-hud-cef"),
             ),
             ("http://127.0.0.1:8000", true),
         ] {
             let arguments = hud_launch(&["--realm", realm, "--preview"]);
             let config = DecentralandAppConfig::new(AppConfig::default(), arguments, None);
             assert_eq!(config.arguments.launch.preview, preview, "{realm}");
+        }
+        for flag in ["--testing", "--autopilot"] {
+            let arguments = hud_launch(&["--realm", "club.dcl.eth", "--preview", flag]);
+            let config = DecentralandAppConfig::new(AppConfig::default(), arguments, None);
+            assert!(config.arguments.launch.preview, "{flag}");
+            assert!(!config.boot_world, "{flag}");
         }
     }
 

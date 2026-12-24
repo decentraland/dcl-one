@@ -1114,6 +1114,7 @@ pub fn change_realm(
                     .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
                 held: world_hold.is_some(),
             });
+            // A server hosts scenes without entering the World as a player.
             let world = world_access::world_name(&new_realm)
                 .filter(|_| !server_mode())
                 .zip(wallet.as_deref().filter(|w| w.address().is_some()).cloned());

@@ -97,14 +97,12 @@ pub(super) fn local_alias(realm: &str) -> Option<String> {
     let url = world_url(realm)?;
     let domain = base_domain::decentraland_domain(url.as_str())?;
     let service = base_domain::service(Service::WorldsServer);
+    let host = url.host_str()?.strip_suffix(domain)?.strip_suffix('.')?;
     // An HTTP spelling of a known alias can only select the configured HTTPS service.
     if !(url.scheme() == "https" || (url.scheme() == "http" && service.starts_with("https://")))
         || url.port().is_some()
         || base_domain::decentraland_domain(&service) != Some(domain)
-        || !matches!(
-            url.host_str()?.strip_suffix(domain)?,
-            "worlds-content-server." | "gateway."
-        )
+        || (host != Service::WorldsServer.composition().1 && host != "gateway")
     {
         return None;
     }
@@ -208,16 +206,22 @@ fn world_route(realm: &str, worlds: &str) -> Option<WorldRoute> {
     if !official {
         return None;
     }
-    // The gateway routes both the worlds and peer aliases to the root.
-    let path = ["/worlds", "/peer"]
+    // "worlds" is a root alias in infra/gateway/gateway.py, not a service.
+    let path = [Some("worlds"), Service::Catalyst.gateway_segment(true)]
         .into_iter()
-        .filter_map(|prefix| strip_route(path, prefix))
-        .find(|rest| rest.starts_with('/'))
+        .flatten()
+        .find_map(|segment| strip_gateway_segment(path, segment))
         .unwrap_or(path);
-    route(
-        strip_route(path, "/worlds-content-server").unwrap_or(path),
-        false,
-    )
+    let path = Service::WorldsServer
+        .gateway_segment(true)
+        .and_then(|segment| strip_gateway_segment(path, segment))
+        .unwrap_or(path);
+    route(path, false)
+}
+
+fn strip_gateway_segment<'a>(path: &'a str, segment: &str) -> Option<&'a str> {
+    let rest = strip_route(path.strip_prefix('/')?, segment)?;
+    rest.starts_with('/').then_some(rest)
 }
 
 /// The validated password of the world being entered, for its signed comms login; `None` on

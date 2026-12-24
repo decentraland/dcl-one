@@ -73,6 +73,7 @@ fn drive_phase(
     frame: Res<FrameCount>,
     wallet: Res<Wallet>,
     world_hold: Option<Res<WorldHold>>,
+    refusal: Option<Res<ipfs::BootWorldRefusal>>,
     realm: Res<CurrentRealm>,
     csv_failed: Option<Res<CsvFailed>>,
     arrivals: Res<Arrivals>,
@@ -93,6 +94,12 @@ fn drive_phase(
         .in_world();
     let next = match *phase {
         AutopilotPhase::Ending { .. } => None,
+        // A refused World link releases the player on main. Measuring that
+        // fallback would report a successful run on the wrong realm.
+        _ if refusal.is_some() => {
+            error!(target: LOG_TARGET, "World entry failed during an autopilot run");
+            Some(AutopilotPhase::Ending { exit_code: 1 })
+        }
         // the local guest is a guest account; scenes fetch without a prompt, so a person's
         // account must never stand in for it
         _ if signed_in && !wallet.is_guest_account() => {
@@ -449,6 +456,19 @@ mod tests {
             app.update();
         }
         assert_eq!(phase(&app), AutopilotPhase::Arriving);
+    }
+
+    #[test]
+    fn a_refused_world_link_never_measures_the_fallback_realm() {
+        let mut app = app(true, Duration::from_secs(1));
+        let player = spawn_player(&mut app);
+        app.update();
+        arrive(&mut app, player);
+        app.insert_resource(ipfs::BootWorldRefusal("entry refused".to_owned()));
+        app.update();
+        assert_eq!(phase(&app), AutopilotPhase::Ending { exit_code: 1 });
+        app.update();
+        assert_eq!(exits(&mut app), [AppExit::from_code(1)]);
     }
 
     #[test]
