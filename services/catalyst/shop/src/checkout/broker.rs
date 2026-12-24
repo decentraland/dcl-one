@@ -26,15 +26,21 @@ use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
 /// released hashes: if one mined successfully after all, that buy is
 /// recorded again (`sent`) and returned for the caller to settle, and
 /// nothing new is signed. One that reverted spent nothing, so it is bought
-/// again.
+/// again. `mined` is a released hash the caller already read as confirmed:
+/// it is recorded without another look, which a node behind could miss.
 pub(crate) async fn send_recorded_buy(
     state: &SharedState,
     signer: &DirectSigner,
     key: &str,
     claimed_at: NaiveDateTime,
+    mined: Option<String>,
     call: BrokerCall,
 ) -> Result<String, ApiError> {
-    let sent = match mined_released_tx(state, signer, key).await {
+    let released = match mined {
+        Some(tx) => Ok(Some((tx, ReceiptOutcome::Confirmed))),
+        None => mined_released_tx(state, signer, key).await,
+    };
+    let sent = match released {
         Ok(Some((mined, ReceiptOutcome::Confirmed))) => {
             restore_mined_buy(state, key, claimed_at, &mined)
                 .await

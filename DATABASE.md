@@ -16103,7 +16103,11 @@ Invariants:
   found the buy alive in between releases nothing.
 - A key belongs to the purchase it was first sent with (mode, registrar,
   NAME, buyer and beneficiary): the claim re-arms a row only for the same
-  one, and another purchase under the key is a 409.
+  one, and another purchase under the key is a 409, which names the recorded
+  transaction if there is one.
+- A buy is signed only after the registrar answered that the NAME is free
+  and no released hash read as confirmed. A released hash read as confirmed
+  is recorded again without another look.
 - The takeover of a `pending` claim with no recorded transaction compares
   `updated_at`, the claimant's own claim time, against the taking-over
   replica's clock; the claimant's record is fenced on that exact value, so

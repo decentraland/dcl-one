@@ -11,8 +11,6 @@
 use chrono::NaiveDateTime;
 use sqlx::PgPool;
 
-use crate::checkout::calls::PurchaseMode;
-
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Claim {
     pub claimed: bool,
@@ -148,27 +146,26 @@ pub async fn claim_broker_purchase(
     .await
 }
 
-/// The claim of a NAME registration whose transaction is already recorded
-/// under `key`, as [`claim_broker_purchase`] would answer it; only for the
-/// same name, buyer and beneficiary.
-pub async fn recorded_name_mint(
+/// The row under the claim's key when its transaction is already recorded,
+/// as [`claim_broker_purchase`] would answer it, without claiming anything.
+pub async fn recorded_broker_purchase(
     pool: &PgPool,
-    key: &str,
-    name: &str,
-    buyer_address: &str,
-    escrow_address: &str,
-) -> Result<Option<Claim>, sqlx::Error> {
+    claim: &BrokerPurchaseClaim<'_>,
+) -> Result<Option<BrokerClaim>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT false AS claimed, false AS rearmed, status, tx_hash \
+        "SELECT false AS claimed, false AS rearmed, status, tx_hash, \
+                (mode, collection, item_id, token_id, buyer_address, escrow_address) \
+                IS NOT DISTINCT FROM ($2, $3, $4, $5, $6, $7) AS same_purchase \
          FROM shop.broker_purchases \
-         WHERE idempotency_key = $1 AND mode = $2 AND item_id = $3 AND buyer_address = $4 \
-           AND escrow_address = $5 AND tx_hash IS NOT NULL",
+         WHERE idempotency_key = $1 AND tx_hash IS NOT NULL",
     )
-    .bind(key)
-    .bind(PurchaseMode::NameMint.as_str())
-    .bind(name)
-    .bind(buyer_address)
-    .bind(escrow_address)
+    .bind(claim.key)
+    .bind(claim.mode)
+    .bind(claim.collection)
+    .bind(claim.item_id)
+    .bind(claim.token_id)
+    .bind(claim.buyer_address)
+    .bind(claim.escrow_address)
     .fetch_optional(pool)
     .await
 }
