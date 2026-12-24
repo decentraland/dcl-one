@@ -24,6 +24,7 @@ pub fn switch_distance(projected: f32, cutoff: f32) -> f32 {
 }
 
 /// A reversal can cross either edge of a switch's hysteresis band.
+/// Trees pass `None` to keep the margin multiplication out of the per-instance loop.
 /// Callers apply their own rounding allowance or cell tolerance to the gap.
 pub fn nearest_boundary(
     distance: f32,

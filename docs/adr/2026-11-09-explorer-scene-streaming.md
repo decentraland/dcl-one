@@ -337,9 +337,11 @@ the same kind.
 
 ### What a loading scene shows
 
-A loading scene raises no walls. It is parked below the world until it is ready and shows
-nothing of its own; its stand-in covers its parcels instead: the near LOD where one is
-shown, else the far LOD, else the imposter tile of its parcels, else nothing. The scene is
+A loading scene raises no walls. It is parked below the world until it is ready.
+The camera selects between the original models and the reduced mesh when both are
+ready and cover the same parcels. The originals stay visible when the reduced mesh
+would leave gaps. If only one level is ready, it draws alone. Otherwise an imposter
+tile covers the parcels where one is available. The scene is
 raised at its fifth tick, and its stand-in stays over it until the live scene's content is on
 screen (`RendererSceneContext::content_shown`): the two overlap for those frames rather than
 swapping in one. The walls' material, shader and systems are

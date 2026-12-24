@@ -478,7 +478,8 @@ pub enum Visuals {
     Loading,
     Shown,
     /// No drawable mesh, including completed containers without a scene material.
-    /// Not tried again while the scene stays within the keep ring.
+    /// A far LOD can retry in place after a service outage. Otherwise the
+    /// stand-in must leave its band and return before it tries again.
     Nothing,
 }
 
