@@ -9,15 +9,13 @@ import { GLIDER_LOOPS } from '../src/glider-sound'
 import { main } from '../src/index'
 import { DT } from './player'
 
-// The scene itself (src/index.ts) over ticks of 1/60 s, with the engine's side played here: it applies the velocity the
-// scene replied, over ground at height 0, plays the published clip and reports both, with whether the avatar is hidden.
 const player = engine.PlayerEntity
 const position = { x: 8, y: 0, z: 8 }
 let velocity = { x: 0, y: 0, z: 0 }
 let playing: AvatarAnimationState | undefined
 let presses = 0
 
-// `move`: the velocity of a move the engine makes itself, which it reports with no requested velocity.
+// `move`: the velocity of a move that the engine makes itself, not one that the scene requested.
 async function tick(hidden: boolean, move?: { x: number; y: number; z: number }): Promise<string[]> {
   const applied = move ?? velocity
   position.x += applied.x * DT
@@ -29,7 +27,7 @@ async function tick(hidden: boolean, move?: { x: number; y: number; z: number })
     activeAnimationState: playing, controlled: true, hidden, externalVelocity: undefined,
     activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined,
   })
-  // the casts find nothing: over open air, and the scene counts height 0 as ground
+  // no cast hits anything: the scene counts height 0 as ground
   for (const [entity] of engine.getEntitiesWith(Raycast)) {
     RaycastResult.createOrReplace(entity, { hits: [], globalOrigin: undefined, direction: undefined, tickNumber: 0 })
   }
@@ -70,7 +68,7 @@ test("the scene's sounds and the glider's loops stop on the ticks the engine rep
   assert.ok((await ticks(60, false, jog)).length > 0, 'steps once it shows again')
   await ticks(60, false)
 
-  // the engine places the avatar high in the air; an air jump, then the key held: the glider opens
+  // the engine places the avatar high in the air, then an air jump and a held jump key open the glider
   position.y = 50
   await tick(false, { x: 0, y: 0, z: 0 })
   await ticks(30, false)

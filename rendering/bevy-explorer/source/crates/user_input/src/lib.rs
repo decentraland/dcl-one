@@ -73,11 +73,8 @@ fn require_camera_state(app: &mut App) {
         .register_required_components::<PrimaryCamera, camera_collision::CameraCollisionState>();
 }
 
-/// Whether the primary player's avatar is hidden from the player: out of the world
-/// ([`OutOfWorld`]), or in a scene's avatar modifier area that hides avatars and does not exclude
-/// the player ([`PlayerModifiers::hide`]). The player's visibility and the movement info the
-/// scenes read (`hidden`) both take it. [`HidePlayerAvatar`] is not part of it: that debug view
-/// changes only what is drawn, so the scenes go on as if the avatar showed.
+/// [`HidePlayerAvatar`] is left out on purpose: that debug view changes only what is drawn, so the
+/// scenes, and the sounds that they send to other players, go on as if the avatar showed.
 pub(crate) fn player_avatar_hidden(
     out_of_world: bool,
     modifiers: Option<&PlayerModifiers>,

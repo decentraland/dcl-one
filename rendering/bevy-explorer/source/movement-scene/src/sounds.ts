@@ -94,8 +94,8 @@ export class AvatarSounds {
 
   constructor(private readonly random: () => number = () => Math.random()) {}
 
-  // The clips to play on this tick: none while the avatar is `hidden` (AvatarMovementInfo.hidden). The sounds follow the
-  // avatar all the same, so once it shows again they go on as if it had never hidden, with no step or landing held over.
+  // The clips to play on this tick. A `hidden` tick plays none but still tracks the avatar,
+  // so no step or landing plays late once the avatar shows again.
   update(t: SoundTick, hidden = false): string[] {
     if (t.jumpingOrFalling) this.topHeight = Math.max(this.topHeight, t.height);
     const landed = this.wasJumpingOrFalling && !t.jumpingOrFalling;

@@ -1,6 +1,3 @@
-//! `AvatarMovementInfo.hidden`: what the scenes are told of the player's avatar, against the
-//! player's visibility.
-
 use bevy::{app::Propagate, render::view::RenderLayers};
 use common::structs::{CurrentRealm, HidePlayerAvatar, PermissionUsed, PreviewMode, PrimaryCamera};
 use dcl_component::proto_components::sdk::components::{AvatarModifierType, PbAvatarModifierArea};
@@ -13,14 +10,11 @@ use scene_runner::{
 
 use super::*;
 
-/// Where the area that hides avatars stands, in the scene's parcel (0, 0).
+// Both in the scene's only parcel, (0, 0).
 const IN_THE_AREA: Vec3 = Vec3::new(8.0, 0.0, -8.0);
-/// In the same parcel, clear of the area.
 const OUTSIDE_THE_AREA: Vec3 = Vec3::new(2.0, 0.0, -2.0);
 
-/// The scene's areas, the player's visibility and the movement info of each frame, in that order,
-/// with the player at `at` in a scene whose area hides avatars around [`IN_THE_AREA`]. Returns
-/// the app, the player and the scene.
+/// Returns the app, the player at `at`, and a scene whose area hides avatars at [`IN_THE_AREA`].
 fn app_with_a_hiding_area(at: Vec3) -> (App, Entity, Entity) {
     let mut app = App::new();
     app.init_resource::<ScenePointers>()
@@ -119,7 +113,6 @@ fn app_with_a_hiding_area(at: Vec3) -> (App, Entity, Entity) {
     (app, player, scene)
 }
 
-/// What the scene was last told: whether the player's avatar is hidden.
 fn told_hidden(app: &App, scene: Entity) -> bool {
     let context = app.world().get::<RendererSceneContext>(scene).unwrap();
     let entry = context
@@ -179,8 +172,6 @@ fn the_scenes_are_told_the_avatar_is_hidden_out_of_the_world() {
     assert!(!told_hidden(&app, scene));
 }
 
-/// The debug view changes only what is drawn: the scenes, and so the sounds sent to other players,
-/// go on as without it. An area that hides the avatar is told all the same under the view.
 #[test]
 fn a_debug_view_does_not_tell_the_scenes_the_avatar_is_hidden() {
     let (mut app, player, scene) = app_with_a_hiding_area(OUTSIDE_THE_AREA);
@@ -194,7 +185,6 @@ fn a_debug_view_does_not_tell_the_scenes_the_avatar_is_hidden() {
     assert!(told_hidden(&app, scene));
 }
 
-/// Puts the camera where a first-person view takes it, at the avatar's head.
 fn camera_at_the_head(app: &mut App, player: Entity) {
     let head = app
         .world()
@@ -213,7 +203,7 @@ fn a_first_person_view_does_not_tell_the_scenes_the_avatar_is_hidden() {
     let (mut app, player, scene) = app_with_a_hiding_area(OUTSIDE_THE_AREA);
     camera_at_the_head(&mut app, player);
 
-    // the view leaves the avatar's model out of the camera's render layer instead
+    // a first-person view takes the model out of the camera's render layer instead of hiding it
     let layers = &app
         .world()
         .get::<Propagate<RenderLayers>>(player)

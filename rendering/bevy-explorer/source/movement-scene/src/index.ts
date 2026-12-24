@@ -74,8 +74,6 @@ export var prevActualVelocity = Vector3.Zero();
 export var prevExternalVelocity = Vector3.Zero();
 // True when the engine applied a velocity other than the one we published last tick.
 export var horizontalResync = false;
-// True while the engine hides the player's avatar from the player (AvatarMovementInfo.hidden): its sounds stop. The
-// engine hides the avatar alone, not what the scene plays for it.
 var avatarHidden = false;
 
 // What we published last frame. Compared against prevRequestedVelocity in

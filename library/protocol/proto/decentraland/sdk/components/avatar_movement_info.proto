@@ -33,10 +33,8 @@ message PBAvatarMovementInfo {
   bool controlled = 16; // this scene's AvatarMovement is the one in use; the engine can still move the player itself, as for a movePlayerTo
   // The player's avatar is hidden from the player, as of the engine's latest frame: an avatar modifier area hides
   // avatars where the player stands and does not exclude the player's address, or the player is out of the world
-  // (spawning, teleporting, or held in place while the scene under the player reloads). Only the avatar hides: what a
-  // scene placed under the player or attached to the avatar stays as it was, so a scene that draws or plays effects for
-  // the avatar stops them itself. A first-person camera that leaves out the avatar's model does not count, nor does a
-  // debug view that stops drawing it.
+  // (spawning, teleporting, or held in place while the scene under the player reloads).
+  // False when only a first-person camera or a debug view stops drawing the avatar.
   bool hidden = 17;
 }
 

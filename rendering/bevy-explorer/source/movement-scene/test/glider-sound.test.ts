@@ -214,13 +214,12 @@ test('while the avatar is hidden the loops stop, and a glider still out when it 
   assert.deepEqual(frame.moving, { playing: false, volume: 0 })
   frame = sound.update(GlideProp.GLIDING, 6, 0, 1, true)
   assert.deepEqual(frame.moving, { playing: false, volume: 0 }, 'a second hidden')
-  // shown: the level kept up with the glide, the fade starts from silence
+  // shown again: the level kept up with the glide, and the fade starts from silence
   frame = sound.update(GlideProp.GLIDING, 6, 0, 0.125)
   assert.equal(frame.moving.playing, true)
   assert.ok(Math.abs(frame.moving.volume - 0.5) < 1e-9, `moving at ${frame.moving.volume} 0.125 s after it shows`)
   frame = sound.update(GlideProp.GLIDING, 6, 0, 0.125)
   assert.equal(frame.moving.volume, 1)
-  // hidden as the glider closes: the loops stay stopped once it has
   sound.update(GlideProp.CLOSING, 6, 0, 0.1, true)
   frame = sound.update(GlideProp.CLOSED, 6, 0, 0.1)
   assert.deepEqual(frame.moving, { playing: false, volume: 0 })

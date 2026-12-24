@@ -75,7 +75,6 @@ class Scene {
   private readonly reports: (PlayedClip | undefined)[]
   time = 0
   heard: Heard[] = []
-  // whether the engine reports the avatar hidden on the ticks to come (AvatarMovementInfo.hidden)
   hidden = false
 
   constructor(lag = 0) {
@@ -386,12 +385,10 @@ test('a landing sounds after a drop of more than half a metre, not after a small
   assert.equal(landings(0.55).length, 1)
 })
 
-// What a sound is, apart from which of its files plays.
 const soundKind = (sound: string) => STEP.test(sound) ? 'step' : /_land\d\d\.wav$/.test(sound) ? 'landing' : sound
 
 test('while the avatar is hidden a tick plays no sound; once it shows, the sounds go on as if it never hid', () => {
-  // a walk, a fall from 0.8 m onto the ground, and a walk on, hidden from tick 40 into the fall: steps while hidden, and
-  // the landing from the whole drop once shown
+  // hidden over steps and into a fall that lands after the avatar shows again
   const run = (hidden: (tick: number) => boolean) => {
     const scene = new Scene()
     const walk = { gait: 'walk' as const, horizontalSpeed: 1.5 }
