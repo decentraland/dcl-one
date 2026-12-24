@@ -5,10 +5,10 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use super::explorer::{move_over, pulse_alive, wallet_seed_for};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::casts::usize_f64;
@@ -100,15 +100,6 @@ impl Profile {
     }
 }
 
-fn wallet_seed(ctx: &Ctx, index: u32) -> u64 {
-    let digest = Sha256::digest(format!(
-        "{}/{}/{index}",
-        ctx.realm("replication"),
-        ctx.seed()
-    ));
-    u64::from_be_bytes(digest[..8].try_into().expect("eight bytes")) | 1
-}
-
 fn vector(value: &Value) -> Option<[f64; 3]> {
     let array = value.as_array()?;
     Some([
@@ -127,45 +118,19 @@ async fn ready(ctx: &Ctx, explorer: &Explorer) -> Result<Value> {
         POLL,
         || async {
             let world = explorer.poll("/world_state").await?;
-            let pulse = explorer.poll("/pulse_state").await?;
+            pulse_alive(explorer).await?;
             if world["inWorld"] == true
                 && world["address"].is_string()
                 && world["realmName"].is_string()
                 && vector(&world["position"]).is_some()
-                && pulse["state"] == "authenticated"
             {
                 Ok(world)
             } else {
-                Err(format!(
-                    "world={} pulse={}",
-                    world["inWorld"], pulse["state"]
-                ))
+                Err(format!("world={}", world["inWorld"]))
             }
         },
     )
     .await
-}
-
-async fn pulse_alive(explorer: &Explorer) -> Result<(), String> {
-    let state = explorer.poll("/pulse_state").await?;
-    if state["state"] == "authenticated" {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} reports Pulse as {}",
-            explorer.name(),
-            state["state"]
-        ))
-    }
-}
-
-async fn move_to(explorer: &Explorer, target: [f64; 3], duration: Option<f64>) -> Result<()> {
-    let [x, y, z] = target;
-    let duration = duration.map_or_else(String::new, |duration| format!(" {duration}"));
-    let command = format!("/move_player_to {x} {y} {z}{duration}");
-    let answer = explorer.command(&command, Duration::from_secs(15)).await?;
-    ensure!(answer.ok, "{} failed: {}", explorer.name(), answer.output);
-    Ok(())
 }
 
 async fn run(ctx: Ctx, profile: Profile) -> Result<()> {
@@ -184,7 +149,7 @@ async fn run(ctx: Ctx, profile: Profile) -> Result<()> {
     fronts.pulse.set(Direction::Uplink, profile.fault());
 
     let options = |index| ExplorerOptions {
-        wallet_seed: wallet_seed(&ctx, index),
+        wallet_seed: wallet_seed_for(&ctx, "replication", index),
         extra: vec![
             "--preview".to_owned(),
             "--tick-hz".to_owned(),
@@ -362,8 +327,8 @@ async fn measure(
     let ends = [[x - 12.0, y, z], [x + 12.0, y, z]];
     let beside = [x, y, z + 4.0];
     tokio::try_join!(
-        move_to(sender, ends[0], None),
-        move_to(observer, beside, None)
+        move_over(sender, ends[0], None),
+        move_over(observer, beside, None)
     )?;
     let selected = observer
         .command(
@@ -409,7 +374,7 @@ async fn measure(
         let mut legs = Vec::with_capacity(LEGS);
         for index in 0..LEGS {
             let start_s = origin.elapsed().as_secs_f64();
-            move_to(sender, ends[(index + 1) % 2], Some(LEG_SECONDS)).await?;
+            move_over(sender, ends[(index + 1) % 2], Some(LEG_SECONDS)).await?;
             legs.push(Leg {
                 start_s,
                 end_s: origin.elapsed().as_secs_f64(),
