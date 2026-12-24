@@ -2,8 +2,8 @@
 // thrown, and deleted once it lands. The engine plays each tween, and the SDK's tween system starts the next one when
 // the engine reports the last one done.
 import {
-  engine, Entity, GltfContainer, GltfNodeModifiers, PBTween, Transform, Tween, TweenSequence, TweenState,
-  TweenStateStatus,
+  EasingFunction, engine, Entity, GltfContainer, GltfNodeModifiers, PBTween, Transform, Tween, TweenSequence,
+  TweenState, TweenStateStatus,
 } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 
@@ -60,7 +60,7 @@ function flight(
   const phases = burst.phases.map((phase, i) => {
     const tween: PBTween = {
       duration: times[i] * 1000,
-      easingFunction: 0, // EF_LINEAR
+      easingFunction: EasingFunction.EF_LINEAR,
       mode: {
         $case: 'moveRotateScale',
         moveRotateScale: {
@@ -76,7 +76,7 @@ function flight(
   const end = position(from.reach);
   const landed: PBTween = {
     duration: 1,
-    easingFunction: 0,
+    easingFunction: EasingFunction.EF_LINEAR,
     playing: false,
     mode: {
       $case: 'moveRotateScale',

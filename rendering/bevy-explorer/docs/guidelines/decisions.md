@@ -2198,7 +2198,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     fall air jumps instead of opening the glider.
   - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
     (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
-    small to sound puffs nothing.
+    small to sound puffs nothing. The dust adds its own interval: jump puffs and landing puffs
+    each come at most once every 0.25 s (`DUST_INTERVAL`), as unity-explorer's do. The sounds have
+    none, so two landings closer than that give two sounds and one puff.
   - The scene knows where the avatar was a frame before the one that shows a burst, so it starts the
     burst where the avatar's speed takes it by then. An avatar that a wall stops in that frame leaves
     the burst up to a frame's move ahead of it. The ring also moves with the avatar's vertical speed,

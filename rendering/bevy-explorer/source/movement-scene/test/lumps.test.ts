@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { afterEach, test } from 'node:test'
-import { engine, Entity, GltfContainer, GltfNodeModifiers, Transform, Tween, TweenSequence } from '@dcl/sdk/ecs'
+import { EasingFunction, engine, Entity, GltfContainer, GltfNodeModifiers, Transform, Tween, TweenSequence } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AIR_JUMP_COOLDOWN } from '../src/constants'
 import { DUST_INTERVAL, LocomotionVfx, POOL_SIZE, POOL_TICK, PUFF, RING } from '../src/locomotion-vfx'
@@ -27,8 +27,14 @@ function pool(size: number, random = seeded(1)): LumpPool {
 
 // The phases of a lump's flight as it is thrown, without the last tween, which does not play.
 const phasesOf = (lump: Entity) => [Tween.get(lump), ...TweenSequence.get(lump).sequence].filter((t) => t.playing !== false).map((tween) => {
-  assert.equal(tween.mode?.$case, 'moveRotateScale', 'a phase moves and scales the lump at once')
-  return { duration: tween.duration, easing: tween.easingFunction, ...(tween.mode as { moveRotateScale: any }).moveRotateScale }
+  const mode = tween.mode
+  if (mode?.$case !== 'moveRotateScale') assert.fail('a phase moves and scales the lump at once')
+  const { positionStart, positionEnd, rotationStart, rotationEnd, scaleStart, scaleEnd } = mode.moveRotateScale
+  assert.ok(positionStart && positionEnd && rotationStart && rotationEnd && scaleStart && scaleEnd, 'both ends of each part set')
+  return {
+    duration: tween.duration, easing: tween.easingFunction,
+    positionStart, positionEnd, rotationStart, rotationEnd, scaleStart, scaleEnd,
+  }
 })
 
 test("the pool's lumps exist from the start, drawing nothing: the lit mesh, with no shadow and no collider", () => {
@@ -63,7 +69,7 @@ test('a lump grows, holds and shrinks to nothing along one line, each phase from
       assert.ok(grow.scaleEnd.x > hold.scaleEnd.x && hold.scaleEnd.x > 0)
       assert.ok(grow.scaleEnd.x <= LUMP_SCALE.max * burst.phases[0].size)
       phases.forEach((p, i) => {
-        assert.equal(p.easing, 0)
+        assert.equal(p.easing, EasingFunction.EF_LINEAR)
         assert.deepEqual([p.rotationStart, p.rotationEnd], [NORTH, NORTH], 'every lump turned the same way')
         assert.deepEqual([p.scaleEnd.x, p.scaleEnd.x], [p.scaleEnd.y, p.scaleEnd.z])
         if (i > 0) assert.deepEqual([p.positionStart, p.scaleStart], [phases[i - 1].positionEnd, phases[i - 1].scaleEnd])
