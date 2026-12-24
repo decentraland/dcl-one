@@ -532,7 +532,7 @@ impl EmailSender {
             .map_err(|e| {
                 let text = format!("sendgrid request failed: {e}");
                 let never_left = match &e {
-                    SendError::Refused(_) => true,
+                    SendError::Refused(_) | SendError::Unresolved(_) => true,
                     SendError::Http(e) => e.is_connect() || e.is_builder(),
                 };
                 if never_left {

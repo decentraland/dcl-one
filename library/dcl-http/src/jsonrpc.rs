@@ -65,6 +65,7 @@ impl<'a> Rpc<'a> {
             .await
             .map_err(|e| match e {
                 SendError::Refused(m) => RpcError::Refused(m),
+                SendError::Unresolved(m) => RpcError::Transport(m),
                 SendError::Http(e) => RpcError::Transport(e.without_url().to_string()),
             })?;
         let status = resp.status().as_u16();
