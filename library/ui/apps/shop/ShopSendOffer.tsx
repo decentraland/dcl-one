@@ -185,6 +185,18 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
   const formId = useId()
   const amountId = useId()
   const termsId = useId()
+  const isSending = step.kind === 'form' && !!step.sending
+  const wasSending = useRef(false)
+  const outcome = useRef<HTMLElement | null>(null)
+  const setOutcome = (element: HTMLElement | null) => {
+    outcome.current = element
+  }
+  // What was sent took the focus with it: unless the caller put it back, the form or the sent offer
+  // takes it.
+  useEffect(() => {
+    if (wasSending.current && !isSending && document.activeElement === document.body) outcome.current?.focus()
+    wasSending.current = isSending
+  }, [isSending])
   if (step.kind === 'sent')
     return (
       <Modal
@@ -201,7 +213,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           </Button>
         ]}
       >
-        <div className={styles.sent} role="status">
+        <div ref={setOutcome} tabIndex={-1} className={styles.sent} role="status">
           <img className={styles.illustration} src={illustrationSuccess} alt="" width={64} height={64} />
           <p className={styles.text}>Your offer has been sent successfully! You can find your bid in your offers.</p>
         </div>
@@ -252,6 +264,8 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
       {step.kind === 'form' ? (
         // Kept, out of view, while the offer is sent: what it was sent with can take the focus back if it comes to that.
         <form
+          ref={setOutcome}
+          tabIndex={-1}
           id={formId}
           hidden={!!sending}
           className={styles.form}

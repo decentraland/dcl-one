@@ -167,6 +167,20 @@ describe('when the offer is being sent', () => {
     expect(screen.getByRole('link', { name: 'TheMarketplace (opens in a new tab)' })).toHaveAttribute('href', contract.href)
   })
 
+  it.each<[string, ShopSendOfferStep, () => HTMLElement]>([
+    ['the form when it was not sent', form({ canSend: true, status: <p role="alert">Try again.</p> }), () => screen.getByRole('form', { name: 'Offer on Dance Bug' })],
+    ['the outcome when it was sent', { kind: 'sent', myOffers: { href: '/offers' }, onContinue: () => {} }, () => screen.getByRole('status')]
+  ])('should hand the focus to %s', (_, after, target) => {
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form({ sending: { lead: 'Checking your offer…' } })} onClose={() => {}} />)
+    rerender(<ShopSendOffer item={ITEM} step={after} onClose={() => {}} />)
+    expect(target()).toHaveFocus()
+  })
+
+  it('should leave the focus alone when the dialog opens on its form', () => {
+    render(<ShopSendOffer item={ITEM} step={form()} onClose={() => {}} />)
+    expect(screen.getByRole('form', { name: 'Offer on Dance Bug' })).not.toHaveFocus()
+  })
+
   it('should say only what happens now when there are no steps to list', () => {
     render(<ShopSendOffer item={ITEM} step={form({ sending: { lead: 'Checking your offer…' } })} onClose={() => {}} />)
     expect(screen.getByRole('status')).toHaveTextContent('Checking your offer…')

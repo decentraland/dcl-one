@@ -1180,8 +1180,12 @@ describe("the token route (one existing copy)", () => {
   });
 
   it("a copy not on sale offers no alert: the alert is the item's", async () => {
-    tokenPage();
-    await screen.findByTestId("detail-meta");
+    const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+    tokenPage({
+      host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }),
+      overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [catalogFixtures.tokenNft(RESELLER, false)], total: 1 } : nfts(url)) },
+    });
+    await screen.findByTestId("detail-not-for-sale");
     expect(screen.queryByText("Notify me when available")).toBeNull();
     expect(screen.queryByTestId("notify-signin")).toBeNull();
   });

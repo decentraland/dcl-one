@@ -20639,11 +20639,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "e7dfc56dfb0be15f8ed5c049d673866b9e365bcd8fb7e95d49c47567c043fa21"
+      "sha256": "a95c725d73ab81e2b3f67f9970bcfe37bd3de68d077180eee6443f89b3cf36ff"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "f0b70e015cdce3965b0123c39bf4ad224d88c1a2f76e2fc7167353ba94a11e28"
+      "sha256": "e83af85bb642935cbe46a18a1db12e346a757eecb7db613209f64e473a19fd3e"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
