@@ -666,7 +666,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             shared = {path.removesuffix('/**') for path in renderer_filter}
             self.assertEqual(ui_paths(version_paths), used if workflow == 'inspector' else shared, workflow)
             if workflow == 'inspector':
-                self.assertIn(atoms, version_paths)
+                self.assertEqual(set(version_paths), {'apps/creator-hub/packages/inspector', atoms} | used)
                 note_paths = re.search(r"paths: '([^']+)'", source)[1].split(',')
                 sections = re.search(r"section_names: '([^']+)'", source)[1].split(',')
                 self.assertEqual(set(version_paths), set(note_paths))

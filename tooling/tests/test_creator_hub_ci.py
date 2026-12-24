@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('creator_hub_ci', ROOT / 'tooling/creator-hub-ci.py')
@@ -99,12 +99,29 @@ LIBRARY_ALIASES = {'@shop/': ROOT / 'library/shop', '@web-core/': ROOT / 'librar
                    '@catalyst-api/': ROOT / 'library/catalyst-api', '@dcl/one-ui': ROOT / 'library/ui/index.ts'}
 
 
+# What the Inspector's build.js resolves by name to one library stylesheet.
+LIBRARY_STYLESHEETS = {
+    '@dcl/one-ui/foundations.css': ROOT / 'library/ui/foundations/foundations.css',
+    '@dcl/one-ui/text-styles.module.css': ROOT / 'library/ui/foundations/typography/text-styles.module.css'}
+STYLES = ('.css', '.scss', '.sass', '.less')
+QUOTED = r"""'[^'\n]*'|"[^"\n]*"|`[^`]*`"""
+
+
+def without_comments(path):
+    comment = r'/\*.*?\*/' if path.suffix in STYLES else r'/\*.*?\*/|//[^\n]*'
+    return re.sub(f'({QUOTED})|{comment}', lambda found: found[1] or ' ', path.read_text(), flags=re.DOTALL)
+
+
 def one_ui_sources(name):
     """The files that define `name` for the public `@dcl/one-ui` entry: the one its named export points at, or the
-    foundations files that export it. Empty for a name the entry takes from anywhere else."""
+    foundations files that export it. Empty for a name the entry takes from anywhere else, or renames: a change to the
+    entry alone could then hand the Inspector another component."""
     ui = ROOT / 'library/ui'
     for names, target in re.findall(r"export (?:type )?\{([^}]*)\} from '\./([^']+)'", (ui / 'index.ts').read_text()):
-        if name in re.findall(r'(\w+)\s*(?:,|$)', names.strip()):
+        entries = [entry.split() for entry in names.split(',') if entry.strip()]
+        if any(entry[-1] == name for entry in entries):
+            if any(entry[-1] == name and 'as' in entry[:-1] for entry in entries):
+                return []
             return [path for path in (ui / f'{target}{suffix}' for suffix in ('.ts', '.tsx', '/index.ts'))
                     if path.is_file()]
     exported = re.compile(rf'^export (?:(?:const|function|type|interface) {name}\b|(?:type )?\{{[^}}]*\b{name}\b)',
@@ -113,33 +130,59 @@ def one_ui_sources(name):
             if not re.search(r'\.(test|spec|figma)\.', path.name) and exported.search(path.read_text())]
 
 
-def missing_release_paths(sources, change_path):
-    """What `sources` use from the library that no path of `change_path` covers."""
-    def covered(path):
-        return any(path == listed or path.startswith(listed + '/') for listed in change_path)
+def library_uses(source):
+    """The library files `source`, a script or a stylesheet, takes in, and what it takes in a form this check cannot
+    follow to a file."""
+    text = without_comments(source)
+    files, unknown = set(), set()
+    if source.suffix in STYLES:
+        target = r"""(?:('[^']*'|"[^"]*")|([^'"()\s;]+))"""
+        specs = [quoted[1:-1] or bare for quoted, bare in re.findall(
+            r'(?:@(?:import|use|forward)\s+(?:url\(\s*)?|\bfrom\s+|\burl\(\s*)' + target, text)]
+        named = []
+    else:
+        named = re.findall(r"""\b(?:import|export)\s+(?:type\s+)?\{([^{}]*)\}\s*from\s*['"]@dcl/one-ui['"]""", text)
+        for name in (re.sub(r'^type\s+', '', entry.strip()).split()[0] for names in named
+                     for entry in names.split(',') if entry.strip()):
+            found = one_ui_sources(name)
+            files.update(found)
+            if not found:
+                unknown.add(name)
+        specs = [quoted[1:-1] for quoted in re.findall(QUOTED, text)]
+    if specs.count('@dcl/one-ui') > len(named):
+        unknown.add('@dcl/one-ui other than by a list of names')
+    for spec in specs:
+        spec = spec.removeprefix('~')
+        if spec in LIBRARY_STYLESHEETS:
+            files.add(LIBRARY_STYLESHEETS[spec])
+        elif spec.startswith(('@dcl/one-ui/', '@shop/', '@web-core/', '@catalyst-api/')):
+            unknown.add(spec)
+        elif re.match(r'\.\.?(/|$)', spec) or source.suffix in STYLES and ':' not in spec:
+            base = Path(os.path.normpath(source.parent / spec.split('?')[0].split('#')[0]))
+            if ROOT / 'library' in base.parents:
+                found = next((path for path in (base, *(Path(f'{base}{suffix}') for suffix in
+                                                        ('.ts', '.tsx', '/index.ts', '/index.tsx')))
+                              if path.is_file()), None)
+                files.update([found] if found else [])
+                if not found and not base.is_dir():
+                    unknown.add(base.relative_to(ROOT).as_posix())
+    return files, unknown
 
-    missing = set()
-    for source in sources:
-        if re.search(r'\.(test|spec)\.', source.name):
-            continue
-        text = source.read_text()
-        for clause, spec in re.findall(r"""^(?:import|export)\s+([^'";]*?)\s*(?:from\s+)?['"]([^'"]+)['"]""", text,
-                                       re.MULTILINE):
-            if spec.startswith(('@shop/', '@web-core/', '@catalyst-api/', '@dcl/one-ui/')):
-                missing.add(spec)
-            if spec != '@dcl/one-ui':
-                continue
-            named = re.fullmatch(r'(?:type\s+)?\{(.*)\}', clause, re.DOTALL)
-            if not named:
-                missing.add(f'{clause} from {spec}')
-                continue
-            for name in re.findall(r'(?:^|,)\s*(?:type\s+)?(\w+)', named[1]):
-                files = one_ui_sources(name)
-                if not files:
-                    missing.add(name)
-                reached = {path.relative_to(ROOT).as_posix() for path in files}
-                reached |= {path for path, _ in library_imports(files, LIBRARY_ALIASES)}
-                missing |= {path for path in reached if not covered(path)}
+
+def missing_release_paths(sources, change_path):
+    """What `sources` take from the library, directly or through its files, that no path of `change_path` covers."""
+    pending = [path for path in sources if not re.search(r'\.(test|spec)\.', path.name)]
+    seen, missing = set(pending), set()
+    while pending:
+        files, unknown = library_uses(pending.pop())
+        missing |= unknown
+        for path in files - seen:
+            seen.add(path)
+            name = path.relative_to(ROOT).as_posix()
+            if not any(name == listed or name.startswith(listed + '/') for listed in change_path):
+                missing.add(name)
+            elif path.suffix in ('.ts', '.tsx', *STYLES):
+                pending.append(path)
     return missing
 
 
@@ -409,23 +452,60 @@ class SelectionFileTest(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/creator-hub-inspector.yml').read_text()
         change_path = re.search(r'^ +change_path: "([^"]+)"$', workflow, re.MULTILINE)[1].split()
         sources = [path for folder in (INSPECTOR + 'src', CH + 'renderer/src/atoms')
-                   for path in (ROOT / folder).rglob('*.ts*')]
+                   for path in (ROOT / folder).rglob('*') if path.suffix in ('.ts', '.tsx', *STYLES)]
         self.assertEqual(missing_release_paths(sources, change_path), set())
         for path in ('library/ui/foundations', 'library/ui/components/Tooltip'):
             with self.subTest(removed=path):
                 self.assertTrue(missing_release_paths(sources, [kept for kept in change_path if kept != path]))
 
-    def test_an_import_outside_the_inspector_release_paths_is_reported(self):
+    def test_a_library_file_outside_the_inspector_release_paths_is_reported(self):
         release = ['library/ui/foundations', 'library/ui/components/Tooltip']
-        for text, missing in (("import { GeneralMenu, Tooltip } from '@dcl/one-ui';", False),
-                              ("import {\n  GeneralMenu,\n  Button,\n} from '@dcl/one-ui';", True),
-                              ("import { SearchBar as Search } from '@dcl/one-ui';", True),
-                              ("import * as ui from '@dcl/one-ui';", True),
-                              ("import { money } from '@shop/model/money';", True)):
-            with self.subTest(text=text), tempfile.TemporaryDirectory() as folder:
-                source = Path(folder) / 'Source.tsx'
-                source.write_text(text)
-                self.assertEqual(bool(missing_release_paths([source], release)), missing)
+        button = 'library/ui/components/Button/Button.tsx'
+        styles = 'library/ui/components/Button/Button.module.css'
+        whole = '@dcl/one-ui other than by a list of names'
+        read_text = Path.read_text
+        for name, text, missing in (
+                ('Source.tsx', "import { GeneralMenu, type TooltipProps, Tooltip as Tip } from '@dcl/one-ui';", None),
+                ('Source.tsx', "// import { Button } from '@dcl/one-ui';", None),
+                ('Source.tsx', "import {\n  GeneralMenu,\n  Button,\n} from '@dcl/one-ui';", button),
+                ('Source.tsx', "export { /* editor */ Button as EditorButton } from '@dcl/one-ui';", button),
+                ('Source.tsx', "import { SearchBar } from '@dcl/one-ui';", 'SearchBar'),
+                ('Source.tsx', "import * as ui from '@dcl/one-ui';", whole),
+                ('Source.tsx', "export * from '@dcl/one-ui';", whole),
+                ('Source.tsx', "const button = import('@dcl/one-ui').then(ui => ui.Button);", whole),
+                ('Source.tsx', "import { money } from '@shop/model/money';", '@shop/model/money'),
+                ('source.css', "@import '@dcl/one-ui/foundations.css';", None),
+                ('source.css', "/* @import 'LIBRARY/ui/components/Button/Button.module.css'; */", None),
+                ('source.css', "@import 'LIBRARY/ui/components/Button/Button.module.css';", styles),
+                ('source.css', "@import url(LIBRARY/ui/components/Button/Button.module.css);", styles),
+                ('source.css', ".a { composes: root from 'LIBRARY/ui/components/Button/Button.module.css'; }", styles),
+                ('source.css', "@import '@dcl/one-ui/other.css';", '@dcl/one-ui/other.css')):
+            source = ROOT / INSPECTOR / 'src' / name
+            text = text.replace('LIBRARY', os.path.relpath(ROOT / 'library', source.parent))
+            with self.subTest(text=text), mock.patch.object(
+                    Path, 'read_text', lambda path, *args, **kwargs:
+                    text if path == source else read_text(path, *args, **kwargs)):
+                self.assertEqual(missing_release_paths([source], release), {missing} if missing else set())
+
+    def test_what_a_released_library_file_takes_in_is_followed(self):
+        tooltip = ROOT / 'library/ui/components/Tooltip/Tooltip.tsx'
+        button = 'library/ui/components/Button/Button.module.css'
+        text = Path.read_text
+        for name, added in (
+                ('Tooltip.tsx', "\nimport '../Button/Button.module.css'"),
+                ('Tooltip.module.css', "\n@import '../Button/Button.module.css';")):
+            with self.subTest(name=name), mock.patch.object(
+                    Path, 'read_text', lambda path, *args, **kwargs:
+                    text(path, *args, **kwargs) + (added if path.name == name else '')):
+                self.assertEqual(missing_release_paths([tooltip], ['library/ui/components/Tooltip']), {button})
+
+    def test_a_name_the_public_entry_renames_is_reported(self):
+        text = Path.read_text
+        with mock.patch.object(Path, 'read_text', lambda path, *args, **kwargs: text(path, *args, **kwargs) + (
+                "\nexport { GeneralEdit as GeneralMenu } from './foundations'\n"
+                if path == ROOT / 'library/ui/index.ts' else '')):
+            self.assertEqual(one_ui_sources('GeneralMenu'), [])
+            self.assertTrue(one_ui_sources('GeneralAdd'))
 
     def test_every_file_the_live_specs_import_requires_the_live_suite(self):
         e2e = ROOT / CH / 'e2e'
