@@ -1,5 +1,5 @@
 // The reference client's movement effects as numbers, to check this scene's against (locomotion-vfx-reference.test.ts).
-// All of them are `code`: the effects' settings, read from its source. Units: metres, seconds, radians; a curve's
+// `code` holds each effect's settings, as opposed to what its frames show. Units: metres, seconds, radians; a curve's
 // times are shares of a lump's life. How the effects look next to the avatar, their light and their colour on screen show
 // only in the running client.
 

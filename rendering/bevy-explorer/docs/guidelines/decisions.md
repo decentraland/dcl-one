@@ -2104,8 +2104,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     colour, and writing the material each tick for each lump would cost more than it shows, so ours
     keep one colour: the gradient's at a third of the life, the mean age of the lump as it is drawn,
     weighted by its area.
-  - unity-explorer blends the ring's lumps in and out by their alpha as they grow and shrink. Ours
-    are opaque and shrink away.
+  - unity-explorer blends the ring's lumps in and out by their alpha as they grow and shrink, and
+    fades them within 1 m of the surfaces behind them (soft particles). Ours are opaque and shrink
+    away: the engine's scene materials have no fade by the depth behind them, and the ring lasts
+    0.3 s.
+  - unity-explorer's dust widens a lump smaller than a pixel and fades it instead (`SubpixelAA`).
+    Ours just shrinks: a lump that small shows little either way.
+  - The engine's sun, sky and ambient light colour the lumps, with no correction toward
+    unity-explorer's colours, so they differ as the two clients' light does. The median colour of the
+    lumps in web captures, ours against unity-explorer's (sRGB):
+
+    | Time | Footstep dust | Air jump ring |
+    |---|---|---|
+    | 00:00 | (99, 97, 150), (114, 116, 167) | (98, 94, 143), (112, 114, 166) |
+    | 06:30 | (204, 170, 153), (184, 126, 119) | (210, 180, 160), (176, 124, 119) |
+    | 12:00 | (173, 177, 190), (143, 144, 172) | (152, 149, 169), (144, 143, 172) |
+    | 18:30 | (155, 94, 121), (161, 109, 139) | (159, 96, 122), (165, 111, 137) |
+
+    In the morning ours are lighter and yellower, at night darker, at noon the footstep dust is
+    lighter. A tint would match them at these hours only and part from the light on everything around
+    them.
   - The jump's dust plays at the ground on the launch's tick, and the landing's on the
     touchdown's; unity-explorer's play on the jump and landing clips' events, a little later, a
     jump's by then in the air.
