@@ -2161,7 +2161,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     colour, and writing the material each tick for each lump would cost more than it shows, so ours
     keep one colour: the gradient's at a third of the life, the mean age of the lump as it is drawn,
     weighted by its area.
-  - unity-explorer blends the ring's lumps in and out by their alpha as they grow and shrink, and
+  - unity-explorer fades the ring's lumps out by their alpha over the second half of their life, and
     fades them within 1 m of the surfaces behind them (soft particles). Ours are opaque and shrink
     away: the engine's scene materials have no fade by the depth behind them, and the ring lasts
     0.3 s. The lumps live as long, but unity-explorer's are faint before they end, so in captures

@@ -137,7 +137,7 @@ export class Feet {
 }
 
 // The ticks whose frames a flight's frame is the median of: up to 3 long frames among them change no flight, and a new
-// frame rate counts after 4 ticks.
+// frame rate counts from its 4th tick on.
 const FLIGHT_FRAMES = 7;
 
 export class LocomotionVfx {
