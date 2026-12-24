@@ -20,6 +20,7 @@ use super::errors::ApiError;
 use super::seen::SeenDebounce;
 use super::types::{NotificationItem, Subscription, normalize_details};
 use crate::identity::Address;
+use crate::rpc::profiles::Profiles;
 use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
@@ -178,6 +179,8 @@ pub enum SetEmailOutcome {
     SendConfirmation {
         source: EmailSource,
         code: String,
+        /// The name of the wallet's profile.
+        user_name: Option<String>,
         spent: SpentConfirmation,
     },
 }
@@ -631,6 +634,11 @@ impl NotificationsStore {
             return Err(ApiError::bad_request(super::email::INVALID_EMAIL));
         }
 
+        // Before the budgets are spent: a request that ends during the read counts no mail.
+        let user_name = Profiles::new(Some(self.pool.clone()))
+            .get_profile(address.as_str())
+            .await
+            .map(|profile| profile.name);
         let spent = spend_confirmation(&self.pool, address, &email_lc).await?;
         let source = EmailSource::from_credits_workflow(is_credits_workflow);
         let code = make_code();
@@ -668,6 +676,7 @@ impl NotificationsStore {
         Ok(SetEmailOutcome::SendConfirmation {
             source,
             code,
+            user_name,
             spent,
         })
     }

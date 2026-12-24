@@ -238,12 +238,9 @@ pub async fn put_set_email(
         SetEmailOutcome::SendConfirmation {
             source,
             code,
+            user_name,
             spent,
         } => {
-            let user_name = crate::rpc::profiles::Profiles::new(Some(state.store.pool().clone()))
-                .get_profile(signer.as_str())
-                .await
-                .map(|p| p.name);
             let sent = state
                 .email
                 .send_confirmation(source, email, signer.as_str(), &code, user_name.as_deref())
