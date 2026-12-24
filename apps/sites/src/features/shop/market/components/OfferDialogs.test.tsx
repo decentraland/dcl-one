@@ -769,12 +769,15 @@ describe("CancelOfferDialog", () => {
     expect([posts, wallet.sent.length, locked()]).toEqual([0, 0, false]);
   });
 
-  it("should say so when the wallet answers as an account that didn't make the offer, and not that its owner said no", async () => {
-    const { wallet, locked } = await review();
+  it.each<[string, boolean, string]>([
+    ["say that the wallet is on another account, and not that its owner said no", false, "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."],
+    ["ask an email account for no switch of wallet", true, "This account isn't the one that made the offer."],
+  ])("should %s", async (_what, managed, why) => {
+    const { wallet, locked } = await review({ managed });
     const answer = wallet.request.bind(wallet);
     wallet.request = (request) => (request.method === "eth_accounts" || request.method === "eth_requestAccounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
     await cancel();
-    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't cancel this offer. This account isn't the one that made the offer.");
+    expect((await screen.findByRole("alert")).textContent).toBe(`We couldn't cancel this offer. ${why}`);
     expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
     expect([posts, wallet.sent.length, wallet.signed.length, locked()]).toEqual([0, 0, 0, false]);
   });

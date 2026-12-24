@@ -30,7 +30,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Di
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { onChainTrade, type Trade } from "../lib/trades";
-import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OFFER_UNCONFIRMED_TEXT, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
@@ -115,7 +115,7 @@ function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   // Closing it reads the offers again. An older offer, checked on its own contract, would be read the same.
   if (error instanceof OfferMismatchError)
     return isBidTrade(bid) ? over("We couldn't check this offer.", OFFER_UNCONFIRMED_TEXT, "Refresh") : over("We couldn't check this offer.", "It can't be cancelled from here.");
-  if (error instanceof WalletAccountChangedError) return { kind: "error", retry: true, headline: COULD_NOT_CANCEL, message: NOT_THE_BIDDER_TEXT };
+  if (error instanceof WalletAccountChangedError) return { kind: "error", retry: true, headline: COULD_NOT_CANCEL, message: web3 ? WALLET_ON_ANOTHER_ACCOUNT : NOT_THE_BIDDER_TEXT };
   const failed = (message: string): Phase => ({ kind: "error", retry: true, message });
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Cancelling with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
