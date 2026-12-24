@@ -3054,7 +3054,9 @@ one row is active: the newest.
 - The rule needs the newer row to exist when the drain resolves the older
   one. The history prune keeps a superseded row for
   `CONTENT_HISTORY_PRUNE_GRACE_HOURS` (24 h by default) after it was
-  superseded. The queue alerts when its oldest entry is 10 minutes old
+  superseded, and a superseded scene while one of its parcels has no active
+  scene: on that parcel its row is the only sign that an older scene was
+  replaced. The queue alerts when its oldest entry is 10 minutes old
   (METRICS.md, "Deleter queue drain").
 
 What could break it:
