@@ -1003,7 +1003,7 @@
       "reviewed": "Revisados {count}/{threshold} ítems",
       "review_next": "Revisar siguiente",
       "approve_blocked": "Abre al menos {threshold} de los ítems pendientes antes de aprobar.",
-      "reject_description": "{count, plural, one {El ítem pendiente se marcará} other {Los # ítems pendientes se marcarán}} como rechazados; el creador podrá corregirlos y volver a publicarlos. Cuéntale el motivo en el post del foro.",
+      "reject_description": "{count, plural, one {El ítem pendiente se marcará como rechazado; el creador podrá corregirlo y volver a publicarlo} other {Los # ítems pendientes se marcarán como rechazados; el creador podrá corregirlos y volver a publicarlos}}. Cuéntale el motivo en el post del foro.",
       "disable_third_party": "Deshabilitar tercero",
       "enable_third_party": "Habilitar tercero",
       "disable": {
@@ -1589,8 +1589,8 @@
     "pct_label": "Porcentaje de descuento",
     "pct_tag": "-{pct}%",
     "preview_count": "{count, plural, one {# ítem} other {# ítems}}",
-    "preview_next": "Artículos siguientes",
-    "preview_prev": "Artículos anteriores",
+    "preview_next": "Ítems siguientes",
+    "preview_prev": "Ítems anteriores",
     "preview_rounding": "Como los Créditos son números enteros, los precios con descuento se redondean y pueden no coincidir exactamente con el porcentaje de descuento.",
     "preview_title": "Lo que ven los compradores",
     "review_cap": "<b>{count, plural, one {Hasta # copia} other {Hasta # copias}}</b> se pueden vender al precio rebajado.",
@@ -1811,7 +1811,7 @@
     },
     "deploy": {
       "title": "Subir archivos",
-      "body": "Sube {count, plural, one {el ítem aprobado} other {los # ítems aprobados}} a los servidores de contenido para que aparezcan en Decentraland.",
+      "body": "Sube {count, plural, one {el ítem aprobado} other {los # ítems aprobados}} a los servidores de contenido para que {count, plural, one {aparezca} other {aparezcan}} en Decentraland.",
       "action": "Subir"
     },
     "columns": {
@@ -2051,6 +2051,7 @@
     "month_format": "LLLL yyyy",
     "previous_month": "Mes anterior",
     "next_month": "Mes siguiente",
+    "month": "Mes",
     "choose_day": "Elegir",
     "unavailable_day": "No disponible:"
   }

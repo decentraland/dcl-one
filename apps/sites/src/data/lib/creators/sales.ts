@@ -58,13 +58,21 @@ export function isValidManaWei(wei: bigint): boolean {
   return wei >= MIN_SALE_MANA_WEI && wei <= MAX_SALE_MANA_WEI
 }
 
+function numberSeparator(locale: string, type: 'group' | 'decimal'): string {
+  return new Intl.NumberFormat(locale).formatToParts(12345.6).find(part => part.type === type)?.value ?? ''
+}
+
+/** A sanitized MANA amount with the decimal separator of the language. */
+export function localizeManaInput(amount: string, locale: string): string {
+  return amount.replace('.', numberSeparator(locale, 'decimal'))
+}
+
 /** Keeps a typed MANA amount to digits and one decimal point with at most two decimals. */
 export function sanitizeManaInput(value: string, locale: string): string {
-  const parts = new Intl.NumberFormat(locale).formatToParts(12345.6)
-  const separator = (type: 'group' | 'decimal') => parts.find(part => part.type === type)?.value
   // Where prices group with a dot, "12.500" is twelve thousand five hundred, never 12.50.
-  const ungrouped = separator('group') === '.' ? value.replace(/\.(?=\d{3}(?!\d))/g, '') : value
-  const cleaned = (separator('decimal') === ',' ? ungrouped.replace(/,/g, '.') : ungrouped).replace(/[^\d.]/g, '')
+  const ungrouped = numberSeparator(locale, 'group') === '.' ? value.replace(/\.(?=\d{3}(?!\d))/g, '') : value
+  const dotted = numberSeparator(locale, 'decimal') === ',' ? ungrouped.replace(/,/g, '.') : ungrouped
+  const cleaned = dotted.replace(/[^\d.]/g, '')
   const dot = cleaned.indexOf('.')
   if (dot === -1) return cleaned
   const whole = cleaned.slice(0, dot)

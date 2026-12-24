@@ -2051,6 +2051,7 @@
     "month_format": "yyyy年M月",
     "previous_month": "前の月",
     "next_month": "次の月",
+    "month": "月",
     "choose_day": "選択：",
     "unavailable_day": "選択不可："
   }

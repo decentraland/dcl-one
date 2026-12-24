@@ -7,6 +7,7 @@ export function useCalendarText() {
     dateFormatCalendar: t('calendar.month_format'),
     previousMonthAriaLabel: t('calendar.previous_month'),
     nextMonthAriaLabel: t('calendar.next_month'),
+    monthAriaLabelPrefix: t('calendar.month'),
     chooseDayAriaLabelPrefix: t('calendar.choose_day'),
     disabledDayAriaLabelPrefix: t('calendar.unavailable_day')
   }

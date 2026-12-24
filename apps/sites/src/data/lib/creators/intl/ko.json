@@ -2051,6 +2051,7 @@
     "month_format": "yyyy년 M월",
     "previous_month": "이전 달",
     "next_month": "다음 달",
+    "month": "월",
     "choose_day": "선택:",
     "unavailable_day": "선택 불가:"
   }

@@ -1315,7 +1315,7 @@
       "body": "{count, plural, other {# 个物品}}需要在系列合约上获得批准。您需要在钱包中确认此操作。",
       "action": "确认物品",
       "signing": "请在钱包中确认请求以继续。",
-      "pending": "{txs, plural, other {正在批准物品……（第 {tx} 个，共 {txs} 个）}}"
+      "pending": "{txs, plural, =1 {正在批准物品……} other {正在批准物品……（第 {tx} 笔交易，共 {txs} 笔）}}"
     },
     "deploy": {
       "title": "上传文件",
@@ -1591,7 +1591,7 @@
     "preview_count": "{count, plural, other {# 个物品}}",
     "preview_next": "下一组物品",
     "preview_prev": "上一组物品",
-    "preview_rounding": "由于积分为整数，折扣价会四舍五入，可能与折扣百分比不完全一致。",
+    "preview_rounding": "由于积分为整数，折扣价会向上取整，可能与折扣百分比不完全一致。",
     "preview_title": "买家看到的",
     "review_cap": "<b>{count, plural, other {最多 # 份}}</b>可按折扣价售出。",
     "review_classic": "{count, plural, other {# 个物品仍使用经典定价}}",
@@ -2051,6 +2051,7 @@
     "month_format": "yyyy年M月",
     "previous_month": "上个月",
     "next_month": "下个月",
+    "month": "月份",
     "choose_day": "选择",
     "unavailable_day": "不可选："
   }

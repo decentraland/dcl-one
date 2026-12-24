@@ -2051,6 +2051,7 @@
     "month_format": "LLLL yyyy",
     "previous_month": "Mois précédent",
     "next_month": "Mois suivant",
+    "month": "Mois",
     "choose_day": "Choisir",
     "unavailable_day": "Non disponible :"
   }

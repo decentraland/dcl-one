@@ -10,6 +10,7 @@ import {
   MIN_SALE_MANA_WEI,
   formatCreditsAsUsd,
   formatManaAsUsd,
+  localizeManaInput,
   parseManaAmount,
   sanitizeManaInput,
   type PriceCurrency
@@ -80,6 +81,10 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
   // Set when an input past the ceiling was dropped, so the creator learns why the field didn't take it.
   const [hitCeiling, setHitCeiling] = useState(false)
 
+  // A typed comma stays on screen: shown as a dot, the next digit could turn "1,25" into 1255.
+  const [typedMana, setTypedMana] = useState('')
+  const manaText = sanitizeManaInput(typedMana, locale) === amount ? typedMana : localizeManaInput(amount, locale)
+
   const credits = Number(amount) || 0
   const manaWei = useMemo(() => parseManaAmount(amount), [amount])
 
@@ -107,7 +112,9 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
         ? Number(next) > Number(MAX_SALE_CREDITS)
         : (parseManaAmount(next) ?? 0n) > MAX_SALE_MANA_WEI
     setHitCeiling(tooHigh)
-    if (!tooHigh) onChange({ currency, amount: next })
+    if (tooHigh) return
+    if (currency === 'mana') setTypedMana(value.includes(',') ? localizeManaInput(next, locale) : next)
+    onChange({ currency, amount: next })
   }
 
   function changeCurrency(next: PriceCurrency) {
@@ -141,7 +148,7 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
           inputMode={currency === 'credits' ? 'numeric' : 'decimal'}
           aria-label={label}
           placeholder="0"
-          value={free ? '0' : amount}
+          value={free ? '0' : currency === 'mana' ? manaText : amount}
           disabled={free || disabled}
           data-testid={`${testId}-input`}
           data-currency={currency}
