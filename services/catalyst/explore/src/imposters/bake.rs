@@ -88,8 +88,8 @@ use crate::publication::{Outcome, PublishedStore};
 pub const POLL: Duration = Duration::from_secs(5);
 /// `BVIMPOSTERS_BAKE_TIMEOUT_SECS` when unset.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
-/// A tile baked (or whose bake could not be kept) is not baked again for this long, whatever crc
-/// a later miss asked for; short, so a redeployed scene's imposter follows soon.
+/// An archive baked (or whose bake could not be kept) is not baked again for this long; another
+/// key of its tile, as a redeployed scene gives it, is not held back.
 pub(crate) const BAKE_COOLDOWN: Duration = Duration::from_secs(600);
 const MAX_RECENT_BAKES: usize = 10_000;
 /// `impost`'s exit code when the realm's scenes give the tile another key than

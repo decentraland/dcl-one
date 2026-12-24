@@ -224,11 +224,11 @@ async fn expiry_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
 }
 
 /// What a row is: an archive, for the realm that asked. A realm's miss of
-/// another key of a tile it has queued replaces that row in its place, and one
-/// of a tile it has baking waits; a failed or rested archive holds back no
-/// other key; realms with other scenes at the tile have rows of their own, and
-/// realms with the same scenes share one. No miss under a baking tile of the
-/// realm is queued, but another key of that tile is.
+/// another key of a tile it has queued replaces that row in its place; a
+/// baking, failed or rested archive holds back no other key of its tile;
+/// realms with other scenes at the tile have rows of their own, and realms with
+/// the same scenes share one. No miss under a baking tile of the realm is
+/// queued.
 async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let lease = Duration::from_secs(600);
     let newer = ImposterKey::new(1, 0, 1, 7, KEY ^ 1).unwrap();

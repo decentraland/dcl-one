@@ -487,7 +487,7 @@ With `IMPOSTERS_DIR`, the bake queue is the `ops.imposter_bakes` table, not
 files. Every replica queues there a tile missed by a request naming a URL of
 a realm in its table, as a row of the archive asked for with that URL (a later
 miss of the realm for another key of a queued tile replaces it, and none is
-queued while the realm's bake of the tile or one above it runs), and the replica with `BVIMPOSTERS_BAKE_ENABLED` that holds
+queued while the realm's bake of a tile above it runs), and the replica with `BVIMPOSTERS_BAKE_ENABLED` that holds
 the `imposters-bake` lease bakes it, one tile at a time. A miss is therefore
 baked whichever replica saw it, provided some replica can hold the lease: a
 replica with `FLEET_JOBS_ENABLED=false` and no `FLEET_JOBS_STANDBY` never takes it, and logs a warning
