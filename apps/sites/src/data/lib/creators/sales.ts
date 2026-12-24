@@ -69,8 +69,11 @@ export function localizeManaInput(amount: string, locale: string): string {
 
 /** Keeps a typed MANA amount to digits and one decimal point with at most two decimals. */
 export function sanitizeManaInput(value: string, locale: string): string {
+  // A whole price pasted in the English format: "1,250.50".
+  const plain = /^\d{1,3}(,\d{3})+\.\d{0,2}$/.test(value.trim()) ? value.replace(/,/g, '') : value.trim()
   // Where prices group with a dot, "12.500" is twelve thousand five hundred, never 12.50.
-  const ungrouped = numberSeparator(locale, 'group') === '.' ? value.replace(/\.(?=\d{3}(?!\d))/g, '') : value
+  const grouped = numberSeparator(locale, 'group') === '.' && /^[1-9]/.test(plain)
+  const ungrouped = grouped ? plain.replace(/\.(?=\d{3}(?!\d))/g, '') : plain
   const dotted = numberSeparator(locale, 'decimal') === ',' ? ungrouped.replace(/,/g, '.') : ungrouped
   const cleaned = dotted.replace(/[^\d.]/g, '')
   const dot = cleaned.indexOf('.')

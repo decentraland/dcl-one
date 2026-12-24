@@ -81,7 +81,7 @@
     "published": "Publicada",
     "rejected": "Requiere cambios",
     "disabled": "Pausada",
-    "disabled_hint": "El equipo de curación pausó tu colección. Ponte en contacto con tu curador asignado para revisarla.",
+    "disabled_hint": "El equipo de curaduría pausó tu colección. Ponte en contacto con tu curador asignado para revisarla.",
     "linked": "Vinculada"
   },
   "pagination": {
@@ -102,7 +102,7 @@
   "collection_name_modal": {
     "title": "{variant, select, create {Nueva colección} other {Renombrar colección}}",
     "heading": "{variant, select, create {Ponle nombre a tu colección} other {Elige un nuevo nombre}}",
-    "subtitle": "Este es el nombre que la gente verá en el Shop.",
+    "subtitle": "Este es el nombre que la gente verá en la Tienda.",
     "name_placeholder": "p. ej. Halloween",
     "cancel": "Cancelar",
     "submit": "{variant, select, create {Crear} other {Guardar}}",
@@ -437,7 +437,7 @@
     },
     "success": {
       "title": "Colección enviada a revisión",
-      "description": "Tu colección ya está en revisión. El comité de curación compartirá sus comentarios en la publicación de la colección en el foro.",
+      "description": "Tu colección ya está en revisión. El comité de curaduría compartirá sus comentarios en la publicación de la colección en el foro.",
       "done": "Listo"
     },
     "error": {
@@ -759,9 +759,9 @@
       "empty": "Esta colección aún no tiene ítems.",
       "dress": "Mostrar {name} en el avatar",
       "undress": "Quitar {name} del avatar",
-      "no_representation": "Este ítem no tiene versión para la forma de cuerpo actual. Cambia la forma de cuerpo para previsualizarlo.",
-      "male_only": "Solo para la forma de cuerpo masculina",
-      "female_only": "Solo para la forma de cuerpo femenina",
+      "no_representation": "Este ítem no tiene versión para el tipo de cuerpo actual. Cambia el tipo de cuerpo para previsualizarlo.",
+      "male_only": "Solo para el tipo de cuerpo masculino",
+      "female_only": "Solo para el tipo de cuerpo femenino",
       "to_review": "Por revisar ({count})",
       "rest": "Otros ítems ({count})",
       "review_tag": {
@@ -842,7 +842,7 @@
     },
     "customizer": {
       "title": "Avatar",
-      "body_shape": "Forma de cuerpo",
+      "body_shape": "Tipo de cuerpo",
       "shape": {
         "male": "Masculino",
         "female": "Femenino",
@@ -921,7 +921,7 @@
       "rarity": "Rareza"
     },
     "overrides": {
-      "title": "Anulaciones",
+      "title": "Elementos ocultos",
       "body_parts": "Partes del cuerpo ocultas",
       "body_parts_hint": "Partes del avatar base que este wearable oculta para que no atraviesen el modelo.",
       "categories": "Categorías de wearables ocultas",
@@ -939,7 +939,7 @@
     },
     "spring_bones": {
       "title": "Huesos elásticos",
-      "body_shape": "Forma de cuerpo",
+      "body_shape": "Tipo de cuerpo",
       "counter": "{count} / {max} huesos",
       "bones": "{count, plural, one {# hueso} other {# huesos}}",
       "stiffness": "Rigidez",
@@ -955,7 +955,7 @@
       "copy_params": "Copiar ajustes",
       "paste_params": "Pegar ajustes",
       "warning_title": "A “{name}” le faltan ajustes de huesos elásticos",
-      "warning_description": "Una de las formas de cuerpo no tiene huesos elásticos configurados, así que su física faltará en el mundo. ¿Guardar de todos modos?",
+      "warning_description": "Uno de los tipos de cuerpo no tiene huesos elásticos configurados, así que su física faltará en el mundo. ¿Guardar de todos modos?",
       "warning_back": "Volver",
       "warning_save": "Guardar de todos modos"
     },
@@ -1114,7 +1114,7 @@
     "step_confirm": "Confirmar ítems",
     "transfer": "Envío {n}",
     "remove_transfer": "Quitar envío",
-    "recipient_placeholder": "Selecciona o pega uno o más User IDs de destinatarios",
+    "recipient_placeholder": "Selecciona o pega uno o más ID de usuario de destinatarios",
     "add_recipient": "Agregar otro destinatario",
     "clear_recipients": "Quitar todos",
     "duplicate_recipient": "Este destinatario ya está en este envío.",
@@ -1144,7 +1144,7 @@
     "senders": {
       "title": "Emisores",
       "description": "Los emisores pueden enviar copias de los ítems de esta colección a cualquier wallet y ponerlos en venta. Solo tú, como dueño, puedes cambiar esta lista.",
-      "placeholder": "Selecciona o copia el User ID del emisor",
+      "placeholder": "Selecciona o pega el ID de usuario del emisor",
       "add": "Agregar emisor",
       "remove": "Quitar emisor",
       "success_title": "¡Emisores actualizados!",
@@ -1153,7 +1153,7 @@
     "collaborators": {
       "title": "Colaboradores",
       "description": "Los colaboradores pueden editar los ítems de esta colección y ponerlos en venta, pero no enviar copias. Solo tú, como dueño, puedes cambiar esta lista.",
-      "placeholder": "Selecciona o copia el User ID del colaborador",
+      "placeholder": "Selecciona o pega el ID de usuario del colaborador",
       "add": "Agregar colaborador",
       "remove": "Quitar colaborador",
       "success_title": "¡Colaboradores actualizados!",
@@ -1178,7 +1178,7 @@
     "confirm_intro": "Estás a punto de entregar “{name}” a esta wallet. Por favor, asegúrate de que sea la correcta, ya que esto no se puede revertir.",
     "warning": "Esto no se puede deshacer. Solo el nuevo dueño podría devolverte la colección.",
     "new_owner": "Nuevo dueño",
-    "placeholder": "Selecciona o copia el User ID del nuevo dueño",
+    "placeholder": "Selecciona o pega el ID de usuario del nuevo dueño",
     "clear": "Quitar nuevo dueño",
     "self": "Esa es tu propia dirección: esta colección ya es tuya.",
     "zero": "Esa es la dirección cero: la colección se perdería para siempre.",
@@ -1516,8 +1516,8 @@
     "saving": "Creando tu descuento…",
     "success": {
       "title": "Tu descuento está activo",
-      "description": "Los compradores ya ven el precio rebajado en la Shop. Puedes terminarlo cuando quieras desde esta página.",
-      "description_social": "Los compradores ya ven el precio rebajado en la Shop hasta la fecha que elegiste."
+      "description": "Los compradores ya ven el precio rebajado en la Tienda. Puedes terminarlo cuando quieras desde esta página.",
+      "description_social": "Los compradores ya ven el precio rebajado en la Tienda hasta la fecha que elegiste."
     },
     "error": {
       "title": "No pudimos crear tu descuento",
@@ -1539,7 +1539,7 @@
       "confirm": "Terminar descuento",
       "pending": "Terminando tu descuento…",
       "success_title": "Descuento terminado",
-      "success_description": "Tus ítems volvieron a su precio normal. Puede tardar un minuto en verse en la Shop.",
+      "success_description": "Tus ítems volvieron a su precio normal. Puede tardar un minuto en verse en la Tienda.",
       "error_title": "No pudimos terminar tu descuento",
       "error_description": "La transacción no se completó. Revisa que tu wallet tenga POL en Polygon e inténtalo de nuevo.",
       "description_multi": "Este descuento del {pct}% también cubre {others, plural, one {# colección más} other {# colecciones más}}, y terminarlo lo termina también ahí. Terminarlo es una transacción en Polygon desde tu wallet, así que necesita un poco de POL para el gas.",
@@ -1555,8 +1555,8 @@
       "check": "Volver a revisar",
       "terms": "Firmado: {pct}% de descuento hasta el {date}.",
       "discard": "Firmar uno nuevo de todos modos.",
-      "discard_hint": "Esto no lo cancela: si se guardó, sigue en venta y el nuevo se superpone. Aparecería en los descuentos de esta colección, donde puedes terminarlo.",
-      "discard_hint_social": "Esto no lo cancela: si se guardó, sigue en venta hasta su fecha de fin y el nuevo se superpone. Las cuentas con inicio de sesión social no pueden terminar un descuento antes."
+      "discard_hint": "Esto no lo cancela: si se guardó, sigue activo y el nuevo se superpone. Aparecería en los descuentos de esta colección, donde puedes terminarlo.",
+      "discard_hint_social": "Esto no lo cancela: si se guardó, sigue activo hasta su fecha de fin y el nuevo se superpone. Las cuentas con inicio de sesión social no pueden terminar un descuento antes."
     },
     "close": "Cerrar",
     "in_flight": "Una solicitud anterior para esta colección sigue en curso. Esto se actualiza en cuanto termine."
@@ -1784,7 +1784,7 @@
   },
   "push_linked_modal": {
     "title": "Enviar cambios",
-    "description": "{count, plural, one {# ítem cambió} other {# ítems cambiaron}} desde la última aprobación del equipo de curación. Para que los cambios se vean en el mundo, deben revisarse y aprobarse de nuevo. ¿Quieres enviarlos a revisión?",
+    "description": "{count, plural, one {# ítem cambió} other {# ítems cambiaron}} desde la última aprobación del equipo de curaduría. Para que los cambios se vean en el mundo, deben revisarse y aprobarse de nuevo. ¿Quieres enviarlos a revisión?",
     "terms": {
       "title": "Confirma tus datos",
       "description": "Te escribiremos por correo electrónico sobre la revisión de tus cambios.",
@@ -1931,7 +1931,7 @@
       "error": "Error",
       "warning": "Advertencia"
     },
-    "item_passed": "Aprobado",
+    "item_passed": "Superado",
     "item_failed": "Falló",
     "item_unchecked": "Sin revisar",
     "unknown_item": "Ítem {id}",
@@ -1959,16 +1959,16 @@
   },
   "automated_verdict": {
     "title": "Revisión automática",
-    "banner_passed": "Aprobada",
+    "banner_passed": "Superada",
     "banner_issues": "Problemas en {failed} de {total, plural, one {# ítem} other {# ítems}}",
     "unchecked_group": "Sin revisar ({count})",
-    "passed_group": "Aprobados ({count})",
+    "passed_group": "Superados ({count})",
     "errors": "{count, plural, one {# error} other {# errores}}",
     "warnings": "{count, plural, one {# advertencia} other {# advertencias}}",
     "measured_of_limit": "{measured} / límite {limit}",
-    "button_passed": "La revisión automática aprobó la colección. Haz clic para ver los detalles.",
+    "button_passed": "Revisión automática superada. Haz clic para ver los detalles.",
     "button": "Revisión automática",
-    "status_passed": "La revisión automática aprobó la colección",
+    "status_passed": "Revisión automática superada",
     "status_rejected": "La revisión automática encontró problemas",
     "status_unsupported": "Algunos ítems no se pueden revisar automáticamente",
     "reason_requested": "El creador pidió la revisión de un curador",

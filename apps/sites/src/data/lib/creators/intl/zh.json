@@ -319,7 +319,7 @@
     "push_changes": {
       "action": "发布更改",
       "title": "发布更改",
-      "description": "您的更改将由审核委员会审核。在更改获得批准之前，买家看到的仍是您物品的上一个已批准版本。",
+      "description": "您的更改将由审核委员会审核。在更改获得批准之前，买家得到的仍是您物品的上一个已批准版本。",
       "confirm": "提交审核",
       "cancel": "取消",
       "error": "我们无法提交您的更改进行审核，请重试。",
@@ -640,7 +640,7 @@
       "title_locked": "此系列正在审核中",
       "title_published": "此系列已发布",
       "description_generic": "上传您的物品时出错了，请重试。",
-      "description_too_big": "您的某个物品超出了大小限制。请减少其纹理或几何体后重试。",
+      "description_too_big": "您的某个物品超出了大小限制。请减少其贴图或几何体后重试。",
       "description_locked": "系列审核期间无法添加物品。您的文件未保存，审核完成后即可添加。",
       "description_published": "已发布的系列无法添加新物品。您的文件未保存，请创建一个新系列来添加它们。",
       "try_again": "重试",
@@ -665,7 +665,7 @@
       "wrong_extension": "不支持此文件类型。请使用 {extensions}。",
       "file_too_big": "文件过大，最大为 {size}MB。",
       "thumbnail_too_big": "缩略图过大，最大为 {size}MB。",
-      "size_exceeded": "此物品大小为 {size} MB，超出了 {limit} MB 的限制（含缩略图）。请减少其纹理或几何体。",
+      "size_exceeded": "此物品大小为 {size} MB，超出了 {limit} MB 的限制（含缩略图）。请减少其贴图或几何体。",
       "missing_model_file": "我们在此文件中未找到 3D 模型或贴图。",
       "invalid_zip": "我们无法读取此 ZIP 文件。",
       "too_many_files": "此 ZIP 包含的文件过多，最多 {max} 个。",
@@ -795,7 +795,7 @@
         "approve": "批准",
         "reject": "要求修改",
         "enable": "启用",
-        "disable": "禁用",
+        "disable": "停用",
         "deploy_missing": "上传缺失的物品"
       },
       "verdict": {
@@ -813,13 +813,13 @@
         "success": "已要求修改 {collection}"
       },
       "disable": {
-        "title": "要禁用 {collection} 吗？",
+        "title": "要停用 {collection} 吗？",
         "description": "其物品将无法再铸造或出售新副本；他人已拥有的物品不受影响。您之后可以再次启用。",
-        "confirm": "禁用",
-        "error": "我们无法禁用该系列，请重试。",
-        "success": "{collection} 已被禁用",
-        "signing": "请在钱包中确认以禁用该系列。",
-        "pending": "正在禁用系列……"
+        "confirm": "停用",
+        "error": "我们无法停用该系列，请重试。",
+        "success": "{collection} 已被停用",
+        "signing": "请在钱包中确认以停用该系列。",
+        "pending": "正在停用系列……"
       },
       "validation": {
         "loading": "正在检查系列中的物品……",
@@ -974,7 +974,7 @@
       "outline": "兼容轮廓效果",
       "outline_hint": "开启后，会在此可穿戴物品周围绘制虚拟形象的轮廓效果。",
       "vertex_colors": "顶点颜色",
-      "vertex_colors_hint": "开启后，绘制在模型顶点上的颜色会为其纹理着色。如果可穿戴物品在此处看起来比在您的 3D 工具中更暗，请将其关闭。"
+      "vertex_colors_hint": "开启后，绘制在模型顶点上的颜色会为其贴图着色。如果可穿戴物品在此处看起来比在您的 3D 工具中更暗，请将其关闭。"
     },
     "danger": {
       "delete": "删除物品"
@@ -1043,7 +1043,7 @@
       "auto_reviewing": "自动审核中",
       "approved": "已批准",
       "rejected": "需修改",
-      "disabled": "已禁用",
+      "disabled": "已停用",
       "all_assignees": "所有审核员",
       "you": "{name}（您）",
       "assignee": "指派的审核员",
@@ -1266,7 +1266,7 @@
     "auto_reviewing": "自动审核中",
     "approved": "已批准",
     "rejected": "需修改",
-    "disabled": "已禁用"
+    "disabled": "已停用"
   },
   "review_type": {
     "new": "新系列",
@@ -1367,7 +1367,7 @@
   "item_size": {
     "label": "物品大小",
     "value": "{size} / {limit} MB",
-    "exceeded": "超出大小限制（含缩略图）。请减少其纹理或几何体。",
+    "exceeded": "超出大小限制（含缩略图）。请减少其贴图或几何体。",
     "unknown_warning": "我们无法检查此物品的大小。如果超出限制，它将无法获得批准。"
   },
   "item_validation": {
@@ -1565,7 +1565,7 @@
     "request_open": "您的请求仍在钱包中等待处理。请先在钱包中确认或拒绝，才能修改条款。",
     "back": "返回",
     "blocked_title": "折扣需要以积分定价",
-    "blocked_body": "此系列中尚无可打折的上架物品。将{count, plural, other {这些上架}}改为以<c>积分</c>定价，即可开始折扣。",
+    "blocked_body": "此系列中尚无可打折的上架物品。将{count, plural, =1 {该上架物品} other {这些上架物品}}改为以<c>积分</c>定价，即可开始折扣。",
     "blocked_dismiss": "知道了",
     "cancel": "取消",
     "cap_hint": "可选。留空则对全部 {count, plural, other {# 份上架副本}}打折。",
