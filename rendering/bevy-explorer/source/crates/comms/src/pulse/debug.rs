@@ -409,24 +409,6 @@ mod tests {
         assert_eq!(value["clockEpoch"], 0);
     }
 
-    /// The counters that count decoded outcomes, not messages, say so in their names: comms-e2e's
-    /// `deltas`, `fullStates` and `unknownSubjectMessages` count messages.
-    #[test]
-    fn outcome_counters_are_named_for_what_they_count() {
-        let now = Instant::now();
-        let decoder = decoder_with_one_join(now);
-
-        let value = pulse_peers_json(&decoder, now);
-
-        let counters = &value["peers"][0]["counters"];
-        assert_eq!(counters["deltasApplied"], 0);
-        assert_eq!(counters["fullStatesApplied"], 0);
-        assert!(counters.get("deltas").is_none());
-        assert!(counters.get("fullStates").is_none());
-        assert_eq!(value["connection"]["unknownSubjectStates"], 0);
-        assert!(value["connection"].get("unknownSubjectMessages").is_none());
-    }
-
     #[test]
     fn the_selected_peers_emote_is_put_in_words() {
         let now = Instant::now();

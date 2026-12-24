@@ -35,8 +35,8 @@ fn above(ring: &VecDeque<DiagnosticEvent>, since: u64) -> Vec<&DiagnosticEvent> 
 }
 
 impl Rings {
-    /// Records an event and returns its seq, or `None` when it is a detail
-    /// event and detail is off (it then takes no seq). The caller supplies the clocks.
+    /// Records an event: a lifecycle one in the black box, and any in the main ring while detail
+    /// is on. The caller supplies the clocks, and leaves out detail events while detail is off.
     pub(crate) fn push(
         &mut self,
         at_ms: u64,
@@ -44,11 +44,8 @@ impl Rings {
         wallet: Option<Address>,
         kind: EventKind,
         detail_on: bool,
-    ) -> Option<u64> {
+    ) {
         let tier = kind.tier();
-        if tier == Tier::Detail && !detail_on {
-            return None;
-        }
         self.next_seq += 1;
         let event = DiagnosticEvent {
             seq: self.next_seq,
@@ -67,7 +64,6 @@ impl Rings {
         } else {
             push_bounded(&mut self.main, event, MAIN_CAPACITY);
         }
-        Some(self.next_seq)
     }
 
     /// Reads both rings merged, each event once, oldest first.
@@ -135,15 +131,8 @@ mod tests {
     #[test]
     fn a_lifecycle_event_is_kept_while_off() {
         let mut rings = Rings::default();
-        assert_eq!(rings.push(0, 0, None, lifecycle(), false), Some(1));
+        rings.push(0, 0, None, lifecycle(), false);
         assert_eq!(rings.len(), (1, 0));
-    }
-
-    #[test]
-    fn a_detail_event_is_dropped_while_off_and_takes_no_seq() {
-        let mut rings = Rings::default();
-        assert_eq!(rings.push(0, 0, None, detail(), false), None);
-        assert_eq!(rings.push(0, 0, None, lifecycle(), false), Some(1));
     }
 
     #[test]
@@ -297,7 +286,7 @@ mod tests {
         rings.push(
             5,
             7,
-            Some(wallet(1)),
+            Some(Address::repeat_byte(0xab)),
             EventKind::PeerLeft { subject_id: 3 },
             true,
         );
@@ -311,7 +300,7 @@ mod tests {
                 "unixMs": 7,
                 "tier": "detail",
                 "layer": "pulse",
-                "wallet": "0x0000000000000000000000000000000000000001",
+                "wallet": "0xabababababababababababababababababababab",
                 "kind": "peerLeft",
                 "subjectId": 3,
             })

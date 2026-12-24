@@ -350,7 +350,10 @@ layer is doing, in every build.
   An entry has `wallet` (lowercase `0x` hex), `present`, `counters`, and, for a peer still held:
   `subjectId`, `realm`, `parcel` (`[x, z]`), `profileVersion`, `sequence`, `tickAgeMs`,
   `heardAgoMs`, `pendingResync` (`{waitedMs, attempts}`), `probeOutMs` and `emote`. A departed
-  peer has those fields null. `counters` holds the peer's counters (see [Counters](#counters)).
+  peer has those fields null. `tickAgeMs` is how far the server tick of the state held lags the
+  newest tick seen on the connection. `heardAgoMs` is the time since the message that brought that
+  state arrived, not since the peer was last confirmed: a peer standing still can read high right
+  after it answered a probe. `counters` holds the peer's counters (see [Counters](#counters)).
   A peer that rejoins within the keeping time resumes its counters.
 - `/pulse_lookup <wallet>` selects one peer, as the *Pulse* section's selector does, and
   `/pulse_state` then replies with its entry in `peer`: null while none is selected or the
@@ -416,7 +419,7 @@ Lifecycle events (layer `pulse` unless noted):
 | `pulseHandshakeTimedOut` | none |
 | `pulseHandshakeNotBuilt` | `error` |
 | `pulseReconnectScheduled` | `waitSecs` |
-| `pulseStopped` | none (parked until the realm changes or the user resumes) |
+| `pulseStopped` | none (parked: a player until the realm changes, a scene listener until a restart) |
 | `pulseSessionTakenOver` | none |
 | `pulseGrantRefused` | none |
 | `pulseConnectionToggled` | `enabled` |
@@ -436,13 +439,13 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `sequenceGap` | `subjectId`, `heldSeq`, `baselineSeq`, `newSeq` |
 | `resyncRequested` | `subjectId`, `knownSeq`, `attempt` |
 | `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full`: the gap closed, with the server's answer or with a late datagram that came before it, so `waitedMs` can be shorter than the server took |
-| `probeSent` | `subjectId`, `knownSeq` |
+| `probeSent` | `subjectId`, `knownSeq`: a peer gone silent was asked for; when a state from the regular stream comes first, no `probeAnswered` follows, so a probe without one does not show a silent server |
 | `probeAnswered` | `subjectId`, `sequence`, `waitedMs` |
 | `emoteStarted` | `subjectId`, `urn` |
 | `emoteStopped` | `subjectId`, `completed` |
 | `profileVersionAnnounced` | `subjectId`, `version` |
 | `undecodableMessage` | `error` |
-| `pulseTeleportOwed` | `realm`: the player stands outside the parcel grid, so the teleport waits for their return |
+| `pulseTeleportOwed` | `realm`: the player stands outside the parcel grid, so the teleport to where they stand waits for their return; a realm the server was not told of yet is still announced at once, from the grid's nearest edge |
 | `uplinkStalled` | `unacknowledged`, `roundTripMs` |
 | `uplinkResumed` | `stalledMs` |
 | `uplinkHeld` | `teleport`, `emote`, `input` |

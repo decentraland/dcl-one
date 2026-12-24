@@ -3,7 +3,7 @@
 use alloy_core::primitives::Address;
 use clap::ValueEnum;
 use common::text::{capped, unbroken};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 /// How an event is kept: lifecycle events are always recorded, detail events
 /// only while detailed diagnostics are on.
@@ -88,7 +88,7 @@ pub enum EventKind {
     PulseReconnectScheduled {
         wait_secs: f64,
     },
-    /// Parked until the realm changes or the user resumes.
+    /// Parked: a player's session until the realm changes, a scene listener's until a restart.
     PulseStopped,
     PulseSessionTakenOver,
     PulseGrantRefused,
@@ -147,6 +147,8 @@ pub enum EventKind {
         waited_ms: u64,
         full: bool,
     },
+    /// A peer gone silent was asked for. Its wait ends with no `ProbeAnswered` when a state from
+    /// the regular stream comes first, so a probe without one does not show a silent server.
     ProbeSent {
         subject_id: u32,
         known_seq: u32,
@@ -171,7 +173,9 @@ pub enum EventKind {
     UndecodableMessage {
         error: EventText,
     },
-    /// The player stands outside the parcel grid, so the teleport waits for their return.
+    /// The player stands outside the parcel grid, so the teleport to where they stand waits for
+    /// their return. A realm the server was not told of yet is still announced at once, from the
+    /// grid's nearest edge.
     PulseTeleportOwed {
         realm: EventText,
     },
@@ -247,17 +251,6 @@ impl EventKind {
     }
 }
 
-/// Writes a wallet, or an optional one, as lowercase `0x` hex, as every console reply does.
-pub(crate) fn serialize_wallet<W: Copy + Into<Option<Address>>, S: Serializer>(
-    wallet: &W,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match (*wallet).into() {
-        Some(wallet) => serializer.collect_str(&format_args!("{wallet:#x}")),
-        None => serializer.serialize_none(),
-    }
-}
-
 /// One recorded event.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -270,10 +263,8 @@ pub(crate) struct DiagnosticEvent {
     pub unix_ms: u64,
     pub tier: Tier,
     pub layer: Layer,
-    #[serde(
-        serialize_with = "serialize_wallet",
-        skip_serializing_if = "Option::is_none"
-    )]
+    /// Lowercase `0x` hex, as every console reply writes wallets.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wallet: Option<Address>,
     #[serde(flatten)]
     pub kind: EventKind,

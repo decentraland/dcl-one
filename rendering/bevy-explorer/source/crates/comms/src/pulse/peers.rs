@@ -24,7 +24,7 @@ use dcl_component::proto_components::pulse;
 use serde::Serialize;
 
 use super::{PulseDecoder, PulseEvent, PulseSampleKind, Subject};
-use crate::diagnostics::{serialize_wallet, EventKind};
+use crate::diagnostics::EventKind;
 
 /// How long a departed wallet keeps its counters.
 const DEPARTED_KEEP: Duration = Duration::from_secs(600);
@@ -95,7 +95,6 @@ pub(crate) struct PendingResync {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PeerSnapshot {
     /// Lowercase `0x` hex, as `/pulse_state` writes wallets.
-    #[serde(serialize_with = "serialize_wallet")]
     pub wallet: Address,
     pub present: bool,
     pub subject_id: Option<u32>,
@@ -106,7 +105,8 @@ pub(crate) struct PeerSnapshot {
     pub sequence: Option<u32>,
     /// How far the held state's server tick lags the newest tick seen on the connection.
     pub tick_age_ms: Option<u64>,
-    /// Since the transport read the message that brought the newest state.
+    /// Since the transport read the message that brought the state held. One that brings nothing
+    /// newer, as a probe's answer for a peer standing still, does not start it again.
     pub heard_ago_ms: Option<u64>,
     pub pending_resync: Option<PendingResync>,
     /// Since a probe went that no state has answered yet.

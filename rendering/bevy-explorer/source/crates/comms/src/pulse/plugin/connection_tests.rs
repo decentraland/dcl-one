@@ -3058,18 +3058,78 @@ fn a_join_reaches_the_sink_only_while_detail_is_on() {
     assert_eq!(join["realm"], HOME);
 }
 
+/// The kinds recorded, in order, of those named in `kinds`.
+fn recorded_among(harness: &Harness, kinds: &[&str]) -> Vec<String> {
+    harness
+        .events()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap().to_owned())
+        .filter(|kind| kinds.contains(&kind.as_str()))
+        .collect()
+}
+
+/// A probe goes at the end of a frame, after its pump: a disconnect the next pump sees came later.
+#[test]
+fn a_probe_is_recorded_before_the_disconnect_that_followed_it() {
+    let mut harness = Harness::established(1.0);
+    harness.session().diagnostics.set_detail(true);
+    // The link is heard from after `W1` is, so the silence is that peer's alone.
+    let heard = Instant::now();
+    harness.receive_read_at(joined(1, W1), heard);
+    harness.receive_read_at(joined(2, W2), heard + Duration::from_millis(1));
+    harness.pump_at(2.0);
+    raise_probes(&mut harness, &[W1]);
+    harness.report(PulseStatus::Disconnected(PulseDisconnect::None));
+    harness.pump_at(3.0);
+
+    let kinds = ["probeSent", "pulseDisconnected"];
+    assert_eq!(recorded_among(&harness, &kinds), kinds);
+}
+
+/// What the decoder observed of the messages ahead of a frame that does not decode is recorded
+/// ahead of it.
+#[test]
+fn an_undecodable_frame_is_recorded_after_what_came_before_it() {
+    let mut harness = Harness::established(1.0);
+    harness.session().diagnostics.set_detail(true);
+    harness.receive(joined(1, W1));
+    harness.driver.inbound.try_send(undecodable()).unwrap();
+    harness.pump_at(2.0);
+
+    let kinds = ["peerJoined", "undecodableMessage"];
+    assert_eq!(recorded_among(&harness, &kinds), kinds);
+}
+
+/// A driver that ends without a status, as one that panicked does, still leaves a cause.
+#[test]
+fn a_driver_that_ends_without_a_status_is_recorded_as_failed() {
+    let mut harness = Harness::established(1.0);
+    harness.driver = transport::pulse_channels(16).1;
+    harness.pump_at(2.0);
+
+    let failures = events_of(&harness, "pulseDriverFailed");
+    let [failure] = failures.as_slice() else {
+        panic!("{failures:#?}")
+    };
+    assert_eq!(failure["error"], "the driver ended without a status");
+}
+
+/// A frame that does not decode.
+fn undecodable() -> PulseInbound {
+    PulseInbound {
+        // field 1 with wire type 7, which protobuf does not define
+        bytes: vec![0x0f],
+        received_at: Instant::now(),
+        reliable: true,
+    }
+}
+
 /// A frame that does not decode is counted always, and recorded, with the decode error alone,
 /// only while detail is on.
 #[test]
 fn an_undecodable_frame_is_recorded_only_while_detail_is_on() {
     let mut harness = Harness::established(1.0);
-    let garbage = || PulseInbound {
-        // field 1 with wire type 7, which protobuf does not define
-        bytes: vec![0x0f],
-        received_at: Instant::now(),
-        reliable: true,
-    };
-    harness.driver.inbound.try_send(garbage()).unwrap();
+    harness.driver.inbound.try_send(undecodable()).unwrap();
     harness.pump_at(2.0);
     assert_eq!(
         events_of(&harness, "undecodableMessage"),
@@ -3077,7 +3137,7 @@ fn an_undecodable_frame_is_recorded_only_while_detail_is_on() {
     );
 
     harness.session().diagnostics.set_detail(true);
-    harness.driver.inbound.try_send(garbage()).unwrap();
+    harness.driver.inbound.try_send(undecodable()).unwrap();
     harness.pump_at(3.0);
 
     let undecodable = events_of(&harness, "undecodableMessage");
@@ -3192,28 +3252,36 @@ fn overruns_that_go_on_are_recorded_once_a_second() {
     assert_eq!(last["overruns"], 60);
 }
 
-/// A rise the spacing held back is recorded as the connection ends, so the history has the count
-/// it ended with.
+/// A rise the spacing held back is recorded as the connection ends, by itself or by the user's
+/// pause, so the history has the count it ended with.
 #[test]
 fn the_last_overruns_are_recorded_as_the_connection_ends() {
-    let mut harness = Harness::established(1.0);
-    let overruns = |input_budget_overruns| UplinkSnapshot {
-        input_budget_overruns,
-        ..default()
-    };
-    report_uplink(&mut harness, overruns(1));
-    harness.pump_at(2.0);
-    report_uplink(&mut harness, overruns(40));
-    harness.report(PulseStatus::Disconnected(
-        PulseDisconnect::InputRateExceeded,
-    ));
-    harness.pump_at(2.5);
+    let ends: [fn(&mut Harness); 2] = [
+        |harness| {
+            harness.report(PulseStatus::Disconnected(
+                PulseDisconnect::InputRateExceeded,
+            ));
+            harness.pump_at(2.5);
+        },
+        |harness| harness.set_connection_enabled(false),
+    ];
+    for end in ends {
+        let mut harness = Harness::established(1.0);
+        let overruns = |input_budget_overruns| UplinkSnapshot {
+            input_budget_overruns,
+            ..default()
+        };
+        report_uplink(&mut harness, overruns(1));
+        harness.pump_at(2.0);
+        report_uplink(&mut harness, overruns(40));
+        end(&mut harness);
 
-    let counts: Vec<_> = events_of(&harness, "pulseServerBudgetOverrun")
-        .iter()
-        .map(|event| event["overruns"].as_u64().unwrap())
-        .collect();
-    assert_eq!(counts, [1, 40]);
+        let counts: Vec<_> = events_of(&harness, "pulseServerBudgetOverrun")
+            .iter()
+            .map(|event| event["overruns"].as_u64().unwrap())
+            .collect();
+        assert_eq!(counts, [1, 40]);
+    }
 }
 
 /// A new connection's driver counts from zero: its first report is not compared with the last

@@ -655,6 +655,7 @@ impl PulseSession {
             {
                 commands.entity(transport).try_despawn();
             }
+            self.record_last_uplink();
             self.link = None;
             self._driver = None;
             self.decoder.reset();
@@ -664,6 +665,16 @@ impl PulseSession {
             self.enter(Connection::Paused);
         }
         Ok(())
+    }
+
+    /// Record the driver's last word on a connection about to be dropped, with whatever rise the
+    /// spacing held back.
+    fn record_last_uplink(&mut self) {
+        let mut seen = self.last_uplink.take().unwrap_or_default();
+        if let Some(report) = self.link.as_ref().and_then(|link| link.uplink()) {
+            seen.report = report;
+        }
+        seen.record_overruns(&self.diagnostics, f64::INFINITY);
     }
 
     /// Forward an inbound Pulse update for a peer standing in `parcel` of `realm`, re-homing it
@@ -1251,6 +1262,13 @@ fn release_paced(session: &mut PulseSession, now: f64) {
     }
 }
 
+/// Record what the decoder observed of the peers since this last ran.
+fn record_observations(session: &mut PulseSession) {
+    for (wallet, kind) in session.decoder.take_observations() {
+        session.diagnostics.record(Some(wallet), kind);
+    }
+}
+
 /// Drain status + inbound bytes each frame; advance the connection; decode and dispatch.
 fn pump_pulse(
     session: Option<ResMut<PulseSession>>,
@@ -1326,11 +1344,8 @@ fn pump_pulse(
     );
     settle_held_peers(session, &sinks, now);
     retry_resyncs(session, Instant::now(), now);
-    // Every pass above that observes peers has run; a probe `send_probes` sent since the last
-    // pump is recorded here too.
-    for (wallet, kind) in session.decoder.take_observations() {
-        session.diagnostics.record(Some(wallet), kind);
-    }
+    // Every pass above that observes peers has run.
+    record_observations(session);
     flush_listener_aoi(session, now);
     if let (Connection::Established, Some((scene, _))) = (&session.state, &session.grant_carried) {
         tracked.on_accepted(scene);
@@ -1449,6 +1464,8 @@ fn send_silence_probes(
             Instant::now(),
             time.elapsed_secs_f64(),
         );
+        // Now, not in the next pump, which may first see the connection end.
+        record_observations(session);
     }
     probes.clear();
 }
@@ -1685,6 +1702,12 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
             }
             Err(mpsc::error::TryRecvError::Empty) => break,
             Err(mpsc::error::TryRecvError::Disconnected) => {
+                session.diagnostics.record(
+                    None,
+                    EventKind::PulseDriverFailed {
+                        error: "the driver ended without a status".into(),
+                    },
+                );
                 lost_connection(session, sinks, Failure::Unreached, now);
                 break;
             }
@@ -1903,6 +1926,8 @@ fn drain_inbound(
                 warn!("pulse: failed to decode ServerMessage: {err}");
                 session.decoder.count_undecodable();
                 if session.diagnostics.detail_enabled() {
+                    // what the messages ahead of this one brought
+                    record_observations(session);
                     session.diagnostics.record(
                         None,
                         EventKind::UndecodableMessage {
@@ -2175,15 +2200,10 @@ fn lost_connection(
 /// [`lost_connection`]'s teardown, without choosing what comes next: drop the link, report every
 /// held peer as left and reset the decoder. Whether there was a live link to drop.
 fn close_connection(session: &mut PulseSession, sinks: &Query<&PulseSink>) -> bool {
-    let Some(link) = &session.link else {
+    if session.link.is_none() {
         return false;
-    };
-    // The driver's last word on this connection, with whatever rise the spacing held back.
-    let mut seen = session.last_uplink.take().unwrap_or_default();
-    if let Some(report) = link.uplink() {
-        seen.report = report;
     }
-    seen.record_overruns(&session.diagnostics, f64::INFINITY);
+    session.record_last_uplink();
     // The link goes first: its drop is what ends the driver, even mid DNS lookup, so the handle's
     // drop that follows joins the thread promptly.
     session.link = None;

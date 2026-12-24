@@ -29,7 +29,7 @@ bimap = { workspace = true }
 bitflags = { workspace = true }
 chrono = { workspace = true }
 emojis = { workspace = true }
-alloy-core = { workspace = true }
+alloy-core = { workspace = true, features = ["serde"] }
 alloy-signer-local = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
