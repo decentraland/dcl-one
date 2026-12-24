@@ -286,18 +286,29 @@ describe('createBevyToolSurface', () => {
     });
   });
 
-  describe('the camera button while a tool works in the viewport', () => {
+  const startTool = (tool: ReturnType<typeof createBevyToolSurface>) => {
+    tool.onPointer(() => {});
+    tool.capturePointer(true);
+  };
+
+  describe.each([
+    ['a tool works in the viewport', startTool],
+    [
+      'the free camera edits with no tool',
+      (tool: ReturnType<typeof createBevyToolSurface>) => tool.setFreeCamera(true),
+    ],
+  ])('the camera button while %s', (_name, startEditing) => {
     let released: ReturnType<typeof vi.fn>;
     let tool: ReturnType<typeof createBevyToolSurface>;
     let engineWin: EventTarget;
     let hostWin: EventTarget;
     let frame: EventTarget;
     let posts: any[];
-    const held = () =>
+    const allowed = () =>
       posts
         .map(p => p.msg)
-        .filter(m => m.kind === 'set-tool-camera-held')
-        .map(m => m.held);
+        .filter(m => m.kind === 'set-camera-lock-allowed')
+        .map(m => m.allowed);
 
     beforeEach(() => {
       released = vi.fn();
@@ -314,15 +325,16 @@ describe('createBevyToolSurface', () => {
         channel: { ...channel, postMessage: (m: unknown) => posts.push(m) },
         releasePointerLock: released,
       });
-      tool.onPointer(() => {});
-      tool.capturePointer(true);
+      startEditing(tool);
+      posts = [];
+      released.mockClear();
       press(engineWin, 'pointerdown', 2);
     });
 
     afterEach(() => tool.disconnect());
 
-    it('should tell the agent the button is held', () => {
-      expect(held()).toEqual([true]);
+    it('should let the engine lock the mouse while the button is held', () => {
+      expect(allowed()).toEqual([true]);
       expect(released).not.toHaveBeenCalled();
     });
 
@@ -339,14 +351,14 @@ describe('createBevyToolSurface', () => {
       ['the press is cancelled', () => engineWin.dispatchEvent(new Event('pointercancel'))],
     ])('should give the cursor back when %s', (_, release) => {
       release();
-      expect(held()).toEqual([true, false]);
+      expect(allowed()).toEqual([true, false]);
       expect(released).toHaveBeenCalledTimes(1);
     });
 
     it('should keep the press when the focus moves into the engine frame', () => {
       Object.assign(hostWin, { document: { activeElement: { tagName: 'IFRAME' } } });
       hostWin.dispatchEvent(new Event('blur'));
-      expect(held()).toEqual([true]);
+      expect(allowed()).toEqual([true]);
       expect(released).not.toHaveBeenCalled();
     });
 
@@ -354,7 +366,7 @@ describe('createBevyToolSurface', () => {
       press(engineWin, 'pointerup', 2);
       press(engineWin, 'pointerdown', 2);
       press(engineWin, 'pointerup', 2);
-      expect(held()).toEqual([true, false, true, false]);
+      expect(allowed()).toEqual([true, false, true, false]);
       expect(released).toHaveBeenCalledTimes(2);
     });
 
@@ -363,19 +375,76 @@ describe('createBevyToolSurface', () => {
       released.mockClear();
       press(engineWin, 'pointerdown', 0);
       press(engineWin, 'pointerup', 0);
-      expect(held()).toEqual([true, false]);
+      expect(allowed()).toEqual([true, false]);
       expect(released).not.toHaveBeenCalled();
     });
 
-    it('should leave the pointer lock alone while no tool works in the viewport', () => {
+    it('should keep the lock of a quick right click while the scene runs', () => {
       tool.setSuspended(true);
       press(engineWin, 'pointerup', 2);
+      expect(allowed()).toEqual([true]);
       expect(released).not.toHaveBeenCalled();
     });
 
-    it('should tell a rebooted agent whether the button is held', () => {
+    it('should end that lock when editing resumes', () => {
+      tool.setSuspended(true);
+      press(engineWin, 'pointerup', 2);
+      tool.setSuspended(false);
+      expect(allowed()).toEqual([true, false]);
+      expect(released).toHaveBeenCalledTimes(1);
+    });
+
+    it('should tell a rebooted agent whether a lock is allowed', () => {
       tool.resend();
-      expect(held()).toEqual([true, true]);
+      expect(allowed()).toEqual([true, true]);
+    });
+
+    it('should end a lock made before the agent was ready', () => {
+      press(engineWin, 'pointerup', 2);
+      tool.resend();
+      expect(allowed()).toEqual([true, false, false]);
+    });
+  });
+
+  describe('the camera button in the player camera', () => {
+    let released: ReturnType<typeof vi.fn>;
+    let player: ReturnType<typeof createBevyToolSurface>;
+    let engineWin: EventTarget;
+
+    beforeEach(() => {
+      released = vi.fn();
+      engineWin = new EventTarget();
+      player = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWin as unknown as Window,
+        channel,
+        releasePointerLock: released,
+      });
+      player.setFreeCamera(true);
+      player.setFreeCamera(false);
+      posted = [];
+      released.mockClear();
+      press(engineWin, 'pointerdown', 2);
+      press(engineWin, 'pointerup', 2);
+    });
+
+    afterEach(() => player.disconnect());
+
+    it('should keep the lock of a quick right click', () => {
+      expect(sent('set-camera-lock-allowed')).toEqual([]);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the free camera', () => player.setFreeCamera(true)],
+      ['a tool', () => startTool(player)],
+    ])('should end that lock on a change to %s', (_, change) => {
+      change();
+      expect(sent('set-camera-lock-allowed')).toEqual([
+        { kind: 'set-camera-lock-allowed', allowed: false },
+      ]);
+      expect(released).toHaveBeenCalledTimes(1);
     });
   });
 

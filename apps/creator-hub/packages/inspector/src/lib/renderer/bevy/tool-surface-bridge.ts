@@ -45,11 +45,13 @@ import { dispatchToolKey } from '../tool-keys';
  * Buttons, modifiers and `pointerleave` come from the DOM (the engine iframe is
  * same-origin): a button release the engine missed would leave a stroke running.
  *
- * While a tool works in the viewport the camera turns only while the right button is held:
- * the engine would also lock the cursor and keep turning after a quick right click. The
- * bridge tells the agent whether the button is held (it turns any other lock off), and
- * drops the browser's pointer lock when the button goes up, on Esc, when the pointer leaves
- * the viewport and when the engine or the app loses focus.
+ * While the user edits with the free camera, or a tool works in the viewport, the camera
+ * turns only while the right button is held: the engine would also lock the cursor and keep
+ * turning after a quick right click, and every click beside the viewport would go to it. The
+ * bridge tells the agent whether a lock is allowed (it turns any other lock off), and drops
+ * the browser's pointer lock when the button goes up, on Esc, when the pointer leaves the
+ * viewport, when the engine or the app loses focus, and when that editing starts with a lock
+ * already on. The player camera and a running scene keep the engine's own rules.
  */
 
 interface Channel {
@@ -114,6 +116,8 @@ export type BevyToolSurface = RendererToolSurface & {
    * pointer goes to the scene, as the gizmo does; they come back when editing resumes.
    */
   setSuspended(suspended: boolean): void;
+  /** Whether the editor's free camera is on, not the player's. */
+  setFreeCamera(free: boolean): void;
   /** Listen to a rebooted engine's window. */
   retarget(engineWindow: Pick<Window, 'addEventListener' | 'removeEventListener'>): void;
   disconnect(): void;
@@ -205,6 +209,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   const hidden = new Set<Entity>();
   let capture = false;
   let suspended = false;
+  let freeCamera = false;
   /** The latest ray the agent reported; a button event carries it. */
   let ray: ToolPointerEvent['ray'] | null = null;
   /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
@@ -397,20 +402,28 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     const envelope: BusEnvelope = { to: 'scene', msg };
     channel.postMessage(envelope);
   };
-  const postPointerMode = () =>
+  /** Whether the engine may lock the mouse to turn the camera, as the agent was last told. */
+  let lockAllowed = true;
+  /** Call after anything the rule reads has changed. */
+  const syncCameraLock = () => {
+    const editing = (freeCamera || capture || listeners.size > 0) && !suspended;
+    const allowed = cameraHeld || !editing;
+    if (allowed === lockAllowed) return;
+    lockAllowed = allowed;
+    post({ kind: 'set-camera-lock-allowed', allowed });
+    if (!allowed) options.releasePointerLock?.();
+  };
+  const setCameraHeld = (held: boolean) => {
+    cameraHeld = held;
+    syncCameraLock();
+  };
+  const postPointerMode = () => {
     post({
       kind: 'set-tool-pointer',
       capture: capture && !suspended,
       stream: listeners.size > 0 && !suspended,
     });
-
-  const toolActive = () => (capture || listeners.size > 0) && !suspended;
-  const setCameraHeld = (held: boolean) => {
-    if (cameraHeld !== held) {
-      cameraHeld = held;
-      post({ kind: 'set-tool-camera-held', held });
-    }
-    if (!held && toolActive()) options.releasePointerLock?.();
+    syncCameraLock();
   };
 
   const emit = (event: ToolPointerEvent) => {
@@ -623,7 +636,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       listenEngine(true);
       pressed.clear();
       waitingDown = null;
-      cameraHeld = false;
+      setCameraHeld(false);
       ray = null;
       held = null;
     },
@@ -635,9 +648,13 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         post({ kind: 'set-tool-overlay', id, lines: suspended ? [] : lines });
       }
     },
+    setFreeCamera(free) {
+      freeCamera = free;
+      syncCameraLock();
+    },
     resend() {
       postPointerMode();
-      post({ kind: 'set-tool-camera-held', held: cameraHeld });
+      post({ kind: 'set-camera-lock-allowed', allowed: lockAllowed });
       if (!suspended) {
         for (const [id, lines] of overlays) post({ kind: 'set-tool-overlay', id, lines });
       }
@@ -651,8 +668,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     },
     disconnect() {
       capture = false;
+      freeCamera = false;
       listeners.clear();
-      if (cameraHeld) post({ kind: 'set-tool-camera-held', held: false });
       keyListeners.clear();
       postPointerMode();
       for (const id of overlays.keys()) post({ kind: 'set-tool-overlay', id, lines: [] });
