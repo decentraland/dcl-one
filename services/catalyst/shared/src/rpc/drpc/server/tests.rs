@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,8 +11,8 @@ use tokio::sync::{Mutex, Semaphore};
 use super::{RpcServer, RpcServerPort};
 use crate::rpc::drpc::client::{ClientResultError, RpcClient, RpcClientModule, ServiceClient};
 use crate::rpc::drpc::rpc_protocol::{
-    CreatePort, CreatePortResponse, DestroyPort, RemoteError, Request, RequestModule, Response,
-    RpcMessageTypes, StreamMessage,
+    CreatePort, CreatePortResponse, DestroyPort, RemoteError, Request, RequestModule,
+    RequestModuleResponse, Response, RpcMessageTypes, StreamMessage,
     parse::{build_message_identifier, parse_header},
 };
 use crate::rpc::drpc::service_module_definition::ServiceModuleDefinition;
@@ -453,6 +454,263 @@ async fn a_running_call_finishes_after_its_connection_closes() {
     wait_for(&state.closed, 1).await;
     state.gate.add_permits(1);
     wait_for(&state.finished, 1).await;
+}
+
+/// A client that writes its own frames and acknowledges only what a test tells it to.
+struct Peer {
+    transport: MemoryTransport,
+    number: AtomicU32,
+}
+
+/// A port of a [`Peer`] with `Module` loaded, and the ids of its procedures.
+struct LoadedPort {
+    id: u32,
+    procedures: HashMap<String, u32>,
+}
+
+impl Peer {
+    /// Added to a request's number for the number of its input stream.
+    const INPUT: u32 = 1000;
+
+    async fn connect(events: &super::ServerEventsSender<dyn Transport>) -> Self {
+        let (transport, server) = MemoryTransport::create();
+        events.send_attach_transport(Arc::new(server)).unwrap();
+        transport.receive().await.unwrap();
+        Self {
+            transport,
+            number: AtomicU32::new(0),
+        }
+    }
+
+    fn header(&self, kind: RpcMessageTypes) -> (u32, u32) {
+        let number = self.number.fetch_add(1, Ordering::SeqCst) + 1;
+        (number, build_message_identifier(kind as u32, number))
+    }
+
+    async fn send(&self, message: impl Message) {
+        self.transport.send(message.encode_to_vec()).await.unwrap();
+    }
+
+    /// The next frame about the request `number` or its input; frames of others are skipped.
+    async fn receive(&self, number: u32) -> Vec<u8> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = self.transport.receive().await.unwrap();
+                let (_, about) = parse_header(&frame).unwrap();
+                if [number, number + Self::INPUT].contains(&about) {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .expect("the request is answered")
+    }
+
+    async fn port(&self) -> LoadedPort {
+        let (number, message_identifier) = self.header(RpcMessageTypes::CreatePort);
+        let port_name = "port".to_string();
+        self.send(CreatePort {
+            message_identifier,
+            port_name,
+        })
+        .await;
+        let port = CreatePortResponse::decode(self.receive(number).await.as_slice()).unwrap();
+        let (number, message_identifier) = self.header(RpcMessageTypes::RequestModule);
+        self.send(RequestModule {
+            message_identifier,
+            port_id: port.port_id,
+            module_name: "Module".to_string(),
+        })
+        .await;
+        let module = RequestModuleResponse::decode(self.receive(number).await.as_slice()).unwrap();
+        let procedures = module.procedures.into_iter();
+        LoadedPort {
+            id: port.port_id,
+            procedures: procedures
+                .map(|procedure| (procedure.procedure_name, procedure.procedure_id))
+                .collect(),
+        }
+    }
+
+    /// The number of the stream it opened, or the code it was refused with.
+    async fn open(&self, port: &LoadedPort, procedure: &str) -> Result<u32, u32> {
+        let (number, message_identifier) = self.header(RpcMessageTypes::Request);
+        self.send(Request {
+            message_identifier,
+            port_id: port.id,
+            procedure_id: port.procedures[procedure],
+            client_stream: number + Self::INPUT,
+            ..Default::default()
+        })
+        .await;
+        let first = self.receive(number).await;
+        match parse_header(&first).unwrap() {
+            (RpcMessageTypes::RemoteErrorResponse, _) => {
+                Err(RemoteError::decode(first.as_slice()).unwrap().error_code)
+            }
+            _ => Ok(number),
+        }
+    }
+
+    async fn acknowledge(&self, port: &LoadedPort, number: u32) {
+        self.send(StreamMessage {
+            message_identifier: build_message_identifier(RpcMessageTypes::StreamAck as u32, number),
+            port_id: port.id,
+            ack: true,
+            ..Default::default()
+        })
+        .await;
+    }
+
+    async fn close(&self, port: &LoadedPort, number: u32) {
+        self.send(StreamMessage {
+            message_identifier: build_message_identifier(
+                RpcMessageTypes::StreamMessage as u32,
+                number,
+            ),
+            port_id: port.id,
+            closed: true,
+            ..Default::default()
+        })
+        .await;
+    }
+}
+
+/// `Module` with streams of each kind. `hold`, `item` (after one item), `input` and `both` stay
+/// open; `finish`, `fail` and `panic` end. `started` counts the procedures that ran.
+fn serve_streams(started: &Arc<AtomicUsize>) -> super::ServerEventsSender<dyn Transport> {
+    let mut server = RpcServer::<(), dyn Transport>::create(());
+    let started = started.clone();
+    server.set_module_registrator_handler(move |port| {
+        let mut module = ServiceModuleDefinition::new();
+        for name in ["hold", "item", "finish", "fail", "panic"] {
+            let started = started.clone();
+            module.add_server_streams(name, move |_, _| {
+                let started = started.clone();
+                Box::pin(async move {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let (generator, source) = Generator::create();
+                    match name {
+                        "finish" => return Ok(generator),
+                        "fail" => return Err(RemoteError::default()),
+                        "panic" => panic!("the procedure panics"),
+                        "item" => source.r#yield(vec![1]).await.unwrap(),
+                        _ => {}
+                    }
+                    tokio::spawn(async move { source.closed().await });
+                    Ok(generator)
+                })
+            });
+        }
+        module.add_client_streams("input", |mut input, _| {
+            Box::pin(async move {
+                while input.next().await.is_some() {}
+                Ok(vec![])
+            })
+        });
+        let started = started.clone();
+        module.add_bidir_streams("both", move |input, _| {
+            let started = started.clone();
+            Box::pin(async move {
+                started.fetch_add(1, Ordering::SeqCst);
+                Ok(input)
+            })
+        });
+        port.register_module("Module".to_string(), module);
+    });
+    let events = server.get_server_events_sender();
+    tokio::spawn(async move { server.run().await });
+    events
+}
+
+#[tokio::test]
+async fn streams_past_the_connection_limit_are_refused_and_hold_up_nothing_else() {
+    let recorder = recorder();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let events = serve_streams(&Arc::default());
+    let peer = Peer::connect(&events).await;
+    let port = peer.port().await;
+    for procedure in ["hold", "input", "both"].into_iter().cycle().take(32) {
+        peer.open(&port, procedure).await.unwrap();
+    }
+    assert_eq!(peer.open(&port, "hold").await, Err(6));
+    assert_one_refusal(&recorder, "streams");
+    assert_eq!(peer.open(&port, "input").await, Err(6));
+    assert_eq!(peer.open(&port, "both").await, Err(6));
+
+    peer.port().await;
+    healthy_client_is_served(&events).await;
+    let other = Peer::connect(&events).await;
+    let port = other.port().await;
+    other.open(&port, "hold").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stream_gives_its_place_back_however_it_ends() {
+    #[derive(Clone, Copy, Debug)]
+    enum End {
+        ByItself,
+        CloseInput,
+        Close,
+        DestroyPort,
+    }
+    // The procedure, whether its opening is acknowledged, and what ends it.
+    for (procedure, acknowledged, end) in [
+        ("finish", true, End::ByItself),
+        ("fail", true, End::ByItself),
+        ("panic", true, End::ByItself),
+        ("input", false, End::CloseInput),
+        ("hold", false, End::Close),
+        ("hold", true, End::Close),
+        ("item", true, End::Close),
+        ("both", false, End::Close),
+        ("both", true, End::Close),
+        ("hold", false, End::DestroyPort),
+        ("hold", true, End::DestroyPort),
+        ("item", true, End::DestroyPort),
+        ("input", false, End::DestroyPort),
+        ("both", true, End::DestroyPort),
+    ] {
+        let case = format!("{procedure}, acknowledged: {acknowledged}, {end:?}");
+        let started = Arc::new(AtomicUsize::new(0));
+        let events = serve_streams(&started);
+        let peer = Peer::connect(&events).await;
+        let (port, other) = (peer.port().await, peer.port().await);
+        for _ in 0..31 {
+            peer.open(&port, "hold").await.unwrap();
+        }
+        let number = peer.open(&other, procedure).await.unwrap();
+        assert_eq!(peer.open(&port, "hold").await, Err(6), "{case}");
+
+        if acknowledged {
+            peer.acknowledge(&other, number).await;
+            wait_for(&started, 1).await;
+        }
+        if procedure == "item" {
+            let item = StreamMessage::decode(peer.receive(number).await.as_slice()).unwrap();
+            assert_eq!(item.payload, [1]);
+        }
+        match end {
+            End::ByItself => {}
+            End::CloseInput => peer.close(&other, number + Peer::INPUT).await,
+            End::Close => peer.close(&other, number).await,
+            End::DestroyPort => {
+                let (_, message_identifier) = peer.header(RpcMessageTypes::DestroyPort);
+                peer.send(DestroyPort {
+                    message_identifier,
+                    port_id: other.id,
+                })
+                .await;
+            }
+        }
+        // The place is free only once the stream's task is done.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while peer.open(&port, "hold").await.is_err() {}
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no place came back: {case}"));
+        assert_eq!(peer.open(&port, "hold").await, Err(6), "{case}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

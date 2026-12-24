@@ -465,7 +465,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             message_number,
                             request.port_id,
                             procedure_handler(request.payload, procedure_ctx),
-                        ),
+                        )?,
                     ProcedureDefinition::ClientStreams(procedure_handler) => messages
                         .process_client_streams_request(
                             transport,
@@ -473,7 +473,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             request.port_id,
                             request.client_stream,
                             move |input| procedure_handler(input, procedure_ctx),
-                        ),
+                        )?,
                     ProcedureDefinition::BiStreams(procedure_handler) => messages
                         .process_bidir_streams_request(
                             transport,
@@ -481,7 +481,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             request.port_id,
                             request.client_stream,
                             move |input| procedure_handler(input, procedure_ctx),
-                        ),
+                        )?,
                 }
 
                 Ok(())
@@ -581,6 +581,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
     fn handle_destroy_port(
         &mut self,
         transport_id: TransportID,
+        messages: &ServerMessagesHandler,
         payload: Vec<u8>,
     ) -> ServerResult<()> {
         let destroy_port = DestroyPort::decode(payload.as_slice())
@@ -589,6 +590,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         if let Some(ports) = self.ports.get_mut(&transport_id) {
             ports.remove(&destroy_port.port_id);
         }
+        messages.end_port_streams(destroy_port.port_id);
         Ok(())
     }
 
@@ -616,7 +618,9 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             RpcMessageTypes::CreatePort => {
                 self.handle_create_port(transport, transport_id, message_number, payload)?
             }
-            RpcMessageTypes::DestroyPort => self.handle_destroy_port(transport_id, payload)?,
+            RpcMessageTypes::DestroyPort => {
+                self.handle_destroy_port(transport_id, &messages, payload)?
+            }
             RpcMessageTypes::StreamAck => messages
                 .streams_handler
                 .message_acknowledged_by_peer(message_number, payload),
