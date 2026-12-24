@@ -92,7 +92,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/http.rs",
-          "line": 210,
+          "line": 209,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": [

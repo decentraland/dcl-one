@@ -14,7 +14,6 @@
 //! (403, 404, 409, 429; [`Refusal`]). Responses carry addresses only, never
 //! profiles, as upstream's `WithoutProfiles` variants.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::communities::http::DeferredBody;
@@ -432,13 +431,11 @@ fn input_keys(bytes: &[u8]) -> Vec<String> {
             mut map: A,
         ) -> Result<Self::Value, A::Error> {
             let mut keys = Vec::new();
-            let mut seen = HashSet::new();
             while let Some(key) = map.next_key::<String>()? {
                 map.next_value::<serde::de::IgnoredAny>()?;
-                if seen.insert(key.clone()) {
-                    keys.push(key);
-                }
+                keys.push(key);
             }
+            let mut keys = crate::communities::profiles::first_seen(keys.into_iter());
             let index = |key: &str| {
                 key.parse::<u32>()
                     .ok()

@@ -4,8 +4,6 @@
 //! owner/moderator add and remove, optionally checked against the mirrored
 //! catalogue's owner.
 
-use std::collections::HashSet;
-
 use crate::rpc::http::Kind;
 use axum::Json;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -43,12 +41,8 @@ pub(super) fn canonical_place_id(id: &str) -> String {
 }
 
 /// [`canonical_place_id`] of each id, first spelling kept, case variants dropped.
-pub(super) fn canonical_place_ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    ids.into_iter()
-        .map(|id| canonical_place_id(id))
-        .filter(|id| seen.insert(id.clone()))
-        .collect()
+pub(super) fn canonical_place_ids(ids: &[String]) -> Vec<String> {
+    super::profiles::first_seen(ids.iter().map(|id| canonical_place_id(id)))
 }
 
 macro_rules! try_resp {
