@@ -2,7 +2,7 @@
 // is rented. The account by default, with the field holding its address and disabled; unticking the box lets it name
 // another address, checked as it is typed (`operatorProblem`). The review that follows shows the address as it is sent.
 import { CheckboxLabel, InputWebCreatorTools } from "@dcl/one-ui";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { DialogBody, DialogButton, DialogCtas, DialogShell } from "../checkout/components/CheckoutDialog";
 import styles from "../market/components/tokenDialog.module.css";
@@ -33,6 +33,8 @@ export function RentOperator({ account, subject, onContinue, onClose }: RentOper
   // An empty field right after unticking says nothing yet: the button waits for an address.
   const error = !own && typed.trim() !== "" && problem ? PROBLEM_TEXT[problem] : undefined;
   const ready = own || (typed.trim() !== "" && problem === null);
+  // Read in full in both states: it says how to free the field while the field is disabled.
+  const hintId = useId();
   return (
     <DialogShell title="Choose the operator" subject={subject} testId="shop-rent-operator" busy={false} onClose={onClose} phase="operator" status="">
       <DialogBody>
@@ -51,6 +53,9 @@ export function RentOperator({ account, subject, onContinue, onClose }: RentOper
               setTyped("");
             }}
           />
+          <p id={hintId} className={styles.hint} data-testid="shop-rent-operator-hint">
+            {own ? OWN_OPERATOR_HINT : OTHER_OPERATOR_HINT}
+          </p>
           <InputWebCreatorTools
             label="Operator address"
             value={own ? account : typed}
@@ -60,7 +65,7 @@ export function RentOperator({ account, subject, onContinue, onClose }: RentOper
             autoComplete="off"
             spellCheck={false}
             error={error}
-            description={own ? OWN_OPERATOR_HINT : OTHER_OPERATOR_HINT}
+            aria-describedby={hintId}
           />
           <DialogCtas>
             <DialogButton variant="secondary" onClick={onClose}>

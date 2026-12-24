@@ -79,6 +79,7 @@ describe("an email account's rent on Ethereum", () => {
     fireEvent.click(within(checks).getByRole("button", { name: "Continue" }));
     const review = await screen.findByRole("dialog", { name: "Confirm your rental" });
     expect(review).toHaveTextContent("Price for 30 days");
+    expect(review).toHaveTextContent("Rent: pays the 30 MANA and starts your 30-day rental.");
     expect(review).toHaveTextContent("LAND · rented on Ethereum");
     fireEvent.click(within(review).getByRole("button", { name: "Authorize and rent" }));
     expect(did.confirm).toHaveBeenCalledOnce();
@@ -182,7 +183,9 @@ describe("an email account's rent on Ethereum", () => {
         expect(field).toBeDisabled();
         expect(field).toHaveValue(TENANT);
         expect(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" })).toBeChecked();
-        expect(dialog).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. To use another wallet, untick the box.");
+        const hint = within(dialog).getByTestId("shop-rent-operator-hint");
+        expect(hint).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. To use another wallet, untick the box.");
+        expect(field.getAttribute("aria-describedby")?.split(" ")).toContain(hint.id);
       });
       expect(lastPurchase()).toMatchObject({ kind: "rent", operator: TENANT.toLowerCase() });
     });
@@ -197,7 +200,9 @@ describe("an email account's rent on Ethereum", () => {
       expect(field).toHaveValue("");
       expect(field).not.toHaveAttribute("aria-invalid", "true");
       expect(dialog).not.toHaveTextContent("Enter a valid address.");
-      expect(dialog).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. Check the address: they'll have that permission, not you.");
+      const hint = within(dialog).getByTestId("shop-rent-operator-hint");
+      expect(hint).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. Check the address: they'll have that permission, not you.");
+      expect(field.getAttribute("aria-describedby")?.split(" ")).toContain(hint.id);
       expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
       expect(hook.seen.filter(Boolean)).toEqual([]);
     });
@@ -233,6 +238,7 @@ describe("an email account's rent on Ethereum", () => {
       const review = await screen.findByRole("dialog", { name: "Confirm your rental" });
       expect(within(review).getByTestId("shop-rent-operator-address")).toHaveTextContent(WALLET);
       expect(review).toHaveTextContent("Operator");
+      expect(review).toHaveTextContent("Rent: pays the 30 MANA and starts your 30-day rental.");
       expect(within(review).queryByRole("alert")).toBeNull();
     });
 
