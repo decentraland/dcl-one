@@ -446,6 +446,59 @@ describe("an email account's transfer on Ethereum", () => {
         fireEvent.click(within(review).getByRole("button", { name: "Try again" }));
         await waitFor(() => expect(reads).toBe(2));
       });
+
+      describe("when the dialog opens again over a new fee", () => {
+        const FEE_MOVED = { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n } as const;
+
+        it("should not offer the new fee while its parcels are read again, and review it again once they are", async () => {
+          show({ review: null, send: FEE_MOVED });
+          let release!: () => void;
+          estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+          open({ category: "estate" });
+          const review = await toReview();
+          expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+          expect(within(review).getByRole("button", { name: "Transfer" })).toBeDisabled();
+          release();
+          await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+          expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
+          expect(did.confirmFee).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          ["isn't the one its page shows", "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.", true],
+          ["couldn't be read", "We couldn't read this Estate's parcels.", false],
+        ])("should say why, and hold the new fee, when the Estate %s", async (_, why, mismatch) => {
+          const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+          show({ review: null, send: FEE_MOVED });
+          let reads = 0;
+          estateHook.fingerprint = async () => {
+            reads++;
+            if (mismatch) throw new EstateCheckError(why);
+            return undefined;
+          };
+          open({ category: "estate" });
+          const review = await toReview();
+          expect(await within(review).findByTestId("shop-transfer-estate")).toHaveTextContent(why);
+          expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+          expect(within(review).getByRole("button", { name: "Transfer" })).toBeDisabled();
+          fireEvent.click(within(review).getByRole("button", { name: "Try again" }));
+          await waitFor(() => expect(reads).toBe(2));
+          expect(did.confirmFee).not.toHaveBeenCalled();
+          expect(did.refresh).not.toHaveBeenCalled();
+        });
+
+        it("should show a new fee of this opening as it is", async () => {
+          show();
+          const dialog = open({ category: "estate" });
+          const review = await toReview();
+          await waitFor(() => expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT }));
+          fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+          show({ review: null, send: FEE_MOVED });
+          dialog.rerender();
+          fireEvent.click(await screen.findByRole("button", { name: "Confirm the new fee" }));
+          expect(did.confirmFee).toHaveBeenCalledOnce();
+        });
+      });
     });
 
     it("should go back to the address it was given", async () => {

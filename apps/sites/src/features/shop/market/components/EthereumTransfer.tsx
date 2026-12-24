@@ -87,6 +87,11 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   );
   // What was sent stays on screen if the switch goes off while it goes (`staysOnceSent`): it can't be signed again.
   const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
+  // An Estate's new fee left from an earlier opening was for the parcels read then: it can't be confirmed until they are
+  // read again and the transfer reviewed with them (`readOnFingerprint`). The review's screen stands in for it meanwhile,
+  // and says why they couldn't be read.
+  const [earlierFee] = useState(() => (isEstate && view.send?.kind === "fee-moved" ? view.send : null));
+  const feeHeld = earlierFee !== null && view.send === earlierFee;
   // Read before its fingerprint, an Estate's transfer has no review yet: it is made once the Estate is read, and so is what
   // opening the dialog reads again (`readOnFingerprint`: the stale screen it replaces, so a newer one of this opening, a
   // failure or a finished transfer, is never read over). Not while the store still reads what was sent (`funds` is
@@ -196,7 +201,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // Not while it waits for another send, which a new try would meet too: it is read again instead (Check again).
   const waiting = view.waitsForAnother !== null;
   const retryable = failed !== null && !waiting && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && view.stillHeld !== false && view.wentTo === null;
-  if (view.send)
+  if (view.send && !feeHeld)
     return (
       <ShopEthereumSend
         purpose="transfer"
