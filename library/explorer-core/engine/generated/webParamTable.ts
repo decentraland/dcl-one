@@ -312,7 +312,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "selfPreviewWearables",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Self preview: comma-separated wearable URNs; the Backpack's wearables grid lists only these. Profile changes stay local to the session and outfit changes are refused: nothing is deployed, and other players see the last published profile"
+    "doc": "Self preview: comma-separated wearable URNs; the Backpack's wearables grid lists only these. Profile changes stay local to the session and an account's outfit saves are refused (a guest's stay in the session, as always): nothing is deployed, and other players see the last published profile"
   },
   {
     "name": "selfPreviewEmotes",
