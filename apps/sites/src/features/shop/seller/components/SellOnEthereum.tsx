@@ -181,6 +181,11 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     try {
       const mayMove = await standing(seller!);
       if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
+      // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!dateAfterToday(expiresAt, now())) {
+        setStage({ kind: "form" });
+        return false;
+      }
       if (!mayMove) return true;
       qc.setQueryData(approvalKey, true);
       setStage({ kind: "review" });
@@ -202,6 +207,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   }
 
   async function list() {
+    if (stage.kind === "review" && invalidDate) return setStage({ kind: "form" });
     if (!provider || !seller || !ready || amount === null || busy || block) return;
     // Held to its date and to the switch from here to each time it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());
@@ -369,7 +375,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready}>
+            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready && !invalidDate}>
               {fitsManaAction(label) ? <ShopManaAction action="Sell for" amount={label} network={network} /> : "Put up for sale"}
             </DialogButton>
           </DialogCtas>

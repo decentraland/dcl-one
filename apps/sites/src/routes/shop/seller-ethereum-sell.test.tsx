@@ -137,6 +137,22 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(posted[0]!.checks.expiration).toBe(new Date(`${chosen}T23:59:59`).getTime());
   });
 
+  it.each([
+    ["the permission is asked for", false, "Allow"],
+    ["it is reviewed", true, /8/],
+  ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button) => {
+    allowed = given;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    const step = within(await screen.findByTestId(given ? "shop-sell-confirm" : "shop-allow-confirm"));
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    act(() => primeRemoteFlags({ ...ON }));
+    fireEvent.click(step.getByRole("button", { name: button }));
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
   it("should ask for the missing permission first, with its fee, and review the listing only once it is given", async () => {
     allowed = false;
     mount();

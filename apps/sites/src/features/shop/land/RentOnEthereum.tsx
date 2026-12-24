@@ -191,6 +191,11 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   async function stillNeeded(): Promise<boolean> {
     try {
       const { mayMove } = await look(lessor!);
+      // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!dateAfterToday(expiresAt, now())) {
+        setStage({ kind: "form" });
+        return false;
+      }
       if (mayMove) setStage({ kind: "review" });
       return !mayMove;
     } catch (error) {
@@ -201,6 +206,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
 
   async function list() {
     const listed = terms.listed;
+    if (stage.kind === "review" && invalidDate) return setStage({ kind: "form" });
     if (!provider || !lessor || !ready || !listed || busy || block) return;
     // Held to its date and to the switch from here to when it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());
@@ -370,7 +376,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready}>
+            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready && !invalidDate}>
               List for rent
             </DialogButton>
           </DialogCtas>

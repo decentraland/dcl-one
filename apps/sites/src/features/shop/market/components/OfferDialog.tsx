@@ -61,7 +61,7 @@ export type BidSubject = {
   price?: OfferPrice | null;
 };
 
-/** The next local day: an offer lasts until its date starts, so today's has already begun. */
+/** The start of the next local day: the first day a form takes. */
 export function tomorrow(ms: number): number {
   const day = new Date(ms);
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
