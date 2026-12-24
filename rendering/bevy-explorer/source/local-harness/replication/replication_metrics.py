@@ -129,7 +129,7 @@ label up to `#` (the repeats of one case in one input are one run) or, without m
 up to `__`; `--alias <label>=<case>` names a label's case. `--min-fps <fps>` leaves out the runs whose observer
 drew fewer frames a second and lists them.
 
-  {"format": "dcl-replication-reference/1",
+  {"format": "dcl-replication-reference/2",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
    "cases": {"<case>": {
      "n": 5,                                                 runs
@@ -1253,7 +1253,8 @@ def measure_raw(samples, lost=None):
 
 # ----------------------------------------------------------------------------------------- the reference file
 
-REFERENCE_FORMAT = 'dcl-replication-reference/1'
+# its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
+REFERENCE_FORMAT = 'dcl-replication-reference/2'
 NO_WINDOW = 'no window to measure'
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
@@ -1324,7 +1325,7 @@ def read_reference(path):
     """{case: cell} of a reference file."""
     ref = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
     if obj(ref).get('format') != REFERENCE_FORMAT:
-        raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file')
+        raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file; write it again from its recordings')
     return {case: {'n': c['n'], **c['values'],
                    'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS}}
             for case, c in ref['cases'].items()}

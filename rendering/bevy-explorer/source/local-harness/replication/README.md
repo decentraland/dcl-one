@@ -234,7 +234,8 @@ a line per case and metric and exits 1 when a metric disagrees or more of the la
 when a case is not in the reference or has too few runs to decide any metric, when the reference lacks a
 value the layer has, when an input gave no window to measure or stopped early (under 80 % of the reference
 runs' length, 40 % on a pause), or when a case of the reference has no input
-(`--subset` allows that). An input it cannot read exits 2. It allows no constant lag
+(`--subset` allows that). An input it cannot read exits 2, and so does a reference in
+another format: write that one again from its recordings. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
