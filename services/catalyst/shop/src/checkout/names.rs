@@ -5,7 +5,7 @@ use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::broker::{rebroadcast_recorded_buy, send_recorded_buy};
+use super::broker::{mined_released_tx, rebroadcast_recorded_buy, send_recorded_buy};
 use crate::checkout::calls::{
     PurchaseMode, build_mana_approve, build_name_mint, build_name_secondary, build_name_transfer,
     minted_token_id_from_logs, parse_address, parse_token_id, parse_wei, parse_wei_allow_zero,
@@ -179,8 +179,15 @@ pub async fn buy(
         None => None,
     };
     // A recorded registration sends nothing new, and once mined it is what
-    // makes the NAME taken: only a buy that would send asks the registrar.
-    let registered = if recorded.is_some() {
+    // makes the NAME taken, as is one released as dead that mined after all:
+    // only a buy that would send asks the registrar.
+    let settled = recorded.is_some()
+        || name_for_row.is_some()
+            && matches!(
+                mined_released_tx(&state, signer, &key).await?,
+                Some((_, ReceiptOutcome::Confirmed))
+            );
+    let registered = if settled {
         crate::types::Lookup::Absent
     } else {
         crate::guards::broker::name_registration(signer, registrar, chain_id, name_token_id).await
@@ -208,7 +215,7 @@ pub async fn buy(
     let claim = match recorded {
         Some(claim) => claim,
         None => {
-            claim_broker_purchase(
+            let prior = claim_broker_purchase(
                 &state.pool,
                 &BrokerPurchaseClaim {
                     key: &key,
@@ -226,7 +233,13 @@ pub async fn buy(
                 },
                 claimed_at,
             )
-            .await?
+            .await?;
+            if !prior.same_purchase {
+                return Err(ApiError::Conflict(format!(
+                    "Idempotency-Key {key:?} was sent with another name buy; use a new one"
+                )));
+            }
+            prior.claim
         }
     };
 

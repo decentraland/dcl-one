@@ -1473,6 +1473,7 @@ async fn broker_purchase_claims_cover_every_replay_state() {
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -5456,7 +5457,7 @@ async fn a_claim_left_pending_before_its_record_is_taken_over_once_stale() {
     )
     .await
     .unwrap();
-    assert!(stalled.claimed);
+    assert!(stalled.claim.claimed);
 
     let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
     assert_eq!(
@@ -6001,6 +6002,8 @@ async fn a_released_buy_that_mined_after_all_is_resumed_not_bought_again() {
     );
 
     chain.mined_elsewhere.lock().unwrap().push(released.clone());
+    // Mined, the buy is what registered the NAME.
+    *chain.token_owner.lock().unwrap() = Some(BUYER.parse().unwrap());
     let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
     assert_eq!(status, 200, "{reply}");
     assert_eq!(reply["txHash"], released.as_str());
@@ -6015,6 +6018,50 @@ async fn a_released_buy_that_mined_after_all_is_resumed_not_bought_again() {
         "nothing new was signed or sent"
     );
     delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// A key belongs to the purchase it was first sent with: another NAME or
+/// another buyer under it is a 409 that sends nothing, whatever became of the
+/// first one.
+#[tokio::test]
+async fn a_name_buy_key_answers_only_the_purchase_it_was_sent_with() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (state, _) = scripted_state(&pool, chain.clone()).await;
+    let app = router(state);
+    let path = "/v1/broker/names/buy";
+    let mint =
+        |name: &str, buyer: &str| json!({ "mode": "mint", "name": name, "buyerAddress": buyer });
+    let (bought, failed) = (
+        format!("names-{}", Uuid::new_v4()),
+        format!("names-{}", Uuid::new_v4()),
+    );
+    let (status, reply) = keyed_post(&app, path, &bought, &mint("first", BUYER)).await;
+    assert_eq!(status, 200, "{reply}");
+    let sent = chain.accepted_hashes();
+    chain
+        .fail_nonce_reads
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, reply) = keyed_post(&app, path, &failed, &mint("first", BUYER)).await;
+    assert_eq!(status, 500, "{reply}");
+
+    for key in [&bought, &failed] {
+        for body in [mint("second", BUYER), mint("first", CLAIM_COLLECTION)] {
+            let (status, reply) = keyed_post(&app, path, key, &body).await;
+            assert_eq!(status, 409, "{body}: {reply}");
+        }
+    }
+    assert_eq!(chain.accepted_hashes(), sent, "nothing more was sent");
+    let (status, reply) = keyed_post(&app, path, &bought, &mint("first", BUYER)).await;
+    assert_eq!(
+        (status, &reply["txHash"]),
+        (200, &json!(sent[0])),
+        "{reply}"
+    );
+    delete_key(&pool, "broker_purchases", &bought).await;
+    delete_key(&pool, "broker_purchases", &failed).await;
 }
 
 /// A released buy that mined but reverted spent nothing: the re-armed claim

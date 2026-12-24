@@ -16101,6 +16101,9 @@ Invariants:
 - The release (back to `error`) is fenced on the buy's hash and on the dead
   look still being ten minutes old by the database clock, so a look that
   found the buy alive in between releases nothing.
+- A key belongs to the purchase it was first sent with (mode, registrar,
+  NAME, buyer and beneficiary): the claim re-arms a row only for the same
+  one, and another purchase under the key is a 409.
 - The takeover of a `pending` claim with no recorded transaction compares
   `updated_at`, the claimant's own claim time, against the taking-over
   replica's clock; the claimant's record is fenced on that exact value, so
