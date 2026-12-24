@@ -305,6 +305,11 @@ impl WtHost {
         session.map_or(0, |session| self.queues.queued_for(session))
     }
 
+    pub(in crate::pulse::transport) fn link_behind(&self, peer: u32) -> bool {
+        let session = self.application.peers.get(&peer).map(|p| p.connection);
+        session.is_some_and(|session| self.queues.link_behind(session))
+    }
+
     /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.
     pub fn send(&self, peer: u32, packet: Packet) -> bool {
         if self.enqueue(Outbound::Send { peer, packet }).is_err() {

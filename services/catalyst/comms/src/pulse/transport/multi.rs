@@ -158,6 +158,12 @@ impl Transports {
         }
     }
 
+    /// Whether positions of earlier ticks still wait for `peer`'s link. ENet sends or drops them
+    /// at once.
+    pub(crate) fn link_behind(&self, peer: u32) -> bool {
+        self.owns_wt(peer) && self.wt.as_ref().is_some_and(|wt| wt.link_behind(peer))
+    }
+
     /// What the next tick may queue to bring players into view.
     pub(crate) fn join_budget(&self) -> JoinBudget {
         JoinBudget::new(self.max_queued_bytes, self.queued_bytes())

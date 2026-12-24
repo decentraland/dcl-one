@@ -54,6 +54,9 @@ pub(crate) const DATAGRAM_SEND_BUFFER: usize = DEFAULT_MAX_PEERS * 128;
 /// What quinn counts for a queued datagram besides its payload, and the session id ahead of it.
 #[cfg(test)]
 pub(crate) const QUEUED_DATAGRAM_OVERHEAD: usize = size_of::<Bytes>() + 1;
+/// Datagram bytes left from earlier ticks past which a session is sent no new positions, so a slow
+/// link gets fewer of them instead of old ones.
+const LINK_BEHIND_BYTES: usize = 16 * 1024;
 /// How long a connection may stay silent before it is closed (the QUIC default, stated
 /// explicitly).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -202,6 +205,14 @@ impl SessionQueues {
         self.peers
             .get(&peer_id)
             .map_or(0, |peer| peer.queue.bytes())
+    }
+
+    /// Whether more than [`LINK_BEHIND_BYTES`] of datagrams still wait for a session's link.
+    pub(crate) fn link_behind(&self, peer_id: u64) -> bool {
+        self.peers.get(&peer_id).is_some_and(|peer| {
+            let free = peer.session.datagram_send_buffer_space();
+            DATAGRAM_SEND_BUFFER.saturating_sub(free) > LINK_BEHIND_BYTES
+        })
     }
 
     /// The bytes queued for each session that has not been ended.
@@ -815,7 +826,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_position_of_every_player_waits_for_the_link() {
+    async fn a_position_of_every_player_waits_for_the_link_and_marks_it_behind() {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let hash = Sha256::digest(cert.cert.der()).to_vec();
         let (certs, key) = parse_pem(&cert.cert.pem(), &cert.signing_key.serialize_pem()).unwrap();
@@ -827,6 +838,15 @@ mod tests {
             async { server.accept().await.unwrap().ok().await.unwrap() },
             connect(address, hash)
         );
+        let queues = SessionQueues::empty();
+        let peer = PeerHandle {
+            session: session.clone(),
+            cmd_tx: unbounded_channel().0,
+            queue: PeerQueue::new(Arc::default(), QUEUED_FRAME_OVERHEAD),
+            abandoned: CancellationToken::new(),
+        };
+        queues.peers.insert(1, peer);
+        assert!(!queues.link_behind(1));
 
         // Nothing leaves in between: the connection runs on this thread.
         let others = DEFAULT_MAX_PEERS - 1;
@@ -837,6 +857,16 @@ mod tests {
         }
         let waiting = free - session.datagram_send_buffer_space();
         assert_eq!(waiting, others * 128, "some were dropped");
+        assert!(queues.link_behind(1));
+
+        let caught_up = async {
+            while queues.link_behind(1) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, caught_up)
+            .await
+            .expect("the link never took them");
     }
 
     fn listen() -> (Host, Vec<u8>) {

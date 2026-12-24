@@ -1673,6 +1673,7 @@ impl PulseServer {
         self.simulation.join_budget = transports.join_budget();
         for (peer, state) in &mut self.peers {
             state.queued_bytes = transports.queued_for(*peer);
+            state.link_behind = transports.link_behind(*peer);
         }
         let outbox = self.simulate(now);
         self.flush(transports, outbox).await?;

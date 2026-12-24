@@ -81,6 +81,10 @@ pub struct PeerState {
     pub resync_requests: Option<HashMap<u32, u32>>,
     /// Bytes of reliable messages that waited for this peer as the tick began.
     pub queued_bytes: usize,
+    /// Positions of earlier ticks still waited for this peer's link as the tick began.
+    pub link_behind: bool,
+    /// Ticks in a row that sent this peer no positions for that.
+    ticks_held: u32,
 }
 
 impl PeerState {
@@ -100,6 +104,8 @@ impl PeerState {
             observer_views_invalidated: false,
             resync_requests: None,
             queued_bytes: 0,
+            link_behind: false,
+            ticks_held: 0,
         }
     }
 
@@ -559,6 +565,9 @@ pub struct PeerSimulation {
 
     observer_features: u32,
     observer_queued: usize,
+    observer_link_behind: bool,
+    /// Ticks held just before this one: a tier that was due in them is due now.
+    observer_ticks_held: u32,
     /// Set before each tick; a simulation without a transport has no limit.
     pub(crate) join_budget: JoinBudget,
     delta_batch_buffer: Vec<BatchSubject>,
@@ -606,6 +615,8 @@ impl PeerSimulation {
             collector: InterestCollector::default(),
             observer_features: 0,
             observer_queued: 0,
+            observer_link_behind: false,
+            observer_ticks_held: 0,
             join_budget: JoinBudget::new(usize::MAX, 0),
             delta_batch_buffer: Vec::new(),
             delta_batch_legacy: Vec::new(),
@@ -704,6 +715,15 @@ impl PeerSimulation {
 
             self.observer_features = peers.get(&observer_id).map(|s| s.features).unwrap_or(0);
             self.observer_queued = peers.get(&observer_id).map_or(0, |s| s.queued_bytes);
+            self.observer_link_behind = peers.get(&observer_id).is_some_and(|s| s.link_behind);
+            self.observer_ticks_held = 0;
+            if let Some(state) = peers.get_mut(&observer_id) {
+                if state.link_behind {
+                    state.ticks_held = state.ticks_held.saturating_add(1);
+                } else {
+                    self.observer_ticks_held = std::mem::take(&mut state.ticks_held);
+                }
+            }
             self.delta_batch_buffer.clear();
             self.delta_batch_legacy.clear();
 
@@ -866,7 +886,7 @@ impl PeerSimulation {
             let tier_index = entry.tier.value() as usize;
             if !has_resync
                 && tier_index < self.tier_divisors.len()
-                && !tick_counter.is_multiple_of(self.tier_divisors[tier_index])
+                && tick_counter % self.tier_divisors[tier_index] > self.observer_ticks_held
             {
                 continue;
             }
@@ -1195,6 +1215,10 @@ impl PeerSimulation {
             if promoted {
                 self.send_full_state(observer_id, view, entry.subject, latest);
                 return latest.clone();
+            }
+            if self.observer_link_behind {
+                // A later delta starts from the state last sent, so the observer misses nothing.
+                return last_sent_state;
             }
             self.send_delta(
                 observer_id,
@@ -1717,7 +1741,9 @@ fn scan_intermediate_events(
     let mut last_teleport = None;
     let mut earliest_carry: Option<PeerSnapshot> = None;
 
-    let mut seq = from_seq.wrapping_add(1);
+    let mut seq = from_seq
+        .max(board.seq_before_history(latest.seq))
+        .wrapping_add(1);
     while seq <= latest.seq {
         if let Some(snapshot) = board.try_read_seq(subject_id, seq) {
             if let Some(e) = &snapshot.emote

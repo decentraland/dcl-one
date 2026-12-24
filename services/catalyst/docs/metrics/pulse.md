@@ -196,7 +196,8 @@ deltas: `pulse_deltas_sent_total` counts every delta. Staleness is measured on t
 clock that stamps snapshots, in whole milliseconds. A snapshot stamped after the simulation's
 current time records 0. A subject that leaves interest keeps its view for 3 to 4 s at the default 50 ms base tick. If it comes
 back in that time, its delta counts as steady-state and can be a few seconds old, past the top
-bucket. Such deltas are included. Buckets run from 1 millisecond to 1.024 seconds.
+bucket. So can the delta of a subject that stopped while a slow WebTransport link was sent no
+positions. Such deltas are included. Buckets run from 1 millisecond to 1.024 seconds.
 
 All of these are recorded once per base tick.
 
