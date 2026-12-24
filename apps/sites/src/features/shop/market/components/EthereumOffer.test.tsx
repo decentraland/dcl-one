@@ -342,6 +342,12 @@ describe("EthereumOffer", () => {
     expect(sendButton()).toBeDisabled();
   });
 
+  it("should show the dollars of a stored offer set in them, never as MANA", async () => {
+    api.mine.mockResolvedValue({ results: [{ ...bid(), priceInUsd: true }], total: 1 });
+    await mount();
+    expect(await screen.findByText(/^\$120\.00, until /)).toBeInTheDocument();
+  });
+
   it("should show the open offer with its cancel in place of the form, as the node takes only one", async () => {
     api.mine.mockResolvedValue({ results: [bid()], total: 1 });
     await mount();

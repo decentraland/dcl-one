@@ -23,6 +23,14 @@ export function usdPrice(usdWei: bigint): string {
   return `$${whole}.${rest.padEnd(2, "0")}`;
 }
 export const USD_PRICE_TEXT = "This price is set in dollars. The buyer pays that value in MANA.";
+export const USD_OFFER_TEXT = "This offer is set in dollars. You pay that value in MANA.";
+
+/** A stored offer's price in dollars, as its bidder sees it. */
+export const UsdOfferPrice = ({ usdWei }: { usdWei: bigint }) => (
+  <span className="mk-usd" title={USD_OFFER_TEXT}>
+    {usdPrice(usdWei)}
+  </span>
+);
 
 export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): ReactNode {
   const price = asset.listing?.price;

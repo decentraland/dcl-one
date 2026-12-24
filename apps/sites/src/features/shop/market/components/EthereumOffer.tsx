@@ -17,7 +17,7 @@ import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { chainLabel } from "@shop/model/chain";
-import { formatMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
+import { formatMana, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
@@ -30,10 +30,11 @@ import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseVie
 import type { EthereumPurchase } from "../ethereum/venue";
 import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../pages/tokenActionUi";
-import { DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
+import { bidPrice, bidUsd, DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
 import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
 import { readOpenOffers } from "../purchase/offerAllowance";
 import { useCancelledOffers } from "../store/cancelledOffers";
+import { usdPrice } from "./AssetTile";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { useFeeUpdated } from "./feeUpdated";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
@@ -109,6 +110,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !dateAfterToday(expiresAt, now());
   const existing = mine.data?.results[0] ?? null;
+  const existingUsd = existing && bidUsd(existing);
   // Cancelled on the chain, while the node still lists it: it takes no other offer on this until it knows.
   const gone = !!existing?.tradeId && cancelled.has(existing.tradeId);
 
@@ -309,7 +311,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 kind: "message",
                 message: (
                   <Alert tone="info" title="You already have an offer on this" control={again(() => setCancelling(existing), "Cancel it")}>
-                    {formatMana(parseManaWei(existing.price) ?? (0n as ManaWei), { group: true })} MANA, until {formatDate(existing.expiresAt)}. To make another one, cancel it first or let it expire.
+                    {existingUsd !== null ? usdPrice(existingUsd) : `${formatMana(bidPrice(existing) ?? (0n as ManaWei), { group: true })} MANA`}, until {formatDate(existing.expiresAt)}. To make another one, cancel it first or let it expire.
                   </Alert>
                 ),
               }

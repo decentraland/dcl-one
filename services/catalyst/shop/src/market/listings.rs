@@ -10,18 +10,18 @@
 //! stale index is not a reason to accept a listing), and a duplicate
 //! signature is a 409. As marketplace-server ae872a4a
 //! (`src/ports/trades/utils.ts`) does, each side carries exactly one asset,
-//! the price is the chain's MANA or USD-pegged MANA, an Estate asset carries
-//! the registry's current fingerprint (`getFingerprintV2`), and a second open
-//! order for one NFT or item, or a second open bid by one bidder on one
-//! asset, is a 409; every amount, token id and item id is canonical decimal
-//! before it is stored. The RPC calls go through the ONE outbound client
-//! and its SSRF guard. A V3 trade stores its cancellation digest, the
-//! EIP-712 signing hash the signature was verified over (`trade_digest`, as
-//! marketplace-server stores it); the `trade_events` fold verifies it and
-//! keys the trade's V3 cancellation on it (`trade_chain_state.digest`); `GET
-//! /v1/trades/{hash}/accept` is served there. `GET /v1/activity` (a
-//! wallet's sales, bids and orders across the squid tables) answers the
-//! envelope.
+//! the price is the chain's MANA (a creator's item order may ask USD-pegged
+//! MANA instead), an Estate asset carries the registry's current fingerprint
+//! (`getFingerprintV2`), and a second open order for one NFT or item, or a
+//! second open bid by one bidder on one asset, is a 409; every amount, token
+//! id and item id is canonical decimal before it is stored. The RPC calls go
+//! through the ONE outbound client and its SSRF guard. A V3 trade stores its
+//! cancellation digest, the EIP-712 signing hash the signature was verified
+//! over (`trade_digest`, as marketplace-server stores it); the `trade_events`
+//! fold verifies it and keys the trade's V3 cancellation on it
+//! (`trade_chain_state.digest`); `GET /v1/trades/{hash}/accept` is served
+//! there. `GET /v1/activity` (a wallet's sales, bids and orders across the
+//! squid tables) answers the envelope.
 
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_sol_types::SolCall;
