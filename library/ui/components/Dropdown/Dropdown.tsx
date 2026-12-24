@@ -566,6 +566,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       ref={frame}
       className={`${styles.root} ${styles.frame}`}
       data-variant={variant}
+      data-size={white && size === 'compact' ? 'compact' : undefined}
       data-page={modal?.portal ? undefined : ''}
     >
       {panel}

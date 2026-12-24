@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -1116,6 +1116,40 @@ describe('a list drawn outside its container (portalTarget)', () => {
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByTestId('currency-listbox')).toBeNull()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('follows its trigger when a container around it scrolls', async () => {
+    let top = 252
+    const boxes = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, top, 200, 48))
+    render(<Portaled />)
+    await userEvent.click(screen.getByTestId('currency'))
+    const frame = screen.getByTestId('currency-listbox').parentElement!
+    expect(frame.style.top).toBe('252px')
+    top = 100
+    fireEvent.scroll(screen.getByTestId('currency-listbox'))
+    expect(frame.style.top).toBe('252px')
+    fireEvent.scroll(document.body)
+    expect(frame.style.top).toBe('100px')
+    boxes.mockRestore()
+  })
+
+  it('gives the drawn-out list the compact size', async () => {
+    render(
+      <Dropdown
+        label="Currency"
+        variant="white"
+        size="compact"
+        options={WALLETS}
+        value="mana"
+        onChange={vi.fn()}
+        testId="currency"
+        portalTarget={() => document.body}
+      />
+    )
+    await userEvent.click(screen.getByTestId('currency'))
+    expect(screen.getByTestId('currency-listbox').closest('[data-variant]')).toHaveAttribute('data-size', 'compact')
   })
 
   it('keeps a limited list scrolled where it was when a choice places it again', async () => {

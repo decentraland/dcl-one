@@ -51,7 +51,10 @@ export function MultiSelect<T extends string>({
       labelHidden
       value={values}
       options={options}
-      onChange={onChange}
+      // The shared list answers in option order; the item editor compares and saves the order things were picked in.
+      onChange={next =>
+        onChange([...values.filter(value => next.includes(value)), ...next.filter(value => !values.includes(value))])
+      }
       valueText={valueText}
       placeholder={placeholder}
       disabled={disabled}

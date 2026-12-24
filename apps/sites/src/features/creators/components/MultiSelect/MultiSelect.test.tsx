@@ -46,6 +46,15 @@ describe('MultiSelect', () => {
     expect(screen.getByTestId('status')).toHaveTextContent('All statuses')
   })
 
+  it('keeps the order things were picked in', () => {
+    const onChange = renderSelect(['rejected', 'to_review'])
+    fireEvent.click(screen.getByTestId('status'))
+    fireEvent.click(screen.getByTestId('status-option-approved'))
+    expect(onChange).toHaveBeenLastCalledWith(['rejected', 'to_review', 'approved'])
+    fireEvent.click(screen.getByTestId('status-option-to_review'))
+    expect(onChange).toHaveBeenLastCalledWith(['rejected'])
+  })
+
   it('toggles a pick without closing the list', () => {
     const onChange = renderSelect(['to_review'])
     fireEvent.click(screen.getByTestId('status'))

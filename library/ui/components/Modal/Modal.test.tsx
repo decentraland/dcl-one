@@ -1040,6 +1040,44 @@ describe('when the layout is bare (the Play host shell dialog)', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
+  it('slides only its panel on a phone, and closes once the panel has left', () => {
+    const animated: Element[] = []
+    const animations: { onfinish?: () => void; cancel: () => void }[] = []
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }))
+    HTMLElement.prototype.animate = function (this: HTMLElement) {
+      const animation = { cancel: vi.fn() }
+      animated.push(this)
+      animations.push(animation)
+      return animation as unknown as Animation
+    }
+    document.body.setAttribute('data-mobile-dialog-motion', '')
+    try {
+      const onClose = vi.fn()
+      const Sheet = () => {
+        const panel = useRef<HTMLDivElement>(null)
+        return (
+          <Modal layout="bare" title="Publish" onClose={onClose} panelRef={panel}>
+            <div ref={panel} data-testid="panel" />
+          </Modal>
+        )
+      }
+      render(<Sheet />)
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Publish' }), { key: 'Escape' })
+      expect(animated).toEqual([screen.getByTestId('panel'), screen.getByTestId('panel')])
+      expect(onClose).not.toHaveBeenCalled()
+      animations.at(-1)?.onfinish?.()
+      expect(onClose).toHaveBeenCalledOnce()
+    } finally {
+      document.body.removeAttribute('data-mobile-dialog-motion')
+      delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('declares its fade-in only for readers who allow motion', () => {
     const css = readFileSync(join(process.cwd(), 'components/Modal/Modal.module.css'), 'utf8')
     const motion = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)'))
