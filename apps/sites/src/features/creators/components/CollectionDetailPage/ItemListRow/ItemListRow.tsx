@@ -366,7 +366,14 @@ export function ItemListRow({
               {renderPrice()}
             </div>
             <div className={styles.cell} data-testid="item-row-sales" data-empty={!sales || undefined}>
-              {sales ? `${intl.formatNumber(sales.minted)}/${intl.formatNumber(sales.maxSupply)}` : EMPTY}
+              {sales ? (
+                <span className={styles.sales}>
+                  {intl.formatNumber(sales.minted)}/<wbr />
+                  {intl.formatNumber(sales.maxSupply)}
+                </span>
+              ) : (
+                EMPTY
+              )}
             </div>
             <div
               className={styles.cell}

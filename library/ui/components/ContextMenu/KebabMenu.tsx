@@ -202,14 +202,17 @@ export function KebabMenu({
   useEffect(() => {
     if (!open || !flips || hosted) return
     // A press on a separator, or Tab past a menu with no row, leaves the focus where no handler of the menu hears Escape.
+    // Captured, so a page's own Escape does not close what is under the menu too.
     const escape = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = event.target as Node
+      if (event.key !== 'Escape' || surface.current?.contains(target) || root.current?.contains(target)) return
       event.preventDefault()
+      event.stopPropagation()
       trigger.current?.focus({ preventScroll: true })
       close()
     }
-    document.addEventListener('keydown', escape)
-    return () => document.removeEventListener('keydown', escape)
+    document.addEventListener('keydown', escape, true)
+    return () => document.removeEventListener('keydown', escape, true)
   }, [open, flips, hosted, close])
   const triggerProps: MenuTriggerProps = {
     ref: trigger,

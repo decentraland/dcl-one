@@ -421,9 +421,13 @@ describe('KebabMenu', () => {
       const button = screen.getByRole('button', { name: 'Options' })
       fireEvent.click(button)
       act(() => (document.activeElement as HTMLElement).blur())
+      const page = vi.fn()
+      document.addEventListener('keydown', page)
       fireEvent.keyDown(document.body, { key: 'Escape' })
+      document.removeEventListener('keydown', page)
       expect(screen.queryByTestId('options-menu')).toBeNull()
       expect(button).toHaveFocus()
+      expect(page).not.toHaveBeenCalled()
     })
 
     it('closes on Escape in the menu and gives the focus back to the button', () => {

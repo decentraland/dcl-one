@@ -22712,7 +22712,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "a8fbc25c09e8ac69280727c71b645dd0f0f92a10b2bbfd870ba611955067b404"
+      "sha256": "3d373913630df7548b4c64457f3b19a0e9e0aba0e7328d0a43a3d1bd3338e388"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
