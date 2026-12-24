@@ -1339,7 +1339,9 @@ until all of these conditions hold.
   Disable response caching and request logging of wallet paths, bodies,
   signatures and identity headers.
 - Confirm that every replica uses the same write membership, Core source
-  and database. Verify the signed route with the operator client through
+  and database. Require `DAILY_GRANTER_LIMIT_CENTS` to equal the audited
+  policy on every replica. A missing or mismatched ceiling refuses both
+  console and signed grants. Verify the signed route with the operator client through
   the intended ingress in isolation. Keep the operation ID and request
   bytes for retries. Reconcile any uncertain outcome before replacing an ID.
 - Stop and drain the existing writer. Fence all environments accepting

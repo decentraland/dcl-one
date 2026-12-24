@@ -379,6 +379,7 @@ mod tests {
         drop(disabled);
         let cfg = &mut std::sync::Arc::get_mut(&mut state).unwrap().settings;
         cfg.signed_grants = true;
+        cfg.daily_granter_limit_cents = Some(70);
         cfg.write_admin_addresses = vec![actor.address.clone()];
         cfg.read_admin_addresses = vec![other.address.clone()];
         cfg.goal_flags_source.enabled = true;
@@ -517,6 +518,22 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         crate::credits::issuance::tests::policy(&pool).await;
+        sqlx::query("UPDATE credits.grant_policy SET limit_cents=71")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(headers.clone(), body.clone()).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            crate::credits::issuance::tests::counts(&pool).await,
+            (20, 0, 0, 0)
+        );
+        sqlx::query("UPDATE credits.grant_policy SET limit_cents=70")
+            .execute(&pool)
+            .await
+            .unwrap();
         let own = format!("/users/{}/credits", actor.address.to_uppercase());
         assert_eq!(
             send(

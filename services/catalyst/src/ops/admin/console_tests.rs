@@ -173,9 +173,11 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     let Some(pool) = grant_database().await else {
         return;
     };
-    let credits = |writes: bool| {
+    let credits = |writes: bool, admins: Vec<String>, limit: Option<i64>| {
         let settings = crate::shop::credits::Settings {
             writes_enabled: writes,
+            write_admin_addresses: admins,
+            daily_granter_limit_cents: limit,
             goal_flags_source: crate::shop::credits::goals::flags::Source {
                 enabled: true,
                 refresh: std::time::Duration::from_secs(60),
@@ -253,7 +255,7 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         &pool,
         false,
         Domains {
-            credits: Some(credits(false)),
+            credits: Some(credits(false, vec![], None)),
             ..Default::default()
         },
     )
@@ -268,17 +270,37 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     assert_refused(status, &body, "OPS_WRITES_ENABLED");
     assert!(console_rows(&pool, &actor).await.is_empty());
 
-    let (app, actor, cookie) = console(
-        &pool,
-        true,
-        Domains {
-            credits: Some(credits(true)),
-            ..Default::default()
-        },
-    )
-    .await;
     let path = "/admin/api/credits/grant";
     let request = grant_request(&user);
+    let signer = PrivateKeySigner::random();
+    let actor = wallet(&signer);
+    let with_credits = |admins, limit| Domains {
+        credits: Some(credits(true, admins, limit)),
+        ..Default::default()
+    };
+    for (admins, limit, expected) in [
+        (vec![], Some(50), StatusCode::FORBIDDEN),
+        (vec![random_address()], Some(50), StatusCode::FORBIDDEN),
+        (vec![actor.clone()], None, StatusCode::SERVICE_UNAVAILABLE),
+        (
+            vec![actor.clone()],
+            Some(51),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let api = self::app(pool.clone(), true, with_credits(admins, limit), &actor).await;
+        let cookie = session_cookie(&api, &signer).await;
+        assert_eq!(post(&api, &cookie, path, request.clone()).await.0, expected);
+    }
+    assert!(console_rows(&pool, &actor).await.is_empty());
+    let app = self::app(
+        pool.clone(),
+        true,
+        with_credits(vec![actor.clone()], Some(50)),
+        &actor,
+    )
+    .await;
+    let cookie = session_cookie(&app, &signer).await;
     for (field, value) in [
         ("confirmed", json!(false)),
         ("actor", json!(&actor)),

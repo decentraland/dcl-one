@@ -194,6 +194,8 @@ pub struct RawSettings {
     /// signed requests may change the studios, and read what a read admin reads.
     pub write_admin_addresses: String,
     pub grant_audience: String,
+    /// Shared daily grant ceiling in integer USD cents.
+    pub daily_granter_limit_cents: String,
     /// `CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY` (false): refuse a wallet's
     /// admin write (`admin::require_write_admin`) or studio grant
     /// (`handlers::studio_operators`) that signs no `bodySha256`.
@@ -325,6 +327,7 @@ impl Default for RawSettings {
             read_admin_addresses: String::new(),
             write_admin_addresses: String::new(),
             grant_audience: String::new(),
+            daily_granter_limit_cents: String::new(),
             admin_writes_require_bound_body: false,
             captcha_secret: None,
             captcha_verify_url: DEFAULT_CAPTCHA_VERIFY_URL.to_string(),
@@ -399,6 +402,8 @@ pub struct Settings {
     /// read too.
     pub write_admin_addresses: Vec<String>,
     pub signed_grants: bool,
+    /// A grant requires a configured ceiling equal to the locked policy.
+    pub daily_granter_limit_cents: Option<i64>,
     /// A wallet's admin write or studio grant must sign its body
     /// (`bodySha256`); off, one that signs none is accepted with a warning.
     pub admin_writes_require_bound_body: bool,
@@ -751,6 +756,7 @@ impl Settings {
             admin_token,
             wallet_flags_api_only: raw.wallet_flags_api_only,
             read_admin_addresses: parse_read_admin_addresses(&raw.read_admin_addresses)?,
+            daily_granter_limit_cents: issuance::daily_limit(&raw.daily_granter_limit_cents),
             admin_writes_require_bound_body: raw.admin_writes_require_bound_body,
             signed_grants,
             write_admin_addresses: parse_admin_addresses(

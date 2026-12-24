@@ -223,6 +223,7 @@ CREATE TABLE credits.grant_policy (
     CHECK (current_day >= opening_day)
 );
 
+-- running build: credits.grant_receipts.grant_receipts_ledger_id_fkey The running build appends ledger entries and never deletes them or changes their IDs. Only new grants create receipts.
 CREATE TABLE credits.grant_receipts (
     operation_id uuid PRIMARY KEY,
     credit_id uuid NOT NULL UNIQUE,

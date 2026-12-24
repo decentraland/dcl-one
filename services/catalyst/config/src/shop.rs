@@ -606,6 +606,7 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_READ_ADMIN_ADDRESSES", default_value = "")]
     pub credits_read_admin_addresses: String,
 
+    /// Required for console grants in addition to console write access.
     /// Wallets whose signed requests may change the studios (create, rename,
     /// pause, operators, budget) and read what a read admin reads,
     /// comma-separated: the old credits server's `READ_WRITE_ADMIN_ADDRESSES`.
@@ -618,6 +619,11 @@ pub struct ShopConfig {
     /// audience. Empty keeps the POST handler unregistered.
     #[arg(long, env = "CREDITS_ON_DEMAND_GRANT_AUDIENCE", default_value = "")]
     pub credits_on_demand_grant_audience: String,
+
+    /// Shared discretionary grant ceiling in USD cents per UTC day. Missing,
+    /// invalid or inconsistent values disable grants on this replica.
+    #[arg(long, env = "DAILY_GRANTER_LIMIT_CENTS", default_value = "")]
+    pub daily_granter_limit_cents: String,
 
     /// Refuse a write admin's wallet-signed change, and a studio operator's
     /// grant, that does not sign its body's SHA-256 (`bodySha256` in the

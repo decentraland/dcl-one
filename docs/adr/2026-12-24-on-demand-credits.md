@@ -77,8 +77,11 @@ confirmation of the grant and operation ID. It retains the session,
 origin, write authorization and service configuration checks. The signed
 endpoint requires separate release authorization and starts disabled.
 
-Every enabled discretionary entry point must use the same authorization
-rules, receipt and daily budget. Restrict discretionary handlers without
+Every entry point checks Credits write administrator membership. A
+console operator also needs write access through the current session.
+All operators share one receipt store and daily budget. Require the
+environment ceiling to match the locked policy before any grant.
+Restrict discretionary handlers without
 disabling the store used by legitimate purchases. Payment evidence determines
 the beneficiary and value of a purchase.
 
