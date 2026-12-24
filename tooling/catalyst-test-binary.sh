@@ -70,8 +70,8 @@ interrupted() {
   kill -9 "$running" 2>/dev/null || true
   exit 130
 }
-[ "$deadline" -eq 0 ] || mkfifo "$alarm"
 trap interrupted INT TERM
+[ "$deadline" -eq 0 ] || mkfifo "$alarm"
 if [ -z "$slice" ]; then
   "$binary" > "$log" 2>&1 &
 else

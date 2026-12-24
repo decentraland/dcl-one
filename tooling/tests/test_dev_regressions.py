@@ -732,6 +732,10 @@ class InventoryTests(unittest.TestCase):
             [runner, binary, directory],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
 
+    # Per run, so that pgrep never finds the sleeps of another run on the same machine.
+    PASSING_DEADLINE, INTERRUPT_DEADLINE, EARLY_DEADLINE, EARLY_BINARY = (
+        f"{number}{os.getpid():07d}" for number in range(1, 5))
+
     def watchdog_sleeps(self, deadline):
         found = subprocess.run(["pgrep", "-fx", f"sleep {deadline}"], capture_output=True, text=True)
         # 1 is "no match"; above that pgrep could not look, which must not read as nothing left behind.
@@ -768,19 +772,19 @@ class InventoryTests(unittest.TestCase):
 
     def test_a_passing_binary_leaves_no_watchdog_behind(self):
         with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
-            process = self.run_binary(Path(temporary), self.PASSING_FIXTURE, "7919")
+            process = self.run_binary(Path(temporary), self.PASSING_FIXTURE, self.PASSING_DEADLINE)
             out, err = process.communicate(timeout=30)
             self.assertEqual(process.returncode, 0, out + err)
-            self.assertEqual(self.watchdog_sleeps("7919"), [])
+            self.assertEqual(self.watchdog_sleeps(self.PASSING_DEADLINE), [])
 
     def test_an_interrupt_stops_the_binary_and_its_watchdog(self):
         with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
             directory = Path(temporary)
             pid_file = directory / "pid"
-            process = self.run_binary(directory, 'echo $$ > "$PID_FILE"\nexec sleep 60\n', "7907",
+            process = self.run_binary(directory, 'echo $$ > "$PID_FILE"\nexec sleep 60\n', self.INTERRUPT_DEADLINE,
                                       PID_FILE=str(pid_file))
             for _ in range(100):
-                if pid_file.exists() and pid_file.read_text().strip() and self.watchdog_sleeps("7907"):
+                if pid_file.exists() and pid_file.read_text().strip() and self.watchdog_sleeps(self.INTERRUPT_DEADLINE):
                     break
                 subprocess.run(["sleep", "0.1"])
             binary = int(pid_file.read_text())
@@ -790,26 +794,41 @@ class InventoryTests(unittest.TestCase):
             subprocess.run(["sleep", "0.2"])
             with self.assertRaises(ProcessLookupError):
                 os.kill(binary, 0)
-            self.assertEqual(self.watchdog_sleeps("7907"), [])
+            self.assertEqual(self.watchdog_sleeps(self.INTERRUPT_DEADLINE), [])
 
     def test_a_signal_before_a_child_is_recorded_leaves_nothing_behind(self):
         # A pause before each recorded pid holds open the window a fast binary or an early interrupt hits.
         script = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
         for pid in ("running=$!", "nap=$!", "watchdog=$!"):
-            for text, status in ((self.PASSING_FIXTURE, 0), ("kill -TERM $PPID\nexec sleep 7901\n", 130)):
+            for text, status in ((self.PASSING_FIXTURE, 0), (f"kill -TERM $PPID\nexec sleep {self.EARLY_BINARY}\n", 130)):
                 with self.subTest(pid=pid, status=status), tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
                     directory = Path(temporary)
                     runner = directory / "runner"
                     self.assertEqual(script.count(pid), 1)
                     runner.write_text(script.replace(pid, "sleep 0.3; " + pid))
                     runner.chmod(0o755)
-                    process = self.run_binary(directory, text, "7883", runner=runner)
+                    process = self.run_binary(directory, text, self.EARLY_DEADLINE, runner=runner)
                     out, err = process.communicate(timeout=30)
-                    left = self.watchdog_sleeps("7901") + self.watchdog_sleeps("7883")
+                    left = self.watchdog_sleeps(self.EARLY_BINARY) + self.watchdog_sleeps(self.EARLY_DEADLINE)
                     for sleep in left:
                         os.kill(int(sleep), signal.SIGKILL)
                     self.assertEqual((process.returncode, left), (status, []), out + err)
                     self.assertEqual(list(directory.glob("*.pipe")), [])
+
+    def test_an_interrupt_before_the_binary_starts_leaves_no_pipe_behind(self):
+        script = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
+        create = '|| mkfifo "$alarm"\n'
+        self.assertEqual(script.count(create), 1)
+        with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+            directory = Path(temporary)
+            runner = directory / "runner"
+            runner.write_text(script.replace(create, '|| { mkfifo "$alarm"; kill -TERM $$; }\n'))
+            runner.chmod(0o755)
+            process = self.run_binary(directory, f"exec sleep {self.EARLY_BINARY}\n", self.EARLY_DEADLINE, runner=runner)
+            out, err = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 130, out + err)
+            self.assertEqual(self.watchdog_sleeps(self.EARLY_BINARY) + self.watchdog_sleeps(self.EARLY_DEADLINE), [])
+            self.assertEqual(list(directory.glob("*.pipe")), [])
 
     def test_failing_binaries_outside_github_actions_print_no_annotations(self):
         with tempfile.TemporaryDirectory(prefix="failing-binaries-") as temporary:
