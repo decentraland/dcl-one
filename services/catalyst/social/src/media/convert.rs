@@ -527,7 +527,8 @@ async fn send_remote(
     let upstream = loop {
         let upstream = match state.http.get(source.clone()).send().await {
             Ok(resp) => resp,
-            Err(crate::http::SendError::Refused(_)) => {
+            // The caller gets one answer for both.
+            Err(crate::http::SendError::Refused(_) | crate::http::SendError::Unresolved(_)) => {
                 return Err(
                     (StatusCode::FORBIDDEN, "url host is not publicly routable").into_response()
                 );
@@ -1181,6 +1182,27 @@ mod tests {
             )
         );
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// A name that does not resolve gets the answer of a private address.
+    #[tokio::test]
+    async fn an_unresolved_source_gets_the_same_answer_as_a_private_one() {
+        let cfg = crate::http::HttpClientCfg::default().with_connect_timeout(Duration::ZERO);
+        let guarded = crate::http::Outbound::new(cfg).unwrap();
+        let source = "https://nobody.example.com/img.png";
+        let error = guarded.get(source).send().await.unwrap_err();
+        assert!(
+            matches!(error, crate::http::SendError::Unresolved(_)),
+            "{error}"
+        );
+        let (status, _, body) = get(&app(guarded), &format!("/convert?url={}", q(source))).await;
+        assert_eq!(
+            (status, &body[..]),
+            (
+                StatusCode::FORBIDDEN,
+                &b"url host is not publicly routable"[..]
+            )
+        );
     }
 
     /// Off the mirror posture a node sends nothing for `/convert`: a remote
