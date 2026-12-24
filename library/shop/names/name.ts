@@ -3,7 +3,7 @@
 // A NAME itself, before any purchase: its price, what may be typed and registered, its registrar token, and whether
 // the registrar still has it. The registration, by credits or by MANA, is the host's (Sites: src/features/shop/names/names.ts).
 
-import { keccak256, parseAbi, stringToHex } from "viem";
+import { concatHex, keccak256, numberToHex, parseAbi, stringToHex } from "viem";
 
 import type { ChainId } from "../model/chain";
 import { landNetwork } from "../land/contracts";
@@ -57,7 +57,19 @@ export function nameTokenIdOf(name: string): string {
 export const registrarAbi = parseAbi([
   "function available(string _subdomain) view returns (bool)",
   "function ownerOf(uint256 tokenId) view returns (address)",
+  // Hands a NAME's ENS record to `owner`, who then decides where it points. The NAME's owner may call it, and gives only that.
+  "function reclaim(uint256 tokenId, address owner)",
+  "function registry() view returns (address)",
+  "function domainNameHash() view returns (bytes32)",
 ]);
+
+/** ENS's registry, which keeps each record and who controls it. */
+export const ensRegistryAbi = parseAbi(["function owner(bytes32 node) view returns (address)"]);
+
+/** The ENS record of a NAME's token under the registrar's own domain (its `domainNameHash`). */
+export function nameRecordOf(domainNameHash: `0x${string}`, tokenId: bigint): `0x${string}` {
+  return keccak256(concatHex([domainNameHash, numberToHex(tokenId, { size: 32 })]));
+}
 
 export type NameAvailability = "available" | "taken";
 

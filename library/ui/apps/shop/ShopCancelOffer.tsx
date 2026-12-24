@@ -16,6 +16,8 @@ export type ShopCancelOfferProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly' |
   item: ShopEthereumItem
   /** What was offered, such as a MANA amount. */
   offered: ReactNode
+  /** What `offered` means, when it isn't plain MANA, such as a price set in dollars. */
+  offeredNote?: string
   /** The day it expires by itself, such as "December 23". */
   expires: string
   onConfirm(): void
@@ -47,7 +49,7 @@ export function ShopOfferCancelled({ onClose, returnFocusRef }: Pick<ShopCancelO
 }
 
 /** The last look at an offer before it is cancelled. */
-export function ShopCancelOffer({ item, offered, expires, funds, onConfirm, onClose, busy, returnFocusRef, ...check }: ShopCancelOfferProps) {
+export function ShopCancelOffer({ item, offered, offeredNote, expires, funds, onConfirm, onClose, busy, returnFocusRef, ...check }: ShopCancelOfferProps) {
   const ready = funds !== 'checking' && shopEthereumChecks(funds).eth.state === 'ready'
   return (
     <Modal layout="titled" title="Cancel your offer" onClose={onClose} returnFocusRef={returnFocusRef}>
@@ -58,6 +60,7 @@ export function ShopCancelOffer({ item, offered, expires, funds, onConfirm, onCl
           creator={{ name: item.kind }}
           price={offered}
         />
+        {offeredNote ? <p className={dialog.lead}>{offeredNote}</p> : null}
         <p className={dialog.lead}>Cancelling is a transaction on Ethereum, so it costs a network fee in ETH.</p>
         <ShopEthereumFundsCheck feeOnly funds={funds} {...check} />
         <Alert tone="info">If you do nothing, the offer ends by itself on {expires}, at no cost.</Alert>

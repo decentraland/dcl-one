@@ -24,7 +24,7 @@
     "figma": "cd figma && tsx src/cli.ts",
     "figma:mcp": "cd figma && tsx src/server.ts",
     "key-guard": "node figma/key-guard.mjs",
-    "review": "vite --config figma/review/review.vite.config.ts --host 0.0.0.0 --port 6019 --strictPort",
+    "review": "vite --config figma/review/review.vite.config.ts --port 6019 --strictPort",
     "review:build": "vite build --config figma/review/review.vite.config.ts",
     "review:check-build": "node figma/review/scripts/check-build.mjs figma/review/review-dist",
     "typecheck:apps-ts": "node node_modules/typescript-7/bin/tsc -p tsconfig.runtime.json"
@@ -64,7 +64,7 @@
     "typescript": "6.0.3",
     "typescript-7": "npm:typescript@7.0.2",
     "typescript-eslint": "8.72.0",
-    "vite": "8.3.5",
+    "vite": "8.3.8",
     "vitest": "4.1.12",
     "yaml": "2.9.1",
     "zod": "4.6.7"

@@ -9,7 +9,9 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { createServerModule, createWriteQueue, SOURCE_HEADER } from '../src/templates/host-storage.mjs'
 
-function serve() {
+function serve({ token } = {}) {
+  // `token.value`, when given, is what the stand-in asks of every request,
+  // as the preview does; a test changes it to stand for a restart.
   const world = new Map()
   const players = new Map()
   const env = new Map([['FROM_SERVER', 'yes']])
@@ -19,11 +21,12 @@ function serve() {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
-      log.push({ method: req.method, path: url.pathname + url.search, source: req.headers[SOURCE_HEADER], body })
+      log.push({ method: req.method, path: url.pathname + url.search, source: req.headers[SOURCE_HEADER], auth: req.headers.authorization, body })
       const json = (status, value) => {
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end(value === undefined ? '' : JSON.stringify(value))
       }
+      if (token && req.headers.authorization !== `Bearer ${token.value}`) return json(401, { message: 'token' })
       const parts = url.pathname.split('/').filter(Boolean)
       const scope =
         parts[0] === 'values'
@@ -87,6 +90,68 @@ test('values round-trip as JSON, not strings', async () => {
     assert.equal(s.log[0].source, 'scene', 'requests name their writer')
     assert.deepEqual(JSON.parse(s.log[0].body), { value: { a: 1, b: [true, null] } })
   } finally {
+    await s.close()
+  }
+})
+
+test('the preview token rides every request as the bearer, and none goes without one', async () => {
+  const s = await serve()
+  try {
+    const { Storage, EnvVar } = createServerModule({ baseUrl: s.base, token: 'run-token' })
+    await Storage.set('k', 1)
+    await Storage.get('k', { fresh: true })
+    await Storage.delete('k')
+    await EnvVar.get('FROM_SERVER')
+    assert.equal(s.log.length, 4)
+    for (const entry of s.log) assert.equal(entry.auth, 'Bearer run-token', `${entry.method} ${entry.path}`)
+    s.log.length = 0
+    await createServerModule({ baseUrl: s.base }).Storage.set('k', 2)
+    assert.equal(s.log[0].auth, undefined)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a token read from a source is read again when the preview refuses it, and the write goes through', async () => {
+  const token = { value: 'first-run' }
+  const s = await serve({ token })
+  const q = quiet()
+  try {
+    // what the preview leaves on disk, and how often the client reads it
+    let onDisk = 'first-run'
+    let held
+    const reads = []
+    const source = ({ refresh } = {}) => {
+      reads.push(Boolean(refresh))
+      if (refresh || !held) held = onDisk
+      return held
+    }
+    const { Storage } = createServerModule({ baseUrl: s.base, token: source })
+    assert.equal(await Storage.set('k', 1), true)
+    assert.equal(reads.includes(true), false, 'an accepted token is not read again')
+
+    // the preview restarts: another token, in the same place
+    token.value = onDisk = 'second-run'
+    s.log.length = 0
+    assert.equal(await Storage.set('k', 2), true, 'the write lands after the restart')
+    assert.equal(s.world.get('k'), 2)
+    assert.deepEqual(s.log.map((e) => e.auth), ['Bearer first-run', 'Bearer second-run'])
+    s.log.length = 0
+    assert.equal(await Storage.delete('k'), true)
+    assert.deepEqual(s.log.map((e) => e.auth), ['Bearer second-run'], 'the new token is kept')
+
+    // a host started before its preview: nothing to send until the file is there
+    onDisk = undefined
+    held = undefined
+    const early = createServerModule({ baseUrl: s.base, token: source })
+    s.log.length = 0
+    assert.equal(await early.Storage.set('early', 1), false)
+    assert.equal(s.log.length, 1, 'no second request without another token to try')
+    onDisk = 'second-run'
+    assert.equal(await early.Storage.set('early', 2), true)
+    assert.equal(s.world.get('early'), 2)
+  } finally {
+    q.restore()
     await s.close()
   }
 })

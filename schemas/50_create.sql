@@ -432,7 +432,7 @@ CREATE TABLE builder.collection_events (
     CONSTRAINT collection_events_type_check
         CHECK (type IN ('collection.published', 'review.human_required', 'review.automated_started',
                'review.automated_passed', 'review.automated_rejected', 'review.automated_error',
-               'review.appeal_requested', 'review.assigned', 'review.approved', 'review.rejected',
+               'review.approval_requested', 'review.appeal_requested', 'review.assigned', 'review.approved', 'review.rejected',
                'changes.submitted', 'review.comment')),
     CONSTRAINT collection_events_actor_check CHECK (actor IN ('creator', 'curator', 'validator', 'system')),
     CONSTRAINT collection_events_actor_address_check

@@ -1,0 +1,700 @@
+From 0000000000000000000000000000000000000000
+Subject: perf(bevy): group visible meshes per view and share material phase checks
+Date: 2026-12-17T16:10:52+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/lib.rs b/crates/bevy_pbr/src/lib.rs
+index 2744b732182ce26ce40effc204d1d54142de4401..f653d723a6b260f87ce5da7d762fa739beff5d11 100644
+--- a/crates/bevy_pbr/src/lib.rs
++++ b/crates/bevy_pbr/src/lib.rs
+@@ -136,7 +136,7 @@ use bevy_render::{
+     render_graph::RenderGraph,
+     render_resource::Shader,
+     sync_component::SyncComponentPlugin,
+-    view::VisibilitySystems,
++    view::{RenderVisibleEntities, VisibilitySystems},
+     ExtractSchedule, Render, RenderApp, RenderDebugFlags, RenderSet,
+ };
+ 
+@@ -465,6 +465,14 @@ impl Plugin for PbrPlugin {
+             return;
+         };
+ 
++        render_app
++            .world_mut()
++            .register_required_components::<RenderVisibleEntities, VisibleMaterialGroups>();
++        render_app.add_systems(
++            Render,
++            group_visible_materials.in_set(RenderSet::PrepareMeshes),
++        );
++
+         // Extract the required data from the main world
+         render_app
+             .add_systems(
+@@ -481,6 +489,9 @@ impl Plugin for PbrPlugin {
+                     prepare_lights
+                         .in_set(RenderSet::ManageViews)
+                         .after(sort_cameras),
++                    group_shadow_materials
++                        .in_set(RenderSet::ManageViews)
++                        .after(prepare_lights),
+                     prepare_clusters.in_set(RenderSet::PrepareResources),
+                 ),
+             )
+diff --git a/crates/bevy_pbr/src/material.rs b/crates/bevy_pbr/src/material.rs
+index cce4b6f3a4e6dbfe681a6879ad61a80b97dfb0f5..5ab665e37bf5657efe26a1e4432ad8d0e140c001 100644
+--- a/crates/bevy_pbr/src/material.rs
++++ b/crates/bevy_pbr/src/material.rs
+@@ -333,6 +333,7 @@ where
+                     (
+                         specialize_material_meshes::<M>
+                             .in_set(RenderSet::PrepareMeshes)
++                            .after(group_visible_materials)
+                             .after(prepare_assets::<PreparedMaterial<M>>)
+                             .after(prepare_assets::<RenderMesh>)
+                             .after(collect_meshes_for_gpu_building)
+@@ -366,7 +367,7 @@ where
+                             // which is fine since ManageViews is after PrepareAssets
+                             specialize_shadows::<M>
+                                 .in_set(RenderSet::ManageViews)
+-                                .after(prepare_lights),
++                                .after(group_shadow_materials),
+                             queue_shadows::<M>
+                                 .in_set(RenderSet::QueueMeshes)
+                                 .after(prepare_assets::<PreparedMaterial<M>>),
+@@ -602,6 +603,83 @@ impl<P: PhaseItem, M: Material, const I: usize> RenderCommand<P> for SetMaterial
+     }
+ }
+ 
++/// A view's visible meshes indexed by material type. Keep these buckets separate
++/// from visibility classes, which can use the same type IDs.
++#[derive(Component, Default)]
++pub struct VisibleMaterialGroups {
++    pub(crate) meshes: RenderVisibleEntities,
++    main: bool,
++    pub(crate) prepass: bool,
++}
++
++impl VisibleMaterialGroups {
++    pub(crate) fn clear(&mut self) {
++        for bucket in self.meshes.entities.values_mut() {
++            bucket.clear();
++        }
++    }
++
++    pub(crate) fn group(
++        &mut self,
++        visible: &[(Entity, MainEntity)],
++        materials: &MaterialInstanceLookup,
++    ) {
++        for &(render, main) in visible {
++            if let Some(instance) = materials.instance(render, main) {
++                self.meshes
++                    .entities
++                    .entry(instance.asset_id.type_id())
++                    .or_default()
++                    .push((render, main));
++            }
++        }
++    }
++}
++
++pub(crate) fn group_visible_materials(
++    mut views: Query<
++        (
++            Option<&ExtractedView>,
++            Option<&RenderVisibleEntities>,
++            &mut VisibleMaterialGroups,
++        ),
++        Without<LightEntity>,
++    >,
++    materials: MaterialInstanceLookup,
++    opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
++    alpha_mask: Res<ViewBinnedRenderPhases<AlphaMask3d>>,
++    transmissive: Res<ViewSortedRenderPhases<Transmissive3d>>,
++    transparent: Res<ViewSortedRenderPhases<Transparent3d>>,
++    opaque_prepass: Res<ViewBinnedRenderPhases<Opaque3dPrepass>>,
++    alpha_mask_prepass: Res<ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
++    opaque_deferred: Res<ViewBinnedRenderPhases<Opaque3dDeferred>>,
++    alpha_mask_deferred: Res<ViewBinnedRenderPhases<AlphaMask3dDeferred>>,
++) {
++    for (view, visible, mut groups) in &mut views {
++        let groups = &mut *groups;
++        groups.main = false;
++        groups.prepass = false;
++        groups.clear();
++        let (Some(view), Some(visible)) = (view, visible) else {
++            continue;
++        };
++        // Bake cameras can have visible meshes but only custom render phases.
++        let id = &view.retained_view_entity;
++        groups.main = opaque.contains_key(id)
++            || alpha_mask.contains_key(id)
++            || transmissive.contains_key(id)
++            || transparent.contains_key(id);
++        groups.prepass = opaque_prepass.contains_key(id)
++            || alpha_mask_prepass.contains_key(id)
++            || opaque_deferred.contains_key(id)
++            || alpha_mask_deferred.contains_key(id);
++        if !groups.main && !groups.prepass {
++            continue;
++        }
++        groups.group(visible.get::<Mesh3d>(), &materials);
++    }
++}
++
+ /// Stores all extracted instances of all [`Material`]s in the render world.
+ #[derive(Resource, Default)]
+ pub struct RenderMaterialInstances {
+@@ -1179,20 +1257,8 @@ pub fn specialize_material_meshes<M: Material>(
+     render_material_instances: MaterialInstanceLookup,
+     render_lightmaps: Res<RenderLightmaps>,
+     render_visibility_ranges: Res<RenderVisibilityRanges>,
+-    (
+-        material_bind_group_allocator,
+-        opaque_render_phases,
+-        alpha_mask_render_phases,
+-        transmissive_render_phases,
+-        transparent_render_phases,
+-    ): (
+-        Res<MaterialBindGroupAllocator<M>>,
+-        Res<ViewBinnedRenderPhases<Opaque3d>>,
+-        Res<ViewBinnedRenderPhases<AlphaMask3d>>,
+-        Res<ViewSortedRenderPhases<Transmissive3d>>,
+-        Res<ViewSortedRenderPhases<Transparent3d>>,
+-    ),
+-    views: Query<(&ExtractedView, &RenderVisibleEntities)>,
++    material_bind_group_allocator: Res<MaterialBindGroupAllocator<M>>,
++    views: Query<(&ExtractedView, &VisibleMaterialGroups), With<RenderVisibleEntities>>,
+     view_key_cache: Res<ViewKeyCache>,
+     entity_specialization_ticks: Res<EntitySpecializationTicks<M>>,
+     view_specialization_ticks: Res<ViewSpecializationTicks>,
+@@ -1211,11 +1277,7 @@ pub fn specialize_material_meshes<M: Material>(
+     for (view, visible_entities) in &views {
+         all_views.insert(view.retained_view_entity);
+ 
+-        if !transparent_render_phases.contains_key(&view.retained_view_entity)
+-            && !opaque_render_phases.contains_key(&view.retained_view_entity)
+-            && !alpha_mask_render_phases.contains_key(&view.retained_view_entity)
+-            && !transmissive_render_phases.contains_key(&view.retained_view_entity)
+-        {
++        if !visible_entities.main {
+             continue;
+         }
+ 
+@@ -1230,7 +1292,7 @@ pub fn specialize_material_meshes<M: Material>(
+             .entry(view.retained_view_entity)
+             .or_default();
+ 
+-        for (render_entity, visible_entity) in visible_entities.iter::<Mesh3d>() {
++        for (render_entity, visible_entity) in visible_entities.meshes.get::<M>() {
+             let Some(material_instance) =
+                 render_material_instances.instance(*render_entity, *visible_entity)
+             else {
+@@ -1362,7 +1424,7 @@ pub fn queue_material_meshes<M: Material>(
+     mut alpha_mask_render_phases: ResMut<ViewBinnedRenderPhases<AlphaMask3d>>,
+     mut transmissive_render_phases: ResMut<ViewSortedRenderPhases<Transmissive3d>>,
+     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
+-    views: Query<(&ExtractedView, &RenderVisibleEntities)>,
++    views: Query<(&ExtractedView, &VisibleMaterialGroups), With<RenderVisibleEntities>>,
+     specialized_material_pipeline_cache: ResMut<SpecializedMaterialPipelineCache<M>>,
+ ) where
+     M::Data: PartialEq + Eq + Hash + Clone,
+@@ -1390,7 +1452,7 @@ pub fn queue_material_meshes<M: Material>(
+         };
+ 
+         let rangefinder = view.rangefinder3d();
+-        for (render_entity, visible_entity) in visible_entities.iter::<Mesh3d>() {
++        for (render_entity, visible_entity) in visible_entities.meshes.get::<M>() {
+             let Some((current_change_tick, pipeline_id)) = view_specialized_material_pipeline_cache
+                 .get(visible_entity)
+                 .map(|(current_change_tick, pipeline_id)| (*current_change_tick, *pipeline_id))
+@@ -1864,3 +1926,185 @@ pub fn write_material_bind_group_buffers<M>(
+ {
+     allocator.write_buffers(&render_device, &render_queue);
+ }
++
++#[cfg(test)]
++mod visible_material_groups {
++    use super::*;
++    use core::any::TypeId;
++
++    #[test]
++    fn preserves_view_order_and_rebuilds_after_material_and_visibility_changes() {
++        let mut world = World::new();
++        world.register_required_components::<RenderVisibleEntities, VisibleMaterialGroups>();
++        let mut materials = RenderMaterialInstances::default();
++        let mut mesh = |asset_id, mirror| {
++            let mut entity = world.spawn_empty();
++            let main = MainEntity::from(Entity::from_raw(entity.id().index() + 100));
++            let instance = RenderMaterialInstance {
++                asset_id,
++                last_change_tick: Tick::new(0),
++            };
++            if mirror {
++                entity.insert(RenderMaterialInstanceC(instance.clone()));
++            }
++            materials.instances.insert(main, instance);
++            (entity.id(), main)
++        };
++        let standard = AssetId::<StandardMaterial>::default().untyped();
++        let other = AssetId::<Image>::default().untyped();
++        let a = mesh(standard, true);
++        let b = mesh(other, false);
++        let c = mesh(standard, false);
++        let missing = (Entity::PLACEHOLDER, MainEntity::from(Entity::PLACEHOLDER));
++        world.insert_resource(materials);
++        let view = |items| {
++            let mut visible = RenderVisibleEntities::default();
++            visible.entities.insert(TypeId::of::<Mesh3d>(), items);
++            visible
++                .entities
++                .insert(TypeId::of::<StandardMaterial>(), vec![missing]);
++            visible
++        };
++        let camera = |index| ExtractedView {
++            retained_view_entity: RetainedViewEntity::new(Entity::from_raw(index).into(), None, 0),
++            clip_from_view: Default::default(),
++            world_from_view: Default::default(),
++            clip_from_world: None,
++            hdr: false,
++            viewport: Default::default(),
++            color_grading: Default::default(),
++        };
++        world.init_resource::<ViewBinnedRenderPhases<Opaque3d>>();
++        world.init_resource::<ViewBinnedRenderPhases<AlphaMask3d>>();
++        world.init_resource::<ViewSortedRenderPhases<Transmissive3d>>();
++        world.init_resource::<ViewSortedRenderPhases<Transparent3d>>();
++        world.init_resource::<ViewBinnedRenderPhases<Opaque3dPrepass>>();
++        world.init_resource::<ViewBinnedRenderPhases<AlphaMask3dPrepass>>();
++        world.init_resource::<ViewBinnedRenderPhases<Opaque3dDeferred>>();
++        world.init_resource::<ViewBinnedRenderPhases<AlphaMask3dDeferred>>();
++        world
++            .resource_mut::<ViewSortedRenderPhases<Transparent3d>>()
++            .insert_or_clear(camera(1).retained_view_entity);
++        world
++            .resource_mut::<ViewBinnedRenderPhases<Opaque3dPrepass>>()
++            .prepare_for_new_frame(
++                camera(2).retained_view_entity,
++                bevy_render::batching::gpu_preprocessing::GpuPreprocessingMode::None,
++            );
++        let left = world.spawn((camera(1), view(vec![c, b, missing, a]))).id();
++        let right = world.spawn((camera(2), view(vec![a, c]))).id();
++        let bake = world.spawn((camera(3), view(vec![a, b]))).id();
++        let mut cascades = RenderCascadesVisibleEntities::default();
++        let list = |entities| RenderVisibleMeshEntities { entities };
++        cascades
++            .entities
++            .insert(left, vec![list(vec![a]), list(vec![b, missing, c, a])]);
++        cascades.entities.insert(right, vec![list(vec![b])]);
++        let sun = world.spawn(cascades).id();
++        let mut faces = RenderCubemapVisibleEntities::default();
++        *faces.get_mut(3) = list(vec![a, b]);
++        let point = world.spawn(faces).id();
++        let spot = world.spawn(list(vec![c])).id();
++        let cascade = world
++            .spawn(LightEntity::Directional {
++                light_entity: sun,
++                cascade_index: 1,
++            })
++            .id();
++        let second = world
++            .spawn(LightEntity::Directional {
++                light_entity: sun,
++                cascade_index: 0,
++            })
++            .id();
++        let face = world
++            .spawn(LightEntity::Point {
++                light_entity: point,
++                face_index: 3,
++            })
++            .id();
++        let cone = world.spawn(LightEntity::Spot { light_entity: spot }).id();
++        world.init_resource::<ViewBinnedRenderPhases<Shadow>>();
++        for (index, id) in [(4, cascade), (5, second), (6, face), (7, cone)] {
++            let view = camera(index);
++            world
++                .resource_mut::<ViewBinnedRenderPhases<Shadow>>()
++                .prepare_for_new_frame(
++                    view.retained_view_entity,
++                    bevy_render::batching::gpu_preprocessing::GpuPreprocessingMode::None,
++                );
++            world.entity_mut(id).insert(view);
++        }
++        world.entity_mut(left).insert(ViewLightEntities {
++            lights: vec![cascade, face, cone],
++        });
++        world.entity_mut(right).insert(ViewLightEntities {
++            lights: vec![second],
++        });
++        let mut schedule = Schedule::default();
++        schedule.add_systems((group_visible_materials, group_shadow_materials).chain());
++        schedule.run(&mut world);
++        let phases = |id| {
++            let groups = world.get::<VisibleMaterialGroups>(id).unwrap();
++            (groups.main, groups.prepass)
++        };
++        assert_eq!(phases(left), (true, false));
++        assert_eq!(phases(right), (false, true));
++        assert_eq!(phases(bake), (false, false));
++        let groups = |id| &world.get::<VisibleMaterialGroups>(id).unwrap().meshes;
++        assert_eq!(groups(cascade).get::<StandardMaterial>(), &[c, a]);
++        assert_eq!(groups(cascade).get::<Image>(), &[b]);
++        assert_eq!(groups(second).get::<Image>(), &[b]);
++        assert!(groups(second).get::<StandardMaterial>().is_empty());
++        assert_eq!(groups(face).get::<StandardMaterial>(), &[a]);
++        assert_eq!(groups(face).get::<Image>(), &[b]);
++        assert_eq!(groups(cone).get::<StandardMaterial>(), &[c]);
++        assert!(groups(bake).get::<StandardMaterial>().is_empty());
++        assert_eq!(groups(left).get::<StandardMaterial>(), &[c, a]);
++        assert_eq!(groups(left).get::<Image>(), &[b]);
++        assert_eq!(groups(right).get::<StandardMaterial>(), &[a, c]);
++        assert!(groups(right).get::<Image>().is_empty());
++        let visible = world.get::<RenderVisibleEntities>(left).unwrap();
++        assert_eq!(visible.get::<StandardMaterial>(), &[missing]);
++        assert_eq!(visible.get::<Mesh3d>(), &[c, b, missing, a]);
++
++        let mut materials = world.resource_mut::<RenderMaterialInstances>();
++        materials.instances.get_mut(&c.1).unwrap().asset_id = other;
++        materials.instances.remove(&b.1);
++        world.entity_mut(left).insert(view(vec![b, c]));
++        world.entity_mut(right).remove::<RenderVisibleEntities>();
++        schedule.run(&mut world);
++        let groups = |id| &world.get::<VisibleMaterialGroups>(id).unwrap().meshes;
++        assert_eq!(groups(cascade).get::<StandardMaterial>(), &[a]);
++        assert_eq!(groups(cascade).get::<Image>(), &[c]);
++        assert!(groups(second).get::<Image>().is_empty());
++        assert!(groups(face).get::<Image>().is_empty());
++        assert!(groups(cone).get::<StandardMaterial>().is_empty());
++        assert_eq!(groups(cone).get::<Image>(), &[c]);
++        let left_groups = &world.get::<VisibleMaterialGroups>(left).unwrap().meshes;
++        assert!(left_groups.get::<StandardMaterial>().is_empty());
++        assert_eq!(left_groups.get::<Image>(), &[c]);
++        let removed = world.get::<VisibleMaterialGroups>(right).unwrap();
++        assert!(!removed.main && !removed.prepass);
++        assert!(removed.meshes.get::<StandardMaterial>().is_empty());
++
++        world
++            .resource_mut::<ViewSortedRenderPhases<Transparent3d>>()
++            .remove(&camera(1).retained_view_entity);
++        schedule.run(&mut world);
++        let inactive = world.get::<VisibleMaterialGroups>(left).unwrap();
++        assert!(!inactive.main && !inactive.prepass);
++        assert!(inactive.meshes.get::<Image>().is_empty());
++        // A second camera can reuse the shadow map without a phase of its own.
++        world
++            .resource_mut::<ViewBinnedRenderPhases<Shadow>>()
++            .remove(&camera(6).retained_view_entity);
++        schedule.run(&mut world);
++        assert!(world
++            .get::<VisibleMaterialGroups>(face)
++            .unwrap()
++            .meshes
++            .get::<StandardMaterial>()
++            .is_empty());
++    }
++}
+diff --git a/crates/bevy_pbr/src/prepass/mod.rs b/crates/bevy_pbr/src/prepass/mod.rs
+index 365138467e1d3cbb2dcded51a6a2c6f77470bee7..6b19d543aacb0099b5ea2bedb85c97182b22ded4 100644
+--- a/crates/bevy_pbr/src/prepass/mod.rs
++++ b/crates/bevy_pbr/src/prepass/mod.rs
+@@ -227,6 +227,7 @@ where
+                     check_prepass_views_need_specialization.in_set(PrepareAssets),
+                     specialize_prepass_material_meshes::<M>
+                         .in_set(RenderSet::PrepareMeshes)
++                        .after(crate::group_visible_materials)
+                         .after(prepare_assets::<PreparedMaterial<M>>)
+                         .after(prepare_assets::<RenderMesh>)
+                         .after(collect_meshes_for_gpu_building)
+@@ -893,24 +894,16 @@ pub fn specialize_prepass_material_meshes<M>(
+     render_visibility_ranges: Res<RenderVisibilityRanges>,
+     material_bind_group_allocator: Res<MaterialBindGroupAllocator<M>>,
+     view_key_cache: Res<ViewKeyPrepassCache>,
+-    views: Query<(
+-        &ExtractedView,
+-        &RenderVisibleEntities,
+-        &Msaa,
+-        Option<&MotionVectorPrepass>,
+-        Option<&DeferredPrepass>,
+-    )>,
+-    (
+-        opaque_prepass_render_phases,
+-        alpha_mask_prepass_render_phases,
+-        opaque_deferred_render_phases,
+-        alpha_mask_deferred_render_phases,
+-    ): (
+-        Res<ViewBinnedRenderPhases<Opaque3dPrepass>>,
+-        Res<ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
+-        Res<ViewBinnedRenderPhases<Opaque3dDeferred>>,
+-        Res<ViewBinnedRenderPhases<AlphaMask3dDeferred>>,
+-    ),
++    views: Query<
++        (
++            &ExtractedView,
++            &crate::VisibleMaterialGroups,
++            &Msaa,
++            Option<&MotionVectorPrepass>,
++            Option<&DeferredPrepass>,
++        ),
++        With<RenderVisibleEntities>,
++    >,
+     (
+         mut specialized_material_pipeline_cache,
+         ticks,
+@@ -934,11 +927,7 @@ pub fn specialize_prepass_material_meshes<M>(
+ {
+     for (extracted_view, visible_entities, msaa, motion_vector_prepass, deferred_prepass) in &views
+     {
+-        if !opaque_deferred_render_phases.contains_key(&extracted_view.retained_view_entity)
+-            && !alpha_mask_deferred_render_phases.contains_key(&extracted_view.retained_view_entity)
+-            && !opaque_prepass_render_phases.contains_key(&extracted_view.retained_view_entity)
+-            && !alpha_mask_prepass_render_phases.contains_key(&extracted_view.retained_view_entity)
+-        {
++        if !visible_entities.prepass {
+             continue;
+         }
+ 
+@@ -953,7 +942,7 @@ pub fn specialize_prepass_material_meshes<M>(
+             .entry(extracted_view.retained_view_entity)
+             .or_default();
+ 
+-        for (render_entity, visible_entity) in visible_entities.iter::<Mesh3d>() {
++        for (render_entity, visible_entity) in visible_entities.meshes.get::<M>() {
+             let Some(material_instance) =
+                 render_material_instances.instance(*render_entity, *visible_entity)
+             else {
+@@ -1096,12 +1085,15 @@ pub fn queue_prepass_material_meshes<M: Material>(
+     mut alpha_mask_prepass_render_phases: ResMut<ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
+     mut opaque_deferred_render_phases: ResMut<ViewBinnedRenderPhases<Opaque3dDeferred>>,
+     mut alpha_mask_deferred_render_phases: ResMut<ViewBinnedRenderPhases<AlphaMask3dDeferred>>,
+-    views: Query<(&ExtractedView, &RenderVisibleEntities)>,
++    views: Query<(&ExtractedView, &crate::VisibleMaterialGroups), With<RenderVisibleEntities>>,
+     specialized_material_pipeline_cache: Res<SpecializedPrepassMaterialPipelineCache<M>>,
+ ) where
+     M::Data: PartialEq + Eq + Hash + Clone,
+ {
+     for (extracted_view, visible_entities) in &views {
++        if !visible_entities.prepass {
++            continue;
++        }
+         let (
+             mut opaque_phase,
+             mut alpha_mask_phase,
+@@ -1120,16 +1112,7 @@ pub fn queue_prepass_material_meshes<M: Material>(
+             continue;
+         };
+ 
+-        // Skip if there's no place to put the mesh.
+-        if opaque_phase.is_none()
+-            && alpha_mask_phase.is_none()
+-            && opaque_deferred_phase.is_none()
+-            && alpha_mask_deferred_phase.is_none()
+-        {
+-            continue;
+-        }
+-
+-        for (render_entity, visible_entity) in visible_entities.iter::<Mesh3d>() {
++        for (render_entity, visible_entity) in visible_entities.meshes.get::<M>() {
+             let Some((current_change_tick, pipeline_id)) =
+                 view_specialized_material_pipeline_cache.get(visible_entity)
+             else {
+diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
+index a675eedd26cbb132e7f5f7e20f1441dfffd0987b..b42d799b08aaf62001f53e30ce48e7488986f658 100644
+--- a/crates/bevy_pbr/src/render/light.rs
++++ b/crates/bevy_pbr/src/render/light.rs
+@@ -672,6 +672,7 @@ pub struct LightMeta {
+ }
+ 
+ #[derive(Component)]
++#[require(VisibleMaterialGroups)]
+ pub enum LightEntity {
+     Directional {
+         light_entity: Entity,
+@@ -1800,6 +1801,55 @@ pub fn check_views_lights_need_specialization(
+     }
+ }
+ 
++// Directional casters depend on the camera and cascade. Point and spot
++// casters come from the light, independently of camera visibility.
++pub(crate) fn group_shadow_materials(
++    materials: MaterialInstanceLookup,
++    phases: Res<ViewBinnedRenderPhases<Shadow>>,
++    view_lights: Query<(Entity, &ViewLightEntities), With<ExtractedView>>,
++    mut view_light_entities: Query<(&LightEntity, &ExtractedView, &mut VisibleMaterialGroups)>,
++    point_light_entities: Query<&RenderCubemapVisibleEntities>,
++    directional_light_entities: Query<&RenderCascadesVisibleEntities>,
++    spot_light_entities: Query<&RenderVisibleMeshEntities>,
++) {
++    for (entity, lights) in &view_lights {
++        for &id in &lights.lights {
++            let Ok((light_entity, view, mut groups)) = view_light_entities.get_mut(id) else {
++                continue;
++            };
++            groups.clear();
++            // Only the first view of a shared point or spot map queues casters.
++            if !phases.contains_key(&view.retained_view_entity) {
++                continue;
++            }
++            let visible_entities = match light_entity {
++                LightEntity::Directional {
++                    light_entity,
++                    cascade_index,
++                } => directional_light_entities
++                    .get(*light_entity)
++                    .expect("Failed to get directional light visible entities")
++                    .entities
++                    .get(&entity)
++                    .expect("Failed to get directional light visible entities for view")
++                    .get(*cascade_index)
++                    .expect("Failed to get directional light visible entities for cascade"),
++                LightEntity::Point {
++                    light_entity,
++                    face_index,
++                } => point_light_entities
++                    .get(*light_entity)
++                    .expect("Failed to get point light visible entities")
++                    .get(*face_index),
++                LightEntity::Spot { light_entity } => spot_light_entities
++                    .get(*light_entity)
++                    .expect("Failed to get spot light visible entities"),
++            };
++            groups.group(visible_entities, &materials);
++        }
++    }
++}
++
+ pub fn specialize_shadows<M: Material>(
+     prepass_pipeline: Res<PrepassPipeline<M>>,
+     (
+@@ -1819,14 +1869,8 @@ pub fn specialize_shadows<M: Material>(
+     mut pipelines: ResMut<SpecializedMeshPipelines<PrepassPipeline<M>>>,
+     pipeline_cache: Res<PipelineCache>,
+     render_lightmaps: Res<RenderLightmaps>,
+-    view_lights: Query<(Entity, &ViewLightEntities), With<ExtractedView>>,
+-    view_light_entities: Query<(&LightEntity, &ExtractedView)>,
+-    point_light_entities: Query<&RenderCubemapVisibleEntities, With<ExtractedPointLight>>,
+-    directional_light_entities: Query<
+-        &RenderCascadesVisibleEntities,
+-        With<ExtractedDirectionalLight>,
+-    >,
+-    spot_light_entities: Query<&RenderVisibleMeshEntities, With<ExtractedPointLight>>,
++    view_lights: Query<&ViewLightEntities, With<ExtractedView>>,
++    view_light_entities: Query<(&VisibleMaterialGroups, &ExtractedView), With<LightEntity>>,
+     light_key_cache: Res<LightKeyCache>,
+     mut specialized_material_pipeline_cache: ResMut<SpecializedShadowMaterialPipelineCache<M>>,
+     light_specialization_ticks: Res<LightSpecializationTicks>,
+@@ -1839,10 +1883,9 @@ pub fn specialize_shadows<M: Material>(
+     // pipeline IDs.
+     let mut all_shadow_views: HashSet<RetainedViewEntity, FixedHasher> = HashSet::default();
+ 
+-    for (entity, view_lights) in &view_lights {
++    for view_lights in &view_lights {
+         for view_light_entity in view_lights.lights.iter().copied() {
+-            let Ok((light_entity, extracted_view_light)) =
+-                view_light_entities.get(view_light_entity)
++            let Ok((groups, extracted_view_light)) = view_light_entities.get(view_light_entity)
+             else {
+                 continue;
+             };
+@@ -1857,30 +1900,6 @@ pub fn specialize_shadows<M: Material>(
+                 continue;
+             };
+ 
+-            let visible_entities = match light_entity {
+-                LightEntity::Directional {
+-                    light_entity,
+-                    cascade_index,
+-                } => directional_light_entities
+-                    .get(*light_entity)
+-                    .expect("Failed to get directional light visible entities")
+-                    .entities
+-                    .get(&entity)
+-                    .expect("Failed to get directional light visible entities for view")
+-                    .get(*cascade_index)
+-                    .expect("Failed to get directional light visible entities for cascade"),
+-                LightEntity::Point {
+-                    light_entity,
+-                    face_index,
+-                } => point_light_entities
+-                    .get(*light_entity)
+-                    .expect("Failed to get point light visible entities")
+-                    .get(*face_index),
+-                LightEntity::Spot { light_entity } => spot_light_entities
+-                    .get(*light_entity)
+-                    .expect("Failed to get spot light visible entities"),
+-            };
+-
+             // NOTE: Lights with shadow mapping disabled will have no visible entities
+             // so no meshes will be queued
+ 
+@@ -1891,7 +1910,7 @@ pub fn specialize_shadows<M: Material>(
+                 .entry(extracted_view_light.retained_view_entity)
+                 .or_default();
+ 
+-            for (render_entity, visible_entity) in visible_entities.iter().copied() {
++            for (render_entity, visible_entity) in groups.meshes.get::<M>().iter().copied() {
+                 let Some(material_instances) =
+                     render_material_instances.instance(render_entity, visible_entity)
+                 else {
+@@ -1998,23 +2017,16 @@ pub fn queue_shadows<M: Material>(
+     mut shadow_render_phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
+     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
+     mesh_allocator: Res<MeshAllocator>,
+-    view_lights: Query<(Entity, &ViewLightEntities), With<ExtractedView>>,
+-    view_light_entities: Query<(&LightEntity, &ExtractedView)>,
+-    point_light_entities: Query<&RenderCubemapVisibleEntities, With<ExtractedPointLight>>,
+-    directional_light_entities: Query<
+-        &RenderCascadesVisibleEntities,
+-        With<ExtractedDirectionalLight>,
+-    >,
+-    spot_light_entities: Query<&RenderVisibleMeshEntities, With<ExtractedPointLight>>,
++    view_lights: Query<&ViewLightEntities, With<ExtractedView>>,
++    view_light_entities: Query<(&VisibleMaterialGroups, &ExtractedView), With<LightEntity>>,
+     specialized_material_pipeline_cache: Res<SpecializedShadowMaterialPipelineCache<M>>,
+ ) where
+     M::Data: PartialEq + Eq + Hash + Clone,
+ {
+     let draw_shadow_mesh = shadow_draw_functions.read().id::<DrawPrepass<M>>();
+-    for (entity, view_lights) in &view_lights {
++    for view_lights in &view_lights {
+         for view_light_entity in view_lights.lights.iter().copied() {
+-            let Ok((light_entity, extracted_view_light)) =
+-                view_light_entities.get(view_light_entity)
++            let Ok((groups, extracted_view_light)) = view_light_entities.get(view_light_entity)
+             else {
+                 continue;
+             };
+@@ -2030,31 +2042,7 @@ pub fn queue_shadows<M: Material>(
+                 continue;
+             };
+ 
+-            let visible_entities = match light_entity {
+-                LightEntity::Directional {
+-                    light_entity,
+-                    cascade_index,
+-                } => directional_light_entities
+-                    .get(*light_entity)
+-                    .expect("Failed to get directional light visible entities")
+-                    .entities
+-                    .get(&entity)
+-                    .expect("Failed to get directional light visible entities for view")
+-                    .get(*cascade_index)
+-                    .expect("Failed to get directional light visible entities for cascade"),
+-                LightEntity::Point {
+-                    light_entity,
+-                    face_index,
+-                } => point_light_entities
+-                    .get(*light_entity)
+-                    .expect("Failed to get point light visible entities")
+-                    .get(*face_index),
+-                LightEntity::Spot { light_entity } => spot_light_entities
+-                    .get(*light_entity)
+-                    .expect("Failed to get spot light visible entities"),
+-            };
+-
+-            for (entity, main_entity) in visible_entities.iter().copied() {
++            for (entity, main_entity) in groups.meshes.get::<M>().iter().copied() {
+                 let Some((current_change_tick, pipeline_id)) =
+                     view_specialized_material_pipeline_cache.get(&main_entity)
+                 else {
