@@ -231,6 +231,16 @@ describe('ShopFiltersSheet', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('puts a fixed section title one level under its own', () => {
+    render(
+      <ShopFiltersSheet title="Filters" closeLabel="Close filters" actionLabel="Show items" onClose={() => {}}>
+        <FilterSection title="My Items">rows</FilterSection>
+      </ShopFiltersSheet>
+    )
+    expect(screen.getByRole('heading', { level: 2, name: 'Filters' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'My Items' })).toBeInTheDocument()
+  })
+
   it('runs its own action instead of closing when one is given', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()

@@ -27,7 +27,7 @@ import { fetchCatalogItems, fetchCollection, fetchCollectionItems, fetchRelatedI
 import { cardEligibility } from "@shop/discovery/cardPrice";
 import { cartInputFor } from "../discovery/components/AssetCard";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { DetailCollection, DetailCreator } from "./components/DetailBadges";
+import { DetailCollection, DetailCreator, DetailOwner } from "./components/DetailBadges";
 
 import Rail from "../discovery/components/Rail";
 import SuggestedForYouRow, { RAIL_SIZE as SUGGESTED_RAIL_SIZE, useSuggestedForYou } from "../discovery/components/SuggestedForYouRow";
@@ -603,8 +603,9 @@ export default function ItemDetail() {
   );
   // Figma pdp-buy-section, type=secondary: with no creator's sale left (the item page's listing prefers one), its offer is
   // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
-  const openResales = () => {
-    setActivityTab("listings");
+  const openResales = () => openActivity("listings");
+  const openActivity = (tab: ActivityTab) => {
+    setActivityTab(tab);
     requestAnimationFrame(() => {
       const list = document.getElementById("shop-resales");
       if (!list) return;
@@ -885,6 +886,18 @@ export default function ItemDetail() {
   // The offer dialog opens in place from the Offers tab, on a token or on an item of a Polygon collection (an item's
   // offers are only taken there); otherwise Make an offer follows bidHref, whose route says why.
   const offerOn = isTokenRoute ? { tokenId: routeTokenId! } : pageItemId && isPolygon(current.chainId as ChainId) ? { itemId: pageItemId } : null;
+  // Figma pdp-buy-section, type=type8. An item on Ethereum takes no offers of its own: the button leads to its owners, each
+  // the way to a copy's page, where its offer is made.
+  const picksCopy = !offerOn && network === "ethereum";
+  const makeOffer =
+    showActivity && marketplace && !owns && (offerOn || picksCopy) ? (
+      <div className="shop-pdp__make-offer">
+        <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : setOffering(true))} data-testid="cta-make-offer">
+          {pdpText("itemDetail.makeOffer")}
+        </Button>
+        {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
+      </div>
+    ) : null;
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];
   const sibling = detailItemId ? siblings.find((s) => s.itemId === detailItemId && s.chainId === current.chainId) : undefined;
@@ -898,6 +911,8 @@ export default function ItemDetail() {
   // empty answer shows nothing rather than a hanging shimmer.
   const collectionPending = validContract && !collectionQ.data?.name && collectionQ.isLoading;
   const showCreator = !!current.creator && network !== "ethereum" && (!isTokenRoute || isLand);
+  // Who holds the copy, from its own row: a resale's seller names no holder.
+  const owner = isTokenRoute && !isLand ? (token?.owner ?? null) : null;
   const showOwner = isTokenRoute && isLand && !!current.seller;
 
   return (
@@ -1038,9 +1053,10 @@ export default function ItemDetail() {
                   </ul>
                 ) : null}
 
-                {showCreator || collectionQ.data?.name || collectionPending || showOwner ? (
-                  <div className="shop-detail__meta" data-testid="detail-meta">
+                {showCreator || collectionQ.data?.name || collectionPending || showOwner || owner ? (
+                  <div className="shop-detail__meta" data-testid="detail-meta" data-owner={owner ? "" : undefined}>
                     {showCreator ? <DetailCreator address={current.creator} /> : null}
+                    {owner ? <DetailOwner address={owner} /> : null}
                     {collectionQ.data?.name ? (
                       <DetailCollection contractAddress={contractAddress} name={collectionQ.data.name} image={current.thumbnail} rarity={knownRarity(current.rarity)} label={(name) => <>{t("itemDetail.collection")} {name}</>} />
                     ) : collectionPending ? (
@@ -1076,7 +1092,7 @@ export default function ItemDetail() {
 
               {owns ? (
                 // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
-                // its price, edit it or take it off sale). Its bids and the token's own page stay as links under them.
+                // its price, edit it or take it off sale). Its offers are reviewed from the Offers tab.
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
                   {ownerActions ? (
                     ownedQ.data?.isOnSale ? (
@@ -1119,12 +1135,6 @@ export default function ItemDetail() {
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {canSell ? (
-                    <div className="shop-detail__manage-more">
-                      <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
-                      {marketplaceWeb3 ? <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link> : null}
-                    </div>
-                  ) : null}
                 </section>
               ) : awaitingIdentity || (forSale && !outOfStock) ? (
                 purchase.kind === "conflict" ? (
@@ -1134,6 +1144,7 @@ export default function ItemDetail() {
                     </p>
                   </div>
                 ) : (
+                <>
                 <PaymentPanel
                   offer={offer}
                   status={purchase.kind === "pending" ? (identityFailed ? "failed" : "loading") : offers.status}
@@ -1168,6 +1179,8 @@ export default function ItemDetail() {
                   onAddToCart={onAddToCart}
                   onBuyNow={inPlace && liveBuyLine ? () => setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey }) : undefined}
                 />
+                {isTokenRoute ? makeOffer : null}
+                </>
                 )
               ) : (
                 // Figma pdp-buy-section, type=not-on-sale: "Not for Sale" and why, the stock (or that it is out), then notify me
@@ -1201,9 +1214,11 @@ export default function ItemDetail() {
                       {pdpText("itemDetail.viewPurchase")}
                     </Button>
                   ) : null}
-                  {pageItemId || offersResale ? (
+                  {makeOffer}
+                  {(pageItemId && !isTokenRoute) || offersResale ? (
                     <div className="shop-pdp__ctas">
-                      {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
+                      {/* The alert is the item's: on one copy's page it would not tell of that copy. */}
+                      {pageItemId && !isTokenRoute ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
                       {offersResale ? (
                         <Button
                           variant="text"
@@ -1284,6 +1299,7 @@ export default function ItemDetail() {
           network={network}
           viewer={account}
           bidHref={bidHref}
+          reviewHref={owns && canSell ? shopPath("tokenBids", params2) : undefined}
           onMakeOffer={offerOn && marketplace ? () => setOffering(true) : undefined}
           tab={activityTab}
           onTab={setActivityTab}

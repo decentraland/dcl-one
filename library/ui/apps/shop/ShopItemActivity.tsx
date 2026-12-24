@@ -523,7 +523,10 @@ export function ShopActivityOwners({
   )
 }
 
-/** Offers: bidder, price and expiry; with none open, Figma's empty state with a link to make one (`bidHref`). */
+/**
+ * Offers: bidder, price and expiry; with none open, Figma's empty state. Either way a link to make one (`bidHref`), or, for
+ * the token's owner, to the page where the open ones are accepted (`reviewHref`).
+ */
 export function ShopActivityOffers({
   rows,
   loaded,
@@ -535,6 +538,7 @@ export function ShopActivityOffers({
   onPage,
   network,
   bidHref,
+  reviewHref,
   Link,
   accountHref,
   profiles,
@@ -548,6 +552,7 @@ export function ShopActivityOffers({
     onSort(sort: ShopOfferSort): void
     network: ShopActivityNetwork
     bidHref: string
+    reviewHref?: string
     onNavigate?(href: string): void
   }) {
   const offersLoading = !loaded && !failed && rows.length === 0
@@ -597,7 +602,19 @@ export function ShopActivityOffers({
       notice={failed && rows.length > 0 ? <ActivityFailed onRetry={failed.onRetry} /> : null}
       footer={
         total ? (
-          <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+          <>
+            <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+            <Button
+              variant="text"
+              size="lg"
+              className={styles.offerAction}
+              href={reviewHref ?? bidHref}
+              data-testid={reviewHref ? 'activity-review-offers' : 'activity-make-offer'}
+              onClick={follow(reviewHref ?? bidHref, onNavigate)}
+            >
+              {pdpText(reviewHref ? 'activity.reviewOffers' : 'activity.makeOffer')}
+            </Button>
+          </>
         ) : null
       }
     >
@@ -625,7 +642,7 @@ const TABS: ShopActivityTab[] = ['listings', 'owners', 'offers']
 /**
  * Figma pdp-activity: the Listings, Owners and Offers tabs over the open tab's panel (`children`). `id` names the block
  * for a page that scrolls to it; the tabs and the panel take ids of their own, unique to each block. `tabs` narrows the
- * tabs drawn (a visitor who can't trade sees Owners alone).
+ * tabs drawn: one alone (a visitor who can't trade sees Owners) is no choice, so it is the block's title, as Latest Sales'.
  */
 export function ShopItemActivity({
   id,
@@ -643,34 +660,42 @@ export function ShopItemActivity({
   const base = useId()
   const tabId = (t: ShopActivityTab) => `${base}-tab-${t}`
   const panelId = `${base}-panel`
+  const alone = tabs.length === 1
   return (
     <section
       className={styles.activity}
       id={id}
       data-testid="item-activity"
       data-tab={tab}
-      aria-label={pdpText('activity.label')}
+      aria-label={alone ? undefined : pdpText('activity.label')}
+      aria-labelledby={alone ? tabId(tab) : undefined}
     >
       <div className={styles.topBar}>
-        <TabsBar label={pdpText('activity.label')} variant="plain">
-          {tabs.map((each) => (
-            <Tabs
-              key={each}
-              variant="plain"
-              label={pdpText(`activity.${each}`)}
-              id={tabId(each)}
-              aria-controls={panelId}
-              selected={tab === each}
-              onClick={() => onTab(each)}
-            />
-          ))}
-        </TabsBar>
+        {alone ? (
+          <h2 id={tabId(tab)} className={styles.title}>
+            {pdpText(`activity.${tab}`)}
+          </h2>
+        ) : (
+          <TabsBar label={pdpText('activity.label')} variant="plain">
+            {tabs.map((each) => (
+              <Tabs
+                key={each}
+                variant="plain"
+                label={pdpText(`activity.${each}`)}
+                id={tabId(each)}
+                aria-controls={panelId}
+                selected={tab === each}
+                onClick={() => onTab(each)}
+              />
+            ))}
+          </TabsBar>
+        )}
       </div>
       <div
         className={styles.panel}
-        role="tabpanel"
+        role={alone ? undefined : 'tabpanel'}
         id={panelId}
-        aria-labelledby={tabId(tab)}
+        aria-labelledby={alone ? undefined : tabId(tab)}
       >
         {children}
       </div>
@@ -719,6 +744,7 @@ function HistoryTable({
           network={r.network}
           size={phone ? 'md' : 'sm'}
           markSize={phone ? undefined : 'lg'}
+          short
           namesNetwork
         />
         {r.per ? <span className={styles.per}>{r.per}</span> : null}
@@ -792,7 +818,7 @@ export function ShopLatestSales({
       data-testid="latest-sales"
       aria-labelledby={titleId}
     >
-      <h2 id={titleId} className={styles.salesTitle}>
+      <h2 id={titleId} className={styles.title}>
         {t('history.latestSales')}
       </h2>
       {empty ?? (

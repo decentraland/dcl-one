@@ -586,6 +586,35 @@ async fn a_replay_batch_is_checked_at_the_stored_entity_timestamp() {
     );
 }
 
+/// The first batch reads the moderation of the listed files in batches, on the session that
+/// holds the entity's lock.
+#[tokio::test]
+async fn the_first_batch_checks_stored_files_in_batches() {
+    require_test_db!(Some(node) = Node::new("inventory", Limits::default()).await);
+    let signer = PrivateKeySigner::random();
+    let mut stored = Vec::new();
+    for i in 0..100 {
+        let bytes = Bytes::from(format!("inventory {i} {}", uuid::Uuid::new_v4()));
+        let hash = hash_bytes_v1(&bytes);
+        node.state.storage.store(&hash, bytes).await.unwrap();
+        stored.push(hash);
+    }
+    let extra: Vec<&str> = stored.iter().map(String::as_str).collect();
+    let scene = make_scene_listing(&signer, &[b"inventory-sent-later"], &extra).await;
+    let authority = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with((*node.state.pool.connect_options()).clone());
+    let denylist = node.state.storage.denylist();
+    denylist.bind_authority(authority.clone());
+    authority.close().await;
+    let before = denylist.authority_statement_count();
+
+    let router = node.router();
+    let (status, _, body) = send(&router, &scene, &scene.chain, vec![entity_file(&scene)]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body, json!({ "missing": [scene.files[0].0.clone()] }));
+    assert_eq!(denylist.authority_statement_count() - before, 4);
+}
+
 /// Content already in the store is never listed as missing: a scene whose
 /// files are all stored is published by its first batch.
 #[tokio::test]

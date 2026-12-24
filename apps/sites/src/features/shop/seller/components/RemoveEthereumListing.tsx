@@ -50,7 +50,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   const selected = choice ?? (orders.length === 1 ? orders[0] : undefined);
   const gone = !!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice));
   const older = !!selected && !selected.tradeId;
-  const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account, { usdPegged: true });
+  const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account);
   // The one read for the listing chosen now: a choice just changed has none yet.
   const listing = prepared.kind === "ready" && prepared.listing.id === selected?.tradeId ? prepared.listing : null;
   const reviewed = useMemo<Removal | null>(() => {
@@ -110,10 +110,11 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   const choices = multiple ? <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} /> : null;
   // The price of the listing being removed. The token's own may be another one's, until the Shop catches up.
   const removing = !removal ? null : removal.price.kind === "mana" ? <ManaAmount wei={removal.price.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(removal.price.usdWei);
-  const unmatched = prepared.kind === "changed" || prepared.kind === "unread" || (!!listing && !reviewed);
+  const unmatched = book.isError || gone || prepared.kind === "changed" || prepared.kind === "unread" || (!!listing && !reviewed);
+  // The token's own price doesn't say its currency: it shows only for an on-chain listing, always in MANA.
   const shown = listingOf(token, () => false);
-  const tokens = token.isOnSale && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
-  const asset = <TokenAsset token={token} price={multiple ? null : (removing ?? (unmatched ? "Price unavailable" : tokens))} />;
+  const tokens = shown?.kind === "order" && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
+  const asset = <TokenAsset token={token} price={multiple ? removing : (removing ?? tokens ?? (unmatched ? "Price unavailable" : null))} />;
   const shell = { title: "Remove listing", subject: name, testId: "shop-remove", onClose: close, phase: "review", status: "" };
   if (block)
     return (

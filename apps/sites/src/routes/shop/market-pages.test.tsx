@@ -835,9 +835,15 @@ describe("Place a bid: MANA only", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     await waitFor(() => expect(posted).toHaveLength(1));
     // While the offer is published the dialog holds: no Send offer, no close, and Escape leaves it open.
-    expect(within(dialog).getByRole("button", { name: "Sending…" })).toBeDisabled();
-    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
-    expect(within(dialog).getByText("Publishing your bid…")).toBeInTheDocument();
+    expect(dialog).toHaveAccessibleName("Sending your offer");
+    expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual(["Sending…"]);
+    expect(within(dialog).getByRole("button")).toBeDisabled();
+    expect(within(dialog).getByText("Publishing your offer…")).toHaveRole("status");
+    expect(within(dialog).getAllByRole("listitem").map((row) => [row.textContent, row.dataset.state])).toEqual([
+      ["MANA authorizedFor Decentraland Marketplace V3 on Polygon", "done"],
+      ["Offer signed", "done"],
+      ["Publish the offer", "current"],
+    ]);
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(dialog).toBeVisible();
     finishPosting();
@@ -1047,8 +1053,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     fails = true;
     await act(() => m.client.refetchQueries({ queryKey: [key] }));
     expect(m.client.getQueryCache().findAll({ queryKey: [key] }).map((query) => query.state.status)).toEqual(["error"]);
-    expect(screen.getByLabelText("Price")).toHaveValue("2.5");
-    expect(screen.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Sending your offer" })).toBeInTheDocument();
     sign();
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
     expect(m.posted.map((trade) => trade.sent[0]!.amount)).toEqual([MANA("2.5")]);
@@ -1203,7 +1208,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       expect(await screen.findByTestId("shop-own-item")).toBeInTheDocument();
       if (back) {
         act(() => void m.client.setQueryData(key, before));
-        expect(await screen.findByRole("button", { name: "Sending…" })).toBeDisabled();
+        expect(await screen.findByRole("dialog", { name: "Sending your offer" })).toBeInTheDocument();
       }
       await act(async () => {
         answer(10n ** 20n);
@@ -1320,6 +1325,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(date()).toHaveAttribute("min", local(1));
     fireEvent.change(date(), { target: { value: local(1) } });
     expect(send()).toBeEnabled();
+    fireEvent.click(send());
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    expect(m.posted[0]).toMatchObject({ checks: { expiration: new Date(`${local(1)}T23:59:59`).getTime() } });
   });
 
   describe("and the offers already there", () => {
@@ -1360,8 +1368,8 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         const m = mount({ balance: 2000n * 10n ** 18n, bids: others(1500) });
         await type("2.5");
         await waitFor(() => expect(send()).toBeEnabled());
-        expect(send()).toHaveAccessibleDescription(/lets DecentralandMarketplacePolygon take up to 1,502.5 MANA on Polygon: 2.5 for this offer and 1,500 for your other open offers\. It's one approval for all of them, and it stays even if this offer isn't sent\./);
-        expect(screen.getByRole("link", { name: /DecentralandMarketplacePolygon/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
+        expect(send()).toHaveAccessibleDescription(/lets Decentraland Marketplace V3 take up to 1,502.5 MANA on Polygon: 2.5 for this offer and 1,500 for your other open offers\. It's one approval for all of them, and it stays even if this offer isn't sent\./);
+        expect(screen.getByRole("link", { name: /Decentraland Marketplace V3/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
         expect(screen.queryByText(BEYOND)).toBeNull();
         m.untouched();
         fireEvent.click(send());
