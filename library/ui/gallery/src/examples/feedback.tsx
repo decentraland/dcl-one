@@ -1364,7 +1364,7 @@ export const feedbackEntries: GalleryEntry[] = [
           <EmptyState
             variant="panel"
             titleAs="h2"
-            title="Sign in to see your collections"
+            title="Sign in to view your collections"
             subtitle="Your collections, items and drafts will show up here."
             actions={<Button size="md">Sign in</Button>}
           />
