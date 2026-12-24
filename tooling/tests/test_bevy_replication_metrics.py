@@ -1046,7 +1046,7 @@ class StartTest(unittest.TestCase):
         return {'pos': (x, 0.15 * math.sin(6 * math.pi * t) if t < 24 else 0.0), 'extrap': False, 'corr': 0.0}
 
     @classmethod
-    def runs(cls, name, secs=(58,) * rm.MIN_RUNS, ghost=None, clock=None, still_from=math.inf):
+    def runs(cls, name, secs=(58,) * rm.MIN_RUNS, ghost=None, clock=None, still_from=math.inf, band=None):
         """A run of each of `secs` of a jog out, a stand and a jog back, 3, 1 and 3 s and 1 s more, drawn 0.2 s late;
         the player stands from `still_from`."""
         def at(t):
@@ -1059,7 +1059,7 @@ class StartTest(unittest.TestCase):
         for seed, end in enumerate(secs):
             write_recording(directory / f'clean__60fps_s{seed}.jsonl',
                             [(k, k / FPS, (at(k / FPS), 0.0), (ghost or cls.drawn)(k / FPS, at(k / FPS - 0.2)))
-                             for k in range(end * FPS)], clock=clock)
+                             for k in range(end * FPS)], clock=clock, **({'band': band} if band else {}))
         return directory
 
     def check(self, layer, *options, ref=None):
@@ -1111,7 +1111,16 @@ class StartTest(unittest.TestCase):
                     code, text = run_cli([str(path), '--new-session', '--write-reference', str(self.dir / 'one.json'),
                                           '--sha', 'client=abc'])
                     values = json.loads((self.dir / 'one.json').read_text(encoding='utf-8'))['cases'][f'{name}-{clock}']
-                    self.assertEqual(values['values']['fresh'], int(fresh))
+                    # the rig's observer has no case before
+                    self.assertEqual(values['values']['fresh'], int(fresh or clock == 'rig'))
+
+    def test_a_rough_start_on_the_rig_decides_in_whatever_band_it_opens(self):
+        for name, until in (('own', 0.0), ('first-frames', 1.3), ('first-seconds', 6.0)):
+            with self.subTest(name=name):
+                rig = self.runs(f'rig-{name}', ghost=self.shaky, clock='rig',
+                                band=lambda t, until=until: {'interval': 0.2 if t < until else 0.1})
+                code, rows = self.check(rig)
+                self.assertEqual((code, rows['start_jumps04_pm']['ok']), (1, False))
 
     def test_a_cell_takes_no_start_of_an_older_session(self):
         def raws(fresh):

@@ -107,8 +107,10 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  `--new-session`. In `meta.json` that is a flow of the sender (`flows.a`) in the record of the
                  case in `cases`, which the live runner of services/catalyst/comms-e2e writes, or a reply
                  `<label>.reconnect` with the time it was `authenticated`, which older drivers, kept out of this
-                 repository, wrote. A run that starts with A in another band than the case's own (`opens_in_band`)
-                 gives no start: B still draws A with the delay of the case before
+                 repository, wrote. All but a recording of the rig, whose every run connects anew, give no start
+                 where the window opens with A in another band than the case's own (`opens_in_band`): B may have
+                 stayed connected, and then still draws A with the delay of the case before. A delay left over
+                 within one band, as 40-70 ms more after a jittery link, still counts as the case's own start
 
 A hold is a hole (as `hole_pm`) of 0.75 s or more: the link delivered nothing while A ran on. It runs from the
 hole's start until B, moving again, next stands for 0.2 s (it has caught up); the lag is fitted on the rest. What
@@ -794,18 +796,18 @@ def split_raw(A, B, t0, t1):
     """`window_raw` of a window's steady part with that of its start, WARMUP long, under `start`; of all of a window
     shorter than START_WINDOW, or with nothing to measure after its start, with no start."""
     if t1 - t0 >= START_WINDOW:
-        raw = window_raw(A, B, t0 + WARMUP, t1, part=True)
+        raw = window_raw(A, B, t0 + WARMUP, t1, is_part=True)
         if raw:
             return {**raw, 'window_s': t1 - t0, 'whole_s': t1 - t0, 'split': True,
                     'undrawn_s': STEP * sum(unseen(B, t0, int((t1 - t0) / STEP))[0]),
-                    'start': window_raw(A, B, t0, t0 + WARMUP, part=True)}
+                    'start': window_raw(A, B, t0, t0 + WARMUP, is_part=True)}
     return window_raw(A, B, t0, t1, SETTLE if t1 - t0 >= SETTLE_WINDOW else 0.0)
 
 
-def window_raw(A, B, t0, t1, settle=0.0, part=False):
+def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
     """What one window's metrics are made of: the distances, velocity changes, holes and overshoots themselves
     and the counts and seconds behind each rate, so that runs pool (`pool`) before they summarize. The distances
-    leave out the first `settle` seconds. A `part` of a window in which B does not draw A as it moves is no part with
+    leave out the first `settle` seconds. A window's part (`is_part`) in which B does not draw A as it moves is no part with
     nothing to measure: it has values of what needs no lag."""
     t0, t1 = t0 + 0.0, t1 + 0.0
     if t1 - t0 < MIN_WINDOW:
@@ -839,7 +841,7 @@ def window_raw(A, B, t0, t1, settle=0.0, part=False):
         d = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n) if moving[i - k] and not held[i]]
         if len(d) >= 30 and (best is None or sum(d) / len(d) < best[1]):
             best = (k, sum(d) / len(d))
-    if best is None and not holds and not (part and any(m and u for m, u in zip(moving, gone))):
+    if best is None and not holds and not (is_part and any(m and u for m, u in zip(moving, gone))):
         return None
     k = best[0] if best else LAG_STEPS - 1
     fine = fine_lag(ax, az, bx, bz, moving, k, held)
@@ -1351,8 +1353,8 @@ def measure(samples):
 
 def measure_raw(samples, lost=None, new_session=False):
     """[(segment label, window_raw)] of one input's samples, as `measure`; the labels of the segments that give no
-    window go to the list `lost`. `new_session`: every segment is on a new session, whether the input says so or
-    not."""
+    window go to the list `lost`. `new_session`: the sender played every segment on a new session, whether the input
+    says so or not; that tells nothing of the observer, so a segment still has to open in its own band."""
     A, B, segments = samples
     lost = [] if lost is None else lost
     if len(A['t']) < 100 or len(B['t']) < 100:
@@ -1364,8 +1366,9 @@ def measure_raw(samples, lost=None, new_session=False):
     for label, t0, t1 in segments:
         raw = split_raw(A, B, max(t0, lo), min(t1, hi))
         if raw:
-            told = new_session or label in B['fresh'] or 'all' in B['fresh']
-            out.append((label, {**raw, 'fresh': told and opens_in_band(B, max(t0, lo), min(t1, hi))}))
+            told = new_session or label in B['fresh']
+            fresh = 'all' in B['fresh'] or told and opens_in_band(B, max(t0, lo), min(t1, hi))
+            out.append((label, {**raw, 'fresh': fresh}))
         else:
             lost.append(label)
     return out
@@ -1373,8 +1376,9 @@ def measure_raw(samples, lost=None, new_session=False):
 
 def opens_in_band(B, t0, t1):
     """Whether B holds A, as the window opens, in no band yet or in the one it keeps A in for most of the steady part.
-    B's delay follows the band and glides from one to the other for seconds, so a run that opens in the other band
-    measures the case before. A client that connects anew has measured no interval."""
+    B's delay follows the band and glides from one to the other for seconds, so an observer that stayed connected and
+    opens in the other band draws the case before. Not for one that connected anew: losses alone can put A in the
+    other band by then, and that is the case's own start."""
     far = [f for t, f in zip(B['t'], B['far']) if t0 <= t <= t1]
     steady = [f for t, f in zip(B['t'], B['far']) if t0 + WARMUP <= t <= t1 and f >= 0]
     return not far or not steady or not far[0] >= 0 or far[0] == (sum(steady) > len(steady) / 2)
