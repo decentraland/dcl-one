@@ -16455,6 +16455,11 @@ async fn catalog_resales_read_the_published_legacy_book_and_v3_listings() {
     .execute(pool)
     .await
     .unwrap();
+    // The price sorts need a rate.
+    sqlx::query("INSERT INTO economy.price_snapshots (mana_usd) VALUES (0.02)")
+        .execute(pool)
+        .await
+        .unwrap();
 
     let token = |item: u64, serial: u64| {
         ((alloy_primitives::U256::from(item) << 216u32) | alloy_primitives::U256::from(serial))
@@ -17165,6 +17170,333 @@ async fn served_items_market(pool: &PgPool, contract: &str, items: &[&str]) {
     )
     .await;
     super::trade_events::tests::publish_cursors(pool).await;
+}
+
+/// An order that asks in US dollars is compared with the MANA ones at the
+/// current rate, in the filters and the price sorts, and each row names the
+/// unit of its own `price`.
+#[tokio::test]
+async fn item_prices_are_compared_in_mana_and_name_their_currency() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    served_items_market(pool, &contract, &["1", "2", "3", "4", "5"]).await;
+    let ether = |amount: u64| format!("{amount}000000000000000000");
+    let order = async |item: &str, asset_type: i32, amount: u64| {
+        insert_trade(
+            pool,
+            "public_item_order",
+            CREATOR,
+            Asset {
+                asset_type: 4,
+                contract: contract.clone(),
+                value: item.into(),
+            },
+            Asset {
+                asset_type,
+                contract: listings::mana_token(137).unwrap().into(),
+                value: ether(amount),
+            },
+        )
+        .await
+        .0
+    };
+    // At 0.02 USD per MANA: 2,000, 100 and, of the two orders of item 4, 500 and
+    // 300 MANA. `/v1/items` shows the one with the highest id: 300.
+    order("1", 2, 40).await;
+    order("2", 1, 100).await;
+    let shown = order("4", 2, 10).await.max(order("4", 2, 10).await);
+    sqlx::query(
+        "WITH asked AS (UPDATE shop.trade_assets SET asset_type = 1
+                        WHERE trade_id = $1::uuid AND direction = 'received' RETURNING id)
+         UPDATE shop.trade_assets_erc20 e SET amount = $2::numeric FROM asked WHERE e.asset_id = asked.id",
+    )
+    .bind(shown)
+    .bind(ether(300))
+    .execute(pool)
+    .await
+    .unwrap();
+    // Item 3 is sold by the store; nothing sells item 5.
+    sqlx::query(
+        "UPDATE shop.items SET search_is_store_minter = true, price = $2::numeric
+         WHERE contract_address = $1 AND item_id = 3",
+    )
+    .bind(&contract)
+    .bind(ether(400))
+    .execute(pool)
+    .await
+    .unwrap();
+    let app = || market_router(state.clone());
+    let ids = |body: &Value| -> Vec<String> {
+        let rows = body["data"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["itemId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for (query, page) in [
+        ("sortBy=cheapest", vec!["2", "4", "3", "1", "5"]),
+        ("sortBy=cheapest&first=2", vec!["2", "4"]),
+        ("isOnSale=true&sortBy=cheapest", vec!["2", "4", "3", "1"]),
+        ("maxPrice=350&sortBy=cheapest", vec!["2", "4"]),
+        ("minPrice=350&sortBy=cheapest", vec!["3", "1"]),
+        ("minPrice=2000", vec!["1"]),
+        ("minPrice=2001", vec![]),
+    ] {
+        let uri = format!("/v1/items?contractAddress={contract}&{query}");
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(ids(&body), page, "{uri}: {body}");
+    }
+    for (query, page) in [
+        ("sortBy=cheapest", vec!["2", "4", "3", "1"]),
+        ("sortBy=most_expensive", vec!["1", "3", "4", "2"]),
+        ("onlyMinting=true&sortBy=cheapest", vec!["2", "4", "3", "1"]),
+        ("maxPrice=350&sortBy=cheapest", vec!["2", "4"]),
+        // Item 4 by its order in the range, which is then the one it shows.
+        ("minPrice=350&sortBy=cheapest", vec!["3", "4", "1"]),
+    ] {
+        let uri = format!("/v2/catalog?contractAddress={contract}&isOnSale=true&{query}");
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(ids(&body), page, "{uri}: {body}");
+    }
+    // The amounts stay as signed, beside their unit.
+    for route in ["/v1/items?", "/v2/catalog?isOnSale=true&"] {
+        let (_, body) = get(app(), &format!("{route}contractAddress={contract}")).await;
+        for (item, price, currency) in [
+            ("1", ether(40), "USD"),
+            ("2", ether(100), "MANA"),
+            ("3", ether(400), "MANA"),
+            ("4", ether(300), "MANA"),
+        ] {
+            let rows = body["data"].as_array().unwrap();
+            let row = rows.iter().find(|row| row["itemId"] == item).unwrap();
+            assert_eq!(row["price"], price.as_str(), "{route} {row}");
+            assert_eq!(row["priceCurrency"], currency, "{route} {row}");
+        }
+    }
+    let (_, body) = get(
+        app(),
+        &format!("/v1/items?contractAddress={contract}&itemId=5"),
+    )
+    .await;
+    assert!(body["data"][0].get("priceCurrency").is_none(), "{body}");
+    let histogram = format!("/v1/prices?contractAddress={contract}&category=wearable");
+    let (status, body) = get(app(), &histogram).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ (ether(100)): 1, (ether(300)): 1, (ether(400)): 1, (ether(2000)): 1 }),
+    );
+
+    // Without a rate, what asks by price is refused as `/v3/catalog/items` is.
+    sqlx::query("DELETE FROM economy.price_snapshots")
+        .execute(pool)
+        .await
+        .unwrap();
+    state.readers.clear();
+    for (uri, served) in [
+        (format!("/v1/items?contractAddress={contract}"), true),
+        (
+            format!("/v1/items?contractAddress={contract}&sortBy=cheapest"),
+            false,
+        ),
+        (
+            format!("/v1/items?contractAddress={contract}&minPrice=1"),
+            false,
+        ),
+        // What is not on sale is sorted by no price.
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&sortBy=cheapest"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&sortBy=most_expensive"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&minPrice=1"),
+            false,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=true"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=true&sortBy=cheapest"),
+            false,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=true&maxPrice=5"),
+            false,
+        ),
+        (histogram, false),
+    ] {
+        let (status, body) = get(app(), &uri).await;
+        if served {
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        } else {
+            assert_eq!(
+                (status, body["source"].as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, Some("mana-price-poll")),
+                "{uri}: {body}"
+            );
+        }
+    }
+    own.drop().await;
+}
+
+/// A catalogue row's cheapest and dearest prices are those by their value in
+/// MANA, each with its amount as signed and the unit of that amount.
+#[tokio::test]
+async fn catalogue_price_bounds_are_chosen_in_mana_and_name_their_currency() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    let ether = |amount: u64| format!("{amount}000000000000000000");
+    let mana = listings::mana_token(137).unwrap();
+    let token = |item: u64, serial: u64| {
+        ((alloy_primitives::U256::from(item) << 216u32) | alloy_primitives::U256::from(serial))
+            .to_string()
+    };
+    let nft = async |item: u64, serial: u64| {
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id,
+             minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+             VALUES ('matic', $1, $2::numeric, $3, $4, 1, 1, 1, 0, 1)",
+        )
+        .bind(&contract)
+        .bind(token(item, serial))
+        .bind(WALLET_A)
+        .bind(item as i64)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    for (item, serial) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+        nft(item, serial).await;
+    }
+    let venue =
+        super::nft_index::deployments::Deployments::mainnet(super::chain_walk::ChainNet::Matic)
+            .markets[1]
+            .0;
+    sqlx::query(
+        "INSERT INTO shop.legacy_order (network, marketplace_address, order_id, contract_address,
+         token_id, seller, price, expires_at, status, created_block, created_log, created_at,
+         updated_block, updated_log, updated_at)
+         VALUES ('matic', $1, $2, $3, $2::numeric, $4, $5::numeric, $6, 'open', 1, 0, 1, 1, 0, 1)",
+    )
+    .bind(venue)
+    .bind(token(2, 2))
+    .bind(&contract)
+    .bind(WALLET_A)
+    .bind(ether(30))
+    .bind((chrono::Utc::now().timestamp() + 3600) * 1000)
+    .execute(pool)
+    .await
+    .unwrap();
+    served_items_market(pool, &contract, &["1", "2", "3", "4"]).await;
+    let order = async |kind: &str, sent: (i32, String), asset_type: i32, amount: u64| {
+        let signer = if sent.0 == 3 { WALLET_A } else { CREATOR };
+        let sent = Asset {
+            asset_type: sent.0,
+            contract: contract.clone(),
+            value: sent.1,
+        };
+        let received = Asset {
+            asset_type,
+            contract: mana.into(),
+            value: ether(amount),
+        };
+        insert_trade(pool, kind, signer, sent, received).await;
+    };
+    // At 0.02 USD per MANA. Item 1: minted at 40 USD (2,000 MANA), resold at
+    // 3 USD (150 MANA) and at 100 MANA.
+    order("public_item_order", (4, "1".into()), 2, 40).await;
+    for (serial, asset_type, amount) in [(1, 2, 3), (2, 1, 100)] {
+        order(
+            "public_nft_order",
+            (3, token(1, serial)),
+            asset_type,
+            amount,
+        )
+        .await;
+    }
+    // Item 2: resold at 1 USD (50 MANA), and at 30 MANA by a legacy order.
+    order("public_nft_order", (3, token(2, 1)), 2, 1).await;
+    // Item 3: minted at 100 MANA and not resold. Nothing sells item 4.
+    order("public_item_order", (4, "3".into()), 1, 100).await;
+
+    let app = || market_router(state.clone());
+    let bounds = async |uri: String, item: &str| -> [Option<(String, String)>; 3] {
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let rows = body["data"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["itemId"] == item).unwrap();
+        ["minPrice", "minListingPrice", "maxListingPrice"].map(|field| {
+            let currency = row.get(format!("{field}Currency"));
+            let Some(amount) = row.get(field).and_then(Value::as_str) else {
+                assert_eq!(currency, None, "{field}: {row}");
+                return None;
+            };
+            Some((
+                amount.to_owned(),
+                currency
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ))
+        })
+    };
+    let price = |amount: u64, currency: &str| Some((ether(amount), currency.to_owned()));
+    let page = format!("/v2/catalog?contractAddress={contract}");
+    let of_item_1 = [price(100, "MANA"), price(100, "MANA"), price(3, "USD")];
+    assert_eq!(bounds(page.clone(), "1").await, of_item_1);
+    assert_eq!(
+        bounds(page.clone(), "2").await,
+        [price(30, "MANA"), price(30, "MANA"), price(1, "USD")]
+    );
+    assert_eq!(
+        bounds(page.clone(), "3").await,
+        [price(100, "MANA"), None, None]
+    );
+    assert_eq!(bounds(page.clone(), "4").await, [None, None, None]);
+    // The bounds are those of the offers in the range asked.
+    assert_eq!(
+        bounds(format!("{page}&isOnSale=true&minPrice=120"), "1").await,
+        [price(3, "USD"), price(3, "USD"), price(3, "USD")]
+    );
+    assert_eq!(
+        bounds(
+            format!("{page}&isOnSale=true&onlyListing=true&sortBy=cheapest"),
+            "2"
+        )
+        .await[0],
+        price(30, "MANA")
+    );
+    // V1 reads the legacy orders alone.
+    let legacy = [price(30, "MANA"), price(30, "MANA"), price(30, "MANA")];
+    let v1 = format!("/v1/catalog?contractAddress={contract}&onlyListing=true");
+    assert_eq!(bounds(v1, "2").await, legacy);
+
+    // Without a rate the amounts are compared as signed, and each still names
+    // its unit.
+    sqlx::query("DELETE FROM economy.price_snapshots")
+        .execute(pool)
+        .await
+        .unwrap();
+    state.readers.clear();
+    assert_eq!(
+        bounds(page.clone(), "1").await,
+        [price(3, "USD"), price(3, "USD"), price(100, "MANA")]
+    );
+    own.drop().await;
 }
 
 /// On the Sepolia/Amoy pair `/v3/catalog/items` and `/v1/items` serve only the
