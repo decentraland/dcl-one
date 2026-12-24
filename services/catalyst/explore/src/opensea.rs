@@ -839,12 +839,14 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
     let Some(_slot) = slots(&[&state.opensea.remote], wait).await else {
         return Outside::Failed(busy());
     };
+    let mut cut_off = false;
     if !own_failed {
         let legs = remote(state, req);
         let found = if state.settings.opensea.fallback.is_some() {
-            timeout_at(entered + ANSWER_WITHIN - FALLBACK_SHARE, legs)
-                .await
-                .unwrap_or(None)
+            let until = entered + ANSWER_WITHIN - FALLBACK_SHARE;
+            let ended = timeout_at(until, legs).await;
+            cut_off = ended.is_err();
+            ended.unwrap_or(None)
         } else {
             legs.await
         };
@@ -853,6 +855,8 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
         }
     }
     match fallback(state, req).await {
+        // The remote legs may still have the token.
+        FallbackOutcome::NotFound(_) if cut_off => Outside::Failed(busy()),
         FallbackOutcome::Found(document) => Outside::Found(document, Source::Fallback),
         FallbackOutcome::NotFound(body) if serde_json::from_slice::<Value>(&body).is_ok() => {
             Outside::NotFound(body)

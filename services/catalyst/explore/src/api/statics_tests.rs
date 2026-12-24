@@ -1418,7 +1418,8 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
 
 /// With nothing answering outside, a request ends by its deadline, also one
 /// that waits for another of the same token: with the stored copy, or 503.
-/// Slow remote legs leave the fallback the time to answer.
+/// Slow remote legs leave the fallback the time to answer, but its 404 then
+/// does not say that nobody has the token.
 #[tokio::test]
 async fn opensea_answers_within_its_deadline() {
     let Some(db) = scratch_database().await else {
@@ -1432,12 +1433,17 @@ async fn opensea_answers_within_its_deadline() {
     stub.fallback
         .lock()
         .insert("3".into(), (200, json!({"nft": {"name": "3"}})));
+    for id in ["4", "5"] {
+        let missing = (404, json!({"errors": ["not found upstream"]}));
+        stub.fallback.lock().insert(id.into(), missing);
+    }
     let dir = tmp_dir();
     let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
     let app = router(node);
     sqlx::query(
         "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
-         VALUES ('ethereum', $1, '2', '{\"nft\":{\"name\":\"2\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+         SELECT 'ethereum', $1, id, json_build_object('nft', json_build_object('name', id)), 'chain', timezone('UTC', now()) - interval '40 days'
+         FROM unnest(ARRAY['2', '5']) AS id",
     )
     .bind(CONTRACT)
     .execute(&db.pool)
@@ -1451,7 +1457,7 @@ async fn opensea_answers_within_its_deadline() {
             (status.as_u16(), body["nft"]["name"].clone())
         })
     };
-    let answers = tokio::join!(ask("1"), ask("1"), ask("2"), ask("3"));
+    let answers = tokio::join!(ask("1"), ask("1"), ask("2"), ask("3"), ask("4"), ask("5"));
     gate.close();
     db.teardown().await;
     assert_eq!(
@@ -1461,6 +1467,8 @@ async fn opensea_answers_within_its_deadline() {
             Some((503, Value::Null)),
             Some((200, json!("2"))),
             Some((200, json!("3"))),
+            Some((503, Value::Null)),
+            Some((200, json!("5"))),
         )
     );
 }
