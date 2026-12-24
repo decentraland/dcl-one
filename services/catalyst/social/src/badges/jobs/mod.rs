@@ -257,7 +257,8 @@ fn missing(position: i64, keys: &[i64], room: usize) -> (Vec<(i64, i64)>, usize)
 /// A source read by an id cursor.
 pub(crate) struct IdSource {
     pub name: &'static str,
-    /// `SELECT <columns> FROM <table> <alias>`, without a WHERE.
+    /// `SELECT <columns> FROM <table> <alias>`, without a WHERE. The key is
+    /// the first column: the gap re-read orders by it.
     pub select: &'static str,
     /// The qualified id column.
     pub key: &'static str,
@@ -332,7 +333,7 @@ impl<R> IdBatch<R> {
 
 /// Reads one batch of `source`: the rows that appeared in its gaps, then the
 /// visible rows past it, recording the ids it passes without seeing as new
-/// gaps, and locks the cursor. `None` when the cursor did not exist: it is
+/// gaps, and locks the cursor for changes. `None` when the cursor did not exist: it is
 /// created at the source's head (no history replay) and the caller commits.
 /// A batch that finds the cursor moved under it (a second runner after a
 /// lease expiry) comes back idle.
@@ -350,21 +351,17 @@ pub(crate) async fn read_ids<R>(
 where
     R: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Keyed + Send + Unpin,
 {
-    // Before the re-read: what ended before it is visible to it.
-    let xmin: i64 = match pass.pinned_xmin {
-        Some(x) => x,
-        None => {
-            sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint")
-                .fetch_one(&mut *conn)
-                .await?
-        }
-    };
-    let read: Option<(i64, NaiveDateTime)> =
-        sqlx::query_as("SELECT position, updated_at FROM social.badge_cursors WHERE source = $1")
-            .bind(source.name)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let Some((position, stamp)) = read else {
+    // Capture xmin before the gap re-read, in the cursor's statement.
+    // Transactions that ended before this snapshot are visible to the re-read.
+    let read: Option<(i64, NaiveDateTime, i64)> = sqlx::query_as(
+        "SELECT position, updated_at, COALESCE($2::bigint, pg_snapshot_xmin(pg_current_snapshot())::text::bigint) \
+         FROM social.badge_cursors WHERE source = $1",
+    )
+    .bind(source.name)
+    .bind(pass.pinned_xmin)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((position, stamp, xmin)) = read else {
         let head: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(source.head))
             .fetch_one(&mut *conn)
             .await?;
@@ -384,9 +381,13 @@ where
     let now = crate::shared::now_utc();
     let mut restamp = false;
     if !loaded.is_empty() {
+        // Probe each gap by the key's index. A range join walks the source
+        // from its oldest key to satisfy ORDER BY. Gaps never overlap.
         rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{select} JOIN unnest($1::bigint[], $2::bigint[]) AS g(lo, hi) \
-               ON {key} BETWEEN g.lo AND g.hi ORDER BY {key} LIMIT $3",
+            "SELECT s.* FROM unnest($1::bigint[], $2::bigint[]) AS g(lo, hi) \
+             CROSS JOIN LATERAL ({select} WHERE {key} BETWEEN g.lo AND g.hi \
+                                 ORDER BY {key} LIMIT $3) s \
+             ORDER BY 1 LIMIT $3",
             select = source.select,
             key = source.key,
         )))
@@ -439,6 +440,20 @@ where
             position_after = last.key();
         }
         rows.extend(ahead);
+    }
+    // An unchanged read always rolls back. A late commit stays visible to
+    // the next pass because neither the position nor any gap is advanced.
+    // Even without rows, gap retirement and restamping need the lock below.
+    if rows.is_empty() && !restamp && new_gaps.is_empty() && gaps == loaded {
+        return Ok(Some(IdBatch {
+            rows,
+            source: source.name,
+            start: position,
+            position,
+            gaps,
+            loaded,
+            more: false,
+        }));
     }
     let locked: Option<(i64, NaiveDateTime)> = sqlx::query_as(
         "SELECT position, updated_at FROM social.badge_cursors WHERE source = $1 FOR UPDATE",
