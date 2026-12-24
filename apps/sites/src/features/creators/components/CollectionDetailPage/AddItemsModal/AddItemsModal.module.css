@@ -1,55 +1,54 @@
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
   width: 290px;
-  height: 100%;
   flex-shrink: 0;
   padding: 16px;
-  border-right: 1px solid var(--dcl-neutrals-gray);
+  border-right: 1px solid var(--dcl-transparencies-white-20);
   overflow: auto;
 
   @media (max-width: 1200px) {
     width: 220px;
+  }
+
+  @media (max-width: 768px) {
+    flex-direction: row;
+    width: auto;
+    scroll-padding-inline: 16px;
+    border-right: 0;
+    border-bottom: 1px solid var(--dcl-transparencies-white-20);
   }
 }
 
 .draftCard {
   position: relative;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 12px;
-  padding: 8px;
+  padding: 12px;
   border: 2px solid transparent;
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-transparencies-black-40);
-  color: var(--dcl-neutrals-white);
+  color: var(--dcl-neutrals-snow);
   text-align: left;
   cursor: pointer;
 
-  /* 3px outer gradient ring: a masked pseudo-element, since the card fill is translucent and a
-     border-box gradient would bleed through it. */
-  &[data-selected] {
-    background: var(--dcl-transparencies-black-60);
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.04);
+  @media (max-width: 1200px) {
+    gap: 8px;
+    padding: 8px;
+  }
 
-    &::before {
-      content: "";
-      position: absolute;
-      inset: -3px;
-      padding: 3px;
-      border-radius: calc(var(--dcl-radius-md) + 3px);
-      background: var(--gradient-cerise);
-      -webkit-mask:
-        linear-gradient(#000 0 0) content-box,
-        linear-gradient(#000 0 0);
-      -webkit-mask-composite: xor;
-      mask:
-        linear-gradient(#000 0 0) content-box,
-        linear-gradient(#000 0 0);
-      mask-composite: exclude;
-      pointer-events: none;
-    }
+  @media (max-width: 768px) {
+    width: 220px;
+  }
+
+  &:hover {
+    background: var(--dcl-transparencies-black-60);
+  }
+  &[data-selected] {
+    border-color: var(--dcl-brand-ruby);
   }
   &[data-failed] {
     border-color: var(--color-err-strong);
@@ -58,18 +57,19 @@
 
 .draftThumbWrap {
   position: relative;
-  width: 78px;
-  height: 78px;
+  width: 60px;
+  height: 60px;
   flex-shrink: 0;
   border-radius: var(--dcl-radius-sm);
   overflow: hidden;
 
   @media (max-width: 1200px) {
-    width: 50px;
-    height: 50px;
+    width: 48px;
+    height: 48px;
   }
 }
 
+/* A done draft's green check on its thumbnail; drafts not yet saved show none. */
 .draftCheck {
   position: absolute;
   top: 4px;
@@ -79,15 +79,9 @@
   justify-content: center;
   width: 18px;
   height: 18px;
-  border-radius: var(--radius-chip);
-  border: 2px solid var(--dcl-brand-ruby);
-  background: var(--dcl-neutrals-white);
+  border-radius: calc(var(--dcl-radius-sm) / 2);
+  background: var(--dcl-system-green);
   color: var(--dcl-neutrals-white);
-
-  &[data-checked] {
-    border-color: var(--dcl-system-green-dark-1);
-    background: var(--dcl-system-green-dark-1);
-  }
 
   & svg {
     font-size: 14px;
@@ -103,15 +97,20 @@
 }
 
 .draftName {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
   overflow: hidden;
-  overflow-wrap: anywhere;
   font-size: 14px;
-  font-weight: 700;
-  line-height: 1.3;
+  font-weight: 600;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  [data-selected] &,
+  [data-checked] & {
+    color: var(--dcl-neutrals-snow);
+  }
+  :not([data-selected], [data-checked]) > .draftInfo > & {
+    color: var(--dcl-neutrals-silver);
+  }
 }
 
 .draftType {
@@ -119,11 +118,13 @@
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: var(--dcl-neutrals-gray);
+  line-height: 1.5;
+  color: var(--dcl-neutrals-silver);
 
   & svg {
-    width: 13px;
-    height: 13px;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
   }
 }
 
@@ -138,6 +139,7 @@
   & svg {
     width: 14px;
     height: 14px;
+    flex-shrink: 0;
   }
 }
 
@@ -146,13 +148,14 @@
   align-items: center;
   justify-content: center;
   align-self: center;
-  padding: 4px;
-  border-radius: var(--radius-pill);
-  color: var(--dcl-neutrals-gray);
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--dcl-radius-sm);
+  color: var(--dcl-neutrals-snow);
 
   &:hover {
     background: var(--dcl-transparencies-white-10);
-    color: var(--dcl-neutrals-white);
   }
 
   & svg {
@@ -257,7 +260,7 @@
 
 .fieldRow {
   display: flex;
-  gap: 12px;
+  gap: 16px;
 
   & > * {
     flex: 1;
@@ -288,11 +291,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 56px;
-  padding: 0 12px;
-  border: 1px solid var(--dcl-neutrals-silver);
-  border-radius: var(--dcl-radius-xs);
-  background: transparent;
+  height: 48px;
+  padding: 0 16px;
+  border: 1px solid var(--dcl-transparencies-white-40);
+  border-radius: var(--dcl-radius-md);
+  background: color-mix(in srgb, var(--dcl-neutrals-white) 5%, transparent);
 
   &:focus-within {
     border-color: var(--dcl-neutrals-white);
@@ -310,13 +313,12 @@
     color: var(--dcl-neutrals-snow);
     font: inherit;
     font-size: 16px;
-    font-weight: 600;
-    line-height: 24px;
+    font-weight: 400;
+    line-height: 1.5;
     outline: 0;
   }
   & input::placeholder {
     color: var(--dcl-neutrals-silver);
-    font-weight: 600;
   }
 }
 
@@ -343,15 +345,15 @@
 }
 
 .select {
-  height: 56px;
+  height: 48px;
   padding: 0 44px 0 12px;
-  border: 1px solid var(--dcl-neutrals-silver);
-  border-radius: var(--dcl-radius-xs);
-  background: transparent;
+  border: 1.5px solid var(--dcl-transparencies-white-40);
+  border-radius: var(--dcl-radius-md);
+  background: color-mix(in srgb, var(--dcl-neutrals-white) 5%, transparent);
   color: var(--dcl-neutrals-snow);
   font: inherit;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 400;
   outline: 0;
   cursor: pointer;
   appearance: none;

@@ -59,8 +59,8 @@
     padding: 0;
   }
 
-  /* Wizards sit on the flat surface so the pinned footer can cover the content scrolling under it. */
-  &[data-steps] {
+  /* Wizards and editors sit on the flat surface so a pinned footer can cover the content scrolling under it. */
+  &[data-flat] {
     --modal-pad-x: 24px;
     padding: 0;
     border-top: 0;
@@ -87,7 +87,7 @@
     padding: 16px;
   }
 
-  [data-steps] > & {
+  [data-flat] > & {
     min-height: 64px;
     padding: 16px;
     border-bottom: 2px solid var(--dcl-transparencies-white-10);
@@ -101,7 +101,7 @@
   line-height: 1.6;
   color: var(--dcl-neutrals-snow);
 
-  [data-steps] & {
+  [data-flat] & {
     line-height: 1.25;
   }
 }
