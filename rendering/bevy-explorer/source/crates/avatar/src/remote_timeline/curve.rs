@@ -783,15 +783,37 @@ pub(crate) struct RunOn {
     pub(crate) whole: Vec3,
 }
 
+/// What the scenes' colliders make of a [`RunOn`], as its caller's sweep finds it: zero with
+/// nothing in its way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Blocked {
+    /// How far off its path the run-on is drawn.
+    pub(crate) off: Vec3,
+    /// What the colliders take from the run-on's velocity, as a share of its speed: the part that
+    /// runs into what the capsule touches.
+    pub(crate) taken: Vec3,
+}
+
+impl Blocked {
+    /// What the colliders leave of the run-on's `velocity`.
+    fn left_of(&self, velocity: Vec3) -> Vec3 {
+        velocity + self.taken * velocity.length()
+    }
+}
+
 #[cfg(test)]
 impl RunOn {
-    /// How far off its path a flat ground at `height` moves the run-on so far: up to that
-    /// ground, when it runs from above it. For tests without colliders.
-    pub(crate) fn over_flat_ground(&self, height: f32) -> Vec3 {
-        if self.from.y < height {
-            return Vec3::ZERO;
+    /// What a flat ground at `height` makes of the run-on so far: it is drawn on that ground, when
+    /// it runs into it from above. For tests without colliders.
+    pub(crate) fn over_flat_ground(&self, height: f32) -> Blocked {
+        let under = height - self.from.y - self.so_far.y;
+        if self.from.y < height || under <= 0.0 {
+            return Blocked::default();
         }
-        Vec3::Y * (height - self.from.y - self.so_far.y).max(0.0)
+        Blocked {
+            off: Vec3::Y * under,
+            taken: Vec3::Y * -self.whole.normalize().y,
+        }
     }
 }
 
@@ -838,7 +860,9 @@ pub(crate) struct RenderedPose {
 ///
 /// Past the newest point the path's run-on is drawn where its caller says the avatar's capsule
 /// gets to along it, through the scenes' colliders ([`RunOn`]). When samples come again the
-/// path's change is a correction like any other, closed at the cap, not snapped.
+/// path's change is a correction like any other, closed at the cap, not snapped. Its velocity is
+/// the difference of what the colliders leave of the two paths' velocities ([`Blocked`]): a fall
+/// that a floor stopped does not carry the avatar into the floor.
 ///
 /// An avatar ahead of a path that moves toward it halts until the path reaches it, but only while
 /// that wait is short by the velocity the sender sent ([`HALT_MAX_SECS`]). Otherwise the correction
@@ -861,8 +885,8 @@ pub(crate) struct PoseSampler {
     last: Option<(f64, u64)>,
     /// The points the last frame was drawn from.
     path: Vec<Point>,
-    /// Where the last frame drew its run-on, when something was in its way.
-    blocked_at: Option<Vec3>,
+    /// Where the last frame drew its run-on, and what was in its way, when something was.
+    blocked_at: Option<(Vec3, Blocked)>,
     /// Where the last frame drew the avatar, path and offset.
     drawn: Option<Vec3>,
     /// The path's speeds over the points of the buffer revision they were read for.
@@ -929,14 +953,14 @@ impl PoseSampler {
     }
 
     /// The path through `points` at `t`, drawn as `shaping` says: held at the newest point past
-    /// it when it does not extrapolate, and `blocked` off its run-on past it, which is how far
-    /// what the avatar's capsule ran into moved it ([`RunOn`]).
+    /// it when it does not extrapolate, and `off` its run-on past it, which is how far what the
+    /// avatar's capsule ran into moved it ([`Blocked`]).
     fn evaluate(
         &self,
         shaping: &Shaping,
         points: &[Point],
         t: f64,
-        blocked: Vec3,
+        off: Vec3,
     ) -> Option<CurvePose> {
         if !shaping.extrapolate {
             if let Some(last) = points.last().filter(|last| t > last.s) {
@@ -948,7 +972,7 @@ impl PoseSampler {
         }
         let mut pose = evaluate(points, t, shaping.edge, shaping.reach)?;
         if pose.extrapolating {
-            pose.position += blocked;
+            pose.position += off;
         }
         Some(pose)
     }
@@ -962,29 +986,28 @@ impl PoseSampler {
         dt_real: f64,
         in_view: impl Fn(Vec3) -> bool,
     ) -> Option<RenderedPose> {
-        self.sample_on(buffer, step, dt_real, in_view, Vec3::ZERO)
+        self.sample_on(buffer, step, dt_real, in_view, Blocked::default())
     }
 
     /// The pose to draw for a frame of `dt_real` real seconds that moved the playhead by `step`;
     /// `None` while the buffer is empty. `in_view` tells whether a position is in the camera's
     /// view; it is asked only in a frame with a correction over [`OFFSET_UNSEEN_SNAP`]. `blocked`
-    /// is how far off its path this frame's run-on is drawn ([`Self::run_on`]), zero with nothing
-    /// in its way.
+    /// is what the colliders make of this frame's run-on ([`Self::run_on`]).
     pub(crate) fn sample_on(
         &mut self,
         buffer: &SampleBuffer,
         step: &PlayheadStep,
         dt_real: f64,
         in_view: impl Fn(Vec3) -> bool,
-        blocked: Vec3,
+        blocked: Blocked,
     ) -> Option<RenderedPose> {
         let points = buffer.points();
         let old_blocked_at = self.blocked_at.take();
         let shaping = self.shaping;
         let drawn_shaping = std::mem::replace(&mut self.drawn_shaping, shaping);
-        let now = self.evaluate(&shaping, points, step.t_play, blocked)?;
-        if blocked != Vec3::ZERO {
-            self.blocked_at = Some(now.position);
+        let now = self.evaluate(&shaping, points, step.t_play, blocked.off)?;
+        if blocked.off != Vec3::ZERO {
+            self.blocked_at = Some((now.position, blocked));
         }
         let revision = buffer.revision();
         let speeds = match self.speeds {
@@ -1015,13 +1038,14 @@ impl PoseSampler {
                     {
                         // A run-on with something in its way stays where the last frame drew
                         // it: what was in its way a frame ago is not known for this frame.
-                        if let Some(at) = old_blocked_at.filter(|_| old.extrapolating) {
+                        if let Some((at, blocked)) = old_blocked_at.filter(|_| old.extrapolating) {
                             old.position = at;
+                            old.velocity = blocked.left_of(old.velocity);
                         }
                         let jump = (old.position - now.position).as_dvec3();
                         self.correct(
                             jump,
-                            (old.velocity - now.velocity).as_dvec3(),
+                            (old.velocity - blocked.left_of(now.velocity)).as_dvec3(),
                             old.yaw - now.yaw,
                             speeds,
                         );
@@ -1082,7 +1106,7 @@ impl PoseSampler {
             // is toward it. A run-on with something in its way has no such direction, because the
             // sweep may stop it or turn it along a wall or up a ramp.
             let whole = (now.position + self.offset.offset.as_vec3() - drawn).as_dvec3();
-            let course = if blocked == Vec3::ZERO {
+            let course = if blocked.off == Vec3::ZERO {
                 path_course(points, step.t_play, shaping.reach)
                     .unwrap_or_else(|| (-self.offset.offset).normalize_or_zero())
             } else {
@@ -2684,7 +2708,7 @@ mod tests {
             let blocked = sampler
                 .run_on(&buffer, step.t_play)
                 .zip(ground)
-                .map_or(Vec3::ZERO, |(run_on, ground)| {
+                .map_or(Blocked::default(), |(run_on, ground)| {
                     run_on.over_flat_ground(ground)
                 });
             if let Some(pose) = sampler.sample_on(&buffer, &step, dt, in_view, blocked) {
@@ -3008,7 +3032,7 @@ mod tests {
             }
             let blocked = sampler
                 .run_on(&buffer, t)
-                .map_or(Vec3::ZERO, |run_on| run_on.over_flat_ground(0.0));
+                .map_or(Blocked::default(), |run_on| run_on.over_flat_ground(0.0));
             let pose = sampler
                 .sample_on(&buffer, &step(t, false), dt, in_view, blocked)
                 .unwrap();
@@ -3046,7 +3070,7 @@ mod tests {
             "{run_on:?}"
         );
         assert_eq!(
-            run_on.over_flat_ground(0.0),
+            run_on.over_flat_ground(0.0).off,
             Vec3::Y * -(0.1 + run_on.so_far.y)
         );
 
@@ -4230,6 +4254,57 @@ mod tests {
     }
 
     #[test]
+    fn a_landing_hidden_by_lost_states_does_not_sink_into_a_raised_floor() {
+        // A jump on an 8 m/s run on a floor 3 m up, received 20 ms after each state is sent, whose
+        // two states from the landing on are lost, at every phase of the landing against the states.
+        // The floor stops the run-on, and the sender walks on from there at half the speed, so the
+        // correction also has a part across the ground.
+        let floor = 3.0;
+        for phase in 0..10 {
+            let launch = Vec3::new(0.0, floor, 0.0);
+            let from = 0.01 * f64::from(phase);
+            let lands = from + f64::from(2.0 * 6.0 / -GRAVITY);
+            let first_lost = (lands * 10.0).ceil() / 10.0;
+            let arrivals: Vec<Arrival> = (-5..=20)
+                .map(|k| 0.1 * f64::from(k))
+                .filter(|s| *s < first_lost - 0.01 || *s > first_lost + 0.11)
+                .map(|s| {
+                    let pose = if s <= from {
+                        moving(
+                            launch + Vec3::X * 8.0 * (s - from) as f32,
+                            Vec3::X * 8.0,
+                            true,
+                        )
+                    } else if s < lands {
+                        let (position, velocity) =
+                            ballistic(s - from, launch, Vec3::new(8.0, 6.0, 0.0));
+                        airborne(position, velocity, 1)
+                    } else {
+                        let x = 8.0 * (lands - from) + 4.0 * (s - lands);
+                        Pose {
+                            jump_count: 1,
+                            ..moving(launch + Vec3::X * x as f32, Vec3::X * 4.0, true)
+                        }
+                    };
+                    Arrival {
+                        r: s + 0.52,
+                        sample: sample(s + 0.5, SampleKind::Delta, pose),
+                    }
+                })
+                .collect();
+            let lowest = play_over(60, &arrivals, 2.4, Some(floor))
+                .iter()
+                .map(|(_, pose)| pose.position.y)
+                .fold(f32::MAX, f32::min);
+            assert!(
+                lowest > floor - 1e-2,
+                "phase {phase}: {} m into the floor",
+                floor - lowest
+            );
+        }
+    }
+
+    #[test]
     fn a_long_frame_over_a_reversal_stays_on_the_path() {
         // A run at 8 m/s along x that turns round at 1.0 s, on a clean link, with one 200 ms frame
         // from 0.85 s over the turn: the path ends the frame ahead of where it began, on its way
@@ -4553,10 +4628,13 @@ mod tests {
                 // The state at 1.0 s comes as the playhead passes it.
                 run(&mut buffer, 10, 10, 0.01);
             }
-            let blocked = sampler
-                .run_on(&buffer, t)
-                .filter(|_| k >= 6)
-                .map_or(Vec3::ZERO, |run_on| Vec3::Y * 0.3 * run_on.so_far.x);
+            let blocked = sampler.run_on(&buffer, t).filter(|_| k >= 6).map_or(
+                Blocked::default(),
+                |run_on| Blocked {
+                    off: Vec3::Y * 0.3 * run_on.so_far.x,
+                    taken: Vec3::Y * 0.3,
+                },
+            );
             let pose = sampler
                 .sample_on(&buffer, &step(t, false), dt, in_view, blocked)
                 .unwrap();
@@ -4665,10 +4743,13 @@ mod tests {
         let mut last = f32::MIN;
         for k in 0..=60 {
             let t = 0.8 + f64::from(k) * dt;
-            let blocked = sampler
-                .run_on(&buffer, t)
-                .filter(|_| t > 1.06)
-                .map_or(Vec3::ZERO, |run_on| -run_on.so_far);
+            let blocked = sampler.run_on(&buffer, t).filter(|_| t > 1.06).map_or(
+                Blocked::default(),
+                |run_on| Blocked {
+                    off: -run_on.so_far,
+                    taken: Vec3::NEG_X,
+                },
+            );
             let pose = sampler
                 .sample_on(&buffer, &step(t, false), dt, in_view, blocked)
                 .unwrap();
