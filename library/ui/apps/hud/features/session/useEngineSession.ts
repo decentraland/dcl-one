@@ -3708,8 +3708,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       __onEngineCrash?: (message: string, source: string) => void
       __onScenePolicyMissing?: (message: string) => void
     }
-    w.__onEngineCrash = (message) => {
-      setFatalError((prev) => preferFatalError(prev, { message: message || 'The engine stopped responding.', source: 'runtime' }))
+    w.__onEngineCrash = (message, source) => {
+      const crash: FatalError = { message: message || 'The engine stopped responding.', source: 'runtime' }
+      if (source === 'memory') crash.cause = 'memory'
+      setFatalError((prev) => preferFatalError(prev, crash))
     }
     w.__onScenePolicyMissing = (message) => showToast(message, { tone: 'error' })
     return () => {

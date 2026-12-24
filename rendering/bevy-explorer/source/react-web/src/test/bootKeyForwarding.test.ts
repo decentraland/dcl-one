@@ -22,6 +22,7 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
   engine_home_scene: vi.fn(),
   engine_terms_accepted: vi.fn(),
   engine_crash_event: vi.fn(() => null),
+  engine_refused_allocation: vi.fn(() => 0),
   engine_set_pulse_certificate_hash: vi.fn(),
   engine_set_perf_stream: vi.fn(),
   engine_perf_take: vi.fn(),

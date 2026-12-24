@@ -14046,7 +14046,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "272db034f43135a35a7c0b0df14b7dbbc4634b2e10a26dc3537568f7125372df"
+      "sha256": "30bcb0cdbe0ee669973da7cc91b56abdc2c94c6482f7bac3cd66703572b7ae82"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14054,7 +14054,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "24bdfe7e67eba66aef1e9ad5328d61ac8635daab2c1e573ffca8e5ea67eac5e4"
+      "sha256": "e8d920e3a454222f8b130e91d08a8195b147fe624bbbf11a84ebe274e4e2b270"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -14438,27 +14438,27 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootExitFullscreen.test.ts",
-      "sha256": "b93b02acd3c19d2a20d21e75a7bdcfdb22bbce7f1d46be9e392a97490b0b584b"
+      "sha256": "fa8a26cc6677eb3ee7c813c199a38e97c6ceb16bc73c5c377ed8d3f1749f87cf"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootFullscreen.test.ts",
-      "sha256": "e43db5320713a528e28eca3ee6d036f7605f1c15dbe33ef8d468855755296e3d"
+      "sha256": "c51ba4317a549e41b465e4c5be35f2829da3c9bd9e1873b5154c96a5a8915570"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "6772c3a5539d395f5113e6eac83095e4e34fcb3b12bdd65e79435649b27ff8e7"
+      "sha256": "64de53e083b9fad9cbdbf48395c4009593705c510efe0225fca514201031343e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootStartupFailure.test.ts",
-      "sha256": "2d64ad69f932e8d3a0f6afeffc673727272a1ad0fe890eeb578379e349867f5a"
+      "sha256": "e1d5de2475939e9f9bb14886bf07966738b924ea00f18126c6558b4fb284940f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
-      "sha256": "2095ccce21290a5b05a0254733a24dd0584c38e4266dd4c5135918f9328c1d38"
+      "sha256": "b235bdda723f969176e86cc2c1ddd7c5a445ea66ce9d40a1e33382a07cff95d3"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "b16d26264b805f36607a4641c2759256cb55325e527e7278cf196e8146934a2a"
+      "sha256": "f3328fa2e038bbe884dc9afe2c85b130a0648902fd88969b8a4b8da473f9db3a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
@@ -14686,7 +14686,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
-      "sha256": "b198dec71647e7639b54046da0c9543ed76369bfd38edf3cc0c94b557c580211"
+      "sha256": "30ea0efc7ce6079086f28eee4b996d3df06a88f24118d2ad46cda867817427ec"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
@@ -15199,7 +15199,7 @@
     },
     {
       "path": "library/explorer-core/features/error/fatalError.ts",
-      "sha256": "db9206301ce8a0306052cfbbe2830363d3af3c58bee3c92ae52938f66ef93b7d"
+      "sha256": "e59d535264856a42c76a29f3283f00abad484829946aa3f9e552c35eefe8eaa4"
     },
     {
       "path": "library/explorer-core/features/events/eventsApi.ts",
@@ -15907,7 +15907,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "11df9e7bfe58c6175c1c3f9318d771164128799c34c38728f767fa6c53f79d3b"
+      "sha256": "fa6b50b50bf625e6674bd7c355d8918f1b7c8e5318b0d6568ef60dc1108a4923"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -18043,7 +18043,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/error/CrashModal.tsx",
-      "sha256": "9926ad0538785e785ce8af28502e345a87b5a510c7e460b0aefdebaee3391bfd"
+      "sha256": "6a33b340ef445e941a751c53426e5063a4dcec2541d0425f40fdc4b07a2f04dc"
     },
     {
       "path": "library/ui/apps/hud/features/error/ErrorBoundary.tsx",
@@ -18867,7 +18867,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "ba38d65e08bd6044d95d25c9e2084bab6173faf8080f7ccad9c1a2d42f56524f"
+      "sha256": "2ed9bf82e5ccbebe9663f1da0183b5d059bb08a8b9b71cf859f5a407950bf276"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19339,7 +19339,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/error.test.tsx",
-      "sha256": "b0fa53ae546c421b7c4319e8ab5b9db966ec8cd1c1483b4dd351e0416a9d97be"
+      "sha256": "fa580e2f5f2c5600180444294247a47481fe62d918b5ee93256b0c0064a2fe09"
     },
     {
       "path": "library/ui/apps/hud/test/exitApplication.test.ts",
@@ -19627,7 +19627,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
-      "sha256": "dcb3eb6a8ae075562217424046b317a6ec57a2b681f76ede8eccc4ec53ef7d2c"
+      "sha256": "e1ad8225ee80f3d577b62d4cb78804a76b9c0c190284f31f3f1e5b7ab64d30c2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventFixtures.ts",
@@ -23707,7 +23707,7 @@
     },
     {
       "path": "library/web-core/flow-map/explorer.ts",
-      "sha256": "daa2307fabb7b54a9a3104321aecd81dbb05b998629ebfbd24137f2531eadd9c"
+      "sha256": "94b6da40559d7fa0e57d3fef530976d3768b53742ccb10c7bbac9e02137ac07b"
     },
     {
       "path": "library/web-core/flow-map/index.ts",

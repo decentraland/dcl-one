@@ -1395,6 +1395,10 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
 - **Over another error**: it replaces one the player could dismiss (`World not found`, a runtime
   crash), and none of those replaces it (`preferFatalError`). A runtime crash in turn replaces a
   dialog that is no crash (`World not found`, `HUD not connected`).
+- **Out of memory**: a runtime crash the watchdog reports with the source `memory` keeps its Reload
+  and Dismiss, is titled "The world ran out of memory", says what can help, and shows which memory
+  ran out above the original error (`src/test/bootWatchdog.test.ts`, `library/ui/apps/hud/test/error.test.tsx`).
+  Any other crash, a stall with no cause included, does not mention memory.
 - Tests: `library/explorer-core/test/startupWatch.test.ts`, `library/explorer-core/test/preferFatalError.test.ts`,
   `library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx`,
   `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`,

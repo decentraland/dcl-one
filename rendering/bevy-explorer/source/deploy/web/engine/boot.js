@@ -60,8 +60,9 @@
 //     __hudTakesCancel() — OPTIONAL, set by the HUD: true while the player's Cancel closes a HUD
 //       surface the engine cannot see (one that holds no input), so __bevyExitFullscreen stays
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
-//       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
-//       Explorer Error itself (engine_crash_event): the engine can no longer.
+//       rendering any overlay (React owns the error UI). `source` is `memory` for a crash that
+//       running out of memory explains, and `message` then says which memory. The watchdog also
+//       posts the engine's Explorer Error itself (engine_crash_event): the engine can no longer.
 //     window.engine / engine_console_command — the console RPC (built by engine.js post-launch)
 //     __bevyStartServer(options) — starts a headless scene server for a local preview beside the
 //       client (engine.js startServer): for the host that opened the preview. `options` are
@@ -79,7 +80,7 @@
 //       pinned), for the host's "Skip to Home"; set alongside __bevyReadyToLaunch
 //     __bevyTermsAccepted() — whether the persisted config has accepted the terms (null =
 //       unknown), so the host can hold a link's world for its welcome page; set alongside too
-import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
+import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_refused_allocation, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
 import { createPerfStream } from './perf_stream.js'
 
 window.__bevyBootRan = false
@@ -162,13 +163,38 @@ publish()
     } catch (_) {}
   }
 
+  // A crash rarely says that memory caused it: a refused allocation aborts the engine as a bare
+  // `unreachable`, and a texture the graphics card had no room for fails later, as invalid. So the
+  // cause is read from what came before. A panic names its own cause.
+  const MEMORY_ERROR = /out of memory|could not allocate memory|maximum memory size exceeded|array buffer allocation failed/i
+  // wgpu's error for memory the graphics card refused, as the render worker logs it. Kept for the
+  // page's life, dismissed crash or not: the card's own errors never say it again.
+  const GPU_REFUSAL = 'uncaptured wgpu error: OutOfMemory'
+  let gpuRefused = false
+  /** What to tell of a crash that memory caused, or null for any other. */
+  function memoryDeath(msg, source) {
+    if (MEMORY_ERROR.test(msg)) return msg
+    if (source === 'gpu' || source === 'runtime') return gpuRefused ? `The graphics card ran out of memory.\n\n${msg}` : null
+    if (source === 'panic') return null
+    let bytes = 0
+    try {
+      bytes = engine_refused_allocation()
+    } catch (_) {}
+    return bytes ? `The engine ran out of memory (an allocation of ${bytes} bytes failed).\n\n${msg}` : null
+  }
+
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
     if (latch) floodLatched = true
-    const msg = errMessage(err)
+    let msg = errMessage(err)
+    const memory = memoryDeath(msg, source)
+    if (memory) {
+      msg = memory
+      source = 'memory'
+    }
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
     try {
@@ -268,7 +294,10 @@ publish()
   console.log = function () {
     try {
       const first = arguments[0]
-      if (typeof first === 'string') considerFatalRepeat(first)
+      if (typeof first === 'string') {
+        if (first.includes(GPU_REFUSAL)) gpuRefused = true
+        considerFatalRepeat(first)
+      }
     } catch (_) {}
     return origConsoleLog.apply(console, arguments)
   }
@@ -323,7 +352,7 @@ publish()
     else
       crash(
         `The engine stopped responding (no frames for ~${Math.round((missedTicks * WATCHDOG_MS) / 1000)}s). ` +
-          'It may have run out of memory, or a worker thread crashed and deadlocked the main thread.',
+          'One of its worker threads may have crashed.',
         'watchdog',
         false,
         hung

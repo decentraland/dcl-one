@@ -73,8 +73,8 @@ starts a new one after 30 minutes idle), and a reload's new Segment session is n
 An engine crash on the web is reported by the page (`crash.rs`): the engine keeps a snapshot of
 what an Explorer Error batch needs (user id, write key, consent, the common fields) in a static,
 and boot.js's crash watchdog calls `engine_crash_event` on the page thread, which shares the
-wasm memory, to build the request and post it with `keepalive`. Nothing before the terms are
-accepted. Natively the next run reports the previous one's log (`crash_report.rs`).
+wasm memory, to build the request and post it with `keepalive`. A crash that memory caused has the
+source `memory`, whichever way it surfaced. Nothing before the terms are accepted. Natively the next run reports the previous one's log (`crash_report.rs`).
 
 The engine reads the session's rollout flags (`common::feature_flags`: Unleash's `explorer.json`
 under the `--ff` / `?ff=` overrides) and reports them once the read settles as `Feature Flags

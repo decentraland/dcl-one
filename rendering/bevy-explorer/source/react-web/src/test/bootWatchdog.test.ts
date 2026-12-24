@@ -12,7 +12,10 @@ import { createPerfStream, crashBlock } from '../../../deploy/web/engine/perf_st
 
 const engine = vi.hoisted(() => ({
   /** what the engine still held when it was asked, as the wasm export answers */
-  perfTake: vi.fn(() => ({ csv: '', log: '' }))
+  perfTake: vi.fn(() => ({ csv: '', log: '' })),
+  /** the bytes of the last allocation the engine's memory refused, 0 for none */
+  refusedAllocation: vi.fn(() => 0),
+  crashEvent: vi.fn((_message: string, _source: string) => null)
 }))
 
 vi.mock('../../../deploy/web/engine/engine.js', () => ({
@@ -23,7 +26,8 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
   applyOptionsToUrlParams: vi.fn(),
   engine_home_scene: vi.fn(),
   engine_terms_accepted: vi.fn(),
-  engine_crash_event: vi.fn(() => null),
+  engine_crash_event: (message: string, source: string) => engine.crashEvent(message, source),
+  engine_refused_allocation: () => engine.refusedAllocation(),
   engine_set_pulse_certificate_hash: vi.fn(),
   engine_set_perf_stream: vi.fn(),
   engine_perf_take: () => engine.perfTake()
@@ -128,6 +132,8 @@ afterAll(() => {
 beforeEach(() => {
   sent.length = 0
   engine.perfTake.mockClear()
+  engine.refusedAllocation.mockReturnValue(0)
+  engine.crashEvent.mockClear()
   delete page.__engineExited
   delete page.__onEngineCrash
   page.__rearmCrashWatchdog?.()
@@ -269,6 +275,105 @@ describe('a stall', () => {
     expect(ticksUntil(() => host.mock.calls.length > 0)).toBe(9)
     expect(host).toHaveBeenCalledWith(expect.stringContaining('The engine stopped responding'), 'watchdog')
     expect(crash).toHaveBeenCalledExactlyOnceWith('watchdog')
+  })
+
+  it('that nothing ties to memory does not guess at it', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    ticksUntil(() => host.mock.calls.length > 0)
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.not.stringContaining('memory'), 'watchdog')
+  })
+})
+
+describe('a death from memory', () => {
+  /** The engine beats once, `error` is recorded, and the frames stop until the host hears of it. */
+  function stopsAfter(error?: () => void) {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    error?.()
+    ticksUntil(() => host.mock.calls.length > 0)
+    return host
+  }
+
+  it('is named when the engine was refused an allocation, whose abort reads only `unreachable`', () => {
+    const host = stopsAfter(() => {
+      engine.refusedAllocation.mockReturnValue(67108864)
+      page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker')
+    })
+    const message = "The engine ran out of memory (an allocation of 67108864 bytes failed).\n\nUncaught RuntimeError: unreachable"
+    expect(host).toHaveBeenCalledExactlyOnceWith(message, 'memory')
+    // the Explorer Error counts it under the same cause
+    expect(engine.crashEvent).toHaveBeenCalledExactlyOnceWith(message, 'memory')
+  })
+
+  it('is named when the refusal left only a stall', () => {
+    engine.refusedAllocation.mockReturnValue(4096)
+    expect(stopsAfter()).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('The engine ran out of memory'), 'memory')
+  })
+
+  it.each([
+    'RangeError: WebAssembly.Memory(): could not allocate memory',
+    'RangeError: WebAssembly.Memory.grow(): Maximum memory size exceeded',
+    'RangeError: Array buffer allocation failed',
+    'InternalError: out of memory'
+  ])("is named by the browser's own error: %s", (error) => {
+    expect(stopsAfter(() => page.reportEngineError?.(error, 'sandbox worker'))).toHaveBeenCalledExactlyOnceWith(error, 'memory')
+  })
+
+  it('is not claimed for a trap no refusal came before', () => {
+    const host = stopsAfter(() => page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker'))
+    expect(host).toHaveBeenCalledExactlyOnceWith('Uncaught RuntimeError: unreachable', 'engine worker')
+  })
+
+  it("is not claimed for a panic, which says its own cause, after a refusal the engine survived", () => {
+    engine.refusedAllocation.mockReturnValue(4096)
+    const host = stopsAfter(() => console.error('panicked at src/lib.rs:5:9:\nindex out of bounds'))
+    expect(host).toHaveBeenCalledExactlyOnceWith('panicked at src/lib.rs:5:9:\nindex out of bounds', 'panic')
+  })
+
+  it('is not claimed for a lost GPU device after the engine alone was refused memory', () => {
+    engine.refusedAllocation.mockReturnValue(4096)
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    console.error('[gpu fatal] the WebGPU device was lost')
+    expect(host).toHaveBeenCalledExactlyOnceWith('[gpu fatal] the WebGPU device was lost', 'gpu')
+  })
+
+  // The page remembers a GPU refusal for good, so the case without one comes first.
+  const INVALID_TEXTURE =
+    '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:1 uncaptured wgpu error: Validation { description: "[Invalid Texture] is invalid due to a previous error." }'
+  const flood = (line: string) => {
+    for (let i = 0; i < 30; i++) console.log(line)
+  }
+
+  it('is not claimed for a flood of GPU errors no refusal came before', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    flood(INVALID_TEXTURE)
+    expect(host).toHaveBeenCalledExactlyOnceWith(INVALID_TEXTURE, 'runtime')
+  })
+
+  it('is named when the graphics card refused memory before the errors that stop the picture', () => {
+    const crash = vi.fn()
+    const host = vi.fn()
+    page.__perfStream = { crash }
+    page.__onEngineCrash = host
+    console.log('%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:1 uncaptured wgpu error: OutOfMemory { source: "<WebGPU Error>" }')
+    // one refusal is no death: the engine may run on without that texture
+    expect(host).not.toHaveBeenCalled()
+    flood(INVALID_TEXTURE)
+    expect(host).toHaveBeenCalledExactlyOnceWith(`The graphics card ran out of memory.\n\n${INVALID_TEXTURE}`, 'memory')
+    // the benchmark run still ends for what stopped it
+    expect(crash).toHaveBeenCalledExactlyOnceWith('runtime')
+  })
+
+  it('is still named after the player dismissed it, as is the device lost later', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    console.error('[gpu fatal] the WebGPU device was lost')
+    expect(host).toHaveBeenCalledExactlyOnceWith('The graphics card ran out of memory.\n\n[gpu fatal] the WebGPU device was lost', 'memory')
   })
 })
 

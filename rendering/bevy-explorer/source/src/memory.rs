@@ -1,6 +1,11 @@
 use bevy::prelude::*;
 use common::memory::{MemorySample, MemoryStatus};
 use std::time::Duration;
+#[cfg(any(target_arch = "wasm32", test))]
+use std::{
+    alloc::{GlobalAlloc, Layout},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -110,19 +115,77 @@ fn process_rss(system: &mut sysinfo::System) -> Option<u64> {
     (refreshed > 0).then_some(system.process(pid)?.memory())
 }
 
+/// Passes every call on to `heap` and keeps the size of the last allocation it refused. Running
+/// out of memory aborts the engine with a bare `unreachable`, so this is what tells the page why
+/// (`engine_refused_allocation` in `web.rs`). An engine that lives on after a refusal, as a caller
+/// of `try_reserve` can, leaves it recorded.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) struct RefusalRecorder<A> {
+    heap: A,
+    refused_bytes: AtomicUsize,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl<A> RefusalRecorder<A> {
+    pub(crate) const fn new(heap: A) -> Self {
+        Self {
+            heap,
+            refused_bytes: AtomicUsize::new(0),
+        }
+    }
+
+    /// The size of the last allocation refused, zero for none.
+    pub(crate) fn refused_bytes(&self) -> usize {
+        self.refused_bytes.load(Ordering::Relaxed)
+    }
+
+    fn note(&self, allocated: *mut u8, bytes: usize) -> *mut u8 {
+        if allocated.is_null() {
+            self.refused_bytes.store(bytes, Ordering::Relaxed);
+        }
+        allocated
+    }
+}
+
+// SAFETY: every call forwards to the wrapped allocator unchanged; the record is an atomic.
+#[cfg(any(target_arch = "wasm32", test))]
+unsafe impl<A: GlobalAlloc> GlobalAlloc for RefusalRecorder<A> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.note(self.heap.alloc(layout), layout.size())
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        self.heap.dealloc(ptr, layout)
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        self.note(self.heap.alloc_zeroed(layout), layout.size())
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        self.note(self.heap.realloc(ptr, layout, new_size), new_size)
+    }
+}
+
 // Count live engine allocations so frees lower pressure even though WASM pages never shrink.
 // With the profiler, every allocation and its bytes are counted too.
 #[cfg(all(target_arch = "wasm32", feature = "performance-profiler"))]
 #[global_allocator]
-static ENGINE_HEAP: cap::Cap<
-    crate::perf::allocation_counter::CountingAllocator<std::alloc::System>,
-> = cap::Cap::new(
+static ENGINE_HEAP: RefusalRecorder<
+    cap::Cap<crate::perf::allocation_counter::CountingAllocator<std::alloc::System>>,
+> = RefusalRecorder::new(cap::Cap::new(
     crate::perf::allocation_counter::CountingAllocator(std::alloc::System),
     usize::MAX,
-);
+));
 #[cfg(all(target_arch = "wasm32", not(feature = "performance-profiler")))]
 #[global_allocator]
-static ENGINE_HEAP: cap::Cap<std::alloc::System> = cap::Cap::new(std::alloc::System, usize::MAX);
+static ENGINE_HEAP: RefusalRecorder<cap::Cap<std::alloc::System>> =
+    RefusalRecorder::new(cap::Cap::new(std::alloc::System, usize::MAX));
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn refused_allocation() -> usize {
+    ENGINE_HEAP.refused_bytes()
+}
 
 #[cfg(target_arch = "wasm32")]
 fn sample_memory(
@@ -140,7 +203,7 @@ fn sample_memory(
     MemoryStatus::record(
         status.into(),
         Some(MemorySample {
-            used_bytes: ENGINE_HEAP.allocated() as u64,
+            used_bytes: ENGINE_HEAP.heap.allocated() as u64,
             capacity_bytes: ENGINE_CAPACITY,
         }),
     );

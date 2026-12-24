@@ -160,6 +160,16 @@ describe('a web engine that fails to start', () => {
     expect(h.session().fatalError).toEqual({ message: 'engine stalled', source: 'runtime' })
   })
 
+  it('keeps the cause of a crash the engine died of for want of memory', async () => {
+    window.history.replaceState(null, '', '/?simerror=realm')
+    const h = renderSession()
+    await waitFor(() => expect(h.session().fatalError).toMatchObject({ source: 'realm' }))
+    act(() => {
+      ;(window as Window & { __onEngineCrash?: (message: string, source: string) => void }).__onEngineCrash?.('unreachable', 'memory')
+    })
+    expect(h.session().fatalError).toEqual({ message: 'unreachable', source: 'runtime', cause: 'memory' })
+  })
+
   it('shows nothing for a launched engine that drew its first frame', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const driver = new Launching()
