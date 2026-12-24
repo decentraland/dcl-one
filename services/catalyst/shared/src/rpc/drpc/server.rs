@@ -136,8 +136,8 @@ pub struct RpcServer<Context, T: Transport + ?Sized> {
     port_creation_handler: Option<Box<PortHandlerFn<Context>>>,
     on_transport_closes_handler: Option<Box<OnTransportClosesHandler<T>>>,
     on_transport_connected_handler: Option<Box<OnTransportConnected<T>>>,
-    ports: HashMap<PortID, RpcServerPort<Context>>,
-    ports_by_transport_id: HashMap<TransportID, Vec<PortID>>,
+    /// Each transport's own ports: a client addresses only the ones it created.
+    ports: HashMap<TransportID, HashMap<PortID, RpcServerPort<Context>>>,
     context: Arc<Context>,
     server_events_sender: ServerEventsSender<T>,
     /// An `Option` so it can be taken and moved into the background task.
@@ -154,7 +154,6 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             on_transport_connected_handler: None,
             on_transport_closes_handler: None,
             ports: HashMap::new(),
-            ports_by_transport_id: HashMap::new(),
             context: Arc::new(ctx),
             next_transport_id: 1,
             next_port_id: 1,
@@ -288,11 +287,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             if let Some(on_close_handler) = &self.on_transport_closes_handler {
                                 on_close_handler(transport, id);
                             }
-                            if let Some(port_ids) = self.ports_by_transport_id.remove(&id) {
-                                for id in port_ids {
-                                    self.ports.remove(&id);
-                                }
-                            }
+                            self.ports.remove(&id);
                         }
                     }
                 },
@@ -408,7 +403,11 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         let request = Request::decode(payload.as_slice())
             .map_err(|_| ServerResultError::External(ServerError::ProtocolError))?;
 
-        match self.ports.get(&request.port_id) {
+        let port = self
+            .ports
+            .get(&transport_id)
+            .and_then(|ports| ports.get(&request.port_id));
+        match port {
             Some(port) => {
                 let procedure_handler = port.get_procedure(request.procedure_id)?;
                 let procedure_ctx = ProcedureContext {
@@ -460,12 +459,17 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
     fn handle_request_module(
         &mut self,
         transport: Arc<T>,
+        transport_id: TransportID,
         message_number: u32,
         payload: Vec<u8>,
     ) -> ServerResult<()> {
         let request_module = RequestModule::decode(payload.as_slice())
             .map_err(|_| ServerResultError::External(ServerError::ProtocolError))?;
-        if let Some(port) = self.ports.get_mut(&request_module.port_id) {
+        let port = self
+            .ports
+            .get_mut(&transport_id)
+            .and_then(|ports| ports.get_mut(&request_module.port_id));
+        if let Some(port) = port {
             if let Ok(server_module_declaration) = port.load_module(request_module.module_name) {
                 let mut procedures: Vec<ModuleProcedure> = Vec::default();
                 for procedure in &server_module_declaration.procedures {
@@ -526,21 +530,26 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         // The client needs the port id before it can address the port, so replying after
         // registering it keeps the order the protocol needs.
         self.next_port_id += 1;
-        self.ports.insert(port_id, port);
-        self.ports_by_transport_id
+        self.ports
             .entry(transport_id)
-            .and_modify(|ports| ports.push(port_id))
-            .or_insert_with(|| vec![port_id]);
+            .or_default()
+            .insert(port_id, port);
         spawn_reply(transport, response.encode_to_vec());
 
         Ok(())
     }
 
-    fn handle_destroy_port(&mut self, payload: Vec<u8>) -> ServerResult<()> {
+    fn handle_destroy_port(
+        &mut self,
+        transport_id: TransportID,
+        payload: Vec<u8>,
+    ) -> ServerResult<()> {
         let destroy_port = DestroyPort::decode(payload.as_slice())
             .map_err(|_| ServerResultError::External(ServerError::ProtocolError))?;
 
-        self.ports.remove(&destroy_port.port_id);
+        if let Some(ports) = self.ports.get_mut(&transport_id) {
+            ports.remove(&destroy_port.port_id);
+        }
         Ok(())
     }
 
@@ -563,12 +572,12 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                 self.handle_request(transport, messages, transport_id, message_number, payload)?
             }
             RpcMessageTypes::RequestModule => {
-                self.handle_request_module(transport, message_number, payload)?
+                self.handle_request_module(transport, transport_id, message_number, payload)?
             }
             RpcMessageTypes::CreatePort => {
                 self.handle_create_port(transport, transport_id, message_number, payload)?
             }
-            RpcMessageTypes::DestroyPort => self.handle_destroy_port(payload)?,
+            RpcMessageTypes::DestroyPort => self.handle_destroy_port(transport_id, payload)?,
             RpcMessageTypes::StreamAck => messages
                 .streams_handler
                 .message_acknowledged_by_peer(message_number, payload),

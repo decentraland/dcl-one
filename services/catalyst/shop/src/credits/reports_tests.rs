@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::tests::{app, scratch_wallet, send, signed_headers};
 use super::{RawSettings, Settings, SharedState, State};
 use crate::credits::store::now;
-use crate::credits::tests::{FakeMarket, MockPayments};
+use crate::credits::tests::FakeMarket;
 use crate::credits::usage::CHAIN_POLYGON;
 use crate::http::Outbound;
 
@@ -40,7 +40,6 @@ fn reports_state(pool: sqlx::PgPool, read_admin: &str) -> SharedState {
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ))
 }
@@ -112,15 +111,7 @@ async fn the_reports_answer_read_admins_in_the_old_row_shape() {
     let app = app(reports_state(pool.clone(), &admin.address));
 
     let granted = scratch_wallet();
-    let (status, _, v) = send(
-        &app,
-        "POST",
-        "/credits/admin/credits/grant",
-        bearer(),
-        Some(json!({ "address": granted.address, "amount": "40", "reason": "launch", "idempotencyKey": uuid::Uuid::new_v4().to_string() })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
+    super::tests::historical_grant(&pool, &granted.address, "40", "launch").await;
     let buyer = scratch_wallet();
     sqlx::query("INSERT INTO credits.ledger (address, kind, amount, bucket) VALUES ($1, 'purchase', 10, 'paid')")
         .bind(&buyer.address)

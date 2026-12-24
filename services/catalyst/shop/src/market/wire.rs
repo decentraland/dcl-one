@@ -451,6 +451,44 @@ pub enum Network {
     Matic,
 }
 
+/// What an item's `price` counts, in wei: MANA, or the US dollars of an order
+/// that settles in MANA at the marketplace's rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "market/", rename_all = "UPPERCASE")
+)]
+pub enum PriceCurrency {
+    Mana,
+    Usd,
+}
+
+impl PriceCurrency {
+    /// The unit of an order's `received_asset_type`; the store's is MANA.
+    pub fn of(received_asset_type: Option<i32>) -> Self {
+        if received_asset_type == Some(crate::types::ASSET_TYPE_USD_PEGGED_MANA) {
+            Self::Usd
+        } else {
+            Self::Mana
+        }
+    }
+}
+
+/// `amount` of an order that asks `asset_type`, in MANA wei: a USD-pegged one
+/// at `rate`, a bound USD per MANA, as the marketplace settles it
+/// (`ManaWei::from_usd_wei`). Without a rate it stays as signed.
+pub(crate) fn mana_value_sql(asset_type: &str, amount: &str, rate: Option<&str>) -> String {
+    match rate {
+        Some(rate) => format!(
+            "(CASE WHEN {asset_type} = {usd} THEN div({amount}, {rate}::numeric) ELSE {amount} END)",
+            usd = crate::types::ASSET_TYPE_USD_PEGGED_MANA,
+        ),
+        None => amount.to_owned(),
+    }
+}
+
 impl Network {
     pub fn parse(s: &str) -> Option<Self> {
         match s {

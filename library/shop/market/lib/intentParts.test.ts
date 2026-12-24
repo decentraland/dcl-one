@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chainSalt, DOMAIN_TYPES, IntentMismatchError, readMetaTransaction, type MismatchReason } from "./intentParts";
+import { chainSalt, DOMAIN_TYPES, IntentMismatchError, isContractSignature, readMetaTransaction, type MismatchReason } from "./intentParts";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const CHAIN_ID = 137;
@@ -9,6 +9,22 @@ const PLAIN = { address: "0x00000000000000000000000000000000000000c2", name: "Pl
 const CALL = `0xA22CB465${"0".repeat(128)}`;
 
 type Json = Record<string, any>;
+
+describe("isContractSignature", () => {
+  const r = "11".repeat(32);
+  const half = "7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0";
+  it.each([
+    ["one that ends in 27", `0x${r}${r}1b`, true],
+    ["one that ends in 28, in capitals", `0x${r}${r}1C`, true],
+    ["one whose s is half the order", `0x${r}${half}1b`, true],
+    ["one whose s is just past it", `0x${r}${half.slice(0, -1)}11b`, false],
+    ["one that ends in 0", `0x${r}${r}00`, false],
+    ["one that ends in 1", `0x${r}${r}01`, false],
+    ["a compact one, of 64 bytes", `0x${r}${r}`, false],
+    ["one with more bytes", `0x${r}${r}1b1b`, false],
+    ["none", "0x", false],
+  ])("should tell %s", (_, signature, reads) => expect(isContractSignature(signature)).toBe(reads));
+});
 
 /** A meta-transaction for the collection, as the Shop's senders build it. */
 function metaTx(over: { domain?: Json; types?: Json; message?: Json; primaryType?: string } = {}): Json {

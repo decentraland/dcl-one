@@ -3,7 +3,7 @@
     composes: text626f64792f6d64 from '../../../foundations/typography/text-styles.module.css';
     display: flex;
     align-items: center;
-    gap: var(--dcl-navbar-mana-gap, var(--dcl-space-4));
+    gap: var(--dcl-navbar-mana-gap, calc(var(--dcl-space-4) / 2));
     font-size: var(--dcl-navbar-balance-font-size, var(--dcl-font-size-body-md));
     min-width: var(--dcl-space-24);
     flex-shrink: 0;

@@ -17,6 +17,7 @@ import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
+import { dateInputValue } from "../pages/tokenActionUi";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
@@ -24,7 +25,11 @@ const NOW = Date.UTC(2026, 11, 16, 12);
 /** The dialog's clock: `NOW` unless a test moves it. */
 const clock = { now: NOW };
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
-const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[] }));
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[], buying: null as unknown }));
+vi.mock("../../mana/useEthereumFunding", async (original) => {
+  const { useEthereumFunding } = await original<typeof import("../../mana/useEthereumFunding")>();
+  return { useEthereumFunding: (asked: Parameters<typeof useEthereumFunding>[0]) => ({ ...useEthereumFunding(asked), ...(asked.free && s.buying ? { dialog: s.buying } : {}) }) };
+});
 vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
 vi.mock("../ethereum/lock", async (original) => ({ ...(await original<object>()), oneAtATime: (_a: string, _c: number, run: () => Promise<unknown>) => run() }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: "web2", account: ACCOUNT }, host: { provider: () => ({ request: vi.fn() }) } }) }));
@@ -56,6 +61,7 @@ beforeEach(() => {
   show();
   s.seen = [];
   s.intents = [];
+  s.buying = null;
   for (const read of Object.values(api)) read.mockReset();
   api.open.mockResolvedValue(0n);
   api.mine.mockResolvedValue({ results: [], total: 0 });
@@ -138,6 +144,95 @@ describe("the wallet an offer is held to", () => {
     expect(walletHeld(s.intents[0] as object, ACCOUNT)).toBe(false);
   });
 
+  it("should hold the approval to the review of the press, whatever is read again while the offer is checked", async () => {
+    show();
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    // A safeguard: nothing in the form reads the review again during the check today.
+    api.open.mockImplementationOnce(async () => {
+      show({ review: { ...REVIEW, fee: { likely: 2n * 10n ** 15n, max: 4n * 10n ** 15n } } });
+      return 0n;
+    });
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
+    expect(did.confirmWith.mock.calls[0]![1]).toBe(REVIEW);
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+  });
+
+  it("should say above its button that the fee was updated when that is why nothing was sent, until the next press", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    await mount();
+    await type();
+    await send();
+    const line = await screen.findByTestId("shop-fee-updated");
+    expect(line).toHaveTextContent("We just updated the network fee, so nothing was sent. Check it and try again.");
+    expect(screen.getByTestId("shop-fee-updated-status")).toHaveAttribute("role", "status");
+    expect(line.compareDocumentPosition(sendButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    did.confirmWith.mockResolvedValue(false);
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+    expect(api.sign).not.toHaveBeenCalled();
+  });
+  it("should give the field an offer was sent from its focus back with the line, and count Enter held there once", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    const price = screen.getByLabelText<HTMLInputElement>("Price");
+    price.focus();
+    const focused = vi.spyOn(price, "focus");
+    await act(async () => {
+      fireEvent.submit(price.form!);
+      // A browser takes the focus from a field that goes off.
+      price.blur();
+    });
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    expect(price).toHaveFocus();
+    // The line stays in view: only the button is brought into it.
+    expect(focused).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(fireEvent.keyDown(price, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(price, { key: "Enter" })).toBe(true);
+  });
+
+  it("should say that the fee was updated once buying ETH closes when it opened before the line could show", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => {
+      s.buying = <p>buying ETH</p>;
+      onUpdated();
+      return false;
+    });
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("buying ETH")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+    s.buying = null;
+    await act(async () => update());
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+  });
+
+  it("should not say again that the fee was updated after buying ETH took the form's place", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    s.buying = <p>buying ETH</p>;
+    await act(async () => update());
+    expect(screen.getByText("buying ETH")).toBeInTheDocument();
+    s.buying = null;
+    await act(async () => update());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+  });
+
+
   it.each([
     ["signs in again while the offer is checked", true],
     ["stays signed in as it was", false],
@@ -151,7 +246,7 @@ describe("the wallet an offer is held to", () => {
     if (again) signsInAgainOnTheCheck();
     await send();
     await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
-    expect(did.confirmWith).toHaveBeenCalledWith(pressed);
+    expect(did.confirmWith).toHaveBeenCalledWith(pressed, REVIEW, expect.any(Function));
     if (again) {
       expect(await screen.findByRole("button", { name: /^(Offer|Send offer)/ })).toBeInTheDocument();
       expect(api.sign).not.toHaveBeenCalled();
@@ -190,7 +285,7 @@ describe("the wallet an offer is held to", () => {
 describe("EthereumOffer", () => {
   it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {
     await mount();
-    expect(await screen.findByLabelText("Expiration Date")).toHaveValue("2026-12-23");
+    expect(await screen.findByLabelText("Expiration Date")).toHaveValue(dateInputValue(NOW + 7 * 86_400_000));
     expect(screen.getByText(/Offers last 7 days unless you pick another date/)).toHaveTextContent("Cancelling sooner costs a network fee.");
   });
 
@@ -245,6 +340,12 @@ describe("EthereumOffer", () => {
     await type();
     expect(await screen.findByText(`Add ${what} to your account`)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+  });
+
+  it("should show the dollars of a stored offer set in them, never as MANA", async () => {
+    api.mine.mockResolvedValue({ results: [{ ...bid(), priceInUsd: true }], total: 1 });
+    await mount();
+    expect(await screen.findByText(/^\$120\.00, until /)).toBeInTheDocument();
   });
 
   it("should show the open offer with its cancel in place of the form, as the node takes only one", async () => {
@@ -351,6 +452,19 @@ describe("EthereumOffer", () => {
     unmount();
     await act(async () => approved(true));
     expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it("should last through the whole day chosen, which can't be today", async () => {
+    await mount();
+    await type();
+    const date = screen.getByLabelText("Expiration Date");
+    fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    const chosen = dateInputValue(NOW + 2 * 86_400_000);
+    fireEvent.change(date, { target: { value: chosen } });
+    await send();
+    expect(api.sign).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: new Date(`${chosen}T23:59:59`).getTime() }));
   });
 
   it("should say that it may be out when no answer came, and send only the same signed offer again", async () => {

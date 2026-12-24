@@ -58,9 +58,24 @@ export function isValidManaWei(wei: bigint): boolean {
   return wei >= MIN_SALE_MANA_WEI && wei <= MAX_SALE_MANA_WEI
 }
 
+function numberSeparator(locale: string, type: 'group' | 'decimal'): string {
+  return new Intl.NumberFormat(locale).formatToParts(12345.6).find(part => part.type === type)?.value ?? ''
+}
+
+/** A sanitized MANA amount with the decimal separator of the language. */
+export function localizeManaInput(amount: string, locale: string): string {
+  return amount.replace('.', numberSeparator(locale, 'decimal'))
+}
+
 /** Keeps a typed MANA amount to digits and one decimal point with at most two decimals. */
-export function sanitizeManaInput(value: string): string {
-  const cleaned = value.replace(/[^\d.]/g, '')
+export function sanitizeManaInput(value: string, locale: string): string {
+  // A whole price pasted in the English format: "1,250.50".
+  const plain = /^\d{1,3}(,\d{3})+\.\d{0,2}$/.test(value.trim()) ? value.replace(/,/g, '') : value.trim()
+  // Where prices group with a dot, "12.500" is twelve thousand five hundred, never 12.50.
+  const grouped = numberSeparator(locale, 'group') === '.' && /^[1-9]/.test(plain)
+  const ungrouped = grouped ? plain.replace(/\.(?=\d{3}(?!\d))/g, '') : plain
+  const dotted = numberSeparator(locale, 'decimal') === ',' ? ungrouped.replace(/,/g, '.') : ungrouped
+  const cleaned = dotted.replace(/[^\d.]/g, '')
   const dot = cleaned.indexOf('.')
   if (dot === -1) return cleaned
   const whole = cleaned.slice(0, dot)
@@ -111,8 +126,8 @@ export function creditsToUsdWei(credits: number): string {
   return (BigInt(credits) * USD_WEI_PER_CREDIT).toString()
 }
 
-function formatUsd(dollars: number): string {
-  return dollars.toLocaleString('en-US', {
+function formatUsd(dollars: number, locale: string): string {
+  return dollars.toLocaleString(locale, {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 2,
@@ -121,15 +136,15 @@ function formatUsd(dollars: number): string {
 }
 
 /** Whole US dollars with cents — "$5.00" — for a credits amount. */
-export function formatCreditsAsUsd(credits: number): string {
-  return formatUsd((credits * USD_CENTS_PER_CREDIT) / 100)
+export function formatCreditsAsUsd(credits: number, locale: string): string {
+  return formatUsd((credits * USD_CENTS_PER_CREDIT) / 100, locale)
 }
 
 /** "$5.00" for a MANA amount at `rate` USD wei per whole MANA (see `lib/manaRate`). */
-export function formatManaAsUsd(manaWei: bigint, rate: bigint): string {
+export function formatManaAsUsd(manaWei: bigint, rate: bigint, locale: string): string {
   // MANA wei × USD wei per MANA is 1e36 per dollar; rounded to the nearest cent.
   const usdCents = (manaWei * rate + 5n * 10n ** 33n) / 10n ** 34n
-  return formatUsd(Number(usdCents) / 100)
+  return formatUsd(Number(usdCents) / 100, locale)
 }
 
 /** A 0x address in one case, or mixed case with a valid checksum; callers lowercase it before use. */

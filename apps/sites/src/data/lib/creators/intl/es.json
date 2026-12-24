@@ -1,0 +1,2058 @@
+{
+  "error_boundary": {
+    "title": "Algo salió mal",
+    "description": "No se pudo cargar esta página. Puede ser un problema de conexión o una nueva versión de la aplicación.",
+    "retry": "Recargar"
+  },
+  "thumbnail_mosaic": {
+    "no_items": "Sin ítems"
+  },
+  "collections_page": {
+    "title": "Mis colecciones",
+    "search_placeholder": "Buscar colección",
+    "new_collection": "Nueva colección",
+    "filter": {
+      "all": "Todas ({count})",
+      "published": "Publicadas ({count})",
+      "draft": "Borrador ({count})",
+      "under_review": "En revisión ({count})",
+      "rejected": "Requieren cambios ({count})",
+      "disabled": "Pausadas ({count})",
+      "linked": "Vinculadas ({count})",
+      "all_uncounted": "Todas",
+      "linked_uncounted": "Vinculadas"
+    },
+    "view_mode": "Modo de vista",
+    "view_grid": "Vista de cuadrícula",
+    "view_list": "Vista de lista",
+    "item_count": "{count, plural, one {# ítem} other {# ítems}}",
+    "updated_ago": "Actualizada {timeAgo}",
+    "manage": "Administrar",
+    "list": {
+      "collection": "Colección",
+      "items": "Ítems",
+      "status": "Estado",
+      "last_updated": "Última actualización",
+      "created": "Creada",
+      "actions": "Acciones"
+    },
+    "row_actions": "Acciones de la colección",
+    "showing": "Mostrando {range} de {total} {total, plural, one {colección} other {colecciones}}",
+    "sign_in": {
+      "title": "Inicia sesión para ver tus colecciones",
+      "action": "Iniciar sesión"
+    },
+    "empty": {
+      "title": "Tu primera colección empieza aquí",
+      "description": "Crea tu primera colección y empieza a llevar tus wearables y emotes a Decentraland.",
+      "description_mobile": "Crea y publica colecciones desde tu computadora, y luego míralas y gestiónalas aquí.",
+      "learn_more": "Más información",
+      "create_first": "Crear primera colección"
+    },
+    "no_results": {
+      "title": "No se encontraron colecciones",
+      "description": "Prueba con otra búsqueda u otro filtro."
+    },
+    "error": {
+      "title": "Algo salió mal",
+      "description": "No pudimos cargar tus colecciones. Inténtalo de nuevo.",
+      "retry": "Intentar de nuevo"
+    },
+    "new_linked_collection": "Nueva colección vinculada",
+    "linked_unavailable": {
+      "title": "No se pueden cargar las colecciones vinculadas en este momento",
+      "description": "Inténtalo de nuevo en unos minutos."
+    },
+    "linked_empty": {
+      "title": "Vincula tu primera colección NFT",
+      "description": "Las colecciones vinculadas convierten los tokens de un contrato NFT que administras en wearables que sus dueños pueden usar en Decentraland.",
+      "create_first": "Crear colección vinculada"
+    }
+  },
+  "collection_role": {
+    "collaborator": "Colaborador",
+    "minter": "Emisor"
+  },
+  "collection_status": {
+    "draft": "Borrador",
+    "publishing": "Publicando",
+    "under_review": "En revisión",
+    "under_review_hint": "Tu colección está siendo revisada para su aprobación. Te avisaremos cuando la revisión termine.",
+    "published": "Publicada",
+    "rejected": "Requiere cambios",
+    "disabled": "Pausada",
+    "disabled_hint": "El equipo de curaduría pausó tu colección. Ponte en contacto con tu curador asignado para revisarla.",
+    "linked": "Vinculada"
+  },
+  "pagination": {
+    "previous": "Página anterior",
+    "next": "Página siguiente"
+  },
+  "modal": {
+    "close": "Cerrar"
+  },
+  "step_indicator": {
+    "label": "Paso {step} de {total}"
+  },
+  "collection_name_input": {
+    "label": "Nombre de la colección",
+    "char_count": "{count}/{max}",
+    "unique_hint": "El nombre debe ser único entre todas las colecciones de Decentraland."
+  },
+  "collection_name_modal": {
+    "title": "{variant, select, create {Nueva colección} other {Renombrar colección}}",
+    "heading": "{variant, select, create {Ponle nombre a tu colección} other {Elige un nuevo nombre}}",
+    "subtitle": "Este es el nombre que la gente verá en la Tienda.",
+    "name_placeholder": "p. ej. Halloween",
+    "cancel": "Cancelar",
+    "submit": "{variant, select, create {Crear} other {Guardar}}",
+    "error_invalid_character": "El carácter \":\" no se puede usar en nombres de colecciones.",
+    "error_name_taken": "Ese nombre ya está en uso. Prueba con otro.",
+    "error_generic": "{variant, select, create {No pudimos crear tu colección. Inténtalo de nuevo.} other {No pudimos renombrar tu colección. Inténtalo de nuevo.}}"
+  },
+  "collection_detail_page": {
+    "back": "Volver a colecciones",
+    "rename": "Renombrar colección",
+    "add_items": "Agregar ítems",
+    "open_editor": "Abrir editor",
+    "open_preview": "Abrir vista previa",
+    "forum_post": "Publicación en el foro",
+    "publish": "Publicar colección",
+    "publish_again": "Publicar de nuevo",
+    "publish_again_hint": "Es posible que la última publicación de esta colección no se haya completado. Puedes publicarla de nuevo: solo se te cobrará una vez.",
+    "more_actions": "Más acciones",
+    "actions": {
+      "preview_items": "Previsualizar ítems",
+      "copy_urn": "Copiar URN",
+      "copy_address": "Copiar dirección del contrato",
+      "collaborators": "Colaboradores",
+      "senders": "Emisores",
+      "transfer_ownership": "Transferir propiedad",
+      "delete": "Eliminar colección",
+      "copied_urn": "URN copiado al portapapeles",
+      "copied_address": "Dirección del contrato copiada al portapapeles",
+      "copy_failed": "No pudimos copiarlo. Inténtalo de nuevo.",
+      "deleted": "“{name}” fue eliminada",
+      "delete_error": "No pudimos eliminar la colección. Inténtalo de nuevo.",
+      "delete_modal": {
+        "title": "¿Eliminar colección?",
+        "description": "“{name}” y todos sus ítems se eliminarán de forma permanente. Esta acción no se puede deshacer.",
+        "cancel": "Cancelar",
+        "confirm": "Eliminar"
+      },
+      "view_in_shop": "Ver en la Tienda",
+      "activity": "Actividad"
+    },
+    "filter": {
+      "all": "Todos ({count})",
+      "wearable": "Wearables ({count})",
+      "emote": "Emotes ({count})"
+    },
+    "no_items": {
+      "all": "Esta colección no tiene ítems",
+      "wearable": "Esta colección no tiene wearables",
+      "emote": "Esta colección no tiene emotes",
+      "description": "Ya no se pueden agregar ítems a esta colección."
+    },
+    "list": {
+      "item": "Ítem",
+      "body_shape": "Forma del cuerpo",
+      "category": "Categoría",
+      "play_mode": "Modo de reproducción",
+      "rarity": "Rareza",
+      "status": "Estado",
+      "price": "Precio",
+      "sales": "Ventas",
+      "sale_status": "Estado de venta",
+      "actions": "Acciones"
+    },
+    "item_status": {
+      "published": "Publicado",
+      "modified": "Modificado",
+      "rejected": "Requiere cambios",
+      "under_review": "En revisión",
+      "missing": "Incompleto",
+      "modified_hint": "Cambios guardados pero aún no enviados al comité de curaduría. Envíalos a revisión para publicarlos.",
+      "rejected_hint": "El comité de curaduría pidió correcciones sobre los últimos cambios. Los compradores reciben la última versión aprobada hasta que se aprueben los cambios corregidos.",
+      "under_review_hint": "Cambios enviados al comité de curaduría. Los compradores reciben la última versión aprobada hasta que los cambios se aprueben.",
+      "missing_hint": "Los archivos de este ítem no están publicados, por lo que puede no funcionar en el mundo. Envía la colección a revisión o ponte en contacto con un curador para que lo vuelvan a desplegar."
+    },
+    "row_actions": "Acciones del ítem",
+    "sale_status": {
+      "put_on_sale": "Vender",
+      "on_sale": "En venta",
+      "sold_out": "Agotado",
+      "awaiting_approval": "Disponible cuando se apruebe la colección"
+    },
+    "play_mode": {
+      "loop": "En bucle",
+      "simple": "Una vez"
+    },
+    "body_type": {
+      "male": "Masculino",
+      "female": "Femenino",
+      "both": "Unisex"
+    },
+    "rarity": {
+      "unique": "Único",
+      "mythic": "Mítico",
+      "exotic": "Exótico",
+      "legendary": "Legendario",
+      "epic": "Épico",
+      "rare": "Raro",
+      "uncommon": "Poco común",
+      "common": "Común"
+    },
+    "category": {
+      "eyebrows": "Cejas",
+      "eyes": "Ojos",
+      "facial_hair": "Vello facial",
+      "hair": "Pelo",
+      "body_shape": "Cuerpo",
+      "mouth": "Boca",
+      "upper_body": "Parte superior",
+      "lower_body": "Parte inferior",
+      "feet": "Pies",
+      "earring": "Aretes",
+      "eyewear": "Gafas",
+      "hat": "Sombrero",
+      "helmet": "Casco",
+      "mask": "Máscara",
+      "tiara": "Tiara",
+      "top_head": "Sobre la cabeza",
+      "skin": "Piel",
+      "hands_wear": "Manos",
+      "dance": "Baile",
+      "stunt": "Acrobacia",
+      "greetings": "Saludos",
+      "fun": "Diversión",
+      "poses": "Poses",
+      "reactions": "Reacciones",
+      "horror": "Terror",
+      "miscellaneous": "Varios"
+    },
+    "empty": {
+      "title": "Agrega ítems a tu colección",
+      "title_mobile": "Agrega ítems desde tu computadora",
+      "description": "Arrastra y suelta tus archivos aquí, o <browse>explora tu dispositivo</browse> para empezar.",
+      "description_mobile": "Para agregar ítems a tu colección, abre el Builder en una computadora.",
+      "formats": "(Formatos soportados: GLB, GLTF, PNG, ZIP · Máx. 3MB por ítem, 8MB para skins)"
+    },
+    "not_found": {
+      "title": "Colección no encontrada",
+      "description": "Puede que haya sido eliminada o que no tengas acceso a ella.",
+      "back": "Volver a colecciones"
+    },
+    "error": {
+      "title": "Algo salió mal",
+      "description": "No pudimos cargar esta colección. Inténtalo de nuevo.",
+      "retry": "Intentar de nuevo"
+    },
+    "sign_in": {
+      "title": "Inicia sesión para ver esta colección",
+      "action": "Iniciar sesión"
+    },
+    "showing": "Mostrando {range} de {total} {total, plural, one {ítem} other {ítems}}",
+    "publish_blocker": {
+      "no_items": "Agrega al menos un ítem para publicar tu colección.",
+      "too_many_items": "Una colección puede publicarse con hasta {max} ítems.",
+      "missing_smart_wearable_video": "Cada smart wearable necesita un video de vista previa antes de poder publicar.",
+      "has_invalid_items": "Corrige {count, plural, one {# ítem marcado} other {# ítems marcados}} en rojo para publicar."
+    },
+    "price": {
+      "credits": "{amount} créditos",
+      "mana": "{amount} MANA",
+      "free": "Gratis",
+      "off": "-{pct}%",
+      "discounted": "{amount}, {pct}% menos que {original} mientras dure el descuento de la colección",
+      "sale": "OFERTA"
+    },
+    "delete_item": {
+      "title": "¿Eliminar este ítem?",
+      "description": "\"{name}\" se quitará de la colección. Esta acción no se puede deshacer.",
+      "error": "No pudimos eliminar el ítem. Inténtalo de nuevo.",
+      "cancel": "Conservar ítem",
+      "confirm": "Eliminar ítem"
+    },
+    "item_actions": {
+      "copy_urn": "Copiar URN",
+      "copied_urn": "URN del ítem copiado al portapapeles",
+      "preview": "Vista previa en el editor",
+      "move": "Mover a otra colección",
+      "edit_price": "Editar precio",
+      "remove_from_sale": "Quitar de la venta",
+      "reset": "Restablecer ítem",
+      "delete": "Eliminar ítem",
+      "deleted": "“{name}” fue eliminado",
+      "move_modal": {
+        "title": "Mover a otra colección",
+        "description": "Selecciona la colección en borrador a la que mover “{name}”.",
+        "collection": "Colección",
+        "placeholder": "Selecciona una colección",
+        "loading": "Cargando tus colecciones en borrador…",
+        "empty": "No hay otras colecciones en borrador a las que moverlo.",
+        "error": "No pudimos mover el ítem. Inténtalo de nuevo.",
+        "cancel": "Cancelar",
+        "confirm": "Mover ítem",
+        "moved": "“{item}” se movió a “{collection}”"
+      },
+      "reset_modal": {
+        "title": "¿Restablecer cambios?",
+        "description": "Esta versión de “{name}” es distinta de la aprobada por el comité y visible en Decentraland. Al restablecer, se descartan tus cambios y se restaura la versión aprobada.",
+        "error": "No pudimos restablecer el ítem. Inténtalo de nuevo.",
+        "cancel": "Conservar cambios",
+        "confirm": "Restablecer ítem",
+        "done": "“{name}” se restableció a su versión aprobada"
+      },
+      "open_in_editor": "Abrir en el editor"
+    },
+    "send_items": "Enviar ítems",
+    "smart_wearable": "Smart Wearable",
+    "item_row": {
+      "edit_name": "Editar nombre",
+      "edit_thumbnail": "Editar miniatura",
+      "name_placeholder": "Nombre del ítem",
+      "rename_error": "No pudimos renombrar “{name}”. Inténtalo de nuevo.",
+      "cancel_edit": "Cancelar",
+      "save": "Guardar nombre"
+    },
+    "push_changes": {
+      "action": "Publicar cambios",
+      "title": "Publicar cambios",
+      "description": "El comité de curaduría revisará tus cambios. Hasta que los cambios se aprueben, los compradores reciben la última versión aprobada de tus ítems.",
+      "confirm": "Enviar a revisión",
+      "cancel": "Cancelar",
+      "error": "No pudimos enviar tus cambios a revisión. Inténtalo de nuevo.",
+      "success": "Tus cambios se enviaron a revisión"
+    },
+    "request_review": {
+      "action": "Solicitar revisión de nuevo",
+      "title": "Solicitar revisión de nuevo",
+      "description": "El comité de curaduría revisará tu colección de nuevo. Asegúrate de haber hecho antes los cambios que te pidieron.",
+      "confirm": "Solicitar revisión",
+      "cancel": "Cancelar",
+      "error": "No pudimos solicitar una nueva revisión. Inténtalo de nuevo.",
+      "success": "Tu colección se envió a revisión"
+    },
+    "review_notice": {
+      "rejected": "El comité de curaduría pidió cambios en la última versión de esta colección. Actualiza tus ítems y envíalos a revisión de nuevo."
+    },
+    "push_blocker": {
+      "has_invalid_items": "Corrige {count, plural, one {# ítem marcado} other {# ítems marcados}} en rojo antes de enviar a revisión.",
+      "reviewing": "Tu colección se está revisando automáticamente. Podrás publicar cambios cuando termine (unos 5 minutos)."
+    },
+    "push_note": {
+      "label": "¿Qué cambió? (opcional)",
+      "placeholder": "Cuéntale al curador qué cambiaste, por ejemplo \"solo agregué una etiqueta\""
+    }
+  },
+  "publish_collection_modal": {
+    "title": "Publicar colección",
+    "cancel": "Cancelar",
+    "back": "Atrás",
+    "name_step": {
+      "title": "Confirma los datos de tu colección",
+      "description": "El nombre de tu colección no se puede cambiar después de publicarla. Asegúrate de que sea correcto y de que no infrinja derechos de propiedad intelectual de terceros (por ejemplo: Star Wars, Sailor Moon, etc.).",
+      "description_2": "También necesitarás indicar un correo electrónico para recibir avisos importantes sobre la revisión y aprobación de tu colección.",
+      "invalid_name": "Los nombres pueden tener hasta 32 caracteres y no pueden incluir \":\".",
+      "name_taken": "Ese nombre ya está en uso. Prueba con otro.",
+      "save_error": "No pudimos guardar el nuevo nombre. Inténtalo de nuevo.",
+      "email_label": "Tu correo electrónico",
+      "email_placeholder": "nombre@ejemplo.com",
+      "invalid_email": "Ingresa un correo electrónico válido, como nombre@ejemplo.com.",
+      "checkbox": "Entiendo que una vez publicada no podré cambiar el nombre de la colección y confirmo que \"{name}\" no infringe derechos de propiedad intelectual de terceros.",
+      "confirm": "Confirmar datos"
+    },
+    "items_step": {
+      "title": "Confirma tus ítems antes de publicar",
+      "subtitle": "No se pueden agregar ni eliminar ítems después de publicar. La rareza no se puede cambiar después de publicar.",
+      "description": "No podrás agregar ni quitar ítems ni cambiar su rareza después de publicar. Los demás detalles del ítem podrán editarse más adelante.",
+      "columns": {
+        "item": "Ítem",
+        "body_shape": "Tipo de cuerpo",
+        "category": "Categoría",
+        "rarity": "Rareza",
+        "actions": "Acciones"
+      },
+      "edit": "Editar ítem",
+      "edit_thumbnail": "Editar miniatura",
+      "delete": "Eliminar ítem",
+      "save": "Guardar cambios",
+      "cancel_edit": "Cancelar",
+      "name_placeholder": "Nombre del ítem",
+      "save_error": "No pudimos guardar el ítem. Inténtalo de nuevo.",
+      "empty": "Esta colección no tiene ítems para publicar. Agrega ítems antes de publicar.",
+      "checkbox": "Entiendo que una vez publicada no podré agregar ni quitar ítems, ni cambiar su rareza.",
+      "confirm": "Confirmar ítems"
+    },
+    "payment_step": {
+      "title": "Confirmar y pagar",
+      "description": "Estás por enviar {count, plural, one {# ítem} other {# ítems}} de “{name}” a revisión. Elige un método de pago para pagar la <fee>tarifa de publicación</fee> y continuar.",
+      "fee_tooltip_title": "¿Qué es la tarifa de publicación?",
+      "fee_tooltip_body": "Una tarifa única que se paga al enviar tus ítems a revisión.",
+      "columns": {
+        "collection": "Colección",
+        "items": "Ítems",
+        "fee_per_item": "Pagas por ítem",
+        "total_fee": "Tarifa total"
+      },
+      "items_count": "{count, plural, one {# ítem} other {# ítems}}",
+      "payment_method": "Método de pago",
+      "credits": "Créditos",
+      "credits_balance": "Saldo de créditos:",
+      "mana": "MANA",
+      "mana_balance": "Saldo de MANA:",
+      "buy": "Comprar",
+      "buy_credits": "Comprar créditos",
+      "buy_mana": "Comprar MANA",
+      "rate": "1 crédito = {mana} MANA",
+      "fee_error": "No pudimos cargar la tarifa de publicación.",
+      "retry": "Intentar de nuevo",
+      "approve_error": "La aprobación de MANA no se completó. Inténtalo de nuevo.",
+      "checkbox": "Garantizo que los ítems enviados son obra original mía y que cumplen plenamente con los <terms>Términos de uso</terms> y la <policy>Política de contenido</policy>, que reconozco y acepto. Reconozco que la DAO puede negarse a aprobarlos si copian el trabajo de otra persona o infringen alguno de ellos y que la tarifa de publicación no se reembolsará si son rechazados.",
+      "submit": "Publicar y pagar"
+    },
+    "buy_credits": {
+      "title": "Elige tu pack de créditos",
+      "balance": "Mi saldo de créditos:",
+      "recommended": "Recomendado",
+      "credits": "Créditos",
+      "pack_label": "{credits} créditos por {usd}",
+      "decrease": "Un pack menos de {credits} créditos",
+      "increase": "Un pack más de {credits} créditos",
+      "total": "Total:",
+      "cancel": "Cancelar",
+      "buy": "Comprar {credits} créditos",
+      "error": "No pudimos iniciar el pago. Inténtalo de nuevo."
+    },
+    "top_up": {
+      "confirming": "Confirmando tu compra…",
+      "success_title": "¡Tu compra fue exitosa!",
+      "success_description": "Se agregaron {credits} créditos a tu cuenta.",
+      "pending_title": "¡Tus créditos están en camino!",
+      "pending_description": "Tu pago se realizó, pero está tardando un poco más de lo habitual en confirmarse. Tu saldo se actualizará solo en cuanto llegue; no necesitas pagar de nuevo.",
+      "failed_title": "No pudimos completar tu compra",
+      "failed_description": "Algo salió mal con el pago. Si se te cobró, tus créditos se agregarán en breve; si no, elige un pack e inténtalo de nuevo.",
+      "done": "Listo"
+    },
+    "success": {
+      "title": "Colección enviada a revisión",
+      "description": "Tu colección ya está en revisión. El comité de curaduría compartirá sus comentarios en la publicación de la colección en el foro.",
+      "done": "Listo"
+    },
+    "error": {
+      "title": "No pudimos publicar tu colección",
+      "description_generic": "Algo salió mal al publicar tu colección. No te preocupes, tus créditos están a salvo y volverán automáticamente a tu saldo en 5 a 10 minutos.",
+      "description_credits_unavailable": "Los créditos no se pueden usar para la tarifa de publicación en este momento. No se cobró nada: inténtalo de nuevo y paga con MANA.",
+      "description_insufficient_credits": "No tienes suficientes créditos para cubrir la tarifa de publicación. Si acabas de intentar publicar, los créditos de ese intento quedan retenidos hasta que venza, en unos minutos: espera e inténtalo de nuevo, obtén más créditos o paga la tarifa con MANA.",
+      "description_credits_expired": "La autorización de esta publicación venció antes de que se enviara la transacción, así que no se cobró nada. Inténtalo de nuevo.",
+      "description_locked": "Esta colección ya se está publicando. Espera unos minutos y actualiza la página.",
+      "description_unsynced": "Los ítems de esta colección cambiaron mientras publicabas. Cierra este diálogo y vuelve a empezar.",
+      "description_fee_mismatch": "La tarifa de publicación cambió mientras confirmabas. Ya la actualizamos: revisa el nuevo importe e inténtalo de nuevo.",
+      "description_tos_failed": "No pudimos registrar tu aceptación de los términos, así que no se te cobró nada. Revisa que tu correo electrónico sea correcto e inténtalo de nuevo.",
+      "cancel": "Cancelar",
+      "try_again": "Intentar de nuevo"
+    },
+    "consolidation": {
+      "reverted": "La publicación de “{name}” no se completó en la blockchain, así que no se cobró nada. Ya puedes publicarla de nuevo.",
+      "sync_failed": "“{name}” se publicó, pero no pudimos terminar de sincronizarla con la blockchain. Actualiza la página en unos minutos; si sigue sin estar en revisión, contacta a soporte."
+    }
+  },
+  "sell_item_modal": {
+    "title": "Vender ítem",
+    "subtitle": "Define el precio y el beneficiario del ítem",
+    "cancel": "Cancelar",
+    "submit": "Poner en venta",
+    "confirm_in_wallet": "Confirma en tu wallet...",
+    "selling": "Poniendo en venta...",
+    "smart_wearable": "Wearable inteligente",
+    "enable_sales": {
+      "title": "¿Habilitar ventas para esta colección?",
+      "description": "Como es el primer ítem de esta colección que pones en venta, primero tienes que habilitar las ventas. Una vez habilitadas, podrás vender cualquier ítem de esta colección en la Tienda de Decentraland.",
+      "upgrade_description": "El marketplace de Decentraland se actualizó. Habilita las ventas en el nuevo marketplace para seguir vendiendo ítems de esta colección en la Tienda de Decentraland.",
+      "confirm": "Habilitar ventas",
+      "pending": "Habilitando ventas..."
+    },
+    "beneficiary": {
+      "label": "Beneficiario",
+      "self": "Yo soy el beneficiario",
+      "placeholder": "Pega o selecciona el ID de usuario del beneficiario",
+      "open": "Mostrar amigos",
+      "clear": "Quitar beneficiario",
+      "you": "Tú",
+      "friends_loading": "Cargando tus amigos…",
+      "no_matches": "Ningún amigo coincide. Pega una dirección de wallet (0x…) en su lugar.",
+      "invalid": "Ingresa una dirección de wallet válida (0x…)."
+    },
+    "price": {
+      "label": "Precio",
+      "rate": "1 Crédito = {usd}",
+      "giveaway": "Hacerlo un regalo",
+      "too_high": "El precio puede ser de hasta {max} créditos.",
+      "currency_label": "Moneda",
+      "currency_credits": "Créditos",
+      "currency_mana": "MANA",
+      "mana_rate": "1 MANA ≈ {usd} (estimado)",
+      "mana_min": "Mínimo {min} MANA",
+      "too_high_mana": "El precio puede ser de hasta {max} MANA.",
+      "too_low_mana": "El precio debe ser de al menos {min} MANA."
+    },
+    "expiration": {
+      "label": "Fecha de vencimiento",
+      "date_format": "dd/MM/yyyy",
+      "date_placeholder": "DD/MM/AAAA"
+    },
+    "note": "Tu ítem se publicará en la Tienda de Decentraland en Créditos. Cuando se venda, recibirás el <b>valor equivalente en MANA.</b>",
+    "note_tooltip": "Los Créditos están atados al dólar estadounidense. El MANA que recibes se calcula con el tipo de cambio del momento de cada venta.",
+    "note_mana": "Tu ítem se publicará en la Tienda de Decentraland en MANA. Cuando se venda, recibirás el MANA directamente.",
+    "success": {
+      "title": "¡Tu ítem está en venta!",
+      "description": "Ya está disponible en la Tienda de Decentraland."
+    },
+    "error": {
+      "title_enable": "No pudimos habilitar las ventas",
+      "description_enable": "Algo salió mal al habilitar las ventas de esta colección. Inténtalo de nuevo.",
+      "title_sell": "No pudimos poner tu ítem en venta",
+      "description_sell": "Algo salió mal al poner tu ítem en venta. Inténtalo de nuevo.",
+      "title_remove": "No pudimos quitar tu ítem de la venta",
+      "description_remove": "Algo salió mal al quitar tu ítem de la venta. Inténtalo de nuevo.",
+      "title_update": "No pudimos actualizar el precio",
+      "description_update": "Algo salió mal al actualizar el precio. Espera un momento e inténtalo de nuevo.",
+      "description_sold_out": "Ya se acuñaron todas las unidades de este ítem, así que no se puede poner en venta.",
+      "try_again": "Intentar de nuevo",
+      "close": "Cerrar",
+      "description_not_listed": "Este ítem ya no está en venta, así que no hay nada que cambiar. Recarga la página para ver su estado actual.",
+      "description_review_ended": "Tu ítem ya no está a la venta: se quitó el precio anterior, pero el nuevo no se publicó. Cierra esta ventana y vuelve a poner el ítem a la venta.",
+      "title_send": "No pudimos enviar tus ítems",
+      "description_send": "Algo salió mal al enviar tus ítems. Por favor, inténtalo de nuevo.",
+      "title_senders": "No pudimos actualizar los emisores",
+      "description_senders": "Algo salió mal al guardar los emisores de esta colección. Por favor, inténtalo de nuevo.",
+      "title_collaborators": "No pudimos actualizar los colaboradores",
+      "description_collaborators": "Algo salió mal al guardar los colaboradores de esta colección. Por favor, inténtalo de nuevo.",
+      "title_transfer": "No pudimos transferir la propiedad",
+      "description_transfer": "Algo salió mal al transferir esta colección. Comprueba quién es el dueño antes de intentarlo de nuevo."
+    },
+    "remove": {
+      "title": "¿Quitar de la venta?",
+      "description": "“{name}” dejará de estar disponible en la Tienda de Decentraland. Puedes volver a ponerlo en venta cuando quieras.",
+      "confirm": "Quitar de la venta",
+      "pending": "Quitando de la venta...",
+      "success_title": "Tu ítem se quitó de la venta",
+      "success_description": "Ya no está publicado en la Tienda de Decentraland. Puedes volver a ponerlo en venta cuando quieras."
+    },
+    "prepare": {
+      "checking": "Comprobando tu publicación…",
+      "unread_title": "No pudimos comprobar esta publicación",
+      "unread_description": "Inténtalo de nuevo en un momento.",
+      "changed_title": "Esta publicación cambió",
+      "changed_description": "Cambió desde que se cargó esta página. Actualiza para ver cómo está ahora.",
+      "refresh": "Actualizar"
+    },
+    "update_price": {
+      "title": "Editar precio",
+      "price_label": "Define el nuevo precio",
+      "available": "{available} / {total} disponibles",
+      "submit": "Actualizar precio",
+      "pending": "Actualizando el precio",
+      "two_signatures": "Se requieren 2 firmas",
+      "step_remove": "Quitar el listado actual",
+      "step_confirm": "Confirmar el nuevo precio",
+      "confirm_removal": "Primero, confirma en tu wallet la eliminación de tu precio actual...",
+      "confirm_new": "¡Casi listo! Confirma tu nuevo precio en tu wallet...",
+      "success_title": "¡Precio actualizado!",
+      "success_description": "Tu ítem ya está disponible en la Tienda con su nuevo precio."
+    },
+    "pending_changes": "Este ítem tiene cambios que aún no fueron aprobados. Los compradores recibirán la última versión aprobada hasta que el comité los apruebe."
+  },
+  "rarity_select": {
+    "units": "{count, plural, one {# u.} other {# u.}}",
+    "with_supply": "{label} ({count, number})"
+  },
+  "add_items_modal": {
+    "title": "{count, plural, one {Detalles del ítem} other {Detalles de los ítems}}",
+    "form_heading": "Detalles del ítem",
+    "processing": "Procesando…",
+    "type": {
+      "wearable": "Wearable",
+      "emote": "Emote",
+      "smart_wearable": "Smart Wearable"
+    },
+    "delete": "Eliminar",
+    "item_name": "Nombre del ítem",
+    "char_count": "{count}/{max}",
+    "item_name_placeholder": "ejemplo",
+    "invalid_name": "El nombre puede tener hasta 32 caracteres y no puede incluir \":\".",
+    "body_shape": "Tipo de cuerpo",
+    "body_shape_option": {
+      "both": "Ambos",
+      "female": "Femenino",
+      "male": "Masculino"
+    },
+    "body_shape_emote_hint": "Los emotes siempre están disponibles para todos los tipos de cuerpo.",
+    "body_shape_smart_hint": "Los smart wearables están disponibles para todos los tipos de cuerpo.",
+    "video": {
+      "label": "Video de vista previa",
+      "field_hint": "Sube un video que muestre la funcionalidad del smart wearable.",
+      "edit": "Editar el video de vista previa",
+      "duration": "{seconds}s",
+      "size": "{size} MB"
+    },
+    "variant_question": "¿Es una variante de tipo de cuerpo de otro ítem?",
+    "yes": "Sí",
+    "no": "No",
+    "select_item": "Selecciona un ítem",
+    "variant_target_label": "{name} - {bodyShape}",
+    "no_variant_targets": "Todavía no hay ítems {bodyShape} en esta colección para vincular. Agrega primero la versión {bodyShape} o responde No.",
+    "category": "Categoría",
+    "select_category": "Elige categoría",
+    "facial_expressions": "Este wearable incluye expresiones faciales",
+    "suggested_category": "Sugerida según tu modelo. Puedes cambiarla si no es correcta.",
+    "rarity": "Rareza",
+    "rarity_tooltip": "La rareza determina cuántas copias de un ítem pueden existir. Cuanto más raro el ítem, menor su cantidad máxima.",
+    "play_mode": "Modo de reproducción",
+    "play_mode_option": {
+      "simple": "Reproducir una vez",
+      "loop": "Reproducir en bucle"
+    },
+    "play_mode_tooltip": {
+      "simple": "Al activarlo, el emote se reproducirá una vez y volverá a la pose por defecto.",
+      "loop": "Al activarlo, el emote se repetirá hasta que el jugador se mueva o active otro emote."
+    },
+    "edit_thumbnail": "Editar miniatura",
+    "metrics": {
+      "triangles": "{count} Triángulos",
+      "materials": "{count, plural, one {# Material} other {# Materiales}}",
+      "textures": "{count, plural, one {# Textura} other {# Texturas}}",
+      "sequences": "{count, plural, one {# secuencia} other {# secuencias}}",
+      "duration": "{count, number} segundos",
+      "frames": "{count} fotogramas",
+      "fps": "{count, number} fps"
+    },
+    "cancel": "Cancelar",
+    "save": "Guardar",
+    "previous": "Anterior",
+    "save_next": "Guardar y seguir",
+    "finish": "Finalizar",
+    "success_toast": "¡{count, plural, one {# ítem se agregó} other {# ítems se agregaron}} a tu colección!",
+    "error": {
+      "title_generic": "No pudimos subir tus ítems",
+      "title_too_big": "Un ítem supera el límite de tamaño",
+      "title_locked": "Esta colección está en revisión",
+      "title_published": "Esta colección ya está publicada",
+      "description_generic": "Algo salió mal al subir tus ítems. Inténtalo de nuevo.",
+      "description_too_big": "Uno de tus ítems supera su límite de tamaño. Reduce sus texturas o su geometría e inténtalo de nuevo.",
+      "description_locked": "No se pueden agregar ítems mientras la colección está en revisión. Tus archivos no se guardaron; podrás agregarlos cuando termine la revisión.",
+      "description_published": "Las colecciones publicadas no admiten ítems nuevos. Tus archivos no se guardaron; crea una nueva colección para agregarlos.",
+      "try_again": "Intentar de nuevo",
+      "got_it": "Entendido",
+      "title_urn_taken": "Una URN ya está en uso",
+      "description_urn_taken": "Otro ítem ya usa una de estas URN. Cambia el \"id\" del wearable.json o el nombre del ítem, o usa Editar en bloque para actualizar el ítem existente.",
+      "title_duplicate_urn": "Algunos ítems comparten una URN",
+      "description_duplicate_urn": "Dos o más ítems de esta carga tienen la misma URN, por el \"id\" del wearable.json o por el mismo nombre. No se subió nada: quita o renombra los duplicados y vuelve a intentarlo."
+    },
+    "leave": {
+      "save_title": "¿Guardar antes de salir?",
+      "save_description": "Si sales sin guardar, perderás los ítems que subiste y los cambios que hiciste.",
+      "discard_title": "¿Descartar tus ítems?",
+      "discard_description": "Si sales ahora, perderás los ítems que subiste y los cambios que hiciste.",
+      "leave_without_saving": "Salir sin guardar",
+      "save_changes": "Guardar cambios",
+      "keep_editing": "Seguir editando",
+      "review_target_first": "Revisa {target} antes de guardar: {variant} es una variante de tipo de cuerpo de ese ítem."
+    },
+    "file_error_label": "Archivo inválido",
+    "file_error": {
+      "wrong_extension": "Este tipo de archivo no es compatible. Usa {extensions}.",
+      "file_too_big": "El archivo es demasiado grande: el tamaño máximo es {size}MB.",
+      "thumbnail_too_big": "La miniatura es demasiado grande: el tamaño máximo es {size}MB.",
+      "size_exceeded": "Este ítem pesa {size} MB y supera el límite de {limit} MB (miniatura incluida). Reduce sus texturas o su geometría.",
+      "missing_model_file": "No encontramos un modelo 3D o una textura dentro de este archivo.",
+      "invalid_zip": "No pudimos leer este archivo ZIP.",
+      "too_many_files": "Este ZIP tiene demasiados archivos — el máximo es {max}.",
+      "zip_too_big": "Este ZIP es demasiado grande: su contenido no puede superar los {size}MB.",
+      "invalid_manifest": "La configuración {fileName} dentro del ZIP es inválida.",
+      "manifest_file_missing": "La configuración del ZIP menciona {fileName}, pero no está en el ZIP.",
+      "orphaned_auxiliary_file": "{fileName} necesita su archivo complementario {expected} en el mismo ZIP.",
+      "unknown_required_permissions": "scene.json declara permisos que no existen: {permissions}.",
+      "duplicated_required_permissions": "scene.json declara el mismo permiso más de una vez.",
+      "allowed_media_hostnames_empty": "scene.json pide ALLOW_MEDIA_HOSTNAMES pero no lista ningún hostname.",
+      "scene_manifest_missing": "Este ZIP incluye código de escena pero no scene.json. Los smart wearables necesitan su scene.json.",
+      "scene_manifest_nested": "Con un wearable.json, scene.json debe estar en la raíz del ZIP, junto a él.",
+      "scene_code_mismatch": "Las carpetas male y female traen versiones distintas de {fileName}. Un smart wearable tiene un solo código, así que ambas copias deben coincidir.",
+      "scene_main_not_code": "scene.json apunta main a {fileName}, pero debe ser el bundle de JavaScript.",
+      "emote_duration_too_long": "Los emotes pueden durar hasta {seconds} segundos.",
+      "emote_with_mesh": "Este emote incluye la malla del avatar. Exporta solo el esqueleto y la animación.",
+      "emote_social_unsupported": "Los emotes sociales no están soportados actualmente.",
+      "emote_animations_out_of_sync": "Las animaciones del avatar y del prop deben tener la misma duración.",
+      "missing_external_resources": "El modelo referencia archivos que no están incluidos: {fileNames}.",
+      "invalid_model_file": "No pudimos cargar este modelo 3D. Revisa el archivo e inténtalo de nuevo.",
+      "preview_timeout": "No pudimos generar la vista previa de este archivo a tiempo. Revisa el modelo o inténtalo de nuevo más tarde.",
+      "preview_unavailable": "La vista previa no funciona en este dispositivo o navegador, así que no pudimos procesar este archivo aquí. Prueba con otro dispositivo o navegador.",
+      "invalid_representation": "Este archivo no puede usarse como variante de tipo de cuerpo de ese ítem.",
+      "representation_category_mismatch": "Este archivo no corresponde a la categoría del ítem. Usa el mismo tipo de archivo que el otro tipo de cuerpo: un modelo 3D, o una textura para ojos, cejas o boca.",
+      "multiple_videos": "El ZIP incluye más de un video. Deja solo el video de vista previa.",
+      "video_too_big": "El video es demasiado grande — el tamaño máximo es {size}MB.",
+      "video_wrong_format": "El video debe ser un archivo MP4.",
+      "invalid_video": "Tu video parece estar dañado o no es válido. Revisa el archivo e inténtalo de nuevo.",
+      "invalid_model_file_type": "El archivo es de otro tipo de ítem. Un wearable solo puede reemplazarse por un wearable y un emote por un emote.",
+      "linked_emote": "Las colecciones vinculadas solo pueden tener wearables, no emotes.",
+      "linked_smart_wearable": "Las colecciones vinculadas no pueden tener smart wearables.",
+      "linked_urn_mismatch": "La URN de wearable.json no pertenece a esta colección.",
+      "linked_mapping_invalid": "El mapeo de wearable.json no es válido. Revisa su tipo y los IDs de token.",
+      "bulk_edit_missing_urn": "Agrega la URN del ítem como \"id\" en wearable.json para actualizarlo.",
+      "bulk_edit_no_match": "Ningún ítem de esta colección tiene la URN de este wearable.json.",
+      "linked_urn_invalid": "El identificador del ítem al final de la URN del wearable.json no es válido: no puede contener espacios, \":\" ni \"|\"."
+    },
+    "mapping_hint": "Qué tokens del contrato vinculado desbloquean este wearable.",
+    "bulk_edit": {
+      "title": "{count, plural, one {Actualizar # ítem} other {Actualizar # ítems}}",
+      "form_heading": "Actualización del ítem",
+      "success_toast": "{count, plural, one {# ítem actualizado} other {# ítems actualizados}}",
+      "target": "Actualiza {name} ({urn})"
+    },
+    "items_error": "No pudimos cargar los ítems de esta colección, que hacen falta para asociar cada archivo con su ítem. Inténtalo de nuevo.",
+    "items_loading": "Los ítems de esta colección todavía se están cargando. Intenta guardar de nuevo en un momento."
+  },
+  "video_modal": {
+    "title": "Video de vista previa",
+    "description": "Sube un video que muestre la funcionalidad del smart wearable.",
+    "loading": "Cargando el video…",
+    "drop_cta": "Arrastra y suelta tu video aquí, o ",
+    "browse": "Buscar archivos",
+    "hint": "{extensions} · hasta {size}MB",
+    "replace": "Reemplazar",
+    "done": "Listo",
+    "cancel": "Cancelar"
+  },
+  "thumbnail_modal": {
+    "title": "Miniatura del ítem",
+    "capture": "Guardar miniatura",
+    "upload_picture": "Subir imagen",
+    "wrong_format": "La miniatura debe ser una imagen PNG.",
+    "too_big": "La miniatura es demasiado grande — el tamaño máximo es {size}MB.",
+    "capture_failed": "No pudimos actualizar la miniatura. Inténtalo de nuevo.",
+    "load_failed": "No pudimos cargar el ítem. Inténtalo de nuevo.",
+    "check_failed": "No pudimos revisar la miniatura. Asegúrate de que sea un PNG cuadrado con fondo transparente."
+  },
+  "item_editor": {
+    "pick_collection": "Elige una colección para empezar a editar sus ítems.",
+    "mobile_hint": "La edición está disponible en escritorio. Aquí puedes previsualizar los ítems.",
+    "read_only": "Este ítem es de solo lectura: solo el dueño y los colaboradores de la colección pueden editarlo.",
+    "read_only_locked": "Este ítem es de solo lectura mientras la colección se está publicando.",
+    "read_only_linked": "Este ítem es de solo lectura: solo los administradores de la colección vinculada pueden editarlo.",
+    "save": "Guardar",
+    "revert": "Descartar",
+    "save_success": "Se guardó “{name}”.",
+    "save_error": "No pudimos guardar el ítem. Inténtalo de nuevo.",
+    "save_error_locked": "La colección se está publicando y no se puede editar ahora.",
+    "image_refresh_skipped": "El cambio de rareza se guardó, pero no se pudo actualizar la imagen del ítem. Vuelve a subir la miniatura para actualizarla.",
+    "preview_error": "No pudimos cargar los archivos de este ítem para la vista previa. Recarga la página para intentarlo de nuevo.",
+    "preview_unsent": "El creador está actualizando este ítem. Lo verás aquí cuando lo envíe a revisión.",
+    "sidebar": {
+      "items": "Ítems",
+      "back": "Volver a la colección",
+      "collapse": "Contraer barra lateral",
+      "expand": "Expandir barra lateral",
+      "add_items": "Agregar ítems",
+      "wearables": "Wearables",
+      "emotes": "Emotes",
+      "empty": "Esta colección aún no tiene ítems.",
+      "dress": "Mostrar {name} en el avatar",
+      "undress": "Quitar {name} del avatar",
+      "no_representation": "Este ítem no tiene versión para el tipo de cuerpo actual. Cambia el tipo de cuerpo para previsualizarlo.",
+      "male_only": "Solo para el tipo de cuerpo masculino",
+      "female_only": "Solo para el tipo de cuerpo femenino",
+      "to_review": "Por revisar ({count})",
+      "rest": "Otros ítems ({count})",
+      "review_tag": {
+        "new": "Nuevo",
+        "changes": "Cambios"
+      },
+      "reviewed": "Revisado"
+    },
+    "picker": {
+      "title": "Colecciones",
+      "back": "Volver a colecciones",
+      "search": "Buscar colecciones",
+      "create": "Nueva colección",
+      "empty": "No se encontraron colecciones.",
+      "error": "No pudimos cargar tus colecciones. Inténtalo de nuevo."
+    },
+    "review": {
+      "title": "Modo de revisión",
+      "back": "Volver a curaduría",
+      "unpublished": "Esta colección todavía no está publicada",
+      "curation_error": "No pudimos cargar el estado de revisión de esta colección.",
+      "retry": "Reintentar",
+      "requested": "Revisión solicitada {time}",
+      "created": "Creada {time}",
+      "approved": "Aprobada {time}",
+      "rejected": "Cambios pedidos {time}",
+      "change_assignee": "Cambiar el curador asignado",
+      "assign_to_me": "Asignármela",
+      "cancel": "Cancelar",
+      "action": {
+        "approve": "Aprobar",
+        "reject": "Pedir cambios",
+        "enable": "Habilitar",
+        "disable": "Deshabilitar",
+        "deploy_missing": "Subir ítems faltantes"
+      },
+      "verdict": {
+        "title": "Avísale al creador",
+        "body": "Explica tu decisión en la publicación de {collection} en el foro para que el creador sepa qué cambiar.",
+        "open_forum": "Abrir publicación en el foro",
+        "done": "Listo"
+      },
+      "reject": {
+        "title": "¿Pedir cambios en {collection}?",
+        "first": "La colección no se podrá mintear. El creador verá que requiere cambios.",
+        "changes": "La colección conserva su versión aprobada. El creador verá que los cambios requieren correcciones.",
+        "confirm": "Pedir cambios",
+        "error": "No pudimos enviar el pedido. Inténtalo de nuevo.",
+        "success": "Se pidieron cambios en {collection}"
+      },
+      "disable": {
+        "title": "¿Deshabilitar {collection}?",
+        "description": "Ya no se podrán mintear ni vender nuevas copias de sus ítems; los ítems que otras personas ya tienen no se ven afectados. Puedes volver a habilitarla más adelante.",
+        "confirm": "Deshabilitar",
+        "error": "No pudimos deshabilitar la colección. Inténtalo de nuevo.",
+        "success": "{collection} fue deshabilitada",
+        "signing": "Confirma en tu wallet para deshabilitar la colección.",
+        "pending": "Deshabilitando colección…"
+      },
+      "validation": {
+        "loading": "Revisando los ítems de la colección…",
+        "pass": "Todos los ítems pasan todas las verificaciones.",
+        "warnings": "Algunos ítems tienen advertencias. Haz clic para verlas.",
+        "errors": "Algunos ítems tienen errores. Haz clic para verlos."
+      },
+      "activity": "Actividad",
+      "creator_replied": "El creador respondió"
+    },
+    "discard": {
+      "title": "¿Descartar tus cambios?",
+      "description": "Tienes cambios sin guardar en este ítem. Si cambias de ítem se perderán.",
+      "stay": "Seguir editando",
+      "confirm": "Descartar"
+    },
+    "scene_boundaries": {
+      "show": "Mostrar límites de la escena",
+      "hide": "Ocultar límites de la escena"
+    },
+    "customizer": {
+      "title": "Avatar",
+      "body_shape": "Tipo de cuerpo",
+      "shape": {
+        "male": "Masculino",
+        "female": "Femenino",
+        "both": "Ambos"
+      },
+      "skin": "Color de piel",
+      "eyes": "Color de ojos",
+      "hair": "Color de cabello",
+      "none": "Ninguno",
+      "randomize": "Aleatorio",
+      "hair_style": "Peinado",
+      "drawer_title": "Personalizar avatar"
+    },
+    "playback": {
+      "stop": "Detener",
+      "select": "Animación",
+      "from_collection": "De la colección",
+      "mute": "Silenciar",
+      "unmute": "Activar sonido",
+      "emote": {
+        "walk": "Caminar",
+        "run": "Correr",
+        "jump": "Saltar",
+        "clap": "Aplaudir",
+        "dab": "Dab",
+        "dance": "Bailar",
+        "fashion": "Moda",
+        "fashion-2": "Moda 2",
+        "fashion-3": "Moda 3",
+        "fashion-4": "Moda 4",
+        "love": "Amor",
+        "money": "Dinero",
+        "fist-pump": "Puño en alto",
+        "head-explode": "Cabeza explosiva",
+        "wave": "Saludar"
+      },
+      "placeholder": "Reproducir emote"
+    },
+    "validation": {
+      "loading": "Revisando el ítem…",
+      "pass": "El ítem pasa todas las verificaciones.",
+      "warnings": "El ítem tiene advertencias. Haz clic para verlas.",
+      "errors": "El ítem tiene errores. Haz clic para verlos.",
+      "idle": "",
+      "modal_title": "Resultados de la validación",
+      "label": {
+        "loading": "Validando",
+        "pass": "Válido",
+        "warnings": "{count, plural, one {# advertencia} other {# advertencias}}",
+        "errors": "{count, plural, one {# problema} other {# problemas}}",
+        "idle": ""
+      },
+      "previewed_item": "Ítem en vista previa",
+      "check_failed": "No pudimos revisar el modelo. Inténtalo de nuevo, o guarda el ítem y vuelve a abrirlo.",
+      "check_crashed": "Esta verificación no pudo ejecutarse en el ítem. Inténtalo de nuevo más tarde."
+    },
+    "details": {
+      "title": "Detalles",
+      "edit_thumbnail": "Editar miniatura",
+      "download": "Descargar ítem",
+      "watch_video": "Ver video de vista previa",
+      "change_file": "Reemplazar modelo",
+      "add_representation": "Agregar modelo {shape}",
+      "download_error": "No pudimos descargar el ítem. Inténtalo de nuevo.",
+      "video_required": "Se necesita un video de vista previa para publicar un smart wearable.",
+      "video_hint": "Un video corto que muestra lo que hace el smart wearable en el mundo."
+    },
+    "basics": {
+      "title": "Básicos",
+      "name": "Nombre",
+      "description": "Descripción",
+      "invalid_description": "Las descripciones pueden tener hasta 64 caracteres y no pueden incluir \":\".",
+      "utility": "Utilidad",
+      "utility_hint": "Una descripción corta de lo que hace este ítem en el mundo, visible para los coleccionistas.",
+      "category": "Categoría",
+      "rarity": "Rareza"
+    },
+    "overrides": {
+      "title": "Elementos ocultos",
+      "body_parts": "Partes del cuerpo ocultas",
+      "body_parts_hint": "Partes del avatar base que este wearable oculta para que no atraviesen el modelo.",
+      "categories": "Categorías de wearables ocultas",
+      "categories_hint": "Otras ranuras de wearables que este ítem oculta al usarse junto a ellas, por ejemplo un casco que oculta el cabello.",
+      "none_available": "No hay nada que ocultar para este ítem.",
+      "none_selected": "Ninguna",
+      "none_hidden": "Nada oculto"
+    },
+    "body_part": {
+      "head": "Cabeza",
+      "hands": "Manos"
+    },
+    "animation": {
+      "title": "Animación"
+    },
+    "spring_bones": {
+      "title": "Huesos elásticos",
+      "body_shape": "Tipo de cuerpo",
+      "counter": "{count} / {max} huesos",
+      "bones": "{count, plural, one {# hueso} other {# huesos}}",
+      "stiffness": "Rigidez",
+      "gravityPower": "Fuerza de gravedad",
+      "gravityDir": "Dirección de gravedad",
+      "drag": "Arrastre",
+      "add": "Agregar cadena de huesos",
+      "remove": "Quitar cadena de huesos",
+      "center": "Hueso central",
+      "center_none": "Ninguno",
+      "center_clear": "Quitar hueso central",
+      "actions": "Acciones de la cadena",
+      "copy_params": "Copiar ajustes",
+      "paste_params": "Pegar ajustes",
+      "warning_title": "A “{name}” le faltan ajustes de huesos elásticos",
+      "warning_description": "Uno de los tipos de cuerpo no tiene huesos elásticos configurados, así que su física faltará en el mundo. ¿Guardar de todos modos?",
+      "warning_back": "Volver",
+      "warning_save": "Guardar de todos modos"
+    },
+    "tags": {
+      "title": "Etiquetas",
+      "placeholder": "Escribe una etiqueta y presiona Enter",
+      "remove": "Quitar etiqueta {tag}",
+      "empty": "Este ítem no tiene etiquetas.",
+      "campaign_hint": "Agrega la etiqueta <hl>{tag}</hl> para participar con este ítem en {name}.",
+      "campaign_add": "Haz clic para agregar"
+    },
+    "options": {
+      "title": "Opciones",
+      "vrm_export": "Permitir exportar a VRM",
+      "vrm_export_hint": "Si está activo, los coleccionistas pueden exportar su avatar con este wearable como archivo VRM para otras plataformas.",
+      "outline": "Compatible con contorno",
+      "outline_hint": "Si está activo, el efecto de contorno del avatar se dibuja alrededor de este wearable.",
+      "vertex_colors": "Colores de vértices",
+      "vertex_colors_hint": "Si está activado, los colores pintados en los vértices del modelo tiñen sus texturas. Desactívalo si el wearable se ve más oscuro aquí que en tu herramienta 3D."
+    },
+    "danger": {
+      "delete": "Eliminar ítem"
+    },
+    "actions": {
+      "label": "Acciones del ítem"
+    },
+    "change_file": {
+      "heading": "Nuevo modelo",
+      "drop_description": "Arrastra y suelta tu archivo aquí, o <browse>explora tu dispositivo</browse>.",
+      "effect": {
+        "replace_all": "Reemplaza el modelo para ambos tipos de cuerpo.",
+        "replace_shape": "Reemplaza solo el modelo {shape}. El otro tipo de cuerpo conserva su modelo actual.",
+        "add_representation": "Agrega un modelo {shape}. El ítem quedará disponible para ambos tipos de cuerpo.",
+        "replace_only_shape": "Reemplaza el modelo {shape}."
+      },
+      "locked_hint": "Esta representación está fijada para este cambio.",
+      "use_thumbnail": "Actualizar la miniatura",
+      "category_hint": "El nuevo archivo no encaja en la categoría actual del ítem. Elige una.",
+      "discard_title": "¿Descartar el nuevo modelo?",
+      "discard_description": "El modelo que cargaste no se aplicará al ítem.",
+      "discard": "Descartar"
+    },
+    "linked_review": {
+      "nothing_pending": "No hay ítems esperando revisión",
+      "reviewed": "Revisados {count}/{threshold} ítems",
+      "review_next": "Revisar siguiente",
+      "approve_blocked": "Abre al menos {threshold} de los ítems pendientes antes de aprobar.",
+      "reject_description": "{count, plural, one {El ítem pendiente se marcará como rechazado; el creador podrá corregirlo y volver a publicarlo} other {Los # ítems pendientes se marcarán como rechazados; el creador podrá corregirlos y volver a publicarlos}}. Cuéntale el motivo en el post del foro.",
+      "disable_third_party": "Deshabilitar tercero",
+      "enable_third_party": "Habilitar tercero",
+      "disable": {
+        "title": "¿Deshabilitar {name}?",
+        "description": "Este tercero y todas sus colecciones dejarán de estar disponibles en Decentraland. Puedes habilitarlo de nuevo más tarde.",
+        "confirm": "Deshabilitar",
+        "error": "No pudimos deshabilitar el tercero. Inténtalo de nuevo.",
+        "success": "{name} fue deshabilitado",
+        "signing": "Confirma en tu wallet para deshabilitar el tercero.",
+        "pending": "Deshabilitando tercero…"
+      },
+      "enable": {
+        "title": "¿Habilitar {name}?",
+        "description": "Este tercero y sus ítems aprobados volverán a estar disponibles en Decentraland.",
+        "confirm": "Habilitar",
+        "error": "No pudimos habilitar el tercero. Inténtalo de nuevo.",
+        "success": "{name} fue habilitado",
+        "signing": "Confirma en tu wallet para habilitar el tercero.",
+        "pending": "Habilitando tercero…"
+      }
+    },
+    "read_only_reviewing": "Este ítem es de solo lectura mientras se ejecuta la revisión automática de la colección.",
+    "curator_request": {
+      "title": "Un curador pidió correcciones"
+    }
+  },
+  "zoom_controls": {
+    "in": "Acercar",
+    "out": "Alejar"
+  },
+  "curation_page": {
+    "title": "Curaduría",
+    "sign_in": "Inicia sesión para revisar colecciones",
+    "search_placeholder": "Buscar por nombre",
+    "filter": {
+      "to_review": "Por revisar",
+      "auto_reviewing": "En revisión automática",
+      "approved": "Aprobadas",
+      "rejected": "Requieren cambios",
+      "disabled": "Deshabilitadas",
+      "all_assignees": "Todos los curadores",
+      "you": "{name} (tú)",
+      "assignee": "Curador asignado",
+      "sort": "Ordenar por",
+      "all_statuses": "Todos los estados",
+      "status": "Estado",
+      "unassigned": "Sin asignar",
+      "review_type": {
+        "all": "Todas",
+        "new": "Nuevas",
+        "updates": "Cambios"
+      }
+    },
+    "sort": {
+      "REQUESTED_AT_DESC": "Más recientes",
+      "REQUESTED_AT_ASC": "Más antiguas",
+      "MOST_RELEVANT": "Más relevantes",
+      "CREATED_AT_DESC": "Colecciones nuevas",
+      "NAME_ASC": "Nombre A-Z",
+      "NAME_DESC": "Nombre Z-A"
+    },
+    "list": {
+      "collection": "Colección",
+      "owner": "Dueño",
+      "date": "Solicitada",
+      "type": "Tipo",
+      "status": "Estado",
+      "assignee": "Curador",
+      "requested": "Revisión solicitada",
+      "created": "Creada",
+      "unassigned": "Sin asignar",
+      "assign_to_me": "Asignármela",
+      "edit_assignee": "Cambiar el curador asignado",
+      "discussion": "Discusión",
+      "forum_post": "Foro",
+      "not_posted": "Sin publicar",
+      "third_party": "Tercero",
+      "creator_replied": "El creador respondió"
+    },
+    "error": {
+      "title": "No pudimos cargar las colecciones",
+      "description": "Revisa tu conexión e inténtalo de nuevo.",
+      "retry": "Reintentar"
+    },
+    "empty": "Todavía no hay colecciones para revisar.",
+    "no_results": "Ninguna colección coincide con estos filtros.",
+    "showing": "Mostrando {range} de {total} {total, plural, one {colección} other {colecciones}}",
+    "type": {
+      "label": "Tipo",
+      "all": "Todos los tipos",
+      "standard": "Estándar",
+      "linked": "Vinculadas"
+    }
+  },
+  "maintenance_page": {
+    "title": "Volvemos enseguida",
+    "description": "Las herramientas de creación de Decentraland están en mantenimiento. No perdiste nada de lo que creaste: vuelve a intentarlo en un rato."
+  },
+  "send_items_modal": {
+    "discard": {
+      "title": "¿Descartar este envío?",
+      "description": "Si sales ahora, los destinatarios y las copias que ingresaste no se conservarán.",
+      "leave": "Descartar",
+      "keep": "Seguir editando"
+    },
+    "title": "Enviar ítems",
+    "step_select": "Seleccionar ítems",
+    "step_confirm": "Confirmar ítems",
+    "transfer": "Envío {n}",
+    "remove_transfer": "Quitar envío",
+    "recipient_placeholder": "Selecciona o pega uno o más ID de usuario de destinatarios",
+    "add_recipient": "Agregar otro destinatario",
+    "clear_recipients": "Quitar todos",
+    "duplicate_recipient": "Este destinatario ya está en este envío.",
+    "items_for_recipient": "Ítems para este destinatario",
+    "available": "{available} / {total} disponibles",
+    "sold_out": "Agotado",
+    "select_item": "Enviar {name}",
+    "decrease": "Menos copias de {name}",
+    "increase": "Más copias de {name}",
+    "copies_of": "Copias de {name}",
+    "add_transfer": "Agregar otro envío",
+    "total": "{count} / {max} ítems",
+    "limit_reached": "Puedes enviar hasta {max} ítems a la vez. Quita algunas copias para continuar.",
+    "paste_added": "{count, plural, one {# destinatario agregado} other {# destinatarios agregados}}.",
+    "paste_skipped": "{count, plural, one {# destinatario agregado} other {# destinatarios agregados}}, {skipped, plural, one {# omitido: inválido o ya agregado} other {# omitidos: inválidos o ya agregados}}.",
+    "paste_cut": "{count, plural, one {# destinatario agregado} other {# destinatarios agregados}}. Puedes enviar hasta {max} ítems a la vez.",
+    "continue": "Continuar",
+    "back": "Atrás",
+    "submit": "Enviar ítems",
+    "confirm_intro": "Estás a punto de enviar {count, plural, one {# ítem} other {# ítems}}. Revisa los destinatarios y las cantidades antes de enviar.",
+    "summary": "{recipients, plural, one {# destinatario} other {# destinatarios}} - {items, plural, one {# ítem} other {# ítems}} - {copies, plural, one {# copia} other {# copias}}",
+    "sending": "Enviando ítems...",
+    "success_title": "¡Ítems enviados!",
+    "success_description": "Tus ítems van en camino a los destinatarios seleccionados."
+  },
+  "manage_roles_modal": {
+    "senders": {
+      "title": "Emisores",
+      "description": "Los emisores pueden enviar copias de los ítems de esta colección a cualquier wallet y ponerlos en venta. Solo tú, como dueño, puedes cambiar esta lista.",
+      "placeholder": "Selecciona o pega el ID de usuario del emisor",
+      "add": "Agregar emisor",
+      "remove": "Quitar emisor",
+      "success_title": "¡Emisores actualizados!",
+      "success_description": "Los cambios sobre quién puede enviar los ítems de esta colección ya están activos."
+    },
+    "collaborators": {
+      "title": "Colaboradores",
+      "description": "Los colaboradores pueden editar los ítems de esta colección y ponerlos en venta, pero no enviar copias. Solo tú, como dueño, puedes cambiar esta lista.",
+      "placeholder": "Selecciona o pega el ID de usuario del colaborador",
+      "add": "Agregar colaborador",
+      "remove": "Quitar colaborador",
+      "success_title": "¡Colaboradores actualizados!",
+      "success_description": "Los cambios sobre quién puede editar esta colección ya están activos."
+    },
+    "duplicate": "Esta dirección ya está en la lista.",
+    "system": "Esta dirección pertenece a la Tienda de Decentraland y no se puede cambiar aquí.",
+    "save": "Guardar cambios",
+    "saving": "Guardando cambios...",
+    "discard": {
+      "title": "¿Descartar tus cambios?",
+      "description": "Si sales ahora, los cambios que hiciste en esta lista no se guardarán.",
+      "leave": "Descartar cambios",
+      "keep": "Seguir editando"
+    }
+  },
+  "transfer_ownership_modal": {
+    "title": "Transferir propiedad",
+    "description": "El nuevo dueño toma el control total de “{name}”: editar sus ítems, publicar cambios, las ventas y las listas de emisores y colaboradores. Si además tienes uno de esos roles, lo conservas.",
+    "step_details": "Detalles",
+    "step_confirm": "Confirmar",
+    "confirm_intro": "Estás a punto de entregar “{name}” a esta wallet. Por favor, asegúrate de que sea la correcta, ya que esto no se puede revertir.",
+    "warning": "Esto no se puede deshacer. Solo el nuevo dueño podría devolverte la colección.",
+    "new_owner": "Nuevo dueño",
+    "placeholder": "Selecciona o pega el ID de usuario del nuevo dueño",
+    "clear": "Quitar nuevo dueño",
+    "self": "Esa es tu propia dirección: esta colección ya es tuya.",
+    "zero": "Esa es la dirección cero: la colección se perdería para siempre.",
+    "system": "Esta dirección pertenece a la Tienda de Decentraland: una colección enviada allí no se puede recuperar.",
+    "contract": "Esa es la dirección del contrato de esta colección: una colección enviada allí no se puede recuperar.",
+    "confirm_label": "Escribe “{name}” para confirmar",
+    "submit": "Transferir propiedad",
+    "saving": "Transfiriendo la propiedad...",
+    "success_title": "¡Propiedad transferida!",
+    "success_description": "“{name}” ahora pertenece a {owner}. Seguirá en tus colecciones solo si eres colaborador o emisor."
+  },
+  "required_permissions": {
+    "title": "Permisos requeridos",
+    "learn_more": "Más información",
+    "none": "Este smart wearable no solicita ningún permiso.",
+    "permission": {
+      "ALLOW_TO_MOVE_PLAYER_INSIDE_SCENE": "Mover al jugador dentro de la escena",
+      "ALLOW_TO_TRIGGER_AVATAR_EMOTE": "Activar emotes del avatar",
+      "ALLOW_MEDIA_HOSTNAMES": "Cargar medios desde hosts permitidos",
+      "USE_WEB3_API": "Usar la API Web3",
+      "USE_FETCH": "Usar fetch",
+      "USE_WEBSOCKET": "Usar websockets",
+      "OPEN_EXTERNAL_LINK": "Abrir enlaces externos"
+    }
+  },
+  "live_preview": {
+    "title": "Blender en vivo",
+    "status": {
+      "connected": "Conectado",
+      "connecting": "Conectando…",
+      "disconnected": "Desconectado",
+      "error": "Error"
+    },
+    "bridge_url": "URL de Blender",
+    "connect": "Conectar",
+    "disconnect": "Desconectar",
+    "refresh": "Actualizar",
+    "updated": "Actualizado {time_ago}",
+    "up_to_date": "Al día · actualizado {time_ago}",
+    "updated_now": "justo ahora",
+    "waiting": "Esperando un export desde Blender.\n Haz clic en Preview Wearable o Preview Emote en el panel Decentraland Tools.",
+    "properties": "Propiedades",
+    "loop": "Repetir",
+    "add_to_collection": "Agregar a una colección",
+    "mobile_hint": "Ajustar y agregar a una colección se hace en la computadora donde corre Blender. Aquí puedes previsualizar el modelo.",
+    "errors": {
+      "unreachable": "No pudimos conectarnos con Blender. Revisa que la vista previa en vivo esté activa y que la URL sea correcta.",
+      "permission_denied": "Tu navegador bloqueó la conexión con Blender. Permite el acceso a la red local para este sitio.",
+      "bridge_response": "Blender respondió con un error. Intenta enviar la vista previa de nuevo.",
+      "invalid_state": "Blender envió algo que no pudimos leer. Actualiza el complemento Decentraland Tools.",
+      "model_fetch": "No pudimos descargar el modelo desde Blender. Intenta enviar la vista previa de nuevo."
+    },
+    "local_network": {
+      "prompt": {
+        "title": "Permite el acceso a la red local",
+        "description": "Tu navegador está pidiendo permiso para conectarse a tu red local. Haz clic en Permitir para que esta página pueda llegar a Blender."
+      },
+      "denied": {
+        "title": "Acceso a la red local bloqueado",
+        "description": "Tu navegador bloqueó el acceso de esta página a tu red local. Para conectarte con Blender:",
+        "step_site_info": "Abre la información del sitio junto a la barra de direcciones",
+        "step_allow": "Permite el acceso a la red local",
+        "step_reload": "Recarga esta página",
+        "reload": "Recargar página",
+        "retry": "Reintentar conexión"
+      }
+    },
+    "sign_in": {
+      "title": "Inicia sesión para continuar",
+      "description": "Inicia sesión para agregar este ítem a una de tus colecciones."
+    },
+    "add": {
+      "title": "Agregar a una colección",
+      "description": "Elige la colección en borrador a la que se agregará el ítem.",
+      "empty": "Todavía no tienes colecciones en borrador. Crea una para continuar.",
+      "new_collection": "Nueva colección",
+      "continue": "Continuar"
+    }
+  },
+  "profile_badge": {
+    "you": "(tú)"
+  },
+  "curation_state": {
+    "to_review": "Por revisar",
+    "auto_reviewing": "Revisión automática",
+    "approved": "Aprobada",
+    "rejected": "Requiere cambios",
+    "disabled": "Deshabilitada"
+  },
+  "review_type": {
+    "new": "Nueva",
+    "updates": "Cambios"
+  },
+  "multi_select": {
+    "summary": "{first} +{count}"
+  },
+  "assign_curator_modal": {
+    "title_self": "Revisar {collection}",
+    "title_edit": "Curador asignado de {collection}",
+    "self_body": "Serás responsable de revisar esta colección. Puedes reasignarla a otro curador más adelante.",
+    "curator": "Curador",
+    "unassign": "Nadie (quitar asignación)",
+    "assigned": "{collection} ahora está asignada a {name}",
+    "unassigned": "{collection} ya no está asignada",
+    "error": "No pudimos guardar la asignación. Inténtalo de nuevo.",
+    "cancel": "Cancelar",
+    "submit_self": "Asignármela",
+    "submit_edit": "Guardar",
+    "take_over_body": "Esta colección está asignada a {assignee}. Puedes curarla igual, pero quedará asignada a ti. Avísale a {assignee}.",
+    "submit_continue": "Asignar y seguir"
+  },
+  "approval_flow": {
+    "title": "Aprobar colección",
+    "cancel": "Cancelar",
+    "loading": "Revisando los ítems de la colección…",
+    "signature_title": "Firma requerida",
+    "columns": {
+      "item": "Ítem",
+      "body_shape": "Tipo de cuerpo",
+      "category": "Categoría",
+      "rarity": "Rareza",
+      "hash": "Hash",
+      "size": "Tamaño",
+      "collection": "Colección",
+      "items": "Ítems"
+    },
+    "item_count": "{count, plural, one {# ítem} other {# ítems}}",
+    "size_kb": "{size}KB",
+    "size_mb": "{size}MB",
+    "size_measuring": "Calculando el tamaño",
+    "size_unknown": "Desconocido",
+    "rescue": {
+      "title": "Aprobar ítems",
+      "body": "{count, plural, one {# ítem debe aprobarse} other {# ítems deben aprobarse}} en el contrato de la colección. Tendrás que confirmar esta acción en tu wallet.",
+      "action": "Confirmar ítems",
+      "signing": "Confirma la solicitud en tu wallet para continuar.",
+      "pending": "{txs, plural, one {Aprobando ítems…} other {Aprobando ítems… ({tx} de {txs})}}"
+    },
+    "deploy": {
+      "title": "Subir archivos",
+      "body": "{count, plural, one {# ítem debe subirse} other {# ítems deben subirse}} para aparecer en Decentraland.",
+      "action": "Subir archivos",
+      "uploading_title": "Subiendo ítems",
+      "uploading_body": "Mantén esta ventana abierta mientras se suben los archivos.",
+      "uploading": "Subiendo archivos…"
+    },
+    "approve": {
+      "title": "Habilitar colección",
+      "body": "Habilita la colección para completar la aprobación y permitir que sus ítems se minteen. Confirma en tu wallet.",
+      "action": "Habilitar colección",
+      "signing": "Confirma en tu wallet para habilitar la colección.",
+      "pending": "Habilitando colección…"
+    },
+    "success": {
+      "title_approve": "¡Colección aprobada!",
+      "title_deploy_missing": "¡Ítems subidos!",
+      "body_approve": "{collection} está aprobada. ¡Gracias por revisarla!",
+      "body_deploy_missing": "Todos los ítems de {collection} están subidos.",
+      "title_enable": "¡Colección habilitada!",
+      "body_enable": "{collection} vuelve a estar disponible con su última versión aprobada."
+    },
+    "error": {
+      "title_approve": "No pudimos aprobar la colección",
+      "title_deploy_missing": "No pudimos subir los ítems",
+      "prepare": "Algo salió mal al preparar la colección para aprobarla. Inténtalo de nuevo más tarde.",
+      "rescue": "Algo salió mal al aprobar los ítems en el contrato de la colección. Inténtalo de nuevo más tarde.",
+      "deploy": "Algo salió mal al subir los ítems. Inténtalo de nuevo más tarde.",
+      "approve": "Algo salió mal al habilitar la colección. Inténtalo de nuevo más tarde.",
+      "details": "Detalles del error",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "retry": "Reintentar",
+      "title_enable": "No pudimos habilitar la colección"
+    },
+    "changed": {
+      "title": "Algunos ítems cambiaron",
+      "description": "El creador guardó cambios en algunos ítems después de que abriste esta colección. Revisa la última versión antes de aprobarla.",
+      "confirm": "Revisar cambios"
+    },
+    "enable_body": "Habilita la colección para que sus ítems se puedan mintear de nuevo, tal como se aprobaron por última vez. Los cambios que el creador no envió a revisión quedan afuera. Confirma en tu wallet.",
+    "note": {
+      "label": "Nota para el creador (opcional)",
+      "placeholder": "Lo que el creador deba saber o corregir más adelante"
+    }
+  },
+  "item_size": {
+    "label": "Tamaño del ítem",
+    "value": "{size} / {limit} MB",
+    "exceeded": "Supera el límite de tamaño (miniatura incluida). Reduce sus texturas o su geometría.",
+    "unknown_warning": "No pudimos comprobar el tamaño de este ítem. Si supera el límite, no podrá aprobarse."
+  },
+  "item_validation": {
+    "checking": "Revisando tus ítems…",
+    "rerun": "Revisar de nuevo",
+    "rerun_label": "Revisar este ítem de nuevo",
+    "rerunning": "Revisando…",
+    "body_shape": {
+      "male": "Masculino",
+      "female": "Femenino"
+    },
+    "row": {
+      "errors_blocking": "Este ítem necesita algunas correcciones antes de publicar.\nHaz clic para ver los detalles.",
+      "errors": "Este ítem tiene algunos problemas que conviene corregir antes de publicar.\nHaz clic para ver los detalles.",
+      "warnings": "Este ítem se puede mejorar.\nHaz clic para ver los detalles."
+    },
+    "issues": {
+      "errors_blocking": {
+        "title": "Algunos ítems necesitan tu atención",
+        "intro": "Encontramos algunos problemas que debes resolver antes de publicar tu colección. Corrígelos e intenta publicar de nuevo.",
+        "intro_push_changes": "Encontramos algunos problemas que debes resolver antes de enviar tu colección a revisión. Corrígelos e inténtalo de nuevo."
+      },
+      "errors": {
+        "title": "Algunos ítems tienen problemas",
+        "intro": "Encontramos algunos problemas que podrían hacer que tus ítems sean rechazados durante la revisión de curaduría. Te recomendamos corregirlos primero, pero aún puedes continuar con la publicación.",
+        "intro_push_changes": "Encontramos algunos problemas que podrían hacer que tus ítems sean rechazados durante la revisión de curaduría. Te recomendamos corregirlos primero, pero aún puedes enviarlos a revisión."
+      },
+      "warnings": {
+        "title": "Algunas cosas para revisar",
+        "intro": "Encontramos algunas sugerencias que podrían ayudarte a mejorar tus ítems. Puedes revisarlas ahora o continuar con la publicación.",
+        "intro_push_changes": "Encontramos algunas sugerencias que podrían ayudarte a mejorar tus ítems. Puedes revisarlas ahora o enviarlos a revisión."
+      },
+      "back": "Volver a la colección",
+      "continue": "Continuar de todos modos"
+    }
+  },
+  "linked_collection": {
+    "third_party": "Tercero",
+    "network": "Red",
+    "contract": "Contrato vinculado",
+    "copy_contract": "Copiar dirección del contrato",
+    "contract_copied": "Dirección del contrato copiada",
+    "networks": {
+      "mainnet": "Ethereum",
+      "matic": "Polygon",
+      "sepolia": "Sepolia",
+      "amoy": "Amoy",
+      "base_mainnet": "Base",
+      "base_sepolia": "Base Sepolia",
+      "monad_mainnet": "Monad",
+      "monad_testnet": "Monad Testnet",
+      "ape_mainnet": "ApeChain",
+      "ape_caldera": "ApeChain Curtis"
+    },
+    "list": {
+      "status": "Estado",
+      "mapping": "Tokens vinculados"
+    },
+    "item_status": {
+      "ready_to_publish": "Listo para publicar",
+      "under_review": "En revisión",
+      "rejected": "Rechazado",
+      "published": "Publicado",
+      "ready_to_push": "Cambios listos para enviar",
+      "pending_mapping": "Falta el mapeo",
+      "pending_migration": "Migración pendiente",
+      "retry": "No se pudo cargar · Reintentar"
+    },
+    "mapping": {
+      "none": "Sin vincular",
+      "any": "Cualquier token",
+      "single": "Token #{id}",
+      "range": "Tokens #{from}–#{to}",
+      "multiple": "Tokens {ids}"
+    },
+    "kind_label": "Tipo de tercero",
+    "kind": {
+      "standard": "Estándar",
+      "programmatic": "Programático"
+    },
+    "filter": {
+      "all": "Todos los ítems",
+      "published": "Publicados",
+      "ready_to_push": "Cambios listos para enviar",
+      "pending_mapping": "Falta el mapeo",
+      "pending_migration": "Migración pendiente",
+      "draft": "Borrador",
+      "under_review": "En revisión"
+    },
+    "migration_banner": "Uno o más ítems de esta colección se publicaron antes de que existiera el mapeo de tokens. Agrega un mapeo a cada uno y publica los cambios.",
+    "publish_action": {
+      "publish": "{count, plural, =0 {Publicar} other {Publicar (#)}}",
+      "push": "{count, plural, =0 {Enviar cambios} other {Enviar cambios (#)}}",
+      "publish_and_push": "{count, plural, =0 {Publicar y enviar cambios} other {Publicar y enviar cambios (#)}}"
+    },
+    "publish_blocker": {
+      "no_selection": "Selecciona los ítems para publicar o enviar.",
+      "under_review": "Esta colección sigue en revisión. Cuando termine podrás publicar más ítems.",
+      "saving_mappings": "Algunos cambios de mapeo aún no se guardaron. Corrígelos o termínalos antes de publicar."
+    },
+    "empty": {
+      "title": "Empieza a agregar ítems a tu colección vinculada",
+      "description": "Suelta tus wearables aquí. No podrás quitar ítems después de publicarlos."
+    },
+    "no_results": {
+      "title": "Ningún ítem coincide con este filtro",
+      "description": "Prueba otro filtro para encontrar lo que buscas."
+    },
+    "selected": "{count, plural, one {# ítem seleccionado} other {# ítems seleccionados}}",
+    "selected_all": "{count, plural, one {Está seleccionado el único ítem publicable} other {Están seleccionados los # ítems publicables}}",
+    "clear_selection": "Limpiar selección",
+    "select_all": "Seleccionar todos los ítems publicables de esta página",
+    "select_across": "Seleccionar los {total} ítems",
+    "select_all_error": "No pudimos seleccionar todos los ítems. Inténtalo de nuevo.",
+    "select_item": "Seleccionar {name}",
+    "urn_saved": "URN actualizada",
+    "urn_error": "No pudimos actualizar la URN. Puede que ya esté en uso o que el ítem esté publicado.",
+    "mapping_error": "No pudimos guardar el mapeo de {name}. Inténtalo de nuevo.",
+    "actions": {
+      "edit_urn": "Editar URN",
+      "edit_in_bulk": "Editar en bloque",
+      "edit_contract": "Cambiar contrato vinculado"
+    },
+    "item_actions": {
+      "edit_urn": "Editar URN"
+    },
+    "load_error": {
+      "title": "No pudimos cargar los ítems",
+      "description": "Revisa tu conexión e inténtalo de nuevo.",
+      "retry": "Reintentar"
+    },
+    "mapping_retry": "No se guardó · Reintentar",
+    "mapping_for": "Mapeo de tokens de {name}",
+    "mapping_retry_for": "Reintentar guardar el mapeo de tokens de {name}"
+  },
+  "success_modal": {
+    "done": "Listo"
+  },
+  "preview_collection_button": {
+    "label": "Ver en el mundo"
+  },
+  "collection_discount": {
+    "create": "Crear descuentos",
+    "cancel": "Cancelar",
+    "confirm_in_wallet": "Confirma en tu wallet...",
+    "saving": "Creando tu descuento…",
+    "success": {
+      "title": "Tu descuento está activo",
+      "description": "Los compradores ya ven el precio rebajado en la Tienda. Puedes terminarlo cuando quieras desde esta página.",
+      "description_social": "Los compradores ya ven el precio rebajado en la Tienda hasta la fecha que elegiste."
+    },
+    "error": {
+      "title": "No pudimos crear tu descuento",
+      "description": "Algo salió mal al guardarlo. No se cobró nada; inténtalo de nuevo.",
+      "try_again": "Intentar de nuevo"
+    },
+    "list_label": "Descuentos",
+    "chip": {
+      "ends": "Termina el {date}",
+      "starts": "Empieza el {date}",
+      "uses": "{used} de {total} usados",
+      "others": "{count, plural, one {También en # colección más} other {También en # colecciones más}}",
+      "ending": "Terminando…"
+    },
+    "end": {
+      "action": "Terminar",
+      "title": "¿Terminar este descuento?",
+      "description": "Tus ítems vuelven a su precio normal. Terminar el descuento del {pct}% es una transacción en Polygon desde tu wallet, así que necesita un poco de POL para el gas.",
+      "confirm": "Terminar descuento",
+      "pending": "Terminando tu descuento…",
+      "success_title": "Descuento terminado",
+      "success_description": "Tus ítems volvieron a su precio normal. Puede tardar un minuto en verse en la Tienda.",
+      "error_title": "No pudimos terminar tu descuento",
+      "error_description": "La transacción no se completó. Revisa que tu wallet tenga POL en Polygon e inténtalo de nuevo.",
+      "description_multi": "Este descuento del {pct}% también cubre {others, plural, one {# colección más} other {# colecciones más}}, y terminarlo lo termina también ahí. Terminarlo es una transacción en Polygon desde tu wallet, así que necesita un poco de POL para el gas.",
+      "got_it": "Entendido",
+      "slow_title": "Seguimos terminando tu descuento",
+      "slow_description": "Tu transacción se envió, pero está tardando más de lo normal. Todavía puede completarse: vuelve a revisar en unos minutos. No la envíes de nuevo o pagarás el gas dos veces.",
+      "error_description_wallet": "Tu wallet está en otra cuenta o red. Cámbiala a la cuenta con la que iniciaste sesión, en Polygon, e inténtalo de nuevo.",
+      "in_flight": "Una solicitud anterior para terminar este descuento sigue en curso. Esto se actualiza en cuanto termine."
+    },
+    "unconfirmed": {
+      "title": "No pudimos confirmar que tu descuento se guardó",
+      "description": "Puede que ya esté activo. Vuelve a revisar para guardar el descuento que ya firmaste: no te pedirá una nueva firma ni creará un segundo descuento.",
+      "check": "Volver a revisar",
+      "terms": "Firmado: {pct}% de descuento hasta el {date}.",
+      "discard": "Firmar uno nuevo de todos modos.",
+      "discard_hint": "Esto no lo cancela: si se guardó, sigue activo y el nuevo se superpone. Aparecería en los descuentos de esta colección, donde puedes terminarlo.",
+      "discard_hint_social": "Esto no lo cancela: si se guardó, sigue activo hasta su fecha de fin y el nuevo se superpone. Las cuentas con inicio de sesión social no pueden terminar un descuento antes."
+    },
+    "close": "Cerrar",
+    "in_flight": "Una solicitud anterior para esta colección sigue en curso. Esto se actualiza en cuanto termine."
+  },
+  "creator_sale": {
+    "request_open": "Tu solicitud sigue abierta en tu wallet. Confírmala o recházala allí para cambiar los términos.",
+    "back": "Atrás",
+    "blocked_title": "Los descuentos necesitan precios en Créditos",
+    "blocked_body": "Nada de lo publicado en esta colección puede tener descuento todavía. Pasa {count, plural, one {la publicación} other {esas publicaciones}} a un precio en <c>Créditos</c> y el descuento va a quedar listo.",
+    "blocked_dismiss": "Entendido",
+    "cancel": "Cancelar",
+    "cap_hint": "Opcional. Déjalo vacío para rebajar {count, plural, one {tu # copia publicada} other {las # copias publicadas}}.",
+    "cap_label": "Copias al precio rebajado",
+    "cap_placeholder": "Sin límite",
+    "collection_listed": "{count, plural, one {# ítem publicado} other {# ítems publicados}}",
+    "continue": "Continuar",
+    "custom_pct": "Otro",
+    "discount": "Descuento",
+    "done": "Listo",
+    "duration_days": "{count, plural, one {# día} other {# días}}",
+    "duration_hours": "{count, plural, one {# hora} other {# horas}}",
+    "error_collections": "Elige al menos una colección.",
+    "error_duration": "Una oferta puede durar hasta {days} días.",
+    "error_generic": "No pudimos iniciar tu descuento. Inténtalo de nuevo.",
+    "error_pct": "Elige un descuento entre {min}% y {max}%.",
+    "error_start_passed": "La fecha de inicio ya pasó. Vuelve y elige las fechas de nuevo.",
+    "error_uses": "Introduce un número entero de unidades, al menos 1.",
+    "error_window": "La oferta tiene que terminar después de empezar.",
+    "off_pct": "{pct}% de descuento",
+    "pct_label": "Porcentaje de descuento",
+    "pct_tag": "-{pct}%",
+    "preview_count": "{count, plural, one {# ítem} other {# ítems}}",
+    "preview_next": "Ítems siguientes",
+    "preview_prev": "Ítems anteriores",
+    "preview_rounding": "Como los Créditos son números enteros, los precios con descuento se redondean y pueden no coincidir exactamente con el porcentaje de descuento.",
+    "preview_title": "Lo que ven los compradores",
+    "review_cap": "<b>{count, plural, one {Hasta # copia} other {Hasta # copias}}</b> se pueden vender al precio rebajado.",
+    "review_classic": "{count, plural, one {# ítem todavía usa precios clásicos} other {# ítems todavía usan precios clásicos}}",
+    "review_classic_hint": "Estos precios todavía no pueden tener descuento. Cámbialos a <c>Créditos</c> y el próximo descuento los va a incluir.",
+    "review_classic_tag": "Precio clásico",
+    "review_classic_why": "Este precio todavía no puede tener descuento. Cámbialo a un precio fijo en Créditos desde su precio en la lista de ítems de esta colección.",
+    "review_ends": "Termina",
+    "review_no_cap": "<b>{count, plural, one {# copia} other {# copias}}</b> al precio rebajado.",
+    "review_not_listed": "No está en venta",
+    "review_on_sale": "{count, plural, one {# ítem recibe el descuento} other {# ítems reciben el descuento}}",
+    "review_starts": "Empieza",
+    "review_starts_now": "Ahora",
+    "step_setup": "Configurar descuento",
+    "step_review": "Revisar descuento",
+    "review_untouched": "{count, plural, one {# ítem no está en venta y queda igual} other {# ítems no están en venta y quedan igual}}",
+    "starts_on": "Empieza el {date}",
+    "submit": "Iniciar descuento",
+    "submit_scheduled": "Programar descuento",
+    "subtitle": "Elige un descuento y cuánto dura. Tus ítems publicados mostrarán el precio rebajado hasta que termine y después volverán automáticamente a su precio normal.",
+    "success_body": "{count, plural, one {# colección} other {# colecciones}} con {pct}% de descuento",
+    "success_ends": "Termina en",
+    "success_scheduled_title": "Tu descuento quedó programado",
+    "success_starts": "Empieza el {date}",
+    "success_title": "¡Tu descuento ya está activo!",
+    "title": "Crea un descuento",
+    "toast_live": "¡Tu descuento ya está activo!",
+    "toast_scheduled": "Tu descuento quedó programado.",
+    "view_store": "Ver tu tienda",
+    "when": "Cuándo corre",
+    "when_now": "{duration}, desde ahora",
+    "when_range": "{from} – {to}",
+    "range_period": "Período",
+    "range_presets": "Rangos rápidos",
+    "range_apply": "Aplicar",
+    "range_cancel": "Cancelar",
+    "range_pick_end": "{from} – elige el último día",
+    "range_pick_start": "Elige el primer día",
+    "social_note": "Como iniciaste sesión con una cuenta social, no podrás terminar este descuento antes: dura hasta su fecha de fin.",
+    "unit_days": "d",
+    "unit_hours": "h",
+    "unit_minutes": "m",
+    "unit_seconds": "s",
+    "when_aria": "{label}: {value}"
+  },
+  "create_linked_collection_modal": {
+    "title": "Nueva colección vinculada",
+    "heading": "Vincula una colección NFT",
+    "subtitle": "Los wearables de esta colección se desbloquean con los tokens de un contrato NFT externo.",
+    "learn_more": "Más información",
+    "name_placeholder": "p. ej. Bored Hats",
+    "network": "Red",
+    "network_placeholder": "Elige la red del contrato NFT",
+    "contract": "Dirección del smart contract",
+    "contract_hint": "El contrato ERC-721 o ERC-1155 cuyos tokens desbloquean los wearables. Una colección por contrato.",
+    "error_not_nft": "Este contrato no es un token ERC-721 ni ERC-1155. Revisa la red y la dirección.",
+    "error_contract_check": "No pudimos verificar este contrato. Revisa la red y la dirección e inténtalo de nuevo.",
+    "error_contract_in_use": "Este contrato ya está vinculado a otra colección. Solo se puede vincular una colección por contrato.",
+    "error_generic": "No pudimos crear tu colección vinculada. Inténtalo de nuevo.",
+    "submit": "Crear",
+    "contract_placeholder": "Dirección del contrato 0x…"
+  },
+  "edit_contract_modal": {
+    "title": "Cambiar contrato vinculado",
+    "heading": "Vincular otro contrato NFT",
+    "subtitle": "Úsalo cuando el contrato NFT se volvió a desplegar. Los ítems mapeados conservan sus token ids bajo el nuevo contrato y vuelven a pasar por revisión.",
+    "submit": "Cambiar contrato",
+    "running": {
+      "working": "Actualizando el contrato vinculado…"
+    },
+    "success": {
+      "title": "Contrato cambiado",
+      "body": "{count, plural, =0 {La colección ahora vincula el nuevo contrato. Ningún ítem tenía mapping que mover, así que no hay nada que enviar.} one {1 ítem ahora apunta al nuevo contrato y está listo para enviar a revisión. Se verá en el mundo cuando lo aprueben.} other {# ítems ahora apuntan al nuevo contrato y están listos para enviar a revisión. Se verán en el mundo cuando los aprueben.}}"
+    },
+    "error": {
+      "title": "No pudimos cambiar el contrato",
+      "body": "Lo que ya se completó no se pierde. Intenta de nuevo para terminar el cambio."
+    }
+  },
+  "edit_urn_modal": {
+    "title": {
+      "collection": "Editar URN de la colección",
+      "item": "Editar URN del ítem"
+    },
+    "heading": {
+      "collection": "Elige el identificador de la colección",
+      "item": "Elige el identificador del ítem"
+    },
+    "subtitle": {
+      "collection": "La última parte de la URN de la colección. No se puede cambiar una vez publicado un ítem.",
+      "item": "La última parte de la URN del ítem. No se puede cambiar una vez publicado."
+    },
+    "label": "Identificador",
+    "error_invalid": "Los identificadores no pueden tener espacios, \":\" ni \"|\".",
+    "submit": "Guardar"
+  },
+  "mapping_editor": {
+    "label": "Vinculado a",
+    "type": {
+      "any": "Todos los NFTs",
+      "single": "Uno",
+      "multiple": "Varios",
+      "range": "Rango"
+    },
+    "single_placeholder": "ID de token, p. ej. 123456",
+    "multiple_placeholder": "IDs de token separados por comas, p. ej. 1, 2, 3",
+    "from": "Desde",
+    "to": "Hasta",
+    "invalid": "Ingresa IDs de token válidos: solo dígitos, sin repetir y un rango de menor a mayor.",
+    "help": {
+      "title": "Vincula NFTs a este wearable",
+      "any": "todos los tokens de la colección NFT.",
+      "single": "un ID de token específico, p. ej. 123456.",
+      "multiple": "varios IDs de token separados por comas, p. ej. 123456, 123457.",
+      "range": "todos los IDs de token entre dos números, p. ej. 1 a 1000."
+    }
+  },
+  "publish_linked_modal": {
+    "title": "Publicar ítems vinculados",
+    "items_step": {
+      "title": "Confirma los ítems a enviar",
+      "description": "Una vez publicados, los ítems no se pueden quitar de la colección. El nombre, la descripción, la categoría y el mapeo siguen siendo editables: los cambios vuelven a revisión.",
+      "columns": {
+        "item": "{count, plural, one {# ítem a publicar} other {# ítems a publicar}}",
+        "changed": "{count, plural, one {# ítem modificado} other {# ítems modificados}}",
+        "linked_to": "Vinculado a"
+      },
+      "checkbox": "Entiendo que una vez publicados no podré quitar estos ítems de la colección.",
+      "sign": "Firmar y continuar",
+      "sign_error": "La wallet no firmó la solicitud. Inténtalo de nuevo cuando estés listo."
+    },
+    "kind_step": {
+      "title": "Elige cómo publicar",
+      "description": "Esta elección aplica a todas las colecciones de este tercero y no se puede cambiar después.",
+      "standard_description": "Wearables hechos a mano. Pagas una tarifa por cada wearable que publiques.",
+      "programmatic_description": "Wearables generados en masa. Pagas una única tarifa por toda la colección y publicas todos los wearables que necesites.",
+      "standard_price": "{price} por wearable",
+      "programmatic_price": "{price} una sola vez ({slots} cupos incluidos)",
+      "confirm": "Continuar"
+    },
+    "payment_step": {
+      "title": "Confirmar y pagar",
+      "description": "Estás por enviar a revisión {count, plural, =0 {ningún ítem nuevo} one {# ítem} other {# ítems}} de “{name}”{pushed, plural, =0 {} one { y enviar # ítem modificado} other { y enviar # ítems modificados}}.",
+      "columns": {
+        "slots": "Cupos a comprar"
+      },
+      "free": "Sin costo",
+      "standard_note": "Cada ítem nuevo necesita un cupo de {price}. Todavía tienes {available, plural, one {# cupo libre} other {# cupos libres}}.",
+      "programmatic_first": "Los terceros programáticos compran {slots} cupos de una vez y luego publican sin costo.",
+      "programmatic_published": "Tu tercero programático ya pagó su tarifa: estos ítems se publican sin costo.",
+      "price_error": "No pudimos cargar la tarifa de publicación.",
+      "checkbox": "Garantizo que los ítems enviados cumplen plenamente los <terms>Términos de uso</terms> y la <policy>Política de contenido</policy>, que tengo los derechos de propiedad intelectual para crear wearables basados en esta colección NFT, y reconozco que la DAO puede rechazar su aprobación y que la tarifa no se reembolsará si se rechazan.",
+      "submit": "Publicar y pagar",
+      "submit_free": "Publicar",
+      "resuming": "Ya enviaste un pago anterior. Primero lo confirmaremos y solo cobraremos los cupos que aún falten.",
+      "submit_resume": "Terminar publicación",
+      "fee_changed": "La tarifa cambió porque cambiaron los cupos libres de tu tercero. Revísala y vuelve a enviar."
+    },
+    "running": {
+      "title": "Publicando tus ítems",
+      "tos": "Registrando tu aceptación de los términos…",
+      "kind": "Guardando cómo publicas…",
+      "allowance": "Confirma la aprobación de MANA en tu wallet…",
+      "register": "Confirma el registro en tu wallet…",
+      "buy_slots": "Confirma la compra de cupos en tu wallet…",
+      "wait_tx": "Esperando que se confirme la transacción…",
+      "delete_virtual": "Esperando que la red indexe tu tercero…",
+      "publish": "Enviando tus ítems a revisión…",
+      "push": "Enviando tus cambios a revisión…",
+      "check": "Revisando tus ítems…",
+      "phase": {
+        "prepare": "Preparar",
+        "pay": "Pagar",
+        "submit": "Enviar"
+      }
+    },
+    "error": {
+      "title": "No pudimos publicar tus ítems",
+      "rejected": "Se canceló la solicitud en tu wallet. No se envió nada.",
+      "reverted": "La transacción falló o se canceló, y no se cobró nada. Inténtalo de nuevo.",
+      "insufficient_slots": "Tu tercero tiene menos cupos que los ítems seleccionados. Inténtalo de nuevo para comprar los que faltan.",
+      "pending_review": "Hay ítems de esta colección en revisión. Espera a que termine antes de publicar más.",
+      "tos_failed": "No pudimos registrar tu aceptación de los términos. Revisa tu correo y vuelve a intentarlo.",
+      "generic": "Algo salió mal al publicar tus ítems. Inténtalo de nuevo.",
+      "payment_pending": "Tu pago aún no se confirmó. Vuelve a intentarlo en unos minutos: lo retomaremos sin volver a cobrarte.",
+      "fee_changed": "La tarifa subió desde que la confirmaste, así que no se cobró nada. Vuelve a intentarlo para revisar la nueva tarifa.",
+      "push_failed": "Algunos cambios no se pudieron enviar a revisión. Lo que publicaste se envió correctamente. Inténtalo de nuevo para reenviar el resto.",
+      "forget_payment": "Olvidar este pago",
+      "forget_payment_note": "Solo si lo cancelaste en tu wallet: si igual se confirma, pagarías esos cupos dos veces."
+    }
+  },
+  "push_linked_modal": {
+    "title": "Enviar cambios",
+    "description": "{count, plural, one {# ítem cambió} other {# ítems cambiaron}} desde la última aprobación del equipo de curaduría. Para que los cambios se vean en el mundo, deben revisarse y aprobarse de nuevo. ¿Quieres enviarlos a revisión?",
+    "terms": {
+      "title": "Confirma tus datos",
+      "description": "Te escribiremos por correo electrónico sobre la revisión de tus cambios.",
+      "checkbox": "Garantizo que los ítems modificados cumplen plenamente los <terms>Términos de uso</terms> y la <policy>Política de contenido</policy>, que tengo los derechos de propiedad intelectual para crear wearables basados en esta colección NFT, y reconozco que la DAO puede rechazar la aprobación de los cambios."
+    },
+    "submit": "Enviar a revisión",
+    "running": {
+      "heading": "Enviando tus cambios",
+      "description": "Cada ítem abre una nueva solicitud de revisión.",
+      "label": "Ítems enviados…"
+    },
+    "success": "{count, plural, one {# ítem enviado} other {# ítems enviados}} a revisión",
+    "partial": "{count, plural, one {No se pudo enviar # ítem} other {No se pudieron enviar # ítems}} a revisión. Vuelve a intentarlo con esos.",
+    "error": "No pudimos enviar tus cambios. Inténtalo de nuevo."
+  },
+  "linked_approval_flow": {
+    "root": {
+      "title": "Aprobar ítems",
+      "body": "Aprobar registra en la blockchain la huella de cada ítem revisado y consume {slots, plural, =0 {el cheque del creador} one {# cupo del creador} other {# cupos del creador}}. {count, plural, one {Hay # ítem esperando} other {Hay # ítems esperando}}.",
+      "action": "Aprobar en la blockchain",
+      "signing": "Confirma la aprobación en tu wallet.",
+      "pending": "Esperando que se confirme la aprobación…",
+      "reenables": "Este tercero está deshabilitado. Aprobar estos ítems lo habilita, junto con todas sus colecciones."
+    },
+    "deploy": {
+      "title": "Subir archivos",
+      "body": "Sube {count, plural, one {el ítem aprobado} other {los # ítems aprobados}} a los servidores de contenido para que {count, plural, one {aparezca} other {aparezcan}} en Decentraland.",
+      "action": "Subir"
+    },
+    "columns": {
+      "urn": "Identificador"
+    },
+    "more_items": "Y {count, plural, one {# ítem más} other {# ítems más}}",
+    "success": {
+      "title": "¡Ítems aprobados!",
+      "body": "Los ítems revisados de {collection} ya están disponibles en Decentraland."
+    },
+    "error": {
+      "prepare": "No pudimos preparar la aprobación. Revisa que la colección tenga ítems esperando revisión e inténtalo de nuevo.",
+      "root": "No se pudo registrar la aprobación en la blockchain. No se subió nada; inténtalo de nuevo.",
+      "deploy": "Algunos ítems no se pudieron subir o aprobar. Inténtalo de nuevo para reintentar los que fallaron."
+    },
+    "changed": "Los ítems pendientes cambiaron desde que los abriste: se agregaron o editaron ítems. Revísalos de nuevo antes de aprobar.",
+    "failed_items": "Ítems que no se pudieron completar",
+    "stage": {
+      "build": "su contenido cambió o no se pudo preparar",
+      "deploy": "falló la subida a los servidores de contenido",
+      "curation": "se subió, pero no se pudo marcar como aprobado",
+      "changed": "el creador lo editó durante la aprobación, así que se le devolvió para que lo envíe de nuevo"
+    },
+    "unsubmitted": "El creador guardó cambios en ítems después de enviarlos y no envió esos cambios a revisión. Debe volver a enviarlos antes de que estos ítems se puedan aprobar.",
+    "has_video": {
+      "title": "Estos ítems aún no se pueden aprobar",
+      "description": "{items} incluyen un video de vista previa, que los servidores de contenido no aceptan en ítems vinculados. No se registró nada en la blockchain. El creador debe volver a subirlos sin el video."
+    }
+  },
+  "review_flow": {
+    "notice": {
+      "automated_reviewing": "Estamos revisando tu colección automáticamente. Suele tardar unos minutos.",
+      "awaiting_curator": "La revisión automática pasó. Tu colección ahora espera la revisión de un curador.",
+      "human_review": "Un curador revisará tu colección.",
+      "needs_curator": "No se pudo hacer la revisión automática de tu colección. Ahora espera la revisión de un curador.",
+      "appealed": "Pediste una revisión humana. Un curador revisará tu colección.",
+      "rejected_by_validator": "La revisión automática encontró problemas en tus ítems. Corrígelos y revisa de nuevo, o pide que un curador revise tu colección.",
+      "rejected_by_curator": "Un curador pidió cambios en tu colección. Actualiza tus ítems y luego pide la revisión de nuevo.",
+      "curator_comments": "{count, plural, one {Un curador te dejó un comentario} other {Un curador te dejó # comentarios}}"
+    },
+    "reviewing": {
+      "title": "Revisando la colección",
+      "description": "Una revisión automática está comprobando tu colección. En unos 5 minutos sabrás si está lista para un curador o si necesita cambios."
+    },
+    "attempts": "Revisiones automáticas: {used} de {max} usadas hoy",
+    "attempts_tooltip": "Puedes hacer hasta {max} revisiones automáticas por día. Cuando llegues al límite, puedes pedir la revisión de un curador o esperar al día siguiente (00:00 UTC) para intentarlo de nuevo.",
+    "attempts_info": "Cómo funciona el límite diario",
+    "issues": {
+      "title": "Algunos ítems necesitan tu atención",
+      "intro": "Encontramos algunos problemas que hay que resolver antes de que tu colección pase a un curador. Corrígelos y revisa de nuevo, o pide una revisión de un curador si crees que se marcaron por error.",
+      "request": "Pedir revisión de un curador",
+      "back": "Volver a la colección",
+      "see": "Ver comentarios"
+    },
+    "request": {
+      "title": "¿Pedir una revisión de un curador?",
+      "description": "Si crees que los problemas detectados no son correctos, puedes pedir una revisión a un curador de Decentraland. Las revisiones de curadores llevan más tiempo. Te avisaremos cuando la revisión termine.",
+      "cancel": "Cancelar",
+      "confirm": "Pedir revisión",
+      "note": "Mensaje para el curador (opcional)",
+      "note_placeholder": "Cuenta por qué crees que los problemas no aplican"
+    },
+    "sent": {
+      "title": "¡Colección enviada a revisión!",
+      "description": "Enviamos tu colección a un curador de Decentraland para su revisión. Las revisiones de curadores llevan más tiempo. Te avisaremos cuando termine, tanto si tu colección se aprueba como si necesita cambios."
+    },
+    "limit": {
+      "title": "Alcanzaste el límite diario de revisiones automáticas",
+      "description": "Alcanzaste el límite de {max} revisiones automáticas por día. Puedes pedir una revisión manual a un curador de Decentraland, que puede tardar un poco más, o intentarlo de nuevo en {time}, cuando se restablezcan tus revisiones.",
+      "description_wait": "Alcanzaste el límite de {max} revisiones automáticas por día. Vuelve a intentarlo en {time}, cuando se reinicien tus revisiones.",
+      "reset_hours": "{count, plural, one {# hora} other {# horas}}",
+      "reset_minutes": "{count, plural, one {# minuto} other {# minutos}}",
+      "not_now": "Ahora no",
+      "request": "Pedir revisión de un curador"
+    },
+    "additional": {
+      "title": "Tu colección necesita una revisión adicional",
+      "description": "Parte del contenido de tu colección requiere una mirada más detallada. La enviamos a un curador de Decentraland para su revisión. Las revisiones de curadores llevan más tiempo. Te avisaremos cuando se apruebe o si hace falta algún cambio."
+    },
+    "validate_again": "Revisar de nuevo",
+    "no_changes": "No hubo cambios desde la última revisión automática. Actualiza tus ítems para revisar de nuevo.",
+    "request_review": "Pedir revisión de un curador",
+    "running": "Ya hay una revisión en curso. Inténtalo cuando termine.",
+    "nothing_to_validate": "No hay nada nuevo para revisar automáticamente. Edita un ítem y publica tus cambios, o pide una revisión de un curador.",
+    "busy": "La colección se está actualizando. Inténtalo de nuevo en un momento.",
+    "appeal_open": "Ya se pidió una revisión de un curador para esta colección.",
+    "appeal_error": "No pudimos enviar tu solicitud. Inténtalo de nuevo.",
+    "validation_started": "Comenzó la revisión automática. Actualizaremos esta página cuando termine.",
+    "validation_error": "No pudimos iniciar la revisión automática. Inténtalo de nuevo.",
+    "view_comments": "{count, plural, one {Ver comentario} other {Ver comentarios}}",
+    "curator_replied": "Comentario del curador"
+  },
+  "review_stage_hint": {
+    "rejected_by_validator": "Cambios pedidos por la revisión automática.",
+    "rejected_by_curator": "Cambios pedidos por un curador."
+  },
+  "reject_reason": {
+    "clipping": "Problemas de clipping",
+    "thumbnail": "Problemas con la miniatura",
+    "category_hides": "Categoría u ocultamiento incorrectos",
+    "rigging": "Problema de rigging o skin weights",
+    "triangle_count": "Límite de triángulos superado",
+    "emote": "Problemas del emote",
+    "file_size": "Tamaño de archivo superado",
+    "textures_materials": "Límites de texturas o materiales superados",
+    "reversed_faces": "Problemas de caras u orden de dibujado",
+    "smart_wearable_files": "Archivos de smart wearable no válidos",
+    "content_policy_ip": "Problemas de política de contenido",
+    "other": "Otro"
+  },
+  "findings": {
+    "measured": "Medido: {measured}",
+    "limit": "Límite: {limit}",
+    "fix": "Cómo corregirlo",
+    "docs": "Más información",
+    "severity": {
+      "error": "Error",
+      "warning": "Advertencia"
+    },
+    "item_passed": "Superado",
+    "item_failed": "Falló",
+    "item_unchecked": "Sin revisar",
+    "unknown_item": "Ítem {id}",
+    "visual_summary": "Revisión visual",
+    "item_unsupported": "No se puede revisar automáticamente",
+    "item_error": "La revisión automática no pudo comprobarlo: {error}",
+    "body_shape": {
+      "male": "Masculino",
+      "female": "Femenino"
+    }
+  },
+  "reject_curation_modal": {
+    "title": "Pedir cambios",
+    "heading": "Selecciona los motivos",
+    "reasons": "Motivos",
+    "reasons_placeholder": "Selecciona uno o más motivos",
+    "reasons_selected": "{count} seleccionados",
+    "remove_reason": "Quitar {reason}",
+    "message": "Detalles (opcional)",
+    "message_placeholder": "Dile al creador qué debe corregir. Lo verá, así que sé específico.",
+    "cancel": "Cancelar",
+    "confirm": "Pedir cambios",
+    "error": "No pudimos enviar el pedido. Inténtalo de nuevo.",
+    "success": "Se pidieron cambios en {collection}"
+  },
+  "automated_verdict": {
+    "title": "Revisión automática",
+    "banner_passed": "Superada",
+    "banner_issues": "Problemas en {failed} de {total, plural, one {# ítem} other {# ítems}}",
+    "unchecked_group": "Sin revisar ({count})",
+    "passed_group": "Superados ({count})",
+    "errors": "{count, plural, one {# error} other {# errores}}",
+    "warnings": "{count, plural, one {# advertencia} other {# advertencias}}",
+    "measured_of_limit": "{measured} / límite {limit}",
+    "button_passed": "Revisión automática superada. Haz clic para ver los detalles.",
+    "button": "Revisión automática",
+    "status_passed": "Revisión automática superada",
+    "status_rejected": "La revisión automática encontró problemas",
+    "status_unsupported": "Algunos ítems no se pueden revisar automáticamente",
+    "reason_requested": "El creador pidió la revisión de un curador",
+    "button_unsupported": "Algunos ítems no se pueden revisar automáticamente. Haz clic para ver los detalles.",
+    "button_running": "Revisión automática en curso…",
+    "button_rejected": "La revisión automática encontró problemas. Haz clic para ver los detalles."
+  },
+  "activity_modal": {
+    "title": "Actividad",
+    "empty": "Todavía no hay actividad registrada.",
+    "unavailable": "Esta colección todavía no tiene línea de actividad.",
+    "error": "No pudimos cargar la actividad de esta colección.",
+    "retry": "Intentar de nuevo",
+    "load_more": "Cargar más",
+    "actor": {
+      "system": "Sistema"
+    },
+    "trigger": {
+      "publish": "al publicar",
+      "retry": "pedida por el creador",
+      "changes": "tras los cambios",
+      "sweep": "reenviada automáticamente"
+    },
+    "event": {
+      "collection.published": "publicó la colección",
+      "review.human_required": "Enviada al comité de curaduría (colección de terceros)",
+      "review.human_required_unsupported": "Algunos ítems no se pueden revisar automáticamente, un curador los revisará",
+      "review.automated_started": "Revisión automática iniciada ({trigger})",
+      "review.automated_passed": "La revisión automática pasó",
+      "review.automated_rejected": "La revisión automática encontró problemas en {count, plural, one {# ítem} other {# ítems}}",
+      "review.automated_error": "Revisión automática reiniciada",
+      "review.automated_error_curator": "La revisión automática falló y se reintentará",
+      "review.appeal_requested": "pidió una revisión humana",
+      "review.assigned": "asignó la revisión a {assignee}",
+      "review.unassigned": "quitó la asignación de la revisión",
+      "review.approved": "aprobó la colección",
+      "review.rejected": "pidió cambios",
+      "changes.submitted": "envió cambios en {count, plural, one {# ítem} other {# ítems}}",
+      "collection.disabled": "deshabilitó la colección",
+      "unknown": "{type}",
+      "review": {
+        "automated_error_final": "No se pudo hacer la revisión automática de esta colección, la revisará un curador"
+      },
+      "review.comment": "comentó"
+    },
+    "show_findings": "Ver hallazgos",
+    "hide_findings": "Ocultar hallazgos",
+    "comment": {
+      "label_creator": "Escribe a los curadores",
+      "label_curator": "Escribe al creador",
+      "placeholder_creator": "Haz una pregunta, cuenta qué cambiaste o responde el comentario de un curador",
+      "placeholder_curator": "Haz una pregunta o dile al creador qué revisar",
+      "send": "Enviar",
+      "error": "No pudimos enviar tu mensaje. Inténtalo de nuevo."
+    }
+  },
+  "wallet_error": {
+    "wrong_account": "Tu wallet cambió a otra cuenta o red. Vuelve a la cuenta con la que iniciaste sesión e inténtalo de nuevo."
+  },
+  "builder_refusal": {
+    "retry_in_seconds": "{reason}. Inténtalo de nuevo en {count, plural, one {# segundo} other {# segundos}}.",
+    "retry_in_minutes": "{reason}. Inténtalo de nuevo en {count, plural, one {# minuto} other {# minutos}}."
+  },
+  "item_thumbnail": {
+    "generating": "Generando miniatura…"
+  },
+  "preview_controls": {
+    "play": "Reproducir",
+    "pause": "Pausar",
+    "progress": "Posición de reproducción",
+    "frame": "Segundo",
+    "mute": "Silenciar",
+    "unmute": "Activar sonido",
+    "move": "Mover la cámara hacia arriba o abajo"
+  },
+  "avatar_preview": {
+    "unavailable": "La vista previa no se puede mostrar en este dispositivo o navegador."
+  },
+  "calendar": {
+    "month_format": "LLLL yyyy",
+    "previous_month": "Mes anterior",
+    "next_month": "Mes siguiente",
+    "month": "Mes",
+    "choose_day": "Elegir",
+    "unavailable_day": "No disponible:"
+  }
+}

@@ -91,7 +91,7 @@ describe("OffersApproval", () => {
   });
 
   it.each([
-    ["another purchase or offer is on its way", { waitsForAnother: { txUrl: null, earlierTransfer: false } }, "Another purchase or offer is on its way"],
+    ["another purchase or offer is on its way", { waitsForAnother: { txUrl: null, earlierTransfer: false } }, "Another transaction is on its way"],
     ["this browser can't keep what it sends", { historyBlocked: true }, "Can't send this here"],
   ])("should say why nothing was sent when %s", async (_why, over, title) => {
     show({ ...over, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting" }] } });

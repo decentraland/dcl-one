@@ -616,6 +616,9 @@ struct SubjectState {
     point_at: Vec3,
 }
 
+/// A player who rises faster than this, in m/s, no longer slides: a slide goes down its face.
+const SLIDE_END_RISE: f32 = 1.0;
+
 impl SubjectState {
     /// Dequantize a wire full state into the float baseline.
     fn from_player_state(s: &pulse::PlayerState) -> Self {
@@ -651,6 +654,12 @@ impl SubjectState {
     /// accessors); absent fields carry forward. Discrete fields (parcel, flags, glide, jump) are
     /// plain; position/velocity/head/point-at are quantized.
     fn apply_delta(&mut self, delta: &pulse::PlayerStateDeltaTier0) {
+        // Only the server's nearest tier carries the slide blend, so the end of a slide may never
+        // arrive. A player on the ground, or rising (below), is taken to have ended it: the delta
+        // does not tell a blend left out from one that has not changed.
+        if flag(self.state_flags, pulse::PlayerAnimationFlags::Grounded) {
+            self.slide_blend = 0.0;
+        }
         if let Some(parcel) = delta.parcel_index {
             self.parcel_index = parcel;
         }
@@ -680,6 +689,9 @@ impl SubjectState {
         }
         if let Some(slide_blend) = delta.slide_blend_dequantized() {
             self.slide_blend = slide_blend;
+        } else if self.velocity.y > SLIDE_END_RISE {
+            // A jump off a landing that fell between two updates.
+            self.slide_blend = 0.0;
         }
         if let Some(head_yaw) = delta.head_yaw_dequantized() {
             self.head_yaw = Some(head_yaw);

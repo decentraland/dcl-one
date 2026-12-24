@@ -149,8 +149,9 @@ A difference not listed here is a gap, not a decision.
   through and refuses a community fault with 401.
 - **Wallet deny list.** The mints read `DENY_LIST_URL` (or upstream's name
   `DENYLIST_JSON_URL`); `NODE_POSTURE=mirror` defaults it to
-  `https://config.decentraland.org/denylist.json`. Unset, nobody is
-  deny-listed; upstream requires it.
+  `https://config.decentraland.org/denylist.json`. The operator's own
+  entries win over it and also apply with the URL unset; upstream requires
+  the URL and has no such entries.
 - **Token claims.** The LiveKit token's `nbf` is the mint time minus the
   allowed clock skew (upstream `0`), and it carries the participant
   attribute `dcl.worldAuthorization`, the re-admission proof other
@@ -180,7 +181,17 @@ A difference not listed here is a gap, not a decision.
   the signed realm host is the realm URL (`<host>/world/<name>.dcl.eth`, the
   web Explorer) or `worlds-content-server.<domain>` alone, with or without
   a scheme and a trailing `/` (the Unity client); this node's `REALM_NAME`
-  signed there keeps its shared reading.
+  signed there keeps its shared reading. On a node whose `PUBLIC_URL` names
+  a host that is not loopback, a scene's request for scene admins, bans,
+  screens, stream access (`DELETE /scene-stream-access` included), Cast
+  stream links and presenters answers 400 when its signed realm host is not
+  one the node serves: the `PUBLIC_URL` host or a subdomain of it, a
+  loopback address, or, when the API is given the gateway's settings, the
+  `GATEWAY_DOMAIN` host or a subdomain of it, or one of
+  `GATEWAY_HOST_ALIASES` alone. A gateway whose domain or host aliases
+  differ from the `PUBLIC_URL` host needs those two settings on the API
+  too. A request that signs no realm host is read as before, and so is
+  every request on a node whose `PUBLIC_URL` is unset or not a URL.
 - **Owner admission.** The owner is the name authority's current holder,
   memoized for 30 seconds per DCL NAME (60 seconds per ENS name; upstream
   one minute). It is asked only when the world's access setting refuses,
@@ -317,9 +328,36 @@ A difference not listed here is a gap, not a decision.
 - **Owner reconcile.** `worlds.owner` is rewritten from the name authority
   every `WORLDS_OWNER_RECONCILE_INTERVAL_SECS` (default 12 hours, as
   upstream) for worlds with a locally published scene, ENS worlds
-  included. A previous holder the world's access setting no longer admits
+  included. A pass that leaves most ENS or most DCL NAMEs unresolved runs again within
+  ten minutes. A previous holder the world's access setting no longer admits
   is removed from the world's live rooms, as it is when a new holder's
   publish replaces the stored owner.
+- **Grants end with the owner.** Deployment, streaming and access grants,
+  and an allow-list's communities, belong to the owner that `worlds.owner`
+  named when they were written (upstream keeps them through a NAME
+  transfer). Once the name authority names another holder they no longer
+  apply, and they are deleted when the new holder is recorded: by its
+  publish, its first permission edit, the owner reconcile, or the mirror's
+  access copy. The access type, a shared secret and an NFT setting are
+  kept. `GET /world/{name}/permissions`, the two parcel routes under it
+  (`…/address/{address}/parcels`, then 404, and `POST …/parcels`) and
+  `GET /wallet/contribute` leave the previous owner's grants out from the
+  transfer on. While the authority cannot name the holder,
+  `GET /world/{name}/permissions` answers 503, and a parcel route does when
+  it has a matching grant. `/wallet/contribute` grants nothing, so it never
+  answers 503 for an unknown holder: that world stays in the list. It reads
+  the last published holder, so a transfer the index has walked and not
+  published yet still lists the world. The previous owner's deployment and
+  streaming grantees are no longer scene admins of the world's rooms or kept
+  from the new holder's scene bans. A mirror pass asks the authority for the
+  holder of a mirrored world that stores an owner, so the source's
+  allow-list is copied under the holder it names. While the authority
+  cannot answer, a
+  deployment or streaming grant on a world with a stored owner is not
+  applied, and the stored owner's allow-list still admits, so admission
+  stays available during a reader outage at the cost of a list that may
+  trail a NAME transfer. Grants on a row without a stored owner are kept
+  and belong to the first owner recorded.
 - **Unowned names.** Bare names, and ENS names while `ALLOW_ENS_DOMAINS`
   is off, have no owner, so in comms nobody gets the owner's implicit
   scene-admin and streaming rights over them (explicit grants still
@@ -360,6 +398,11 @@ A difference not listed here is a gap, not a decision.
   the storage allowance could not be determined right now`. Upstream answers 500 for these (400
   `Could not determine owner for world <name>` while sizing). A deploy 500
   is `{"error": "Internal Server Error"}`.
+- **A store that cannot answer is not a missing file.** A publish, or a
+  partial upload's first batch, that cannot read the stored files or their
+  moderation answers 503 with `Retry-After: 5`. The 400 that names missing
+  files, and the 202's `missing` list, name only files the store answered
+  for.
 - **Publish auth chains.** A contract-wallet (EIP-1654) chain is verified
   over `ETH_RPC_URL` when it is set, and answers 503 `The auth chain could
   not be verified right now: …` when the RPC cannot answer; upstream

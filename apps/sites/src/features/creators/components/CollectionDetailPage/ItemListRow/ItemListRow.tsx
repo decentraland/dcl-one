@@ -161,7 +161,7 @@ export function ItemListRow({
     const isFree = listing.currency === 'mana' ? listing.manaWei === 0n : listing.credits === 0
     if (isFree) return t('collection_detail_page.price.free')
     const currency = listing.currency
-    const amount = listing.currency === 'mana' ? formatMana(listing.manaWei) : formatCredits(listing.credits)
+    const amount = listing.currency === 'mana' ? formatMana(listing.manaWei, intl.locale) : formatCredits(listing.credits, intl.locale)
     const title =
       currency === 'mana'
         ? t('collection_detail_page.price.mana', { amount })
@@ -169,8 +169,8 @@ export function ItemListRow({
     const sale = !discountPpm
       ? amount
       : listing.currency === 'mana'
-        ? formatMana(discountedManaWeiPpm(listing.manaWei, discountPpm))
-        : formatCredits(discountedCreditsPpm(listing.credits, discountPpm))
+        ? formatMana(discountedManaWeiPpm(listing.manaWei, discountPpm), intl.locale)
+        : formatCredits(discountedCreditsPpm(listing.credits, discountPpm), intl.locale)
     // A cheap item can round a discount away; then there is nothing to show but its price.
     if (sale === amount) {
       return (
