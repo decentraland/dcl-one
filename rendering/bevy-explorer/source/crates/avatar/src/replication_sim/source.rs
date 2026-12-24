@@ -934,7 +934,8 @@ impl Body {
             let stepped = walker.advance(own, self.yaw, t, dt);
             let carry = stepped.carry;
             if stepped.on_platform {
-                *self.ground.get_or_insert(Vec3::ZERO) += carry * dt;
+                // the platform moves for the whole frame, whatever part of it the player does
+                *self.ground.get_or_insert(Vec3::ZERO) += carry * SOURCE_FRAME as f32;
             }
             self.pos = stepped.pos;
             self.yaw = stepped.yaw;

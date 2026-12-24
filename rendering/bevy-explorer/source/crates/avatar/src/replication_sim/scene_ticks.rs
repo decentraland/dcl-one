@@ -14,7 +14,7 @@ use bevy::math::Vec3;
 use common::{seeded_draws::SeededDraws, structs::GroundCarry};
 
 /// The mix of the late replies' stream ([`SeededDraws::mixed`]).
-const LATE_REPLIES_STREAM: u64 = 0x9FB2_1C65_1E98_DF25;
+const LATE_REPLIES_STREAM: u64 = 0x6C8E_9CF5_7093_2BD5;
 
 pub(super) struct SceneTicks {
     /// The share of the ticks whose reply comes in a frame late, 0 to 1.

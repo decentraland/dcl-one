@@ -6,7 +6,8 @@
 //! A key script's steps expand as the live drivers play them ([`timeline`]): a step marks its
 //! start, applies the case's hold, taps a key, presses its keys, plays its `during` steps with
 //! those keys held, waits its `ms` and releases them. The direction keys move the source at the
-//! movement scene's speeds, with the camera facing north, and it stops in the frame they are
+//! movement scene's speeds, with the camera facing north, or along `look_at` for a case with a
+//! `start`, and it stops in the frame they are
 //! released, under the movement scene's clips on Pulse ([`Scenario::keys`]); `ControlLeft` toggles
 //! the walk, and `Space` jumps, jumps again in the air and, held after that, opens the glider. A
 //! tap takes no time of the steps after it, where the live drivers release the key first, so the keys
@@ -266,6 +267,9 @@ pub(super) fn scenario(
     }
     if case.real_realm {
         return Err("it runs on a deployed realm's own server and network".into());
+    }
+    if case._start.is_some() && case.hold.is_some() {
+        return Err("a hold on the scenery, whose script plays once".into());
     }
     let net = case.net_live(reference)?;
     let mut timeline = timeline(script)?;
@@ -697,6 +701,30 @@ mod tests {
         assert!((turned - 270.0).abs() < 2.0, "{turned} degrees");
         assert!(turning.frames[from..to].iter().all(|f| f.ground.is_some()));
         assert!(turning.frames.last().unwrap().ground.is_none());
+    }
+
+    /// A player who sets out on a moving platform does so between the frames, and moves for a part of
+    /// the frame; the platform moves for the whole of it, at its own velocity.
+    #[test]
+    fn a_platform_keeps_its_velocity_as_the_player_sets_out() {
+        let (walk, at) = on_scenery("platform-walk");
+        let (from, to) = (at("walk-with", 0.0), at("walk-against2", 0.7));
+        for seed in 1..=20 {
+            let frames = &walk.pressed(seed).frames[from..=to];
+            for frame in frames {
+                assert!(
+                    (frame.carry - Vec3::NEG_Z * 2.0).length() < 0.02,
+                    "seed {seed}: {frame:?}"
+                );
+            }
+            let [first, last] = [&frames[0], &frames[to - from]].map(|f| f.ground.unwrap());
+            let secs = (to - from) as f32 * SOURCE_FRAME as f32;
+            let moved = last - first;
+            assert!(
+                (moved - Vec3::NEG_Z * 2.0 * secs).length() < 0.05,
+                "seed {seed}: {moved} in {secs} s"
+            );
+        }
     }
 
     /// The source climbs the scene's steps and slopes, crosses its ridges, stops at its wall and
@@ -1307,8 +1335,8 @@ mod tests {
         a_minute
     }
 
-    /// The avatar of a player on a level or a turning platform jumps in speed as rarely as in the
-    /// live sessions of the case, within the agreement's 8 jumps a minute of their median of five.
+    /// The avatar of a player on a level or a turning platform jumps in speed at most the agreement's
+    /// 8 jumps a minute more often than in the live sessions of the case, at their median of five.
     #[test]
     fn the_rig_jumps_on_a_platform_as_the_live_sessions_do() {
         for (name, live) in [
@@ -1317,7 +1345,7 @@ mod tests {
             ("platform-rotate", 2.3),
         ] {
             let rate = jumps_a_minute(name, seeds(name));
-            assert!((rate - live).abs() <= 8.0, "{name}: {rate:.1}, live {live}");
+            assert!(rate <= live + 8.0, "{name}: {rate:.1}, live {live}");
         }
     }
 

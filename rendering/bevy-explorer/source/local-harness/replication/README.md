@@ -291,7 +291,8 @@ more.
 The spec run plays the cases of `cases.json` as the live tools play them: each hop's network of
 the case, its key script (`s62`, `j4p`) expanded step by step as the live drivers press the keys,
 its length and its tier, at 60 observer frames a second. The keys move the source at the movement
-scene's walk, jog and sprint with the camera facing north, `Space` jumps, jumps again in the air and
+scene's walk, jog and sprint with the camera facing north (along `look_at` for a case with a `start`),
+`Space` jumps, jumps again in the air and
 opens the glider, and a `move_to` moves the source at one velocity. On the ground each axis moves on
 its own, as in the movement scene (`horizontal.ts`): a held one speeds up at 20 m/s², 25 once keys
 have been held a while, and keeps its speed when its key flips sign; a released one stops at once.

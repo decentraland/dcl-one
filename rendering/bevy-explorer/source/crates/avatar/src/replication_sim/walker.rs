@@ -53,7 +53,7 @@ use user_input::avatar_movement::{
 
 use super::{
     scenery::{self, Placed},
-    source::GRAVITY,
+    source::{GRAVITY, SOURCE_FRAME},
 };
 
 // the movement scene's constants (`movement-scene/src/constants.ts`, `vertical.ts`)
@@ -576,7 +576,9 @@ impl Walker {
         self.run(ask, yaw, t, dt, asked, falling)
     }
 
-    /// The engine's frame: the platforms move to where they are at `t`, then the player.
+    /// The engine's frame: the platforms move to where they are at `t`, then the player. A player
+    /// who sets out between the frames moves for `dt` of it, less than the whole frame that the
+    /// platforms move for and their scene's tick takes.
     fn run(&mut self, ask: Vec3, yaw: f32, t: f64, dt: f32, asked: f32, falling: f32) -> Stepped {
         let world = &mut self.world;
         world
@@ -589,7 +591,7 @@ impl Walker {
             .get_mut::<RendererSceneContext>(self.placed.scene)
             .expect("the scene's context");
         context.last_update_frame = frame;
-        context.last_update_dt = f64::from(dt);
+        context.last_update_dt = SOURCE_FRAME;
         let mut movement = world
             .get_mut::<ActivePlayerComponent<AvatarMovement>>(self.player)
             .expect("the player's movement");
