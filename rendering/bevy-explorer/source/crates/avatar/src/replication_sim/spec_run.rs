@@ -1134,20 +1134,40 @@ mod tests {
     /// A run's window as the analyzers read it (`replication_metrics.py`): from 1 s after both
     /// sides start to 1 s before either ends, `n` points of the grid, the source's and the
     /// observer's velocities on it, and the lag `k`, in grid points, the one shift of the source's
-    /// path that lies closest on average to the observer's drawing while the source moves; `off`,
-    /// how far the drawing is from the path so shifted at each of those points, metres.
+    /// path that lies closest on average to the observer's drawing while the source moves, `lag` the
+    /// same between the points of the grid; `off`, how far the drawing is from the path shifted by
+    /// `lag` at each of those points, metres. A long window leaves out its start ([`START_WINDOW`]).
     struct Window {
         k: usize,
+        lag: f64,
         n: usize,
         off: Vec<f64>,
         va: Vec<Option<[f64; 2]>>,
         vb: Vec<Option<[f64; 2]>>,
     }
 
+    /// A window this long, seconds, is measured without its start, the first [`WARMUP`] seconds, which the
+    /// references give apart (`START_WINDOW` and `WARMUP` of `replication_metrics.py`).
+    const START_WINDOW: f64 = 50.0;
+    const WARMUP: f64 = 25.0;
+
+    /// `path` `shift` grid points before its point `i`, straight between its points.
+    fn behind(path: &[[f64; 2]], i: usize, shift: f64) -> [f64; 2] {
+        let (m, part) = (i - shift.floor() as usize, shift.fract());
+        if part == 0.0 {
+            return path[m];
+        }
+        [0, 1].map(|axis| path[m][axis] - part * (path[m][axis] - path[m - 1][axis]))
+    }
+
     fn analyzer_window(recording: &Recording) -> Window {
         let (a, b) = (&recording.source, &recording.observer);
-        let t0 = a[0].t.max(b[0].t) + 1.0;
+        let mut t0 = a[0].t.max(b[0].t) + 1.0;
         let t1 = a[a.len() - 1].t.min(b[b.len() - 1].t) - 1.0;
+        let whole = t1 - t0;
+        if whole >= START_WINDOW {
+            t0 += WARMUP;
+        }
         let n = ((t1 - t0) / GRID) as usize;
         let (pa, pb) = (on_grid(a, t0, n), on_grid(b, t0, n));
         let (va, vb) = (velocities(&pa), velocities(&pb));
@@ -1155,19 +1175,78 @@ mod tests {
             .iter()
             .map(|v| v.is_some_and(|[x, z]| x.hypot(z) >= 0.5))
             .collect();
-        let mut best: Option<(usize, f64, Vec<f64>)> = None;
+        let dist = |i: usize, lag: f64| {
+            let [x, z] = behind(&pa, i, lag);
+            (pb[i][0] - x).hypot(pb[i][1] - z)
+        };
+        let mut best: Option<(usize, f64)> = None;
         for k in 0..54 {
             let d: Vec<f64> = (k..n)
                 .filter(|i| moving[i - k])
-                .map(|i| (pb[i][0] - pa[i - k][0]).hypot(pb[i][1] - pa[i - k][1]))
+                .map(|i| dist(i, k as f64))
                 .collect();
             let mean = d.iter().sum::<f64>() / d.len() as f64;
-            if d.len() >= 30 && best.as_ref().is_none_or(|(_, b, _)| mean < *b) {
-                best = Some((k, mean, d));
+            if d.len() >= 30 && best.is_none_or(|(_, b)| mean < b) {
+                best = Some((k, mean));
             }
         }
-        let (k, _, off) = best.expect("the source moves");
-        Window { k, n, off, va, vb }
+        let (k, _) = best.expect("the source moves");
+        // finer than the grid, over the points the whole shift takes
+        let sum = |lag: f64| -> f64 {
+            (k + 1..n)
+                .filter(|i| moving[i - k])
+                .map(|i| dist(i, lag))
+                .sum()
+        };
+        let lag = (-64..=64)
+            .map(|step| k as f64 + f64::from(step) / 64.0)
+            .filter(|lag| *lag >= 0.0)
+            .min_by(|a, b| sum(*a).total_cmp(&sum(*b)))
+            .unwrap();
+        let off = (k.max(lag.ceil() as usize)..n)
+            .filter(|i| moving[i - k])
+            .map(|i| dist(i, lag))
+            .collect();
+        Window {
+            k,
+            lag,
+            n,
+            off,
+            va,
+            vb,
+        }
+    }
+
+    /// A run is measured without its start, as the references are: an observer drawn 0.3 m off the
+    /// player's path for the first 25 s of the window, and 5 ms behind it from there, lags by those
+    /// 5 ms over `s62` and is off by nothing at the 95th percentile. Over a script too short to leave
+    /// its start out it is off.
+    #[test]
+    fn a_run_is_measured_without_the_start_the_references_leave_out() {
+        let clean = link_cases::find("clean").unwrap();
+        let measured = |script: &str| {
+            let (scenario, net) = scenario(clean, Some(script), local()).unwrap();
+            let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+            let mut recording = run(&scenario, &net, Frames::at(60.0), 1, &mut receiver);
+            recording.observer = recording.source.clone();
+            let settled = recording.source[0].t + 1.0 + WARMUP;
+            for sample in &mut recording.observer {
+                if sample.t < settled {
+                    sample.pos += bevy::math::Vec3::new(0.3, 0.0, 0.3) / 2f32.sqrt();
+                } else {
+                    sample.t += 0.005;
+                }
+            }
+            let window = analyzer_window(&recording);
+            let mut off = window.off;
+            off.sort_by(f64::total_cmp);
+            (window.lag * GRID * 1000.0, off[off.len() * 95 / 100])
+        };
+        let (lag, long) = measured("s62");
+        assert!((lag - 5.0).abs() < 0.5, "s62: {lag:.1} ms");
+        assert!(long < 0.01, "s62: {long:.3} m off");
+        let (_, short) = measured("reverse");
+        assert!(short > 0.1, "reverse: {short:.3} m off");
     }
 
     /// The velocity jumps of a run as the analyzers count them from a recording of the rig
@@ -1435,7 +1514,7 @@ mod tests {
                     seed,
                     &mut CurrentReceiver::of(SOURCE_WALLET, scenario),
                 );
-                analyzer_window(&recording).k as f64 * GRID * 1000.0
+                analyzer_window(&recording).lag * GRID * 1000.0
             })
             .collect();
         lags.sort_by(f64::total_cmp);

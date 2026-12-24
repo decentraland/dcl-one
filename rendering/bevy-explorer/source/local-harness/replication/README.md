@@ -43,14 +43,19 @@ recorder's own; a live run plays `s62` for it). `model_gap` says what the rig an
 cannot model of a case; one that still runs is read with that limit, which the recorder writes into
 the recording's `.meta.json`. A field the file does not define fails the parse.
 
-A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
-case has one. A script's step presses `keys`, taps one (down for the file's `tap_ms`, which every layer
-reads), waits `ms`, plays steps `during` it, or moves the
-player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
-speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
-(world metres, `z` north), and `observer` where a live run stands the observer of it; absent, the live
-runner places it `distance_m` from the start. `until_clock` waits for the wall clock (unix ms) to be `at_ms`
-into a period of `every_ms`: a scene that moves its platforms by that clock has them at the same place then.
+A stall holds what it blocks and lets it out at its end, one send right behind the other; an outage
+that loses it is another fault, and no case has one. A script's step presses `keys`, taps one (down
+for the file's `tap_ms`, which every layer reads), waits `ms`, plays steps `during` it, or moves the
+player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at
+one speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its
+own begins (world metres, `z` north), and `observer` where a live run stands the observer of it;
+absent, the live runner places it `distance_m` from the start. `until_clock` waits for the wall clock
+(unix ms) to be `at_ms` into a period of `every_ms`: a scene that moves its platforms by that clock has
+them at the same place then.
+
+A step with `until_farther_m` or `until_closer_m` lasts until the sender is that far from the observer,
+or that close, for at most `max_ms`. The live runner puts the observer 12 m to the side of the sender's
+way, so a sender that runs past it never comes closer than that: `until_closer_m` has to be larger.
 
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
