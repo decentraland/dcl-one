@@ -194,18 +194,22 @@ impl LimitSource {
     }
 }
 
-const NO_ONE_CLIENT: &str = "a request's address names no one client, so a limit per client is shared or skipped: \
-     its peer is private and not in HTTP_TRUSTED_PROXY_CIDRS, or is listed there and sent no public X-Real-IP; \
-     list the backend proxy networks there and have each overwrite X-Real-IP";
+const UNLISTED_PEER: &str = "a limit per client is shared or skipped: this peer is private and not in HTTP_TRUSTED_PROXY_CIDRS; \
+     if it is a proxy, list its network there and have it overwrite X-Real-IP";
+
+const NO_CLIENT_NAMED: &str = "a limit per client is shared or skipped: this peer is in HTTP_TRUSTED_PROXY_CIDRS and sent no public X-Real-IP; \
+     have it overwrite the header with the client's address";
 
 /// The [`LimitSource`] of a request, `None` without a socket (in-process
-/// callers). The first one that names no one client is logged.
+/// callers). The first one of each cause that names no one client is logged.
 pub fn limit_source(
     headers: &HeaderMap,
     peer: Option<std::net::SocketAddr>,
     trusted_proxies: &[ipnet::IpNet],
 ) -> Option<LimitSource> {
-    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::AtomicBool;
+    static WARNED_UNLISTED: AtomicBool = AtomicBool::new(false);
+    static WARNED_PROXIED: AtomicBool = AtomicBool::new(false);
     let peer = peer?.ip().to_canonical();
     let source = if is_trusted_proxy(peer, trusted_proxies) {
         match single_real_ip(headers) {
@@ -217,8 +221,13 @@ pub fn limit_source(
     } else {
         LimitSource::Client(peer)
     };
-    if first_time(source.client().is_none(), &WARNED) {
-        tracing::warn!(%peer, "{NO_ONE_CLIENT}");
+    let unlisted = matches!(source, LimitSource::Unlisted(_));
+    if first_time(unlisted, &WARNED_UNLISTED) {
+        tracing::warn!(%peer, "{UNLISTED_PEER}");
+    }
+    let proxied = matches!(source, LimitSource::Proxied(_));
+    if first_time(proxied, &WARNED_PROXIED) {
+        tracing::warn!(%peer, "{NO_CLIENT_NAMED}");
     }
     Some(source)
 }

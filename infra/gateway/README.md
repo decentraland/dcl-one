@@ -49,11 +49,13 @@ per-network cap and keeps only its global cap. The API also reads
 signed request on a path the gateway rewrote is refused with 401. The API logs
 one warning when an untrusted private peer forwards `X-Real-IP` and one when it
 forwards `x-original-path`. Sign-ins, deployments, place reports and the
-transaction relay share one more: each process logs it once, for the first
-request whose address names no one client (an unlisted private or loopback peer,
-or a trusted proxy that sends no public `X-Real-IP`), so one line can stand for
-all four. Missing or malformed X-Real-IP from a trusted peer
-fails closed. This API-side setting is separate from
+transaction relay share two more, for a request whose address names no one
+client: one for an unlisted private or loopback peer, one for a trusted proxy
+that sends no public `X-Real-IP`. Each process logs each of them once, so one
+line can stand for all four. When a trusted peer's `X-Real-IP` is missing or
+malformed, a referral is refused with 400, sign-ins, deployments and `/contents`
+count against the peer, and place reports and the relay skip their per-client
+limit. This API-side setting is separate from
 `GATEWAY_TRUSTED_PROXY_CIDRS`, which controls the gateway's upstream CDN trust.
 Verify the deployed trust chain and client bucket separation before cutover:
 without it every client behind the gateway shares one `/contents` budget
