@@ -11,7 +11,8 @@
 //! it ([`super::world_deployment_place_id`]), the value Places derives too;
 //! the identities minted before that rule are random and stay as they are.
 //! The disable and the content rating an operator decided last for the retired
-//! identities of the footprint's parcels carry over to the new one.
+//! identities of a parcel carry over to the identity that takes the parcel: a
+//! new one, or a kept one whose footprint gains it.
 //! Every `worlds.world_scenes` write calls [`assign`] for the scenes it wrote
 //! and [`retire_orphans`] after its deletes, in its own transaction under the
 //! world row; storage rows are never deleted here.
@@ -76,15 +77,20 @@ pub async fn assign(
     .fetch_all(&mut *conn)
     .await?;
     if let [kept] = overlapped[..] {
-        sqlx::query(
-            "UPDATE explore.world_scene_place SET parcels = $2::text[], entity_id = $3, updated_at = timezone('UTC', now()) \
-             WHERE identity = $1 AND (parcels IS DISTINCT FROM $2::text[] OR entity_id IS DISTINCT FROM $3)",
+        let gained: Option<Vec<String>> = sqlx::query_scalar(
+            "UPDATE explore.world_scene_place p SET parcels = $2::text[], entity_id = $3, updated_at = timezone('UTC', now()) \
+             FROM explore.world_scene_place was WHERE p.identity = $1 AND was.identity = $1 \
+               AND (p.parcels IS DISTINCT FROM $2::text[] OR p.entity_id IS DISTINCT FROM $3) \
+             RETURNING ARRAY(SELECT unnest($2::text[]) EXCEPT SELECT unnest(was.parcels))",
         )
         .bind(kept)
         .bind(parcels)
         .bind(entity_id)
-        .execute(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await?;
+        if let Some(gained) = gained.filter(|gained| !gained.is_empty()) {
+            carry_moderation(conn, world, kept, &gained).await?;
+        }
         return Ok(Some(kept));
     }
     sqlx::query(
@@ -121,21 +127,23 @@ pub async fn assign(
     Ok(Some(minted))
 }
 
-/// Copies onto the new identity `minted` the disable and the content rating
-/// an operator decided last for the scenes that held its parcels, each on its
-/// own: of the last decision per parcel the newest, and a disable before an
-/// enable. `updated_at` is of the whole row, so a rating's own time and author
-/// come from its log row, if it has one, and a disable's time is `disabled_at`.
+/// Copies onto `identity` the disable and the content rating an operator
+/// decided last for the retired scenes that held `parcels` (all of a new
+/// identity's, only the gained ones of a kept one's), each on its own: of the
+/// last decision per parcel the newest, and a disable before an enable.
+/// `updated_at` is of the whole row, so a rating's own time and author come
+/// from its log row, if it has one, and a disable's time is `disabled_at`.
 /// That log row is the newest with the rating in force that is no later than
 /// the overlay row (a rating the scene did not take is logged too); its copy
-/// under `minted` keeps the time and the author for the next carry.
+/// under `identity` keeps the time and the author for the next carry.
 /// `set_by` and `updated_at` go together: the rating's when it is newer than
 /// the row the disable or enable comes from, else that row's. A field already
-/// decided for `minted` stays, and so does its row's pair when it is newer.
+/// decided for `identity` stays, however old, and so does its row's pair when
+/// it is newer.
 async fn carry_moderation(
     conn: &mut PgConnection,
     world: &str,
-    minted: Uuid,
+    identity: Uuid,
     parcels: &[String],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -177,7 +185,7 @@ async fn carry_moderation(
            set_by = CASE WHEN EXCLUDED.updated_at > m.updated_at THEN EXCLUDED.set_by ELSE m.set_by END, \
            updated_at = GREATEST(m.updated_at, EXCLUDED.updated_at)",
     )
-    .bind(minted.to_string())
+    .bind(identity.to_string())
     .bind(world)
     .bind(parcels)
     .execute(conn)
@@ -209,6 +217,7 @@ pub async fn retire_orphans(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::PgPool;
 
     /// A footprint overlaps an identity of its world when they share any
     /// parcel, wherever it sits in either array and however often it repeats;
@@ -748,5 +757,170 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    async fn stand(pool: &PgPool, world: &str, entity: &str, parcels: &[&str]) -> Uuid {
+        let parcels: Vec<String> = parcels.iter().map(|p| p.to_string()).collect();
+        let mut conn = pool.acquire().await.unwrap();
+        let id = assign(&mut conn, world, entity, &parcels).await;
+        id.unwrap().unwrap()
+    }
+
+    async fn retire(pool: &PgPool, id: Uuid) {
+        sqlx::query("UPDATE explore.world_scene_place SET active = false, entity_id = NULL WHERE identity = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// `disabled` (`moderation`, or enabled) or a rating, on `id`.
+    async fn decide(pool: &PgPool, id: Uuid, disabled: Option<bool>, rating: Option<&str>) {
+        use super::super::moderation::{Decision, Target, apply};
+        // Decisions are kept to the millisecond.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let id = id.to_string();
+        let disable = disabled.map(|disabled| Decision::Disabled {
+            disabled,
+            reason: disabled.then(|| "moderation".to_owned()),
+        });
+        let rate = rating.map(|code| Decision::Rating(code.to_owned()));
+        for decision in rate.iter().chain(&disable) {
+            let applied = apply(pool, Target::Place(&id), decision, "operator").await;
+            assert_eq!(applied.unwrap().as_deref(), Some(id.as_str()));
+        }
+    }
+
+    type Decided = (Option<bool>, Option<String>, Option<String>);
+
+    /// The disable, its reason and the rating of `id`.
+    async fn decided(pool: &PgPool, id: Uuid) -> Option<Decided> {
+        sqlx::query_as(
+            "SELECT disabled, reason, content_rating FROM explore.place_moderation WHERE place_id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    fn fields(disabled: bool, rating: &str) -> Option<Decided> {
+        let reason = disabled.then(|| "moderation".to_owned());
+        Some((Some(disabled), reason, Some(rating.to_owned())))
+    }
+
+    /// A scene that keeps its identity and gains a parcel takes the disable and
+    /// the rating decided last for the retired scene there, as a new identity
+    /// does. Once an operator enables it, further deployments leave it so.
+    #[tokio::test]
+    async fn a_scene_that_gains_a_parcel_takes_the_decisions_made_for_it() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "grows.dcl.eth";
+        let kept = stand(&pool, world, "e1", &["0,0"]).await;
+        let retired = stand(&pool, world, "e2", &["0,1"]).await;
+        let elsewhere = stand(&pool, "other.dcl.eth", "e1", &["0,0"]).await;
+        decide(&pool, retired, Some(true), Some("R")).await;
+        retire(&pool, retired).await;
+
+        assert_eq!(stand(&pool, world, "e3", &["0,0", "5,5"]).await, kept);
+        assert_eq!(decided(&pool, kept).await, None, "no parcel of theirs");
+        let grown = stand(&pool, "other.dcl.eth", "e2", &["0,0", "0,1"]).await;
+        assert_eq!((grown, decided(&pool, grown).await), (elsewhere, None));
+
+        assert_eq!(stand(&pool, world, "e4", &["0,0", "0,1"]).await, kept);
+        assert_eq!(decided(&pool, kept).await, fields(true, "R"));
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM explore.place_content_ratings k JOIN explore.place_content_ratings r \
+               USING (update_rating, moderator, created_at) WHERE k.entity_id = $1 AND r.entity_id = $2",
+        )
+        .bind(kept.to_string())
+        .bind(retired.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(logged, 1, "the rating keeps its time and author");
+
+        decide(&pool, kept, Some(false), None).await;
+        for (entity, parcels) in [
+            ("e5", &["0,0", "0,1"][..]),
+            ("e6", &["0,0"]),
+            ("e7", &["0,0", "0,1"]),
+        ] {
+            assert_eq!(stand(&pool, world, entity, parcels).await, kept);
+            assert_eq!(decided(&pool, kept).await, fields(false, "R"), "{entity}");
+        }
+    }
+
+    /// A deployment that keeps an identity takes decisions only for the parcels
+    /// it adds: none for those the scene stood on before, nor for those a
+    /// retired scene had left.
+    #[tokio::test]
+    async fn a_kept_scene_takes_no_decision_for_parcels_it_does_not_gain() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "stands.dcl.eth";
+        let retired = stand(&pool, world, "e1", &["0,1"]).await;
+        retire(&pool, retired).await;
+        let kept = stand(&pool, world, "e2", &["0,0", "0,1"]).await;
+        // Decided for the retired scene when the kept one stood there already.
+        sqlx::query("INSERT INTO explore.place_moderation (place_id, disabled, set_by) VALUES ($1, true, 'operator')")
+            .bind(retired.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let moved = stand(&pool, world, "e3", &["1,1"]).await;
+        for (entity, parcels) in [("e4", &["1,1", "1,2"][..]), ("e5", &["1,2"])] {
+            assert_eq!(stand(&pool, world, entity, parcels).await, moved);
+        }
+        decide(&pool, moved, Some(true), None).await;
+        retire(&pool, moved).await;
+
+        for (entity, parcels) in [
+            ("e6", &["0,0", "0,1"][..]),
+            ("e7", &["0,0", "0,1", "1,1"]),
+            ("e7", &["0,1", "1,1"]),
+        ] {
+            assert_eq!(stand(&pool, world, entity, parcels).await, kept);
+            assert_eq!(decided(&pool, kept).await, None, "{entity} {parcels:?}");
+        }
+        let gained = ["0,1", "1,1", "1,2"];
+        assert_eq!(stand(&pool, world, "e8", &gained).await, kept);
+        let disabled = Some((Some(true), Some("moderation".to_owned()), None));
+        assert_eq!(decided(&pool, kept).await, disabled);
+    }
+
+    /// What an operator decided for the kept scene stays, whether it is older or
+    /// newer than the decision for the parcels it gains; the other field is
+    /// filled.
+    #[tokio::test]
+    async fn a_scene_that_gains_a_parcel_keeps_its_own_decisions() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        type Own = (Option<bool>, Option<&'static str>);
+        let cases: [(&str, Own, Option<Decided>); 2] = [
+            ("enabled", (Some(false), None), fields(false, "R")),
+            ("rated", (None, Some("E")), fields(true, "E")),
+        ];
+        for (case, (disabled, rating), expected) in &cases {
+            for older in [true, false] {
+                let world = format!("{case}-{older}.dcl.eth");
+                let kept = stand(&pool, &world, "e1", &["0,0"]).await;
+                let retired = stand(&pool, &world, "e2", &["0,1"]).await;
+                if older {
+                    decide(&pool, kept, *disabled, *rating).await;
+                }
+                decide(&pool, retired, Some(true), Some("R")).await;
+                retire(&pool, retired).await;
+                if !older {
+                    decide(&pool, kept, *disabled, *rating).await;
+                }
+                assert_eq!(stand(&pool, &world, "e3", &["0,0", "0,1"]).await, kept);
+                assert_eq!(decided(&pool, kept).await, *expected, "{world}");
+            }
+        }
     }
 }
