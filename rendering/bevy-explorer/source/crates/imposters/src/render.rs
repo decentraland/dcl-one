@@ -120,6 +120,37 @@ pub struct SceneImposter {
     pub as_ingredient: bool,
 }
 
+impl SceneImposter {
+    /// Split tiles can leave an empty child outside the realm. Its request
+    /// survives a layout change even if growth makes the child nonempty.
+    fn footprint(&self, min: IVec2, max: IVec2) -> Option<(IVec2, IVec2)> {
+        let lo = self.parcel.max(min);
+        let hi = (self.parcel + ((1 << self.level) - 1)).min(max);
+        lo.cmple(hi).all().then_some((lo, hi))
+    }
+
+    fn invalidated_by(
+        &self,
+        substitute: Option<&SubstituteImposter>,
+        tiles: &HashSet<(IVec2, usize)>,
+    ) -> bool {
+        tiles.contains(&(self.parcel, self.level))
+            || substitute.is_some_and(|sub| tiles.contains(&(sub.0.parcel, sub.0.level)))
+    }
+
+    /// When children bridge a pending request, any substitute extending past
+    /// this tile is an aligned ancestor. The largest contains all the others.
+    fn inherited_substitute<'a>(
+        &self,
+        children: impl Iterator<Item = &'a SubstituteImposter>,
+    ) -> Option<SubstituteImposter> {
+        children
+            .filter(|sub| sub.0.level > self.level)
+            .max_by_key(|sub| sub.0.level)
+            .map(|sub| SubstituteImposter(sub.0))
+    }
+}
+
 #[derive(Component)]
 pub struct ImposterLoadTask(Task<Option<BakedScene>>);
 
@@ -196,7 +227,7 @@ pub fn spawn_imposters(
     focus: Res<ImposterFocus>,
     mut required: Local<HashMap<(IVec2, usize), bool>>,
     mut last_run_state: Local<Option<(IVec2, f32, f32, IVec2, IVec2, HashSet<IVec2>)>>,
-    current_imposters: Query<(Entity, &SceneImposter)>,
+    current_imposters: Query<(Entity, &SceneImposter, Option<&SubstituteImposter>)>,
     current_realm: Res<CurrentRealm>,
     ingredients: Res<BakingIngredients>,
     live_scenes: Res<LiveScenes>,
@@ -213,7 +244,7 @@ pub fn spawn_imposters(
         // layout stays unpublished, so turning them back on starts none before it is known,
         // whichever of this system and the stand-ins' runs first
         tiling.set_if_neq(ImposterTiling::Pending);
-        for (entity, _) in &current_imposters {
+        for (entity, _, _) in &current_imposters {
             if let Ok(mut commands) = commands.get_entity(entity) {
                 commands.despawn();
             }
@@ -286,12 +317,7 @@ pub fn spawn_imposters(
         })
         .flatten()
         .copied()
-        // a shown stand-in, near or far, covers its parcels too: imposters draw beyond them
-        .chain(
-            lods.iter()
-                .filter(|lod| lod.shown())
-                .flat_map(|lod| lod.parcels.iter().copied()),
-        )
+        .chain(lods.iter().flat_map(SceneLod::covered_parcels).copied())
         .collect::<HashSet<_>>();
 
     // skip the full tile recompute when nothing that affects the result has changed.
@@ -305,7 +331,35 @@ pub fn spawn_imposters(
         manager.pointers.max(),
         live_parcels,
     );
-    if required.is_empty() && !config.is_changed() && last_run_state.as_ref() == Some(&run_state) {
+    // A new deployment can reuse the same parcel. The layout then stays the same,
+    // but a retained tile covering it must request its new spec.
+    let mut invalidated = manager
+        .pointers
+        .bypass_change_detection()
+        .take_invalidated_tiles();
+    if let Some(previous) = last_run_state.as_ref() {
+        if (previous.3, previous.4) != (run_state.3, run_state.4) {
+            for (_, request, substitute) in &current_imposters {
+                for tile in std::iter::once(request).chain(substitute.map(|sub| &sub.0)) {
+                    if tile.footprint(previous.3, previous.4)
+                        != tile.footprint(run_state.3, run_state.4)
+                    {
+                        invalidated
+                            .get_or_insert_default()
+                            .insert((tile.parcel, tile.level));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(tiles) = &invalidated {
+        manager.data.invalidate_tiles(tiles);
+    }
+    if invalidated.is_none()
+        && required.is_empty()
+        && !config.is_changed()
+        && last_run_state.as_ref() == Some(&run_state)
+    {
         return;
     }
     let live_parcels = &run_state.5;
@@ -396,7 +450,15 @@ pub fn spawn_imposters(
 
     // remove old
     let mut old = HashMap::new();
-    for (ent, scene_imposter) in current_imposters.iter() {
+    for (ent, scene_imposter, substitute) in current_imposters.iter() {
+        if invalidated
+            .as_ref()
+            .is_some_and(|tiles| scene_imposter.invalidated_by(substitute, tiles))
+        {
+            // Keep the replacement request. Do not pass stale children on as a substitute.
+            commands.entity(ent).despawn();
+            continue;
+        }
         let required_as_ingredient =
             required.remove(&(scene_imposter.parcel, scene_imposter.level));
 
@@ -489,6 +551,23 @@ pub struct ImposterManagerData {
     pub loading_handles: HashMap<SceneImposter, (Option<UntypedHandle>, Option<UntypedHandle>)>,
 
     pub just_removed: HashMap<Option<SceneImposter>, Vec<Entity>>,
+}
+
+impl ImposterManagerData {
+    // Texture paths are shared across revisions of a tile. Even an old CRC that
+    // matches again after A -> B -> A must revalidate the files on disk.
+    fn invalidate_tiles(&mut self, tiles: &HashSet<(IVec2, usize)>) {
+        self.mips
+            .retain(|&(p, level, _), _| !tiles.contains(&(p, level)));
+        self.loading_mips
+            .retain(|&(p, level, _), _| !tiles.contains(&(p, level)));
+        self.prev_loading_mips
+            .retain(|&(p, level, _), _| !tiles.contains(&(p, level)));
+        self.requested_loading_handles
+            .retain(|req, _| !tiles.contains(&(req.parcel, req.level)));
+        self.loading_handles
+            .retain(|req, _| !tiles.contains(&(req.parcel, req.level)));
+    }
 }
 
 #[derive(PartialEq, Debug)]
@@ -1076,7 +1155,7 @@ fn load_imposters(
     imposter_meshes: Res<ImposterMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
     tick: Res<FrameCount>,
-    _children: Query<&Children>,
+    substitutes: Query<&SubstituteImposter>,
 ) {
     for (entity, base_imposter, maybe_substitute, maybe_error) in pending_imposters.iter() {
         let state = manager.get_imposter(base_imposter, maybe_error.map(|e| e.0));
@@ -1084,7 +1163,7 @@ fn load_imposters(
             ImposterState::Missing => {
                 commands
                     .entity(entity)
-                    .remove::<RetryImposter>()
+                    .remove::<(RetryImposter, SubstituteImposter)>()
                     .despawn_related::<Children>();
                 continue;
             }
@@ -1093,7 +1172,9 @@ fn load_imposters(
                 continue;
             }
             ImposterState::Ready(imposter, floor) => {
-                commands.entity(entity).remove::<RetryImposter>();
+                commands
+                    .entity(entity)
+                    .remove::<(RetryImposter, SubstituteImposter)>();
                 (*base_imposter, imposter, floor, 0)
             }
             ImposterState::PendingWithSubstitute(scene_imposter, imposter, floor, error) => {
@@ -1101,16 +1182,12 @@ fn load_imposters(
                 (scene_imposter, imposter, floor, error)
             }
             ImposterState::PendingWithPrevious(ents, error) => {
+                if let Some(sub) = base_imposter.inherited_substitute(substitutes.iter_many(&ents))
+                {
+                    commands.entity(entity).try_insert(sub);
+                }
                 for prev_child in ents {
                     commands.entity(prev_child).try_insert(ChildOf(entity));
-
-                    // if let Ok(children) = _children.get(prev_child) {
-                    //     for child in children {
-                    //         commands.entity(*child).insert(ShowAabbGizmo {
-                    //             color: Some(Color::linear_rgba(1.0, 1.0, 0.0, 0.4)),
-                    //         });
-                    //     }
-                    // }
                 }
                 commands.entity(entity).try_insert(RetryImposter(error));
                 continue;
@@ -1234,5 +1311,126 @@ fn load_imposters(
                     ));
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn realm_growth_changes_empty_children_and_partial_parents_only() {
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
+        pointers.set_all_scenes_known();
+        let old = (pointers.min(), pointers.max());
+        let child = SceneImposter {
+            parcel: IVec2::X,
+            level: 0,
+            as_ingredient: false,
+        };
+        let parent = SceneImposter {
+            parcel: IVec2::ZERO,
+            level: 1,
+            ..child
+        };
+        let neighbour = SceneImposter {
+            parcel: IVec2::ZERO,
+            ..child
+        };
+        assert_eq!(pointers.crc(child.parcel, child.level), Some(0));
+        pointers.insert(
+            IVec2::X,
+            PointerResult::Exists {
+                hash: "new".into(),
+                urn: None,
+            },
+        );
+        assert_ne!(pointers.crc(child.parcel, child.level).unwrap(), 0);
+        for tile in [child, parent] {
+            assert_ne!(
+                tile.footprint(old.0, old.1),
+                tile.footprint(pointers.min(), pointers.max())
+            );
+        }
+        assert_eq!(
+            neighbour.footprint(old.0, old.1),
+            neighbour.footprint(pointers.min(), pointers.max())
+        );
+    }
+
+    #[test]
+    fn previous_children_keep_their_largest_borrowed_tile_visible_to_invalidation() {
+        let request = SceneImposter {
+            parcel: IVec2::ZERO,
+            level: 1,
+            as_ingredient: false,
+        };
+        let local = SubstituteImposter(request);
+        let outer = SubstituteImposter(SceneImposter {
+            level: 2,
+            ..request
+        });
+        let inherited = request.inherited_substitute([&outer, &local].into_iter());
+        let dirty = HashSet::from_iter([(IVec2::new(3, 0), 0), (IVec2::ZERO, 2)]);
+        assert!(request.invalidated_by(inherited.as_ref(), &dirty));
+        assert!(request.inherited_substitute([&local].into_iter()).is_none());
+    }
+
+    #[test]
+    fn changing_a_neighbour_invalidates_a_shared_substitute_but_not_the_real_child() {
+        let child = SceneImposter {
+            parcel: IVec2::ZERO,
+            level: 0,
+            as_ingredient: false,
+        };
+        let parent = SubstituteImposter(SceneImposter { level: 1, ..child });
+        let dirty = HashSet::from_iter([(IVec2::X, 0), (IVec2::ZERO, 1)]);
+        assert!(child.invalidated_by(Some(&parent), &dirty));
+        assert!(!child.invalidated_by(None, &dirty));
+    }
+
+    #[test]
+    fn replacement_discards_all_revisions_and_inflight_work_only_for_dirty_tiles() {
+        let mut data = ImposterManagerData::default();
+        for parcel in [IVec2::ZERO, IVec2::X] {
+            let tile = SceneImposter {
+                parcel,
+                level: 0,
+                as_ingredient: false,
+            };
+            for crc in [1, 2] {
+                let key = (parcel, 0, crc);
+                data.mips.insert(key, ImposterSpecResolveState::Missing);
+                data.loading_mips
+                    .insert(key, ImposterSpecLoadState::PendingRemote(1.0));
+                data.prev_loading_mips
+                    .insert(key, ImposterSpecLoadState::PendingRemote(1.0));
+            }
+            data.loading_handles.insert(tile, (None, None));
+            data.requested_loading_handles.insert(
+                tile,
+                AssetLoadRequest::new(SpecStateReady {
+                    imposter_data: None,
+                    floor_data: None,
+                }),
+            );
+        }
+        data.invalidate_tiles(&HashSet::from_iter([(IVec2::ZERO, 0)]));
+        for keys in [
+            data.mips.keys().collect::<HashSet<_>>(),
+            data.loading_mips.keys().collect(),
+            data.prev_loading_mips.keys().collect(),
+        ] {
+            assert_eq!(keys.len(), 2);
+            assert!(keys.iter().all(|key| key.0 == IVec2::X));
+        }
+        for keys in [
+            data.loading_handles.keys().collect::<Vec<_>>(),
+            data.requested_loading_handles.keys().collect(),
+        ] {
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].parcel, IVec2::X);
+        }
     }
 }

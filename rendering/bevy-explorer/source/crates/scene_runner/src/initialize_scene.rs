@@ -1124,6 +1124,8 @@ pub struct ScenePointers {
     // the in-range parcels. None = no clipping (normal client behaviour).
     bake_clip: Option<(IVec2, IVec2)>,
     crcs: Vec<Vec<Option<u32>>>,
+    // Cached tiles whose deployment changed since the last imposter layout pass.
+    invalidated_tiles: Option<HashSet<(IVec2, usize)>>,
     terrain: TerrainTargets,
     // Whether the realm has a landscape ([`Self::find_landscape`]), kept once known: the scene
     // definition it is read from is dropped when the scene unloads. None until then, and again
@@ -1148,6 +1150,7 @@ impl Default for ScenePointers {
             realm_bounds: (IVec2::MAX, IVec2::MIN),
             bake_clip: None,
             crcs: Default::default(),
+            invalidated_tiles: None,
             terrain: Default::default(),
             landscape: None,
             all_scenes_known: false,
@@ -1257,6 +1260,7 @@ impl ScenePointers {
         self.bases.clear();
         self.generation += 1;
         self.crcs.clear();
+        self.invalidated_tiles = None;
         self.terrain.invalidate();
     }
 
@@ -1407,6 +1411,20 @@ impl ScenePointers {
             }
         }
 
+        // A tile can still be displayed after a bounds change dropped its CRC.
+        // Notify every previously requested level on the changed parcel's path.
+        if !self.crcs.is_empty() && self.get(parcel).is_some_and(|previous| previous != &result) {
+            for (level, cache) in self.crcs.iter_mut().enumerate() {
+                if let Some((index, origin)) = tile_index(self.realm_bounds, parcel, level) {
+                    if let Some(slot) = cache.get_mut(index) {
+                        *slot = None;
+                    }
+                    self.invalidated_tiles
+                        .get_or_insert_default()
+                        .insert((origin, level));
+                }
+            }
+        }
         let mut res = None;
         if !matches!(result, PointerResult::Nothing) {
             let new_min = self.realm_bounds.0.min(parcel);
@@ -1416,6 +1434,11 @@ impl ScenePointers {
                 res = Some((new_min, new_max));
                 self.realm_bounds.0 = new_min;
                 self.realm_bounds.1 = new_max;
+                // Slots are relative to the old bounds. Keep the level count so
+                // replacements still invalidate retained tiles before the next crc().
+                for cache in &mut self.crcs {
+                    cache.clear();
+                }
             }
         }
         self.terrain
@@ -1425,9 +1448,12 @@ impl ScenePointers {
         res
     }
 
-    /// Records the base parcel of the scene `hash`, as its `scene.json` names it.
+    /// The realm may list a base after all its pointers resolved individually, in which
+    /// case there is no new parcel insertion to invalidate the stand-in scan.
     pub(crate) fn set_base(&mut self, hash: &str, base: IVec2) {
-        self.bases.insert(hash.to_owned(), base);
+        if self.bases.insert(hash.to_owned(), base) != Some(base) {
+            self.generation += 1;
+        }
     }
 
     /// The base parcel of a scene the pointers name, when the realm listed it with its
@@ -1436,11 +1462,16 @@ impl ScenePointers {
         self.bases.get(hash).copied()
     }
 
-    /// Changes whenever what `get` answers may have changed, so a reader can keep what it worked
+    /// Changes whenever `get` or `base` may have changed, so a reader can keep what it worked
     /// out from the pointers until then. Change detection on the resource cannot tell, since
     /// `crc` and the terrain take it mutably.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Drained by the imposter layout system once it can accept replacement requests.
+    pub fn take_invalidated_tiles(&mut self) -> Option<HashSet<(IVec2, usize)>> {
+        self.invalidated_tiles.take()
     }
 
     pub fn min(&self) -> IVec2 {
@@ -1454,29 +1485,18 @@ impl ScenePointers {
     pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u32> {
         let parcel: IVec2 = *parcel.borrow();
 
-        // println!("crc {parcel} {level}");
-        while self.crcs.len() <= level {
-            let add_level = self.crcs.len() as u32;
-            let bounds = (self.realm_bounds.1 >> add_level) - (self.realm_bounds.0 >> add_level);
-            let count = (bounds.x + 1) * (bounds.y + 1);
-            self.crcs
-                .push(Vec::from_iter(std::iter::repeat_n(None, count as usize)));
-            // println!("added {} entry with {} members", self.crcs.len(), self.crcs[self.crcs.len()-1].len());
-        }
-
-        let level_bounds_min = self.realm_bounds.0 >> level as u32;
-        let level_bounds_max = self.realm_bounds.1 >> level as u32;
-        let level_bounds = level_bounds_max - level_bounds_min + 1;
-        let level_parcel = parcel >> level as u32;
-        if level_parcel.cmplt(level_bounds_min).any() || level_parcel.cmpgt(level_bounds_max).any()
-        {
+        let Some((index, origin)) = tile_index(self.realm_bounds, parcel, level) else {
             return Some(0);
+        };
+        if self.crcs.len() <= level {
+            self.crcs.resize_with(level + 1, Vec::new);
         }
-
-        let level_parcel_offset = level_parcel - level_bounds_min;
-        let index = (level_parcel_offset.y * level_bounds.x + level_parcel_offset.x) as usize;
-
-        // println!("parcel index {parcel} @ {level} [in {level_bounds} from {level_bounds_min}] = {level_parcel} / {index}");
+        if self.crcs[level].is_empty() {
+            let extent = (self.realm_bounds.1 >> level as u32)
+                - (self.realm_bounds.0 >> level as u32)
+                + IVec2::ONE;
+            self.crcs[level].resize((extent.x * extent.y) as usize, None);
+        }
 
         if let Some(crc) = self.crcs[level][index] {
             // println!("cached");
@@ -1503,16 +1523,26 @@ impl ScenePointers {
             .into_iter()
             .enumerate()
         {
-            let sub_crc = self.crc(
-                (level_parcel << level as u32) + (offset << (level - 1) as u32),
-                level - 1,
-            )?;
+            let sub_crc = self.crc(origin + (offset << (level - 1) as u32), level - 1)?;
             calc ^= sub_crc.rotate_right(ix as u32);
         }
         // println!("success {level}");
         self.crcs[level][index] = Some(calc);
         Some(calc)
     }
+}
+
+/// Cache slot and aligned origin of the tile containing a parcel, including negative axes.
+fn tile_index(bounds: (IVec2, IVec2), parcel: IVec2, level: usize) -> Option<(usize, IVec2)> {
+    let min = bounds.0 >> level as u32;
+    let max = bounds.1 >> level as u32;
+    let tile = parcel >> level as u32;
+    if tile.cmplt(min).any() || tile.cmpgt(max).any() {
+        return None;
+    }
+    let offset = tile - min;
+    let index = (offset.y * (max.x - min.x + 1) + offset.x) as usize;
+    Some((index, tile << level as u32))
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone)]
