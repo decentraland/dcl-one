@@ -2302,5 +2302,8 @@ const MAIN_STEP_LOCKS: &str = r#"
 0143 explore_api.auth_requests ACCESS EXCLUSIVE
 0144 builder.collection_events constraint collection_events_type_check
 0144 builder.collection_events ACCESS EXCLUSIVE
+0145 credits.idempotency ACCESS EXCLUSIVE
+0145 credits.idempotency constraint idempotency_scope_check
+0145 credits.idempotency ACCESS EXCLUSIVE
 0147 social.room_presenters ACCESS EXCLUSIVE
 "#;

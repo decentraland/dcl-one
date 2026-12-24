@@ -366,6 +366,10 @@ pub(super) async fn edit(
     enabled: bool,
     by: Option<&Editor>,
 ) -> Result<(), ApiError> {
+    // A promotion keeps the spelling it is given. A demotion ends a wallet's
+    // role in all of them, and stays under the one admissions use.
+    let wallet = (!enabled && identity.starts_with("0x")).then(|| identity.to_ascii_lowercase());
+    let identity = wallet.as_deref().unwrap_or(identity);
     let sid = if enabled {
         create_or_get(state, room).await?
     } else {
@@ -399,6 +403,10 @@ pub(super) async fn edit(
             403,
             "Presenter credential is no longer active in this room",
         ));
+    }
+    if wallet.is_some() {
+        sqlx::query("UPDATE social.room_presenters SET enabled=false,manual_revision=manual_revision+1 WHERE room_name=$1 AND room_sid=$2 AND lower(identity)=$3 AND identity<>$3 AND enabled")
+            .bind(room).bind(&sid).bind(identity).execute(&mut *tx).await?;
     }
     let session: Option<(String,String)> = sqlx::query_as("SELECT participant_sid,event_id FROM social.livekit_webhook_sessions WHERE identity_key=$1")
         .bind(super::webhook::identity_key(room, identity)).fetch_optional(&mut *tx).await?;

@@ -140,6 +140,50 @@ describe("AllowMarketplace", () => {
       expect(screen.getByTestId(SHOWN)).toHaveTextContent(LINE);
     });
 
+    it("should wait for buying ETH to end though the review read under it stops the action", async () => {
+      const eth = (maxFee: bigint) => ({ mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee, balance: 10n } });
+      press();
+      s.buying = <p>buying ETH</p>;
+      // An order that ends has the review read again, and the new fee is more than the ETH there is.
+      rerender({ review: review(20n), funds: eth(20n) });
+      await act(async () => checked(true));
+      expect(confirmWith).toHaveBeenCalledOnce();
+      // Closing it reads the review once more.
+      s.buying = null;
+      rerender({ busy: true, review: null });
+      rerender({ busy: false, review: review(4n), funds: eth(4n) });
+      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.getByTestId(SHOWN)).toHaveTextContent(LINE);
+    });
+
+    it("should not come up after buying ETH closes on an action that is still stopped", async () => {
+      const eth = (maxFee: bigint) => ({ mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee, balance: 10n } });
+      press();
+      s.buying = <p>buying ETH</p>;
+      rerender({ review: review(20n), funds: eth(20n) });
+      await act(async () => checked(true));
+      s.buying = null;
+      rerender();
+      rerender({ review: review(4n), funds: eth(4n) });
+      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
+    });
+
+    it("should wait for buying ETH to end on a later press too, after a line that was seen", async () => {
+      await pressedOnTheOldOne();
+      expect(screen.getByTestId(SHOWN)).toBeInTheDocument();
+      press();
+      rerender({ review: review(6n) });
+      // It opens as the second line would show.
+      confirmWith.mockImplementationOnce(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => ((s.buying = <p>buying ETH</p>), onUpdated(), false));
+      await act(async () => checked(true));
+      expect(confirmWith).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("buying ETH")).toBeInTheDocument();
+      s.buying = null;
+      rerender();
+      expect(screen.getByTestId(SHOWN)).toHaveTextContent(LINE);
+    });
+
     it("should count Enter held down since the press once, and a new one again", async () => {
       const button = screen.getByRole("button", { name: "Allow" });
       button.focus();

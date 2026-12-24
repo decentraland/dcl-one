@@ -111,7 +111,7 @@ pub async fn credits_grant(
     .await
 }
 
-/// `POST /admin/api/credits/revoke` `{address, amount, reason?}`.
+/// `POST /admin/api/credits/revoke` `{address, amount, reason?, idempotencyKey?}`.
 pub async fn credits_revoke(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -126,9 +126,10 @@ pub async fn credits_revoke(
         let address = normalize_address(&str_field(&body, "address").unwrap_or_default())?;
         let amount = validate_positive_amount(&str_field(&body, "amount").unwrap_or_default())?;
         let reason = validated_reason(&opt_string(&body, "reason"))?;
-        let detail = json!({ "address": address, "amount": amount, "reason": reason, "via": "console" });
-        let outcome = cs.credits.admin_revoke_credits(&address, &amount, reason.as_deref(), Some(&actor), &detail).await?;
-        Ok::<_, CreditsError>(Json(json!({ "address": address, "applied": outcome.applied, "available": outcome.available, "replayed": outcome.replayed })))
+        let idempotency_key = validate_idempotency_key(&opt_string(&body, "idempotencyKey"))?;
+        let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key, "via": "console" });
+        let outcome = cs.credits.admin_revoke_credits(&address, &amount, reason.as_deref(), Some(&actor), idempotency_key.as_deref(), &detail).await?;
+        Ok::<_, CreditsError>(Json(json!({ "address": address, "applied": outcome.applied, "available": outcome.available, "uncovered": outcome.uncovered, "replayed": outcome.replayed })))
     }
     .await
     .into_response();

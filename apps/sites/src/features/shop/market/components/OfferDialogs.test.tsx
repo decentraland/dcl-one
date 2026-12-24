@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // How accepting an offer and cancelling one of one's own end, each with what can be done next.
 import "../../test-setup";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
@@ -539,6 +539,9 @@ describe("CancelOfferDialog", () => {
     return { wallet, onClose, locked, key: offerKey(bid) };
   }
   const cancel = async () => fireEvent.click(await screen.findByRole("button", { name: "Cancel offer" }));
+  // The whole alert: neither says that the offer wasn't cancelled, since an earlier cancellation may have closed it.
+  const GONE = "This offer isn't open any more. There's nothing left to cancel.";
+  const UNCONFIRMED = "We couldn't check this offer. We couldn't confirm that this is the offer you signed. Refresh to check it again.";
 
   it("should cancel a signed offer on Polygon with no fee, once it was asked for", async () => {
     const { wallet, onClose } = await review();
@@ -611,7 +614,7 @@ describe("CancelOfferDialog", () => {
     relay = rejected;
     const { wallet, locked } = await review();
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Your offer wasn't cancelled. The relay rejected the request, so nothing was sent.");
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't cancel this offer. The relay rejected the request, so nothing was sent. Your offer may have been accepted or cancelled already.");
     // Nothing is left to cancel or try: the only way on is to close.
     expect(buttons()).toEqual(["Close", "Close"]);
     expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
@@ -656,8 +659,32 @@ describe("CancelOfferDialog", () => {
     setChain({ reverted: all });
     await review();
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("The network rejected it. Your offer may have been accepted or cancelled already.");
-    expect(screen.queryByRole("button", { name: /fee|again/i })).toBeNull();
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't cancel this offer. The network rejected it. Your offer may have been accepted or cancelled already.");
+    expect(buttons()).toEqual(["Close", "Close"]);
+  });
+
+  it.each<[string, unknown, string]>([
+    ["its owner said no", Object.assign(new Error("User rejected the request."), { code: 4001 }), "You cancelled the request in your wallet."],
+    ["it can't pay the fee", new Error("insufficient funds for gas * price + value"), "You don't have enough POL for the network fee."],
+  ])("should say that the offer wasn't cancelled, and offer another try, when the wallet sent nothing because %s", async (_why, error, says) => {
+    relay = refused;
+    const { wallet, locked } = await review();
+    await cancel();
+    const pays = await screen.findByRole("button", { name: "Pay the fee and cancel" });
+    wallet.failNext("eth_sendTransaction", error);
+    fireEvent.click(pays);
+    expect((await screen.findByRole("alert")).textContent).toBe(`Your offer wasn't cancelled. ${says}`);
+    expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
+    expect([wallet.sent.length, locked()]).toEqual([0, false]);
+  });
+
+  it("should not say what became of an offer that couldn't be read, and offer another try", async () => {
+    const { wallet, locked } = await review();
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => ({ status: 500, body: { ok: false, message: "down" } }) }], { signer: wallet.address }).client);
+    await cancel();
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't cancel this offer. Try again in a moment.");
+    expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
+    expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 0, 0, false]);
   });
 
   it.each<[string, Partial<Trade> | null]>([
@@ -670,8 +697,30 @@ describe("CancelOfferDialog", () => {
   ])("should cancel nothing when what the server has %s", async (_what, over) => {
     const { wallet } = await review({ over });
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent(over ? "nothing was sent" : "This offer isn't open any more, so there's nothing left to cancel.");
+    expect((await screen.findByRole("alert")).textContent).toBe(over ? UNCONFIRMED : GONE);
+    expect(buttons()).toEqual(["Close", over ? "Refresh" : "Close"]);
     expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
+  });
+
+  it("should have the pages read their offers again when Refresh is pressed", async () => {
+    const wallet = fakeWallet();
+    const bid = await signedOffer(wallet, { id: "t-2" });
+    const onClose = vi.fn();
+    const read = vi.fn(async (_list: string) => []);
+    function Page() {
+      useQuery({ queryKey: ["bids-by-asset"], queryFn: () => read("bids-by-asset") });
+      useQuery({ queryKey: ["bids-by-address"], queryFn: () => read("bids-by-address") });
+      useQuery({ queryKey: ["open-offers"], queryFn: () => read("open-offers") });
+      return null;
+    }
+    mount(wallet, <><Page /><CancelOfferDialog bid={bid} asset={asset} managed={false} onClose={onClose} wait={noWait} /></>);
+    await cancel();
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    read.mockClear();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(read.mock.calls.flat().sort()).toEqual(["bids-by-address", "bids-by-asset", "open-offers"]));
+    expect([onClose.mock.calls.length, posts, wallet.sent.length, wallet.signed.length]).toEqual([1, 0, 0, 0]);
   });
 
   it("should say what a legacy offer costs, and send it to the Bid contract alone", async () => {
@@ -701,15 +750,15 @@ describe("CancelOfferDialog", () => {
     };
     const { wallet, locked } = await review({ row: gone });
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so there's nothing left to cancel.");
-    expect(screen.queryByRole("button", { name: /again/i })).toBeNull();
+    expect((await screen.findByRole("alert")).textContent).toBe(GONE);
+    expect(buttons()).toEqual(["Close", "Close"]);
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });
 
   it("should send nothing for a legacy offer that names another contract", async () => {
     const { wallet } = await review({ row: (w) => ({ ...LEGACY_BID_ROW, bidder: w.address, bidAddress: BOOK.creator }) });
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("nothing was sent");
+    expect((await screen.findByRole("alert")).textContent).toBe(UNCONFIRMED);
     expect(wallet.sent).toHaveLength(0);
   });
 });
@@ -935,7 +984,10 @@ describe("an email account's cancellation of its own offer", () => {
     expect([posts, bidder.signed.length]).toEqual([0, 0]);
   });
 
-  it("should not say that nothing was sent when a cancellation from before a reload may have gone out", async () => {
+  it.each<[string, 200 | 404, (row: Bid) => Bid, string]>([
+    ["its trade is gone", 404, (row) => row, "This offer isn't open any more, so there's nothing left to cancel."],
+    ["its row shows another amount", 200, (row) => ({ ...row, price: MANA(9) }), "We couldn't confirm that this is the offer you signed. Refresh to check it again."],
+  ])("should not say that nothing was sent when a cancellation from before a reload may have gone out, and %s", async (_what, then, shown, says) => {
     const bidder = A();
     const { stored, row } = await offer(bidder);
     serve(bidder, stored);
@@ -945,12 +997,11 @@ describe("an email account's cancellation of its own offer", () => {
     fireEvent.click(cancelButton());
     expect(await screen.findByRole("dialog", { name: /^Check your offer/ })).toBeInTheDocument();
     cleanup();
-    // A reload: the page keeps nothing of what it sent, and the row now shows another amount.
+    // A reload: the page keeps nothing of what it sent.
     resetCancelledOffersForTests();
-    open(bidder, { ...row, price: MANA(9) });
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("We couldn't confirm that this is the offer you signed.");
-    expect(alert).not.toHaveTextContent(/nothing was sent/i);
+    serve(bidder, then === 404 ? 404 : stored);
+    open(bidder, shown(row));
+    expect((await screen.findByRole("alert")).textContent).toBe(says);
   });
 
   describe("when it is a stored offer in dollars", () => {
