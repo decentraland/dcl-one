@@ -2714,7 +2714,7 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
         h.livekit.join(&scene.room, id, at);
     }
     for identity in [&untagged, &visitor] {
-        crate::gatekeeper::room_metadata::edit(&h.state, &scene.room, identity, true)
+        crate::gatekeeper::room_metadata::edit(&h.state, &scene.room, identity, true, None)
             .await
             .unwrap();
     }
@@ -4585,6 +4585,131 @@ async fn removing_a_scene_admin_revokes_the_key_it_generated() {
     assert_eq!(recipients, expected);
 }
 
+/// Whether `key`'s wallet presents in `room`: what a presentation command asks,
+/// checked against the presenters the room's live metadata shows.
+async fn presents(h: &Harness, room: &str, key: &str) -> bool {
+    let wallet = address_of(key);
+    let sql =
+        crate::gatekeeper::room_metadata::is_presenter(&h.state.pool, room, "RM_cast", &wallet)
+            .await
+            .unwrap();
+    let shown = h.livekit.metadata(room)["presenters"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|one| *one == json!(wallet)));
+    assert_eq!(sql, shown, "{wallet}");
+    sql
+}
+
+/// `DELETE /scene-admin` ends the presenter role the admin got on joining or
+/// gave themselves, also for an admission still running. A role given by
+/// someone who still manages the scene stays, and a new grant works as before.
+#[tokio::test]
+async fn removing_a_scene_admin_ends_the_presenter_role_of_the_grant() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let policy = actor_policy(&pool, &[]);
+    let h = authority_harness(&pool, &room, policy).await;
+    let room = &scene.room;
+    seed_access(
+        &pool,
+        &scene.place_id,
+        Some(room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let [joined, itself, invited, orphaned, joining, gone, kept] =
+        std::array::from_fn(|_| random_key());
+    let all = [
+        &joined, &itself, &invited, &orphaned, &joining, &gone, &kept,
+    ];
+    for admin in all {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+    }
+    let promote = async |by: &str, who: &str| {
+        let path = format!("/cast/presenters/{}", address_of(who));
+        let (status, body) = h.signed(by, "PUT", &path, &signed, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let join = async |who: &str| {
+        let wallet = Address::parse(&address_of(who)).unwrap();
+        crate::gatekeeper::streaming::cast::add_admin_presenter_on_join(
+            &h.state, room, &wallet, None,
+        )
+        .await
+        .unwrap()
+    };
+    for admin in [&joined, &invited, &kept] {
+        assert!(join(admin).await);
+    }
+    promote(&itself, &itself).await;
+    promote(&kept, &invited).await;
+    promote(&invited, &invited).await;
+    promote(&gone, &orphaned).await;
+    scene_admin(&h, KEY, "DELETE", &signed, &gone).await;
+    let capture = metadata::admission_revision(&h.state, room, &address_of(&joining))
+        .await
+        .unwrap()
+        .unwrap();
+    for (admin, stays) in [
+        (&joined, false),
+        (&itself, false),
+        (&orphaned, false),
+        (&invited, true),
+        (&joining, false),
+    ] {
+        scene_admin(&h, KEY, "DELETE", &signed, admin).await;
+        assert_eq!(
+            presents(&h, room, admin).await,
+            stays,
+            "{}",
+            address_of(admin)
+        );
+    }
+    metadata::finish_admission(&h.state, room, &address_of(&joining), &capture)
+        .await
+        .unwrap();
+    assert!(!presents(&h, room, &joining).await);
+    assert!(presents(&h, room, &kept).await);
+
+    assert!(!join(&joined).await);
+    scene_admin(&h, KEY, "POST", &signed, &joined).await;
+    assert!(join(&joined).await);
+    assert!(presents(&h, room, &joined).await);
+}
+
+/// A scene admin who also holds the parcel's lease still manages the scene
+/// without the grant, so they keep presenting.
+#[tokio::test]
+async fn a_removed_scene_admin_with_a_lease_keeps_presenting() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let holder = random_key();
+    let wallet = Address::parse(&address_of(&holder)).unwrap();
+    let (lease_url, lease_server) =
+        lease_document(&checksummed(wallet.as_str()), &scene.parcel).await;
+    let policy = actor_policy(&pool, &[]);
+    let h = harness_tuned(
+        pool.clone(),
+        Some(room),
+        StubPolicy::default(),
+        None,
+        |state| {
+            state.policy = Arc::new(policy);
+            state.settings.lease_authorizations_url = Some(lease_url);
+        },
+    )
+    .await;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(&scene.room), expires).await;
+    scene_admin(&h, KEY, "POST", &signed, &holder).await;
+    let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
+    assert!(add(&h.state, &scene.room, &wallet, None).await.unwrap());
+    scene_admin(&h, KEY, "DELETE", &signed, &holder).await;
+    assert!(presents(&h, &scene.room, &holder).await);
+    lease_server.abort();
+}
+
 /// LiveKit answers a delete only when the ingress worker stopped the push,
 /// which can take five seconds. The request that revokes does not wait for
 /// it: the cleanup runs in a task of its own. The publishers leave and the
@@ -5616,14 +5741,14 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
     *h.livekit.create_gate.lock() = Some(gate.clone());
     let (state, target) = (b.clone(), room.clone());
     let pending =
-        tokio::spawn(async move { metadata::edit(&state, &target, "second", true).await });
+        tokio::spawn(async move { metadata::edit(&state, &target, "second", true, None).await });
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         h.livekit.create_started.notified(),
     )
     .await
     .unwrap();
-    metadata::edit(&h.state, &room, "first", true)
+    metadata::edit(&h.state, &room, "first", true, None)
         .await
         .unwrap();
     gate.notify_one();
@@ -5633,7 +5758,9 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
     assert_eq!(facts, vec!["first", "seed"]);
     // The caller explicitly retries after the conflict against the new
     // revision. No stale observation may grant "second" on its own.
-    metadata::edit(&b, &room, "second", true).await.unwrap();
+    metadata::edit(&b, &room, "second", true, None)
+        .await
+        .unwrap();
     let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
     facts.sort();
     assert_eq!(facts, vec!["first", "second", "seed"]);
@@ -5717,7 +5844,7 @@ async fn failed_projection_retains_facts_and_captured_admin_lookup_cannot_undo_d
     h.livekit.set_metadata(&room, json!({"presenters":[]}));
     h.livekit.fail_metadata.store(true, Ordering::SeqCst);
     assert!(
-        metadata::edit(&h.state, &room, "presenter", true)
+        metadata::edit(&h.state, &room, "presenter", true, None)
             .await
             .is_err()
     );
@@ -5740,7 +5867,7 @@ async fn failed_projection_retains_facts_and_captured_admin_lookup_cannot_undo_d
         .await
         .unwrap()
         .unwrap();
-    metadata::edit(&h.state, &room, "presenter", false)
+    metadata::edit(&h.state, &room, "presenter", false, None)
         .await
         .unwrap();
     metadata::finish_admission(&h.state, &room, "presenter", &capture)
@@ -5811,7 +5938,7 @@ async fn manual_demotion_fences_admitted_and_physically_observed_pending_joins()
             .participant_states
             .lock()
             .insert("PA_B".into(), joining_state);
-        metadata::edit(&h.state, &room, &identity, false)
+        metadata::edit(&h.state, &room, &identity, false, None)
             .await
             .unwrap();
         let add = |mut ids: Vec<String>| {
@@ -6107,7 +6234,7 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     *h.livekit.metadata_gate.lock() = Some(gate.clone());
     let state = h.state.clone();
     let room = scene.room.clone();
-    let old = tokio::spawn(async move { metadata::edit(&state, &room, "first", true).await });
+    let old = tokio::spawn(async move { metadata::edit(&state, &room, "first", true, None).await });
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
         h.livekit.metadata_started.notified(),
@@ -6153,7 +6280,7 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     sqlx::query("UPDATE social.room_metadata_projection SET claim_until=now()-interval '1 second' WHERE room_name=$1")
         .bind(&scene.room).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
-    metadata::edit(&b, &scene.room, "second", true)
+    metadata::edit(&b, &scene.room, "second", true, None)
         .await
         .unwrap();
     let desired = h.livekit.metadata(&scene.room);
@@ -6213,10 +6340,10 @@ async fn presenter_order_and_automatic_pruning_do_not_accumulate_token_tombstone
     let room = format!("scene:preview:{}", tag());
     h.livekit
         .set_metadata(&room, json!({"presenters":["first","second"]}));
-    metadata::edit(&h.state, &room, "first", false)
+    metadata::edit(&h.state, &room, "first", false, None)
         .await
         .unwrap();
-    metadata::edit(&h.state, &room, "first", true)
+    metadata::edit(&h.state, &room, "first", true, None)
         .await
         .unwrap();
     assert_eq!(
@@ -6413,7 +6540,7 @@ async fn presenter_successor_rechecks_projection_and_session_after_active_observ
             h.livekit.join_session(&room, &identity, 101, "PA_B");
             presenter_join_receipt(&h.state, &room, &identity, "PA_B", Some("RM_B"), 101).await;
         } else {
-            metadata::edit(&h.state, &room, "later-edit", true)
+            metadata::edit(&h.state, &room, "later-edit", true, None)
                 .await
                 .unwrap();
         }
@@ -6461,7 +6588,7 @@ async fn unknown_live_read_capability_keeps_demotion_and_successor_pending() {
         .await
         .unwrap();
     assert_eq!(
-        metadata::edit(&h.state, &room, "retained", false)
+        metadata::edit(&h.state, &room, "retained", false, None)
             .await
             .unwrap_err()
             .code,
@@ -6515,8 +6642,10 @@ async fn credential_revocation_prunes_sql_with_missing_inventory_and_repairs_a_l
         .await
         .unwrap();
     seed_presenter_credential(&pool, &room, replacement).await;
-    metadata::edit(&h.state, &room, &kept, true).await.unwrap();
-    metadata::edit(&h.state, &room, &moderator, true)
+    metadata::edit(&h.state, &room, &kept, true, None)
+        .await
+        .unwrap();
+    metadata::edit(&h.state, &room, &moderator, true, None)
         .await
         .unwrap();
     h.livekit.join(&room, &old, 100);
@@ -6700,7 +6829,9 @@ async fn a_new_credential_grant_survives_an_older_cleanup_observation() {
         .await
         .unwrap();
     seed_presenter_credential(&pool, &room, new_id).await;
-    metadata::edit(&h.state, &room, &new, true).await.unwrap();
+    metadata::edit(&h.state, &room, &new, true, None)
+        .await
+        .unwrap();
     h.livekit.join(&room, &new, 101);
     gate.notify_one();
     cleanup.await.unwrap().unwrap();
@@ -6909,7 +7040,7 @@ async fn a_paused_publisher_join_cannot_restore_authority_after_cleanup_complete
         .bind(&event_id).bind(attempt).fetch_one(&pool).await.unwrap();
     assert!(terminal);
     assert_eq!(
-        metadata::edit(&h.state, &room, &identity, true)
+        metadata::edit(&h.state, &room, &identity, true, None)
             .await
             .unwrap_err()
             .code,
@@ -6966,7 +7097,7 @@ async fn initial_presenter_adoption_rejects_revoked_expired_and_wrong_room_crede
     );
     for denied in identities.iter().take(3) {
         assert_eq!(
-            metadata::edit(&h.state, &room, denied, true)
+            metadata::edit(&h.state, &room, denied, true, None)
                 .await
                 .unwrap_err()
                 .code,
@@ -7071,7 +7202,7 @@ async fn explicit_live_create_replaces_empty_room_without_participant_reader_or_
     let (status, old) = streamer_token(&h, &key).await;
     assert_eq!(status, StatusCode::OK, "{old}");
     let wallet = wallet().to_string();
-    metadata::edit(&h.state, &scene.room, &wallet, true)
+    metadata::edit(&h.state, &scene.room, &wallet, true, None)
         .await
         .unwrap();
     metadata::create_or_get(&h.state, &scene.room)
@@ -7251,7 +7382,7 @@ async fn credential_revoked_during_live_create_cannot_grant_presenter() {
     *h.livekit.create_gate.lock() = Some(gate.clone());
     let (state, target, publisher) = (h.state.clone(), room.clone(), identity.clone());
     let pending =
-        tokio::spawn(async move { metadata::edit(&state, &target, &publisher, true).await });
+        tokio::spawn(async move { metadata::edit(&state, &target, &publisher, true, None).await });
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         h.livekit.create_started.notified(),

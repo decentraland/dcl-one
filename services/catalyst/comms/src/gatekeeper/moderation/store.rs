@@ -20,6 +20,7 @@ use crate::interfaces::{
 use crate::{Address, PermissionDecision};
 
 use crate::gatekeeper::errors::ApiError;
+use crate::gatekeeper::room_metadata::{AdminRole, end_admin_role_on};
 
 pub const PLATFORM_BANNED_MSG: &str = "Access denied, platform-banned user";
 pub const SCENE_BANNED_MSG: &str = "User is banned from this scene";
@@ -193,11 +194,13 @@ impl Moderation {
         Ok(scene_admin_id(place_id, admin.as_str()))
     }
 
+    /// Ends the grant and, with it, the presenter role it carried.
     pub async fn remove_admin(
         &self,
         place_id: &str,
         admin: &Address,
         lobby: Option<&str>,
+        role: Option<&AdminRole<'_>>,
     ) -> Result<u64, ApiError> {
         let mut tx = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
         let at = super::lobby::prepare(&mut tx, lobby).await?;
@@ -211,6 +214,11 @@ impl Moderation {
         .execute(&mut *tx)
         .await?;
         super::lobby::apply(&mut tx, lobby, "sceneAdmins", admin.as_str(), false, at).await?;
+        if let Some(role) = role
+            && res.rows_affected() > 0
+        {
+            end_admin_role_on(&mut tx, role, admin).await?;
+        }
         tx.commit().await?;
         Ok(res.rows_affected())
     }

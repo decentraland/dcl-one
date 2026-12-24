@@ -996,8 +996,14 @@ fn room_service_failure(room: &str, error: impl std::fmt::Debug) -> ApiError {
 
 /// Upstream's `addPresenter`: the room is created when missing, so a
 /// streamer can be a presenter before anyone joins.
-async fn add_presenter(state: &CommsState, room: &str, identity: &str) -> Result<(), ApiError> {
-    room_metadata::edit(state, room, identity, true)
+async fn add_presenter(
+    state: &CommsState,
+    room: &str,
+    identity: &str,
+    signer: &Address,
+) -> Result<(), ApiError> {
+    let granted_by = Some(signer).filter(|by| !by.as_str().eq_ignore_ascii_case(identity));
+    room_metadata::edit(state, room, identity, true, granted_by)
         .await
         .map_err(|error| room_service_failure(room, error))
 }
@@ -2324,7 +2330,7 @@ pub async fn promote_presenter(
     .await?;
     checked_identity(&identity)?;
     let room = presenter_room(&state, &sf).await?;
-    add_presenter(&state, &room, &identity).await?;
+    add_presenter(&state, &room, &identity, &sf.signer).await?;
     tracing::info!(room, "cast presenter promoted");
     Ok(Json(
         json!({ "message": "Participant promoted to presenter" }),
@@ -2347,7 +2353,7 @@ pub async fn demote_presenter(
     .await?;
     checked_identity(&identity)?;
     let room = presenter_room(&state, &sf).await?;
-    room_metadata::edit(&state, &room, &identity, false)
+    room_metadata::edit(&state, &room, &identity, false, None)
         .await
         .map_err(|error| room_service_failure(&room, error))?;
     tracing::info!(room, "cast presenter demoted");

@@ -814,7 +814,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         assert_eq!(
             state
                 .moderation
-                .remove_admin(granted, &crate::Address::parse(admin).unwrap(), None)
+                .remove_admin(granted, &crate::Address::parse(admin).unwrap(), None, None)
                 .await
                 .unwrap(),
             1
