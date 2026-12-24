@@ -12608,6 +12608,17 @@ builder (`market::items::build_items_query`).
   item order, compared by the value its credit price comes from: the
   USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
   newest. The other readers keep the newest open order by id.
+- **The unit of a price:** an order asks in MANA wei or in USD wei
+  (`received_asset_type`). `/v1/items`, `/v2/catalog` and `/v1/prices`
+  compare orders in MANA, a USD-pegged one at the node's rate, for
+  `minPrice`, `maxPrice`, the price sorts and the histogram. `price` stays
+  the amount as signed, and `priceCurrency` names its unit.
+  - **Without a rate:** a request that asks by price is a 503
+    `mana-price-poll`. Every other page is served.
+  - **`/v1/items` by price:** `minPrice`, `maxPrice` and `sortBy=cheapest`
+    take each item's newest order once, as the live winners below (one
+    contract's items read theirs one by one), and `cheapest` sorts by the
+    price shown, with unsold items last.
 - **The open item orders, read once:** some `/v3/catalog/items` pages need
   the open order of more items than they show. These are the price sorts,
   `isOnSale`, a price range in credits or in MANA, and the search relevance,

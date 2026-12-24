@@ -57,6 +57,7 @@ import type { PicksStatsEnvelope } from "@catalyst-api/market/PicksStatsEnvelope
 import type { PickStats } from "@catalyst-api/market/PickStats";
 import type { PickUnpickEnvelope } from "@catalyst-api/market/PickUnpickEnvelope";
 import type { PickUnpickResult } from "@catalyst-api/market/PickUnpickResult";
+import type { PriceCurrency } from "@catalyst-api/market/PriceCurrency";
 import type { ProfileName } from "@catalyst-api/market/ProfileName";
 import type { ProfileWearable } from "@catalyst-api/market/ProfileWearable";
 import type { RelatedResponseBody } from "@catalyst-api/market/RelatedResponseBody";
@@ -214,6 +215,8 @@ export const PickStatsSchema = z.object({
   pickedByUser: z.boolean().optional(),
 });
 
+export const PriceCurrencySchema = z.enum(["MANA", "USD"]);
+
 export const CatalogItemSchema = z.object({
   id: z.string(),
   beneficiary: z.string().nullable(),
@@ -233,6 +236,7 @@ export const CatalogItemSchema = z.object({
   network: NetworkSchema,
   chainId: z.number(),
   price: z.string(),
+  priceCurrency: PriceCurrencySchema.optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
   reviewedAt: z.number(),
@@ -300,6 +304,7 @@ export const CreditCatalogItemSchema = z.object({
   itemId: z.string(),
   rarity: z.string(),
   price: z.string(),
+  priceCurrency: PriceCurrencySchema.optional(),
   available: z.number(),
   isOnSale: z.boolean(),
   creator: z.string(),
@@ -428,6 +433,7 @@ export const ItemSchema = z.object({
   itemId: z.string(),
   rarity: z.string(),
   price: z.string(),
+  priceCurrency: PriceCurrencySchema.optional(),
   available: z.number(),
   isOnSale: z.boolean(),
   creator: z.string(),
@@ -1029,6 +1035,7 @@ export type _AssertPicksStatsEnvelope = Assert<Mutual<PicksStatsEnvelope, z.infe
 export type _AssertPickStats = Assert<Mutual<PickStats, z.infer<typeof PickStatsSchema>>>;
 export type _AssertPickUnpickEnvelope = Assert<Mutual<PickUnpickEnvelope, z.infer<typeof PickUnpickEnvelopeSchema>>>;
 export type _AssertPickUnpickResult = Assert<Mutual<PickUnpickResult, z.infer<typeof PickUnpickResultSchema>>>;
+export type _AssertPriceCurrency = Assert<Mutual<PriceCurrency, z.infer<typeof PriceCurrencySchema>>>;
 export type _AssertProfileName = Assert<Mutual<ProfileName, z.infer<typeof ProfileNameSchema>>>;
 export type _AssertProfileWearable = Assert<Mutual<ProfileWearable, z.infer<typeof ProfileWearableSchema>>>;
 export type _AssertRelatedResponseBody = Assert<Mutual<RelatedResponseBody, z.infer<typeof RelatedResponseBodySchema>>>;

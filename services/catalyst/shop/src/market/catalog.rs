@@ -31,7 +31,7 @@ use super::nft_index::Catalogue;
 use super::signed::optional_signer;
 use super::wire::{
     ApiError, ChainId, MAX_PAGE_LIMIT, NETWORK_VALUES, NFT_CATEGORY_VALUES, Network, NftCategory,
-    Params, clamp_first, clamp_skip,
+    Params, PriceCurrency, clamp_first, clamp_skip, mana_value_sql,
 };
 use super::{MarketplaceState, SharedState};
 
@@ -138,6 +138,8 @@ pub struct CatalogFilters {
     pub min_price: Option<String>,
     pub urns: Vec<String>,
     pub ids: Vec<String>,
+    /// USD per MANA, the rate a V2 page compares USD-pegged orders at.
+    pub mana_rate: Option<String>,
     pub include_social_emotes: Option<bool>,
 }
 
@@ -194,6 +196,18 @@ impl CatalogFilters {
             }
             _ => None,
         }
+    }
+
+    /// Whether the request asks for prices to decide its rows or their order.
+    /// The default order, cheapest first, is served without a rate.
+    fn asks_by_price(&self) -> bool {
+        self.min_price.is_some()
+            || self.max_price.is_some()
+            || (self.explicit_sort
+                && matches!(
+                    self.sort_by,
+                    Some(CatalogSortBy::Cheapest | CatalogSortBy::MostExpensive)
+                ))
     }
 
     fn needs_resales(&self) -> bool {
@@ -308,6 +322,7 @@ pub fn parse_catalog_filters(pairs: &[(String, String)]) -> Result<CatalogFilter
         min_price: super::items::parse_price_param(&p, "minPrice")?,
         urns: p.get_list("urn", &[]),
         ids: p.get_list("id", &[]),
+        mana_rate: None,
         include_social_emotes: Some(
             p.get_string("includeSocialEmotes", None).as_deref() != Some("false"),
         ),
@@ -367,6 +382,10 @@ pub struct CatalogItem {
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub chain_id: ChainId,
     pub price: String,
+    /// The unit of `price`; absent while nothing sells the item.
+    #[serde(rename = "priceCurrency", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub price_currency: Option<PriceCurrency>,
     #[serde(rename = "createdAt")]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_at: i64,
@@ -1763,6 +1782,18 @@ fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<
     } else {
         ("u.item_id", String::new())
     };
+    let rate = f.mana_rate.as_ref().map(|rate| b.bind_string(rate.clone()));
+    let mana = mana_value_sql(
+        "u.received_asset_type",
+        "u.amount_received",
+        rate.as_deref(),
+    );
+    // The item order a card shows: the cheapest, whatever unit each asks in.
+    let first_mint = |column: &str| {
+        format!(
+            "(array_agg({column} ORDER BY {mana}, u.created_at DESC, u.id) FILTER (WHERE u.type = 'public_item_order'))[1]"
+        )
+    };
     b.push(&format!(
         ", offchain_orders AS (
            SELECT lower(u.network) AS network, u.chain_id, u.contract_address_sent, {item} AS item_id,
@@ -1771,11 +1802,18 @@ fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<
                   COUNT(*) FILTER (WHERE u.type = 'public_item_order') AS items_listings_count,
                   MIN(u.amount_received) FILTER (WHERE u.type = 'public_nft_order') AS min_order_amount_received,
                   MAX(u.amount_received) FILTER (WHERE u.type = 'public_nft_order') AS max_order_amount_received,
+                  MIN({mana}) FILTER (WHERE u.type = 'public_nft_order') AS min_order_mana,
+                  MAX({mana}) FILTER (WHERE u.type = 'public_nft_order') AS max_order_mana,
                   MAX(u.created_at) AS max_created_at,
-                  (array_agg(u.id::text ORDER BY u.amount_received, u.created_at DESC, u.id) FILTER (WHERE u.type = 'public_item_order'))[1] AS open_item_trade_id,
-                  MIN(u.amount_received) FILTER (WHERE u.type = 'public_item_order') AS open_item_trade_price,
+                  {trade_id} AS open_item_trade_id,
+                  {trade_price} AS open_item_trade_price,
+                  {trade_asset_type} AS open_item_trade_asset_type,
+                  MIN({mana}) FILTER (WHERE u.type = 'public_item_order') AS open_item_trade_mana,
                   MIN(u.created_at) FILTER (WHERE u.type = 'public_item_order') AS item_first_listed_at
-           FROM unified_trades u{joins} WHERE ({item}) IS NOT NULL"
+           FROM unified_trades u{joins} WHERE ({item}) IS NOT NULL",
+        trade_id = first_mint("u.id::text"),
+        trade_price = first_mint("u.amount_received"),
+        trade_asset_type = first_mint("u.received_asset_type"),
     ));
     if f.only_minting {
         b.push(" AND u.type = 'public_item_order'");
@@ -1800,11 +1838,11 @@ fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<
     }
     if let Some(mn) = &f.min_price {
         let p = b.bind_string(mn.clone());
-        b.push(&format!(" AND u.amount_received >= {p}::numeric"));
+        b.push(&format!(" AND {mana} >= {p}::numeric"));
     }
     if let Some(mx) = &f.max_price {
         let p = b.bind_string(mx.clone());
-        b.push(&format!(" AND u.amount_received <= {p}::numeric"));
+        b.push(&format!(" AND {mana} <= {p}::numeric"));
     }
     b.push(" GROUP BY lower(u.network), u.chain_id, u.contract_address_sent, 4 )");
 }
@@ -2375,6 +2413,9 @@ struct ListingValues {
     count: &'static str,
     min: &'static str,
     max: &'static str,
+    /// `min` and `max` in MANA wei, for the filters and the sorts.
+    min_mana: &'static str,
+    max_mana: &'static str,
     latest: &'static str,
 }
 
@@ -2385,24 +2426,32 @@ impl ListingValues {
                 count: "(COALESCE(legacy_orders.listings_count, 0) + COALESCE(offchain_orders.nfts_listings_count, 0))",
                 min: "LEAST(legacy_orders.min_price, offchain_orders.min_order_amount_received)",
                 max: "GREATEST(legacy_orders.max_price, offchain_orders.max_order_amount_received)",
+                min_mana: "LEAST(legacy_orders.min_price, offchain_orders.min_order_mana)",
+                max_mana: "GREATEST(legacy_orders.max_price, offchain_orders.max_order_mana)",
                 latest: "GREATEST(legacy_orders.latest, ROUND(EXTRACT(EPOCH FROM offchain_orders.max_created_at)))",
             },
             (true, false) => Self {
                 count: "COALESCE(legacy_orders.listings_count, 0)",
                 min: "legacy_orders.min_price",
                 max: "legacy_orders.max_price",
+                min_mana: "legacy_orders.min_price",
+                max_mana: "legacy_orders.max_price",
                 latest: "legacy_orders.latest",
             },
             (false, true) => Self {
                 count: "COALESCE(offchain_orders.nfts_listings_count, 0)",
                 min: "offchain_orders.min_order_amount_received",
                 max: "offchain_orders.max_order_amount_received",
+                min_mana: "offchain_orders.min_order_mana",
+                max_mana: "offchain_orders.max_order_mana",
                 latest: "ROUND(EXTRACT(EPOCH FROM offchain_orders.max_created_at))",
             },
             (false, false) => Self {
                 count: "0",
                 min: "NULL::numeric",
                 max: "NULL::numeric",
+                min_mana: "NULL::numeric",
+                max_mana: "NULL::numeric",
                 latest: "NULL::bigint",
             },
         }
@@ -2611,30 +2660,30 @@ fn build_where(
     if let Some(id) = f.item_id.as_deref().filter(|s| !s.is_empty()) {
         push_item_id_filter(b, &mut parts, id);
     }
-    let mint_price = mint_price_sql(is_v2);
+    let mint_mana = mint_mana_sql(is_v2);
     if let Some(mn) = &f.min_price {
         let p = b.bind_string(mn.clone());
         parts.push(if f.only_minting {
-            format!("{mint_price} >= {p}::numeric")
+            format!("{mint_mana} >= {p}::numeric")
         } else if f.only_listing {
-            format!("{} >= {p}::numeric", listings.min)
+            format!("{} >= {p}::numeric", listings.min_mana)
         } else {
             format!(
-                "({mint_price} >= {p}::numeric OR {} >= {p}::numeric)",
-                listings.min
+                "({mint_mana} >= {p}::numeric OR {} >= {p}::numeric)",
+                listings.min_mana
             )
         });
     }
     if let Some(mx) = &f.max_price {
         let p = b.bind_string(mx.clone());
         parts.push(if f.only_minting {
-            format!("{mint_price} <= {p}::numeric")
+            format!("{mint_mana} <= {p}::numeric")
         } else if f.only_listing {
-            format!("{} <= {p}::numeric", listings.max)
+            format!("{} <= {p}::numeric", listings.max_mana)
         } else {
             format!(
-                "({mint_price} <= {p}::numeric OR {} <= {p}::numeric)",
-                listings.max
+                "({mint_mana} <= {p}::numeric OR {} <= {p}::numeric)",
+                listings.max_mana
             )
         });
     }
@@ -2739,13 +2788,22 @@ fn build_order_by(b: &mut Builder, f: &CatalogFilters, is_v2: bool, listings: &L
 /// V2 uses the priced mint offer that the item card displays. V1 keeps the
 /// indexed mint price. Which resale legs were admitted cannot change it.
 fn mint_price_sql(is_v2: bool) -> String {
+    mint_offer_price_sql(is_v2, "offchain_orders.open_item_trade_price")
+}
+
+/// [`mint_price_sql`] in MANA wei, for the filters and the sorts.
+fn mint_mana_sql(is_v2: bool) -> String {
+    mint_offer_price_sql(is_v2, "offchain_orders.open_item_trade_mana")
+}
+
+fn mint_offer_price_sql(is_v2: bool, trade_price: &str) -> String {
     let v3 = v3_minter_expr();
     let store_price = format!("NULLIF(items.price, '{MAX_NUMERIC_NUMBER}'::numeric)");
     if is_v2 {
         format!(
             "(CASE WHEN items.available > 0 THEN CASE
                     WHEN {v3} AND offchain_orders.open_item_trade_id IS NOT NULL
-                        THEN offchain_orders.open_item_trade_price
+                        THEN {trade_price}
                     WHEN items.search_is_store_minter THEN {store_price}
                   END END)"
         )
@@ -2761,26 +2819,31 @@ fn min_max_price_cases(b: &mut Builder, f: &CatalogFilters, is_v2: bool, listing
     if f.only_listing {
         b.push(&format!(
             " {} AS min_price_num, {}::text AS min_price, {} AS max_price_num, {}::text AS max_price, ",
-            listings.min, listings.min, listings.max, listings.max
+            listings.min_mana, listings.min, listings.max_mana, listings.max
         ));
         return;
     }
     let mint = mint_price_sql(is_v2);
-    let min_mint = if let Some(mn) = &f.min_price {
-        let p = b.bind_string(mn.clone());
-        format!("CASE WHEN {mint} >= {p}::numeric THEN {mint} END")
-    } else {
-        mint.clone()
+    let mana = mint_mana_sql(is_v2);
+    let min_p = f.min_price.as_ref().map(|mn| b.bind_string(mn.clone()));
+    let max_p = f.max_price.as_ref().map(|mx| b.bind_string(mx.clone()));
+    // The filters compare MANA; the answered amounts stay as signed.
+    let within = |price: &str, bound: &Option<String>, op: &str| match bound {
+        Some(p) => format!("CASE WHEN {mana} {op} {p}::numeric THEN {price} END"),
+        None => price.to_owned(),
     };
-    let max_mint = if let Some(mx) = &f.max_price {
-        let p = b.bind_string(mx.clone());
-        format!("CASE WHEN {mint} <= {p}::numeric THEN {mint} END")
-    } else {
-        mint
-    };
-    let min = format!("LEAST({min_mint}, {})", listings.min);
-    let max = format!("GREATEST({max_mint}, {})", listings.max);
-    b.push(&format!(" {min} AS min_price_num, {min}::text AS min_price, {max} AS max_price_num, {max}::text AS max_price, "));
+    b.push(&format!(
+        " LEAST({}, {}) AS min_price_num, LEAST({}, {})::text AS min_price, \
+          GREATEST({}, {}) AS max_price_num, GREATEST({}, {})::text AS max_price, ",
+        within(&mana, &min_p, ">="),
+        listings.min_mana,
+        within(&mint, &min_p, ">="),
+        listings.min,
+        within(&mana, &max_p, "<="),
+        listings.max_mana,
+        within(&mint, &max_p, "<="),
+        listings.max,
+    ));
 }
 
 /// The page query: `is_v2` joins the off-chain legs, `count` swaps the
@@ -3234,9 +3297,9 @@ fn build_catalog_page_query(
             v3_minter_expr()
         ));
         if is_v2 {
-            b.push(" offchain_orders.open_item_trade_id::text AS open_item_trade_id, offchain_orders.open_item_trade_price::text AS open_item_trade_price, ");
+            b.push(" offchain_orders.open_item_trade_id::text AS open_item_trade_id, offchain_orders.open_item_trade_price::text AS open_item_trade_price, offchain_orders.open_item_trade_asset_type, ");
         } else {
-            b.push(" NULL::text AS open_item_trade_id, NULL::text AS open_item_trade_price, ");
+            b.push(" NULL::text AS open_item_trade_id, NULL::text AS open_item_trade_price, NULL::int4 AS open_item_trade_asset_type, ");
         }
         b.push(&format!(
             " {}::text AS min_listing_price, {}::text AS max_listing_price, {}::int8 AS listings_count, ",
@@ -3361,6 +3424,11 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> CatalogItem {
     } else {
         "0".into()
     };
+    let price_currency = if priced_by_trade {
+        Some(PriceCurrency::of(r.get("open_item_trade_asset_type")))
+    } else {
+        (available > 0 && store_minter).then_some(PriceCurrency::Mana)
+    };
     let description: Option<String> = r.get("description");
     let category: String = r.get("category");
     let body_shapes: Vec<String> = r.get("body_shapes");
@@ -3427,6 +3495,7 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> CatalogItem {
         network,
         chain_id,
         price,
+        price_currency,
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
         reviewed_at: r.get("reviewed_at"),
@@ -3842,10 +3911,18 @@ async fn catalog_inner(
     pairs: Vec<(String, String)>,
     is_v2: bool,
 ) -> Response {
-    let filters = match parse_catalog_filters(&pairs) {
+    let mut filters = match parse_catalog_filters(&pairs) {
         Ok(filters) => filters,
         Err(e) => return e.into_response(),
     };
+    // Only V2 reads orders that ask in US dollars.
+    if is_v2 {
+        filters.mana_rate = match super::items::mana_usd_rate(&state).await {
+            Ok(rate) => Some(super::items::rate_to_numeric_string(rate)),
+            Err(refusal) if filters.asks_by_price() => return refusal,
+            Err(_) => None,
+        };
+    }
     // The page memo holds the read only in the request that fetches it: one
     // that waits on another's fetch drops it first, and starts again if that
     // fetch failed. The stamp is the copy the page was read from.
@@ -4925,6 +5002,7 @@ mod tests {
             network: Network::Ethereum,
             chain_id: ChainId::EthereumMainnet,
             price: "10".into(),
+            price_currency: Some(PriceCurrency::Mana),
             created_at: 1,
             updated_at: 2,
             reviewed_at: 3,
@@ -4961,6 +5039,7 @@ mod tests {
             network: Network::Matic,
             chain_id: ChainId::MaticMainnet,
             price: "0".into(),
+            price_currency: None,
             created_at: 10,
             updated_at: 20,
             reviewed_at: 30,
