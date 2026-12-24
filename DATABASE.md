@@ -17160,7 +17160,7 @@ subgraph there.
 
 A stored signed bid priced in dollars (USD-pegged MANA) is read only when the
 read names its bidder, and carries `priceInUsd`. Every other read, a seller's
-included, neither lists nor counts it, since nobody can accept it.
+included, neither lists nor counts it, since this Shop accepts none.
 
 Each read runs on one `REPEATABLE READ, READ ONLY` snapshot, at one instant
 taken once the snapshot is established: the trades mirror's bids are read on

@@ -769,6 +769,20 @@ describe("a cancellation takes down the offer on screen and no other", () => {
     expect([posts, bidder.signed.length, bidder.sent.length]).toEqual([0, 0, 0]);
   });
 
+  it.each<[string, (trade: Trade) => Partial<Trade>]>([
+    ["for another token", (trade) => ({ received: [{ ...trade.received[0]!, tokenId: "999" }] })],
+    ["of another signer", () => ({ signer: B().address })],
+  ])("should cancel nothing when the trade read is one %s", async (_what, over) => {
+    const bidder = A();
+    const bid = await signedOffer(bidder, null);
+    const made = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+    const trade = { ...made, id: "t-1", contract: MARKET } as Trade;
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => ({ body: { ok: true, data: { ...trade, ...over(trade) } } }) }], { signer: bidder.address }).client);
+    bidder.signed.length = 0;
+    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
+    expect([posts, bidder.signed.length, bidder.sent.length]).toEqual([0, 0, 0]);
+  });
+
   it.each<[string, (bid: Bid) => Bid]>([
     ["a token's", (bid) => bid],
     ["one whose price can't be read", (bid) => ({ ...bid, price: "invalid" })],

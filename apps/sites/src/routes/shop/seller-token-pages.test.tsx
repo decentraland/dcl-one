@@ -491,8 +491,39 @@ describe("List a token for sale: a resale, MANA only", () => {
       const wallet = fakeWallet();
       const trade = await signedAs(wallet, "dollars");
       open(wallet, [{ ...trade, received: [{ ...trade.received[0]!, amount: MANA(13) }] } as Trade]);
-      expect(within(await screen.findByTestId("shop-sell-blocked")).getByText("Price unavailable")).toBeInTheDocument();
+      expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
       nothingSent(wallet);
+    });
+
+    it("should say that the listing changed when it is gone, with nothing to try again", async () => {
+      const wallet = fakeWallet();
+      const gone: FakeRoute = { method: "GET", path: /^\/v1\/trades\/[^/]+$/, reply: () => ({ status: 404, body: { ok: false, message: "Trade not found" } }) };
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row(wallet)), book(row(wallet)), gone] });
+      const changed = await screen.findByTestId("shop-sell-changed");
+      expect(within(changed).queryByRole("button", { name: "Try again" })).toBeNull();
+      nothingSent(wallet);
+    });
+
+    it("should say that the listing changed when the seller's list names another one", async () => {
+      const wallet = fakeWallet();
+      const other = row(wallet);
+      other.order!.tradeId = "another-1";
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row(wallet)), book(other)] });
+      expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+      nothingSent(wallet);
+    });
+
+    it("should not show an amount before its currency is known", async () => {
+      const wallet = fakeWallet();
+      let answer!: (response: { body: unknown }) => void;
+      const answered = new Promise<{ body: unknown }>((resolve) => { answer = resolve; });
+      const slow: FakeRoute = { method: "GET", path: /^\/v1\/trades\/[^/]+$/, reply: () => answered };
+      const trade = await signedAs(wallet, "dollars");
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row(wallet)), book(row(wallet)), slow] });
+      expect(await screen.findByText("Checking active listings…")).toBeInTheDocument();
+      expect(dialog().queryByText(/12\.5/)).toBeNull();
+      answer({ body: { ok: true, data: trade } });
+      expect(await dialog().findByText("$12.50")).toBeInTheDocument();
     });
 
     it("should take nothing down when the listing is signed in the other currency after the review", async () => {
@@ -1095,7 +1126,7 @@ describe("List a token for sale: a resale, MANA only", () => {
 describe("Remove from sale", () => {
   const page = (tokenId: string) => `/shop/token/${BOOK.collection}/${tokenId}/cancel`;
   const listing = async (wallet: ReturnType<typeof fakeWallet>) => {
-    const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 1n, expiresAtMs: Date.now() + 1000 });
+    const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: BigInt(MANA(1)), expiresAtMs: Date.now() + 1000 });
     return [
       nfts(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, onSale: { price: MANA(1), tradeId: "old-1" } })),
       book(nftRow({ tokenId: "105312", owner: wallet.address, name: "Neon Jacket", onSale: { price: MANA(1), tradeId: "old-1" } })),
@@ -1242,7 +1273,11 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105312").replace("/cancel", "/" + action), who: "web3", wallet, routes });
     const hold = await screen.findByTestId(action === "sell" ? "shop-sell-blocked" : "shop-remove-blocked");
     expect(await within(hold).findByRole("button", { name: action === "sell" ? "Manage listings" : "Try again" })).toBeEnabled();
-    if (action === "sell") expect(screen.getByTestId("shop-sell-blocked")).toHaveTextContent("1 MANA");
+    if (action === "sell") {
+      // Its currency isn't known until the signed listing is read.
+      expect(screen.getByTestId("shop-sell-blocked")).toHaveTextContent("Checking price…");
+      await waitFor(() => expect(screen.getByTestId("shop-sell-blocked")).toHaveTextContent("1 MANA"));
+    }
     expect(screen.queryByRole("button", { name: /Remove listing|Continue/ })).toBeNull();
     expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
