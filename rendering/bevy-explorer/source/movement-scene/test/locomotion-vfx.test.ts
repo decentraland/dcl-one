@@ -233,15 +233,15 @@ class Steps {
 const STILL: PlayerMotion = { position: Vector3.create(8, 1, 8), rotation: Quaternion.Identity(), velocity: Vector3.Zero(), frame: DT }
 const SOLES = { left: Vector3.create(-0.1, 0, 0.3), right: Vector3.create(0.1, 0, -0.3) }
 class Recorder {
-  thrown: { burst: Burst; at: Vector3; facing: Quaternion.ReadonlyQuaternion }[] = []
+  thrown: { burst: Burst; at: Vector3; facing: Quaternion.ReadonlyQuaternion; frame: number }[] = []
   ticks = 0
   accepting = true
   player = STILL
   readonly vfx = new LocomotionVfx(this, { sole: (foot) => SOLES[foot], landing: (foot) => SOLES[foot] }, () => this.player)
   tick() { this.ticks += 1 }
-  throw(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion) {
+  throw(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion, frame: number) {
     if (!this.accepting) return 0
-    this.thrown.push({ burst, at: Vector3.clone(at), facing })
+    this.thrown.push({ burst, at: Vector3.clone(at), facing, frame })
     return burst.lumps
   }
   update(now: number, events: Partial<MovementEvents>, steps: Puff[] = []): string[] {
@@ -302,6 +302,20 @@ test('a burst starts where the avatar is on the frame that shows it: a step wher
   at(2, 8 + 10 * DT, 1, 8) // the jump, a frame on, at the ground it leaves
   at(3, 8 + 10 * DT, 1, 8) // the ring
   assert.ok(r.thrown.every((t) => t.facing === facing))
+})
+
+test('on frames longer than LEAD_FRAME a burst starts at the feet a whole frame on, and flies on frames of LEAD_FRAME', () => {
+  const r = new Recorder()
+  const frame = 2 * LEAD_FRAME
+  r.player = { ...STILL, velocity: Vector3.create(10, 0, 0), frame }
+  evenFrames(frame)
+  for (let i = 0; i < 7; i++) r.update(i * frame, {})
+  r.update(7 * frame, { jump: true, airJump: true })
+  assert.equal(r.thrown.length, 2)
+  for (const thrown of r.thrown) {
+    assert.ok(Vector3.distance(thrown.at, Vector3.create(8 + 10 * frame, 1, 8)) < 1e-6, JSON.stringify(thrown.at))
+    assert.equal(thrown.frame, LEAD_FRAME)
+  }
 })
 
 test('a step taken ahead lands when its clip reaches the mark, one taken with its sound has landed', () => {

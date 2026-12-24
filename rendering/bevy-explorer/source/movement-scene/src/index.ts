@@ -15,7 +15,7 @@ import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, heldFall, LocomotionClip } from './animation-parameters';
 import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
-import { AvatarSounds, LEAD_FRAME, SOUND_FILES } from './sounds';
+import { AvatarSounds, SOUND_FILES } from './sounds';
 import { Feet, LocomotionVfx, POOL_SIZE, soundsThenEffects, StepsAhead } from './locomotion-vfx'
 import { LumpPool } from './lumps'
 import { arriveLegacy, resetLegacy, stepLegacy } from './legacy-push';
@@ -135,7 +135,7 @@ const lumps = new LumpPool(POOL_SIZE);
 const feet = new Feet();
 const vfx = new LocomotionVfx(lumps, feet, () => ({
   position: playerPosition, rotation: playerRotation, velocity: engineMoveVelocity ?? velocity,
-  frame: Math.min(stepTime, LEAD_FRAME),
+  frame: stepTime,
 }));
 const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read

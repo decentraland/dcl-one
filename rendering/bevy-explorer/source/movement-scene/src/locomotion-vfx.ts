@@ -5,8 +5,8 @@ import { AIR_JUMP_COOLDOWN } from './constants'
 import { LOCOMOTION } from './character-animator'
 import { Burst, burstsAtOnce, LumpPool } from './lumps'
 import {
-  type AvatarSounds, ClipTracker, type Foot, type Footstep, MARK_FEET, markTime, STEP_MARKS, stepAllowed, STEPS,
-  type SoundTick,
+  type AvatarSounds, ClipTracker, type Foot, type Footstep, LEAD_FRAME, MARK_FEET, markTime, STEP_MARKS, stepAllowed,
+  STEPS, type SoundTick,
 } from './sounds'
 
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
@@ -139,8 +139,9 @@ export class LocomotionVfx {
   update(now: number, events: MovementEvents, steps: readonly Puff[]) {
     this.lumps.tick();
     const player = this.player();
-    // the lumps fly on the frames after this one, so the flight uses the median frame: this frame alone may be a hitch
-    if (player.frame > 0) this.frames = [...this.frames, player.frame].slice(-FLIGHT_FRAMES);
+    // the lumps fly on the frames after this one, so the flight uses the median frame: this frame alone may be a hitch.
+    // It counts no frame longer than LEAD_FRAME, as the steps' lead does.
+    if (player.frame > 0) this.frames = [...this.frames, Math.min(player.frame, LEAD_FRAME)].slice(-FLIGHT_FRAMES);
     const flightFrame = median(this.frames) ?? player.frame;
     // StepsAhead already holds the steps apart, so every step puffs
     for (const { src, foot, landsIn } of steps) {

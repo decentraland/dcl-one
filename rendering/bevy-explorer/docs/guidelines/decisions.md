@@ -2141,7 +2141,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   unity-explorer's two effects: 5 lumps for a jump, a landing and a step, 20 for the ring, each
   living 0.1 to 0.3 s at a scale of up to 0.1 and a speed of 2 m/s times a curve, from the same
   places in the same directions, opaque, fully smooth and not metallic. Half of a puff's lumps are
-  thrown down into the ground, as in unity-explorer. Other differences:
+  thrown down into the ground, as in unity-explorer. The engine's `ParticleSystem` is not used: it
+  draws unlit quads, and the lumps are lit meshes. Other differences:
   - unity-explorer's lumps follow one curve for their size and another for their speed. A tween has
     one easing for the move and the scale, and a phase of a sequence is one tween, so ours fly three
     straight phases that meet the curves at their own keys (about 0.13, 0.5 and 1 of the life).
@@ -2152,9 +2153,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     reports the last one done. A lump stands still for a frame at each of its two changes of phase,
     and a phase lasts whole frames, which would add about 3.5 frames to a life. The tweens are
     shorter by that, so on even frames a lump shows for its 0.1 to 0.3 s to half a frame. The scene
-    counts on frames as long as the median of its last 7 ticks', so a long frame on the throw does not
-    change the flight; frames that change length during the flight still do. A new
-    frame rate counts from its 4th tick on: a burst thrown before that lives too long as the rate
+    counts on frames as long as the median of its last 7 ticks', each at most 0.1 s, so a long
+    frame on the throw does not change the flight; frames that change length during the flight
+    still do. A new frame rate counts from its 4th tick on: a burst thrown before that lives too long as the rate
     drops and too short as it rises. A flight takes at least 5 frames: at 30 fps a life under 0.17 s
     shows for 0.17 s.
   - unity-explorer turns a lump from white to light blue over its life. A tween cannot change a
