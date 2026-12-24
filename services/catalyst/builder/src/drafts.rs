@@ -17,6 +17,12 @@ use dcl_auth::{is_canonical_cid, is_eth_address};
 use super::http::ApiError;
 use super::items::{CollectionMetaOut, CollectionMetaRow, ItemsComponent, collection_meta_columns};
 
+/// A granted file, open in the tree that holds it.
+pub struct OpenedFile {
+    tree: std::sync::Arc<crate::storage::Storage>,
+    pub content: OpenedContent,
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct CollectionListingRow {
     #[sqlx(flatten)]
@@ -308,9 +314,55 @@ impl ItemsComponent {
     }
 
     /// The file [`crate::access::read_file`] granted, opened once for its whole
-    /// answer; `None` when the store holds no bytes for it.
-    pub async fn open_file(&self, read: &FileRead) -> Result<Option<OpenedContent>, ApiError> {
-        self.blobs.open(read.hash()).await.map_err(ApiError::from)
+    /// answer; `None` when the store holds no bytes for it. The item-files tree drops
+    /// an approved file once no item names it; the content tree still has it.
+    pub async fn open_file(&self, read: &FileRead) -> Result<Option<OpenedFile>, ApiError> {
+        for tree in [&self.blobs, &self.content] {
+            if let Some(content) = tree.open(read.hash()).await? {
+                return Ok(Some(OpenedFile {
+                    tree: tree.clone(),
+                    content,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The body of the file `opened` by [`open_file`](Self::open_file): `range`, or the whole
+    /// file after `consumed`. Read whole when small, else streamed under a pin of the
+    /// file's tree that lives as long as the body, so the collector on another process
+    /// does not cut it. `None` when the file is gone; 503 when no pin could be taken.
+    pub async fn file_body(
+        &self,
+        read: &FileRead,
+        opened: OpenedFile,
+        consumed: bytes::Bytes,
+        range: Option<(u64, u64)>,
+    ) -> Result<Option<axum::body::Body>, ApiError> {
+        use crate::storage::gc::{GcError, handoff::Served};
+
+        let served = self
+            .pins
+            .body(
+                &self.pool,
+                &opened.tree,
+                read.hash(),
+                opened.content,
+                consumed,
+                range,
+            )
+            .await;
+        match served {
+            Ok(Served::Body(body)) => Ok(Some(body)),
+            Ok(Served::Gone) => Ok(None),
+            Err(GcError::Store(error)) => Err(error.into()),
+            Err(error) => {
+                tracing::warn!(hash = read.hash(), %error, "no stream pin; the file is not served");
+                Err(ApiError::service_unavailable(
+                    "the file cannot be served right now; retry",
+                ))
+            }
+        }
     }
 }
 

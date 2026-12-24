@@ -1,6 +1,6 @@
 //! The old crate's contract tests over the module as `serve` mounts it
 //! (nested under `/credits`), driven with a fake catalogue/order book/oracle
-//! (`FakeMarket`) and fake MANA payment verifications (`MockPayments`). DB-backed tests
+//! (`FakeMarket`). DB-backed tests
 //! use the process's scratch database (`CATALYST_TEST_DATABASE_URL`,
 //! `db::scratch`), rows scoped by random wallets and uuid-suffixed keys,
 //! deleted at the end; without the variable they skip. The old
@@ -28,12 +28,13 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+use crate::market::tests::support::StallProxy;
 use tower::ServiceExt;
 
 use super::admin_store::{GrantRequest, PackSpec};
 use super::authorize::{NewAuthorization, NewGroup, ReserveRefusal};
 use super::errors::ApiError;
-use super::mana_payments::{ManaPaymentVerification, ManaPayments};
 use super::packs::{Charge, MarkPaidOutcome, PackRow, ReversalOutcome};
 use super::pricing::{ItemInfo, ListingRow, MARKETPLACE_V2_POLYGON, Market, TradeLookup};
 use super::store::Credits;
@@ -173,62 +174,46 @@ impl Market for FakeMarket {
 
     async fn mana_usd(&self) -> Result<String, ApiError> {
         self.oracle_reads.fetch_add(1, Ordering::SeqCst);
+        // Let another caller join a pending snapshot read.
+        tokio::task::yield_now().await;
         self.mana_usd
             .clone()
             .ok_or_else(|| ApiError::service_unavailable("no MANA price on this node"))
     }
 }
 
-/// The economy's MANA payment verification with one answer per known
-/// top-up transaction; any other hash is refused as the economy refuses it.
-#[derive(Default)]
-pub(crate) struct MockPayments {
-    pub verifications: HashMap<String, ManaPaymentVerification>,
-}
-
-#[async_trait]
-impl ManaPayments for MockPayments {
-    async fn verify_mana_payment(
-        &self,
-        tx_hash: &str,
-    ) -> Result<ManaPaymentVerification, ApiError> {
-        self.verifications
-            .get(tx_hash)
-            .cloned()
-            .ok_or_else(|| ApiError::bad_request("economy rejected the txHash"))
-    }
-}
-
-fn lazy_pool() -> PgPool {
+pub(super) fn lazy_pool() -> PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://nobody:nowhere@127.0.0.1:1/never")
         .expect("lazy pool")
 }
 
-async fn pool() -> Option<PgPool> {
+pub(super) async fn pool() -> Option<PgPool> {
     crate::db::scratch::pool(8).await
 }
 
 pub(super) use crate::test_db::OwnDatabase;
 
-struct StateCfg {
-    mock_card: bool,
-    fulfillment_mode: &'static str,
-    stripe_webhook_secret: Option<&'static str>,
-    stripe_secret_key: Option<&'static str>,
-    onchain_authorize_enabled: bool,
-    admin_token: Option<&'static str>,
-    writes_enabled: bool,
-    daily_studio_deposit_limit_cents: Option<i64>,
-    studio_grant_max_cents: Option<i64>,
-    revenue_events: Option<Arc<dyn super::events::RevenueEvents>>,
-    eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
-    require_bound_body: bool,
+pub(super) struct StateCfg {
+    pub(super) iap: Option<Arc<super::iap::Iap>>,
+    pub(super) mock_card: bool,
+    pub(super) fulfillment_mode: &'static str,
+    pub(super) stripe_webhook_secret: Option<&'static str>,
+    pub(super) stripe_secret_key: Option<&'static str>,
+    pub(super) onchain_authorize_enabled: bool,
+    pub(super) admin_token: Option<&'static str>,
+    pub(super) writes_enabled: bool,
+    pub(super) daily_studio_deposit_limit_cents: Option<i64>,
+    pub(super) studio_grant_max_cents: Option<i64>,
+    pub(super) revenue_events: Option<Arc<dyn super::events::RevenueEvents>>,
+    pub(super) eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
+    pub(super) require_bound_body: bool,
 }
 
 impl Default for StateCfg {
     fn default() -> Self {
         Self {
+            iap: None,
             mock_card: false,
             fulfillment_mode: "secondary",
             stripe_webhook_secret: None,
@@ -245,13 +230,8 @@ impl Default for StateCfg {
     }
 }
 
-fn state_with(
-    pool: PgPool,
-    cfg: StateCfg,
-    market: FakeMarket,
-    payments: MockPayments,
-) -> SharedState {
-    let settings = Settings::parse(RawSettings {
+fn state_with(pool: PgPool, cfg: StateCfg, market: FakeMarket) -> SharedState {
+    let mut settings = Settings::parse(RawSettings {
         writes_enabled: cfg.writes_enabled,
         mock_card: cfg.mock_card,
         // The mock card runs only on Amoy (Settings::parse); the HTTP routes under test do not read the chain.
@@ -273,27 +253,34 @@ fn state_with(
         ..RawSettings::default()
     })
     .unwrap();
-    let state = Arc::new(State::with_sources(
-        pool,
-        Outbound::for_tests(),
-        settings,
-        Arc::new(market),
-        Arc::new(payments),
-        cfg.eip1654,
-    ));
+    settings.iap = cfg.iap;
+    // Card purchases open, as a node with `dapps-shop-credits-card` on: a test of the switch itself sets its own.
+    let state = Arc::new(
+        State::with_sources(
+            pool,
+            Outbound::for_tests(),
+            settings,
+            Arc::new(market),
+            cfg.eip1654,
+        )
+        .with_dapps_flags(crate::market::features::DappsFlags::for_tests(&[(
+            crate::market::features::CREDITS_CARD,
+            true,
+        )])),
+    );
     if let Some(events) = cfg.revenue_events {
         state.attach_revenue_events(events);
     }
     state
 }
 
-fn test_state(pool: PgPool, cfg: StateCfg) -> SharedState {
-    state_with(pool, cfg, FakeMarket::default(), MockPayments::default())
+pub(super) fn test_state(pool: PgPool, cfg: StateCfg) -> SharedState {
+    state_with(pool, cfg, FakeMarket::default())
 }
 
 #[derive(Clone)]
 pub(super) struct Wallet {
-    signer: PrivateKeySigner,
+    pub(super) signer: PrivateKeySigner,
     pub(super) address: String,
 }
 
@@ -559,12 +546,12 @@ async fn the_settlement_pass_skips_while_the_switch_is_off() {
     };
     let credits = Credits::new(own.pool.clone());
     let gate = PassGate::new("credits-settlement");
-    let ran = super::settlement::settlement_pass(&credits, None, &gate, false, None)
+    let ran = super::settlement::settlement_pass(&credits, &gate, false, None)
         .await
         .unwrap();
     assert!(!ran);
     assert_eq!(status().await, "pending", "off: order remains pending");
-    let ran = super::settlement::settlement_pass(&credits, None, &gate, true, None)
+    let ran = super::settlement::settlement_pass(&credits, &gate, true, None)
         .await
         .unwrap();
     assert!(ran);
@@ -1562,57 +1549,7 @@ async fn concurrent_refunds_under_one_tx_ref_cannot_double_pay() {
 }
 
 #[tokio::test]
-async fn conversion_floors_and_the_quote_covers_the_grant() {
-    let Some(pool) = pool().await else { return };
-    use super::handlers::topup::{credits_for_wei, quote_wei};
-
-    assert_eq!(
-        credits_for_wei(&pool, "100000000000000000000", "0.25")
-            .await
-            .unwrap(),
-        "250"
-    );
-    assert_eq!(
-        credits_for_wei(&pool, "3999900000000000000", "0.25")
-            .await
-            .unwrap(),
-        "9"
-    );
-    assert_eq!(credits_for_wei(&pool, "1", "0.25").await.unwrap(), "0");
-    assert_eq!(credits_for_wei(&pool, "0", "0.25").await.unwrap(), "0");
-
-    assert_eq!(
-        quote_wei(&pool, 250, "0.25").await.unwrap(),
-        "102000000000000000000"
-    );
-    for (credits, usd) in [
-        (1i64, "0.25"),
-        (7, "0.333333"),
-        (250, "0.25"),
-        (99_999, "0.17"),
-    ] {
-        let wei = quote_wei(&pool, credits, usd).await.unwrap();
-        let granted: i64 = credits_for_wei(&pool, &wei, usd)
-            .await
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert!(
-            granted >= credits,
-            "quote {wei} wei for {credits} credits at {usd} grants only {granted}"
-        );
-    }
-    let wei = quote_wei(&pool, 250, "0.25").await.unwrap();
-    let granted: i64 = credits_for_wei(&pool, &wei, "0.245250")
-        .await
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(granted >= 250, "granted {granted} after 1.9% drift");
-}
-
-#[tokio::test]
-async fn double_post_grants_once_and_replays_original_amounts() {
+async fn an_existing_purchase_key_replays_without_changing_history() {
     let Some(pool) = pool().await else { return };
     let addr = scratch_wallet().address;
     let tx_hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
@@ -1634,16 +1571,12 @@ async fn double_post_grants_once_and_replays_original_amounts() {
     assert!(!first.replayed);
     assert_eq!(first.applied, "250");
 
-    let prior = credits
-        .find_grant_by_idempotency_key(&idem)
-        .await
-        .unwrap()
-        .expect("committed grant visible");
-    assert_eq!(prior.address, addr);
-    assert_eq!(prior.amount, "250");
-    assert_eq!(prior.available, first.available);
-
-    let second = credits.admin_grant_credits(grant("250")).await.unwrap();
+    // A grant retry with the exact key and amount preserves a historical purchase.
+    let retry = |amount| GrantRequest {
+        kind: "grant",
+        ..grant(amount)
+    };
+    let second = credits.admin_grant_credits(retry("250")).await.unwrap();
     assert!(second.replayed);
     assert_eq!(second.applied, "250");
     assert_eq!(second.available, first.available);
@@ -1658,7 +1591,7 @@ async fn double_post_grants_once_and_replays_original_amounts() {
     assert_eq!(ledger_rows, 1);
 
     assert!(
-        credits.admin_grant_credits(grant("251")).await.is_err(),
+        credits.admin_grant_credits(retry("251")).await.is_err(),
         "drifted amount under a used key must not grant"
     );
     assert_eq!(available(&pool, &addr).await, "250");
@@ -1671,9 +1604,7 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
     let Some(pool) = pool().await else { return };
     let addr = scratch_wallet().address;
     let idem = unique("grant");
-    let credits = Credits::new(pool.clone())
-        .with_shop_base_url("https://example.org/shop/")
-        .with_notifications_cdn_url("https://cdn.example.org/");
+    let credits = Credits::new(pool.clone()).with_shop_base_url("https://example.org/shop/");
     let detail = json!({});
     let grant = |amount: &'static str, kind: &'static str, keyed: bool| GrantRequest {
         address: &addr,
@@ -1727,7 +1658,6 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
         vec![
             json!({
                 "creditsGranted": 1250, "denomination": "USD", "usdCents": 12500,
-                "image": "https://cdn.example.org/credits/notification-icon.png",
                 "title": "Credits added to your account",
                 "description": "You received 1,250 Credits. They never expire: spend them in the Shop.",
                 "link": "https://example.org/shop",
@@ -1735,14 +1665,12 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
             json!({
                 "creditsGranted": 30, "denomination": "USD", "usdCents": 300,
                 "studioName": "Acme Studio",
-                "image": "https://cdn.example.org/credits/notification-icon.png",
                 "title": "A gift from Acme Studio",
                 "description": "Acme Studio gifted you 30 Credits. They never expire: spend them in the Shop.",
                 "link": "https://example.org/shop",
             }),
             json!({
                 "creditsGranted": 2.5, "denomination": "USD", "usdCents": 25,
-                "image": "https://cdn.example.org/credits/notification-icon.png",
                 "title": "Credits added to your account",
                 "description": "You received 2.5 Credits. They never expire: spend them in the Shop.",
                 "link": "https://example.org/shop",
@@ -1759,189 +1687,61 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
 }
 
 #[tokio::test]
-async fn mana_topup_route_verifies_through_the_economy_and_grants_once() {
+async fn operator_keys_are_opaque_across_both_grant_routes() {
     let Some(pool) = pool().await else { return };
     let wallet = scratch_wallet();
-    let tx_hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let pending = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let shallow = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let cheaper_then = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let unpriced = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    // Rates recorded at fixed past instants no other test writes near; each
-    // test transfer is mined 10 s after one of them.
-    let snapshot_at = |ts: i64| chrono::DateTime::from_timestamp(ts, 0).unwrap().naive_utc();
-    let (at_quarter, at_fifth, at_nothing) = (978_307_200_i64, 978_393_600_i64, 1_009_843_200_i64);
-    for (ts, rate) in [(at_quarter, "0.25"), (at_fifth, "0.20")] {
-        sqlx::query("INSERT INTO economy.price_snapshots (source, mana_usd, taken_at) VALUES ('coingecko', $1::numeric, $2)")
-            .bind(rate)
-            .bind(snapshot_at(ts))
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    let block = |ts: i64, confirmations: u64| super::mana_payments::TransferBlock {
-        number: 1_000,
-        timestamp: ts + 10,
-        confirmations,
-    };
-    let payment = |block: super::mana_payments::TransferBlock| ManaPaymentVerification::Confirmed {
-        from: wallet.address.clone(),
-        to: "0x1111111111111111111111111111111111111111".into(),
-        value_wei: "100000000000000000000".into(),
-        block,
-    };
-    let mut payments = MockPayments::default();
-    for (hash, b) in [
-        (&tx_hash, block(at_quarter, 64)),
-        (&shallow, block(at_quarter, 3)),
-        (&cheaper_then, block(at_fifth, 64)),
-        (&unpriced, block(at_nothing, 64)),
-    ] {
-        payments.verifications.insert(hash.clone(), payment(b));
-    }
-    payments
-        .verifications
-        .insert(pending.clone(), ManaPaymentVerification::Pending);
-    let state = state_with(
+    let state = test_state(
         pool.clone(),
-        StateCfg::default(),
-        FakeMarket::default().with_mana_usd("0.25"),
-        payments,
+        StateCfg {
+            admin_token: Some("operator-test"),
+            ..StateCfg::default()
+        },
     );
-    let app = app(state);
-
-    let (status, body) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": pending })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["status"], "pending");
-
-    let (status, body) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": shallow })),
-    )
-    .await;
+    let app = app(state.clone()).nest("/shop-api", super::shop_router(state));
+    let key = format!(
+        "mana-topup:0x{}",
+        uuid::Uuid::new_v4().simple().to_string().repeat(2)
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        "Bearer operator-test".parse().unwrap(),
+    );
+    let bearer = "/credits/admin/credits/grant";
+    let shop = "/shop-api/admin/credits/grant";
+    let grant = |path, id: String, amount: &str| {
+        let body = json!({"address": wallet.address, "amount": amount, "idempotencyKey": id});
+        send(&app, "POST", path, headers.clone(), Some(body))
+    };
+    let (a, b) = tokio::join!(
+        grant(bearer, key.clone(), "5"),
+        grant(shop, format!(" {key} "), "5")
+    );
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+    assert_ne!(
+        a.2["replayed"].as_bool().unwrap(),
+        b.2["replayed"].as_bool().unwrap()
+    );
     assert_eq!(
-        status,
-        StatusCode::ACCEPTED,
-        "too few confirmations: {body}"
+        grant(bearer, key.clone(), "6").await.0,
+        StatusCode::CONFLICT
     );
-
-    let (status, body) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": unpriced })),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "an old transfer with no recorded rate: {body}"
-    );
-
-    let (status, body) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": cheaper_then })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["creditsGranted"], "200",
-        "priced at the rate when it was mined, below today's"
-    );
-    cleanup(&pool, &wallet.address).await;
-
-    let (status, body) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": tx_hash.to_uppercase().replace("0X", "0x") })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["creditsGranted"], "250");
-    assert_eq!(body["available"], "250");
-    assert_eq!(body["txHash"], tx_hash);
-
-    let (status, body) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": tx_hash })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["creditsGranted"], "250",
-        "a replay serves the original grant"
-    );
-    assert_eq!(available(&pool, &wallet.address).await, "250");
-
-    let stranger = scratch_wallet();
-    let (status, _) = call(
-        &app,
-        &stranger,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": tx_hash })),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "another wallet cannot claim the same transaction"
-    );
-
-    let (status, body) = send(
-        &app,
-        "GET",
-        "/credits/topup/mana/quote?credits=250",
-        HeaderMap::new(),
-        None,
-    )
-    .await
-    .pipe(|(s, _, b)| (s, b));
+    let (status, _, body) = grant(shop, key.to_ascii_uppercase(), "5").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["weiSuggested"], "102000000000000000000");
-    assert_eq!(body["manaUsd"], "0.25");
-
+    assert_eq!(body["replayed"], false);
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
+         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
+    )
+    .bind(&wallet.address)
+    .bind(format!("token:{}", super::admin::ADMIN_TOKEN_ENV))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 2);
+    assert_eq!(available(&pool, &wallet.address).await, "10");
     cleanup(&pool, &wallet.address).await;
-    sqlx::query("DELETE FROM economy.price_snapshots WHERE taken_at = ANY($1)")
-        .bind(vec![snapshot_at(at_quarter), snapshot_at(at_fifth)])
-        .execute(&pool)
-        .await
-        .unwrap();
 }
-
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-
-impl<T> Pipe for T {}
 
 #[tokio::test]
 async fn progress_keeps_missing_rows_and_balances_in_one_query() {
@@ -2427,7 +2227,6 @@ async fn a_five_dollar_pack_signs_the_mana_of_five_hundred_cents_on_the_authoriz
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
@@ -2730,7 +2529,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(()))))
@@ -3111,7 +2909,6 @@ async fn the_authorize_lane_refuses_every_resale_spelling_and_pledges_primaries_
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
@@ -3773,6 +3570,126 @@ pub(super) async fn deliver(app: &Router, body: &str) -> (StatusCode, Value) {
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// `dapps-shop-credits-card` (`market::features::CREDITS_CARD`) gates the three routes that start or reopen a card
+/// payment, at both mounts, right after the signature: off, they answer the coded 403 before the provider or the
+/// order is read (this state has neither, so a route the switch lets through answers 501, 503 or 404). It is on or off
+/// for everyone: a variant naming one wallet changes nothing. The webhook is never gated, and the credits read tells
+/// the pages which it is.
+#[tokio::test]
+async fn the_card_switch_gates_starting_and_reopening_a_card_payment_and_nothing_else() {
+    use crate::market::features::{CREDITS_CARD, CardAccess, DappsFlags};
+    let Some(pool) = pool().await else { return };
+    let mut state = test_state(
+        pool.clone(),
+        StateCfg {
+            stripe_webhook_secret: Some(WEBHOOK_SECRET),
+            ..StateCfg::default()
+        },
+    );
+    let flags = DappsFlags::for_tests(&[]);
+    Arc::get_mut(&mut state).unwrap().dapps_flags = Some(flags.clone());
+    let api = app(state.clone()).nest("/shop-api", super::shop_router(state.clone()));
+    let (wallet, other) = (scratch_wallet(), scratch_wallet());
+    let routes = [
+        (
+            "/credits/packs/credits_usd_5/intent",
+            None,
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            "/shop-api/v1/packs/credits_usd_5/payment-intents",
+            None,
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            "/credits/credits/checkout",
+            Some(json!({"packId":"credits_usd_5"})),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "/shop-api/v1/pack-orders",
+            Some(json!({"packId":"credits_usd_5"})),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ];
+    let expect = async |w: &Wallet, open: bool, case: &str| {
+        for (path, body, past) in &routes {
+            let (status, out) = call(&api, w, "post", path, &[], body.clone()).await;
+            if open {
+                assert_eq!(status, *past, "{case} {path}: {out}");
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{case} {path}: {out}");
+                assert_eq!(out["code"], "CARD_PURCHASES_PAUSED", "{case} {path}");
+            }
+        }
+        // Resuming is gated only where it would hand back a payable session
+        // (`a_paused_switch_refuses_reopening_…`): an unknown order is not found either way.
+        for path in [
+            "/credits/credits/orders/ord_none/resume",
+            "/shop-api/v1/pack-orders/ord_none/resume",
+        ] {
+            let (status, out) = call(&api, w, "post", path, &[], None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{case} {path}: {out}");
+        }
+        let read = format!("/credits/users/{}/credits", w.address);
+        let (status, out) = call(&api, w, "get", &read, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{case}: {out}");
+        assert_eq!(
+            out["cardPurchases"],
+            if open { "open" } else { "paused" },
+            "{case}"
+        );
+    };
+
+    // Off: the flag unset, then anything but `true`.
+    expect(&wallet, false, "unset").await;
+    flags.set_for_tests(CREDITS_CARD, false);
+    expect(&wallet, false, "false").await;
+
+    // On for every wallet.
+    flags.set_for_tests(CREDITS_CARD, true);
+    expect(&wallet, true, "on").await;
+    expect(&other, true, "on").await;
+
+    // A variant that names one wallet changes nothing: the other still gets in.
+    flags.set_variant_object_for_tests(
+        CREDITS_CARD,
+        true,
+        json!({ "enabled": true, "payload": { "type": "string", "value": wallet.address.clone() } }),
+    );
+    expect(&wallet, true, "variant").await;
+    expect(&other, true, "variant, the wallet it does not name").await;
+
+    // Off again with a payment under way: the webhook still credits it.
+    flags.set_for_tests(CREDITS_CARD, false);
+    expect(&wallet, false, "off again").await;
+    expect(&other, false, "off again").await;
+    let pack = PackRow {
+        sku: "card-switch".into(),
+        title: "Card switch".into(),
+        credits: "50".into(),
+        price_cents: 500,
+        currency: "usd".into(),
+        sort_order: 0,
+    };
+    let pi = unique("pi_card_switch");
+    state
+        .credits
+        .insert_pending_purchase(&wallet.address, &pack, &pi)
+        .await
+        .unwrap();
+    let paid = json!({ "id": unique("evt_card_switch"), "type": "payment_intent.succeeded", "data": { "object": { "id": pi, "amount": 500, "currency": "usd" } } }).to_string();
+    let (status, out) = deliver(&api, &paid).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["detail"], "processed");
+    assert_eq!(available(&pool, &wallet.address).await, "50");
+
+    // A node without the market's flags holds none: paused.
+    let mut bare = test_state(pool.clone(), StateCfg::default());
+    Arc::get_mut(&mut bare).unwrap().dapps_flags = None;
+    assert_eq!(bare.card_purchases(), CardAccess::Paused);
 }
 
 #[tokio::test]
@@ -4585,7 +4502,7 @@ async fn an_old_checkout_stays_pending_and_a_late_settlement_still_credits() {
     .await
     .unwrap();
     let gate = crate::shared::writes::PassGate::new("credits-settlement");
-    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+    super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
     for session in [&processing, &unseen, &late] {
@@ -5255,7 +5172,6 @@ async fn a_trade_paying_the_buyer_is_refused() {
         market_for_checkout()
             .with_trade("a1-be5e", pays_buyer)
             .with_trade("a2-0e5e", trade_book_row("a2-0e5e", 4, "1")),
-        MockPayments::default(),
     );
     let info = state
         .pricing
@@ -5287,68 +5203,6 @@ async fn a_trade_paying_the_buyer_is_refused() {
     );
 }
 
-/// An operator's recovery of a top-up (any case in the key) is booked as a
-/// purchase under the claim's own key, so the claim replays it.
-#[tokio::test]
-async fn a_recovered_top_up_is_a_purchase_the_claim_replays() {
-    let Some(pool) = pool().await else { return };
-    let wallet = scratch_wallet();
-    let state = test_state(
-        pool.clone(),
-        StateCfg {
-            admin_token: Some("s3cret"),
-            ..StateCfg::default()
-        },
-    );
-    let app = app(state);
-    let mut bearer = HeaderMap::new();
-    bearer.insert(header::AUTHORIZATION, "Bearer s3cret".parse().unwrap());
-    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let (status, _, v) = send(
-        &app,
-        "POST",
-        "/credits/admin/credits/grant",
-        bearer.clone(),
-        Some(json!({ "address": wallet.address, "amount": "40", "idempotencyKey": format!("MANA-TOPUP:{}", hash.to_uppercase().replace("0X", "0x")) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    let kinds = ledger_kinds(&pool, &wallet.address).await;
-    assert!(
-        kinds.iter().any(|(kind, _, _)| kind == "purchase"),
-        "booked as a purchase: {kinds:?}"
-    );
-    let (status, _, v) = send(
-        &app,
-        "POST",
-        "/credits/admin/credits/grant",
-        bearer,
-        Some(json!({ "address": wallet.address, "amount": "40", "idempotencyKey": "mana-topup:0x12" })),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "a malformed hash is refused: {v}"
-    );
-    let (status, body) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/topup/mana",
-        &[],
-        Some(json!({ "txHash": hash })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["creditsGranted"], "40",
-        "the claim replays the recovery"
-    );
-    assert_eq!(available(&pool, &wallet.address).await, "40");
-    cleanup(&pool, &wallet.address).await;
-}
-
 async fn quote(app: &Router, body: Value) -> Value {
     let (status, _, v) = send(
         app,
@@ -5373,7 +5227,6 @@ async fn quotes_price_store_mints_only_and_memoise_the_misses() {
         FakeMarket::default()
             .with_item(COLLECTION, "4", "2500000000000000000", true)
             .with_mana_usd("0.5"),
-        MockPayments::default(),
     ));
     let v = quote(&mint, body.clone()).await;
     assert_eq!(
@@ -5397,7 +5250,6 @@ async fn quotes_price_store_mints_only_and_memoise_the_misses() {
                 ..StateCfg::default()
             },
             listed_only,
-            MockPayments::default(),
         ));
         let v = quote(&app_listed, body.clone()).await;
         assert!(
@@ -5415,7 +5267,6 @@ async fn quotes_price_store_mints_only_and_memoise_the_misses() {
                 ..StateCfg::default()
             },
             undercut,
-            MockPayments::default(),
         ));
         let v = quote(
             &app_undercut,
@@ -5441,7 +5292,6 @@ async fn quotes_price_store_mints_only_and_memoise_the_misses() {
         pool.clone(),
         StateCfg::default(),
         FakeMarket::default().with_item(COLLECTION, "4", "1", true),
-        MockPayments::default(),
     ));
     let (status, _, v) = send(
         &no_oracle,
@@ -5951,7 +5801,6 @@ async fn the_write_gate_refuses_every_credits_write_and_serves_reads_and_quotes(
             ..StateCfg::default()
         },
         FakeMarket::default().with_mana_usd("0.5"),
-        MockPayments::default(),
     ));
 
     for (method, path, body) in [
@@ -6201,7 +6050,6 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
                     max_staleness_secs: 3600,
                 },
             }),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(()))))
@@ -6311,6 +6159,22 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
 }
 
 #[tokio::test]
+async fn overlapping_spot_reads_share_only_the_current_failure() {
+    crate::mana::feed_rate::with_test_slot(None);
+    let market = Arc::new(FakeMarket::default());
+    let pricing = super::pricing::Pricing::new(market.clone(), 0);
+    let (a, b) = tokio::join!(pricing.fetch_mana_usd(), pricing.fetch_mana_usd());
+    for result in [a, b] {
+        assert!(
+            matches!(result, Err(ApiError::ServiceUnavailable(message)) if message == "no MANA price on this node")
+        );
+    }
+    assert_eq!(market.oracle_reads.load(Ordering::SeqCst), 1);
+    assert!(pricing.fetch_mana_usd().await.is_err());
+    assert_eq!(market.oracle_reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn pricing_memoizes_the_spot_but_never_the_marketplace_feed() {
     // The feed is one slot the refresher keeps current; a second memo here would
     // answer a rate the quote and the catalog have since dropped.
@@ -6414,6 +6278,287 @@ async fn a_multi_accounting_flag_blocks_the_claim_but_not_the_spend_or_the_reser
     db.drop().await;
 }
 
+fn flag_headers(key: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test-admin"),
+    );
+    headers.insert("Idempotency-Key", HeaderValue::from_str(key).unwrap());
+    headers
+}
+
+#[tokio::test]
+async fn wallet_decision_waits_for_an_inflight_key_then_replays_or_takes_over() {
+    let Some(db) = OwnDatabase::create("flag_inflight").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.options([("default_transaction_isolation", "repeatable read")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "repeatable read"
+    );
+    let app = app(test_state(
+        pool,
+        StateCfg {
+            admin_token: Some("test-admin"),
+            ..StateCfg::default()
+        },
+    ));
+    let who = scratch_wallet().address;
+    let path = format!("/credits/admin/flags/{who}");
+    for (key, commit) in [("first:commit", true), ("first:rollback", false)] {
+        // Model an uncommitted unflag receipt from a previous writer.
+        // No flag remains, so executing the decision again would return false.
+        let mut tx = db.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "INSERT INTO credits.wallet_flag_receipts (key_hash, decision_hash, deleted) \
+             VALUES (sha256($1), sha256($2), true) RETURNING pg_backend_pid()",
+        )
+        .bind(key.as_bytes())
+        .bind(json!(["unflag", who]).to_string().into_bytes())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let release = async {
+            wait_until_blocked_by(&db.pool, pid).await;
+            if commit {
+                tx.commit().await.unwrap();
+            } else {
+                tx.rollback().await.unwrap();
+            }
+        };
+        let retry = send(&app, "DELETE", &path, flag_headers(key), None);
+        let ((), (status, _, result)) = tokio::join!(release, retry);
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(
+            result,
+            json!({"address":who, "deleted":commit, "replayed":commit})
+        );
+    }
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action = 'user.unflag'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "only the retry after rollback mutates state");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn wallet_decision_replay_preserves_later_changes_across_replicas() {
+    let Some(db) = OwnDatabase::create("flag_replay").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let replica = |pool| {
+        test_state(
+            pool,
+            StateCfg {
+                admin_token: Some("test-admin"),
+                ..StateCfg::default()
+            },
+        )
+    };
+    let state = replica(pool.clone());
+    let a = app(state.clone());
+    let b = Router::new().nest(
+        "/shop-api",
+        super::shop_router(replica(db.another_pool(2).await)),
+    );
+    let who = scratch_wallet().address;
+    let other = scratch_wallet().address;
+    let body = json!({"addresses":[who, other], "source":"detector"});
+    let flags = "/credits/admin/flags";
+    let alias = "/shop-api/admin/flags";
+    let one = format!("{flags}/{who}");
+    let first = flag_headers("detector:1");
+    let second = flag_headers("detector:2");
+    let (left, right) = tokio::join!(
+        send(&a, "POST", flags, first.clone(), Some(body.clone())),
+        send(
+            &b,
+            "POST",
+            alias,
+            first.clone(),
+            Some(json!({"addresses":[other,who,who], "source":" detector "}))
+        )
+    );
+    assert_eq!((left.0, right.0), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(left.2["flagged"], right.2["flagged"]);
+    assert_ne!(
+        left.2["replayed"].as_bool().unwrap(),
+        right.2["replayed"].as_bool().unwrap()
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    assert_eq!(flag_count(pool, &other).await, 1);
+    let changed = json!({"addresses":[who,other],"source":"different"});
+    assert_eq!(
+        send(&a, "POST", flags, first.clone(), Some(changed))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(&a, "DELETE", &one, first.clone(), None).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // An operator unblocks one member after the producer loses its response.
+    state
+        .credits
+        .admin_set_blocked(&who, false, None, None, &json!({}))
+        .await
+        .unwrap();
+    let (status, _, result) = send(&b, "POST", alias, first, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["replayed"], true);
+    assert_eq!(flag_count(pool, &who).await, 0);
+    let absent = flag_headers("detector:absent");
+    let (status, _, result) = send(&a, "DELETE", &one, absent.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": who, "deleted": false, "replayed": false})
+    );
+    let linked = format!("{flags}/{other}");
+    let (status, _, result) = send(&a, "DELETE", &linked, second.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": other, "deleted": true, "replayed": false})
+    );
+    assert_eq!(flag_count(pool, &other).await, 0);
+    let (status, _, _) = send(&a, "POST", flags, flag_headers("detector:3"), Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(flag_count(pool, &who).await, 1);
+    let (status, _, result) = send(&b, "DELETE", &format!("{alias}/{who}"), absent, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": who, "deleted": false, "replayed": true})
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    let (status, _, result) = send(&b, "DELETE", &format!("{alias}/{other}"), second, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": other, "deleted": true, "replayed": true})
+    );
+    assert_eq!(flag_count(pool, &other).await, 1);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action IN ('user.flag', 'user.unflag') AND detail ? 'idempotencyKeyHash'",
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(audited, 6, "two linked pairs and two unflag decisions");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
+    let Some(db) = OwnDatabase::create("flag_retry").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let app = app(test_state(
+        pool.clone(),
+        StateCfg {
+            admin_token: Some("test-admin"),
+            ..StateCfg::default()
+        },
+    ));
+    let who = scratch_wallet().address;
+    let body = json!({"addresses":[who],"source":"detector"});
+    let flags = "/credits/admin/flags";
+    let headers = flag_headers(&"a".repeat(200));
+    let mut unauthenticated = headers.clone();
+    unauthenticated.remove(header::AUTHORIZATION);
+    assert_eq!(
+        send(&app, "POST", flags, unauthenticated, Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut duplicate = headers.clone();
+    duplicate.append("Idempotency-Key", HeaderValue::from_static("retry-2"));
+    let mut non_ascii = headers.clone();
+    non_ascii.insert(
+        "Idempotency-Key",
+        HeaderValue::from_bytes(b"retry-\x80").unwrap(),
+    );
+    for invalid in [
+        duplicate,
+        non_ascii,
+        flag_headers(""),
+        flag_headers("a,b"),
+        flag_headers(&"a".repeat(201)),
+    ] {
+        assert_eq!(
+            send(&app, "POST", flags, invalid, Some(body.clone()))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    sqlx::query(
+        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_flag CHECK (action <> 'user.flag')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(&app, "POST", flags, headers.clone(), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(flag_count(pool, &who).await, 0);
+    sqlx::query("ALTER TABLE ops.admin_audit DROP CONSTRAINT reject_flag")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, _, result) = send(&app, "POST", flags, headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, json!({"flagged":[who],"replayed":false}));
+    assert_eq!(flag_count(pool, &who).await, 1);
+
+    // The audit is written after the receipt's deleted field changes.
+    // A failure must undo both the deletion and the receipt update.
+    let path = format!("{flags}/{who}");
+    let key = flag_headers("retry-unflag");
+    sqlx::query(
+        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_unflag CHECK (action <> 'user.unflag')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(&app, "DELETE", &path, key.clone(), None).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    sqlx::query("ALTER TABLE ops.admin_audit DROP CONSTRAINT reject_unflag")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, _, result) = send(&app, "DELETE", &path, key, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address":who,"deleted":true,"replayed":false})
+    );
+    assert_eq!(flag_count(pool, &who).await, 0);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     let Some(db) = OwnDatabase::create("admin_flag_goals").await else {
@@ -6449,6 +6594,7 @@ async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["flagged"].as_array().unwrap().len(), 3);
+    assert!(v.get("replayed").is_none());
     assert!(
         v["flagged"].as_array().unwrap().contains(&json!(addr)),
         "lower-cased: {v}"
@@ -6592,6 +6738,8 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
+    let (recorder, handle) = super::metrics_tests::recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
     // Sequence increments survive rollback, so only the first flag write aborts.
     sqlx::raw_sql(
         "CREATE SEQUENCE credits.flag_test_attempt;
@@ -6629,6 +6777,7 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
                 .unwrap();
         }
     };
+    notify(json!({"action": "malformed"})).await;
     notify(json!({
         "action": "flag",
         "addresses": [addr, other.to_uppercase().replace("0X", "0x")],
@@ -6640,6 +6789,11 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
         flag_count(&pool, &addr).await == 1 && flag_count(&pool, &other).await == 1
     })
     .await;
+    // Malformed input counts once and retrying the valid message adds no extra count.
+    assert_eq!(
+        super::metrics_tests::value(&handle, "credits_wallet_flags_received_total"),
+        2.0
+    );
     let (source, ip, linked): (String, Option<String>, Vec<String>) = sqlx::query_as(
         "SELECT source, ip, linked_addresses FROM credits.wallet_flags WHERE address = $1",
     )
@@ -6719,6 +6873,26 @@ async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing() {
 }
 
 #[tokio::test]
+async fn wallet_flags_listener_registers_only_for_writers_accepting_notifications() {
+    let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+    for (writes_enabled, api_only) in [(true, false), (true, true), (false, false), (false, true)] {
+        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        let mut state = webhook_state(&pool);
+        let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
+        settings.writes_enabled = writes_enabled;
+        settings.wallet_flags_api_only = api_only;
+        state.spawn_jobs(&jobs).await;
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "credits-wallet-flags"),
+            writes_enabled && !api_only
+        );
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
 async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_write() {
     use crate::db::scratch::{OwnedDatabase, Schema};
     use crate::jobs::{JobState, Jobs, LeaseSettings, Leases};
@@ -6735,7 +6909,7 @@ async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_
         ..Default::default()
     };
     let jobs = Jobs::with_leases(db.pool.clone(), settings.clone());
-    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true);
+    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true, false);
 
     let addr = scratch_wallet().address;
     let flag = json!({"action": "flag", "addresses": [addr], "source": "test"}).to_string();
@@ -6893,7 +7067,6 @@ async fn opid_lane_flagged(
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(()))))
@@ -7443,7 +7616,6 @@ async fn a_credits_part_of_a_usd_pegged_trade_is_refused_before_the_feed_or_a_re
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(()))))
@@ -7538,7 +7710,6 @@ async fn the_split_vector_reserves_its_part_and_signs_the_same_credit_at_any_siz
                 Outbound::for_tests(),
                 settings,
                 Arc::new(market),
-                Arc::new(MockPayments::default()),
                 None,
             )
             .with_gate(Arc::new(super::settlement::FixedGate(Ok(()))))
@@ -8411,7 +8582,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
 
     // Reporting and settlement leave every uncertain checkout reserved.
     let gate = crate::shared::writes::PassGate::new("credits-settlement");
-    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+    super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
     for session in [&mismatched, &lost, &recent, &unseen] {
@@ -8446,7 +8617,7 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
 
     // The switch off: no pass, and no report yet.
     let report = StaleProcessingReport::default();
-    let ran = settlement_job_pass(&credits, None, &gate, false, None, &report)
+    let ran = settlement_job_pass(&credits, &gate, false, None, &report)
         .await
         .unwrap();
     assert!(!ran);
@@ -8457,7 +8628,7 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
 
     let report = StaleProcessingReport::default();
     assert!(
-        settlement_job_pass(&credits, None, &gate, true, None, &report)
+        settlement_job_pass(&credits, &gate, true, None, &report)
             .await
             .unwrap()
     );
@@ -8629,6 +8800,26 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
         "no refused request pledged anything"
     );
     assert_eq!(rows_of(&pool, &wallet.address).await, 1);
+
+    // Opened to every wallet (CREDITS_TRIAL_ALL_BUYERS): the same wallet, on no list, gets a new one.
+    let everyone = opid_lane_with(
+        &pool,
+        OPID_MANAGER,
+        market(),
+        Some(super::trial::TrialBuyers::default().admitting_everyone()),
+    )
+    .await;
+    let (status, opened) = call(
+        &everyone,
+        &wallet,
+        "post",
+        path,
+        &[],
+        Some(opid_item(200, "200", Some(fresh))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    assert_eq!(authorized_count(&pool, &wallet.address).await, 2);
 }
 
 /// CREDITS_TRIAL_MODE starts only closed and able to write: OPS_WRITES_ENABLED, no card rail, no
@@ -8779,52 +8970,104 @@ fn a_trial_starts_only_closed() {
     })
     .unwrap();
     assert!(off.trial.is_none(), "outside a trial the list is ignored");
+
+    // CREDITS_TRIAL_ALL_BUYERS: the same closed trial, every wallet a buyer, with or without a list.
+    for trial_buyers in [Some(A.to_string()), None] {
+        let open = Settings::parse(RawSettings {
+            trial_all_buyers: true,
+            trial_buyers,
+            ..trial()
+        })
+        .unwrap();
+        assert!(open.trial.as_ref().is_some_and(|t| t.admits(A)
+            && t.admits("0x00000000000000000000000000000000000000bb")
+            && !t.admits("not an address")));
+    }
+    let ignored = Settings::parse(RawSettings {
+        trial_mode: false,
+        trial_all_buyers: true,
+        ..trial()
+    })
+    .unwrap();
+    assert!(ignored.trial.is_none(), "outside a trial it is ignored");
+    // The rest of the trial still holds: a card rail refuses the start.
+    assert!(
+        Settings::parse(RawSettings {
+            trial_all_buyers: true,
+            stripe_secret_key: Some("sk_test_LEAKED".into()),
+            ..trial()
+        })
+        .is_err()
+    );
 }
 
-/// Under a trial the MANA top-up and its quote refuse before any work: an unsigned POST gets the
-/// trial's 403, not the signed-fetch refusal. Outside a trial the quote answers as before.
 #[tokio::test]
-async fn a_trial_refuses_mana_top_ups_before_any_work() {
-    let Some((db, open_lane, _wallet)) = opid_setup("trial_topup").await else {
+async fn mana_credit_routes_are_absent_and_treasury_payments_stay_mounted() {
+    let Some(db) = OwnDatabase::create("payment_routes").await else {
         return;
     };
-    let market = FakeMarket::default().with_mana_usd("0.5");
-    let trial_lane = opid_lane_with(
-        &db.pool,
-        OPID_MANAGER,
-        market,
-        Some(super::trial::TrialBuyers::default()),
+    let root = std::env::temp_dir().join(unique("payment-routes"));
+    for trial in [false, true] {
+        let mut state = test_state(db.pool.clone(), StateCfg::default());
+        if trial {
+            Arc::get_mut(&mut state).unwrap().settings.trial =
+                Some(super::trial::TrialBuyers::default());
+        }
+        let app = crate::paths::tests::mounted_with_credits(&root, state).await;
+        for (method, path) in [
+            ("POST", "/credits/topup/mana"),
+            ("GET", "/credits/topup/mana/quote?credits=10"),
+            ("POST", "/shop-api/v1/credit-topups/mana"),
+            ("GET", "/shop-api/v1/credit-topups/mana/quote?credits=10"),
+            ("GET", "/shop-api/v1/credit-topups/mana/config"),
+            ("GET", "/shop-api/v1/credit-topups/mana/nonce/wallet"),
+            ("GET", "/shop-api/v1/credit-topups/mana/balance/wallet"),
+        ] {
+            let (status, _, _) = send(&app, method, path, HeaderMap::new(), None).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{method} {path}, trial={trial}"
+            );
+        }
+        if !trial {
+            for prefix in ["", "/transactions-api"] {
+                let base = format!("{prefix}/v1/payments");
+                let (status, _, config) = send(
+                    &app,
+                    "GET",
+                    &format!("{base}/config"),
+                    HeaderMap::new(),
+                    None,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{base}/config");
+                assert!(config["chainId"].is_number());
+                for (method, suffix, expected) in [
+                    ("GET", "nonce/wallet", StatusCode::BAD_REQUEST),
+                    ("GET", "balance/wallet", StatusCode::BAD_REQUEST),
+                    ("POST", "verify", StatusCode::FORBIDDEN),
+                ] {
+                    let path = format!("{base}/{suffix}");
+                    let (status, _, _) =
+                        send(&app, method, &path, HeaderMap::new(), Some(json!({}))).await;
+                    assert_eq!(status, expected, "{path}");
+                }
+            }
+        }
+    }
+    let clean: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM credits.wallets)
+        AND NOT EXISTS (SELECT FROM credits.ledger)
+        AND NOT EXISTS (SELECT FROM credits.idempotency)
+        AND NOT EXISTS (SELECT FROM ops.admin_audit WHERE domain='credits')",
     )
-    .await;
-    let (status, _, body) = send(
-        &trial_lane,
-        "GET",
-        "/credits/topup/mana/quote?credits=10",
-        HeaderMap::new(),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    let (status, _, body) = send(
-        &trial_lane,
-        "POST",
-        "/credits/topup/mana",
-        HeaderMap::new(),
-        Some(json!({ "txHash": format!("0x{}", "ab".repeat(32)) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(body.to_string().contains("CREDITS_TRIAL_MODE"), "{body}");
-
-    let (status, _, body) = send(
-        &open_lane,
-        "GET",
-        "/credits/topup/mana/quote?credits=10",
-        HeaderMap::new(),
-        None,
-    )
-    .await;
-    assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(clean);
+    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
 }
 
 #[test]
@@ -9093,7 +9336,6 @@ async fn cancel_return_with(
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ));
     let app = app(state.clone());
@@ -9428,7 +9670,6 @@ async fn the_cancel_return_sends_the_buyer_back_to_the_order_surface() {
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ));
     let app = app(state.clone());
@@ -10869,7 +11110,6 @@ async fn studio_admins_sign_with_their_wallets() {
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ));
     let app = app(state.clone());
@@ -11104,7 +11344,6 @@ async fn studio_admin_writes_ask_the_contract_and_bind_their_route() {
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         Some(Arc::new(RevokedContract)),
     ));
     let app = app(state.clone());
@@ -11211,7 +11450,6 @@ async fn a_wallet_studio_write_is_bound_to_its_body() {
             Outbound::for_tests(),
             settings,
             Arc::new(FakeMarket::default()),
-            Arc::new(MockPayments::default()),
             None,
         ))
     };
@@ -11379,7 +11617,6 @@ async fn a_studio_write_keeps_its_body_binding_in_every_spelling() {
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     )));
     let path = "/credits/admin/studios";
@@ -11757,158 +11994,6 @@ async fn an_opening_balance_stream_waits_for_a_read_permit() {
         .unwrap();
     assert_eq!(status, StatusCode::OK);
     cleanup(&pool, &address).await;
-}
-
-/// A TCP proxy to `target` that can stall the connections it holds: their
-/// sockets stay open and nothing passes either way, while connections opened
-/// afterwards pass, until [`StallProxy::resume`] lets them pass again or
-/// [`StallProxy::release`] closes them. It can also stall the next connection
-/// for good (until released) as soon as its client sends `LISTEN`, so the
-/// server's acknowledgement never arrives.
-struct StallProxy {
-    port: u16,
-    stall: Arc<tokio::sync::watch::Sender<u64>>,
-    resume: Arc<tokio::sync::watch::Sender<u64>>,
-    release: Arc<tokio::sync::watch::Sender<u64>>,
-    hold_next_listen: Arc<std::sync::atomic::AtomicBool>,
-    accepted: Arc<AtomicUsize>,
-    open: Arc<AtomicUsize>,
-    peak: Arc<AtomicUsize>,
-}
-
-/// One connection the proxy holds, counted while it lives.
-struct Held(Arc<AtomicUsize>);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-impl StallProxy {
-    async fn start(target: String) -> Self {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let signal = || Arc::new(tokio::sync::watch::channel(0_u64).0);
-        let proxy = Self {
-            port,
-            stall: signal(),
-            resume: signal(),
-            release: signal(),
-            hold_next_listen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            accepted: Arc::new(AtomicUsize::new(0)),
-            open: Arc::new(AtomicUsize::new(0)),
-            peak: Arc::new(AtomicUsize::new(0)),
-        };
-        let (stall, resume, release) = (
-            proxy.stall.clone(),
-            proxy.resume.clone(),
-            proxy.release.clone(),
-        );
-        let hold_next_listen = proxy.hold_next_listen.clone();
-        let (accepted, open, peak) = (
-            proxy.accepted.clone(),
-            proxy.open.clone(),
-            proxy.peak.clone(),
-        );
-        tokio::spawn(async move {
-            while let Ok((mut client, _)) = listener.accept().await {
-                accepted.fetch_add(1, Ordering::SeqCst);
-                peak.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                let held = Held(open.clone());
-                let mut stalled = stall.subscribe();
-                let mut seen = *stalled.borrow_and_update();
-                let mut resumed = resume.subscribe();
-                resumed.borrow_and_update();
-                let mut released = release.subscribe();
-                released.borrow_and_update();
-                let hold_listen = hold_next_listen.swap(false, Ordering::SeqCst);
-                let target = target.clone();
-                tokio::spawn(async move {
-                    let _held = held;
-                    let Ok(mut server) = tokio::net::TcpStream::connect(target).await else {
-                        return;
-                    };
-                    let (mut from_client, mut to_client) = client.split();
-                    let (mut from_server, mut to_server) = server.split();
-                    let (mut up, mut down) = ([0_u8; 8192], [0_u8; 8192]);
-                    loop {
-                        let stall_now = async {
-                            loop {
-                                if *stalled.borrow_and_update() > seen {
-                                    return;
-                                }
-                                if stalled.changed().await.is_err() {
-                                    std::future::pending::<()>().await;
-                                }
-                            }
-                        };
-                        tokio::select! {
-                            read = from_client.read(&mut up) => {
-                                let n = match read { Ok(0) | Err(_) => return, Ok(n) => n };
-                                if hold_listen && up[..n].windows(6).any(|w| w == b"LISTEN") {
-                                    let _ = released.changed().await;
-                                    return;
-                                }
-                                if to_server.write_all(&up[..n]).await.is_err() {
-                                    return;
-                                }
-                            }
-                            read = from_server.read(&mut down) => {
-                                let n = match read { Ok(0) | Err(_) => return, Ok(n) => n };
-                                if to_client.write_all(&down[..n]).await.is_err() {
-                                    return;
-                                }
-                            }
-                            () = stall_now => {
-                                // Open and silent: a half-open connection.
-                                tokio::select! {
-                                    _ = released.changed() => return,
-                                    _ = resumed.changed() => {}
-                                }
-                                // Stalls sent while it was stalled are over.
-                                seen = *stalled.borrow_and_update();
-                            }
-                        }
-                    }
-                });
-            }
-        });
-        proxy
-    }
-
-    /// Stalls every connection open now.
-    fn stall(&self) {
-        self.stall.send_modify(|generation| *generation += 1);
-    }
-
-    /// Lets every stalled connection pass again.
-    fn resume(&self) {
-        self.resume.send_modify(|generation| *generation += 1);
-    }
-
-    /// Closes every stalled connection.
-    fn release(&self) {
-        self.release.send_modify(|generation| *generation += 1);
-    }
-
-    /// Stalls the next connection when its client sends `LISTEN`.
-    fn hold_next_listen(&self) {
-        self.hold_next_listen.store(true, Ordering::SeqCst);
-    }
-
-    fn accepted(&self) -> usize {
-        self.accepted.load(Ordering::SeqCst)
-    }
-
-    fn open(&self) -> usize {
-        self.open.load(Ordering::SeqCst)
-    }
-
-    fn peak(&self) -> usize {
-        self.peak.load(Ordering::SeqCst)
-    }
 }
 
 /// A state whose balance listener connects through `proxy`, pings after
@@ -12521,14 +12606,19 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
     .unwrap();
     settings.stripe_secret_key = Some("sk_test_stub".into());
     settings.stripe_api_base = stripe_url;
-    let replica: SharedState = Arc::new(State::with_sources(
-        replica_pool.clone(),
-        Outbound::for_tests(),
-        settings,
-        Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
-        None,
-    ));
+    let replica: SharedState = Arc::new(
+        State::with_sources(
+            replica_pool.clone(),
+            Outbound::for_tests(),
+            settings,
+            Arc::new(FakeMarket::default()),
+            None,
+        )
+        .with_dapps_flags(crate::market::features::DappsFlags::for_tests(&[(
+            crate::market::features::CREDITS_CARD,
+            true,
+        )])),
+    );
     let operator = Credits::new(db.pool.clone());
     let spec = |credits, price_cents, currency, active| PackSpec {
         sku: "fresh-offer",
@@ -12563,6 +12653,13 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
     assert_eq!(intent["priceCents"], 250);
     assert_eq!(intent["currency"], "eur");
     assert_eq!(intent["credits"], "25");
+    let unix_now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let asked_from = unix_now();
     let (status, checkout) = call(
         &app,
         &wallet,
@@ -12572,6 +12669,7 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         Some(json!({"packId":"fresh-offer"})),
     )
     .await;
+    let asked_by = unix_now();
     assert_eq!(status, StatusCode::OK, "{checkout}");
     let (status, mock) = call(
         &app,
@@ -12592,6 +12690,12 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         assert_eq!(sent[0]["metadata[credits]"], "25");
         assert_eq!(sent[1]["line_items[0][price_data][unit_amount]"], "250");
         assert_eq!(sent[1]["line_items[0][price_data][currency]"], "eur");
+        let expires_at: u64 = sent[1]["expires_at"].parse().unwrap();
+        let ttl = super::stripe::CHECKOUT_SESSION_TTL_SECS;
+        assert!(
+            (asked_from + ttl..=asked_by + ttl).contains(&expires_at),
+            "the session expires one TTL after the order asked for it: {expires_at}"
+        );
     }
     let terms: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT credits::text, amount_cents, currency FROM credits.purchases WHERE address = $1",
@@ -12725,16 +12829,19 @@ async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits()
     .expect("pack read must free its backend before the table lock is released")
     .unwrap();
     assert_eq!(after, before);
-    let transaction_open: bool =
-        sqlx::query_scalar("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid = $1")
-            .bind(before.0)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-    assert!(
-        !transaction_open,
-        "pack authority transaction must be closed"
-    );
+    // A single pg_stat_activity read has intermittently shown an open
+    // transaction after the settings check. Keep the table locked while
+    // waiting for this backend to be idle, including after a rollback.
+    wait_until("pack authority backend must be idle", || async {
+        sqlx::query_scalar(
+            "SELECT state = 'idle' AND backend_xid IS NULL FROM pg_stat_activity WHERE pid = $1",
+        )
+        .bind(before.0)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    })
+    .await;
     blocker.rollback().await.unwrap();
     assert!(credits.get_pack("missing-offer").await.unwrap().is_none());
     let after_success: (i32, String, String) = sqlx::query_as(settings_sql)
@@ -12756,10 +12863,13 @@ async fn credits_attach_the_maintenance_tick_and_no_fulfilment_or_escrow_job() {
     };
     let state = test_state(pool, StateCfg::default());
     let jobs = crate::jobs::Jobs::new();
-    state.spawn_jobs(&jobs);
+    state.spawn_jobs(&jobs).await;
     let names: Vec<String> = jobs.report().into_iter().map(|j| j.name).collect();
     assert!(
-        names.iter().any(|n| n == super::maintenance::JOB_NAME),
+        jobs.expiry_names()
+            .iter()
+            .any(|n| n == super::maintenance::JOB_NAME)
+            && !names.iter().any(|n| n == super::maintenance::JOB_NAME),
         "{names:?}"
     );
     for retired in ["credits-fulfillment", "credits-escrow-release"] {
@@ -13164,7 +13274,7 @@ mod card_admission_tests {
             sqlx::query("UPDATE credits.purchases SET created_at=timezone('UTC',now())-interval '27 hours' WHERE id=$1")
                 .bind(r.id).execute(&db.pool).await.unwrap();
             let gate = crate::shared::writes::PassGate::new("credits-settlement");
-            super::super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+            super::super::settlement::settlement_pass(&state.credits, &gate, true, None)
                 .await
                 .unwrap();
             // Completion can be delayed too: age alone never releases the hold.
@@ -13532,6 +13642,114 @@ mod card_admission_tests {
     }
 
     #[tokio::test]
+    async fn a_paused_switch_refuses_reopening_a_payable_checkout_but_answers_a_paid_or_ended_one()
+    {
+        use crate::market::features::{CREDITS_CARD, DappsFlags};
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_resume_paused",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        // Stripe: each new session gets its own id, and a read answers what the test last set for it.
+        let sessions = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let (created, read) = (sessions.clone(), sessions.clone());
+        let stripe = Router::new()
+            .route(
+                "/v1/checkout/sessions",
+                axum::routing::post(move || {
+                    let created = created.clone();
+                    async move {
+                        let mut all = created.lock().unwrap();
+                        let id = format!("cs_resume_{}", all.len());
+                        all.push(json!({"id": id, "status": "open", "payment_status": "unpaid", "url": "https://example.com/pay"}));
+                        axum::Json(json!({"id": id, "url": "https://example.com/pay"}))
+                    }
+                }),
+            )
+            .route(
+                "/v1/checkout/sessions/{id}",
+                axum::routing::get(move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let read = read.clone();
+                    async move {
+                        let all = read.lock().unwrap();
+                        axum::Json(all.iter().find(|s| s["id"] == id.as_str()).unwrap().clone())
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, stripe).await.unwrap() });
+        let mut state = webhook_state(&db.pool);
+        let flags = DappsFlags::for_tests(&[(CREDITS_CARD, true)]);
+        let mutable = Arc::get_mut(&mut state).unwrap();
+        mutable.card_profiles = Arc::new(Profile(None));
+        mutable.settings.checkout_success_url = "https://example.com/success".into();
+        mutable.settings.checkout_cancel_url = "https://example.com/cancel".into();
+        mutable.stripe = Some(super::super::stripe::StripeClient::new(
+            "placeholder".into(),
+            base,
+            Outbound::for_tests(),
+        ));
+        mutable.dapps_flags = Some(flags.clone());
+        let api = card_app(state.clone());
+        let wallet = scratch_wallet();
+
+        // Three checkouts while the switch is on: one gets paid, one expires unpaid, one stays open.
+        let mut orders = Vec::new();
+        for metadata in [r#"{"n":0}"#, r#"{"n":1}"#, r#"{"n":2}"#] {
+            let path = "/shop-api/v1/pack-orders";
+            let headers = signed_headers_with(&wallet, "post", path, metadata).await;
+            let body = Some(json!({"packId":"credits_usd_5","source":"website"}));
+            let (status, _, out) = send(&api, "POST", path, headers, body).await;
+            assert_eq!(status, StatusCode::OK, "{out}");
+            orders.push(out["orderId"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(sessions.lock().unwrap().len(), 3);
+        let paid = json!({"id":"evt_resume_paid","type":"checkout.session.completed","data":{"object":{"id":"cs_resume_0","payment_intent":"pi_resume_0","payment_status":"paid","amount_total":500,"currency":"usd"}}}).to_string();
+        assert_eq!(deliver(&api, &paid).await.0, StatusCode::OK);
+        sessions.lock().unwrap()[1] =
+            json!({"id": "cs_resume_1", "status": "expired", "payment_status": "unpaid"});
+
+        let resume = async |order: &str| {
+            let path = format!("/shop-api/v1/pack-orders/{order}/resume");
+            let headers = signed_headers(&wallet, "post", &path).await;
+            let (status, _, out) = send(&api, "POST", &path, headers, None).await;
+            (status, out)
+        };
+
+        // Paused: a paid order and an ended one answer what they are, the ended one retired; only the payable
+        // session is refused.
+        flags.set_for_tests(CREDITS_CARD, false);
+        let (status, out) = resume(&orders[0]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "paid: {out}");
+        assert_eq!(out["status"], "credited");
+        let (status, out) = resume(&orders[1]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "expired: {out}");
+        assert_eq!(out["status"], "abandoned");
+        let retired: String =
+            sqlx::query_scalar("SELECT status FROM credits.purchases WHERE order_id = $1")
+                .bind(&orders[1])
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(retired, "abandoned");
+        let (status, out) = resume(&orders[2]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "payable: {out}");
+        assert_eq!(out["code"], "CARD_PURCHASES_PAUSED");
+
+        // On again, the same session is handed back.
+        flags.set_for_tests(CREDITS_CARD, true);
+        let (status, out) = resume(&orders[2]).await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        assert_eq!(out["url"], "https://example.com/pay");
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn card_checkout_retry_keeps_the_session_and_counts_one_purchase() {
         let Some(db) = crate::db::scratch::OwnedDatabase::new(
             "card_retry",
@@ -13591,6 +13809,36 @@ mod card_admission_tests {
         let body = Some(json!({"packId":"credits_usd_5","source":"website"}));
         let (status, _, one) = send(&api, "POST", path, headers.clone(), body.clone()).await;
         assert_eq!(status, StatusCode::OK, "{one}");
+        // Both calls fall in the same second, so a replay that rebuilt the form, or only its
+        // `expires_at`, would match the first call by chance. Move the saved expiry to a sentinel,
+        // in the saved form and in what Stripe holds under the key: only a replay that sends the
+        // saved form as it is matches it.
+        let saved: String =
+            sqlx::query_scalar("SELECT card_provider_params FROM credits.purchases")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let expires_at: u64 = saved
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("expires_at="))
+            .expect("the saved form carries its expiry")
+            .parse()
+            .unwrap();
+        let sentinel = saved.replace(
+            &format!("expires_at={expires_at}"),
+            &format!("expires_at={}", expires_at - 7),
+        );
+        assert_ne!(sentinel, saved);
+        sqlx::query("UPDATE credits.purchases SET card_provider_params = $1")
+            .bind(&sentinel)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        {
+            let mut calls = seen.lock().unwrap();
+            assert_eq!(calls[0].1, saved, "the first call sends the form it saves");
+            calls[0].1 = sentinel.clone();
+        }
         sqlx::query("UPDATE credits.packs SET title='Renamed pack' WHERE sku='credits_usd_5'")
             .execute(&db.pool)
             .await
@@ -13605,6 +13853,10 @@ mod card_admission_tests {
             assert_eq!(
                 calls[0], calls[1],
                 "Stripe receives identical parameters and key"
+            );
+            assert_eq!(
+                calls[1].1, sentinel,
+                "the replay sends the saved form, byte for byte"
             );
         }
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.purchases")

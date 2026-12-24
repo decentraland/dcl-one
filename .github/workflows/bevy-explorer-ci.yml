@@ -10,6 +10,9 @@
       - tooling/dev-regressions*
       - tooling/bevy-ci.py
       - tooling/bevy-dead-code-check.py
+      - tooling/bevy-added-lines.py
+      - tooling/bevy-lock-unwrap-check.py
+      - tooling/bevy-repeat-checks.py
       - tooling/ci_paths.py
       - tooling/bevy-mtimes.py
       - tooling/bevy-workspace-lints.py
@@ -19,6 +22,8 @@
       - tooling/upstream-drift*.py
       - tooling/tests/test_upstream_*.py
       - tooling/bevy-target-cache.py
+      - tooling/bevy-test-bin.py
+      - tooling/run-unittest-parallel.py
       - tooling/play-artifact.py
       - tooling/check-local-hashing.mjs
       - tooling/hud_shared_inputs.py
@@ -93,13 +98,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check publication and selection guards
         run: |
-          python3 -m unittest discover -s tooling/tests -p 'test_image_publish.py' -v
-          python3 -m unittest discover -s tooling/tests -p 'test_hud_shared_inputs.py' -v
-          python3 -m unittest discover -s tooling/tests -p 'test_bevy_*.py' -v
-          python3 -m unittest discover -s tooling/tests -p 'test_play_*.py' -v
-          python3 -m unittest discover -s tooling/tests -p 'test_upstream_*.py' -v
+          python3 tooling/run-unittest-parallel.py -s tooling/tests -v \
+            -p 'test_image_publish.py' \
+            -p 'test_hud_shared_inputs.py' \
+            -p 'test_bevy_*.py' \
+            -p 'test_play_*.py' \
+            -p 'test_upstream_*.py' \
+            -p 'test_run_unittest_parallel.py'
       - name: Reject suppressed dead code
         run: python3 tooling/bevy-dead-code-check.py
+      - name: Reject std locks taken with unwrap on added lines
+        env:
+          # A pull request compares its merge commit with the first parent; a push with the commit before it.
+          BASE_SHA: ${{ github.event.before }}
+        run: python3 tooling/bevy-lock-unwrap-check.py
+      - name: Reject repeated review findings on added lines
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: python3 tooling/bevy-repeat-checks.py
       - name: Check the avatar preview boot contract
         run: node --experimental-vm-modules --test rendering/avatar-preview/tools/preview-*.test.mjs
       - name: Check the CI status comment scripts
@@ -144,7 +160,7 @@ jobs:
         if: steps.guards.outputs.provenance == 'true'
         run: python3 tooling/vendor-provenance.py
       - name: Verify the vendored texture decoder bytes and patch replay
-        run: python3 rendering/bevy-explorer/source/vendor/basisu/verify.py
+        run: python3 library/vendor/basisu/verify.py
   changes:
     # It reads nothing from the guards, so it runs beside them. The build jobs need only this job; stop-builds ends
     # them when a guard or a format check fails.
@@ -201,7 +217,7 @@ jobs:
   scene-runtime:
     # What scenes run in is built once, here, and kept in the cache by the key of its inputs: the
     # jobs that need it name this one and take it from there (.github/actions/bevy-explorer-scene-runtime).
-    if: needs.changes.outputs.headless == 'true' || needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.headless == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.test == 'true'
     name: Scene runtime
     runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04 || 'ubuntu-24.04' }}
     steps:
@@ -217,6 +233,7 @@ jobs:
     name: Test Suite
     needs:
       - changes
+      - scene-runtime
     if: ${{ needs.changes.outputs.test == 'true' && (needs.changes.outputs.native-matrix == 'true' || github.actor != 'dependabot[bot]') }}
     strategy:
       fail-fast: false
@@ -407,9 +424,16 @@ jobs:
       # Every cargo call of a native job writes its messages to target/cargo-messages: the prune keeps only the units they name.
       - name: Test the texture decoder boundaries
         run: |
-          cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target \
+          cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl
-          cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target
+          cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target
+      # The rewrite of a deployed scene's bundle is a workspace of its own, which `cargo test --all` passes over.
+      - name: Test the rewrite of a deployed scene
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml --locked --lib --target-dir target \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/scene-rewrite.jsonl
+          cargo test --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml --locked --lib --target-dir target
       # the patched Bevy crates are git dependencies, not workspace members, so `cargo test --all`
       # never compiles their tests, and cargo tests a non-member with dev-dependencies only from
       # its own workspace. Only this job rebuilds that workspace, at ../bevy. It has no lock file:
@@ -420,78 +444,174 @@ jobs:
       - name: Test the patched Bevy crates
         run: |
           cp Cargo.lock ../bevy/Cargo.lock
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
+      # The crate the colliders use. Its code is the same on every system, so one job tests it.
+      - name: Test the patched parry crate
+        if: runner.os == 'Linux'
+        env:
+          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources
+        run: |
+          python3 "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise parry
+          cp Cargo.lock ../forks/parry/Cargo.lock
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-parry.jsonl
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests
+      - name: Take the scene runtime from its job
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/bevy-explorer-scene-runtime
+        with:
+          place: --native
       - name: Run the native test suite
         env:
+          DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'
           RUSTC_WRAPPER: ${{ runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && 'sccache' || '' }}
         run: |
-          # macOS builds the workspace crates without optimization; the dependencies keep opt-level 3 from the cache.
-          [ "$RUNNER_OS" != macOS ] || export CARGO_PROFILE_CI_TEST_OPT_LEVEL=0
           # Reports belong to this run, including when an older target was restored.
           rm -rf target/cargo-timings
+          # Build both the sidecar and its tests with the embedded runtime on Linux.
+          runtime_features=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)
+          fi
           # The dcl_deno_ipc integration test makes Cargo build the sidecar in this invocation.
-          if ! cargo test --all --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl; then
+          if ! cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl; then
+            [ -n "${RUSTC_WRAPPER:-}" ] || exit 1
             export RUSTC_WRAPPER=
-            cargo test --all --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl
+            cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl
           fi
           python3 "$GITHUB_WORKSPACE/tooling/dev-regressions.py" --bevy-artifacts target/cargo-messages/native-tests.jsonl
-          cargo test --all --profile ci-test --locked -- --test-threads=1
+          cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1
       - name: Test environment and shadow shader pipelines
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
-          cargo test -p visuals --lib --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
-            > target/cargo-messages/visuals.jsonl
-          cargo test -p visuals --lib --profile ci-test --locked -- --ignored --test-threads=1 \
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl visuals \
+            -- --ignored --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test environment::tests::scene_environment_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test terrain::tests::soft_shadow_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test grass::tests::grass_wind_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
+          grep -Fx 'test landscape_trees::spawn_tests::landscape_tree_shader_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
+          grep -Fx 'test landscape_trees::impostor_tests::tree_bake_shader_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test skinned_pipelines_test::skinned_meshes_draw_with_computed_skin_matrices ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test post_processing_pipelines_test::post_processing_variants_compile_and_draw ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
-      - name: Test imposter shader switching
+      - name: Test imposter shader pipelines
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
-          cargo test -p imposters --lib --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
-            > target/cargo-messages/imposters.jsonl
-          cargo test -p imposters --lib --profile ci-test --locked \
-            debug_imposters::tests::debug_imposter_colors_render -- --ignored --exact --test-threads=1 \
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl imposters \
+            debug_imposters::tests::debug_imposter_colors_render floor_imposter::test::floor_pipelines_compile \
+            bake_scene::test::text_bake_pipeline_compiles -- --ignored --exact --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+          grep -Fx 'test floor_imposter::test::floor_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+          grep -Fx 'test bake_scene::test::text_bake_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+      - name: Test scene material emission and LOD cross-fades
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+          CAPTURE_LOD: ${{ contains(github.event.pull_request.labels.*.name, 'ci:engine') }}
+        run: |
+          set -o pipefail
+          if [[ "$CAPTURE_LOD" == "true" ]]; then
+            export LOD_CAPTURE_GIF="$RUNNER_TEMP/lod-crossfade.gif"
+          fi
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl scene_material \
+            lod::gpu::textured_lod_crossfade lod::gpu::lod_blue_noise_coverage lod::gpu::lod_blue_noise_web_limits \
+            test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test test::blended_emission_takes_the_alpha_once ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::textured_lod_crossfade ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::lod_blue_noise_coverage ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::lod_blue_noise_web_limits ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+      - name: Test the storage-free LOD shader used by Avatar Preview
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci-test -p scene_material --features webgl2 --lib \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/webgl2-lod.jsonl
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/webgl2-lod.jsonl scene_material \
+            lod::gpu::lod_webgl2_coverage -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-webgl2-lod.log"
+          grep -Fx 'test lod::gpu::lod_webgl2_coverage ... ok' "$RUNNER_TEMP/explorer-webgl2-lod.log"
+      - name: Upload the LOD cross-fade on request
+        if: runner.os == 'Linux' && contains(github.event.pull_request.labels.*.name, 'ci:engine')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lod-crossfade
+          path: ${{ runner.temp }}/lod-crossfade.gif
+          if-no-files-found: error
+          retention-days: 14
       - name: Test particle shader pipelines
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
-          cargo test -p particle_system --lib --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
-            > target/cargo-messages/particle-system.jsonl
-          cargo test -p particle_system --lib --profile ci-test --locked plugin::tests:: -- --ignored --test-threads=1 \
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl particle_system \
+            plugin:: -- --ignored --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::orientation_variants_compile ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::orientation_variants_compile_on_web_limits ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::every_simulate_pipeline_variant_compiles ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::a_moving_emitter_leaves_an_even_trail_on_the_gpu ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
-      - name: Test the avatar renderer binary
-        # The node's profile-image renderer. The bin needs its feature, which `cargo test --all` does not enable;
-        # this is the feature set apps/bevy-explorer/build-avatar-render.py ships. Linux only, as the node is.
+          grep -Fx 'test plugin::simulate::tests::active_emitter_rebinds_after_a_burst_and_can_grow_again ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
+      - name: Test avatar shader pipelines
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl avatar \
+            ghost::tests::ghost_and_reveal_shaders_compile jump_marker::tests::jump_marker_pipeline_compiles \
+            nametag::tests::nametag_shader_compiles reaction::tests::reaction_shader_compiles \
+            outline_emission::outlined_particle_keeps_its_glow outline_emission::avatar_material_variants_compile \
+            -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test ghost::tests::ghost_and_reveal_shaders_compile ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test jump_marker::tests::jump_marker_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test nametag::tests::nametag_shader_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test reaction::tests::reaction_shader_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test outline_emission::outlined_particle_keeps_its_glow ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test outline_emission::avatar_material_variants_compile ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+      - name: Test lobby stage shader pipelines
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl system_ui \
+            lobby_stage::tests::lobby_stage_pipelines_compile -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-system-ui-shader-tests.log"
+          grep -Fx 'test lobby_stage::tests::lobby_stage_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-system-ui-shader-tests.log"
+      - name: Test the avatar renderer binaries
+        # The node's profile-image renderer and the wearable validator's item renderer. The bins need their feature,
+        # which `cargo test --all` does not enable; this is the feature set apps/bevy-explorer/build-avatar-render.py
+        # ships. Linux only, as the node is.
         if: runner.os == 'Linux'
         run: |
-          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
             > target/cargo-messages/avatar-render.jsonl
-          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked
+          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --profile ci-test --locked
+      - name: Test the satellite renderer binary
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/satellite-capture.jsonl
+          cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -502,9 +622,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -o pipefail
-          cargo test --all --lib --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
-            > target/cargo-messages/gateway.jsonl
-          cargo test --all --lib --profile ci-test --locked \
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl common \
             gateway::gateway_tests::gateway_routes_match_deployment -- --ignored --exact \
             | tee "$RUNNER_TEMP/explorer-gateway-routes.log"
           # Cargo succeeds when an exact filter matches zero tests.
@@ -658,16 +776,32 @@ jobs:
         env:
           CARGO_MESSAGES: ${{ github.workspace }}/rendering/bevy-explorer/source/target/cargo-messages/headless.jsonl
         run: python3 ../../../apps/bevy-explorer/build-headless.py --scene-runtime-cache ../../../.cache/scene-runtime
+      - name: Test the headless sandbox CLI
+        run: |
+          cargo test --release --locked --no-default-features --features headless,livekit --bin headless --no-run \
+            --message-format=json-render-diagnostics > target/cargo-messages/headless-tests.jsonl
+          cargo test --release --locked --no-default-features --features headless,livekit --bin headless
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Strip the Linux distribution before testing
+        id: strip-headless
         run: strip ../../../apps/bevy-explorer/dist/headless/native/headless ../../../apps/bevy-explorer/dist/headless/native/dcl_deno_ipc
+      - name: Check the scene host sandbox
+        run: ../../../apps/bevy-explorer/dist/headless/native/dcl_deno_ipc --sandbox-self-test --require
       - name: Smoke test
+        timeout-minutes: 4
         run: |
-          set -o pipefail
+          : > smoke.log
           ../../../apps/bevy-explorer/dist/headless/native/headless \
             --realm https://decentraland.github.io/scene-explorer-tests/scene-explorer-tests \
-            --location 52,-52 --server-mode --preview --timeout 30 2>&1 | tee smoke.log
+            --location 52,-52 --server-mode --preview --timeout 120 --scene-host-sandbox require > smoke.log 2>&1 &
+          engine=$!
+          while kill -0 "$engine" 2>/dev/null && [ "$(grep -cE 'max_tick=([6-9]|[1-9][0-9]+),' smoke.log)" -lt 4 ]; do sleep 1; done
+          kill -TERM "$engine" 2>/dev/null || true
+          status=0
+          wait "$engine" || status=$?
+          cat smoke.log
+          exit "$status"
       - name: Assert scenes ticked
         run: |
           if ! grep -q "first tick reached" smoke.log; then
@@ -683,17 +817,74 @@ jobs:
           ticks=$(grep -o "max_tick=[0-9]*" smoke.log | cut -d= -f2)
           first=$(echo "$ticks" | head -1)
           last=$(echo "$ticks" | tail -1)
-          if [ -z "$last" ] || [ "$last" -le "$first" ]; then
+          if [ -z "$last" ] || [ "$last" -le 5 ] || [ "$last" -le "$first" ]; then
             echo "::error::scene ticks stalled (first=$first last=$last)"
             exit 1
           fi
           echo "ok: ticks advanced $first -> $last"
+      - name: Smoke test the orchestrated server with required scene host confinement
+        run: |
+          python3 - ../../../apps/bevy-explorer/dist/headless/native/headless <<'EOF'
+          import json, subprocess, sys, threading, urllib.request
+          realm = "https://decentraland.github.io/scene-explorer-tests/scene-explorer-tests"
+          about = json.load(urllib.request.urlopen(realm + "/about", timeout=30))
+          urn = about["configurations"]["scenesUrn"][0]
+          add = {"type": "add-scene", "sceneId": urn.split(":")[3].split("?")[0], "urn": urn,
+                 "realm": "scene-explorer-tests"}
+          engine = subprocess.Popen(
+              [sys.argv[1], "--orchestrated", "--scene-host-sandbox", "require", "--preview", "--realm", realm],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+          watchdog = threading.Timer(180, engine.kill)
+          watchdog.start()
+          def add_scene():
+              engine.stdin.write(json.dumps(add) + "\n")
+              engine.stdin.flush()
+          events = {}
+          ticking = False
+          for line in engine.stdout:
+              if not line.startswith("@bevy-ctl "):
+                  continue
+              event = json.loads(line.removeprefix("@bevy-ctl "))
+              print(event, flush=True)
+              events.setdefault(event["type"], event)
+              # an add-scene right after starting is refused before preview mode is known
+              if event["type"] == "starting":
+                  threading.Timer(5, add_scene).start()
+              # a scene still ticking and not broken a few seconds after it went live
+              ticking = (event["type"] == "scene-status" and event["scene"] == add["sceneId"]
+                         and event["tick"] >= 60 and not event["broken"])
+              if ticking or event["type"] == "scene-broken":
+                  break
+          engine.stdin.close()
+          exit_code = engine.wait(timeout=30)
+          watchdog.cancel()
+          assert exit_code == 0, exit_code
+          assert events["starting"]["sceneHostSandbox"] == {"mode": "require"}, events
+          sandbox = events["scene-host-sandbox"]
+          assert sandbox["mode"] == "require" and sandbox["seccomp"] and sandbox["noNewPrivs"], sandbox
+          assert sandbox["landlock"] in ("fullyEnforced", "partiallyEnforced"), sandbox
+          assert "scene-live" in events and "scene-broken" not in events, events
+          assert ticking, events
+          EOF
+      - name: Smoke test the headless image
+        if: ${{ !cancelled() && steps.strip-headless.outcome == 'success' }}
+        run: |
+          echo "Docker $(docker version --format '{{.Server.Version}}')"
+          context="$RUNNER_TEMP/headless-image"
+          mkdir -p "$context/dist/headless"
+          cp ../../../apps/bevy-explorer/dist/headless/native/{headless,dcl_deno_ipc,LICENSE} "$context/dist/headless/"
+          registry=$(../../../tooling/docker-hub-pull.sh ../../../apps/bevy-explorer/Dockerfile.headless)
+          docker build --build-arg "REGISTRY=$registry" --build-arg "VCS_REF=$GITHUB_SHA" \
+            -f ../../../apps/bevy-explorer/Dockerfile.headless -t bevy-explorer-headless:ci "$context"
+          python3 ../../../apps/bevy-explorer/image-smoke.py headless --revision "$GITHUB_SHA" --arch amd64
       - name: Upload smoke log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bevy-explorer-headless-smoke-log-${{ github.sha }}
-          path: rendering/bevy-explorer/source/smoke.log
+          path: |
+            rendering/bevy-explorer/source/smoke.log
+            apps/bevy-explorer/dist/image-smoke-headless.log
           retention-days: 7
       - name: Upload the tested headless binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -872,10 +1063,15 @@ jobs:
       - name: Avatar crate without the explorer feature
         run: cargo check --locked -p avatar --no-default-features --message-format=json-render-diagnostics > target/cargo-messages/avatar.jsonl
         shell: bash
-      # `--workspace --all-targets` skips the bin: it needs a feature the default set lacks. This is the feature
-      # set apps/bevy-explorer/build-avatar-render.py ships.
-      - name: Avatar renderer binary with its feature
-        run: cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
+      # `--workspace --all-targets` skips the bins: they need a feature the default set lacks. This is the feature
+      # set apps/bevy-explorer/build-avatar-render.py ships. The test profile lints the bins' own tests and nothing else.
+      - name: Avatar renderer binaries with their feature
+        run: |
+          cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
+          cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --bin item_render --profile test --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render-tests.jsonl
+        shell: bash
+      - name: Windowless satellite renderer with its shipping feature
+        run: cargo clippy --locked -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/satellite-capture.jsonl
         shell: bash
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
@@ -1252,6 +1448,8 @@ jobs:
         uses: ./.github/actions/bevy-explorer-scene-runtime
         with:
           place: --web
+      - name: Test the WebGPU cache
+        run: node --test deploy/web/scripts/gpu_cache.test.mjs
       - name: Build and test the local web app
         env:
           pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
@@ -1767,7 +1965,7 @@ jobs:
   gate:
     name: Explorer CI gate
     needs: [source, changes, fmt, toml, clippy, scene-runtime, test, relay-wake, movement-scene, headless-smoke, build-deploy-web, package-web, images-compile, images]
-    if: ${{ always() && !(github.event.action == 'closed' && github.event.pull_request.merged) }}
+    if: ${{ (!cancelled() || github.event_name != 'pull_request') && !(github.event.action == 'closed' && github.event.pull_request.merged) }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:

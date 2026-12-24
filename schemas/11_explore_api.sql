@@ -58,7 +58,11 @@ CREATE TABLE explore_api.feature_flags (
     app text PRIMARY KEY,
     document jsonb NOT NULL,
     etag text,
-    fetched_at timestamp without time zone NOT NULL
+    fetched_at timestamp without time zone NOT NULL,
+    published_at timestamp without time zone,
+    failed boolean NOT NULL DEFAULT false,
+    credits_only_document jsonb,
+    document_is_bundled boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE explore_api.feature_flags_local (
@@ -107,10 +111,33 @@ CREATE TABLE explore_api.auth_requests (
     outcome json,
     -- The creating network's key, for the per-network pending cap.
     source text,
+    -- Opt-in requester receipt. Only its SHA-256 digest is stored.
+    resume_hash bytea,
+    resume_read boolean NOT NULL DEFAULT false,
     CHECK ((status = 'signed') = (outcome IS NOT NULL))
 );
 
 CREATE INDEX auth_requests_expiration_idx ON explore_api.auth_requests (expiration);
+
+-- Older servers claim a signed result by request ID alone. Suppress that
+-- update during a rolling upgrade. A verified acknowledgment clears both
+-- the digest and the outcome in the same statement.
+CREATE FUNCTION explore_api.guard_auth_receipt() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- As with an already fulfilled legacy request, a late settlement
+    -- updates the relay row without changing the first delivered result.
+    IF OLD.resume_read AND NEW.status = 'signed' THEN
+        NEW.outcome := OLD.outcome;
+    END IF;
+    IF NEW.status = 'fulfilled' AND NEW.resume_hash IS NOT NULL THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER auth_requests_receipt BEFORE UPDATE OF status, outcome ON explore_api.auth_requests
+FOR EACH ROW EXECUTE FUNCTION explore_api.guard_auth_receipt();
 
 -- The one relayed call of an approval request whose call goes through the
 -- node's transactions relay: of the posts for one request, from any device,
@@ -134,13 +161,34 @@ CREATE TABLE explore_api.auth_request_relays (
     token text NOT NULL,
     state text NOT NULL CHECK (state IN ('in_flight', 'sent', 'unknown')),
     tx_hash text,
-    -- When the claim was taken, for diagnosis: nothing reads it.
+    -- Recovery uses the claim time to report the oldest unresolved approval.
     claimed_at timestamp without time zone NOT NULL,
     -- Past it, a claim still in flight reads as unknown: the session that
     -- took it can no longer be sending.
     in_flight_until timestamp without time zone NOT NULL,
     CHECK ((state = 'sent') = (tx_hash IS NOT NULL))
 );
+
+-- Recovery input for one named relay. A candidate signed hash is never
+-- returned to the app until the provider independently confirms it.
+CREATE TABLE explore_api.auth_relay_recovery (
+    request_id text PRIMARY KEY REFERENCES explore_api.auth_request_relays (request_id) ON DELETE CASCADE,
+    next_attempt timestamp without time zone NOT NULL,
+    attempts integer NOT NULL DEFAULT 0,
+    accepted_hash text CHECK (accepted_hash ~ '^0x[0-9a-f]{64}$'),
+    signed_hash text CHECK (signed_hash ~ '^0x[0-9a-f]{64}$'),
+    signer text CHECK (signer ~ '^0x[0-9a-f]{40}$'),
+    chain_id bigint CHECK (chain_id > 0),
+    nonce bigint CHECK (nonce >= 0),
+    oz_provider bytea CHECK (octet_length(oz_provider) = 32),
+    oz_id text CHECK (oz_id ~ '^[A-Za-z0-9_-]{1,128}$'),
+    CHECK (num_nonnulls(accepted_hash, signed_hash, oz_id) = 1),
+    CHECK ((signed_hash IS NOT NULL) = (signer IS NOT NULL)
+       AND (signed_hash IS NOT NULL) = (chain_id IS NOT NULL)
+       AND (signed_hash IS NOT NULL) = (nonce IS NOT NULL)
+       AND (oz_id IS NOT NULL) = (oz_provider IS NOT NULL))
+);
+CREATE INDEX auth_relay_recovery_due_idx ON explore_api.auth_relay_recovery (next_attempt, request_id);
 
 -- A signed identity parked for one pickup within an hour; the pickup deletes
 -- the row. It holds an ephemeral private key, never logged: like every row it
@@ -181,36 +229,6 @@ CREATE TABLE explore_api.magic_deletion_attempts (
 );
 
 CREATE INDEX magic_deletion_attempts_requested_idx ON explore_api.magic_deletion_attempts (requested_at);
-
--- POST /onboarding/checkpoint: one row per (user, checkpoint 1-7), the
--- auth server's onboarding_checkpoints. reached_at is the first `reached`
--- and never moves; completed_at is set once (by `completed`, or by reaching
--- the next checkpoint). id is the insertion order: the order of
--- GET /onboarding/pending-nudges and the tie-break of a wallet's resolution.
--- Rows older than the retention (DATABASE.md, "Onboarding checkpoints
--- workload") are deleted by the writers in small batches.
-CREATE TABLE explore_api.onboarding_checkpoints (
-    id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-    user_id text NOT NULL CHECK (char_length(user_id) BETWEEN 1 AND 255),
-    checkpoint smallint NOT NULL CHECK (checkpoint BETWEEN 1 AND 7),
-    email text CHECK (char_length(email) <= 255),
-    wallet text CHECK (char_length(wallet) <= 255 AND wallet = lower(wallet)),
-    reached_at timestamp with time zone NOT NULL,
-    completed_at timestamp with time zone,
-    metadata jsonb CHECK (jsonb_typeof(metadata) = 'object'),
-    CONSTRAINT onboarding_checkpoints_user_checkpoint_key UNIQUE (user_id, checkpoint)
-);
-
--- A wallet-identified checkpoint resolves to the lowest checkpoint (then the
--- oldest row) bound to that wallet with an email.
-CREATE INDEX onboarding_checkpoints_wallet_idx
-    ON explore_api.onboarding_checkpoints (wallet, checkpoint, id)
-    WHERE wallet IS NOT NULL AND email IS NOT NULL;
-
--- The nudge candidates: open rows with an email, by age.
-CREATE INDEX onboarding_checkpoints_pending_idx
-    ON explore_api.onboarding_checkpoints (reached_at)
-    WHERE email IS NOT NULL AND completed_at IS NULL;
 
 -- Sites' phone pairing sessions (/auth/pair, /internal/pair), shared by every
 -- Sites replica: written and read only by apps/sites

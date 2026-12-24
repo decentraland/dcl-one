@@ -32,8 +32,10 @@ export type SocialCard = {
    * which reads as `summary`.
    */
   smallImage?: boolean;
-  /** Absolute canonical URL: `og:url` and `<link rel="canonical">`. */
+  /** Absolute URL for the card and, by default, the canonical link. */
   url?: string;
+  /** A shared selector can name a distinct card on the same index page. */
+  canonicalUrl?: string;
   type?: "website" | "article" | "profile" | "product";
   siteName?: string;
   /** Keeps the page out of the index and drops its canonical. */
@@ -70,7 +72,7 @@ export function socialMeta(card: SocialCard): MetaDescriptor[] {
   if (card.noindex) {
     out.push({ name: "robots", content: "noindex" });
   } else if (card.url) {
-    out.push({ property: "og:url", content: card.url }, { tagName: "link", rel: "canonical", href: card.url });
+    out.push({ property: "og:url", content: card.url }, { tagName: "link", rel: "canonical", href: card.canonicalUrl ?? card.url });
   }
   for (const data of card.jsonLd ?? []) out.push({ "script:ld+json": data });
   if (card.extra) out.push(...card.extra);
@@ -114,9 +116,9 @@ export function oneLine(text: string | null | undefined): string | undefined {
 }
 
 /** decentraland.org's shell card: the home page and every page without a card of its own. */
-export function homeMeta(base: string | undefined): MetaDescriptor[] {
+export function homeMeta(base: string | undefined, title = SITE_NAME): MetaDescriptor[] {
   return socialMeta({
-    title: SITE_NAME,
+    title,
     socialTitle: DEFAULT_SOCIAL_TITLE,
     description: DEFAULT_SOCIAL_DESCRIPTION,
     url: absoluteUrl(base, "/"),

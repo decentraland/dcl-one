@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AuthorizeCreditOut } from "@catalyst-api/credits/AuthorizeCreditOut";
 import type { AuthorizedCreditOut } from "@catalyst-api/credits/AuthorizedCreditOut";
 import type { BalanceOut } from "@catalyst-api/credits/BalanceOut";
+import type { CardAccess } from "@catalyst-api/credits/CardAccess";
 import type { CheckoutSessionOut } from "@catalyst-api/credits/CheckoutSessionOut";
 import type { ClaimCreditsResponse } from "@catalyst-api/credits/ClaimCreditsResponse";
 import type { CreditFlagReason } from "@catalyst-api/credits/CreditFlagReason";
@@ -20,8 +21,6 @@ import type { HeldOut } from "@catalyst-api/credits/HeldOut";
 import type { HeldPurchaseOut } from "@catalyst-api/credits/HeldPurchaseOut";
 import type { ItemQuoteOut } from "@catalyst-api/credits/ItemQuoteOut";
 import type { LineOut } from "@catalyst-api/credits/LineOut";
-import type { ManaTopupOut } from "@catalyst-api/credits/ManaTopupOut";
-import type { ManaTopupQuoteOut } from "@catalyst-api/credits/ManaTopupQuoteOut";
 import type { MockPurchaseOut } from "@catalyst-api/credits/MockPurchaseOut";
 import type { MockTopupOut } from "@catalyst-api/credits/MockTopupOut";
 import type { PackIntentOut } from "@catalyst-api/credits/PackIntentOut";
@@ -45,7 +44,7 @@ export const AuthorizedCreditOutSchema = z.object({
   amount: z.string(),
   availableAmount: z.string(),
   expiresAt: z.number(),
-  signature: z.string(),
+  signature: z.string().optional(),
   contract: z.string(),
 });
 
@@ -69,6 +68,8 @@ export const BalanceOutSchema = z.object({
   address: z.string(),
   available: z.string(),
 });
+
+export const CardAccessSchema = z.enum(["open", "paused"]);
 
 export const CheckoutSessionOutSchema = z.object({
   orderId: z.string(),
@@ -205,18 +206,6 @@ export const ItemQuoteOutSchema = z.object({
   credits: z.string().nullable(),
 });
 
-export const ManaTopupOutSchema = z.object({
-  creditsGranted: z.string(),
-  available: z.string(),
-  txHash: z.string(),
-});
-
-export const ManaTopupQuoteOutSchema = z.object({
-  credits: z.string(),
-  weiSuggested: z.string(),
-  manaUsd: z.string(),
-});
-
 export const MockPurchaseOutSchema = z.object({
   creditsGranted: z.string(),
   available: z.string(),
@@ -308,6 +297,7 @@ export const UserCreditsResponseSchema = z.object({
   totalCredits: z.number(),
   totals: CreditsTotalsSchema,
   usd: UsdCreditsSchema,
+  cardPurchases: CardAccessSchema,
 });
 
 type AssignableTo<Sub, Sup> = Sub extends Sup ? true : false;
@@ -317,6 +307,7 @@ type Assert<T extends true> = T;
 export type _AssertAuthorizeCreditOut = Assert<Mutual<AuthorizeCreditOut, z.infer<typeof AuthorizeCreditOutSchema>>>;
 export type _AssertAuthorizedCreditOut = Assert<Mutual<AuthorizedCreditOut, z.infer<typeof AuthorizedCreditOutSchema>>>;
 export type _AssertBalanceOut = Assert<Mutual<BalanceOut, z.infer<typeof BalanceOutSchema>>>;
+export type _AssertCardAccess = Assert<Mutual<CardAccess, z.infer<typeof CardAccessSchema>>>;
 export type _AssertCheckoutSessionOut = Assert<Mutual<CheckoutSessionOut, z.infer<typeof CheckoutSessionOutSchema>>>;
 export type _AssertClaimCreditsResponse = Assert<Mutual<ClaimCreditsResponse, z.infer<typeof ClaimCreditsResponseSchema>>>;
 export type _AssertCreditFlagReason = Assert<Mutual<CreditFlagReason, z.infer<typeof CreditFlagReasonSchema>>>;
@@ -333,8 +324,6 @@ export type _AssertHeldOut = Assert<Mutual<HeldOut, z.infer<typeof HeldOutSchema
 export type _AssertHeldPurchaseOut = Assert<Mutual<HeldPurchaseOut, z.infer<typeof HeldPurchaseOutSchema>>>;
 export type _AssertItemQuoteOut = Assert<Mutual<ItemQuoteOut, z.infer<typeof ItemQuoteOutSchema>>>;
 export type _AssertLineOut = Assert<Mutual<LineOut, z.infer<typeof LineOutSchema>>>;
-export type _AssertManaTopupOut = Assert<Mutual<ManaTopupOut, z.infer<typeof ManaTopupOutSchema>>>;
-export type _AssertManaTopupQuoteOut = Assert<Mutual<ManaTopupQuoteOut, z.infer<typeof ManaTopupQuoteOutSchema>>>;
 export type _AssertMockPurchaseOut = Assert<Mutual<MockPurchaseOut, z.infer<typeof MockPurchaseOutSchema>>>;
 export type _AssertMockTopupOut = Assert<Mutual<MockTopupOut, z.infer<typeof MockTopupOutSchema>>>;
 export type _AssertPackIntentOut = Assert<Mutual<PackIntentOut, z.infer<typeof PackIntentOutSchema>>>;

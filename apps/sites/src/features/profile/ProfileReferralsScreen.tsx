@@ -1,4 +1,4 @@
-import { ProfileReferrals } from "@dcl/one-ui";
+import { profileCopy, ProfileReferrals, useProfileCopy } from "@dcl/one-ui";
 
 import { useAuth } from "@/data/lib/auth/index";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
@@ -12,22 +12,17 @@ import {
 import { signsFor } from "@/data/lib/profile/queries";
 
 import { useReferralProgress, useReferralTiersSeen } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 export const REFERRAL_TERMS_HREF = "/referral-terms";
 
-const SHARE_TEXT =
-  "Wanna hang out in Decentraland? Use my referral link to make your account and download Decentraland so we can explore together! #DCL #Decentraland";
-
-export function shareOnXHref(inviteUrl: string): string {
-  return `https://twitter.com/intent/tweet?text=${encodeURIComponent(SHARE_TEXT)}&url=${encodeURIComponent(inviteUrl)}`;
+/** Prefill the X post with the localized message and the invite URL. */
+export function shareOnXHref(inviteUrl: string, text: string = profileCopy.en.referrals.shareText): string {
+  return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(inviteUrl)}`;
 }
 
 export type ProfileReferralsScreenProps = {
   profile: ProfileVM;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
 /**
@@ -35,8 +30,9 @@ export type ProfileReferralsScreenProps = {
  * `own` with no identity yet is the server's render of the owner's page (the wallet cookie names
  * them): it shows loading until the browser has the identity that signs the read.
  */
-export function ProfileReferralsScreen({ profile, own, tabs, onTab }: ProfileReferralsScreenProps) {
+export function ProfileReferralsScreen({ profile, own }: ProfileReferralsScreenProps) {
   const { identity } = useAuth();
+  const copy = useProfileCopy();
   const signed = signsFor(identity, profile.address);
   const query = useReferralProgress(profile.address, identity);
   const tiersSeen = useReferralTiersSeen(profile.address, identity);
@@ -57,19 +53,17 @@ export function ProfileReferralsScreen({ profile, own, tabs, onTab }: ProfileRef
     : undefined;
 
   return (
-    <ProfileShell profile={profile} own={own} tabs={tabs} active="referral-rewards" onTab={onTab}>
-      <ProfileReferrals
-        journey={journey}
-        profileAddress={profile.address}
-        inviteUrl={inviteUrl}
-        shareHref={shareOnXHref(inviteUrl)}
-        termsHref={REFERRAL_TERMS_HREF}
-        onShown={tiersSeen}
-        requireSignIn={!signed && !own}
-        failed={query.isError}
-        retrying={query.isFetching}
-        onRetry={() => void query.refetch()}
-      />
-    </ProfileShell>
+    <ProfileReferrals
+      journey={journey}
+      profileAddress={profile.address}
+      inviteUrl={inviteUrl}
+      shareHref={shareOnXHref(inviteUrl, copy.referrals.shareText)}
+      termsHref={REFERRAL_TERMS_HREF}
+      onShown={tiersSeen}
+      requireSignIn={!signed && !own}
+      failed={query.isError}
+      retrying={query.isFetching}
+      onRetry={() => void query.refetch()}
+    />
   );
 }

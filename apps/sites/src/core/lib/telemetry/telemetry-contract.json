@@ -224,7 +224,6 @@
           "kind": "enum-string",
           "values": [
             "approve",
-            "changed",
             "deploy",
             "prepare",
             "rescue"
@@ -1269,7 +1268,8 @@
           "values": [
             "error",
             "ok",
-            "timeout"
+            "timeout",
+            "unavailable"
           ],
           "optional": false
         },
@@ -2029,21 +2029,22 @@
         "reason": {
           "kind": "enum-string",
           "values": [
+            "bevy-default",
             "connection-ok",
             "flag-off",
             "gpu-capability",
             "low-device-memory",
             "optimistic-default",
             "save-data",
-            "slow-connection",
-            "url-override"
+            "slow-connection"
           ],
           "optional": false
         },
         "renderer": {
           "kind": "enum-string",
           "values": [
-            "babylon",
+            "bevy",
+            "none",
             "unity"
           ],
           "optional": false
@@ -2696,6 +2697,15 @@
       "loose": false,
       "props": {}
     },
+    "cast_token_unreachable": {
+      "loose": false,
+      "props": {
+        "reason": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "cast_token_valid": {
       "loose": false,
       "props": {
@@ -2738,7 +2748,13 @@
       "loose": false,
       "props": {
         "reason": {
-          "kind": "string",
+          "kind": "enum-string",
+          "values": [
+            "duplicate",
+            "ended",
+            "network",
+            "removed"
+          ],
           "optional": false
         }
       }
@@ -3482,6 +3498,71 @@
         }
       }
     },
+    "mk_action_failed": {
+      "loose": false,
+      "props": {
+        "account": {
+          "kind": "enum-string",
+          "values": [
+            "unknown",
+            "web2",
+            "web3"
+          ],
+          "optional": false
+        },
+        "chain_id": {
+          "kind": "number",
+          "optional": false
+        },
+        "error_code": {
+          "kind": "string",
+          "optional": false
+        },
+        "error_name": {
+          "kind": "string",
+          "optional": false
+        },
+        "flow": {
+          "kind": "enum-string",
+          "values": [
+            "claim_land",
+            "creator_discount",
+            "end_sale",
+            "import_listings",
+            "issue_copies",
+            "list_delete",
+            "list_land_rental",
+            "list_save",
+            "make_offer",
+            "put_on_sale",
+            "remove_land_rental",
+            "rent_land",
+            "save_to_list",
+            "store_settings"
+          ],
+          "optional": false
+        },
+        "reason": {
+          "kind": "enum-string",
+          "values": [
+            "account_changed",
+            "api_error",
+            "listing_changed",
+            "network",
+            "relay_failed",
+            "relay_refused",
+            "service_unavailable",
+            "timeout",
+            "tx_pending",
+            "tx_reverted",
+            "unknown",
+            "user_rejected",
+            "wrong_network"
+          ],
+          "optional": false
+        }
+      }
+    },
     "page_not_found": {
       "loose": false,
       "props": {
@@ -3696,6 +3777,76 @@
         },
         "step": {
           "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "signing_intent_mismatch": {
+      "loose": false,
+      "props": {
+        "intent_kind": {
+          "kind": "enum-string",
+          "values": [
+            "bid",
+            "ethereumPurchase",
+            "listing",
+            "name",
+            "offerAccept",
+            "operatorGrant",
+            "purchase",
+            "rentalListing",
+            "tradeCancel",
+            "transfer",
+            "unknown"
+          ],
+          "optional": false
+        },
+        "reason": {
+          "kind": "enum-string",
+          "values": [
+            "account",
+            "allowedRoot",
+            "approve",
+            "call",
+            "chain",
+            "checks",
+            "contract",
+            "credits",
+            "domain",
+            "expiration",
+            "externalChecks",
+            "fee",
+            "fields",
+            "from",
+            "intent",
+            "kind",
+            "message",
+            "received",
+            "sent",
+            "spent",
+            "step",
+            "to",
+            "types",
+            "unconfirmed",
+            "units",
+            "uses",
+            "value",
+            "venue"
+          ],
+          "optional": false
+        },
+        "typed_kind": {
+          "kind": "enum-string",
+          "values": [
+            "cancel",
+            "grant",
+            "legacy",
+            "purchase",
+            "rental",
+            "send",
+            "trade",
+            "transfer"
+          ],
           "optional": false
         }
       }

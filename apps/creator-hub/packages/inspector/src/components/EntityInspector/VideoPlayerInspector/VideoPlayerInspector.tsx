@@ -10,7 +10,6 @@ import { analytics, Event } from '../../../lib/logic/analytics';
 import { getAssetByModel } from '../../../lib/logic/catalog';
 import { CoreComponents } from '../../../lib/sdk/components';
 import { type LocalAssetDrop, getNode } from '../../../lib/sdk/drag-drop';
-import { withAssetDir } from '../../../lib/data-layer/host/fs-utils';
 import { useAppSelector } from '../../../redux/hooks';
 import { selectAssetCatalog } from '../../../redux/app';
 import { Block } from '../../Block';
@@ -71,7 +70,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         if (monitor.didDrop()) return;
         const node = context.tree.get(value)!;
         const model = getNode(node, context.tree, isVideo);
-        if (model) void handleDrop(withAssetDir(model.asset.src));
+        if (model) void handleDrop(model.asset.src);
       },
       canDrop: ({ value, context }: LocalAssetDrop) => {
         const node = context.tree.get(value)!;

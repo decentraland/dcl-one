@@ -47,17 +47,7 @@ async fn relay_policy_throttles_before_parsing_across_aliases_and_ignores_spoofe
         "198.51.100.200",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(response.headers().contains_key("retry-after"));
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(body["not_sent"], true);
-    assert_eq!(body["code"], "rate_limited");
-    assert!(body.get("quota").is_none());
+    assert_burst_limited(response).await;
     assert_eq!(
         client_request(
             &app,
@@ -69,6 +59,23 @@ async fn relay_policy_throttles_before_parsing_across_aliases_and_ignores_spoofe
         .status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+async fn assert_burst_limited(response: axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after = response.headers()["retry-after"].to_str().unwrap();
+    assert!(retry_after.parse::<u64>().unwrap() > 0);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["code"], "rate_limited");
+    assert_eq!(body["error"], "rate_limited");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert!(body.get("quota").is_none());
 }
 
 #[tokio::test]
@@ -256,6 +263,8 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
         200
     );
+    // A retry would return the accepted hash before looking up the flag.
+    let calldata = signed_split_calldata(&key, &[0xaa, 0xbb, 0xcc, 0xee]);
     flags.set_variant_for_tests("max-gas-price-allowed", json!("100000000"));
     assert_eq!(
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
@@ -325,7 +334,8 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let (chain, raws) = spawn_fake_chain().await;
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, raws) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let relayer_key = PrivateKeySigner::random();
     let app = |fee_cap| {
         let relay_state = state(
@@ -397,9 +407,12 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
     assert_eq!(status, 200, "store-minter setup passes the ceiling: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
-    let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
+    nonce.store(1, std::sync::atomic::Ordering::SeqCst);
+    let fresh = signed_split_calldata_at(&creator, &set_minters(vec![store]), U256::ONE);
+    let (status, body) = post_transaction(&app, &from, COLLECTION, &fresh).await;
     assert_eq!(status, 429, "the wallet quota still applies: {body}");
 
+    nonce.store(0, std::sync::atomic::Ordering::SeqCst);
     let outsider = user();
     let (status, body) = post_transaction(
         &app,
@@ -411,6 +424,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     assert_eq!(status, 400, "the allowlist still applies: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
     for path in ["/v1/transactions", "/transactions-api/v1/transactions"] {
+        nonce.store(0, std::sync::atomic::Ordering::SeqCst);
         let revoker = user();
         let from = format!("{:#x}", revoker.address());
         let revoke = setMintersCall {
@@ -434,6 +448,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
             status, 200,
             "revocation passes congestion on {path}: {text}"
         );
+        nonce.store(1, std::sync::atomic::Ordering::SeqCst);
         let (status, text) = send(
             &app,
             "POST",
@@ -441,7 +456,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
             Some(tx_body(
                 &from,
                 COLLECTION,
-                &signed_split_calldata(&revoker, &revoke),
+                &signed_split_calldata_at(&revoker, &revoke, U256::ONE),
             )),
             &[],
         )
@@ -535,7 +550,8 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let (chain, raws) = spawn_fake_chain().await;
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, raws) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let (rpc, seen) = recording_rpc(chain).await;
     let relayer_key = PrivateKeySigner::random();
     let app = router(state(
@@ -560,6 +576,18 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
     seen.lock().unwrap().clear();
     let (status, body) =
         post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deduplicated"], true);
+    assert!(seen.lock().unwrap().is_empty());
+    // A distinct signed execution is still subject to the wallet quota.
+    nonce.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata_at(&key, FS, U256::ONE),
+    )
+    .await;
     assert_eq!(status, 429, "{body}");
     assert_eq!(body["code"], "quota_reached");
     assert_eq!(body["quota"], 1);
@@ -578,36 +606,38 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
 }
 
 #[tokio::test]
-async fn relay_policy_throttled_named_requests_never_claim_the_previous_call_was_not_sent() {
+async fn relay_policy_throttled_signed_requests_never_claim_the_previous_call_was_not_sent() {
+    let key = PrivateKeySigner::random();
+    let signed = tx_body(
+        &format!("{:#x}", key.address()),
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+    );
     let app = router(state(lazy_pool(), Settings::for_tests()));
     for _ in 0..30 {
         client_request(&app, "/v1/transactions", "203.0.113.9:1234", "203.0.113.9").await;
     }
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/transactions")
-                .extension(ConnectInfo(
-                    "203.0.113.9:1234".parse::<SocketAddr>().unwrap(),
-                ))
-                .header(
-                    crate::shared::auth_relays::HEADER,
-                    Uuid::new_v4().to_string(),
-                )
-                .body(Body::from("{}"))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), 4096)
+    for named in [false, true] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/transactions")
+            .extension(ConnectInfo(
+                "203.0.113.9:1234".parse::<SocketAddr>().unwrap(),
+            ))
+            .header("content-type", "application/json");
+        if named {
+            request = request.header(
+                crate::shared::auth_relays::HEADER,
+                Uuid::new_v4().to_string(),
+            );
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(signed.clone())).unwrap())
             .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(body.get("not_sent").is_none(), "{body}");
+            .unwrap();
+        assert_burst_limited(response).await;
+    }
 }
 
 #[test]
@@ -691,4 +721,152 @@ async fn relay_policy_missing_oz_broadcaster_is_unavailable_before_quota() {
     );
     assert_eq!(row_count(&pool, &user).await, 0);
     assert!(raws.lock().unwrap().is_empty());
+}
+
+/// A bid's acceptance on Polygon as the web encodes it (`web-bid-accept.json` beside this file, whose bytes apps/sites
+/// `bidAccept.relay.test.ts` checks the web builds): the off-chain marketplace's `accept` of a bidder's
+/// trade paying 2 MANA for a token whose id is 2^255 + 7, wrapped in its `executeMetaTransaction` for
+/// the seller. Answers that seller and the bytes.
+fn web_bid_accept() -> (String, String) {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/services/catalyst/shop/src/evm/tests/web-bid-accept.json"
+    )))
+    .unwrap();
+    let field = |name: &str| fixture[name].as_str().unwrap().to_owned();
+    (field("seller"), field("calldata"))
+}
+
+/// Polygon's off-chain marketplaces a bid may name, as the web knows them
+/// (`deployedOffChainMarketplaces`): v3, where it signs new trades (`latestOffChainMarketplace`),
+/// and v2 and v1, whose trades are still accepted there.
+const OFF_CHAIN_MARKETPLACES: [&str; 3] = [
+    "0xe38ef22abe871513555cba89adfe45ab4f548ada",
+    "0xa40b1d129b8906888720686f3a01921ddf37716f",
+    "0x540fb08edb56aae562864b390542c97f562825ba",
+];
+
+/// A bid's acceptance is priced at the MANA the bid pays, never its token id, on every route the
+/// relay takes: a local broadcaster and an upstream forward, with or without a chain to verify on.
+/// Under the floor, or of a shape it cannot price (whatever the floor), it is refused before anything
+/// is forwarded or broadcast.
+#[tokio::test]
+async fn relay_policy_prices_a_bid_acceptance_at_its_mana_on_every_route() {
+    // The relayer control's signer preference is shared: a test that sets it to Direct or Oz would leave the forward
+    // without a chain with no route.
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    )
+    .await;
+    let (chain, raws) = spawn_fake_chain().await;
+    let replica = |floor: &str, local: bool, verified: bool| {
+        router(state(
+            pool.clone(),
+            Settings {
+                min_sale_value_in_wei: floor.into(),
+                transactions_upstream_url: (!local).then(|| upstream.clone()),
+                relayer_private_key: local
+                    .then(|| hex::encode(PrivateKeySigner::random().to_bytes())),
+                meta_tx_broadcast_enabled: local,
+                polygon_rpc_url: verified.then(|| chain.clone()),
+                ..Settings::for_tests()
+            },
+        ))
+    };
+    let routes = [(true, true), (false, true), (false, false)];
+    let (bid_seller, web_bid_accept) = web_bid_accept();
+    // A bid paying an ERC-20 that is not Polygon's MANA: the same bytes with that token's address.
+    let other_token = web_bid_accept.replace(
+        "a1c57f48f0deb89f569dfbe6e2b7f46d33606fd4",
+        "7777777777777777777777777777777777777777",
+    );
+    assert_ne!(other_token, web_bid_accept);
+    // Built for the same seller: trades of a shape the relay can't price, whatever the floor.
+    let unpriceable = {
+        use crate::evm::abi::trade_fixtures::{accept_by, leg, trade_of};
+        let seller: Address = bid_seller.parse().unwrap();
+        let mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+            .parse()
+            .unwrap();
+        let token = Address::repeat_byte(0xd1);
+        let five = U256::from(5_000_000_000_000_000_000u64);
+        // An asset type past i32, whose low bits read as an ERC-20 (1) or a token (3).
+        let wide = |low: u64| (1u64 << 32) + low;
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        [
+            (
+                "a listing priced in a wide asset type",
+                trade_of(
+                    vec![leg(3, token, U256::ONE)],
+                    vec![leg(wide(1), mana, five)],
+                ),
+            ),
+            (
+                "a bid for a wide asset type",
+                trade_of(
+                    vec![leg(1, mana, five)],
+                    vec![leg(wide(3), token, U256::ONE)],
+                ),
+            ),
+            (
+                "a listing with a price in MANA and one in another ERC-20",
+                trade_of(
+                    vec![leg(3, token, U256::ONE)],
+                    vec![leg(1, mana, five), leg(1, Address::repeat_byte(0x77), five)],
+                ),
+            ),
+        ]
+        .map(|(what, trade)| (what, hex_of(accept_by(seller, vec![trade]))))
+    };
+    for (local, verified) in routes {
+        for marketplace in OFF_CHAIN_MARKETPLACES {
+            let route = format!("local {local}, chain {verified}, {marketplace}");
+            let app = replica("2000000000000000001", local, verified);
+            let (status, body) =
+                post_transaction(&app, &bid_seller, marketplace, &web_bid_accept).await;
+            assert_eq!(status, 400, "{route}: {body}");
+            assert_eq!(body["code"], "sale_price_too_low", "{route}: {body}");
+            for floor in ["0", "1000000000000000000"] {
+                let app = replica(floor, local, verified);
+                let refused = std::iter::once(("a bid paying another ERC-20", &other_token))
+                    .chain(unpriceable.iter().map(|(what, calldata)| (*what, calldata)));
+                for (what, calldata) in refused {
+                    let (status, body) =
+                        post_transaction(&app, &bid_seller, marketplace, calldata).await;
+                    assert_eq!(status, 400, "{route}, floor {floor}, {what}: {body}");
+                    assert_eq!(
+                        body["code"], "invalid_transaction",
+                        "{route}, floor {floor}, {what}: {body}"
+                    );
+                    assert!(
+                        body["message"]
+                            .as_str()
+                            .is_some_and(|m| m.contains("cannot price")),
+                        "{route}, floor {floor}, {what}: refused for its price: {body}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(raws.lock().unwrap().is_empty());
+    // At the floor, a forward that leaves the signature to the upstream relays it, on each marketplace.
+    for (sent, marketplace) in OFF_CHAIN_MARKETPLACES.into_iter().enumerate() {
+        let app = replica("2000000000000000000", false, false);
+        let (status, body) =
+            post_transaction(&app, &bid_seller, marketplace, &web_bid_accept).await;
+        assert_eq!(status, 200, "{marketplace}: {body}");
+        assert_eq!(
+            forwards.load(std::sync::atomic::Ordering::SeqCst),
+            sent + 1,
+            "{marketplace}"
+        );
+    }
+    cleanup_user(&pool, &bid_seller).await;
 }

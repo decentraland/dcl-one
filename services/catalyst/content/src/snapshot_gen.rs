@@ -89,14 +89,13 @@
 //! The schedule is kept in the database, not in one process: a pass that
 //! saw windows raises the `content.system_properties` key
 //! `snapshot_pass_completed_at` to the database clock's now (epoch ms, never
-//! lowered). A process that has run no pass reads it once, at its first tick
-//! ready to generate. When the last completed pass is younger than the
-//! interval and every saved window's file is in the store, its first pass
+//! lowered). A process checks it on its first ready tick unless a request
+//! already requires rebuilding every window. When the last completed pass is
+//! younger than the interval and every saved file is visible, its first pass
 //! waits out the rest of the interval instead of running at once, so a deploy,
 //! or a takeover by a process that has not read the mark yet, does not repeat the pass
-//! another process just ran. A process reads the mark once: one that loses the
-//! lease and later takes it back keeps its own schedule, and may pass sooner
-//! than an interval after another process's pass, as before the mark.
+//! another process just ran. A cancelled startup check is retried on takeover.
+//! Once the check finishes, the process keeps its own schedule across lease changes.
 //! A marked window and a requested pass still run at the next tick. A window
 //! boundary crossed between the last pass and a restart waits for the next
 //! interval, as it does without the restart: a day's window is written by the
@@ -123,7 +122,8 @@ use tracing::{error, info, warn};
 use super::time_range::{self, SNAPSHOTS_INIT_TIMESTAMP_MS};
 use super::wire_types::{SnapshotMetadata, TimeRange, Timestamp};
 use super::{ContentState, SyncState};
-use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{JobContext, PeriodicCfg, PeriodicGroup};
+use crate::operator_control::{self, SnapshotIntent};
 use crate::system_properties::RAISE_PROPERTY_TO_DB_NOW_MS_SQL;
 
 pub const SNAPSHOT_HEADER: &str = "### Decentraland json snapshot";
@@ -219,8 +219,10 @@ struct LastPass {
     /// With no attempt yet: when the first pass is due, the rest of the interval after the
     /// last pass another process completed ([`SnapshotGenerator::defer_to_the_last_pass`]).
     resume_at: Option<Instant>,
-    /// Whether this process read [`PASS_COMPLETED_KEY`]; it does once.
-    mark_read: bool,
+    /// A startup check or a pass already established this process's schedule.
+    startup_checked: bool,
+    #[cfg(test)]
+    startup_file_checks: usize,
     succeeded: bool,
     started_ms: Option<i64>,
     finished_ms: Option<i64>,
@@ -258,9 +260,9 @@ impl SnapshotGenerator {
     }
 
     /// Registers the periodic job (`content-snapshots`).
-    pub fn spawn_job(self: &Arc<Self>, jobs: &Jobs) {
+    pub(super) fn register(self: &Arc<Self>, group: &mut PeriodicGroup<'_>) {
         let generator = self.clone();
-        jobs.spawn_periodic_leased(
+        group.register(
             JOB_NAME,
             PeriodicCfg::every(self.settings.tick),
             move |ctx| {
@@ -305,21 +307,54 @@ impl SnapshotGenerator {
         }
     }
 
+    /// Only a ready generator waiting out a successful pass needs both reads.
+    /// Even an unused SQL branch would take a table lock on the windows.
+    async fn tick_inputs(&self, ctx: &JobContext) -> sqlx::Result<(SnapshotIntent, bool)> {
+        let pool = &self.content.pool;
+        if ctx.is_cancelled() || !self.ready() || self.due() || !self.last.lock().succeeded {
+            return Ok((operator_control::read_snapshot(pool).await?, false));
+        }
+        let deadline = tokio::time::Instant::now() + operator_control::TIMEOUT;
+        let result = operator_control::read_snapshot_with_marks(pool).await;
+        // DDL on the windows must not hide a pending request from the local
+        // report. Use the remaining client budget and propagate the original
+        // lock timeout so this tick cannot start or acknowledge a pass.
+        // Only a lock on the windows can be avoided by dropping that read.
+        // On pool or statement timeout, leave the report for the next tick
+        // instead of adding another query to a busy database.
+        if let Err(sqlx::Error::Database(error)) = &result
+            && error.code().as_deref() == Some("55P03")
+            && !ctx.is_cancelled()
+            && let Ok(Ok(intent)) =
+                tokio::time::timeout_at(deadline, operator_control::read_snapshot(pool)).await
+        {
+            self.requested.store(
+                intent.requested_generation > intent.completed_generation,
+                Ordering::SeqCst,
+            );
+        }
+        result
+    }
+
     async fn tick(&self, ctx: JobContext) -> anyhow::Result<()> {
-        let intent = crate::operator_control::read_snapshot(&self.content.pool).await?;
+        self.content.sync.refresh().await;
+        let (intent, marked) = self.tick_inputs(&ctx).await?;
         let forced = intent.requested_generation > intent.completed_generation;
         self.requested.store(forced, Ordering::SeqCst);
         if ctx.is_cancelled() || !self.ready() {
             return Ok(());
         }
-        self.defer_to_the_last_pass().await;
-        // A window a deleter chunk marked is regenerated at the next tick, not the next
-        // interval; a failed pass keeps its backoff.
-        if !self.due() {
-            let succeeded = self.last.lock().succeeded;
-            if !succeeded || (!forced && !any_marked_window(&self.content.pool).await?) {
+        // A forced pass rebuilds every window, so it cannot use the old files.
+        if !forced {
+            self.defer_to_the_last_pass(&ctx.cancel).await;
+            if ctx.is_cancelled() {
                 return Ok(());
             }
+        }
+        // A window a deleter chunk marked is regenerated at the next tick, not the next
+        // interval; a failed pass keeps its backoff.
+        if !self.due() && (!self.last.lock().succeeded || (!forced && !marked)) {
+            return Ok(());
         }
         let end_ms = chrono::Utc::now().timestamp_millis();
         match self
@@ -403,6 +438,8 @@ impl SnapshotGenerator {
         let _running = self.running.lock().await;
         {
             let mut last = self.last.lock();
+            // Even an empty forced pass must leave the next tick due.
+            last.startup_checked = true;
             last.attempt = Some(Instant::now());
             last.resume_at = None;
             last.started_ms = Some(chrono::Utc::now().timestamp_millis());
@@ -468,12 +505,9 @@ impl SnapshotGenerator {
     /// a deadline ahead of now, never an `Instant` moved back by the age: the monotonic clock
     /// of a freshly booted host may not reach that far back. A failed read leaves the pass due
     /// now, as before the mark existed.
-    async fn defer_to_the_last_pass(&self) {
-        {
-            let last = self.last.lock();
-            if last.mark_read || last.attempt.is_some() {
-                return;
-            }
+    async fn defer_to_the_last_pass(&self, cancel: &CancellationToken) {
+        if cancel.is_cancelled() || self.last.lock().startup_checked {
+            return;
         }
         let age: Option<i64> = match sqlx::query_scalar(PASS_COMPLETED_AGE_SQL)
             .bind(PASS_COMPLETED_KEY)
@@ -488,11 +522,14 @@ impl SnapshotGenerator {
         };
         let wait = age.and_then(|age| first_pass_wait(age, self.settings.interval));
         let deadline = match wait {
-            Some(wait) if self.saved_files_present().await => Instant::now().checked_add(wait),
+            Some(wait) if self.can_defer(cancel).await => Instant::now().checked_add(wait),
             _ => None,
         };
+        if cancel.is_cancelled() {
+            return;
+        }
         let mut last = self.last.lock();
-        last.mark_read = true;
+        last.startup_checked = true;
         if let Some(deadline) = deadline
             && last.attempt.is_none()
         {
@@ -505,11 +542,13 @@ impl SnapshotGenerator {
         }
     }
 
-    /// Whether every saved window names a file the store holds. The store writes a staging
-    /// file and renames it onto its final name, so a file at its name is complete; whether its
-    /// bytes still hash to the name is checked by the next pass, as for every reused window.
-    /// No saved row, a row without a hash, or a storage error answers no: the pass runs now.
-    async fn saved_files_present(&self) -> bool {
+    /// The first tick reads intent alone. Before deferring, check the saved
+    /// windows for stale marks and verify every file on all read views.
+    /// Missing rows, missing hashes and storage errors trigger a pass now.
+    async fn can_defer(&self, cancel: &CancellationToken) -> bool {
+        if cancel.is_cancelled() {
+            return false;
+        }
         let saved = match saved_rows(&self.content.pool).await {
             Ok(saved) => saved,
             Err(e) => {
@@ -517,14 +556,25 @@ impl SnapshotGenerator {
                 return false;
             }
         };
-        if saved.is_empty() {
+        if saved.is_empty()
+            || saved
+                .iter()
+                .any(|row| row.outdated || row.generation_timestamp == 0)
+        {
             return false;
         }
         for row in &saved {
+            if cancel.is_cancelled() {
+                return false;
+            }
             let Some(hash) = row.hash.as_deref() else {
                 return false;
             };
-            match self.content.storage.exist(hash).await {
+            #[cfg(test)]
+            {
+                self.last.lock().startup_file_checks += 1;
+            }
+            match self.content.storage.published(hash).await {
                 Ok(true) => {}
                 Ok(false) => {
                     info!(
@@ -534,7 +584,7 @@ impl SnapshotGenerator {
                     return false;
                 }
                 Err(e) => {
-                    warn!(hash, error = %e, "could not stat a saved snapshot file; passing now");
+                    warn!(hash, error = %e, "could not verify a saved snapshot file, passing now");
                     return false;
                 }
             }
@@ -617,6 +667,11 @@ impl SnapshotGenerator {
                 if !why.outdated && !why.inactive {
                     match self.reusable(candidate).await {
                         Reuse::Verified => {
+                            // The cached CID check covers the immutable bytes. Reader
+                            // mounts can lose visibility between passes.
+                            if let Some(hash) = candidate.hash.as_deref() {
+                                self.content.storage.verify_publication(hash).await?;
+                            }
                             summary.reused += 1;
                             continue;
                         }
@@ -683,37 +738,31 @@ impl SnapshotGenerator {
         }
         warn!(
             advertised,
-            actual, "Stored snapshot does not hash to its advertised CID; re-keying"
+            actual, "Stored snapshot does not hash to its advertised CID"
         );
-        match storage.rekey(advertised, &actual).await {
-            Ok(true) => {}
-            Ok(false) => return Reuse::No,
-            Err(e) => {
-                error!(advertised, actual, error = %e, "Failed to re-key snapshot content");
-                return Reuse::No;
-            }
-        }
-        match update_snapshot_hash(
+        match rekey_snapshot(
             &self.content.pool,
+            storage,
             &candidate.time_range,
             advertised,
             &actual,
         )
         .await
         {
-            Ok(true) => {
+            Ok(Rekey::Moved) => {
                 self.verified.lock().insert(actual);
                 Reuse::Rekeyed
             }
-            Ok(false) => {
+            Ok(Rekey::RowMoved) => {
                 warn!(
                     advertised,
                     "Snapshot row already moved by another writer; regenerating"
                 );
                 Reuse::No
             }
+            Ok(Rekey::FileGone | Rekey::Regenerate) => Reuse::No,
             Err(e) => {
-                error!(advertised, actual, error = %e, "Failed to re-key snapshot row");
+                error!(advertised, actual, error = %e, "Failed to re-key snapshot content");
                 Reuse::No
             }
         }
@@ -1058,18 +1107,6 @@ async fn read_horizon_ms(pool: &PgPool) -> Result<Timestamp, GenerationError> {
     Ok(horizon.ms)
 }
 
-/// Whether a deleter chunk marked a window (`outdated`, or the epoch an
-/// older binary still writes during a rolling deploy) that no pass has
-/// regenerated yet. A scan of a few dozen rows.
-async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM content.snapshots
-                        WHERE outdated OR generation_time = 'epoch'::timestamp)",
-    )
-    .fetch_one(pool)
-    .await?)
-}
-
 /// Advisory lock key the generator takes shared while it writes a window's row
 /// and a deleter chunk takes exclusive while it supersedes rows and marks their
 /// windows outdated.
@@ -1123,10 +1160,14 @@ async fn generate_window(
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
         .await?;
-    // As a deploy does: under the shared store lock until the row commits, the file is stored
-    // again if an unlink batch removed an old orphan with this hash since the store above; a
-    // later batch sees the row.
-    crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
+    // A collector may have taken an old orphan with this hash between the
+    // store and the lock. A replicated file needs a new pass to store it
+    // again without holding the lock during the comparison.
+    if storage.has_read_views() {
+        crate::storage::gc::lock_and_recheck(&mut tx, storage, &[&hash]).await?;
+    } else {
+        crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
+    }
     // A repair that committed since the read may have superseded rows the file lists: keep its mark.
     let outdated = deleter_repair_runs(&mut *tx).await? != repairs_before;
     let gone: Vec<Option<String>> = sqlx::query_scalar(
@@ -1255,10 +1296,59 @@ pub async fn all_snapshots(pool: &PgPool) -> Result<Vec<SnapshotMetadata>, Gener
     Ok(crate::queries::all_snapshots(pool).await?)
 }
 
+/// How [`rekey_snapshot`] ended.
+enum Rekey {
+    /// Regenerate and verify the new CID outside the transaction.
+    Regenerate,
+    /// The file and the row both name the hash the bytes have.
+    Moved,
+    /// Another writer moved the row first; nothing changed.
+    RowMoved,
+    /// No file was stored under the advertised hash; nothing changed.
+    FileGone,
+}
+
+/// Re-keys a window's file and row together under the shared store lock: the row naming
+/// `new_hash` commits before an unlink batch can recheck it, and `Storage::rekey` restarts the
+/// moved file's age. The row moves first, so a file that is no longer there rolls it back.
+/// A failed commit or a crash after the rename leaves the row on a missing file; it is not
+/// renamed back, since a failed commit may have committed. The next pass finds no file under the
+/// row's hash and regenerates the window.
+async fn rekey_snapshot(
+    pool: &PgPool,
+    storage: &crate::storage::Storage,
+    window: &TimeRange,
+    old_hash: &str,
+    new_hash: &str,
+) -> Result<Rekey, GenerationError> {
+    // A replicated rename would run a full comparison under the store lock.
+    // Use generate_window instead, which only checks metadata under the lock.
+    if storage.has_read_views() {
+        return Ok(Rekey::Regenerate);
+    }
+    let mut tx = pool.begin().await?;
+    // As `generate_window`: the rows lock first, so a wait behind the deleter repair holds no
+    // store lock, and the row moves before the store lock is asked for.
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(SNAPSHOT_ROWS_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    if !update_snapshot_hash(&mut tx, window, old_hash, new_hash).await? {
+        return Ok(Rekey::RowMoved);
+    }
+    crate::storage::gc::lock_store_shared_within(&mut tx, crate::storage::gc::SHARED_LOCK_WAIT)
+        .await?;
+    if !storage.rekey(old_hash, new_hash).await? {
+        return Ok(Rekey::FileGone);
+    }
+    tx.commit().await?;
+    Ok(Rekey::Moved)
+}
+
 /// Pinned to the old hash as well as the window, so two repairs racing for
 /// one row cannot both claim it: the second matches nothing and regenerates.
 async fn update_snapshot_hash(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     window: &TimeRange,
     old_hash: &str,
     new_hash: &str,
@@ -1271,7 +1361,7 @@ async fn update_snapshot_hash(
     .bind(old_hash)
     .bind(naive(window.init_timestamp)?)
     .bind(naive(window.end_timestamp)?)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(done.rows_affected() > 0)
 }
@@ -1332,6 +1422,7 @@ fn naive(ms: Timestamp) -> Result<NaiveDateTime, GenerationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::Jobs;
     use serde_json::json;
 
     async fn one_tick(generator: Arc<SnapshotGenerator>) -> anyhow::Result<()> {
@@ -1465,6 +1556,66 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_requested_first_pass_skips_old_file_checks_and_rebuilds_every_window() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-restart-forced").await else {
+            return;
+        };
+        let request = operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let restarted = generator(&node);
+        one_tick(restarted.clone()).await.unwrap();
+        assert_eq!(restarted.last.lock().startup_file_checks, 0);
+        let summary = restarted.report().last_summary.unwrap();
+        assert!(summary.windows > 0);
+        assert_eq!(summary.generated, summary.windows);
+        assert_eq!(summary.reused, 0);
+        assert_eq!(
+            operator_control::read_snapshot(&pool)
+                .await
+                .unwrap()
+                .completed_generation,
+            request.requested_generation
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_startup_check_is_retried_on_takeover() {
+        let Some((db, node)) = a_node_after_one_pass("snapshot-restart-cancel").await else {
+            return;
+        };
+        let cancel = CancellationToken::new();
+        let interrupt = cancel.clone();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                // The first checkout reads the mark, the second fetches the windows.
+                if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                    interrupt.cancel();
+                }
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        let content = Arc::new(ContentState::new(
+            pool,
+            crate::Settings::for_tests(),
+            node.state.storage.clone(),
+        ));
+        let restarted = SnapshotGenerator::new(content, false, Settings::from_hours(6).unwrap());
+        restarted.defer_to_the_last_pass(&cancel).await;
+        assert!(cancel.is_cancelled());
+        assert!(!restarted.last.lock().startup_checked);
+        assert_eq!(restarted.last.lock().startup_file_checks, 0);
+        one_tick(restarted.clone()).await.unwrap();
+        assert!(restarted.last.lock().startup_file_checks > 0);
+        assert!(!restarted.due());
+        assert!(restarted.report().last_started_ms.is_none());
+    }
+
     /// The mark is only ever raised: a pass that completes while the mark holds a later
     /// value leaves it there.
     #[tokio::test]
@@ -1504,7 +1655,141 @@ mod tests {
         one_tick(second.clone()).await.unwrap();
         let summary = second.report().last_summary.expect("a pass ran");
         assert!(summary.generated >= 1, "{summary:?}");
-        assert!(!any_marked_window(&pool).await.unwrap());
+        assert!(
+            !operator_control::read_snapshot_with_marks(&pool)
+                .await
+                .unwrap()
+                .1
+        );
+    }
+
+    #[tokio::test]
+    async fn quiet_ticks_take_one_checkout_and_honor_both_kinds_of_mark() {
+        use std::sync::atomic::AtomicUsize;
+        let Some((db, node)) = a_node_after_one_pass("snapshot-quiet").await else {
+            return;
+        };
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        let content = Arc::new(ContentState::new(
+            pool,
+            crate::Settings::for_tests(),
+            node.state.storage.clone(),
+        ));
+        let generator = SnapshotGenerator::new(content, false, Settings::from_hours(6).unwrap());
+        one_tick(generator.clone()).await.unwrap();
+        count.store(0, Ordering::Relaxed);
+        one_tick(generator.clone()).await.unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert!(generator.report().last_started_ms.is_none());
+
+        for mark in [
+            "UPDATE content.snapshots SET outdated = true WHERE number_of_entities > 0",
+            "UPDATE content.snapshots SET generation_time = 'epoch' WHERE number_of_entities > 0",
+        ] {
+            assert!(
+                sqlx::query(mark)
+                    .execute(&db)
+                    .await
+                    .unwrap()
+                    .rows_affected()
+                    > 0
+            );
+            one_tick(generator.clone()).await.unwrap();
+            assert!(generator.report().last_summary.unwrap().generated > 0);
+            assert!(
+                !operator_control::read_snapshot_with_marks(&db)
+                    .await
+                    .unwrap()
+                    .1
+            );
+        }
+        sqlx::query("DELETE FROM content.snapshot_control")
+            .execute(&db)
+            .await
+            .unwrap();
+        let before = generator.last.lock().attempt;
+        assert!(one_tick(generator.clone()).await.is_err());
+        assert_eq!(generator.last.lock().attempt, before);
+    }
+
+    #[tokio::test]
+    async fn a_window_lock_only_blocks_the_quiet_probe_and_preserves_manual_requests() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-probe-lock",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), true, Settings::from_hours(6).unwrap());
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.snapshots IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        one_tick(generator.clone()).await.unwrap();
+        assert!(generator.report().requested);
+        assert!(generator.report().last_started_ms.is_none());
+        node.state.sync.set_state(SyncState::Syncing);
+        // Startup and a due pass on an empty node only need operator intent.
+        one_tick(generator.clone()).await.unwrap();
+        assert!(!generator.report().requested);
+        let attempt = Instant::now();
+        {
+            let mut last = generator.last.lock();
+            last.attempt = Some(attempt);
+            last.succeeded = false;
+        }
+        one_tick(generator.clone()).await.unwrap();
+        assert_eq!(generator.last.lock().attempt, Some(attempt), "cooldown");
+
+        generator.last.lock().succeeded = true;
+        let request = operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let error = one_tick(generator.clone()).await.unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<sqlx::Error>()
+                .unwrap()
+                .as_database_error()
+                .unwrap()
+                .code()
+                .as_deref(),
+            Some("55P03")
+        );
+        assert!(generator.report().requested);
+        assert_eq!(generator.last.lock().attempt, Some(attempt));
+        assert_eq!(
+            operator_control::read_snapshot(&pool).await.unwrap(),
+            request
+        );
+        lock.rollback().await.unwrap();
+        one_tick(generator.clone()).await.unwrap();
+        assert_eq!(
+            operator_control::read_snapshot(&pool)
+                .await
+                .unwrap()
+                .completed_generation,
+            request.requested_generation
+        );
+        assert!(!generator.report().requested);
     }
 
     /// A saved window whose file is gone from the store (storage replaced, database kept)
@@ -1529,6 +1814,53 @@ mod tests {
             node.state.storage.exist(&hash).await.unwrap(),
             "the file is back"
         );
+    }
+
+    #[tokio::test]
+    async fn a_verified_snapshot_cannot_mask_a_stale_reader_on_the_next_pass() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-reader").await else {
+            return;
+        };
+        let writer = &node.state.storage;
+        let view = writer.root().with_file_name("peer");
+        let windows = all_snapshots(&pool).await.unwrap();
+        for window in &windows {
+            let file = crate::storage::resolve_file_path(&view, &window.hash).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::copy(writer.file_path(&window.hash).await.unwrap().unwrap(), file).unwrap();
+        }
+        let layout = writer
+            .layout()
+            .clone()
+            .with_read_views(vec![view.clone()], vec![], vec![])
+            .unwrap();
+        let storage = crate::storage::Storage::from_layout(layout).await.unwrap();
+        let content = ContentState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            Arc::new(storage),
+        );
+        let generator =
+            SnapshotGenerator::new(Arc::new(content), false, Settings::from_hours(6).unwrap());
+        let end = windows.last().unwrap().time_range.end_timestamp;
+        let (_, summary) = generator.generate(end).await.unwrap();
+        assert!(summary.reused > 0);
+        let completed = mark(&pool).await;
+        let cancel = CancellationToken::new();
+        assert!(
+            generator.can_defer(&cancel).await,
+            "all read views are current"
+        );
+        let file = crate::storage::resolve_file_path(&view, &windows[0].hash).unwrap();
+        std::fs::write(file, b"stale").unwrap();
+        assert!(!generator.can_defer(&cancel).await);
+        assert!(matches!(
+            generator.generate(end).await,
+            Err(GenerationError::Storage(
+                crate::storage::StorageError::NotVisible(_)
+            ))
+        ));
+        assert_eq!(mark(&pool).await, completed);
     }
 
     /// A pass over an empty `content.deployments` saw no window, so it is not the interval's
@@ -2132,5 +2464,250 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(named, 1);
+    }
+
+    async fn rekey_fixture(
+        tag: &str,
+    ) -> (
+        crate::db::scratch::OwnedDatabase,
+        Arc<crate::storage::Storage>,
+        crate::sync_test_support::RemoveOnDrop,
+        TimeRange,
+        String,
+        String,
+    ) {
+        use crate::db::scratch::{OwnedDatabase, Schema};
+        // Its own database: the store lock is per database.
+        let db = OwnedDatabase::new(tag, Schema::Full, 4)
+            .await
+            .expect("scratch database");
+        let (storage, root) = crate::sync_test_support::temp_storage(tag).await;
+        let window = TimeRange {
+            init_timestamp: SNAPSHOTS_INIT_TIMESTAMP_MS,
+            end_timestamp: SNAPSHOTS_INIT_TIMESTAMP_MS + 86_400_000,
+        };
+        let bytes = bytes::Bytes::from(format!("window bytes {tag}"));
+        let actual = crate::auth::hash_bytes_v1(&bytes);
+        let advertised = crate::auth::hash_bytes_v1(format!("broken DAG {tag}").as_bytes());
+        storage.store(&advertised, bytes).await.unwrap();
+        sqlx::query(
+            "INSERT INTO content.snapshots
+                 (hash, init_timestamp, end_timestamp, replaced_hashes, number_of_entities, generation_time)
+             VALUES ($1, $2, $3, '{}', 0, timezone('UTC', now()))",
+        )
+        .bind(&advertised)
+        .bind(naive(window.init_timestamp).unwrap())
+        .bind(naive(window.end_timestamp).unwrap())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        (
+            db,
+            storage,
+            crate::sync_test_support::RemoveOnDrop(root),
+            window,
+            advertised,
+            actual,
+        )
+    }
+
+    async fn row_hash(pool: &PgPool) -> String {
+        sqlx::query_scalar("SELECT hash FROM content.snapshots")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_rekey_with_views_regenerates_without_opening_a_transaction() {
+        if std::env::var("CATALYST_TEST_DATABASE_URL").is_err() {
+            return;
+        }
+        let (db, writer, _root, window, advertised, actual) = rekey_fixture("rekey-view").await;
+        let view = writer.root().with_file_name("read-view");
+        let layout = writer
+            .layout()
+            .clone()
+            .with_read_views(vec![view], vec![], vec![])
+            .unwrap();
+        let storage = crate::storage::Storage::from_layout(layout).await.unwrap();
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost")
+            .unwrap();
+        closed.close().await;
+        let outcome = rekey_snapshot(&closed, &storage, &window, &advertised, &actual)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Rekey::Regenerate));
+        assert_eq!(row_hash(&db.pool).await, advertised);
+        assert!(storage.exist(&advertised).await.unwrap());
+        assert!(!storage.exist(&actual).await.unwrap());
+    }
+
+    /// The row and the file move to the hash of the bytes, and the moved file is young again.
+    #[tokio::test]
+    async fn a_rekey_moves_the_row_and_the_file_together() {
+        if std::env::var("CATALYST_TEST_DATABASE_URL").is_err() {
+            return;
+        }
+        let (db, storage, _root, window, advertised, actual) = rekey_fixture("rekey-moved").await;
+        let old = storage.file_path(&advertised).await.unwrap().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(7200))
+            .unwrap();
+        let outcome = rekey_snapshot(&db.pool, &storage, &window, &advertised, &actual)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Rekey::Moved));
+        assert_eq!(row_hash(&db.pool).await, actual);
+        assert!(!storage.exist(&advertised).await.unwrap());
+        let moved = storage.file_info(&actual).await.unwrap().unwrap();
+        assert!(moved.modified.unwrap().elapsed().unwrap() < Duration::from_secs(600));
+    }
+
+    /// A row another writer moved first is left alone, and so is the file.
+    #[tokio::test]
+    async fn a_rekey_of_a_row_already_moved_changes_nothing() {
+        if std::env::var("CATALYST_TEST_DATABASE_URL").is_err() {
+            return;
+        }
+        let (db, storage, _root, window, advertised, actual) =
+            rekey_fixture("rekey-row-moved").await;
+        let other = crate::auth::hash_bytes_v1(b"another writer's hash");
+        sqlx::query("UPDATE content.snapshots SET hash = $1")
+            .bind(&other)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let outcome = rekey_snapshot(&db.pool, &storage, &window, &advertised, &actual)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Rekey::RowMoved));
+        assert_eq!(row_hash(&db.pool).await, other);
+        assert!(storage.exist(&advertised).await.unwrap());
+        assert!(!storage.exist(&actual).await.unwrap());
+    }
+
+    /// No file under the advertised hash: the row update rolls back.
+    #[tokio::test]
+    async fn a_rekey_with_no_file_rolls_the_row_back() {
+        if std::env::var("CATALYST_TEST_DATABASE_URL").is_err() {
+            return;
+        }
+        let (db, storage, _root, window, advertised, actual) =
+            rekey_fixture("rekey-file-gone").await;
+        storage.delete_strict(&advertised).await.unwrap();
+        let outcome = rekey_snapshot(&db.pool, &storage, &window, &advertised, &actual)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Rekey::FileGone));
+        assert_eq!(row_hash(&db.pool).await, advertised);
+        assert!(!storage.exist(&actual).await.unwrap());
+    }
+
+    /// An unlink batch holding the store lock past the shared wait: an error, and neither the row
+    /// nor the file moved.
+    #[tokio::test]
+    async fn a_rekey_that_cannot_take_the_store_lock_changes_nothing() {
+        if std::env::var("CATALYST_TEST_DATABASE_URL").is_err() {
+            return;
+        }
+        let (db, storage, _root, window, advertised, actual) =
+            rekey_fixture("rekey-lock-timeout").await;
+        let unlinking = crate::storage::gc::lock_store_exclusive(&db.pool)
+            .await
+            .unwrap();
+        let started = Instant::now();
+        let error = rekey_snapshot(&db.pool, &storage, &window, &advertised, &actual)
+            .await
+            .err()
+            .expect("the shared wait gives up");
+        assert!(
+            matches!(
+                error,
+                GenerationError::StoreLock(crate::storage::gc::GcError::LockTimeout)
+            ),
+            "{error}"
+        );
+        assert!(started.elapsed() >= crate::storage::gc::SHARED_LOCK_WAIT);
+        unlinking.rollback().await.unwrap();
+        assert_eq!(row_hash(&db.pool).await, advertised);
+        assert!(storage.exist(&advertised).await.unwrap());
+        assert!(!storage.exist(&actual).await.unwrap());
+    }
+
+    /// A re-key interrupted after its rename (failed commit, crash) leaves the row on a missing
+    /// file. The next pass regenerates the window, so every listed row names a stored file.
+    #[tokio::test]
+    async fn a_row_left_on_a_missing_file_by_a_rekey_is_regenerated() {
+        use crate::db::scratch::{OwnedDatabase, Schema};
+        crate::tests::support::require_test_db!(
+            Some(db) = OwnedDatabase::new("rekey-interrupted", Schema::Full, 4).await
+        );
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "rekey-interrupted",
+            db.pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let day = 86_400_000;
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id,
+                 entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain)
+             VALUES ('0x0', 'v3', 'profile', 'bafkreirekeyinterrupted', '{}',
+                     $1, ARRAY['0xrekey'], $1, '[]')",
+        )
+        .bind(naive(SNAPSHOTS_INIT_TIMESTAMP_MS + day).unwrap())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let end = SNAPSHOTS_INIT_TIMESTAMP_MS + 10 * day;
+        let settings = Settings::from_hours(6).unwrap();
+        let generator = SnapshotGenerator::new(node.state.clone(), false, settings);
+        let (rows, _) = generator.generate(end).await.unwrap();
+        let storage = &node.state.storage;
+        let interrupted = rows
+            .iter()
+            .find(|r| r.number_of_entities > 0)
+            .expect("a window holds the deployment")
+            .clone();
+        let elsewhere = crate::auth::hash_bytes_v1(b"the rename's destination");
+        assert!(storage.rekey(&interrupted.hash, &elsewhere).await.unwrap());
+        assert!(!storage.exist(&interrupted.hash).await.unwrap());
+
+        let fresh = SnapshotGenerator::new(node.state.clone(), false, settings);
+        let (rows, summary) = fresh.generate(end).await.unwrap();
+        assert_eq!((summary.generated, summary.rekeyed), (1, 0));
+        for row in &rows {
+            assert!(
+                storage.exist(&row.hash).await.unwrap(),
+                "{} names a stored file",
+                row.hash
+            );
+        }
+
+        // The file the interrupted re-key moved still holds the window's bytes under the wrong
+        // key; a row naming that key is re-keyed by a fresh pass and the window reused.
+        let regenerated = rows
+            .iter()
+            .find(|r| r.number_of_entities > 0)
+            .unwrap()
+            .clone();
+        sqlx::query("UPDATE content.snapshots SET hash = $1 WHERE hash = $2")
+            .bind(&elsewhere)
+            .bind(&regenerated.hash)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        storage.delete_strict(&regenerated.hash).await.unwrap();
+        let fresh = SnapshotGenerator::new(node.state.clone(), false, settings);
+        let (rows, summary) = fresh.generate(end).await.unwrap();
+        assert_eq!((summary.generated, summary.rekeyed), (0, 1));
+        assert!(rows.iter().any(|r| r.hash == regenerated.hash));
+        assert!(!storage.exist(&elsewhere).await.unwrap());
+        assert!(storage.exist(&regenerated.hash).await.unwrap());
     }
 }

@@ -4,16 +4,18 @@
 //   • open + active (hover/focus): full solid panel — navbar, emoji, members, borders
 // Incoming messages come from the bridge getChatStream relay; sends go via BevyApi.sendChat.
 
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
 import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
 import { EmojiPicker, useCloseEmojiPanelOnOutsidePress } from './EmojiPicker'
+import { CharRing } from './CharRing'
 import { EmojiButton } from './EmojiButton'
 import { ReactionLane } from './ReactionLane'
 import { EmojiSuggestList, emojiSuggestionAt, moveSelection, tokenAtCaret } from './EmojiSuggestList'
-import { ChatMenuOpen, ConversationMenu, MENU_LAYER } from './ConversationMenu'
+import { ConversationMenu, HoldChat, MENU_LAYER, SetChatMenuOpen } from './ConversationMenu'
 import { HeartIcon } from './ChatIcons'
+import { MessageMenu } from './MessageMenu'
 import { ConversationRail } from './ConversationRail'
 import { CommunityHeader } from './CommunityHeader'
 import { clearPingMode } from './ping'
@@ -48,9 +50,12 @@ import { DclLogo, MaskIcon, Switch, Tooltip, VoiceBars } from '@dcl/one-ui'
 
 const MAX_LEN = 500
 
-/** What a line's translation is filed under. */
+/** What a line's translation is filed under. Only a system line's key takes its id: a DM stored
+ *  before message ids is numbered again when its tab reopens. */
 function lineKey(line: ChatLine): string {
-  return line.messageId !== '' ? line.messageId : `${line.sender.toLowerCase()}|${line.ts}`
+  if (line.messageId !== '') return line.messageId
+  const key = `${line.sender.toLowerCase()}|${line.ts}`
+  return isSystem(line.sender) ? `${key}|${line.id}` : key
 }
 
 /** The newest lines of a conversation translated when it auto-translates (older ones by hand). */
@@ -59,10 +64,13 @@ const AUTO_TRANSLATE_RECENT = 20
 // taken to be that same press.
 const PICKER_CANCEL_PRESS_MS = 300
 
-/** The icon by a message's time saying where its translation stands; its tooltip says what a click does. */
-function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHover }: {
+/** The icon by a message's time saying where its translation stands; its tooltip says what a click
+ *  does. On another sender's message with no translation it is the one-click Translate. */
+function TranslationMark({ line, translation, own, autoTranslate, onTranslate, onShowOriginal, onHover }: {
   line: ChatLine
-  translation: Translation
+  translation?: Translation
+  own: boolean
+  autoTranslate: boolean
   onTranslate: (line: ChatLine) => void
   onShowOriginal: (line: ChatLine, original: boolean) => void
   onHover?: (label: string | null, anchor?: HTMLElement) => void
@@ -72,7 +80,13 @@ function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHov
   let label: string | null = null
   let lit = false
   let act: (() => void) | null = null
-  if (translation.status === 'pending') label = 'Waiting for translation'
+  const untranslated = translation == null || (translation.status === 'failed' && !translation.manual)
+  if (untranslated) {
+    if (!own) {
+      label = 'Translate'
+      act = () => onTranslate(line)
+    }
+  } else if (translation.status === 'pending') label = 'Waiting for translation'
   else if (translation.status === 'same' && translation.manual) label = `Already in ${languageName(translation.to)}`
   else if (translation.status === 'failed' && translation.manual) {
     label = "Couldn't translate · Retry"
@@ -99,6 +113,9 @@ function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHov
     if (hovered.current) onHover?.(null)
   }, [onHover])
   if (label == null) return null
+  // always shown while waiting; a settled one stays only where the reader asked for it by hand
+  const settled = !untranslated && !(translation.status === 'done' && translation.showOriginal)
+  const hoverOnly = translation?.status !== 'pending' && (own || autoTranslate || !settled)
   const hover = {
     onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
       hovered.current = true
@@ -109,7 +126,7 @@ function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHov
       onHover?.(null)
     }
   }
-  const className = `${styles.translationMark} ${lit ? styles.translationLit : ''}`.trim()
+  const className = `${styles.translationMark} ${lit ? styles.translationLit : ''} ${hoverOnly ? styles.translationHover : ''}`.replace(/\s+/g, ' ').trim()
   return act == null ? (
     <span ref={(el) => { ref.current = el }} className={className} role="img" aria-label={label} {...hover}>
       <Translate size={12} />
@@ -145,29 +162,6 @@ function formatDay(ts: number): string {
   const month = d.toLocaleDateString('en-US', { month: 'short' })
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `, ${d.getFullYear()}`
   return `${weekday}, ${d.getDate()} ${month}${year}`
-}
-
-function CharRing({ len }: { len: number }): React.JSX.Element {
-  const pct = Math.min(1, len / MAX_LEN)
-  const r = 9
-  const circ = 2 * Math.PI * r
-  const color = pct >= 0.8 ? 'var(--brand)' : pct >= 0.5 ? 'var(--counter-half)' : 'var(--green)'
-  return (
-    <svg className={styles.ring} width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-      <circle cx="11" cy="11" r={r} fill="none" stroke="var(--ink-65)" strokeWidth="2" />
-      <circle
-        cx="11"
-        cy="11"
-        r={r}
-        fill="none"
-        stroke={color}
-        strokeWidth="2"
-        strokeDasharray={circ}
-        strokeDashoffset={circ * (1 - pct)}
-        transform="rotate(-90 11 11)"
-      />
-    </svg>
-  )
 }
 
 export function DaySeparator({ ts }: { ts: number }): React.JSX.Element {
@@ -240,25 +234,6 @@ function ReactionPills({
   )
 }
 
-/** The hovered pill's tooltip, over the panel above the pill (not inside the scrolling list, whose
- *  overflow would clip it), centred on it as far as the panel's edges allow. */
-function PillTip({ label, top, center }: { label: string; top: number; center: number }): React.JSX.Element {
-  const ref = useRef<HTMLDivElement>(null)
-  const [left, setLeft] = useState<number | null>(null)
-  useLayoutEffect(() => {
-    const el = ref.current
-    const panel = el?.offsetParent as HTMLElement | null
-    if (el == null || panel == null) return
-    const EDGE = 4
-    setLeft(Math.min(Math.max(center - el.offsetWidth / 2, EDGE), panel.offsetWidth - el.offsetWidth - EDGE))
-  }, [label, center])
-  return (
-    <div ref={ref} className={styles.pillTip} role="tooltip" style={{ top, left: left ?? center, visibility: left == null ? 'hidden' : undefined }}>
-      {label}
-    </div>
-  )
-}
-
 export const ChatBubble = memo(function ChatBubble({
   line,
   members = [],
@@ -273,6 +248,7 @@ export const ChatBubble = memo(function ChatBubble({
   reacting = false,
   arrive = false,
   translation,
+  autoTranslate = false,
   onTranslate,
   onShowOriginal,
   onTranslationHover
@@ -280,6 +256,7 @@ export const ChatBubble = memo(function ChatBubble({
   line: ChatLine
   /** This line's translation, if one was asked for. */
   translation?: Translation
+  autoTranslate?: boolean
   /** Translate this line by hand. */
   onTranslate?: (line: ChatLine) => void
   /** Show a translated line in its original words, or its translation again. */
@@ -320,7 +297,10 @@ export const ChatBubble = memo(function ChatBubble({
   const highlight = !own && mentionsMe(line.message, me ?? null)
   const clickable = !own && !system && onOpenProfile != null
   const reactable = !system && line.messageId !== '' && onReact != null
-  const translatable = useMemo(() => !system && !own && hasTranslatableText(line.message), [system, own, line.message])
+  const bubble = useRef<HTMLDivElement>(null)
+  const translatable = useMemo(() => hasTranslatableText(line.message), [line.message])
+  const translate = translatable ? onTranslate : undefined
+  const seeOriginal = translatable ? onShowOriginal : undefined
   const text = translation?.status === 'done' && !translation.showOriginal ? translation.text : line.message
 
   const openSender = (e: React.MouseEvent): void => {
@@ -355,7 +335,7 @@ export const ChatBubble = memo(function ChatBubble({
       ) : (
         <span className={styles.avatarBtn}>{avatar}</span>
       )}
-      <div className={`${styles.bubble} ${highlight ? styles.mentionMe : ''}`.trim()}>
+      <div ref={bubble} className={`${styles.bubble} ${highlight ? styles.mentionMe : ''}`.trim()}>
         <div className={styles.content}>
           {clickable ? (
             <button type="button" className={styles.name} style={{ color }} data-ui-sound="press" onClick={openSender} onContextMenu={openSender}>
@@ -371,19 +351,21 @@ export const ChatBubble = memo(function ChatBubble({
           </span>
           <span className={styles.time}>
             {formatTime(line.ts)}
-            {translation != null && onTranslate != null && onShowOriginal != null && (
-              <TranslationMark line={line} translation={translation} onTranslate={onTranslate} onShowOriginal={onShowOriginal} onHover={onTranslationHover} />
+            {translate != null && seeOriginal != null && (
+              <TranslationMark line={line} translation={translation} own={own} autoTranslate={autoTranslate} onTranslate={translate} onShowOriginal={seeOriginal} onHover={onTranslationHover} />
             )}
           </span>
           {onToggleReaction != null && <ReactionPills line={line} me={me?.address} onToggle={onToggleReaction} onHover={onReactionHover} />}
         </div>
         <span className={styles.spacer} aria-hidden="true" />
+        <MessageMenu
+          bubble={bubble}
+          text={text}
+          translation={translation}
+          onTranslate={translate != null ? () => translate(line) : undefined}
+          onShowOriginal={seeOriginal != null ? (original) => seeOriginal(line, original) : undefined}
+        />
       </div>
-      {translatable && onTranslate != null && (translation == null || translation.status === 'failed') && (
-        <button type="button" className={styles.translateBtn} aria-label="Translate" title="Translate" data-ui-sound="press" onClick={() => onTranslate(line)}>
-          <Translate size={16} />
-        </button>
-      )}
       {reactable && (
         <button
           type="button"
@@ -702,10 +684,21 @@ export function Chat({
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   // Focus anywhere in the panel (a title bar button, the members list, the options menu) keeps the
-  // chat active, as the input's does: only a click outside lets go of it.
+  // chat active, as the input's does, until the focus is elsewhere: a click outside, or the close
+  // of a menu the pointer opened, which leaves no focus in the chat.
   const [within, setWithin] = useState(false)
-  // So does an open options menu, which holds no focus when the pointer opened it.
-  const [menuOpen, setMenuOpen] = useState(false)
+  // So does an open menu (the conversation's options, the community title's), which holds no focus
+  // when the pointer opened it: how many are open, since the keyboard can open both at once.
+  const [menusOpen, setMenusOpen] = useState(0)
+  const setMenuOpen = useCallback((opened: boolean) => setMenusOpen((n) => Math.max(0, n + (opened ? 1 : -1))), [])
+  // Cancel closed a menu the pointer opened while the pointer was away from the chat: the chat stays active until the
+  // next Cancel, another action, a press outside it or the pointer leaving it. Over the chat, the hover keeps it.
+  const [held, setHeld] = useState(false)
+  const hoveredRef = useRef(hovered)
+  hoveredRef.current = hovered
+  const holdChat = useCallback(() => {
+    if (!hoveredRef.current) setHeld(true)
+  }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
@@ -724,15 +717,16 @@ export function Chat({
   const pickerCancelledAt = useRef(-Infinity)
   const reactRef = useRef<HTMLDivElement>(null)
   const heartRef = useRef<HTMLSpanElement>(null)
-  // The hovered reaction pill's tooltip (where its pill's top and centre are, in the panel's px).
-  const [pillTip, setPillTip] = useState<{ label: string; top: number; center: number } | null>(null)
+  // The hovered reaction pill's or translation icon's tooltip, and the element it points at.
+  const [pillTip, setPillTip] = useState<{ label: string; anchor: HTMLElement } | null>(null)
   const pillTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const open = chat.open
   // "active" = the user is interacting → show the full solid panel + chrome.
   // A profile card opened from the chat keeps it active, so the view under the card stays put.
   const [cardOpen, setCardOpen] = useState(false)
-  const active = open && (hovered || focused || within || menuOpen || picker || cardOpen || reacting != null)
+  const cardSeq = useRef(0)
+  const active = open && (hovered || focused || within || menusOpen > 0 || held || picker || cardOpen || reacting != null)
   const bare = !active // collapsed or idle-open → borderless translucent input only
   // `within` is where the focus is, read from the document, not kept from focus and blur events: a
   // focused control that unmounts (the members list's Back, a menu entry that closes its menu, a
@@ -763,6 +757,23 @@ export function Chat({
   }, [syncWithin])
   useEffect(syncWithin, [syncWithin, open, hidden, chat.channel, showMembers, picker, cardOpen, reacting])
   useEffect(() => chat.setActive(active), [active, chat.setActive])
+  // Another action (a hotkey or gamepad button opening a panel) or a press outside the chat ends the hold, so the next
+  // Cancel goes to what opened since; the next Cancel itself ends it otherwise.
+  useEffect(() => {
+    if (!held) return
+    const onDown = (e: PointerEvent): void => {
+      const t = e.target
+      if (t instanceof Element && (rootRef.current?.contains(t) || t.closest(`[${MENU_LAYER}]`) != null)) return
+      setHeld(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    const off = registerCancelLayer(() => setHeld(false), () => setHeld(false))
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      off()
+    }
+  }, [held])
+  useEffect(() => setHeld(false), [open, hidden, chat.channel])
   // The DM or community shown, if the channel is one; the rail appears once any tab exists.
   const conversation = chat.channel === 'Nearby' ? null : (chat.conversations.find((c) => c.address === chat.channel) ?? null)
   const community = chat.channel === 'Nearby' ? null : (chat.communities.find((c) => c.key === chat.channel) ?? null)
@@ -909,9 +920,19 @@ export function Chat({
 
   // Profile viewer: clicking a name/avatar/@mention opens the shared profile card at the click.
   const openProfile = useCallback((user: ChatUser, x: number, y: number): void => {
+    const card = ++cardSeq.current
     setCardOpen(true)
-    openProfileCard(user.address, x, y, { onClose: () => setCardOpen(false) })
-  }, [])
+    // The card closes before its layer unmounts and hands the focus back to the opener (a members
+    // row): read the focus after that handover, or the chat goes idle for one render and the members
+    // view resets, so one Cancel would close two layers. A card opened meanwhile keeps the chat active.
+    openProfileCard(user.address, x, y, {
+      onClose: () => setTimeout(() => {
+        if (card !== cardSeq.current) return
+        syncWithin()
+        setCardOpen(false)
+      }, 0)
+    })
+  }, [syncWithin])
   // The HUD passes fresh arrows each render; read them through refs so bubbles stay memoized.
   const handlers = useRef({ onTeleport, onVisitWorld, onOpenUrl })
   useEffect(() => {
@@ -1011,21 +1032,14 @@ export function Chat({
   }, [])
   // Unity's: a short hover delay, so scrolling past pills doesn't flicker tooltips.
   const TOOLTIP_DELAY_MS = 300
-  const TOOLTIP_GAP = 6
   const hoverReaction = useCallback((label: string | null, pill?: HTMLElement) => {
     if (pillTimer.current != null) clearTimeout(pillTimer.current)
     pillTimer.current = null
-    const root = rootRef.current
-    if (label == null || pill == null || root == null) {
+    if (label == null || pill == null) {
       setPillTip(null)
       return
     }
-    pillTimer.current = setTimeout(() => {
-      const box = root.getBoundingClientRect()
-      const scale = root.offsetWidth > 0 ? box.width / root.offsetWidth : 1
-      const at = pill.getBoundingClientRect()
-      setPillTip({ label, top: (at.top - box.top) / scale - TOOLTIP_GAP, center: (at.left + at.width / 2 - box.left) / scale })
-    }, TOOLTIP_DELAY_MS)
+    pillTimer.current = setTimeout(() => setPillTip({ label, anchor: pill }), TOOLTIP_DELAY_MS)
   }, [])
   useEffect(() => () => {
     if (pillTimer.current != null) clearTimeout(pillTimer.current)
@@ -1196,13 +1210,17 @@ export function Chat({
   if (hidden) return null
 
   return (
-    <ChatMenuOpen.Provider value={setMenuOpen}>
+    <SetChatMenuOpen.Provider value={setMenuOpen}>
+    <HoldChat.Provider value={holdChat}>
     <div
       ref={setRoot}
       className={`${styles.root} ${open ? styles.open : ''} ${active ? styles.active : ''} ${focused ? styles.focused : ''} ${active && showMembers ? styles.membersOpen : ''} ${hasRail ? styles.withRail : ''}`.trim()}
       onClick={focusFromPanel}
       onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseLeave={() => {
+        setHovered(false)
+        setHeld(false)
+      }}
       onFocus={syncWithin}
       onBlur={(e) => {
         const to = e.relatedTarget as Element | null
@@ -1294,6 +1312,7 @@ export function Chat({
                   onTranslationHover={hoverReaction}
                   reacting={reactingLine?.id === r.line.id}
                   translation={getTranslation(lineKey(r.line), target)}
+                  autoTranslate={autoTranslate}
                   onTranslate={translateLine}
                   onShowOriginal={showLineOriginal}
                 />
@@ -1403,7 +1422,7 @@ export function Chat({
           onKeyDown={onKeyDown}
         />
         )}
-        {focused && draft.length > 0 && <CharRing len={draft.length} />}
+        {focused && draft.length > 0 && <CharRing className={styles.ring} len={draft.length} max={MAX_LEN} />}
         {!bare && blockedState == null && (
           <EmojiButton ref={emojiRef} className={styles.emojiBtn} open={picker} onToggle={toggleEmoji} />
         )}
@@ -1440,7 +1459,25 @@ export function Chat({
           </ControlButton>
         )}
       </span>
-      {open && pillTip != null && <PillTip label={pillTip.label} top={pillTip.top} center={pillTip.center} />}
+      {open && pillTip != null && (
+        // Drawn on the page, outside the scrolling list that would clip it. The pill and the icon are named by
+        // the same text, so it names them rather than describing them twice.
+        <Tooltip
+          anchor={pillTip.anchor}
+          open
+          trigger="manual"
+          onOpenChange={(next) => {
+            if (!next) hoverReaction(null)
+          }}
+          label={pillTip.label}
+          side="top"
+          gap={6}
+          keepInViewport
+          maxWidth={300}
+          labelChild
+          tipClassName={styles.pillTip}
+        />
+      )}
       {open && reactingLine != null && reacting?.kind === 'line' && !reactPicker && (
         <div ref={reactRef} className={styles.reactionLayer}>
           <ReactionBar
@@ -1464,6 +1501,7 @@ export function Chat({
     {/* beside the panel, not in it: the panel clips what it paints, and reactions rise out of it.
         Next after it, so a panel opened over the chat is over its reactions too. */}
     <ReactionLane subscribe={chat.onReaction} anchor={heartRef} />
-    </ChatMenuOpen.Provider>
+    </HoldChat.Provider>
+    </SetChatMenuOpen.Provider>
   )
 }

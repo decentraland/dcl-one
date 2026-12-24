@@ -10,11 +10,12 @@ use bevy::{
 };
 use bimap::BiMap;
 use common::{
-    rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
+    rpc::{PeerMessage, RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
         EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PointAtSync, SceneDrivenAnimationRequest, TimeOfDay, EMOTE_TRANSITION_SECONDS,
+        PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        EMOTE_TRANSITION_SECONDS,
     },
     util::{AsH160, ModifyComponentExt},
 };
@@ -38,6 +39,7 @@ use dcl_types::{
 
 use crate::{
     chat_reaction::{canonical_message_id, received_emoji, ChatReactionEvent},
+    pulse::PulseReceipt,
     scene_rooms::SceneRooms,
     scene_topics::SceneTopicRouter,
     Transport, TransportType,
@@ -48,6 +50,10 @@ use kira::sound::streaming::StreamingSoundData;
 
 #[cfg(target_arch = "wasm32")]
 pub struct StreamingSoundData<T>(std::marker::PhantomData<fn() -> T>);
+
+/// How many players a crdt context draws without a scene slot: a room server can report any
+/// number of addresses, and per-frame avatar work walks every player.
+pub(crate) const MAX_PLAYERS_WITHOUT_SCENE_SLOT: usize = 1000;
 
 /// Allocates foreign-player entity ids within `SceneEntityId::FOREIGN_PLAYER_RANGE` for a
 /// single crdt context. Freed ids are re-issued with a bumped generation so scenes treat
@@ -76,7 +82,21 @@ impl PlayerIdAllocator {
         self.free
             .push(SceneEntityId::new(id.id, id.generation.wrapping_add(1)));
     }
+
+    /// How many ids are held: issued and not freed.
+    fn in_use(&self) -> usize {
+        usize::from(self.next_fresh) - self.free.len()
+    }
+
+    fn has_free(&self) -> bool {
+        self.in_use() < SceneEntityId::FOREIGN_PLAYER_RANGE.count()
+    }
 }
+
+/// Inserted on a foreign player given a scene slot after it arrived, once one freed: what is
+/// written to scenes only when it changes (its avatar's base and equipped data) is written then.
+#[derive(Component, Debug)]
+pub struct SceneSlotGranted;
 
 pub struct GlobalCrdtPlugin;
 
@@ -115,8 +135,11 @@ impl Plugin for GlobalCrdtPlugin {
                 retire_unhealthy_sockets,
                 process_transport_updates,
                 despawn_players,
+                grant_freed_scene_slots,
             )
-                .chain(),
+                .chain()
+                // What arrived reaches the scenes this frame, not the next.
+                .in_set(common::sets::SceneSets::Input),
         );
         app.init_resource::<PlayerLanguage>();
         // a server has no local player, so no language to report
@@ -134,7 +157,9 @@ impl Plugin for GlobalCrdtPlugin {
             .get_resource::<common::structs::NoRenderApp>()
             .is_none()
         {
-            app.add_systems(Update, handle_foreign_audio);
+            // the app's saved settings when inserted first, hearing on otherwise
+            app.init_resource::<common::structs::AudioSettings>()
+                .add_systems(Update, handle_foreign_audio);
         }
         app.add_systems(
             Update,
@@ -146,6 +171,7 @@ impl Plugin for GlobalCrdtPlugin {
         );
         app.add_event::<PlayerPositionEvent>();
         app.add_event::<PlayerSceneAnimEvent>();
+        app.init_resource::<PulseCarriesSceneAnimation>();
         app.add_event::<ProfileEvent>();
         app.add_event::<ChatEvent>();
         app.add_event::<ReactionEvent>();
@@ -190,6 +216,8 @@ pub enum PlayerMessage {
         /// Server tick in seconds. `f64`, and carried beside the `rfc4::Movement` rather than in
         /// its proto `float` timestamp, which is too narrow for an absolute millisecond tick.
         timestamp: f64,
+        /// How and when the state came in; `None` from a source that does not say.
+        receipt: Option<PulseReceipt>,
     },
     /// Pulse-decoded emote start, delivered natively for the same reason as
     /// [`PlayerMessage::Movement`]: an rfc4 `PlayerEmote` on a byte transport is a duplicate to be
@@ -224,11 +252,13 @@ impl std::fmt::Debug for PlayerMessage {
                 movement,
                 teleport,
                 timestamp,
+                receipt,
             } => f
                 .debug_struct("Movement")
                 .field("movement", movement)
                 .field("teleport", teleport)
                 .field("timestamp", timestamp)
+                .field("receipt", receipt)
                 .finish(),
             Self::EmoteStart {
                 urn,
@@ -303,12 +333,19 @@ pub struct GlobalCrdtState {
     /// scene-room hash this context serves; `None` = the shared context
     pub room: Option<String>,
     // receiver from sockets
-    ext_receiver: mpsc::Receiver<NetworkUpdate>,
+    ext_receiver: mpsc::UnboundedReceiver<NetworkUpdate>,
     // sender for sockets to post to
-    ext_sender: mpsc::Sender<NetworkUpdate>,
+    ext_sender: mpsc::UnboundedSender<NetworkUpdate>,
     // sender for broadcast updates
     int_sender: broadcast::Sender<GlobalCrdtStateUpdate>,
     allocator: PlayerIdAllocator,
+    /// The arrival stamp the next player spawned in this context takes.
+    next_arrival: u64,
+    /// Whether running out of slots was logged since no player last waited for one.
+    slots_exhaustion_reported: bool,
+    /// Whether refusing a player past [`MAX_PLAYERS_WITHOUT_SCENE_SLOT`] was logged since no
+    /// player last waited for a slot.
+    player_cap_reported: bool,
     store: CrdtStore,
     lookup: BiMap<Address, Entity>,
     pub(crate) realm_bounds: (IVec2, IVec2),
@@ -318,7 +355,7 @@ pub struct GlobalCrdtState {
 
 impl GlobalCrdtState {
     pub fn new(room: Option<String>) -> Self {
-        let (ext_sender, ext_receiver) = mpsc::channel(1000);
+        let (ext_sender, ext_receiver) = mpsc::unbounded_channel();
         let (int_sender, _) = broadcast::channel(1000);
         Self {
             room,
@@ -326,11 +363,19 @@ impl GlobalCrdtState {
             ext_sender,
             int_sender,
             allocator: Default::default(),
+            next_arrival: 0,
+            slots_exhaustion_reported: false,
+            player_cap_reported: false,
             store: Default::default(),
             lookup: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
             localizers: Default::default(),
         }
+    }
+
+    /// The entity of the player with `address` in this context.
+    pub fn player(&self, address: &Address) -> Option<Entity> {
+        self.lookup.get_by_left(address).copied()
     }
 }
 
@@ -343,7 +388,7 @@ pub struct TransportSenders<'w, 's> {
 }
 
 impl TransportSenders<'_, '_> {
-    pub fn get(&self, transport: Entity) -> Option<mpsc::Sender<NetworkUpdate>> {
+    pub fn get(&self, transport: Entity) -> Option<mpsc::UnboundedSender<NetworkUpdate>> {
         let transport = self.transports.get(transport).ok()?;
         Some(self.contexts.get(transport.context).ok()?.get_sender())
     }
@@ -425,8 +470,8 @@ impl CrdtContexts {
 }
 
 impl GlobalCrdtState {
-    // get a channel to which updates can be sent
-    pub fn get_sender(&self) -> mpsc::Sender<NetworkUpdate> {
+    /// The context's update channel, drained every frame; sends fail only once it is gone.
+    pub fn get_sender(&self) -> mpsc::UnboundedSender<NetworkUpdate> {
         self.ext_sender.clone()
     }
 
@@ -504,6 +549,30 @@ impl GlobalCrdtState {
         );
     }
 
+    /// Tells scenes who the player holding `slot` is.
+    pub(crate) fn write_player_identity(
+        &mut self,
+        slot: SceneEntityId,
+        address: Address,
+        is_guest: bool,
+    ) {
+        self.update_crdt(
+            SceneComponentId::PLAYER_IDENTITY_DATA,
+            CrdtType::LWW_ANY,
+            slot,
+            &PbPlayerIdentityData {
+                address: format!("{address:#x}"),
+                is_guest,
+            },
+        );
+    }
+
+    /// How many of the context's players hold no scene slot: every player is in `lookup`, and
+    /// each one with a slot holds one of the allocator's ids.
+    pub(crate) fn players_waiting(&self) -> usize {
+        self.lookup.len().saturating_sub(self.allocator.in_use())
+    }
+
     pub fn delete_entity(&mut self, id: SceneEntityId) {
         self.store.clean_up(&HashSet::from_iter(Some(id)));
         let crdt_message = delete_entity(&id);
@@ -548,8 +617,19 @@ pub struct ForeignPlayer {
     /// by receiving data; transports report explicit departures (`NetworkUpdate::PlayerLeft`)
     /// and transport despawn removes the entity from every set. Empty set = disconnected.
     pub transports: HashSet<Entity>,
-    pub scene_id: SceneEntityId,
+    /// The entity scenes know the player by, one of the context's
+    /// `SceneEntityId::FOREIGN_PLAYER_RANGE` slots. `None` while every slot is taken: the
+    /// player still has an avatar, but no scene sees it until a slot frees and goes to it.
+    pub scene_id: Option<SceneEntityId>,
     pub profile_version: u32,
+    /// Stamp of the newest movement applied: an older one leaves the transform alone.
+    newest_movement: f64,
+    /// While the player has no scene slot, the pose scenes would read from the newest movement
+    /// applied: it is placed there when it is granted one.
+    newest_pose: Option<DclTransformAndParent>,
+    /// The order the player arrived in its context: freed slots go to players without one in
+    /// this order.
+    arrival: u64,
     audio_sender: mpsc::Sender<ForeignAudioData>,
 }
 
@@ -565,6 +645,19 @@ impl ForeignPlayer {
             .commands()
             .entity(context.entity)
             .try_insert(PlayerAddress(address));
+    }
+
+    /// Whether the local user may see the player's avatar, the Max Avatars cap aside: not blocked
+    /// or banned, not hidden by a scene's modifier area, and on a Pulse transport that still
+    /// exists. The player's visibility and the cap's count both ask it, so a player hidden for
+    /// one of these never takes a slot from one that would show.
+    pub fn is_shown_apart_from_cap(
+        &self,
+        moderated: bool,
+        modifiers: &PlayerModifiers,
+        transports: &Query<&Transport>,
+    ) -> bool {
+        !moderated && !modifiers.hide && self.has_pulse_transport(transports)
     }
 
     /// Whether the player belongs to a Pulse transport that still exists.
@@ -597,12 +690,19 @@ pub struct NearbyPanning {
     pub strength: f32,
 }
 
+impl NearbyPanning {
+    /// How far a voice at one side is moved from the centre, 0 to 1. Measured from the player,
+    /// anyone beside you is fully to one side at any distance, and at 1 the far ear would hear
+    /// nothing.
+    pub const DEFAULT_STRENGTH: f32 = 0.75;
+}
+
 impl Default for NearbyPanning {
     fn default() -> Self {
         Self {
             spatialize: true,
             smooth: false,
-            strength: 1.0,
+            strength: Self::DEFAULT_STRENGTH,
         }
     }
 }
@@ -655,16 +755,14 @@ impl LocalAudioSource {
     }
 }
 
-/// A positional update for a foreign player from the Pulse-decoded movement stream. Position only;
-/// scene-driven animation travels separately as [`PlayerSceneAnimEvent`].
-#[derive(Event)]
+/// A positional update for a foreign player from the Pulse-decoded movement stream, with the
+/// scene-driven animation it brought.
+#[derive(Event, Clone)]
 pub struct PlayerPositionEvent {
     pub player: Entity,
-    /// Local receive time (`time.elapsed_secs_f64()`) — drives the interpolation catch-up window.
-    pub time: f64,
     /// The source clock for this update, in seconds: the Pulse server tick, or the sender's own
-    /// clock on the LiveKit path. Only ever compared against a previous value from the same
-    /// source, to reject reordered/duplicate packets.
+    /// clock on the LiveKit path. Remote avatar playback orders the states of one source by it and
+    /// plays them, and the clips they brought, on it.
     ///
     /// `f64` because a Pulse tick is absolute milliseconds (~2.4e9). In `f32` that has a 256ms
     /// quantum, so consecutive deltas collapse onto one value and the strictly-newer gate drops
@@ -675,24 +773,50 @@ pub struct PlayerPositionEvent {
     pub rotation: DclQuat,
     pub velocity: Vec3,
     pub grounded: Option<bool>,
-    /// MoveKind inferred from the packet, first match wins:
-    ///   - `glide_state` is `OPENING_PROP` or `GLIDING`, or `CLOSING_PROP` in the air → `Glide`
-    ///   - `jump_count >= 2` → `DoubleJump`
-    ///   - `jump_count == 1`, `is_jumping` or `is_long_jump` → `Jump`
-    ///
-    /// `None` means no movement-state indicator — the velocity fallback picks. Drives `jump_time`
-    /// and the matching emote (DoubleJump / Glide) on foreign avatars; a Jump after DoubleJump or
-    /// Glide continues the fall (see `foreign_dynamics::apply_remote_move_kind`).
-    pub remote_move_kind: Option<MoveKind>,
+    /// The sender's jump count as sent: 1 after a jump until the ground, 2 in an air jump or a
+    /// glide. Some senders keep it on the ground after landing.
+    pub jump_count: u32,
+    pub glide_state: rfc4::movement::GlideState,
+    /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
+    pub jumping: bool,
+    /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
+    /// On Pulse, a delta that leaves it out leaves it unchanged.
+    pub movement_blend: f32,
     /// This update is a discontinuous reposition, such as a Pulse `TeleportPerformed` or the
     /// first snapshot for a newly observed join. The avatar snaps to this position.
     pub teleport: bool,
     /// Per-axis ± box the true position lies within (the position quantization half-step). `ZERO`
-    /// for precise sources (LiveKit, full-state snapshots); set only by the Pulse delta receiver,
-    /// where position arrives quantized. `foreign_dynamics` dead-reckons inside this box instead of
-    /// snapping to `translation`, so a slowly-moving peer doesn't jitter on the quantization grid.
+    /// for precise sources (LiveKit); set by the Pulse receiver on every state, where position
+    /// arrives quantized. Remote avatar playback resolves the position inside this
+    /// box instead of taking `translation`, so a slowly-moving peer doesn't jitter on the grid.
     pub precision: Vec3,
+    /// What this update changed in the player's scene-driven animation; `None` when it changed
+    /// nothing. Remote avatar playback applies it when its playhead reaches this update.
+    pub scene_anim: Option<ForeignSceneAnim>,
+    /// For a Pulse state: its kind, sequence and clock epoch, and when the transport read it.
+    /// `None` from a source that does not say; playback then reads `timestamp` as the sender's
+    /// own clock and the frame's real time as the receive time.
+    pub receipt: Option<PulseReceipt>,
 }
+
+impl PlayerPositionEvent {
+    /// The movement state this update announces (see [`remote_move_kind`]).
+    pub fn move_kind(&self) -> Option<MoveKind> {
+        remote_move_kind(
+            self.glide_state,
+            self.jump_count,
+            self.jumping,
+            self.grounded.unwrap_or(true),
+        )
+    }
+}
+
+/// Whether the Pulse server this client is connected to carries scene-driven animation in the
+/// player state (see `pulse::FEATURE_SCENE_ANIMATION`). While it does not, a clip travels in the
+/// standalone `SceneDrivenAnimation` packet over LiveKit: this client sends that packet and plays
+/// the ones it receives.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PulseCarriesSceneAnimation(pub bool);
 
 /// Scene-driven animation state for a foreign player, decoded from the standalone
 /// `SceneDrivenAnimation` packet (LiveKit). `time` is the local receive time; `foreign_dynamics`
@@ -703,6 +827,16 @@ pub struct PlayerSceneAnimEvent {
     pub player: Entity,
     pub time: f64,
     /// Resolved animation; `None` clears any active one.
+    pub anim: Option<SceneDrivenAnimationRequest>,
+    /// Render-only avatar lean (pitch, roll) in degrees, composed onto the interpolated yaw in
+    /// `foreign_dynamics`. `(0, 0)` is upright.
+    pub tilt: (f32, f32),
+}
+
+/// A foreign player's scene-driven animation as a Pulse update states it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeignSceneAnim {
+    /// The clip the player plays from this update on; `None` when it plays none.
     pub anim: Option<SceneDrivenAnimationRequest>,
     /// Render-only avatar lean (pitch, roll) in degrees, composed onto the interpolated yaw in
     /// `foreign_dynamics`. `(0, 0)` is upright.
@@ -793,21 +927,30 @@ fn prune_player_map<V>(
     }
 }
 
-/// The movement state a movement packet announces, `None` when it announces none.
+/// The movement state a movement packet announces, `None` when it announces none; first match
+/// wins:
+///   - `glide_state` is `OPENING_PROP` or `GLIDING`, or `CLOSING_PROP` in the air → `Glide`
+///   - `jump_count >= 2` in the air → `DoubleJump`
+///   - `jump_count == 1`, `is_jumping` or `is_long_jump` → `Jump`
+///
+/// Remote avatar playback applies it when its playhead reaches the packet: it drives the
+/// take-off and the matching clip (DoubleJump / Glide); a Jump after DoubleJump or Glide continues
+/// the fall.
 pub(crate) fn remote_move_kind(
     glide_state: rfc4::movement::GlideState,
-    jump_count: i32,
+    jump_count: u32,
     jumping: bool,
     grounded: bool,
 ) -> Option<MoveKind> {
     use rfc4::movement::GlideState::{ClosingProp, Gliding, OpeningProp};
     // Glide is checked before DoubleJump because senders keep `jump_count` at its last value
     // (usually 2) through the whole glide, closing included, so the DoubleJump-first ordering
-    // would mask the glide. A glider closing on the ground is the landing, not a glide.
+    // would mask the glide. A glider closing on the ground is the landing, not a glide, and a
+    // count some senders keep on the ground after an air jump is no air jump.
     match (glide_state, jump_count, jumping) {
         (OpeningProp | Gliding, _, _) => Some(MoveKind::Glide),
         (ClosingProp, _, _) if !grounded => Some(MoveKind::Glide),
-        (_, c, _) if c >= 2 => Some(MoveKind::DoubleJump),
+        (_, c, _) if c >= 2 && !grounded => Some(MoveKind::DoubleJump),
         (_, 1, _) | (_, _, true) => Some(MoveKind::Jump),
         _ => None,
     }
@@ -816,20 +959,49 @@ pub(crate) fn remote_move_kind(
 /// Apply a foreign player's [`rfc4::Movement`], whether it arrived over Pulse (as
 /// [`PlayerMessage::Movement`]) or as a legacy rfc4 packet over a websocket transport (as
 /// [`PlayerMessage::PlayerData`]). Writes the CRDT transform and emits a [`PlayerPositionEvent`]
-/// for `foreign_dynamics` to interpolate.
+/// for `foreign_dynamics` to interpolate. A `stale` movement, one stamped before a movement
+/// already applied, only emits the event: its pose is behind the one scenes read. Returns the
+/// pose scenes read from a movement that is not stale, written to them only if the player has a
+/// scene slot.
 fn apply_foreign_movement(
     m: &rfc4::Movement,
     entity: Entity,
-    scene_id: SceneEntityId,
-    now: f64,
+    scene_id: Option<SceneEntityId>,
     timestamp: f64,
     teleport: bool,
+    receipt: Option<PulseReceipt>,
+    stale: bool,
     commands: &mut Commands,
     state: &mut GlobalCrdtState,
     position_events: &mut EventWriter<PlayerPositionEvent>,
-) {
+) -> Option<DclTransformAndParent> {
     debug!("movement data: {m:?}");
-    commands.entity(entity).try_insert((
+    if !stale {
+        commands.entity(entity).try_insert(movement_sync(m));
+    }
+    let event = position_event(m, entity, timestamp, teleport, receipt);
+    let dcl_transform = DclTransformAndParent {
+        translation: event.translation,
+        rotation: event.rotation,
+        scale: Vec3::ONE,
+        parent: SceneEntityId::WORLD_ORIGIN,
+    };
+    if let Some(scene_id) = scene_id.filter(|_| !stale) {
+        state.update_crdt(
+            SceneComponentId::TRANSFORM,
+            CrdtType::LWW_ANY,
+            scene_id,
+            &dcl_transform,
+        );
+    }
+    position_events.write(event);
+    (!stale).then_some(dcl_transform)
+}
+
+/// The head and pointing a foreign player's [`rfc4::Movement`] sets on its avatar, inserted from
+/// every movement as it arrives.
+pub fn movement_sync(m: &rfc4::Movement) -> (HeadSync, PointAtSync) {
+    (
         HeadSync {
             yaw_deg: m.head_yaw,
             pitch_deg: m.head_pitch,
@@ -840,51 +1012,47 @@ fn apply_foreign_movement(
             target_world: Vec3::new(m.point_at_x, m.point_at_y, m.point_at_z),
             is_pointing: m.is_pointing_at,
         },
-    ));
+    )
+}
+
+/// The [`PlayerPositionEvent`] a foreign player's [`rfc4::Movement`] gives `foreign_dynamics`:
+/// `timestamp` is the source clock, in seconds (see the event).
+pub fn position_event(
+    m: &rfc4::Movement,
+    player: Entity,
+    timestamp: f64,
+    teleport: bool,
+    receipt: Option<PulseReceipt>,
+) -> PlayerPositionEvent {
     let pos = Vec3::new(m.position_x, m.position_y, -m.position_z);
     let vel = Vec3::new(m.velocity_x, m.velocity_y, -m.velocity_z);
-    // Yaw only — the render-only lean is no longer composed here. It rides the
-    // SceneDrivenAnimation packet and is applied in `foreign_dynamics`, so the
-    // transform other clients read (and this CRDT entry) stays the bare yaw.
+    // Yaw only — the render-only lean is not composed here. It rides the scene-driven
+    // animation and is applied in `foreign_dynamics`, so the transform other clients read
+    // (and this CRDT entry) stays the bare yaw.
     let rot = Quat::from_rotation_y(-m.rotation_y / 360.0 * TAU);
-    let dcl_transform = DclTransformAndParent {
-        translation: DclTranslation::from_bevy_translation(pos),
-        rotation: DclQuat::from_bevy_quat(rot),
-        scale: Vec3::ONE,
-        parent: SceneEntityId::WORLD_ORIGIN,
-    };
-
-    state.update_crdt(
-        SceneComponentId::TRANSFORM,
-        CrdtType::LWW_ANY,
-        scene_id,
-        &dcl_transform,
-    );
-    let remote_move_kind = remote_move_kind(
-        m.glide_state(),
-        m.jump_count,
-        m.is_jumping || m.is_long_jump,
-        m.is_grounded,
-    );
-    // Set only by the Pulse delta receiver; absent (→ ZERO, exact) for LiveKit and full-state.
+    // Set for every Pulse state; absent (→ ZERO, exact) for LiveKit.
     // A symmetric ± box, so the z-axis negation above doesn't affect it.
     let precision = m
         .position_precision
         .as_ref()
         .map(|p| Vec3::new(p.x, p.y, p.z))
         .unwrap_or(Vec3::ZERO);
-    position_events.write(PlayerPositionEvent {
-        player: entity,
-        time: now,
+    PlayerPositionEvent {
+        player,
         timestamp,
-        translation: dcl_transform.translation,
-        rotation: dcl_transform.rotation,
+        translation: DclTranslation::from_bevy_translation(pos),
+        rotation: DclQuat::from_bevy_quat(rot),
         velocity: vel,
         grounded: Some(m.is_grounded),
-        remote_move_kind,
+        jump_count: m.jump_count.max(0) as u32,
+        glide_state: m.glide_state(),
+        jumping: m.is_jumping || m.is_long_jump,
+        movement_blend: m.movement_blend_value,
         teleport,
         precision,
-    });
+        scene_anim: m.scene_driven_animation.as_ref().map(foreign_scene_anim),
+        receipt,
+    }
 }
 
 pub fn process_transport_updates(
@@ -905,8 +1073,9 @@ pub fn process_transport_updates(
     mut subscribers: EventReader<RpcCallEvent>,
     mut duplicate_chat_filter: Local<HashMap<Entity, f64>>,
     mut remote_anim: Local<RemoteAnimState>,
-    (discard_player_updates, transports): (
+    (discard_player_updates, over_pulse, transports): (
         Res<DiscardPlayerUpdates>,
+        Res<PulseCarriesSceneAnimation>,
         Query<(
             &Transport,
             Option<&crate::room_connection::ConnectionHealth>,
@@ -944,7 +1113,13 @@ pub fn process_transport_updates(
     for (context_entity, mut state) in contexts.iter_mut() {
         let mut created_this_frame: HashMap<
             Address,
-            (Entity, SceneEntityId, mpsc::Sender<ForeignAudioData>),
+            (
+                Entity,
+                Option<SceneEntityId>,
+                mpsc::Sender<ForeignAudioData>,
+                f64,
+                Option<DclTransformAndParent>,
+            ),
         > = HashMap::new();
 
         while let Ok(network_update) = state.ext_receiver.try_recv() {
@@ -967,7 +1142,7 @@ pub fn process_transport_updates(
                     }
                     // create/update timestamp/transport_id on the foreign player
                     let (entity, scene_id, audio_channel) =
-                        if let Some((entity, scene_id, channel)) =
+                        if let Some((entity, scene_id, channel, ..)) =
                             created_this_frame.get(&update.address)
                         {
                             // The spawn is queued, so register later arrivals on this entity in
@@ -988,20 +1163,33 @@ pub fn process_transport_updates(
                                 foreign_player.audio_sender.clone(),
                             )
                         } else {
-                            let Some(next_free) = state.allocator.alloc() else {
-                                warn!("no space for any more players!");
+                            // Without a free slot the player is drawn all the same, and
+                            // waits for one to free before any scene sees it.
+                            let next_free = state.allocator.alloc();
+                            if let Some(next_free) = next_free {
+                                state.write_player_identity(next_free, update.address, true);
+                            } else if state.players_waiting() >= MAX_PLAYERS_WITHOUT_SCENE_SLOT {
+                                // A room server reports whom it likes: past the cap, a player
+                                // is not created. Its next update tries again.
+                                if !state.player_cap_reported {
+                                    state.player_cap_reported = true;
+                                    warn!(
+                                        "{MAX_PLAYERS_WITHOUT_SCENE_SLOT} players already wait \
+                                         for a scene slot: further players are not drawn until \
+                                         some leave"
+                                    );
+                                }
                                 continue;
-                            };
-
-                            state.update_crdt(
-                                SceneComponentId::PLAYER_IDENTITY_DATA,
-                                CrdtType::LWW_ANY,
-                                next_free,
-                                &PbPlayerIdentityData {
-                                    address: format!("{:#x}", update.address),
-                                    is_guest: true,
-                                },
-                            );
+                            } else {
+                                if !state.slots_exhaustion_reported {
+                                    state.slots_exhaustion_reported = true;
+                                    warn!(
+                                        "all {} scene slots for players are taken: new players \
+                                         are drawn but no scene sees them until a slot frees",
+                                        SceneEntityId::FOREIGN_PLAYER_RANGE.count()
+                                    );
+                                }
+                            }
 
                             let (audio_sender, audio_receiver) =
                                 mpsc::channel::<ForeignAudioData>(10);
@@ -1018,6 +1206,9 @@ pub fn process_transport_updates(
                                         transports: HashSet::from_iter([update.transport_id]),
                                         scene_id: next_free,
                                         profile_version: 0,
+                                        newest_movement: f64::NEG_INFINITY,
+                                        newest_pose: None,
+                                        arrival: state.next_arrival,
                                         audio_sender: audio_sender.clone(),
                                     },
                                     ForeignAudioSource {
@@ -1033,14 +1224,21 @@ pub fn process_transport_updates(
                                 .id();
 
                             state.lookup.insert(update.address, new_entity);
+                            state.next_arrival += 1;
 
                             info!(
-                                "creating new player: {} -> {:?} / {}",
+                                "creating new player: {} -> {:?} / {:?}",
                                 update.address, new_entity, next_free
                             );
                             created_this_frame.insert(
                                 update.address,
-                                (new_entity, next_free, audio_sender.clone()),
+                                (
+                                    new_entity,
+                                    next_free,
+                                    audio_sender.clone(),
+                                    f64::NEG_INFINITY,
+                                    None,
+                                ),
                             );
                             (new_entity, next_free, audio_sender)
                         };
@@ -1128,17 +1326,52 @@ pub fn process_transport_updates(
                             movement,
                             teleport,
                             timestamp,
-                        } => apply_foreign_movement(
-                            &movement,
-                            entity,
-                            scene_id,
-                            time.elapsed_secs_f64(),
-                            timestamp,
-                            teleport,
-                            &mut commands,
-                            &mut state,
-                            &mut position_events,
-                        ),
+                            receipt,
+                        } => {
+                            // A teleport starts the player's stamps anew: a join, or a new
+                            // connection whose server counts from elsewhere.
+                            let is_stale = |newest: &mut f64| {
+                                let stale = !teleport && timestamp < *newest;
+                                if !stale {
+                                    *newest = timestamp;
+                                }
+                                stale
+                            };
+                            let stale = if let Some((.., newest, _)) =
+                                created_this_frame.get_mut(&update.address)
+                            {
+                                // Spawned in this batch and not readable yet: its stamp is
+                                // kept with it, and put on the player after the batch.
+                                is_stale(newest)
+                            } else {
+                                players.get_mut(entity).is_ok_and(|mut player| {
+                                    // Not a change of the player its watchers act on.
+                                    is_stale(&mut player.bypass_change_detection().newest_movement)
+                                })
+                            };
+                            let pose = apply_foreign_movement(
+                                &movement,
+                                entity,
+                                scene_id,
+                                timestamp,
+                                teleport,
+                                receipt,
+                                stale,
+                                &mut commands,
+                                &mut state,
+                                &mut position_events,
+                            );
+                            // only a player without a slot needs it: the store holds the others'
+                            if pose.is_some() && scene_id.is_none() {
+                                if let Some((.., newest_pose)) =
+                                    created_this_frame.get_mut(&update.address)
+                                {
+                                    *newest_pose = pose;
+                                } else if let Ok(mut player) = players.get_mut(entity) {
+                                    player.bypass_change_detection().newest_pose = pose;
+                                }
+                            }
+                        }
                         // The wire is the only source of a foreign player's emote lifecycle for
                         // scenes: raised here in wire order, on the client and the headless server
                         // alike, so both report the same sequence.
@@ -1188,30 +1421,21 @@ pub fn process_transport_updates(
                             });
                         }
                         PlayerMessage::PlayerData(Message::SceneDrivenAnimation(sda)) => {
-                            // Standalone scene-driven animation (decoupled from movement). Order by the
-                            // sender's monotonic sequence — LiveKit is unreliable, so drop reordered /
-                            // duplicate datagrams. `foreign_dynamics` holds the resolved anim for the
+                            // Standalone scene-driven animation, the path used while the Pulse server
+                            // does not carry it (`PulseCarriesSceneAnimation`); while it does, the
+                            // packet is dropped. `foreign_dynamics` holds the resolved anim for the
                             // foreign-position interpolation lag so it lands with the visible avatar.
-                            let sequence = sda.sequence();
-                            if remote_anim
-                                .last_sequence
-                                .get(&entity)
-                                .is_none_or(|&prev| sequence > prev)
-                            {
-                                remote_anim.last_sequence.insert(entity, sequence);
-                                let tilt = (sda.tilt_pitch(), sda.tilt_roll());
-                                let anim = resolve_remote_anim(
-                                    entity,
-                                    update.address,
-                                    &mut remote_anim.cache,
-                                    Some(sda),
-                                );
-                                anim_events.write(PlayerSceneAnimEvent {
-                                    player: entity,
-                                    time: time.elapsed_secs_f64(),
-                                    anim,
-                                    tilt,
-                                });
+                            if over_pulse.0 {
+                                continue;
+                            }
+                            if let Some(event) = scene_anim_event(
+                                &mut remote_anim,
+                                entity,
+                                update.address,
+                                sda,
+                                time.elapsed_secs_f64(),
+                            ) {
+                                anim_events.write(event);
                             }
                         }
                         PlayerMessage::PlayerData(Message::SceneEmote(scene_emote)) => {
@@ -1337,6 +1561,15 @@ pub fn process_transport_updates(
                 }
             }
         }
+
+        for (entity, _, _, newest, pose) in created_this_frame.into_values() {
+            commands
+                .entity(entity)
+                .modify_component(move |player: &mut ForeignPlayer| {
+                    player.newest_movement = newest;
+                    player.newest_pose = pose;
+                });
+        }
     }
 }
 
@@ -1344,12 +1577,40 @@ pub fn process_transport_updates(
 // `scene_hash` clears the state; absent hash fields (None) reuse the last cached pair
 // for this entity so we keep animating between keepalives. Returns `None` when the
 // sender has no active scene-driven animation. The resolved state is emitted as a
-// `PlayerSceneAnimEvent` so `foreign_dynamics` can apply it when the interpolated
-// position reaches the SDA's server timestamp.
+// `PlayerSceneAnimEvent` for `foreign_dynamics` to play.
 pub struct CachedRemoteAnim {
     scene_hash: String,
     content_hash: String,
     urn: String,
+}
+
+/// The [`PlayerSceneAnimEvent`] a foreign player's standalone [`rfc4::SceneDrivenAnimation`] gives
+/// `foreign_dynamics`, received at `now` (local seconds). `None` for a datagram the unreliable
+/// transport reordered or repeated, judged by the sender's monotonic sequence.
+pub fn scene_anim_event(
+    state: &mut RemoteAnimState,
+    player: Entity,
+    sender: Address,
+    sda: rfc4::SceneDrivenAnimation,
+    now: f64,
+) -> Option<PlayerSceneAnimEvent> {
+    let sequence = sda.sequence();
+    if state
+        .last_sequence
+        .get(&player)
+        .is_some_and(|&prev| sequence <= prev)
+    {
+        return None;
+    }
+    state.last_sequence.insert(player, sequence);
+    let tilt = (sda.tilt_pitch(), sda.tilt_roll());
+    let anim = resolve_remote_anim(player, sender, &mut state.cache, Some(sda));
+    Some(PlayerSceneAnimEvent {
+        player,
+        time: now,
+        anim,
+        tilt,
+    })
 }
 
 fn resolve_remote_anim(
@@ -1360,7 +1621,7 @@ fn resolve_remote_anim(
 ) -> Option<SceneDrivenAnimationRequest> {
     // Sender didn't attach the nested carrier; nothing to do (and nothing to clear,
     // since we only cache hashes the sender itself told us about).
-    let anim = anim?;
+    let mut anim = anim?;
 
     // Guard against mirror-class bugs where a buggy remote re-emits someone else's
     // nested message byte-for-byte (observed against a Unity client that pooled
@@ -1385,14 +1646,14 @@ fn resolve_remote_anim(
     // scene_hash to clear); between transitions both are omitted and we re-apply the
     // cached entry (hashes + pre-built URN) so ride-along fields (speed, loop, seek)
     // keep updating without rebuilding the URN per packet.
-    let (scene_hash, content_hash, urn) = match anim.scene_hash {
+    let (scene_hash, content_hash, urn) = match anim.scene_hash.take() {
         Some(s) if s.is_empty() => {
             last_anims.remove(&entity);
             return None;
         }
         Some(s) => {
-            let c = anim.content_hash?;
-            let urn = format!("urn:decentraland:off-chain:scene-emote:{s}-{c}-false");
+            let c = anim.content_hash.take()?;
+            let urn = scene_anim_urn(&s, &c);
             last_anims.insert(
                 entity,
                 CachedRemoteAnim {
@@ -1413,33 +1674,63 @@ fn resolve_remote_anim(
         }
     };
 
-    let speed = anim.speed?;
-    let r#loop = anim.r#loop.unwrap_or(false);
-    let transition_seconds = anim.transition_seconds.unwrap_or(EMOTE_TRANSITION_SECONDS);
+    scene_anim_request(urn, scene_hash, content_hash, anim)
+}
 
+/// The URN a scene clip plays under.
+fn scene_anim_urn(scene_hash: &str, content_hash: &str) -> String {
+    format!("urn:decentraland:off-chain:scene-emote:{scene_hash}-{content_hash}-false")
+}
+
+/// The request to play the clip `anim` states, from either carrier. `None` without a speed.
+fn scene_anim_request(
+    urn: String,
+    scene_hash: String,
+    content_hash: String,
+    anim: rfc4::SceneDrivenAnimation,
+) -> Option<SceneDrivenAnimationRequest> {
     Some(SceneDrivenAnimationRequest {
         src: String::new(),
         urn,
         scene_hash,
         content_hash,
-        r#loop,
-        speed,
+        r#loop: anim.r#loop.unwrap_or(false),
+        speed: anim.speed?,
         // Foot-IK on remote avatars gates on this — without it, remotes never apply
         // foot-IK to a scene-driven animation. Defaults to false if the sender
         // predates the field, which matches the conservative pre-field behaviour.
         idle: anim.idle.unwrap_or(false),
-        transition_seconds,
+        transition_seconds: anim.transition_seconds.unwrap_or(EMOTE_TRANSITION_SECONDS),
         seek: anim.playback_time,
         sounds: anim.sound_content_hashes,
         movement_scene: false,
     })
 }
 
+/// The animation a movement's rider states: the clip it names (none for an empty or missing hash),
+/// with the seek and sounds the rider brought.
+fn foreign_scene_anim(anim: &rfc4::SceneDrivenAnimation) -> ForeignSceneAnim {
+    let tilt = (anim.tilt_pitch(), anim.tilt_roll());
+    let request = match (anim.scene_hash.as_deref(), anim.content_hash.as_deref()) {
+        (Some(scene), Some(content)) if !scene.is_empty() => scene_anim_request(
+            scene_anim_urn(scene, content),
+            scene.to_owned(),
+            content.to_owned(),
+            anim.clone(),
+        ),
+        _ => None,
+    };
+    ForeignSceneAnim {
+        anim: request,
+        tilt,
+    }
+}
+
 /// Scene bus subscriptions and delivery policy used by transport processing.
 #[derive(SystemParam)]
 pub struct SceneMessageBus<'w, 's> {
     string_senders: Local<'s, HashMap<String, RpcEventSender>>,
-    binary_senders: Local<'s, HashMap<String, RpcStreamSender<(String, Vec<u8>)>>>,
+    binary_senders: Local<'s, HashMap<String, RpcStreamSender<PeerMessage>>>,
     scene_rooms: SceneRooms<'w, 's>,
     scene_topics: SceneTopicRouter<'w, 's>,
     realm: Res<'w, common::structs::CurrentRealm>,
@@ -1520,7 +1811,7 @@ impl SceneMessageBus<'_, '_> {
             }
             CommsMessageType::Binary => {
                 if let Some(sender) = self.binary_senders.get(&scene.scene_id) {
-                    let _ = sender.send((address, scene.data));
+                    let _ = sender.send(PeerMessage::new(address, scene.data));
                 }
             }
             CommsMessageType::CommsData => {
@@ -1565,10 +1856,64 @@ fn despawn_players(
 
             // context may already be gone if its scene room was torn down
             if let Ok(mut state) = contexts.get_mut(player.context) {
-                state.delete_entity(player.scene_id);
-                state.allocator.free(player.scene_id);
+                if let Some(scene_id) = player.scene_id {
+                    state.delete_entity(scene_id);
+                    state.allocator.free(scene_id);
+                }
                 state.lookup.remove_by_right(&entity);
             }
+        }
+    }
+}
+
+/// Gives the slots `despawn_players` freed to the context's players without one, in the order they
+/// arrived, and tells scenes of each as of a new player: who it is and where it stands. A player
+/// is without a slot only while none is free, so this has work only on a frame a slot freed.
+fn grant_freed_scene_slots(
+    mut commands: Commands,
+    mut contexts: Query<(Entity, &mut GlobalCrdtState)>,
+    mut players: Query<(
+        Entity,
+        &mut ForeignPlayer,
+        Option<&crate::profile::UserProfile>,
+    )>,
+) {
+    for (context, mut state) in &mut contexts {
+        if state.players_waiting() == 0 {
+            // the next shortage is logged again
+            state.slots_exhaustion_reported = false;
+            state.player_cap_reported = false;
+            continue;
+        }
+        if !state.allocator.has_free() {
+            continue;
+        }
+        // players spawned this frame are here: the chain applies commands between its systems
+        let mut waiting = players
+            .iter()
+            .filter(|(_, player, _)| player.context == context && player.scene_id.is_none())
+            .map(|(entity, player, _)| (player.arrival, entity))
+            .collect::<Vec<_>>();
+        waiting.sort_unstable();
+        for (_, entity) in &waiting {
+            let Ok((_, mut player, profile)) = players.get_mut(*entity) else {
+                continue;
+            };
+            let Some(slot) = state.allocator.alloc() else {
+                break;
+            };
+            state.write_player_identity(
+                slot,
+                player.address,
+                profile.is_none_or(crate::profile::profile_is_guest),
+            );
+            // a player that has not moved yet is placed by its first movement
+            if let Some(pose) = player.newest_pose.take() {
+                state.update_crdt(SceneComponentId::TRANSFORM, CrdtType::LWW_ANY, slot, &pose);
+            }
+            info!("player {:#x} takes freed scene slot {slot}", player.address);
+            player.scene_id = Some(slot);
+            commands.entity(*entity).try_insert(SceneSlotGranted);
         }
     }
 }
@@ -1614,6 +1959,7 @@ fn remove_transport_from_foreign_audio_source(
 }
 
 fn handle_foreign_audio(
+    audio: Res<common::structs::AudioSettings>,
     transports: Query<(Entity, &Transport)>,
     mut q: Query<(
         &mut ForeignAudioSource,
@@ -1670,12 +2016,22 @@ fn handle_foreign_audio(
         });
         #[cfg(not(feature = "livekit"))]
         let in_call_with = false;
-        if in_call_with || blocked_or_banned {
-            if let Some(current) = source.current_transport.take() {
-                if let Some(control) = transports.get(&current) {
-                    let _ = control.try_send(ChannelControl::VoiceUnsubscribe(player.address));
+        // With Hear others off nobody nearby is heard: their tracks are released, not just
+        // silenced, and taken back once it is on. Their streams stay known meanwhile.
+        if in_call_with || blocked_or_banned || !audio.hear_nearby_voice {
+            if let Some(current) = source.current_transport {
+                // A full control channel keeps the track, and the stream it asked for, until the
+                // release is sent again next frame: hearing back on meanwhile keeps the voice.
+                let released = transports.get(&current).is_none_or(|control| {
+                    !matches!(
+                        control.try_send(ChannelControl::VoiceUnsubscribe(player.address)),
+                        Err(mpsc::error::TrySendError::Full(_))
+                    )
+                });
+                if released {
+                    source.current_transport = None;
+                    source.audio_receiver = None;
                 }
-                source.audio_receiver = None;
             }
         } else if source.current_transport.is_none() {
             // request a new source
@@ -1734,6 +2090,23 @@ pub fn acceptable_emote_urn(urn: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A speaker fully to one side is placed at three quarters of the way, not the edge, by
+    /// default, and a full-strength setting still reaches the edge.
+    #[test]
+    fn voices_pan_at_three_quarter_strength_by_default() {
+        let settings = NearbyPanning::default();
+        assert_eq!(settings.strength, 0.75);
+        let mut pan = VoicePan::default();
+        assert_eq!(pan.update(1.0, &settings, 0.0), 0.875);
+        assert_eq!(pan.update(0.0, &settings, 0.0), 0.125);
+        assert_eq!(pan.update(0.5, &settings, 0.0), 0.5);
+        let full = NearbyPanning {
+            strength: 1.0,
+            ..Default::default()
+        };
+        assert_eq!(pan.update(1.0, &full, 0.0), 1.0);
+    }
 
     #[derive(Resource, Default)]
     struct Doomed(Option<String>);
@@ -1806,6 +2179,25 @@ mod tests {
         assert_eq!(kind(ClosingProp, 2, false), Some(MoveKind::Glide));
         // closing it on landing is the landing
         assert_eq!(remote_move_kind(ClosingProp, 0, false, true), None);
+    }
+
+    /// Some senders keep the jump count of an air jump after they land. On the ground it is no
+    /// air jump, while a count that goes from 0 to 2 within one tick, in the air, still is.
+    #[test]
+    fn a_jump_count_of_two_on_the_ground_is_no_double_jump() {
+        use rfc4::movement::GlideState::PropClosed;
+        for count in [2, 3] {
+            assert_eq!(remote_move_kind(PropClosed, count, false, true), None);
+            assert_eq!(
+                remote_move_kind(PropClosed, count, false, false),
+                Some(MoveKind::DoubleJump)
+            );
+        }
+        // a jump announced on the ground stays a jump: its clip may start before the feet leave
+        assert_eq!(
+            remote_move_kind(PropClosed, 1, false, true),
+            Some(MoveKind::Jump)
+        );
     }
 
     #[test]
@@ -1912,12 +2304,50 @@ mod tests {
         assert!(cache.is_empty());
     }
 
+    #[test]
+    fn a_rider_naming_a_clip_resolves_to_its_scene_emote() {
+        let anim = foreign_scene_anim(&rfc4::SceneDrivenAnimation {
+            scene_hash: Some("scene".to_owned()),
+            content_hash: Some("clip".to_owned()),
+            speed: Some(1.5),
+            r#loop: Some(true),
+            playback_time: Some(0.25),
+            sound_content_hashes: vec!["step".to_owned()],
+            tilt_roll: Some(10.0),
+            ..Default::default()
+        });
+        let request = anim.anim.expect("the clip resolves");
+        assert_eq!(
+            request.urn,
+            "urn:decentraland:off-chain:scene-emote:scene-clip-false"
+        );
+        assert_eq!(request.speed, 1.5);
+        assert!(request.r#loop);
+        assert_eq!(request.transition_seconds, EMOTE_TRANSITION_SECONDS);
+        assert_eq!(request.seek, Some(0.25));
+        assert_eq!(request.sounds, ["step"]);
+        assert_eq!(anim.tilt, (0.0, 10.0));
+    }
+
+    #[test]
+    fn a_rider_without_a_clip_clears_it() {
+        for (scene, content) in [(Some(""), None), (None, None), (Some("scene"), None)] {
+            let anim = foreign_scene_anim(&rfc4::SceneDrivenAnimation {
+                scene_hash: scene.map(str::to_owned),
+                content_hash: content,
+                ..Default::default()
+            });
+            assert_eq!(anim.anim, None, "{scene:?}");
+        }
+    }
+
     /// The presence pipeline as the plugin wires it, on a bare world: one shared context, the
     /// update/despawn systems and the transport-removal observer.
     fn presence_app() -> (App, Entity) {
         let mut app = App::new();
         app.init_resource::<Time>();
         app.init_resource::<DiscardPlayerUpdates>();
+        app.init_resource::<PulseCarriesSceneAnimation>();
         app.init_resource::<common::structs::PreviewMode>();
         app.add_event::<RpcCallEvent>();
         app.add_event::<ProfileEvent>();
@@ -1935,6 +2365,7 @@ mod tests {
                 retire_unhealthy_sockets,
                 process_transport_updates,
                 despawn_players,
+                grant_freed_scene_slots,
             )
                 .chain(),
         );
@@ -1960,7 +2391,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::Joined,
@@ -1982,7 +2413,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::PlayerData(Message::Scene(rfc4::Scene {
@@ -2002,10 +2433,10 @@ mod tests {
         hash: &str,
     ) -> (
         common::rpc::RpcStreamReceiver<String>,
-        common::rpc::RpcStreamReceiver<(String, Vec<u8>)>,
+        common::rpc::RpcStreamReceiver<PeerMessage>,
     ) {
         let (bus, bus_rx) = RpcStreamSender::<String>::channel();
-        let (topics, topics_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (topics, topics_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         let origin = || RpcOrigin::Scene {
             entity: scene,
@@ -2035,7 +2466,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 NonPlayerUpdate {
                     transport_id: transport,
                     address: identity.to_owned(),
@@ -2076,7 +2507,7 @@ mod tests {
         app.update();
         assert_eq!(
             topics_rx.try_recv().expect("presentation state delivered"),
-            ("presentation-bot:session".to_owned(), frame[1..].to_vec())
+            PeerMessage::new("presentation-bot:session", frame[1..].to_vec())
         );
         assert!(bus_rx.try_recv().is_err());
     }
@@ -2086,7 +2517,7 @@ mod tests {
         use crate::scene_rooms::test_support::spawn_client_room;
         let (mut app, context) = presence_app();
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
-        let (binary, mut binary_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (binary, mut binary_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2119,15 +2550,17 @@ mod tests {
         app.update();
         assert_eq!(
             binary_rx.try_recv().unwrap(),
-            ("authoritative-server".into(), frame[1..].to_vec())
+            PeerMessage::new("authoritative-server", frame[1..].to_vec())
         );
     }
 
     #[test]
     fn presentation_bot_cannot_deliver_other_topics_or_use_another_transport() {
-        use crate::scene_rooms::test_support::spawn_client_room;
+        use crate::scene_rooms::test_support::{spawn_client_room, spawn_server_room};
         let (mut app, context) = presence_app();
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
+        let (server_room, _) = spawn_server_room(&mut app, "bafyscene", context);
+        let (other_server_room, _) = spawn_server_room(&mut app, "bafyother", context);
         let socket = spawn_transport(&mut app, context);
         let (mut bus_rx, mut topics_rx) = subscribe_scene(&mut app, "bafyscene");
         for (transport, identity, scene, frame) in [
@@ -2150,6 +2583,12 @@ mod tests {
                 presentation_state_frame(),
             ),
             (
+                other_server_room,
+                "presentation-bot:session",
+                "bafyscene",
+                presentation_state_frame(),
+            ),
+            (
                 socket,
                 "presentation-bot:session",
                 "bafyscene",
@@ -2160,6 +2599,12 @@ mod tests {
                 "presentation-bot:session",
                 "bafyscene",
                 vec![3, 1, 0, b't', b'x'],
+            ),
+            (
+                server_room,
+                "presentation-bot:session",
+                "bafyscene",
+                b"\x03\x0d\x00presentation2{}".to_vec(),
             ),
             (
                 room,
@@ -2179,13 +2624,31 @@ mod tests {
         app.update();
         assert!(topics_rx.try_recv().is_err());
         assert!(bus_rx.try_recv().is_err());
+        queue_presenter_message(
+            &app,
+            context,
+            server_room,
+            "presentation-bot:session",
+            "bafyscene",
+            presentation_state_frame(),
+        );
+        app.update();
+        assert_eq!(
+            topics_rx.try_recv().unwrap(),
+            PeerMessage::new(
+                "presentation-bot:session",
+                presentation_state_frame()[1..].to_vec(),
+            )
+        );
+        // Only socket rooms carry `ConnectionHealth`. This case stands for a LiveKit transport
+        // that would carry one: the gate then reads it, and a lost connection delivers nothing.
         app.world_mut()
-            .entity_mut(room)
+            .entity_mut(server_room)
             .insert(crate::room_connection::ConnectionHealth::default());
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2196,13 +2659,16 @@ mod tests {
             "a disconnected presenter cannot deliver queued state"
         );
         app.world_mut()
-            .entity_mut(room)
+            .entity_mut(server_room)
             .remove::<crate::room_connection::ConnectionHealth>();
-        app.world_mut().get_mut::<Transport>(room).unwrap().context = Entity::PLACEHOLDER;
+        app.world_mut()
+            .get_mut::<Transport>(server_room)
+            .unwrap()
+            .context = Entity::PLACEHOLDER;
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2212,15 +2678,18 @@ mod tests {
             topics_rx.try_recv().is_err(),
             "a presenter cannot enter another context"
         );
-        app.world_mut().get_mut::<Transport>(room).unwrap().context = context;
         app.world_mut()
-            .get_mut::<Transport>(room)
+            .get_mut::<Transport>(server_room)
+            .unwrap()
+            .context = context;
+        app.world_mut()
+            .get_mut::<Transport>(server_room)
             .unwrap()
             .transport_type = TransportType::WebsocketRoom;
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2244,7 +2713,7 @@ mod tests {
         queue_joined(&mut app, context, room, peer);
         app.update();
         let (mut bus_rx, mut topics_rx) = subscribe_scene(&mut app, "bafyscene");
-        let (binary, mut binary_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (binary, mut binary_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2302,7 +2771,7 @@ mod tests {
             let peer = Address::repeat_byte(0xab);
             let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
             queue_joined(&mut app, context, room, peer);
-            let (sender, mut rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+            let (sender, mut rx) = RpcStreamSender::<PeerMessage>::channel();
             let scene = app.world_mut().spawn_empty().id();
             app.world_mut().send_event(RpcCallEvent {
                 origin: RpcOrigin::Scene {
@@ -2321,7 +2790,7 @@ mod tests {
                 queue_scene_message(&mut app, context, room, peer, frame.clone());
                 app.update();
                 assert_eq!(
-                    rx.try_recv().unwrap().1,
+                    rx.try_recv().unwrap().data,
                     if development == "production" {
                         envelope
                     } else {
@@ -2350,7 +2819,7 @@ mod tests {
         let peer = Address::repeat_byte(0xab);
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
         queue_joined(&mut app, context, room, peer);
-        let (sender, mut rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (sender, mut rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2366,13 +2835,13 @@ mod tests {
         }
         queue_scene_message(&mut app, context, room, peer, frame.clone());
         app.update();
-        assert_eq!(rx.try_recv().unwrap().1, vec![1]);
+        assert_eq!(rx.try_recv().unwrap().data, vec![1]);
         let mut metadata = crate::SceneRoomModeration::default();
         metadata.scene_admins.insert(peer);
         app.world_mut().entity_mut(room).insert(metadata);
         queue_scene_message(&mut app, context, room, peer, frame.clone());
         app.update();
-        assert_eq!(rx.try_recv().unwrap().1, frame[1..]);
+        assert_eq!(rx.try_recv().unwrap().data, frame[1..]);
     }
 
     #[test]
@@ -2400,7 +2869,7 @@ mod tests {
         app.update();
         assert_eq!(
             topics_rx.try_recv().unwrap(),
-            (format!("{peer:#x}"), vec![1, 0, b't', b'x'])
+            PeerMessage::new(format!("{peer:#x}"), vec![1, 0, b't', b'x'])
         );
         assert!(topics_rx.try_recv().is_err());
         // the topic message is not taken for a message bus string
@@ -2476,7 +2945,7 @@ mod tests {
         queue_scene_message(&mut app, context, room, peer, over_limit);
         queue_scene_message(&mut app, context, room, peer, at_limit);
         app.update();
-        let (_, payload) = topics_rx.try_recv().unwrap();
+        let payload = topics_rx.try_recv().unwrap().data;
         assert_eq!(payload.len(), dcl_types::MAX_TOPIC_MESSAGE_BYTES - 1);
         assert!(topics_rx.try_recv().is_err());
     }
@@ -2576,6 +3045,387 @@ mod tests {
         assert!(foreign_players(&mut app).is_empty());
     }
 
+    /// The addresses scenes know players by: the `PlayerIdentityData` of every scene entity
+    /// the context holds.
+    fn scene_identities(app: &App, context: Entity) -> HashMap<SceneEntityId, String> {
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        state
+            .store
+            .lww
+            .get(&SceneComponentId::PLAYER_IDENTITY_DATA)
+            .map(|identities| {
+                identities
+                    .last_write
+                    .iter()
+                    .filter(|(_, entry)| entry.is_some)
+                    .map(|(id, entry)| {
+                        let identity: PbPlayerIdentityData =
+                            DclReader::new(&entry.data).read().unwrap();
+                        (*id, identity.address)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A player arriving when all 224 scene slots are taken still gets an avatar, but no scene
+    /// entity; the first slot to free goes to it, under a new generation, so scenes take it for a
+    /// new entity.
+    #[test]
+    fn a_player_beyond_the_scene_slots_has_an_avatar_and_takes_the_next_freed_slot() {
+        let (mut app, context) = presence_app();
+        let slots = SceneEntityId::FOREIGN_PLAYER_RANGE.count();
+        assert_eq!(slots, 224);
+        let slotted = (0..slots)
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                let address = Address::with_last_byte(ix as u8 + 1);
+                queue_joined(&mut app, context, transport, address);
+                (transport, address)
+            })
+            .collect::<Vec<_>>();
+        app.update();
+        assert_eq!(scene_identities(&app, context).len(), slots);
+
+        let extra = Address::repeat_byte(0xee);
+        let extra_transport = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, extra_transport, extra);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        let avatar = state
+            .player(&extra)
+            .expect("the extra player has an avatar entity");
+        let player = app.world().get::<ForeignPlayer>(avatar).unwrap();
+        assert_eq!(player.scene_id, None);
+        assert!(player.transports.contains(&extra_transport));
+        assert!(app.world().get::<Transform>(avatar).is_some());
+        assert!(app.world().get::<Visibility>(avatar).is_some());
+        let identities = scene_identities(&app, context);
+        assert_eq!(identities.len(), slots);
+        assert!(!identities.values().any(|a| *a == format!("{extra:#x}")));
+        assert!(app.world().get::<SceneSlotGranted>(avatar).is_none());
+
+        // the first slotted player leaves: the waiting player takes its number, as a new entity
+        let (leaving_transport, leaving) = slotted[0];
+        let leaving = state.player(&leaving).unwrap();
+        let freed = app
+            .world()
+            .get::<ForeignPlayer>(leaving)
+            .unwrap()
+            .scene_id
+            .unwrap();
+        app.world_mut().despawn(leaving_transport);
+        app.update();
+
+        let regranted = SceneEntityId::new(freed.id, freed.generation + 1);
+        let player = app.world().get::<ForeignPlayer>(avatar).unwrap();
+        assert_eq!(player.scene_id, Some(regranted));
+        assert!(app.world().get::<SceneSlotGranted>(avatar).is_some());
+        let identities = scene_identities(&app, context);
+        assert_eq!(identities.len(), slots);
+        assert_eq!(identities.get(&regranted), Some(&format!("{extra:#x}")));
+        assert!(!identities.contains_key(&freed));
+    }
+
+    /// Where scenes are told the player holding `slot` stands, in engine coordinates.
+    fn scene_position(app: &App, context: Entity, slot: SceneEntityId) -> Option<Vec3> {
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        let entry = state
+            .store
+            .lww
+            .get(&SceneComponentId::TRANSFORM)?
+            .last_write
+            .get(&slot)
+            .filter(|entry| entry.is_some)?;
+        let pose: DclTransformAndParent = DclReader::new(&entry.data).read().unwrap();
+        Some(pose.translation.to_bevy_translation())
+    }
+
+    /// A player given a slot is placed where its newest movement put it, whether it moved while
+    /// waiting or in the very batch the slot freed in, before any avatar pose was drawn.
+    #[test]
+    fn a_granted_slot_places_the_player_at_its_newest_movement() {
+        let (mut app, context) = presence_app();
+        let slotted = (0..SceneEntityId::FOREIGN_PLAYER_RANGE.count())
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                queue_joined(
+                    &mut app,
+                    context,
+                    transport,
+                    Address::with_last_byte(ix as u8 + 1),
+                );
+                transport
+            })
+            .collect::<Vec<_>>();
+        app.update();
+        let queue_move = |app: &mut App, transport: Entity, address: Address, at: Vec3| {
+            let movement = rfc4::Movement {
+                position_x: at.x,
+                position_y: at.y,
+                position_z: -at.z,
+                ..Default::default()
+            };
+            app.world()
+                .get::<GlobalCrdtState>(context)
+                .unwrap()
+                .get_sender()
+                .send(
+                    PlayerUpdate {
+                        transport_id: transport,
+                        message: PlayerMessage::Movement {
+                            movement: Box::new(movement),
+                            teleport: true,
+                            timestamp: 1.0,
+                            receipt: None,
+                        },
+                        address,
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        let slot_of = |app: &App, address: Address| {
+            let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+            let player = state.player(&address).unwrap();
+            app.world().get::<ForeignPlayer>(player).unwrap().scene_id
+        };
+
+        // moved while waiting, granted a frame later
+        let early = Address::repeat_byte(0xe1);
+        let early_transport = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, early_transport, early);
+        queue_move(&mut app, early_transport, early, Vec3::new(5.0, 1.0, -7.0));
+        app.update();
+        assert_eq!(slot_of(&app, early), None);
+        app.world_mut().despawn(slotted[0]);
+        app.update();
+        let slot = slot_of(&app, early).unwrap();
+        assert_eq!(
+            scene_position(&app, context, slot),
+            Some(Vec3::new(5.0, 1.0, -7.0))
+        );
+
+        // arrived and moved in the batch a slotted player left in
+        let late = Address::repeat_byte(0xe2);
+        let late_transport = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, late_transport, late);
+        queue_move(&mut app, late_transport, late, Vec3::new(-3.0, 2.0, 4.0));
+        app.world_mut().despawn(slotted[1]);
+        app.update();
+        let slot = slot_of(&app, late).unwrap();
+        assert_eq!(
+            scene_position(&app, context, slot),
+            Some(Vec3::new(-3.0, 2.0, 4.0))
+        );
+    }
+
+    /// A player that left its transports while waiting and was taken back by a new one before it
+    /// was despawned still gets the next freed slot.
+    #[test]
+    fn a_waiting_player_rejoining_before_despawn_still_gets_a_slot() {
+        let (mut app, context) = presence_app();
+        let slotted = (0..SceneEntityId::FOREIGN_PLAYER_RANGE.count())
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                queue_joined(
+                    &mut app,
+                    context,
+                    transport,
+                    Address::with_last_byte(ix as u8 + 1),
+                );
+                transport
+            })
+            .collect::<Vec<_>>();
+        let waiting = Address::repeat_byte(0xe1);
+        let first = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, first, waiting);
+        app.update();
+        let player = app
+            .world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .player(&waiting)
+            .unwrap();
+
+        // its transport goes and another takes it before `despawn_players` sees it empty
+        app.world_mut().despawn(first);
+        let second = spawn_transport(&mut app, context);
+        app.world_mut()
+            .get_mut::<ForeignPlayer>(player)
+            .unwrap()
+            .transports
+            .insert(second);
+        app.world_mut().despawn(slotted[0]);
+        app.update();
+
+        assert!(app
+            .world()
+            .get::<ForeignPlayer>(player)
+            .unwrap()
+            .scene_id
+            .is_some());
+    }
+
+    /// A player waiting for a scene slot that leaves before one frees takes none.
+    #[test]
+    fn a_player_that_leaves_while_waiting_for_a_scene_slot_takes_none() {
+        let (mut app, context) = presence_app();
+        let slots = SceneEntityId::FOREIGN_PLAYER_RANGE.count();
+        let slotted = (0..slots)
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                queue_joined(
+                    &mut app,
+                    context,
+                    transport,
+                    Address::with_last_byte(ix as u8 + 1),
+                );
+                transport
+            })
+            .collect::<Vec<_>>();
+        let first = spawn_transport(&mut app, context);
+        let second = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, first, Address::repeat_byte(0xe1));
+        queue_joined(&mut app, context, second, Address::repeat_byte(0xe2));
+        app.update();
+
+        // the first waiting player leaves, then a slot frees: the second one takes it
+        app.world_mut().despawn(first);
+        app.update();
+        app.world_mut().despawn(slotted[0]);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        assert!(state.player(&Address::repeat_byte(0xe1)).is_none());
+        let second = state.player(&Address::repeat_byte(0xe2)).unwrap();
+        assert!(app
+            .world()
+            .get::<ForeignPlayer>(second)
+            .unwrap()
+            .scene_id
+            .is_some());
+        assert_eq!(scene_identities(&app, context).len(), slots);
+    }
+
+    /// A room server can report any number of players: past the slots, at most
+    /// `MAX_PLAYERS_WITHOUT_SCENE_SLOT` of them are drawn, and a refused one is drawn once one of
+    /// those leaves and it is heard from again.
+    #[test]
+    fn players_beyond_the_scene_slots_are_capped() {
+        let (mut app, context) = presence_app();
+        let address = |n: u32| {
+            let mut bytes = [0u8; 20];
+            bytes[16..].copy_from_slice(&n.to_be_bytes());
+            Address::from(bytes)
+        };
+        let room = spawn_transport(&mut app, context);
+        let drawn = SceneEntityId::FOREIGN_PLAYER_RANGE.count() + MAX_PLAYERS_WITHOUT_SCENE_SLOT;
+        for n in 1..=drawn as u32 {
+            queue_joined(&mut app, context, room, address(n));
+        }
+        app.update();
+        let refused = address(drawn as u32 + 1);
+        queue_joined(&mut app, context, room, refused);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        assert!(state.player(&refused).is_none());
+        assert_eq!(state.players_waiting(), MAX_PLAYERS_WITHOUT_SCENE_SLOT);
+        let mut players = app.world_mut().query::<&ForeignPlayer>();
+        assert_eq!(players.iter(app.world()).count(), drawn);
+
+        // a waiting player leaves: the refused one is drawn when it is next heard from
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .send(NetworkUpdate::PlayerLeft {
+                transport_id: room,
+                address: address(drawn as u32),
+            })
+            .unwrap();
+        app.update();
+        queue_joined(&mut app, context, room, refused);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        let player = state
+            .player(&refused)
+            .expect("drawn once a waiting player left");
+        assert_eq!(
+            app.world().get::<ForeignPlayer>(player).unwrap().scene_id,
+            None
+        );
+        assert_eq!(state.players_waiting(), MAX_PLAYERS_WITHOUT_SCENE_SLOT);
+    }
+
+    /// A clip released by a late key comes as a movement stamped before ones already applied:
+    /// it reaches `foreign_dynamics`, and leaves what scenes read where the newer one put it.
+    #[test]
+    fn a_movement_older_than_one_applied_leaves_the_scene_state_alone() {
+        let (mut app, context) = presence_app();
+        let peer = Address::repeat_byte(0xab);
+        let transport = spawn_transport(&mut app, context);
+        let queue = |app: &mut App, timestamp: f64, head_yaw: f32| {
+            let movement = rfc4::Movement {
+                head_yaw,
+                ..Default::default()
+            };
+            app.world()
+                .get::<GlobalCrdtState>(context)
+                .unwrap()
+                .get_sender()
+                .send(
+                    PlayerUpdate {
+                        transport_id: transport,
+                        message: PlayerMessage::Movement {
+                            movement: Box::new(movement),
+                            teleport: false,
+                            timestamp,
+                            receipt: None,
+                        },
+                        address: peer,
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        let stamps = |app: &mut App| -> Vec<f64> {
+            app.world_mut()
+                .resource_mut::<Events<PlayerPositionEvent>>()
+                .drain()
+                .map(|event| event.timestamp)
+                .collect()
+        };
+        let head_yaw = |app: &mut App| {
+            let head = app.world_mut().query::<&HeadSync>().single(app.world());
+            head.unwrap().yaw_deg
+        };
+
+        // in the batch the player is spawned in
+        queue_joined(&mut app, context, transport, peer);
+        queue(&mut app, 2.0, 20.0);
+        queue(&mut app, 1.0, 10.0);
+        app.update();
+        assert_eq!(stamps(&mut app), [2.0, 1.0]);
+        assert_eq!(head_yaw(&mut app), 20.0);
+
+        // in the next one, against the stamp that batch left
+        queue(&mut app, 1.5, 15.0);
+        app.update();
+        assert_eq!(stamps(&mut app), [1.5]);
+        assert_eq!(head_yaw(&mut app), 20.0);
+
+        // and for the player once known
+        queue(&mut app, 4.0, 40.0);
+        queue(&mut app, 3.0, 30.0);
+        app.update();
+        assert_eq!(stamps(&mut app), [4.0, 3.0]);
+        assert_eq!(head_yaw(&mut app), 40.0);
+    }
+
     #[test]
     fn a_peers_reaction_is_raised_for_its_player_as_sent() {
         let (mut app, context) = presence_app();
@@ -2590,7 +3440,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::PlayerData(Message::Reaction(reaction.clone())),
@@ -2613,6 +3463,143 @@ mod tests {
         assert_eq!(raised[0].sender, player);
         // its bounds are the reader's to enforce: the event carries what the peer sent
         assert_eq!(raised[0].reaction, reaction);
+    }
+
+    #[test]
+    fn more_than_a_thousand_updates_between_frames_arrive_in_order_before_the_leave() {
+        let (mut app, context) = presence_app();
+        let peer = Address::repeat_byte(0xab);
+        let transport = spawn_transport(&mut app, context);
+        let sender = app
+            .world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender();
+        queue_joined(&mut app, context, transport, peer);
+        for n in 1..=1500 {
+            let chat = rfc4::Chat {
+                message: n.to_string(),
+                timestamp: f64::from(n),
+                ..Default::default()
+            };
+            let update = PlayerUpdate {
+                transport_id: transport,
+                message: PlayerMessage::PlayerData(Message::Chat(chat)),
+                address: peer,
+            };
+            sender.send(update.into()).unwrap();
+        }
+        sender
+            .send(NetworkUpdate::PlayerLeft {
+                transport_id: transport,
+                address: peer,
+            })
+            .unwrap();
+        app.update();
+
+        let heard = app
+            .world()
+            .resource::<Events<ChatEvent>>()
+            .iter_current_update_events()
+            .map(|chat| chat.timestamp)
+            .collect::<Vec<_>>();
+        assert_eq!(heard, (1..=1500).map(f64::from).collect::<Vec<_>>());
+        assert!(foreign_players(&mut app).is_empty());
+    }
+
+    /// The standalone animation packet is the carrier only while the Pulse server carries no
+    /// scene-driven animation: while it does, the packet raises nothing.
+    #[test]
+    fn a_standalone_animation_packet_is_dropped_while_pulse_carries_the_animation() {
+        let (mut app, context) = presence_app();
+        let peer = Address::repeat_byte(0xab);
+        let transport = spawn_transport(&mut app, context);
+        let raised = |app: &mut App, sequence: u32| {
+            let packet = rfc4::SceneDrivenAnimation {
+                scene_hash: Some("scene".to_owned()),
+                content_hash: Some("clip".to_owned()),
+                speed: Some(1.0),
+                origin_address: Some(format!("{peer:#x}")),
+                sequence: Some(sequence),
+                ..Default::default()
+            };
+            app.world()
+                .get::<GlobalCrdtState>(context)
+                .unwrap()
+                .get_sender()
+                .send(
+                    PlayerUpdate {
+                        transport_id: transport,
+                        message: PlayerMessage::PlayerData(Message::SceneDrivenAnimation(packet)),
+                        address: peer,
+                    }
+                    .into(),
+                )
+                .unwrap();
+            app.update();
+            app.world_mut()
+                .resource_mut::<Events<PlayerSceneAnimEvent>>()
+                .drain()
+                .count()
+        };
+
+        assert_eq!(raised(&mut app, 1), 1);
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        assert_eq!(raised(&mut app, 2), 0);
+        app.insert_resource(PulseCarriesSceneAnimation(false));
+        assert_eq!(raised(&mut app, 3), 1);
+    }
+
+    /// A Pulse state reaches `foreign_dynamics` with the receipt the decoder gave it: the time the
+    /// transport read it, not the time of the frame that applies it. Its gait blend rides along.
+    #[test]
+    fn a_pulse_movement_keeps_the_time_the_transport_read_it() {
+        use bevy::platform::time::Instant;
+        use std::time::Duration;
+
+        let (mut app, context) = presence_app();
+        let transport = spawn_transport(&mut app, context);
+        let startup = Instant::now();
+        let receipt = PulseReceipt {
+            kind: crate::pulse::PulseSampleKind::ResyncReply,
+            seq: 6,
+            clock_epoch: 2,
+            received_at: startup + Duration::from_millis(1250),
+        };
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .send(
+                PlayerUpdate {
+                    transport_id: transport,
+                    message: PlayerMessage::Movement {
+                        movement: Box::new(rfc4::Movement {
+                            movement_blend_value: 2.5,
+                            ..Default::default()
+                        }),
+                        teleport: false,
+                        timestamp: 3.0,
+                        receipt: Some(receipt),
+                    },
+                    address: Address::repeat_byte(0xab),
+                }
+                .into(),
+            )
+            .unwrap();
+        app.update();
+
+        let events = app
+            .world()
+            .resource::<Events<PlayerPositionEvent>>()
+            .iter_current_update_events()
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].receipt, Some(receipt));
+        assert_eq!(events[0].movement_blend, 2.5);
+        // on the scale `Time<Real>` counts its elapsed time on
+        let real = Time::<bevy::time::Real>::new(startup);
+        assert_eq!(receipt.received_secs(&real), 1.25);
     }
 
     /// A room member that sends no data stays present on the room it joined, and avatar state
@@ -2642,7 +3629,7 @@ mod tests {
                 .get::<GlobalCrdtState>(context)
                 .unwrap()
                 .get_sender()
-                .try_send(
+                .send(
                     PlayerUpdate {
                         transport_id: room,
                         message: PlayerMessage::PlayerData(message),
@@ -2717,7 +3704,8 @@ mod tests {
 
     fn voice_app() -> (App, Entity, Entity, mpsc::Receiver<ChannelControl>) {
         let mut app = App::new();
-        app.add_systems(Update, handle_foreign_audio);
+        app.init_resource::<common::structs::AudioSettings>()
+            .add_systems(Update, handle_foreign_audio);
         let context = app.world_mut().spawn(GlobalCrdtState::new(None)).id();
         let (sender, _) = mpsc::channel(1);
         let (control, control_rx) = mpsc::channel(8);
@@ -2742,8 +3730,14 @@ mod tests {
                     address: peer,
                     context,
                     transports: HashSet::from_iter([transport]),
-                    scene_id: SceneEntityId::new(*SceneEntityId::FOREIGN_PLAYER_RANGE.start(), 0),
+                    scene_id: Some(SceneEntityId::new(
+                        *SceneEntityId::FOREIGN_PLAYER_RANGE.start(),
+                        0,
+                    )),
                     profile_version: 0,
+                    newest_movement: f64::NEG_INFINITY,
+                    newest_pose: None,
+                    arrival: 0,
                     audio_sender,
                 },
                 ForeignAudioSource {
@@ -2793,6 +3787,109 @@ mod tests {
             .remove::<crate::BlockedOrBanned>();
         app.update();
         assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+    }
+
+    fn set_hear_others(app: &mut App, on: bool) {
+        app.world_mut()
+            .resource_mut::<common::structs::AudioSettings>()
+            .hear_nearby_voice = on;
+    }
+
+    #[test]
+    fn hear_others_off_releases_nearby_tracks_and_on_takes_them_back() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+
+        set_hear_others(&mut app, false);
+        app.update();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["unsubscribe"]);
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        let source = sources.single(app.world()).unwrap();
+        assert!(source.current_transport.is_none() && source.audio_receiver.is_none());
+        // the stream stays known, so turning hearing back on needs no rejoin
+        assert!(source.available_transports.contains(&transport));
+
+        set_hear_others(&mut app, true);
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+    }
+
+    #[test]
+    fn a_release_that_finds_the_control_channel_full_is_sent_again() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+        let control = app
+            .world()
+            .get::<Transport>(transport)
+            .unwrap()
+            .control
+            .clone()
+            .unwrap();
+        while control
+            .try_send(ChannelControl::VoiceUnsubscribe(Address::ZERO))
+            .is_ok()
+        {}
+
+        set_hear_others(&mut app, false);
+        app.update();
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        assert_eq!(
+            sources.single(app.world()).unwrap().current_transport,
+            Some(transport)
+        );
+
+        let peer = Address::repeat_byte(0xab);
+        let drained = std::iter::from_fn(|| controls.try_recv().ok())
+            .filter(|control| matches!(control, ChannelControl::VoiceUnsubscribe(a) if *a == peer))
+            .count();
+        assert_eq!(drained, 0);
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["unsubscribe"]);
+        assert!(sources
+            .single(app.world())
+            .unwrap()
+            .current_transport
+            .is_none());
+    }
+
+    #[test]
+    fn hearing_back_on_before_a_full_release_goes_out_keeps_the_voice() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+        let control = app
+            .world()
+            .get::<Transport>(transport)
+            .unwrap()
+            .control
+            .clone()
+            .unwrap();
+        while control
+            .try_send(ChannelControl::VoiceUnsubscribe(Address::ZERO))
+            .is_ok()
+        {}
+
+        set_hear_others(&mut app, false);
+        app.update();
+        set_hear_others(&mut app, true);
+        app.update();
+
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        let source = sources.single(app.world()).unwrap();
+        assert_eq!(source.current_transport, Some(transport));
+        // the stream it asked for still arrives: the voice was never released
+        assert!(source.audio_receiver.is_some());
+    }
+
+    #[test]
+    fn a_player_is_not_subscribed_while_hear_others_is_off() {
+        let (mut app, _, _, mut controls) = voice_app();
+        set_hear_others(&mut app, false);
+        app.update();
+        assert!(voice_controls(&mut controls).is_empty());
     }
 
     #[test]

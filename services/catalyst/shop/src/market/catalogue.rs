@@ -32,10 +32,10 @@
 //! first publication requires those mirror passes on the served chain,
 //! even without a configured subgraph or any catalogue rows.
 //!
-//! [`CatalogueRead::key`] names what was read (source, network and copy), so
-//! a memo filed under one read never answers for another: a mirror pass, a
-//! projection (every one raises the generation, a same-height repair and a
-//! hand-back too) or an ownership change gives a new key.
+//! [`CatalogueRead::key`] identifies an index publication and its projection
+//! generation. A mirror contributes only its last complete pass. Each page
+//! commits separately, so reads that need current rows must bypass response
+//! memos whenever [`CatalogueRead::reads_mirrors`] holds.
 
 use axum::response::Response;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -766,7 +766,11 @@ fn admit(
             scope.is_none_or(|scope| network == scope) && expects_projection(state, network.into())
         })
         .collect();
-    let may_fall_back_to_graph = owned_networks.is_empty() && preparing.is_empty();
+    let owns_in_scope = match scope {
+        Some(network) => owned_networks.contains(&network),
+        None => !owned_networks.is_empty(),
+    };
+    let may_fall_back_to_graph = !owns_in_scope && preparing.is_empty();
     let refused = |source: Source, message: String| Refusal {
         refused: Some((source, message)),
         may_fall_back_to_graph,
@@ -853,9 +857,20 @@ pub async fn preflight(
     needs: &[Mirror],
     scope: Option<Network>,
 ) -> Result<CatalogueRead, Response> {
-    open(state, purpose, needs, scope, Access::ReadOnly)
+    preflight_checked(state, purpose, needs, scope)
         .await
         .map_err(Refusal::into_response)
+}
+
+/// [`preflight`] with the gate's [`Refusal`] itself, for a caller with no
+/// response to send that tells a refused source from a read that failed.
+pub(crate) async fn preflight_checked(
+    state: &MarketplaceState,
+    purpose: Purpose,
+    needs: &[Mirror],
+    scope: Option<Network>,
+) -> Result<CatalogueRead, Refusal> {
+    open(state, purpose, needs, scope, Access::ReadOnly).await
 }
 
 /// The catalogue refuses a profile read ([`profile_preflight`]).

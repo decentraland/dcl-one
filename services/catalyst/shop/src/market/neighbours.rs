@@ -129,7 +129,6 @@ pub fn build_co_ownership_neighbors(
     options: CoOwnershipOptions,
 ) -> Vec<NeighborRow> {
     let item_count = matrix.item_count;
-    let k = options.neighbors_per_item.max(1);
     let norms = compute_norms(matrix);
     let mut columns: Vec<usize> = Vec::new();
     let mut column_of = vec![-1i32; item_count];
@@ -145,6 +144,7 @@ pub fn build_co_ownership_neighbors(
     if columns.is_empty() {
         return Vec::new();
     }
+    let k = options.neighbors_per_item.clamp(1, columns.len());
     let mut heaps = TopKHeaps::new(item_count, k);
     let width = options.block_width.max(1).min(columns.len());
     let mut dot = vec![0.0f64; item_count * width];
@@ -334,13 +334,11 @@ WITH held AS (
     JOIN shop.collections c ON c.network = n.network AND c.contract_address = n.contract_address
     JOIN shop.items i ON i.urn = c.urn || ':' || n.wearable_id
     WHERE n.network = 'ethereum' AND 'ethereum' = ANY($1) AND n.owner IS NOT NULL AND n.wearable_id IS NOT NULL
-),
-band AS (
-    SELECT wallet FROM held GROUP BY wallet HAVING count(*) BETWEEN $2 AND $3
+), counted AS (
+    SELECT held.*, count(*) OVER (PARTITION BY wallet) AS items FROM held
 )
-SELECT h.wallet, h.network, h.contract_address, h.item_id::text AS item_id
-FROM held h JOIN band b ON b.wallet = h.wallet
-ORDER BY h.wallet";
+SELECT wallet, network, contract_address, item_id::text AS item_id
+FROM counted WHERE items BETWEEN $2 AND $3 ORDER BY wallet";
 
 /// Folds wallet-ordered holdings into the compressed row matrix as they
 /// arrive: one `i32` per (wallet, item), each item key interned once, the
@@ -1154,6 +1152,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn holdings_count_distinct_items_before_applying_the_wallet_band() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        // Each item has two copies. Only the wallets with two and three
+        // distinct items qualify, including both endpoints of the band.
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id,
+                minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+             SELECT 'matic', 'collection', w*100+i*10+copy, 'wallet'||w, i, 1, 1, 1, 0, 1
+             FROM generate_series(1,4) w, generate_series(1,w) i, generate_series(1,2) copy",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(HOLDINGS_SQL)
+            .bind(vec!["matic"])
+            .bind(2_i64)
+            .bind(3_i64)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let wallets: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
+        assert_eq!(
+            wallets,
+            ["wallet2", "wallet2", "wallet3", "wallet3", "wallet3"]
+        );
+    }
+
     #[test]
     fn wallets_holding_both_items_push_each_towards_the_other() {
         let m = matrix(&[&[0, 1], &[0, 1], &[0, 1]], 3);
@@ -1189,6 +1217,24 @@ mod tests {
         let rows = build_co_ownership_neighbors(&m, &[false, true], options(3));
         assert!(rows.iter().any(|r| r.item == 0 && r.neighbor == 1));
         assert!(rows.iter().all(|r| r.neighbor != 0));
+    }
+
+    #[test]
+    fn a_limit_above_the_candidate_count_keeps_every_eligible_neighbour() {
+        let m = matrix(&[&[0, 1, 2], &[0, 1, 2], &[0, 1, 2], &[0, 1]], 3);
+        let candidates = [false, true, true];
+        let rows = build_co_ownership_neighbors(
+            &m,
+            &candidates,
+            CoOwnershipOptions {
+                neighbors_per_item: usize::MAX,
+                ..options(3)
+            },
+        );
+        let default_rows = build_co_ownership_neighbors(&m, &candidates, options(3));
+        assert_eq!(rows, default_rows);
+        let pairs: Vec<_> = rows.iter().map(|row| (row.item, row.neighbor)).collect();
+        assert_eq!(pairs, [(0, 1), (0, 2), (1, 2), (2, 1)]);
     }
 
     #[test]

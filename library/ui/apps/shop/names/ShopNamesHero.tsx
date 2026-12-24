@@ -24,6 +24,12 @@ export type ShopNamesHeroProps = {
   subtitle?: string
   /** The visitor's full-body render; without it (signed out, or no snapshot) Decentraland's default avatar. */
   avatar?: string
+  /**
+   * The visitor's live avatar in the snapshot's place: given the snapshot image, returns what the avatar's box draws
+   * (the image until the live avatar has drawn, and again if it can't). The box is decorative and takes no pointer,
+   * touch or focus. Without it the box draws the image.
+   */
+  live?: (snapshot: ReactNode) => ReactNode
   /** The typed NAME, already cleaned. */
   value: string
   onChange: (value: string) => void
@@ -64,6 +70,7 @@ export function ShopNamesHero({
   title = 'Get your unique NAME!',
   subtitle = 'Activate the full potential of Decentraland citizenship with a unique NAME & your own World!',
   avatar,
+  live,
   value,
   onChange,
   clean = (raw) => raw,
@@ -86,17 +93,22 @@ export function ShopNamesHero({
   const [focused, setFocused] = useState(false)
   const [brokenAvatar, setBrokenAvatar] = useState<string | null>(null)
   const body = avatar && brokenAvatar !== avatar ? avatar : defaultAvatar
+  const snapshot = (
+    <img
+      className={styles.body}
+      src={body}
+      alt=""
+      onError={body === avatar ? () => setBrokenAvatar(avatar) : undefined}
+    />
+  )
   return (
     <section className={styles.hero} aria-labelledby={titleId} data-testid="names-hero">
       <div className={styles.avatar}>
         <ShopNametagPreview name={value} typing={focused} />
         <div className={styles.crop}>
-          <img
-            className={styles.body}
-            src={body}
-            alt=""
-            onError={body === avatar ? () => setBrokenAvatar(avatar) : undefined}
-          />
+          <div className={styles.stage} inert aria-hidden="true" data-testid="names-hero-stage">
+            {live ? live(snapshot) : snapshot}
+          </div>
         </div>
       </div>
       <div className={styles.content}>

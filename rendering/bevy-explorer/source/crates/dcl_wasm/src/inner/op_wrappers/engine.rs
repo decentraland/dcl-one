@@ -14,6 +14,17 @@ pub fn op_error(state: &WorkerContext, message: String) {
     dcl_js::op_error(state.rc(), message);
 }
 
+/// What of the components the scene's SDK writes the engine has not got, or would read as
+/// something else. The scene runs all the same.
+#[wasm_bindgen]
+pub fn op_unsupported(state: &WorkerContext, why: String) {
+    let state = state.rc();
+    let _ = state
+        .borrow_mut()
+        .borrow_mut::<SceneResponseSender>()
+        .try_send(SceneResponse::Unsupported(why));
+}
+
 #[wasm_bindgen]
 pub fn op_is_server(op_state: &WorkerContext) -> bool {
     dcl_js::engine::op_is_server(op_state.rc())

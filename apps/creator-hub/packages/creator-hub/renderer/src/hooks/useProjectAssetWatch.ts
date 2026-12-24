@@ -5,10 +5,10 @@ import { editor } from '#preload';
 import type { RPCInfo } from '/@/modules/rpc';
 
 /**
- * While a project is open in the editor, watch its assets/ folder for files added, changed,
- * or removed from OUTSIDE the app (a drag into Finder/Explorer) and tell the inspector to
- * re-fetch its asset catalog, so the project explorer refreshes on its own instead of
- * needing the manual "Refresh assets" button (#512).
+ * While a project is open in the editor, watch its folder for files added, changed, or
+ * removed from OUTSIDE the app (a drag into Finder/Explorer, a document the AI assistant
+ * writes) and tell the inspector to re-list them, so the project explorer refreshes on its
+ * own instead of needing the manual "Refresh assets" button (#512).
  *
  * Runs under both renderers — the catalog panel exists in each — so `projectPath` is passed
  * whenever a project is open, not gated on the renderer (unlike the Bevy build forwarding).

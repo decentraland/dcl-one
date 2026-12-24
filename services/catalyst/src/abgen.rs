@@ -12,14 +12,12 @@
 //! reconcile over the content and worlds tables ([`reconcile`]), not a hook
 //! of the publish path: a pass runs every [`RECONCILE_EVERY`] and soon after
 //! a notification on `new_deployment` or `world_authority`, which only
-//! requests a reconcile (the job's subscription is its own, a second one beside
-//! the per-process listener of `serve_authority`, which exists only when LiveKit
-//! or a scene host is configured and so cannot serve this job; it holds one
-//! connection of the serve pool and is off on a single-connection pool, where the
-//! periodic reconcile alone fills the queue); sending and counting run on a five-second tick. The
+//! requests a reconcile. The shared job listener receives those hints on
+//! a dedicated connection even when the serve pool has just one slot.
+//! Sending and counting run on a five-second tick. The
 //! every-minute reconcile also sweeps the `sent`, `converted` and `failed` rows
-//! of entities that are no longer active ([`sweep`]). One leased job (`abgen-conversion`, so one `serve` process)
-//! reconciles, listens and sends. It claims a due row, sends the function
+//! of entities that are no longer active ([`sweep`]). The `abgen-conversion`
+//! lease holder reconciles the queue and sends requests. It claims a due row, sends the function
 //! `{"entityId", "contentServerUrl"}` and records the answer: 202 `sent`;
 //! 408, 429, 5xx and a connection that could not be made describe the function or the
 //! network, and every other 4xx and a failure to obtain credentials describe the
@@ -45,7 +43,13 @@
 //! for the entity's manifests ([`Worker::verify_due`]): the first check comes
 //! [`VERIFY_FIRST_DELAY`] after the send, then one every [`VERIFY_INTERVAL`],
 //! at most [`VERIFY_PASS_LIMIT`] rows a pass. A result found ends the row
-//! `converted`. None [`VERIFY_WINDOW`] after the send queues the row for
+//! `converted`, and with `ASSET_BUNDLES_DIR` set the files its manifests list
+//! are then published there and the manifests stored in
+//! `ops.asset_bundle_manifests`, in a task of their own ([`cdn::Cdn::publish`]),
+//! only while the entity is still held when that task's turn comes (the content
+//! denylist and `explore::api::ab_cdn::entity_held`, since the send's check can be
+//! hours old), best effort: a failed publication changes no row and is not retried (the
+//! `/ab-cdn` route can still publish the manifest when its own upstream serves it). None [`VERIFY_WINDOW`] after the send queues the row for
 //! another send, with its attempts back to 0, until [`MAX_SENDS`] sends are
 //! spent; then the row ends `failed`. A check the CDN did not answer (an error
 //! or an unreadable manifest) counts for nothing: the row is checked again
@@ -91,11 +95,11 @@ use chrono::NaiveDateTime;
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, Unit};
 use parking_lot::Mutex;
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
+use crate::explore::publication::PublishedStore;
 use crate::jobs::{JobContext, Jobs};
 use crate::shared::cache::TtlMap;
 use crate::shared::casts::ApproxF64;
@@ -179,11 +183,6 @@ const ERROR_TEXT_CAP: usize = 8 * 1024;
 const STATUS_TTL: Duration = Duration::from_secs(10);
 /// The status document's path.
 const STATUS_PATH: &str = "/abgen-conversion/status";
-/// An idle listener is asked a statement this often, so a session that ended
-/// without an error is noticed.
-const LISTENER_IDLE: Duration = Duration::from_secs(60);
-const CHANNELS: [&str; 2] = ["new_deployment", "world_authority"];
-
 const SENDS: CounterFamily<1> = CounterFamily::new(
     "abgen_conversion_sends_total",
     "Asset-bundle function invocations by outcome: sent, retried (the function or the network failed; sending pauses), blocked (the configuration was refused; sending pauses) or failed; skipped counts entities held back without an invocation.",
@@ -362,13 +361,16 @@ pub(crate) async fn sweep(pool: &PgPool, limit: i64) -> sqlx::Result<u64> {
 /// Starts the conversion job when `ABGEN_LAMBDA_FUNCTION` is set. The ARN, the
 /// credentials and `PUBLIC_URL` are checked here, so a node that cannot run
 /// the hand-off does not start. `names` and `denylist` are the node's own
-/// world name deny list and content denylist, the instances its routes consult.
+/// world name deny list and content denylist, the instances its routes consult;
+/// `published` is the `/ab-cdn` route's store of `ASSET_BUNDLES_DIR`, when set,
+/// where finished conversions are published.
 pub fn start(
     config: &Config,
     pool: &PgPool,
     jobs: &Jobs,
     names: Arc<NameDenyList>,
     denylist: Arc<Denylist>,
+    published: Option<PublishedStore>,
 ) -> anyhow::Result<()> {
     let Some(raw) = Config::non_empty(&config.admin.abgen_lambda_function) else {
         return Ok(());
@@ -388,26 +390,27 @@ pub fn start(
     let origin = function.origin();
     let invoker = lambda::Invoker::new(function, credentials, origin)
         .context("building the asset-bundle function client")?;
-    if !listens(pool) {
-        tracing::info!(
-            job = JOB,
-            "no deployment subscription for a single-connection pool; the periodic reconcile \
-             queues new entities"
-        );
-    }
     // The function reads from this address and accepts only content hosts on its own
     // allowlist, by exact host match: a change of this node's public host reaches that
     // allowlist first, or sends are accepted and the conversions fail in the function.
     let own = config.node.own_url();
+    let denylist_urls = config.content.denylist_urls()?;
+    if !denylist.has_remote_sources(&denylist_urls) {
+        tracing::warn!(
+            "asset-bundle sends deferred until all configured remote denylists are available"
+        );
+    }
     let worker = Arc::new(Worker {
         pool: pool.clone(),
         invoker,
         cdn,
+        published,
         content_url: format!("{own}/content"),
         worlds_url: format!("{own}/worlds-content-server"),
         names,
         denylist,
-        wake: Notify::new(),
+        denylist_urls,
+        wake: Arc::new(Notify::new()),
         send_gap: SEND_GAP,
         verify_gap: VERIFY_GAP,
         pause: Mutex::new(Pause::default()),
@@ -422,6 +425,8 @@ struct Worker {
     invoker: lambda::Invoker,
     /// The CDN a conversion's result is read from.
     cdn: cdn::Cdn,
+    /// `ASSET_BUNDLES_DIR`'s publications, where a finished conversion is published.
+    published: Option<PublishedStore>,
     /// The content address the function receives for a Genesis scene, a wearable or an emote.
     content_url: String,
     /// The content address the function receives for a world scene.
@@ -430,8 +435,10 @@ struct Worker {
     names: Arc<NameDenyList>,
     /// The content denylist the node's routes consult, remote lists included.
     denylist: Arc<Denylist>,
-    /// Set by the listener: a deployment or a world change committed.
-    wake: Notify,
+    /// A failed first fetch delays sending until a later refresh loads that source.
+    denylist_urls: Vec<String>,
+    /// The shared `job-wakes` session signals a deployment, world change or catch-up.
+    wake: Arc<Notify>,
     /// The least time between two sends.
     send_gap: Duration,
     /// The least time between two rows' verification checks.
@@ -447,6 +454,20 @@ struct Pause {
     /// The last pause's length; zero after a send succeeded.
     delay: Duration,
     last_send: Option<Instant>,
+    last_denylist_warning: Option<Instant>,
+}
+
+impl Pause {
+    fn should_warn_missing_denylist(&mut self, now: Instant) -> bool {
+        if self
+            .last_denylist_warning
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(300))
+        {
+            return false;
+        }
+        self.last_denylist_warning = Some(now);
+        true
+    }
 }
 
 struct Claimed {
@@ -458,27 +479,56 @@ struct Claimed {
     sends: i32,
 }
 
+/// Whether this tick needs to check the CDN verification queue.
+#[derive(Debug, Eq, PartialEq)]
+enum VerifyPass {
+    Run,
+    Skip,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ReconcilePass {
+    CatchUp,
+    Early,
+}
+
+/// A deployment stream or a full queue can request early passes indefinitely.
+/// Only a catch-up may move the sweep deadline, including on sweep failure.
+#[derive(Default)]
+struct ReconcileSchedule {
+    next_sweep: Option<Instant>,
+    next_early: Option<Instant>,
+}
+
+impl ReconcileSchedule {
+    fn start(&mut self, now: Instant, woken: bool) -> Option<ReconcilePass> {
+        let pass = if self.next_sweep.is_none_or(|at| now >= at) {
+            self.next_sweep = Some(now + RECONCILE_EVERY);
+            ReconcilePass::CatchUp
+        } else if woken && self.next_early.is_none_or(|at| now >= at) {
+            ReconcilePass::Early
+        } else {
+            return None;
+        };
+        self.next_early = Some(now + MIN_GAP);
+        Some(pass)
+    }
+}
+
 impl Worker {
     fn spawn(self: Arc<Self>, jobs: &Jobs) {
+        if jobs.fleet_jobs() {
+            observe_deployments(jobs, self.wake.clone());
+        }
         jobs.spawn_leased(JOB, move |ctx| {
             let this = self.clone();
             async move { this.run(&ctx).await }
         });
     }
 
-    /// The job body: the listener beside the work loop. Both stop with the
-    /// lease; the gauges, which only the holder reports, are left at zero.
+    /// Only the lease holder runs the work loop and publishes gauges.
     async fn run(&self, ctx: &JobContext) -> anyhow::Result<()> {
-        let result = tokio::select! {
-            _ = async {
-                if listens(&self.pool) {
-                    listen(&self.pool, &self.wake).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => Ok(()),
-            result = self.work(ctx) => result,
-        };
+        let result = self.work(ctx).await;
         OPEN.handle([]).set(0.0);
         AWAITING.handle([]).set(0.0);
         OLDEST_OPEN_AGE.handle([]).set(0.0);
@@ -489,7 +539,7 @@ impl Worker {
     async fn work(&self, ctx: &JobContext) -> anyhow::Result<()> {
         let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last_reconcile: Option<Instant> = None;
+        let mut schedule = ReconcileSchedule::default();
         let mut woken = true;
         loop {
             let ticked = tokio::select! {
@@ -500,12 +550,8 @@ impl Worker {
                     false
                 }
             };
-            let catch_up = last_reconcile.is_none_or(|at| at.elapsed() >= RECONCILE_EVERY);
-            let due =
-                catch_up || (woken && last_reconcile.is_none_or(|at| at.elapsed() >= MIN_GAP));
-            if due {
-                last_reconcile = Some(Instant::now());
-                if catch_up {
+            if let Some(pass) = schedule.start(Instant::now(), woken) {
+                if pass == ReconcilePass::CatchUp {
                     match sweep(&self.pool, SWEEP_LIMIT).await {
                         Ok(0) => {}
                         Ok(swept) => ctx.progress(format!("swept {swept}")),
@@ -529,18 +575,28 @@ impl Worker {
                 }
             }
             if ticked {
-                if let Err(e) = self.send_due(&ctx.cancel).await {
-                    tracing::error!(job = JOB, error = %e, "sending failed");
-                    ctx.error(format!("send: {e}"));
-                }
-                if let Err(e) = self.verify_due(&ctx.cancel).await {
-                    tracing::error!(job = JOB, error = %e, "verifying failed");
-                    ctx.error(format!("verify: {e}"));
-                }
-                if let Err(e) = self.record_open().await {
-                    tracing::warn!(job = JOB, error = %e, "the open rows were not counted");
-                }
+                self.tick(ctx).await;
             }
+        }
+    }
+
+    async fn tick(&self, ctx: &JobContext) {
+        let verification = match self.send_due(&ctx.cancel).await {
+            Ok(next) => next,
+            Err(e) => {
+                tracing::error!(job = JOB, error = %e, "sending failed");
+                ctx.error(format!("send: {e}"));
+                VerifyPass::Run
+            }
+        };
+        if verification == VerifyPass::Run
+            && let Err(e) = self.verify_due(&ctx.cancel).await
+        {
+            tracing::error!(job = JOB, error = %e, "verifying failed");
+            ctx.error(format!("verify: {e}"));
+        }
+        if let Err(e) = self.record_open().await {
+            tracing::warn!(job = JOB, error = %e, "the open rows were not counted");
         }
     }
 
@@ -551,17 +607,57 @@ impl Worker {
     /// all sending pauses ([`Worker::pause_sending`]). A send is bounded by the
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
-    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
+    ///
+    /// Skip verification only when a fresh read finds no due check and
+    /// sending cannot start. A pause or a send error still allows checks.
+    /// Recheck after sending because a deadline may pass during the work.
+    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<VerifyPass> {
         if self
             .pause
             .lock()
             .until
             .is_some_and(|until| until > Instant::now())
         {
-            return Ok(());
+            return Ok(VerifyPass::Run);
         }
-        for _ in 0..PASS_LIMIT {
-            if self.awaiting().await? >= MAX_AWAITING {
+        // Count the same rows as awaiting() while checking both queues in
+        // one statement on the first iteration. A later enqueue remains
+        // durable for the next tick. Only the claim below can authorize a send.
+        // Read the earliest deadline in index order. An existence check can
+        // scan converted history when many queued rows are waiting for retry.
+        let (awaiting, verify_due, due): (i64, bool, bool) = sqlx::query_as(
+            "SELECT count(*), COALESCE(bool_or(next_attempt_at <= $1), false), \
+                    COALESCE((SELECT next_attempt_at <= $1 FROM ops.abgen_conversion \
+                              WHERE status IN ('queued', 'sending') \
+                              ORDER BY next_attempt_at, entity_id LIMIT 1), false) \
+             FROM ops.abgen_conversion WHERE status = 'sent'",
+        )
+        .bind(now())
+        .fetch_one(&self.pool)
+        .await?;
+        let blocked = due
+            && awaiting < MAX_AWAITING
+            && !self.denylist.has_remote_sources(&self.denylist_urls);
+        if blocked
+            && self
+                .pause
+                .lock()
+                .should_warn_missing_denylist(Instant::now())
+        {
+            tracing::warn!(
+                job = JOB,
+                "due conversions are waiting for the first successful load of all configured remote denylists"
+            );
+        }
+        if !due || awaiting >= MAX_AWAITING || blocked {
+            return Ok(if verify_due {
+                VerifyPass::Run
+            } else {
+                VerifyPass::Skip
+            });
+        }
+        for index in 0..PASS_LIMIT {
+            if index > 0 && self.awaiting().await? >= MAX_AWAITING {
                 break;
             }
             self.wait_for_gap(cancel).await;
@@ -620,7 +716,7 @@ impl Worker {
             SENDS.handle([label]).increment(1);
             tracing::info!(job = JOB, entity_id = %row.entity_id, kind = %row.kind, attempts = row.attempts, state, "asset-bundle function invoked");
         }
-        Ok(())
+        Ok(VerifyPass::Run)
     }
 
     /// Waits out what is left of [`Worker::send_gap`] since the last send, or
@@ -917,7 +1013,7 @@ impl Worker {
             let over = now() >= sent_at + window;
             let given_up = now() >= sent_at + give_up;
             let (outcome, state, next, error) = match &seen {
-                Seen::Converted => ("converted", "converted", started, None),
+                Seen::Converted(_) => ("converted", "converted", started, None),
                 Seen::Failed if sends >= MAX_SENDS => (
                     "failed",
                     "failed",
@@ -977,6 +1073,10 @@ impl Worker {
                 tracing::warn!(job = JOB, %entity_id, sends, "discarded a stale verification: the row had changed");
                 continue;
             }
+            if let (Seen::Converted(manifests), Some(published)) = (seen, &self.published) {
+                let keys = manifests.into_iter().map(|(key, _)| key).collect();
+                self.spawn_publication(&entity_id, published.clone(), keys, cancel.clone());
+            }
             if outcome != "waiting" {
                 VERIFICATIONS.handle([outcome]).increment(1);
                 tracing::info!(job = JOB, %entity_id, sends, outcome, "asset-bundle conversion checked");
@@ -986,6 +1086,38 @@ impl Worker {
             }
         }
         Ok(())
+    }
+
+    /// Publishes a finished conversion's manifests and their files in a task of its
+    /// own, so a slow CDN does not hold the verification pass; it ends with the lease.
+    /// The entity is published only while held when its turn comes: not on the
+    /// content denylist the node's routes consult and held by the `/ab-cdn` rule
+    /// (`explore::api::ab_cdn::entity_held`), since the send-time check
+    /// ([`Worker::held`]) may be hours old; both are asked again right before
+    /// each manifest's write, and the denylist around each file's publication.
+    fn spawn_publication(
+        &self,
+        entity_id: &str,
+        published: PublishedStore,
+        keys: Vec<String>,
+        cancel: CancellationToken,
+    ) {
+        let cdn = self.cdn.clone();
+        let (pool, denylist) = (self.pool.clone(), self.denylist.clone());
+        let entity = entity_id.to_string();
+        let manifests = crate::explore::publication::manifests::PgManifests::new(pool.clone());
+        tokio::spawn(async move {
+            let held = || async {
+                if denylist.contains(&entity) {
+                    return Ok(false);
+                }
+                Ok(crate::explore::api::ab_cdn::entity_held(&pool, &entity).await?)
+            };
+            tokio::select! {
+                _ = cancel.cancelled() => {}
+                () = cdn.publish(&published, &manifests, &entity, keys, held, |e| denylist.contains(e)) => {}
+            }
+        });
     }
 
     /// Writes a verification's outcome on a `sent` row that still has `sends`
@@ -1049,15 +1181,13 @@ pub(crate) struct Counts {
     pub failed: i64,
 }
 
-/// One statement, four counts, each over a partial index of its own states.
+/// The open count and oldest age share one scan of the open rows.
 pub(crate) async fn counts(pool: &PgPool) -> sqlx::Result<Counts> {
     let (open, oldest, awaiting, failed): (i64, Option<i64>, i64, i64) = sqlx::query_as(
-        "SELECT \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
-           (SELECT EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint \
-              FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed')",
+        "SELECT count(*), EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint, \
+                (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
+                (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed') \
+         FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')",
     )
     .bind(now())
     .fetch_one(pool)
@@ -1123,54 +1253,11 @@ fn status_router_for(enabled: bool, pool: PgPool) -> axum::Router {
     )
 }
 
-/// Whether the pool can spare a connection for the subscription, which holds one for the
-/// lease: not a single-connection pool, as `serve_authority` guards its own. The guard
-/// counts only this subscription. Each listener of the process holds one connection, so
-/// on a pool of two with `serve_authority`'s listener also running none is left for queries;
-/// the guard only keeps this job from taking the last connection, and the pool is sized
-/// above the number of listeners.
-fn listens(pool: &PgPool) -> bool {
-    pool.options().get_max_connections() >= 2
-}
-
-/// Wakes `wake` at each subscription and at each notice on [`CHANNELS`] that
-/// can mean a new local entity: a deployment of a scene, a wearable or an emote
-/// (`<entity type>:<entity id>`) or a world change (`world:<name>`).
-/// PostgreSQL keeps nothing for a session that is away, so the periodic
-/// reconcile is the source of truth. The subscription holds one connection of
-/// `pool`; a session that ended is subscribed again.
-async fn listen(pool: &PgPool, wake: &Notify) {
-    loop {
-        let ended: sqlx::Result<()> = async {
-            let mut listener = PgListener::connect_with(pool).await?;
-            listener.listen_all(CHANNELS).await?;
-            wake.notify_one();
-            loop {
-                match tokio::time::timeout(LISTENER_IDLE, listener.try_recv()).await {
-                    Ok(message) => {
-                        let Some(message) = message? else {
-                            return Ok(());
-                        };
-                        if wakes(message.payload()) {
-                            wake.notify_one();
-                        }
-                    }
-                    Err(_) => {
-                        let ping = sqlx::query("SELECT 1").execute(&mut listener);
-                        let ping = tokio::time::timeout(Duration::from_secs(10), ping);
-                        ping.await.map_err(|_| sqlx::Error::PoolTimedOut)??;
-                    }
-                }
-            }
-        }
-        .await;
-        tracing::warn!(
-            job = JOB,
-            ?ended,
-            "conversion listener disconnected; it subscribes again"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+fn observe_deployments(jobs: &Jobs, wake: Arc<Notify>) {
+    jobs.on_channel_hints(JOB, wakes, move |_| {
+        wake.notify_one();
+        std::future::ready(())
+    });
 }
 
 /// Whether a notice's payload can name a new local entity.

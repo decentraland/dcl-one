@@ -1,5 +1,6 @@
 use super::*;
 use crate::dto::{ScreenRect, User};
+use crate::storage::Storage;
 use std::sync::Arc;
 
 async fn state(pool: sqlx::PgPool) -> (SharedState, std::path::PathBuf) {
@@ -145,6 +146,57 @@ async fn upload_requires_metadata_address_to_be_the_signer_in_any_case() {
     .await
     .unwrap_err();
     assert!(matches!(error, ApiError::Internal(_)), "{error:?}");
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn publishing_an_upload_signals_photo_goals_without_sending_photo_data() {
+    check_upload_hint(false).await;
+}
+
+#[tokio::test]
+async fn a_trial_upload_with_inline_receipt_skips_the_photo_goal_hint() {
+    check_upload_hint(true).await;
+}
+
+async fn check_upload_hint(inline_receipt: bool) {
+    let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let (mut state, dir) = state(pool).await;
+    if inline_receipt {
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .db
+            .attach_photo_receipt(|_, _, _, _, _| Box::pin(async { Ok(()) }));
+    }
+    let address = "0x0000000000000000000000000000000000000001";
+    let response = finalize_upload(
+        &state,
+        address,
+        png(),
+        Some("image/png".into()),
+        Some("shot.png"),
+        metadata(address, None),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let topic = crate::shared::notifications::wake::PHOTO_GOALS;
+    if inline_receipt {
+        crate::jobs::assert_no_hint(state.db.pool(), &mut listener, topic).await;
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while listener.recv().await.unwrap().payload() != topic {}
+        })
+        .await
+        .unwrap();
+    }
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }
 

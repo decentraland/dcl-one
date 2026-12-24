@@ -1,0 +1,119 @@
+/* The Shop's Rankings (ShopRankings). The page's column and title are My Favorites'; the rest is the shared parts. */
+@layer dcl.components {
+  .root {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-24);
+    width: 100%;
+    max-width: 1760px;
+    margin: 0 auto;
+    padding: 28px var(--shop-gutter, var(--dcl-space-24)) var(--dcl-space-48);
+    color: var(--dcl-text-primary);
+  }
+
+  .head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+  }
+
+  .title {
+    margin: 0;
+    font-size: var(--dcl-font-size-heading-1);
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  .note {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary);
+  }
+
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    min-width: 0;
+  }
+
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--dcl-space-12);
+  }
+
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--dcl-space-8);
+  }
+
+  .column {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+  }
+
+  .info {
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: help;
+  }
+
+  .who {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-12);
+    min-width: 0;
+  }
+
+  .words {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .name,
+  .link {
+    color: inherit;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .name {
+    font-weight: 600;
+  }
+
+  .name:hover,
+  .link:hover {
+    text-decoration: underline;
+  }
+
+  .by,
+  .detail {
+    color: var(--dcl-text-secondary);
+  }
+
+  .detail > span {
+    white-space: nowrap;
+  }
+
+  @media (max-width: 767px) {
+    .root {
+      gap: var(--dcl-space-16);
+      padding-top: var(--dcl-space-16);
+    }
+
+    .title {
+      font-size: var(--dcl-font-size-heading-2);
+    }
+  }
+}

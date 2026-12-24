@@ -3,7 +3,7 @@
 //! without a render, and what becomes of an avatar the renderer refused or
 //! crashed on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use bytes::Bytes;
@@ -23,6 +23,7 @@ use crate::profile_images::render::Run;
 pub(crate) struct Stub {
     pub(crate) runs: Mutex<Vec<Vec<String>>>,
     gate: Option<Semaphore>,
+    idled: AtomicBool,
     /// Avatars the renderer refuses (it exits 3 and writes nothing).
     pub(crate) refused: Mutex<HashSet<String>>,
     /// Avatars the renderer dies on.
@@ -56,6 +57,10 @@ impl Stub {
 }
 
 impl Draw for Stub {
+    fn idle(&self) {
+        self.idled.store(true, Ordering::Relaxed);
+    }
+
     fn draw(&self, entries: Vec<Entry>) -> BoxFuture<'_, Run> {
         Box::pin(async move {
             self.runs
@@ -140,13 +145,18 @@ impl Drop for Fixture {
 /// store of its own and a worker over `stub` that takes at most `batch`
 /// avatars to a run.
 pub(crate) async fn fixture(stub: Stub, batch: usize) -> Option<Fixture> {
+    fixture_with(stub, batch, None).await
+}
+
+/// [`fixture`], the worker leaving what `peers` hold to an origin.
+async fn fixture_with(stub: Stub, batch: usize, peers: Option<Peers>) -> Option<Fixture> {
     let pool = crate::db::scratch::isolated_pool(8).await?;
     jobs::worker_seen(&pool).await.unwrap();
     let dir = std::env::temp_dir().join(format!("cpi-worker-{}", uuid::Uuid::new_v4().simple()));
     let storage = Arc::new(Storage::from_config(&dir).await.unwrap());
     let cache = ImageCache::new(pool.clone(), storage.clone(), 0, None);
     let stub = Arc::new(stub);
-    let worker = Arc::new(Worker::new(
+    let mut worker = Worker::new(
         pool.clone(),
         storage.clone(),
         cache.clone(),
@@ -154,11 +164,15 @@ pub(crate) async fn fixture(stub: Stub, batch: usize) -> Option<Fixture> {
         WorkerSettings {
             batch,
             poll: Duration::from_millis(100),
-            max_attempts: 3,
+            max_attempts: WorkerSettings::MAX_ATTEMPTS,
             stop_grace: Duration::from_millis(200),
             fault_pause: Duration::from_millis(800),
         },
-    ));
+    );
+    if let Some(peers) = peers {
+        worker = worker.with_peers(peers);
+    }
+    let worker = Arc::new(worker);
     Some(Fixture {
         pool,
         worker,
@@ -319,6 +333,32 @@ async fn one_run_at_a_time_takes_a_reader_alone_then_full_batches() {
             .await
             .unwrap();
     assert_eq!(done, 10);
+}
+
+#[tokio::test]
+async fn the_worker_releases_the_renderer_only_after_the_backlog_drains() {
+    let Some(f) = fixture(Stub::held(), 1).await else {
+        return;
+    };
+    deploy(&f.pool, &entity("p"), Some(&avatar()), 0).await;
+    deploy(&f.pool, &entity("bare"), None, 1).await;
+    deploy(&f.pool, &entity("p"), Some(&avatar()), 2).await;
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(f.worker.clone().run(cancel.clone()));
+    for n in 1..=2 {
+        started(&f.stub, n).await;
+        assert!(!f.stub.idled.load(Ordering::Relaxed));
+        f.stub.release(1);
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !f.stub.idled.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the worker released the renderer before its next poll");
+    cancel.cancel();
+    running.await.unwrap();
 }
 
 #[tokio::test]
@@ -507,6 +547,14 @@ async fn a_retry_is_claimed_before_new_work() {
     for at in 10..14 {
         deploy(&f.pool, &entity("p"), Some(&avatar()), at).await;
     }
+    let backfill = entity("b");
+    deploy(&f.pool, &backfill, Some(&avatar()), 20).await;
+    sqlx::query("UPDATE social.profile_image_jobs SET priority = $2 WHERE entity_id = $1")
+        .bind(&backfill)
+        .bind(jobs::PRIORITY_BACKFILL)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     // As after a shared run that wrote nothing for it.
     sqlx::query("UPDATE social.profile_image_jobs SET alone = true WHERE entity_id = $1")
         .bind(&retry)
@@ -517,11 +565,13 @@ async fn a_retry_is_claimed_before_new_work() {
     let mut runs = JoinSet::new();
     f.worker.fill(&mut runs).await.unwrap();
     started(&f.stub, 1).await;
+    assert!(f.stub.idled.load(Ordering::Relaxed));
     assert_eq!(
         *f.stub.runs.lock(),
         vec![vec![retry]],
         "older than every new job, and first"
     );
+    assert_eq!(status(&f.pool, &backfill).await, "queued");
     f.stub.release(1);
     while runs.join_next().await.is_some() {}
 }
@@ -611,6 +661,214 @@ async fn what_needs_no_render_is_closed_without_one() {
         f.cache.get(&stored, ImageKind::Face).await.unwrap(),
         "from the origin"
     );
+}
+
+/// A synced profile's entity id and entity file: the id is the file's CIDv1,
+/// as a source's answer has to show.
+fn synced() -> (String, String) {
+    let file = format!(
+        r#"{{"type":"profile","nonce":"{}"}}"#,
+        uuid::Uuid::new_v4().simple()
+    );
+    (crate::auth::hash_bytes_v1(file.as_bytes()), file)
+}
+
+/// What a peer content server on loopback answers; 404 for any other entity.
+#[derive(Default)]
+struct Holds {
+    /// Entity id to entity file, answered 200.
+    files: HashMap<String, String>,
+    /// Of `files`, the ones answered through a redirect to the file.
+    moved: Vec<String>,
+    /// Answered 200 with a page that is not their file.
+    lies: Vec<String>,
+    /// Answered 503.
+    down: Vec<String>,
+    /// Every entity asked for, in order.
+    asked: Mutex<Vec<String>>,
+}
+
+async fn peer(holds: std::sync::Arc<Holds>) -> String {
+    use axum::extract::Path;
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let files = holds.clone();
+    let app = axum::Router::new()
+        .route(
+            "/content/contents/{entity}",
+            axum::routing::get(move |Path(entity): Path<String>| {
+                holds.asked.lock().push(entity.clone());
+                let resp = if holds.moved.contains(&entity) {
+                    let to = format!("/content/files/{entity}");
+                    (StatusCode::FOUND, [(header::LOCATION, to)]).into_response()
+                } else if let Some(file) = holds.files.get(&entity) {
+                    (StatusCode::OK, file.clone()).into_response()
+                } else if holds.lies.contains(&entity) {
+                    (StatusCode::OK, "<html>a page for every path</html>").into_response()
+                } else if holds.down.contains(&entity) {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+                async move { resp }
+            }),
+        )
+        .route(
+            "/content/files/{entity}",
+            axum::routing::get(move |Path(entity): Path<String>| {
+                let resp = match files.files.get(&entity) {
+                    Some(file) => (StatusCode::OK, file.clone()).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                };
+                async move { resp }
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}/content")
+}
+
+#[tokio::test]
+async fn a_profile_the_claim_had_no_time_to_ask_about_goes_back_uncounted() {
+    // A source that takes connections and never answers: each question waits
+    // out the request limit (1 s in tests), so the claim's 2.5 s wait fits two
+    // waves of four, and the rest of a batch of sixteen is not asked.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            open.push(socket);
+        }
+    });
+    let sources = vec![format!("http://{addr}/content")];
+    let http = crate::content::sync::sources_http_client(&sources).unwrap();
+    let Some(f) = fixture_with(Stub::default(), 16, Some(Peers::new(http, sources))).await else {
+        return;
+    };
+    let ids: Vec<String> = (0..16).map(|_| entity("n")).collect();
+    for (at, id) in (1..).zip(&ids) {
+        deploy(&f.pool, id, Some(&avatar()), at).await;
+    }
+    let mut runs = JoinSet::new();
+    f.worker.fill(&mut runs).await.unwrap();
+    while runs.join_next().await.is_some() {}
+    let (mut unsure, mut unasked) = (0, 0);
+    for id in &ids {
+        let (state, attempts, alone, error) = job(&f.pool, id).await;
+        let error = error.unwrap();
+        assert_eq!((state.as_str(), attempts), ("queued", 0), "{error}");
+        if error.contains("not asked before the claim's wait ran out") {
+            // Uncounted and not alone: nothing failed.
+            assert!(!alone);
+            unasked += 1;
+        } else {
+            assert!(alone && error.contains("no answer in 1000 ms"), "{error}");
+            unsure += 1;
+        }
+    }
+    assert!(
+        unsure >= 4 && unasked >= 4,
+        "{unsure} unsure, {unasked} not asked"
+    );
+    assert!(f.stub.runs.lock().is_empty());
+}
+
+#[tokio::test]
+async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
+    let ((first, first_file), (moved, moved_file)) = (synced(), synced());
+    let ((second, second_file), (reused, reused_file)) = (synced(), synced());
+    let (here, partly, fooled, unsure) = (entity("h"), entity("p"), entity("f"), entity("u"));
+    // The first source redirects `moved` to its file and does not answer for
+    // `second`, which the second holds, nor for `partly`, which the second
+    // does not hold. For `fooled` it answers 200 with a page that is not the
+    // entity's file. Neither answers for `unsure`.
+    let holds = [
+        std::sync::Arc::new(Holds {
+            files: HashMap::from([
+                (first.clone(), first_file),
+                (moved.clone(), moved_file),
+                (reused.clone(), reused_file),
+            ]),
+            moved: vec![moved.clone()],
+            lies: vec![fooled.clone()],
+            down: vec![second.clone(), partly.clone(), unsure.clone()],
+            ..Holds::default()
+        }),
+        std::sync::Arc::new(Holds {
+            files: HashMap::from([(second.clone(), second_file)]),
+            down: vec![unsure.clone()],
+            ..Holds::default()
+        }),
+    ];
+    let sources = vec![peer(holds[0].clone()).await, peer(holds[1].clone()).await];
+    let asked = |entity: &str| -> usize {
+        holds
+            .iter()
+            .map(|h| h.asked.lock().iter().filter(|e| *e == entity).count())
+            .sum()
+    };
+    // The sync client, as the worker's: it trusts these loopback sources.
+    let http = crate::content::sync::sources_http_client(&sources).unwrap();
+    let peers = Peers::new(http, sources);
+    let Some(f) = fixture_with(Stub::default(), 8, Some(peers)).await else {
+        return;
+    };
+    let shared = avatar();
+    deploy(&f.pool, &first, Some(&avatar()), 1).await;
+    deploy(&f.pool, &moved, Some(&avatar()), 2).await;
+    deploy(&f.pool, &second, Some(&avatar()), 3).await;
+    deploy(&f.pool, &unsure, Some(&avatar()), 4).await;
+    // Deployed here: the second source's 404 is enough while the first does
+    // not answer, or answers without the entity's file.
+    deploy(&f.pool, &partly, Some(&avatar()), 5).await;
+    deploy(&f.pool, &fooled, Some(&avatar()), 6).await;
+    // Deployed here, and drawn with the avatar a profile the origin draws
+    // wears as well.
+    deploy(&f.pool, &here, Some(&shared), 7).await;
+    drain(&f).await;
+    deploy(&f.pool, &reused, Some(&shared), 8).await;
+    // A reader's job too.
+    ask(&f.pool, &reused).await;
+    drain(&f).await;
+
+    let rendered: HashSet<String> = f.stub.runs.lock().iter().flatten().cloned().collect();
+    assert_eq!(
+        rendered,
+        HashSet::from([here.clone(), partly.clone(), fooled.clone()])
+    );
+    for drawn in [&here, &partly, &fooled] {
+        assert_eq!(status(&f.pool, drawn).await, "done");
+    }
+    for held in [&first, &moved, &second, &reused] {
+        assert_eq!(status(&f.pool, held).await, "skipped");
+        assert!(f.cache.get(held, ImageKind::Face).await.is_none());
+    }
+    // No source answered: back uncounted, as after a failed download, and
+    // not due at once.
+    let (state, attempts, alone, error) = job(&f.pool, &unsure).await;
+    assert_eq!((state.as_str(), attempts, alone), ("queued", 0, true));
+    assert!(error.unwrap().contains("503"));
+
+    // A reader's request reopens a job left to the origin; the worker closes
+    // it again without asking any source.
+    let before = asked(&first);
+    ask(&f.pool, &first).await;
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &first).await, "skipped");
+    assert_eq!(asked(&first), before);
+
+    // One drawn here, asked for again, closes on its stored pictures with no
+    // question to the sources.
+    let before = asked(&here);
+    ask(&f.pool, &here).await;
+    assert_eq!(status(&f.pool, &here).await, "queued");
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &here).await, "skipped");
+    assert_eq!(asked(&here), before);
 }
 
 #[tokio::test]
@@ -932,6 +1190,170 @@ async fn reports(health: &Health, wanted: Readiness) {
             health.readiness()
         )
     });
+}
+
+#[tokio::test]
+async fn a_lagging_picture_delays_only_its_job_without_spending_attempts() {
+    let Some(mut f) = fixture(Stub::default(), 2).await else {
+        return;
+    };
+    let mirror = Storage::from_config(&f.dir.join("mirror")).await.unwrap();
+    let layout = crate::storage::StorageLayout::legacy(&f.dir)
+        .with_read_views(vec![mirror.root().to_owned()], vec![], vec![])
+        .unwrap();
+    let storage = Arc::new(Storage::open_layout(layout, true).await.unwrap());
+    f.worker = Arc::new(Worker::new(
+        f.pool.clone(),
+        storage.clone(),
+        ImageCache::new(f.pool.clone(), storage, 0, None),
+        f.stub.clone(),
+        f.worker.settings.clone(),
+    ));
+    assert!(f.worker.storage_available().await);
+
+    // The second picture of one avatar has yet to reach the mirror.
+    let (late, ready) = (entity("late"), entity("ready"));
+    let (a, b) = (avatar(), avatar());
+    deploy(&f.pool, &late, Some(&a), 2).await;
+    deploy(&f.pool, &ready, Some(&b), 1).await;
+    let picture = |kind: &str, look: &Value| Bytes::from(format!("{kind} {}", avatar_hash(look)));
+    for data in [
+        picture("body", &a),
+        picture("body", &b),
+        picture("face", &b),
+    ] {
+        mirror
+            .store(&crate::auth::hash::hash_bytes_v1(&data), data)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE social.profile_image_jobs SET attempts = $2 WHERE entity_id = $1")
+        .bind(&late)
+        .bind(WorkerSettings::MAX_ATTEMPTS - 1)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let mut runs = JoinSet::new();
+    f.worker.fill(&mut runs).await.unwrap();
+    assert_eq!(runs.join_next().await.unwrap().unwrap(), None);
+    assert_eq!(f.worker.health().readiness(), Readiness::Ready);
+    assert_eq!(status(&f.pool, &ready).await, "done");
+    let (state, attempts, alone, _) = job(&f.pool, &late).await;
+    assert_eq!(
+        (state.as_str(), attempts, alone),
+        ("queued", WorkerSettings::MAX_ATTEMPTS - 1, false)
+    );
+    assert!(!f.cache.holds(&late, ImageKind::Body).await);
+    assert!(!f.cache.holds(&late, ImageKind::Face).await);
+    f.worker.fill(&mut runs).await.unwrap();
+    assert!(runs.is_empty(), "the retry waits for the mirror");
+
+    let face = picture("face", &a);
+    let cid = crate::auth::hash::hash_bytes_v1(&face);
+    mirror.store(&cid, face.clone()).await.unwrap();
+    due_now(&f.pool, &late).await;
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &late).await, "done");
+
+    // A reused picture goes through the same publication check before a draw.
+    mirror.delete(&cid).await.unwrap();
+    let again = entity("same avatar");
+    deploy(&f.pool, &again, Some(&a), 3).await;
+    f.worker.fill(&mut runs).await.unwrap();
+    assert_eq!(runs.join_next().await.unwrap().unwrap(), None);
+    let (state, attempts, ..) = job(&f.pool, &again).await;
+    assert_eq!((state.as_str(), attempts), ("queued", 0));
+    mirror.store(&cid, face).await.unwrap();
+    due_now(&f.pool, &again).await;
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &again).await, "reused");
+    assert_eq!(f.stub.sizes(), vec![2, 1]);
+
+    // A permanently different copy must eventually exhaust the retry budget,
+    // even if its length matches the original.
+    let corrupt = entity("corrupt mirror");
+    let mut wrong = picture("face", &a).to_vec();
+    wrong[0] ^= 1;
+    std::fs::write(
+        crate::storage::resolve_file_path(mirror.root(), &cid).unwrap(),
+        wrong,
+    )
+    .unwrap();
+    deploy(&f.pool, &corrupt, Some(&a), 4).await;
+    sqlx::query("UPDATE social.profile_image_jobs SET attempts = $2 WHERE entity_id = $1")
+        .bind(&corrupt)
+        .bind(WorkerSettings::MAX_ATTEMPTS - 1)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    drain(&f).await;
+    let (state, attempts, ..) = job(&f.pool, &corrupt).await;
+    assert_eq!(
+        (state.as_str(), attempts),
+        ("failed", WorkerSettings::MAX_ATTEMPTS)
+    );
+}
+
+#[tokio::test]
+async fn storage_outages_pause_claims_and_return_unfinished_work_uncounted() {
+    let Some(f) = fixture(Stub::held(), 1).await else {
+        return;
+    };
+    // Reopen the fixture's provisioned directories with fleet guards enabled.
+    let layout = crate::storage::StorageLayout::legacy(&f.dir);
+    let storage = Arc::new(Storage::open_layout(layout, true).await.unwrap());
+    let cache = ImageCache::new(f.pool.clone(), storage.clone(), 0, None);
+    let worker = Arc::new(Worker::new(
+        f.pool.clone(),
+        storage,
+        cache,
+        f.stub.clone(),
+        f.worker.settings.clone(),
+    ));
+    let id = entity("waiting");
+    deploy(&f.pool, &id, Some(&avatar()), 1).await;
+    let tree = f.dir.join("item-files");
+    std::fs::remove_dir(&tree).unwrap();
+    let health = worker.health();
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(worker.run(cancel.clone()));
+    reports(&health, Readiness::StorageUnavailable).await;
+    assert_eq!(job(&f.pool, &id).await.1, 0);
+    assert!(f.stub.sizes().is_empty());
+
+    // Lose a tree again while the renderer has the job. Its failed write
+    // must leave the job immediately available to another worker.
+    std::fs::create_dir(&tree).unwrap();
+    started(&f.stub, 1).await;
+    assert_eq!(health.readiness(), Readiness::Ready);
+    std::fs::remove_dir(&tree).unwrap();
+    reports(&health, Readiness::StorageUnavailable).await;
+    f.stub.release(1);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&f.pool, &id).await != "queued" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("unfinished job returned");
+    let (_, attempts, alone, error) = job(&f.pool, &id).await;
+    assert_eq!(attempts, 0);
+    assert!(!alone);
+    assert_eq!(error.as_deref(), Some("blob storage unavailable"));
+
+    std::fs::create_dir(&tree).unwrap();
+    f.stub.release(1);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&f.pool, &id).await != "done" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("job completed after recovery");
+    assert_eq!(job(&f.pool, &id).await.1, 1);
+    assert_eq!(health.readiness(), Readiness::Ready);
+    cancel.cancel();
+    running.await.unwrap();
 }
 
 #[tokio::test]

@@ -864,6 +864,7 @@ pub async fn create_entity(
     if let Err(retry_after) = state.deploy_burst.try_consume(&client_ip) {
         return Ok(quota_exceeded_response(retry_after));
     }
+    state.sync.refresh().await;
     if !state.sync.takes_some_deploys() {
         return Ok(writes::bootstrapping_response());
     }
@@ -1197,6 +1198,7 @@ async fn deploy_regular(
             tracing::warn!(entity_id = %entity_id, error = %e, "POST /entities - replay lookup failed");
         }
     }
+    state.sync.refresh().await;
     if !state.sync.takes_deploys() {
         let Some(entity_type) = entity_type_of(entity.as_ref()) else {
             return Ok(Answer::Decided(deployment_failure_response(
@@ -1265,6 +1267,7 @@ async fn partial_batch(
     fields: BTreeMap<String, String>,
     files: Vec<(String, Upload)>,
 ) -> AppResult<Response> {
+    state.sync.refresh().await;
     if !state.sync.takes_deploys_of("scene") {
         return Ok(writes::bootstrapping_response());
     }
@@ -1343,7 +1346,9 @@ mod tests {
             format!("2-{}", uuid::Uuid::new_v4().simple()),
             "operator-files".to_string(),
         ] {
-            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::create_dir_all(root.join(&name)).unwrap();
+            // Each has an unlocked owner file; only the spool-named ones are a dead process's.
+            std::fs::write(root.join(name).join(".owner"), b"").unwrap();
         }
         let recorder = crate::series::test_support::recorder();
         let _metrics = dcl_metrics::set_default_local_recorder(&recorder);

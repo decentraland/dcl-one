@@ -1,6 +1,7 @@
 import { encodeFunctionData } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
+import { deployedOffChainMarketplaces, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { COLLECTION_ABI, MANA_ABI } from "./auth-relay-abis";
 import { AMOY, POLYGON } from "./auth-relay-contracts";
 import { ContractLookupUnavailable, RefusedDecentralandCall, routeTransaction } from "./auth-request-route";
@@ -77,6 +78,21 @@ describe("routeTransaction relays the Explorer's tips and gifts", () => {
     expect(await routeTransaction([{ to: ELSEWHERE, data: tip, chainId: "0x1" }], context()), "its chain is the wallet's").toEqual({
       kind: "wallet",
     });
+  });
+});
+
+describe("routeTransaction never relays a trade's cancellation", () => {
+  // Transactions only (`eth_sendTransaction`): a cancellation asked for in-world is never signed by the in-app account here.
+  const cancel = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[]] });
+
+  it("hands it to the wallet when it names a marketplace, which an email or social account refuses to send", async () => {
+    for (const marketplace of deployedOffChainMarketplaces(POLYGON)) {
+      expect(await routeTransaction([{ to: marketplace.address, data: cancel }], context())).toEqual({ kind: "wallet" });
+    }
+  });
+
+  it("refuses it under the address of a contract the page relays for", async () => {
+    for (const to of [POLYGON_MANA, COLLECTION]) expect((await refusal([{ to, data: cancel }])).kind).toBe("malformed_transaction");
   });
 });
 

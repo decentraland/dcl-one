@@ -68,8 +68,7 @@ pub mod sync_deployer;
 pub mod write_deployer;
 
 // The local write path: the multipart deploy, the LAND publish rules and the
-// unpublish, the operator's durable denylist and the CONTENT_WRITES_ENABLED gate;
-// the upstream forwarding of local deploys (CONTENT_FORWARD_UPSTREAM_URL).
+// unpublish, the durable denylist and the CONTENT_WRITES_ENABLED gate.
 pub mod create_entity;
 pub mod denylist;
 pub mod failed_deployments_store;
@@ -351,7 +350,7 @@ impl Settings {
             // maximum-size upload where the configured value does.
             max_concurrent_uploads_per_source: u32::try_from(fleet_share::share_among(
                 u64::from(config.content.max_concurrent_uploads_per_source),
-                config.node.fleet_api_processes,
+                config.node.fleet.api_processes,
             ))
             .unwrap_or(config.content.max_concurrent_uploads_per_source),
             max_in_flight_upload_bytes_per_source: fleet_share::share_among_at_least(
@@ -359,7 +358,7 @@ impl Settings {
                     .content
                     .max_in_flight_upload_bytes_per_source
                     .unwrap_or(config.content.max_upload_total_size as u64),
-                config.node.fleet_api_processes,
+                config.node.fleet.api_processes,
                 config.content.max_upload_total_size as u64,
             ),
             multipart_upload_timeout: Duration::from_millis(
@@ -476,7 +475,7 @@ pub struct SyncStatus {
     state: RwLock<SyncState>,
     frontier_ms: AtomicI64,
     heartbeat_ms: AtomicI64,
-    authority: AtomicBool,
+    follower: sync::status_mirror::Follower,
     unsynced_copy: AtomicBool,
     /// `SERVE_UNSYNCED_DEPLOY_TYPES`: what an unsynced copy still takes.
     copy_deploy_types: RwLock<Vec<String>>,
@@ -488,7 +487,7 @@ impl Default for SyncStatus {
             state: RwLock::new(SyncState::Bootstrapping),
             frontier_ms: AtomicI64::new(-1),
             heartbeat_ms: AtomicI64::new(-1),
-            authority: AtomicBool::new(false),
+            follower: Default::default(),
             unsynced_copy: AtomicBool::new(false),
             copy_deploy_types: RwLock::new(Vec::new()),
         }
@@ -499,11 +498,11 @@ impl SyncStatus {
     /// True while this process owns the state: it runs the sync orchestrator
     /// or serves unsynced. False: the state is mirrored from the database.
     pub fn is_authority(&self) -> bool {
-        self.authority.load(Ordering::Relaxed)
+        self.follower.is_authority()
     }
 
     pub fn set_authority(&self, authority: bool) {
-        self.authority.store(authority, Ordering::Relaxed);
+        self.follower.set_authority(authority);
     }
 
     pub fn state(&self) -> SyncState {
@@ -630,14 +629,10 @@ pub struct ContentState {
     /// scene is unpublished.
     pub deployments_cache: TtlMap<String, Bytes>,
     pub cache_epoch: operator_control::CacheEpoch,
-    /// The console's read-only toggle (process state, off at start): while
-    /// it or `READ_ONLY` ([`Settings::read_only`]) is set, `POST /entities`
-    /// and `DELETE /scenes/{coord}` answer the router's not-found.
-    pub read_only: AtomicBool,
-    /// The console's accepting-users toggle (process state, on at start):
-    /// `/about` reports `acceptingUsers` while the node is healthy and this
-    /// is set.
-    pub accepting_users: AtomicBool,
+    /// The console's switches as last read; `None` until a read succeeds.
+    switches: RwLock<Option<operator_control::Switches>>,
+    /// An older revision of them was read since, and logged.
+    switches_behind: AtomicBool,
     /// The write path; unattached (a node without it, the tests of the read
     /// routes) every write answers the `CONTENT_WRITES_ENABLED` 503.
     writes: OnceLock<Writes>,
@@ -667,9 +662,9 @@ pub struct ContentState {
     pub source_uploads: upload_admission::SourceUploads,
     /// The `/contents/{hash}` burst and quotas per client, this process's.
     pub content_get_limit: content_get_limit::ContentGetLimit,
-    /// The `/challenge` text: one bare UUID per process, as upstream's
-    /// peer cluster keeps it; the console's `challenge/refresh` replaces it.
-    challenge: RwLock<String>,
+    /// The `/challenge` text: one bare UUID per process, as upstream's peer
+    /// cluster keeps it, until the console's `challenge/refresh` stores one.
+    challenge: String,
     /// The worlds mount's sniffed Content-Type per (content key, ranged window): a sniff can read
     /// up to 10 MiB of a file, and content does not change under its key.
     pub(crate) worlds_sniffed: parking_lot::Mutex<hashlink::LruCache<(String, bool), &'static str>>,
@@ -680,6 +675,9 @@ pub struct ContentState {
     /// a range. Clients choose the ranges, so they are kept apart from [`Self::sniffed`].
     pub(crate) sniffed_ranges:
         parking_lot::Mutex<hashlink::LruCache<(String, u64, u64), &'static str>>,
+    /// The pins of the blob routes: the paths this process handed to the gateway
+    /// ([`get_content::hand_off`]) and the bodies it is streaming ([`get_content::blob_body`]).
+    pub handoff_pins: crate::storage::gc::handoff::HandoffPins,
 }
 
 /// See [`ContentState::attach_parcel_grid`].
@@ -694,6 +692,39 @@ pub(crate) const SNIFFED_ENTRIES: usize = 16_384;
 pub(crate) const SNIFFED_RANGES: usize = 4_096;
 
 impl ContentState {
+    /// Keep local denylist reads on every replica. Each configured operation
+    /// in the dispatcher takes its own lease and retains its own schedule.
+    pub fn spawn_maintenance(
+        self: &Arc<Self>,
+        jobs: &jobs::Jobs,
+        snapshots: Option<&Arc<snapshot_gen::SnapshotGenerator>>,
+        client: crate::http::Outbound,
+        denylist_urls: Vec<String>,
+        prune: history_prune::PruneOptions,
+    ) {
+        if !denylist_urls.is_empty() {
+            self.watch_remote_denylist(
+                jobs,
+                denylist_urls.clone(),
+                denylist::REMOTE_STORED_RELOAD_INTERVAL,
+            );
+        }
+        jobs.spawn_leased_group("content-maintenance", |group| {
+            if let Some(generator) = snapshots {
+                generator.register(group);
+            }
+            if !denylist_urls.is_empty() {
+                self.register_remote_denylist(
+                    group,
+                    client,
+                    denylist_urls,
+                    denylist::REMOTE_RELOAD_INTERVAL,
+                );
+            }
+            history_prune::register(group, self.pool.clone(), self.storage.clone(), prune);
+        });
+    }
+
     pub fn new(pool: PgPool, settings: Settings, storage: Arc<Storage>) -> Self {
         Self::with_sync(pool, settings, storage, Arc::new(SyncStatus::default()))
     }
@@ -751,8 +782,8 @@ impl ContentState {
                 DEPLOYMENTS_CACHE_TTL,
                 DEPLOYMENTS_CACHE_MAX_ENTRIES,
             ),
-            read_only: AtomicBool::new(false),
-            accepting_users: AtomicBool::new(true),
+            switches: RwLock::new(None),
+            switches_behind: AtomicBool::new(false),
             writes: OnceLock::new(),
             about_comms: OnceLock::new(),
             read_through: OnceLock::new(),
@@ -763,11 +794,12 @@ impl ContentState {
             deploy_quota,
             deploy_burst,
             source_uploads,
-            challenge: RwLock::new(challenge_text()),
+            challenge: challenge_text(),
             content_get_limit,
             worlds_sniffed: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_ENTRIES)),
             sniffed: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_ENTRIES)),
             sniffed_ranges: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_RANGES)),
+            handoff_pins: Default::default(),
         }
     }
 
@@ -779,35 +811,65 @@ impl ContentState {
             && !self.sync.is_unsynced_copy()
     }
 
+    /// Reads the console's switches. A failed read changes nothing.
+    pub async fn load_switches(&self) -> sqlx::Result<()> {
+        self.observe_switches(operator_control::read_switches(&self.pool).await?);
+        Ok(())
+    }
+
+    /// Follows switches read or just written, unless newer ones are held.
+    pub fn observe_switches(&self, read: operator_control::Switches) {
+        let mut held = self.switches.write();
+        let newer = held.as_ref().map(|held| held.revision);
+        if let Some(held) = newer.filter(|held| *held > read.revision) {
+            if !self.switches_behind.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    held,
+                    read = read.revision,
+                    "an older revision of the operator's switches was read and is ignored; after a database restore, restart this process"
+                );
+            }
+            return;
+        }
+        self.switches_behind.store(false, Ordering::Relaxed);
+        *held = Some(read);
+    }
+
+    pub fn switches_revision(&self) -> Option<i64> {
+        self.switches.read().as_ref().map(|held| held.revision)
+    }
+
+    fn switch<T>(&self, read: impl FnOnce(&operator_control::Switches) -> T) -> Option<T> {
+        self.switches.read().as_ref().map(read)
+    }
+
     pub fn challenge(&self) -> String {
-        self.challenge.read().clone()
+        self.switch(|held| held.challenge.clone())
+            .flatten()
+            .unwrap_or_else(|| self.challenge.clone())
     }
 
-    /// Replaces the `/challenge` text and answers the new one.
-    pub fn refresh_challenge(&self) -> String {
-        let text = challenge_text();
-        *self.challenge.write() = text.clone();
-        text
-    }
-
+    /// While on, `POST /entities` and `DELETE /scenes/{coord}` answer the
+    /// router's not-found. The console cannot lift `READ_ONLY`.
     pub fn is_read_only(&self) -> bool {
-        self.settings.read_only || self.read_only.load(Ordering::Relaxed)
+        self.settings.read_only || self.switch(|held| held.read_only).unwrap_or(false)
     }
 
-    /// Sets the console's toggle and answers the value now in force, which
-    /// `READ_ONLY` keeps on.
-    pub fn set_read_only(&self, read_only: bool) -> bool {
-        self.read_only.store(read_only, Ordering::Relaxed);
-        self.is_read_only()
-    }
-
+    /// Whether `/about` reports `acceptingUsers` while the node is healthy.
     pub fn is_accepting_users(&self) -> bool {
-        self.accepting_users.load(Ordering::Relaxed)
+        self.switch(|held| held.accepting_users).unwrap_or(true)
     }
 
-    pub fn set_accepting_users(&self, accepting: bool) -> bool {
-        self.accepting_users.store(accepting, Ordering::Relaxed);
-        accepting
+    /// The next switches, as an edit elsewhere would leave them.
+    #[cfg(test)]
+    pub(crate) fn set_read_only(&self, read_only: bool) -> bool {
+        self.observe_switches(operator_control::Switches {
+            read_only,
+            accepting_users: self.is_accepting_users(),
+            challenge: None,
+            revision: self.switches_revision().unwrap_or(0) + 1,
+        });
+        self.is_read_only()
     }
 
     /// Attaches the write path once; `false` if one was attached already.
@@ -859,12 +921,6 @@ impl ContentState {
     /// The deployer, only while writes are enabled.
     pub fn deployer(&self) -> Option<&Arc<write_deployer::WriteDeployer>> {
         self.writes.get().filter(|w| w.enabled).map(|w| &w.deployer)
-    }
-
-    /// The upstream forwarder (`CONTENT_FORWARD_UPSTREAM_URL`), writes enabled
-    /// or not: its worker drains what earlier deploys queued either way.
-    pub fn forwarder(&self) -> Option<&Arc<forward::Forwarder>> {
-        self.writes.get().and_then(|w| w.deployer.forwarder())
     }
 }
 

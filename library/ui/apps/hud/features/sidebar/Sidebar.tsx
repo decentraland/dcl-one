@@ -1,14 +1,15 @@
 // The HUD's navigation column: loose 42px circles down the left edge, as unity-explorer's sidebar.
-// The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System and the
-// notifications bell; the bottom group holds the world tools (scene permissions, portable
-// experiences), Volume, Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume
-// and Camera each open a panel beside the column, one at a time; Map shows and hides the minimap
-// (whose footer holds the skybox time), and Backpack and Shop open their pages.
+// The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System, the
+// notifications bell and, where this build offers the scene editor, Create; the bottom group holds
+// the world tools (scene permissions, once its list is designed, and portable experiences), Volume,
+// Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume and Camera each
+// open a panel beside the column, one at a time; Map shows and hides the minimap (whose footer
+// holds the skybox time), and Backpack, Shop and Create open their pages.
 
-import { MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Switch } from '@dcl/one-ui'
+import { GeneralCollapseExpandHorizontally, GeneralDebug, MaskIcon, MenuList, MenuPanel, MenuRow } from '@dcl/one-ui'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { ControlButton, IconButton } from '../../design'
-import { openSettingsTab } from '../settings/SettingsPanel'
+import { ContextMenu, ControlButton, IconButton } from '../../design'
+import { setSettingsTab } from '../settings/settingsTab'
 import { toggleDebugPanel, useDebugPanelState } from '../debug/useDebugPanel'
 import { debugPanelLauncherEnabled } from '@explorer-core/lib/debugPanelLauncher'
 import { keyHintFor, useBindingsSnapshot } from '../../lib/bindingLabels'
@@ -25,7 +26,7 @@ import { useAutoHide } from './useAutoHide'
 import { useRailPopover } from './useRailPopover'
 import { hudInsetRef } from '../../lib/hudInset'
 import styles from './Sidebar.module.css'
-import { boltArt } from './railIcons'
+import { boltArt, createArt } from './railIcons'
 import { MePanel } from './panels/MePanel'
 import { inviteLink } from './inviteLink'
 import { MapPanel } from './panels/MapPanel'
@@ -60,6 +61,7 @@ import debugIcon from '../../assets/sidebar-icons/debug.png'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { NearbyVoiceWidget } from '../voice/NearbyVoiceWidget'
 import { PermissionsPopover } from '../permissions/PermissionsPopover'
+import { PERMISSIONS_LIST_SHOWN } from '../permissions/config'
 import { PortablesPopover, portablesTooltip, showPortables } from '../portables/PortablesPopover'
 import { useNearbyVoice } from '../voice/useNearbyVoice'
 import { isNativeHud } from '@hud-host'
@@ -67,6 +69,10 @@ import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
 
 /** A glyph of the design, drawn as it is in the 32px box inside the circle. */
 const glyph = (src: string): { src: string; size: number; color: true } => ({ src, size: 32, color: true })
+
+/** A button's glyph with its filled "on" one: the filled one while its page or panel is open, and on hover. */
+const railArt = (off: string, on: string, open: boolean): { src: string; size: number; color: true; hover?: string } =>
+  open ? glyph(on) : { ...glyph(off), hover: on }
 
 /** The panels the column opens beside itself, one at a time. */
 type PanelId = 'me' | 'discover' | 'system' | 'volume' | 'camera'
@@ -138,7 +144,8 @@ export function Sidebar({
   const [voiceAnchor, setVoiceAnchor] = useState<HTMLElement | null>(null)
   const [permissionsAnchor, setPermissionsAnchor] = useState<HTMLElement | null>(null)
   const [portablesAnchor, setPortablesAnchor] = useState<HTMLElement | null>(null)
-  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null)
+  // the notifications lie beside the column too, so they hold it out as its own popovers do
+  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null || session.notifications.open)
   const nearby = useNearbyVoice(session)
   const closePanel = useCallback(() => setPanel(null), [])
   const closeVoice = useCallback(() => setVoiceAnchor(null), [])
@@ -158,14 +165,21 @@ export function Sidebar({
   const closePortables = useCallback(() => setPortablesAnchor(null), [])
   const isOpen = (id: PanelId): boolean => panel?.id === id
   const [shopHere] = useState(shopInWorld)
-  // The notifications lie where the top panels and the minimap open, and no outside press closes
-  // them: whichever of those opens next takes their place.
-  const closeNotifications = (): void => {
-    if (session.notifications.open) session.notifications.toggle()
-  }
+  // The notifications are one of the column's panels: no outside press closes them, but any panel,
+  // popover or menu the column opens takes their place, and they close whatever the column has open.
+  const closeNotifications = session.notifications.close
+  const notificationsOpen = session.notifications.open
+  useEffect(() => {
+    if (!notificationsOpen) return
+    setPanel(null)
+    setVoiceAnchor(null)
+    setPermissionsAnchor(null)
+    setPortablesAnchor(null)
+    setConfigOpen(false)
+  }, [notificationsOpen])
   const togglePanel = (id: PanelId) => (e: React.MouseEvent<HTMLElement>): void => {
     const anchor = e.currentTarget
-    if (panel?.id !== id && OVER_MAP.has(id)) closeNotifications()
+    if (panel?.id !== id) closeNotifications()
     setPanel((p) => (p?.id === id ? null : { id, anchor }))
   }
   // The Backpack opens over everything, as the Shop does, so a panel open beside the column closes first.
@@ -177,6 +191,11 @@ export function Sidebar({
   const toggleShop = (): void => {
     setPanel(null)
     session.shop.toggle()
+  }
+  // The Create page opens over everything too.
+  const openCreate = (): void => {
+    setPanel(null)
+    session.create.toggle()
   }
   // The minimap gives its place to a panel that opens over it, and to the notifications.
   const mapVisible = mapShown && !(panel != null && OVER_MAP.has(panel.id)) && !session.notifications.open
@@ -240,7 +259,10 @@ export function Sidebar({
             aria-expanded={configOpen}
             active={configOpen}
             title="Sidebar settings"
-            onClick={() => setConfigOpen((o) => !o)}
+            onClick={() => {
+              if (!configOpen) closeNotifications()
+              setConfigOpen((o) => !o)
+            }}
           >
             <span className={styles.handlePill}>
               <DotsGlyph />
@@ -259,16 +281,16 @@ export function Sidebar({
           />
           <IconButton
             icon="profile"
-            art={glyph(session.backpack.open ? backpackOnArt : backpackArt)}
+            art={railArt(backpackArt, backpackOnArt, session.backpack.open)}
             label="Backpack"
             active={session.backpack.open}
             quiet={session.backpack.open}
             onClick={openBackpack}
           />
-          <IconButton icon="map" art={glyph(mapVisible ? mapOnArt : mapArt)} label="Map" active={mapVisible} quiet={mapVisible} onClick={toggleMap} data-rail-map="" />
+          <IconButton icon="map" art={railArt(mapArt, mapOnArt, mapVisible)} label="Map" active={mapVisible} quiet={mapVisible} onClick={toggleMap} data-rail-map="" />
           <IconButton
             icon="places"
-            art={glyph(isOpen('discover') ? discoverOnArt : discoverArt)}
+            art={railArt(discoverArt, discoverOnArt, isOpen('discover'))}
             label="Discover"
             active={isOpen('discover')}
             quiet={isOpen('discover')}
@@ -276,13 +298,13 @@ export function Sidebar({
           />
           {/* The in-world Shop where this HUD runs it (always, unless `?shop=old`) and in the mock HUD, pressed while it is open; otherwise the web Shop in a new tab. */}
           {shopHere ? (
-            <IconButton icon="marketplace" art={glyph(session.shop.open ? shopOnArt : shopArt)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} />
+            <IconButton icon="marketplace" art={railArt(shopArt, shopOnArt, session.shop.open)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} />
           ) : (
-            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={openWebShop} />
+            <IconButton icon="marketplace" art={railArt(shopArt, shopOnArt, false)} label="Shop" onClick={openWebShop} />
           )}
           <IconButton
             icon="settings"
-            art={glyph(isOpen('system') ? systemOnArt : systemArt)}
+            art={railArt(systemArt, systemOnArt, isOpen('system'))}
             label="System"
             active={isOpen('system')}
             quiet={isOpen('system')}
@@ -290,29 +312,42 @@ export function Sidebar({
           />
           <IconButton
             icon="notifications"
-            art={glyph(session.notifications.open ? bellOnArt : bellArt)}
+            art={railArt(bellArt, bellOnArt, session.notifications.open)}
             label="Notifications"
             badge={session.notifications.unread}
             active={session.notifications.open}
             quiet={session.notifications.open}
             onClick={session.notifications.toggle}
           />
+          {/* the scene editor, only where this build offers it: without it the rail is unity-explorer's */}
+          {EDITOR_BUILD && create && (
+            <IconButton
+              icon="create"
+              art={glyph(createArt)}
+              label="Create"
+              onClick={openCreate}
+            />
+          )}
         </div>
         <div className={styles.group}>
-          {/* the badge counts refusals a stored rule decided that the player has not looked at */}
-          <IconButton
-            icon="permissions"
-            label="Scene permissions"
-            badge={session.permissions.unseenDenied}
-            active={permissionsAnchor != null}
-            quiet={permissionsAnchor != null}
-            onClick={(e) => {
-              const button = e.currentTarget
-              session.permissions.markSeen()
-              session.permissions.loadRules()
-              setPermissionsAnchor((a) => (a == null ? button : null))
-            }}
-          />
+          {/* the badge counts refusals a stored rule decided that the player has not looked at; the
+              button waits for the list's design (features/permissions/config.ts) */}
+          {PERMISSIONS_LIST_SHOWN && (
+            <IconButton
+              icon="permissions"
+              label="Scene permissions"
+              badge={session.permissions.unseenDenied}
+              active={permissionsAnchor != null}
+              quiet={permissionsAnchor != null}
+              onClick={(e) => {
+                const button = e.currentTarget
+                session.permissions.markSeen()
+                session.permissions.loadRules()
+                if (permissionsAnchor == null) closeNotifications()
+                setPermissionsAnchor((a) => (a == null ? button : null))
+              }}
+            />
+          )}
           {/* in the column only while the engine lists a portable */}
           {portablesShown && (
             <IconButton
@@ -324,6 +359,7 @@ export function Sidebar({
               quiet={portablesAnchor != null}
               onClick={(e) => {
                 const button = e.currentTarget
+                if (portablesAnchor == null) closeNotifications()
                 setPortablesAnchor((a) => (a == null ? button : null))
               }}
             />
@@ -344,7 +380,7 @@ export function Sidebar({
           <RasterButton icon="emotes" src={emotesArt} size={32} label="Emotes" tooltip="Emotes Wheel" shortcut={keyHintFor(snap, 'Emote')} active={session.emotes.open} onClick={session.emotes.toggle} />
           <IconButton
             icon="friends"
-            art={glyph(session.friends.open ? friendsOnArt : friendsArt)}
+            art={railArt(friendsArt, friendsOnArt, session.friends.open)}
             label="Friends"
             shortcut={keyHintFor(snap, 'Friends')}
             badge={session.friends.received.length}
@@ -356,7 +392,7 @@ export function Sidebar({
           />
           <IconButton
             icon="camera"
-            art={glyph(isOpen('camera') ? cameraOnArt : cameraArt)}
+            art={railArt(cameraArt, cameraOnArt, isOpen('camera'))}
             label="Camera"
             tooltip="Camera / Gallery"
             active={isOpen('camera')}
@@ -376,6 +412,7 @@ export function Sidebar({
             quiet={voiceAnchor != null}
             onClick={(e) => {
               const button = e.currentTarget
+              if (voiceAnchor == null) closeNotifications()
               setVoiceAnchor((a) => (a == null ? button : null))
             }}
           >
@@ -390,7 +427,8 @@ export function Sidebar({
           {/* the count shows only while the chat is closed */}
           <IconButton
             icon="chat"
-            art={glyph(session.chat.open ? chatOnArt : chatArt)}
+            data-rail-chat=""
+            art={railArt(chatArt, chatOnArt, session.chat.open)}
             label="Chat"
             shortcut={keyHintFor(snap, 'ChatPanel')}
             badge={session.chat.open ? undefined : session.chat.unread}
@@ -441,10 +479,9 @@ export function Sidebar({
               settingsKey={keyHintFor(snap, 'Settings')}
               onSettings={session.settings.toggle}
               onControls={() => {
-                openSettingsTab('Controls')
+                setSettingsTab('Controls')
                 if (!session.settings.open) session.settings.toggle()
               }}
-              onCreate={EDITOR_BUILD && create ? session.create.toggle : undefined}
               onClose={closePanel}
             />
           )}
@@ -495,13 +532,14 @@ export function Sidebar({
           onClose={closeVoice}
         />
       )}
-      {permissionsAnchor != null && (
+      {PERMISSIONS_LIST_SHOWN && permissionsAnchor != null && (
         <PermissionsPopover
           anchor={permissionsAnchor}
           visit={session.permissions.visit}
           triggered={session.permissions.triggered}
           inForce={session.permissions.inForce}
           rules={session.permissions.rules}
+          portables={session.permissions.portables}
           sceneName={session.minimap.sceneTitle}
           setRule={session.permissions.setRule}
           clearRule={session.permissions.clearRule}
@@ -520,17 +558,31 @@ export function Sidebar({
       )}
       {configOpen && <div className={styles.configBackdrop} aria-hidden="true" />}
       {configOpen && (
-        <Panel className={styles.config} role="dialog" aria-label="Sidebar settings">
-          <div className={styles.configRow}>
-            <span>Hide Sidebar Automatically</span>
-            <Switch appearance="hud" size="sm" checked={autoHide.enabled} onCheckedChange={autoHide.setEnabled} label="Hide Sidebar Automatically" labelHidden />
-          </div>
-          {/* `/debug` in the chat opens the same panel. */}
-          <button type="button" className={styles.configExtra} onClick={() => {
-            setConfigOpen(false)
-            toggleDebugPanel()
-          }}>Debug panel</button>
-        </Panel>
+        <div className={styles.config} role="dialog" aria-label="Sidebar settings">
+          <ContextMenu
+            aria-label="Sidebar settings"
+            width={320}
+            items={[
+              {
+                kind: 'toggle',
+                label: 'Hide Sidebar Automatically',
+                icon: <GeneralCollapseExpandHorizontally size={20} />,
+                checked: autoHide.enabled,
+                onChange: autoHide.setEnabled
+              },
+              { kind: 'separator' },
+              {
+                // `/debug` in the chat opens the same panel.
+                label: 'Open Debug Panel',
+                icon: <GeneralDebug size={20} />,
+                onClick: () => {
+                  setConfigOpen(false)
+                  toggleDebugPanel()
+                }
+              }
+            ]}
+          />
+        </div>
       )}
     </>
   )

@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use super::cache::{ImageCache, ImageKind, ImageSource, sweep_to_budget};
+use super::cache::{ImageCache, ImageKind, ImageSource, ReplacedSweep, sweep_to_budget};
 use super::jobs;
 use super::render::{AvatarRenderer, RenderBackend, RenderSettings};
 use super::worker::tests::{self as drawing, Stub};
@@ -123,6 +123,21 @@ async fn get_image(
     (status, ct, retry_after, bytes)
 }
 
+/// The status and `Cache-Control` of an image request.
+async fn cache_control(app: &Router, path: &str) -> (StatusCode, Option<String>) {
+    let resp = app
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let cc = resp
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    (resp.status(), cc)
+}
+
 /// A profile deployment with the given content files; returns its id.
 async fn seed_profile(pool: &PgPool, entity: &str, files: &[(&str, &str)]) -> i32 {
     let id: i32 = sqlx::query_scalar(
@@ -179,6 +194,49 @@ async fn an_invalid_entity_id_is_a_400_before_any_lookup() {
         let (status, _, _, _) = get_image(&app, path).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
     }
+}
+
+#[tokio::test]
+async fn events_default_avatar_is_a_bundled_png_without_a_database() {
+    let scratch = Scratch::default();
+    let pool = lazy_pool();
+    let events = crate::explore::ExploreState::new(
+        pool.clone(),
+        crate::explore::Settings::for_tests(),
+        None,
+    );
+    let images = app(
+        pool,
+        scratch.storage("avatar").await,
+        Settings::for_tests(scratch.temp("avatar-cache")),
+    );
+    let app = Router::new()
+        .nest("/events", crate::explore::router(Arc::new(events)))
+        .nest("/profile-images", images);
+    let path = "/profile-images/event-avatars/default.png";
+    for part in ["face", "body"] {
+        let req = Request::get(format!("/events/api/profile/invalid/{part}.png"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(response.headers()["location"], path);
+    }
+    let (status, ct, _, bytes) = get_image(&app, path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ct.as_deref(), Some("image/png"));
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
+    assert!(image.to_rgba8().pixels().any(|pixel| pixel[3] > 0));
+    assert_eq!(
+        cache_control(&app, path).await.1.as_deref(),
+        Some("public, max-age=86400")
+    );
+    assert_eq!(
+        get_image(&app, "/profile-images/event-avatars/invalid/face.png")
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
 }
 
 /// The primary path: the deployed profile's own snapshot files, keyed by
@@ -240,12 +298,33 @@ async fn snapshots_are_served_from_the_profile_entity_content_files() {
         StatusCode::NOT_FOUND,
         "the file is listed (any case) but the blob is absent"
     );
-    let (status, _, _, _) = get_image(&app, &format!("/entities/{}/face.png", fake_cid())).await;
+    let (status, cc) = cache_control(&app, &format!("/entities/{}/face.png", fake_cid())).await;
     assert_eq!(
-        status,
-        StatusCode::NOT_FOUND,
-        "an entity this node does not hold"
+        (status, cc.as_deref()),
+        (StatusCode::NOT_FOUND, Some("no-store")),
+        "an entity this node does not hold, perhaps not yet: no cache may keep that answer"
     );
+    let (status, cc) = cache_control(&app, &format!("/entities/{entity}/face.png")).await;
+    assert_eq!(
+        (status, cc.as_deref()),
+        (StatusCode::OK, Some("public, max-age=86400")),
+        "an image keeps its day"
+    );
+
+    let placeholder = get_image(&app, "/event-avatars/default.png").await.3;
+    for (file, snapshot) in [("face.png", PNG), ("body.png", PNG_BODY)] {
+        let path = format!("/event-avatars/{bare}/{file}");
+        let (status, ct, _, bytes) = get_image(&app, &path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ct.as_deref(), Some("image/png"));
+        assert_eq!(bytes, placeholder);
+        assert_eq!(
+            cache_control(&app, &path).await.1.as_deref(),
+            Some("no-store")
+        );
+        let path = format!("/event-avatars/{entity}/{file}");
+        assert_eq!(&get_image(&app, &path).await.3[..], snapshot);
+    }
 
     // A blob the store holds under another entity type is not a profile image.
     let scene = fake_cid();
@@ -265,8 +344,34 @@ async fn snapshots_are_served_from_the_profile_entity_content_files() {
         .execute(&pool)
         .await
         .unwrap();
-    let (status, _, _, _) = get_image(&app, &format!("/entities/{scene}/face.png")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, cc) = cache_control(&app, &format!("/entities/{scene}/face.png")).await;
+    assert_eq!(
+        (status, cc.as_deref()),
+        (StatusCode::NOT_FOUND, Some("no-store"))
+    );
+
+    // A withheld entity answers as one with no image, and no cache keeps that
+    // either: releasing it takes effect at once.
+    store.denylist().add(&entity);
+    let (status, cc) = cache_control(&app, &format!("/entities/{entity}/face.png")).await;
+    assert_eq!(
+        (status, cc.as_deref()),
+        (StatusCode::NOT_FOUND, Some("no-store"))
+    );
+    let (_, _, _, withheld) = get_image(&app, &format!("/entities/{entity}/body.png")).await;
+    let (_, _, _, missing) = get_image(&app, &format!("/entities/{bare}/body.png")).await;
+    assert_eq!(
+        withheld, missing,
+        "a withheld entity reads as one without an image"
+    );
+    assert_eq!(
+        get_image(&app, &format!("/event-avatars/{entity}/face.png"))
+            .await
+            .3,
+        placeholder,
+        "a withheld portrait is indistinguishable from a missing one"
+    );
+    store.denylist().remove(&entity);
 
     for id in [id, bare_id, missing_id, scene_id] {
         unseed(&pool, id).await;
@@ -282,8 +387,11 @@ async fn an_unreadable_store_answers_503_not_404() {
         scratch.storage("down").await,
         Settings::for_tests(scratch.temp("down-cache")),
     );
-    let (status, _, _, _) = get_image(&app, &format!("/entities/{}/face.png", fake_cid())).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, cc) = cache_control(&app, &format!("/entities/{}/face.png", fake_cid())).await;
+    assert_eq!(
+        (status, cc.as_deref()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("no-store"))
+    );
 }
 
 async fn spawn_origin(handler: axum::routing::MethodRouter) -> std::net::SocketAddr {
@@ -371,6 +479,13 @@ async fn the_origin_is_the_last_resort_and_its_answers_are_kept_in_the_blob_stor
     let (status, _, _, bytes) = get_image(&app, &format!("/entities/{entity}/body.png")).await;
     assert_eq!((status, &bytes[..]), (StatusCode::OK, PNG_BODY));
     assert_eq!(
+        &get_image(&app, &format!("/event-avatars/{entity}/face.png"))
+            .await
+            .3[..],
+        PNG,
+        "a stored origin copy still wins"
+    );
+    assert_eq!(
         count(&state.producer.counters.origin),
         2,
         "face and body are stored independently"
@@ -391,6 +506,11 @@ async fn the_origin_is_the_last_resort_and_its_answers_are_kept_in_the_blob_stor
     assert!(
         calls.load(Ordering::SeqCst) > before + 2,
         "a 5xx is retried within the budget"
+    );
+    let (status, _, retry, _) = get_image(&app, &format!("/event-avatars/{broken}/face.png")).await;
+    assert_eq!(
+        (status, retry.as_deref()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("5"))
     );
 
     let scene = fake_cid();
@@ -528,6 +648,242 @@ async fn a_copy_of_the_origins_picture_ages_out_and_a_drawn_one_does_not() {
     assert!(!aging.holds(&entity, ImageKind::Body).await);
 }
 
+/// Over the budget, a current profile's old picture outlives the newer ones of
+/// replaced profiles.
+#[tokio::test]
+async fn the_sweep_drops_replaced_profiles_first() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_replaced", Schema::Full, 2).await else {
+        return;
+    };
+    let entities: Vec<String> = (0..10).map(|_| fake_cid()).collect();
+    for (i, entity) in entities.iter().enumerate() {
+        // The three oldest pictures are the current profiles' ones.
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', now(), '[]', $2)",
+        )
+        .bind(entity)
+        .bind((i >= 3).then_some(1))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', $1, 1000, 'render', timestamp '2999-01-01' + make_interval(secs => $2))",
+        )
+        .bind(entity)
+        .bind(i as f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let left = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images ORDER BY stored_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(sweep_to_budget(&db.pool, 5000).await.unwrap(), 6);
+    let kept = [&entities[..3], &entities[9..]].concat();
+    assert_eq!(
+        left().await,
+        kept,
+        "the current ones and the newest replaced one"
+    );
+    // The last replaced one goes, then the oldest current one.
+    assert_eq!(sweep_to_budget(&db.pool, 2500).await.unwrap(), 2);
+    assert_eq!(left().await, entities[1..3].to_vec());
+    db.drop().await;
+}
+
+/// Profiles with the same avatar share one blob: it counts once, and counts as
+/// current while one of them is.
+#[tokio::test]
+async fn a_picture_profiles_share_counts_once_against_the_budget() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_shared", Schema::Full, 2).await else {
+        return;
+    };
+    // The first is current and shares its picture with the two after it.
+    let entities: Vec<String> = (0..5).map(|_| fake_cid()).collect();
+    for (i, entity) in entities.iter().enumerate() {
+        sqlx::query(
+            "WITH deployed AS (INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', now(), '[]', $2)) \
+             INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', $3, 1000, 'render', timestamp '2999-01-01' + make_interval(secs => $4))",
+        )
+        .bind(entity)
+        .bind((i > 0).then_some(1))
+        .bind(&entities[if i < 3 { 0 } else { i }])
+        .bind(i as f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    // Five rows, three pictures.
+    assert_eq!(sweep_to_budget(&db.pool, 3000).await.unwrap(), 0);
+    assert_eq!(sweep_to_budget(&db.pool, 2500).await.unwrap(), 1);
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images ORDER BY stored_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, [&entities[..3], &entities[4..]].concat());
+    db.drop().await;
+}
+
+/// A replaced profile's rows go 30 days after both the picture and its
+/// successor, under any budget and with any picture; a current profile's stay.
+#[tokio::test]
+async fn replaced_profiles_lose_their_pictures_after_a_month() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_retired", Schema::Full, 2).await else {
+        return;
+    };
+    let now = jobs::now();
+    let days = |n: i64| now - chrono::Duration::days(n);
+    let deploy = async |entity: &str, stored: i64, replaced_by: Option<i32>| -> i32 {
+        sqlx::query_scalar(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', $2, '[]', $3) RETURNING id",
+        )
+        .bind(entity)
+        .bind(days(stored))
+        .bind(replaced_by)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let draw = async |entity: &str, age: i64| {
+        for kind in ["face", "body"] {
+            sqlx::query(
+                "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+                 VALUES ($1, $2, 'one shared picture', 1000, 'render', $3)",
+            )
+            .bind(entity)
+            .bind(kind)
+            .bind(days(age))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    };
+    let ids: Vec<String> = (0..6).map(|_| fake_cid()).collect();
+    let [current, successor, retired, just_replaced, redrawn, unheld] = &ids[..] else {
+        unreachable!()
+    };
+    deploy(current, 90, None).await;
+    let old = deploy(successor, 40, None).await;
+    let new = deploy(&fake_cid(), 2, None).await;
+    deploy(retired, 90, Some(old)).await;
+    deploy(just_replaced, 90, Some(new)).await;
+    deploy(redrawn, 90, Some(old)).await;
+    for (entity, age) in [
+        (current, 90),
+        (successor, 40),
+        (retired, 90),
+        (just_replaced, 90),
+        (redrawn, 2),
+        (unheld, 40),
+    ] {
+        draw(entity, age).await;
+    }
+
+    // Pages of three rows, which can end between a profile's two.
+    let mut sweep = ReplacedSweep::default();
+    let (mut dropped, mut steps) = (0, 0);
+    loop {
+        let (rows, more) = sweep.step(&db.pool, now, 3).await.unwrap();
+        dropped += rows;
+        steps += 1;
+        assert!(steps < 10, "the walk ends");
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(dropped, 4);
+    let left: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+    let kept = [current, successor, just_replaced, redrawn];
+    assert_eq!(left, kept.into_iter().cloned().collect());
+
+    // It rests a day; a process that starts again walks at once.
+    draw(retired, 90).await;
+    assert_eq!(sweep.step(&db.pool, now, 100).await.unwrap(), (0, false));
+    let mut restarted = ReplacedSweep::default();
+    assert_eq!(
+        restarted.step(&db.pool, now, 100).await.unwrap(),
+        (2, false)
+    );
+    db.drop().await;
+}
+
+/// The history prune takes the row that dates the replacement, and then the picture's own age decides.
+#[tokio::test]
+async fn a_pruned_profile_keeps_only_a_recent_picture() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_pruned", Schema::Full, 2).await else {
+        return;
+    };
+    let now = jobs::now();
+    let [old, recent] = [fake_cid(), fake_cid()];
+    for (entity, drawn) in [(&old, 31), (&recent, 29)] {
+        sqlx::query(
+            "WITH replacement AS ( \
+                 INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                     entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+                 VALUES ('0x1', 'v3', 'profile', $1 || '-new', now(), '{}', $2, '[]') RETURNING id) \
+             INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             SELECT '0x1', 'v3', 'profile', $1, now(), '{}', $3, '[]', id FROM replacement",
+        )
+        .bind(entity)
+        .bind(now - chrono::Duration::days(1))
+        .bind(now - chrono::Duration::days(drawn))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', 'a picture', 1000, 'render', $2)",
+        )
+        .bind(entity)
+        .bind(now - chrono::Duration::days(drawn))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let walk = async || {
+        ReplacedSweep::default()
+            .step(&db.pool, now, 100)
+            .await
+            .unwrap()
+    };
+    assert_eq!(walk().await, (0, false), "replaced a day ago");
+    sqlx::query("DELETE FROM content.deployments WHERE entity_id = ANY($1)")
+        .bind([&old, &recent].map(String::as_str).as_slice())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(walk().await, (1, false));
+    let left: Vec<String> = sqlx::query_scalar("SELECT entity_id FROM social.profile_images")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [recent]);
+    db.drop().await;
+}
+
 /// Over the budget, the sweep keeps the newest rows that fit 90% of it and
 /// drops the rest; under it, it drops nothing.
 #[tokio::test]
@@ -603,6 +959,7 @@ fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
     assert_eq!(r.work_root, None);
     assert_eq!(r.workdir_root, "/tmp/pi/.render-tmp");
     assert_eq!(r.batch, 8);
+    assert_eq!(r.jobs_per_process, 1);
     let err = RenderSettings::parse(&RawSettings {
         renderer: "unknown".into(),
         ..Default::default()
@@ -732,6 +1089,14 @@ async fn a_live_render_produces_both_images_and_caches_them() {
         godot_project: std::env::var("PROFILE_IMAGES_GODOT_PROJECT").unwrap_or_default(),
         godot_display: std::env::var("PROFILE_IMAGES_GODOT_DISPLAY").unwrap_or_default(),
         dclenv: std::env::var("PROFILE_IMAGES_DCLENV").unwrap_or_default(),
+        render_batch: std::env::var("PROFILE_IMAGES_RENDER_BATCH")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
+        render_jobs_per_process: std::env::var("PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
         content_public_url: content_url,
         ..Default::default()
     };
@@ -1103,7 +1468,7 @@ async fn a_warmed_face_is_stored_before_it_is_asked_for() {
         }
     })
     .await
-    .expect("the warm worker finished");
+    .expect("the warm request finished");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     state.warm([entity.clone()]);
     let (status, _, _, bytes) = get_image(&app, &format!("/entities/{entity}/face.png")).await;
@@ -1342,4 +1707,140 @@ async fn a_replaced_profile_is_no_image_for_a_reader_and_queues_nothing() {
         "its deployment's job is left as it was, not raised to a reader's"
     );
     assert!(f.stub.runs.lock().is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_or_duplicate_warm_list_owns_no_idle_state() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (addr, calls) = scripted_origin(vec![], std::time::Duration::ZERO).await;
+    let (app, state) = app_state(
+        pool,
+        scratch.storage("warm-drop").await,
+        origin_settings(&scratch, addr, 10),
+    );
+    drop(app);
+    let weak = Arc::downgrade(&state);
+    state.warm([]);
+    state.warm(["bad-id".to_string()]);
+    assert_eq!(state.producer.warm_status(), (false, 0));
+    for expected in 1..=2 {
+        let entity = fake_cid();
+        state.warm([entity.clone(), entity.clone()]);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while state.producer.warm_status().0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        state.warm([entity]);
+        assert_eq!(state.producer.warm_status(), (false, 0));
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
+    }
+    drop(state);
+    assert!(weak.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn a_full_warm_drain_accepts_late_hints_and_refills_every_slot() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let addr = spawn_origin(get(move || {
+        let (seen, mut held) = (seen.clone(), held.clone());
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = held.wait_for(|released| *released).await;
+            (StatusCode::OK, Bytes::from_static(PNG))
+        }
+    }))
+    .await;
+    let (_app, state) = app_state(
+        pool,
+        scratch.storage("warm-refill").await,
+        origin_settings(&scratch, addr, 20),
+    );
+    state.warm((0..4).map(|_| fake_cid()));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while calls.load(Ordering::SeqCst) < 4 {
+            tokio::task::yield_now().await;
+        }
+        state.warm((0..7).map(|_| fake_cid()));
+        assert_eq!(state.producer.warm_status(), (true, 7));
+        release.send(true).unwrap();
+        while state.producer.warm_status().0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 11);
+    assert_eq!(state.producer.warm_status(), (false, 0));
+}
+
+#[tokio::test]
+async fn shutdown_discards_the_bounded_warm_queue_but_preserves_an_attached_reader() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let addr = spawn_origin(get(move || {
+        let (seen, mut held) = (seen.clone(), held.clone());
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = held.wait_for(|released| *released).await;
+            (StatusCode::OK, Bytes::from_static(PNG))
+        }
+    }))
+    .await;
+    let (app, state) = app_state(
+        pool,
+        scratch.storage("warm-stop").await,
+        origin_settings(&scratch, addr, 20),
+    );
+    let cancel = CancellationToken::new();
+    state.producer.attach_shutdown(cancel.clone());
+    let first = fake_cid();
+    state.warm([first.clone()]);
+    // Fill the remaining slots while the first origin request is blocked.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    state.warm((0..1100).map(|_| fake_cid()));
+    assert_eq!(state.producer.warm_status(), (true, 1024));
+    let path = format!("/entities/{first}/face.png");
+    let ((status, _, _, bytes), ()) = tokio::join!(get_image(&app, &path), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while calls.load(Ordering::SeqCst) < 4 || count(&state.producer.counters.joined) == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+            cancel.cancel();
+            while state.producer.warm_status().0 {
+                tokio::task::yield_now().await;
+            }
+            state.warm([fake_cid()]);
+            assert_eq!(state.producer.warm_status(), (false, 0));
+            release.send(true).unwrap();
+        })
+        .await
+        .unwrap();
+    });
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes.as_ref(), PNG);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
 }

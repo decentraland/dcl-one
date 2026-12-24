@@ -306,6 +306,8 @@ describe("relayReviewedCall", () => {
         500,
         true,
       ],
+      ["a throttle before parsing", { ok: false, code: "rate_limited", message: "Too many requests" }, 429, true],
+      ["an explicit refusal", { ok: false, code: "rate_limited", message: "Too many requests", not_sent: true }, 429, false],
       ["a relayer that timed out, keeping the reservation", { ok: false, error: "unknown", message: "Relayer timed out", code: "unknown" }, 504, true],
       [
         "a coded refusal forwarded from an upstream relay, which never says not_sent",

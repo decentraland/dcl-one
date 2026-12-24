@@ -17,13 +17,14 @@ import { absoluteUrl, publicBase, socialMeta, SCHEMA_ORG, SITE_NAME } from "../l
 
 const primed = new WeakSet<object>();
 
-/** Seeds the page's queries from its loader data, once per loader answer, before the page reads them. */
+/** Seeds the page's queries from its loader data, once per loader answer, before the frame or the page reads them. */
 export function primeShopPageData(data: ShopPageData | null | undefined): void {
-  if (!data || primed.has(data)) return;
-  primed.add(data);
-  // The server's cache only ever holds primed answers; keeping just this document's bounds it. A page
-  // reads its answers in the same synchronous render pass that primed them.
+  if (data && primed.has(data)) return;
+  // The server's cache only ever holds primed answers and every document shares it, so each one starts empty, with
+  // or without data of its own. A document reads its answers in the same synchronous render pass that primed them.
   if (typeof window === "undefined") resetShopQueries();
+  if (!data) return;
+  primed.add(data);
   for (const [key, value, at] of data.queries) primeShopQuery(key, value, at);
 }
 
@@ -42,7 +43,8 @@ const NOINDEX: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["event"]);
  * useSeo (discovery/hooks.ts shopDocumentTitle), so hydration never changes the tab title.
  */
 export function shopTitle(page: ShopPageId, title: string): string {
-  return page === "overview" || title === "Shop" ? SHOP_DEFAULT_TITLE : shopDocumentTitle(title);
+  // Only the Overview: an item, outfit, list or creator named "Shop" keeps its name, as the page's own useSeo writes it.
+  return page === "overview" ? SHOP_DEFAULT_TITLE : shopDocumentTitle(title);
 }
 
 const SHOP_SITE_NAME = "Decentraland Shop";
@@ -77,6 +79,7 @@ export function shopMeta(page: ShopPageId) {
     const product = PRODUCT.has(page);
     return socialMeta({
       title: shopTitle(page, seo.title),
+      socialTitle: seo.socialTitle ? shopDocumentTitle(seo.socialTitle) : undefined,
       description: seo.description,
       image: seo.image,
       smallImage: !seo.largeImage,
@@ -85,7 +88,15 @@ export function shopMeta(page: ShopPageId) {
       siteName: product ? SITE_NAME : SHOP_SITE_NAME,
       noindex,
       jsonLd: page === "overview" && !noindex && seo.canonical ? [shopWebsite(seo, publicBase(matches ?? []))] : undefined,
-      extra: [{ property: "og:locale", content: "en_US" }],
+      extra: [
+        ...(seo.image && seo.imageAlt
+          ? [
+              { property: "og:image:alt", content: seo.imageAlt },
+              { name: "twitter:image:alt", content: seo.imageAlt },
+            ]
+          : []),
+        { property: "og:locale", content: "en_US" },
+      ],
     });
   };
 }

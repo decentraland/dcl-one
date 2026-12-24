@@ -72,9 +72,11 @@ let
       (root + /library/dcl-preview-tunnel-protocol)
       (root + /library/dcl-scene-authoring)
       (root + /library/dcl-scene-build)
+      (root + /library/dcl-satellite-tiles)
       (root + /library/protocol/proto)
-      # A path dependency of the node's crates: its manifest has to load.
+      # Path dependencies of the node's crates: their manifests have to load.
       (root + /library/vendor/rusty_enet)
+      (root + /library/vendor/basisu)
       (root + /.cargo/config.toml)
     ];
   };
@@ -94,7 +96,7 @@ let
     LIVEKIT_EMBED_CACHE = "${livekitCache}";
   };
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
-  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });
+  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];

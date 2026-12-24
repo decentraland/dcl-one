@@ -179,9 +179,24 @@ pub struct PassNotices<'a> {
     /// The pass start, which keys its summary and overwrite notices.
     started: NaiveDateTime,
     queued: usize,
+    wake_pending: bool,
     over: Vec<Kind>,
     covered: HashSet<String>,
     errors: Vec<SceneError>,
+}
+
+/// Each page, prune and final write has its own transaction. A later failure
+/// must not delay delivery of hooks that are already durable.
+pub(super) async fn commit_with_notices(
+    pool: &PgPool,
+    tx: Transaction<'_, Postgres>,
+    pass: Option<&mut PassNotices<'_>>,
+) -> sqlx::Result<()> {
+    tx.commit().await?;
+    if pass.is_some_and(|p| std::mem::take(&mut p.wake_pending)) {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
+    Ok(())
 }
 
 impl<'a> PassNotices<'a> {
@@ -190,6 +205,7 @@ impl<'a> PassNotices<'a> {
             cfg,
             started,
             queued: 0,
+            wake_pending: false,
             over: Vec::new(),
             covered: HashSet::new(),
             errors: Vec::new(),
@@ -210,6 +226,7 @@ impl<'a> PassNotices<'a> {
             if self.queued < PASS_BUDGET {
                 if self.queue_change(tx, &change).await? {
                     self.queued += 1;
+                    self.wake_pending = true;
                 }
             } else {
                 self.over.push(change.kind);
@@ -265,7 +282,7 @@ impl<'a> PassNotices<'a> {
         if overwritten.is_empty() {
             return Ok(());
         }
-        enqueue_once(
+        self.wake_pending |= enqueue_once(
             tx,
             Channel::PlacesIngestion,
             &overwritten[0].id,
@@ -280,11 +297,11 @@ impl<'a> PassNotices<'a> {
 
     /// The end of the pass, in its last transaction: the summary of what the
     /// budget left out, then the scene errors.
-    pub async fn finish(self, tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
+    pub async fn finish(&mut self, tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
         if !self.over.is_empty() {
             let new = self.over.iter().filter(|k| **k == Kind::New).count();
             let updated = self.over.len() - new;
-            enqueue_once(
+            self.wake_pending |= enqueue_once(
                 tx,
                 Channel::PlacesIngestion,
                 "places-derive",
@@ -296,14 +313,14 @@ impl<'a> PassNotices<'a> {
             .await?;
         }
         let hour = self.hour();
-        let (unreadable, permanent): (Vec<SceneError>, Vec<SceneError>) = self
-            .errors
-            .into_iter()
-            .partition(|e| e.problem == Problem::Unreadable);
+        let (unreadable, permanent): (Vec<SceneError>, Vec<SceneError>) =
+            std::mem::take(&mut self.errors)
+                .into_iter()
+                .partition(|e| e.problem == Problem::Unreadable);
         if unreadable.len() > PASS_BUDGET {
             // Many unreadable scenes at once are a storage fault: one notice
             // per hour while it lasts.
-            enqueue_once(
+            self.wake_pending |= enqueue_once(
                 tx,
                 Channel::PlacesIngestion,
                 "places-derive",
@@ -314,11 +331,11 @@ impl<'a> PassNotices<'a> {
             )
             .await?;
         } else {
-            queue_each(tx, self.cfg, &unreadable, hour).await?;
+            self.wake_pending |= queue_each(tx, self.cfg, &unreadable, hour).await?;
         }
         // Invalid and rejected scenes stay so until redeployed: each is named
         // once, at most the budget per pass; the rest wait for the next pass.
-        queue_each(tx, self.cfg, &permanent, hour).await?;
+        self.wake_pending |= queue_each(tx, self.cfg, &permanent, hour).await?;
         Ok(())
     }
 
@@ -343,7 +360,7 @@ async fn queue_each(
     cfg: &Notices,
     errors: &[SceneError],
     hour: NaiveDateTime,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let mut queued = 0;
     for error in errors {
         if queued == PASS_BUDGET {
@@ -363,7 +380,7 @@ async fn queue_each(
             queued += 1;
         }
     }
-    Ok(())
+    Ok(queued > 0)
 }
 
 /// Queues the error notice when `failures`, the full passes failed in a row,
@@ -386,6 +403,9 @@ pub async fn pass_failed(pool: &PgPool, failures: u32, at: NaiveDateTime) -> sql
     )
     .await?;
     tx.commit().await?;
+    if queued {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     Ok(queued)
 }
 

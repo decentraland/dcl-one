@@ -6,6 +6,7 @@ import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
 import type { AuthIdentity } from "../../auth/types";
 import { profileFaceUrl } from "../../auth/profile-face-url";
 import { catalystBase } from "../client";
+import { loadWorldScenes } from "./world-scenes";
 import { fetchDestinations, hiddenFromBrowse, type Destination, type DestinationPage, type DestinationParams } from "./destinations";
 
 /** The /places discovery feed. Client-safe: the loader and the page share these factories. */
@@ -68,6 +69,7 @@ export const placesKeys = {
   all: ["places"] as const,
   browseFeed: ["places", "browse"] as const,
   browse: (filters: BrowseFilters) => ["places", "browse", filters.category, filters.search] as const,
+  worldScenes: (world?: string) => ["places", "world-scenes", world?.toLowerCase() ?? null] as const,
   live: () => ["places", "live"] as const,
   memberIdle: () => ["places", "member-idle"] as const,
   creators: (addresses: readonly string[]) => ["places", "creators", ...addresses] as const,
@@ -75,6 +77,14 @@ export const placesKeys = {
   mine: (account: string) => memberKey(account, "mine"),
   viewer: (account: string | undefined, id: string) => ["private", account?.toLowerCase() ?? null, "places", "viewer", id] as const,
 };
+
+export const worldScenesQuery = (world?: string) =>
+  queryOptions({
+    queryKey: placesKeys.worldScenes(world),
+    queryFn: ({ signal }) => world ? loadWorldScenes(world, { signal }) : null,
+    enabled: Boolean(world),
+    staleTime: PLACES_STALE_MS,
+  });
 
 /** The offset after `page`, or undefined once the feed is drained: a short page ends it even when `total` says otherwise. */
 export function nextBrowseOffset(page: DestinationPage, offset: number, limit = BROWSE_LIMIT): number | undefined {
@@ -138,11 +148,12 @@ export function liveMinUsersFrom(on: (flag: RemoteFlag) => boolean, variant: (fl
   return on(flag) ? liveMinUsers(variant(flag)) : 0;
 }
 
-/** The four busiest scenes with at least `minUsers` people, from the live feed. */
+/** The four busiest scenes with at least `minUsers` people, from the live feed. A place whose count is unknown is not
+    held to the minimum (it is not known to be under it) and sorts after the counted ones. */
 export function selectLiveRail(rows: readonly Destination[], minUsers = 0): Destination[] {
   return rows
-    .filter((place) => !hiddenFromBrowse(place) && (place.user_count ?? 0) >= minUsers)
-    .sort((a, b) => (b.user_count ?? 0) - (a.user_count ?? 0))
+    .filter((place) => !hiddenFromBrowse(place) && (place.user_count === null || place.user_count >= minUsers))
+    .sort((a, b) => (b.user_count ?? -1) - (a.user_count ?? -1))
     .slice(0, LIVE_NOW_LIMIT);
 }
 
@@ -160,7 +171,7 @@ export function browsePageRows(pages: readonly DestinationPage[], filters: Brows
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 
-/** The wallet a place is credited to: the deployer before the LAND or name owner, and only a wallet-shaped value. */
+/** The wallet a place is credited to: its creator before its owner, and only a wallet-shaped value. */
 export function placeCreatorAddress(place: Pick<Destination, "creator_address" | "owner">): string | undefined {
   for (const value of [place.creator_address, place.owner]) {
     const address = value?.trim().toLowerCase();

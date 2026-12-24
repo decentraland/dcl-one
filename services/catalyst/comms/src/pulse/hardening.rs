@@ -72,6 +72,32 @@ impl DisconnectReason {
     pub fn code(self) -> u32 {
         self as u32
     }
+
+    /// The `reason` label of the disconnect series: the variant name in snake case.
+    pub fn label(self) -> &'static str {
+        match self {
+            DisconnectReason::Graceful => "graceful",
+            DisconnectReason::AuthTimeout => "auth_timeout",
+            DisconnectReason::AuthFailed => "auth_failed",
+            DisconnectReason::DuplicateSession => "duplicate_session",
+            DisconnectReason::Banned => "banned",
+            DisconnectReason::ServerFull => "server_full",
+            DisconnectReason::PreAuthIpLimitExhausted => "pre_auth_ip_limit_exhausted",
+            DisconnectReason::PreAuthBudgetExhausted => "pre_auth_budget_exhausted",
+            DisconnectReason::InputRateExceeded => "input_rate_exceeded",
+            DisconnectReason::DiscreteEventRateExceeded => "discrete_event_rate_exceeded",
+            DisconnectReason::InvalidInputField => "invalid_input_field",
+            DisconnectReason::InvalidEmoteField => "invalid_emote_field",
+            DisconnectReason::InvalidTeleportField => "invalid_teleport_field",
+            DisconnectReason::HandshakeReplayRejected => "handshake_replay_rejected",
+            DisconnectReason::InvalidHandshakeField => "invalid_handshake_field",
+            DisconnectReason::PacketCorrupted => "packet_corrupted",
+            DisconnectReason::IpConnectionLimitExceeded => "ip_connection_limit_exceeded",
+            DisconnectReason::SceneListenerIpLimitExceeded => "scene_listener_ip_limit_exceeded",
+            DisconnectReason::InvalidSceneListenerField => "invalid_scene_listener_field",
+            DisconnectReason::SceneListenerGrantRejected => "scene_listener_grant_rejected",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -234,6 +260,30 @@ fn replay_sources(ip: &str) -> Vec<String> {
     sources
 }
 
+/// How the journal's absence is treated when it is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayContinuity {
+    /// A standalone file: its directory and an empty journal are created on first start.
+    Standalone,
+    /// A journal on a retained volume: a missing directory, a missing journal or one without a
+    /// floor record leaves its continuity unverified, and opening it fails.
+    Retained,
+    /// As `Retained`, but a missing journal is created with a floor of
+    /// [`RETAINED_INITIAL_FLOOR_WINDOWS`] freshness windows past the wall clock.
+    InitializeRetained,
+}
+
+/// The journal's name inside a retained replay-state directory; its lock and compaction files
+/// are siblings.
+pub const RETAINED_REPLAY_JOURNAL: &str = "journal.tsv";
+
+/// How many freshness windows past the wall clock the floor of a newly initialized retained
+/// journal lies. Once its previous writer has stopped, the previous instance admitted nothing
+/// signed later than its own clock plus one window; the second window covers a replacement host
+/// whose clock runs behind that instance's by up to one more. Nothing at or below the floor is
+/// admitted, so admission stays closed until the wall clock passes it.
+pub const RETAINED_INITIAL_FLOOR_WINDOWS: i64 = 2;
+
 /// One write to the replay journal, in the order the event loop issued it.
 enum JournalJob {
     /// One record line.
@@ -273,13 +323,27 @@ impl ReplayJournalFile {
         Ok(())
     }
 
-    fn open(path: impl AsRef<std::path::Path>) -> std::io::Result<(Self, ReplayEntries, i64)> {
-        use std::io::BufRead as _;
+    /// Opens the journal at `path` under its exclusive lock and reads it back. A standalone
+    /// journal is created, with its directory, when absent. A retained one never is: its
+    /// directory must already exist, and a missing journal is refused unless `continuity` asks
+    /// to initialize it, which writes `initial_floor_ms` as its first record. A retained journal
+    /// without a floor record is refused too, because every journal Pulse writes starts with one.
+    /// A last line without its newline is a batch a crash interrupted before its sync, so no
+    /// handshake waited on it: it is left out, and every complete line must parse. The file is
+    /// not edited here; the startup compaction rewrites it without that line.
+    fn open(
+        path: impl AsRef<std::path::Path>,
+        continuity: ReplayContinuity,
+        initial_floor_ms: i64,
+    ) -> std::io::Result<(Self, ReplayEntries, i64)> {
+        use std::io::Read as _;
 
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
+        let retained = continuity != ReplayContinuity::Standalone;
+        if !retained
+            && let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
         {
             std::fs::create_dir_all(parent)?;
         }
@@ -291,16 +355,49 @@ impl ReplayJournalFile {
             .write(true)
             .open(&lock_path)?;
         lock.try_lock()?;
-        let readable = std::fs::OpenOptions::new()
-            .create(true)
+        // Checked under the lock, so two initializers cannot both find the journal missing.
+        if retained && !path.try_exists()? {
+            if continuity != ReplayContinuity::InitializeRetained {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "the retained replay journal is missing; its continuity is unverified",
+                ));
+            }
+            replace_atomically(&path, &format!("F\t{initial_floor_ms}\n"))?;
+            tracing::warn!(
+                floor_ms = initial_floor_ms,
+                "initialized the retained Pulse replay journal; handshakes signed at or before its floor are refused"
+            );
+        }
+        let mut readable = std::fs::OpenOptions::new()
+            .create(!retained)
             .read(true)
             .append(true)
             .open(&path)?;
         Self::sync_parent(&path)?;
+        let mut bytes = Vec::new();
+        readable.read_to_end(&mut bytes)?;
+        let complete = bytes
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |end| end + 1);
+        if complete < bytes.len() {
+            tracing::warn!(
+                torn_bytes = bytes.len() - complete,
+                "ignoring an unfinished last replay-journal line"
+            );
+            bytes.truncate(complete);
+        }
+        let text = String::from_utf8(bytes).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the replay journal is not valid UTF-8",
+            )
+        })?;
         let mut seen = std::collections::HashMap::new();
         let mut forgotten_through_ms = i64::MIN;
-        for line in std::io::BufReader::new(&readable).lines() {
-            let line = line?;
+        let mut has_floor = false;
+        for line in text.lines() {
             if line.is_empty() {
                 continue;
             }
@@ -314,6 +411,7 @@ impl ReplayJournalFile {
                         )
                     })?;
                     forgotten_through_ms = forgotten_through_ms.max(through);
+                    has_floor = true;
                 }
                 ["S", signed_ms, wallet, timestamp]
                     if !wallet.is_empty()
@@ -348,6 +446,12 @@ impl ReplayJournalFile {
                     ));
                 }
             }
+        }
+        if retained && !has_floor {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the retained replay journal has no floor record; its continuity is unverified",
+            ));
         }
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -387,18 +491,7 @@ impl ReplayJournalFile {
     }
 
     fn compact(&mut self, contents: &str) -> std::io::Result<()> {
-        use std::io::Write as _;
-
-        let temporary = self.path.with_extension("replay-journal.tmp");
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, &self.path)?;
-        Self::sync_parent(&self.path)?;
+        replace_atomically(&self.path, contents)?;
         self.file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -448,6 +541,24 @@ impl ReplayJournalFile {
             }
         }
     }
+}
+
+/// Writes `contents` to the journal's temporary sibling, syncs it and renames it over `path`, so
+/// a reader finds either the previous journal or the whole new one. An interrupted replacement
+/// leaves only the temporary file, which the next replacement truncates.
+fn replace_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let temporary = path.with_extension("replay-journal.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&temporary)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, path)?;
+    ReplayJournalFile::sync_parent(path)
 }
 
 /// What a test gate tells the journal writer to do with its next batch.
@@ -626,7 +737,60 @@ impl HandshakeReplayPolicy {
         path: impl AsRef<std::path::Path>,
         now_ms: i64,
     ) -> std::io::Result<Self> {
-        Self::durable_with_gate(enabled, skew_ms, max_entries, path, now_ms, None)
+        Self::durable_with_gate(
+            enabled,
+            skew_ms,
+            max_entries,
+            path,
+            ReplayContinuity::Standalone,
+            now_ms,
+            None,
+        )
+    }
+
+    /// [`Self::durable`] on [`RETAINED_REPLAY_JOURNAL`] in the retained directory `dir`, which
+    /// must already exist and is never created here. The journal must exist with a floor record,
+    /// unless `initialize` asks to create a missing one (see [`ReplayContinuity`]); otherwise
+    /// opening fails and nothing is admitted.
+    pub fn retained(
+        enabled: bool,
+        skew_ms: i64,
+        max_entries: usize,
+        dir: impl AsRef<std::path::Path>,
+        initialize: bool,
+        now_ms: i64,
+    ) -> std::io::Result<Self> {
+        let dir = dir.as_ref();
+        let metadata = std::fs::metadata(dir).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "the retained replay-state directory is missing",
+                )
+            } else {
+                error
+            }
+        })?;
+        if !metadata.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                "the retained replay-state path is not a directory",
+            ));
+        }
+        let continuity = if initialize {
+            ReplayContinuity::InitializeRetained
+        } else {
+            ReplayContinuity::Retained
+        };
+        Self::durable_with_gate(
+            enabled,
+            skew_ms,
+            max_entries,
+            dir.join(RETAINED_REPLAY_JOURNAL),
+            continuity,
+            now_ms,
+            None,
+        )
     }
 
     fn durable_with_gate(
@@ -634,10 +798,14 @@ impl HandshakeReplayPolicy {
         skew_ms: i64,
         max_entries: usize,
         path: impl AsRef<std::path::Path>,
+        continuity: ReplayContinuity,
         now_ms: i64,
         gate: Option<std::sync::mpsc::Receiver<WriterStep>>,
     ) -> std::io::Result<Self> {
-        let (mut file, seen, forgotten_through_ms) = ReplayJournalFile::open(path)?;
+        let initial_floor_ms =
+            now_ms.saturating_add(skew_ms.saturating_mul(RETAINED_INITIAL_FLOOR_WINDOWS));
+        let (mut file, seen, forgotten_through_ms) =
+            ReplayJournalFile::open(path, continuity, initial_floor_ms)?;
         let mut policy = Self {
             enabled,
             skew_ms,
@@ -684,9 +852,16 @@ impl HandshakeReplayPolicy {
         now_ms: i64,
     ) -> (Self, std::sync::mpsc::Sender<WriterStep>) {
         let (gate, released) = std::sync::mpsc::channel();
-        let policy =
-            Self::durable_with_gate(true, skew_ms, max_entries, path, now_ms, Some(released))
-                .expect("open the gated replay journal");
+        let policy = Self::durable_with_gate(
+            true,
+            skew_ms,
+            max_entries,
+            path,
+            ReplayContinuity::Standalone,
+            now_ms,
+            Some(released),
+        )
+        .expect("open the gated replay journal");
         (policy, gate)
     }
 
@@ -705,6 +880,27 @@ impl HandshakeReplayPolicy {
         let mut outcome = None;
         let _ = crate::shared::test_wait::until_blocking(|| {
             let attempt = Self::durable(enabled, skew_ms, max_entries, path.as_ref(), now_ms);
+            let settled = !matches!(&attempt, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+            outcome = Some(attempt);
+            settled
+        });
+        outcome.expect("the journal was opened at least once")
+    }
+
+    /// [`Self::retained`] as a restart inside one test process, retrying `WouldBlock` as
+    /// [`Self::durable_after_restart`] does.
+    #[cfg(test)]
+    pub(crate) fn retained_after_restart(
+        skew_ms: i64,
+        max_entries: usize,
+        dir: impl AsRef<std::path::Path>,
+        initialize: bool,
+        now_ms: i64,
+    ) -> std::io::Result<Self> {
+        let mut outcome = None;
+        let _ = crate::shared::test_wait::until_blocking(|| {
+            let attempt =
+                Self::retained(true, skew_ms, max_entries, dir.as_ref(), initialize, now_ms);
             let settled = !matches!(&attempt, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
             outcome = Some(attempt);
             settled
@@ -1015,8 +1211,6 @@ pub const DEFAULT_MAX_HANDSHAKE_ATTEMPTS: u8 = 2;
 
 pub const DEFAULT_MAX_EMOTE_DURATION_MS: u32 = 60_000;
 
-pub const DEFAULT_MAX_REALM_LENGTH: usize = 255;
-
 pub const DEFAULT_SCENE_LISTENER_MAX_PARCELS: usize = 4096;
 
 pub const SCENE_LISTENER_REALM_BUDGET_COST: usize = 4;
@@ -1097,11 +1291,29 @@ pub const DEFAULT_INPUT_MAX_HZ: u32 = 20;
 
 pub const DEFAULT_INPUT_BURST: u32 = 16;
 
+pub const INPUT_OVERFLOW_STREAK_GAP_MS: u32 = 1_000;
+
+pub const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputVerdict {
+    Accept,
+    Drop,
+    Disconnect,
+}
+
 pub const DEFAULT_DISCRETE_RATE_PER_SEC: u32 = 20;
 
 pub const DEFAULT_DISCRETE_BURST: u32 = 16;
 
-#[derive(Clone, Copy, Default)]
+/// Scene file registrations (`SceneContentRegistration`) a peer may send each second, and how
+/// many it may send at once. One over the budget is dropped. An input can name a new clip and 8
+/// new sounds, so the burst covers several such inputs delivered together.
+pub const SCENE_CONTENT_RATE_PER_SEC: u32 = 20;
+
+pub const SCENE_CONTENT_BURST: u32 = 64;
+
+#[derive(Debug, Clone, Copy, Default)]
 struct GameplayBucket {
     tokens: u8,
     last_refill_ms: u32,
@@ -1128,15 +1340,36 @@ impl BucketParams {
     }
 }
 
+/// A token bucket kept outside [`GameplayRateLimiter`], refilled like its buckets.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TokenBucket(GameplayBucket);
+
+impl TokenBucket {
+    /// Take a token at `now_ms` from a bucket that refills `rate_per_sec` tokens a second up to
+    /// `burst`, and starts full; `false` when none is left.
+    pub fn try_take(&mut self, rate_per_sec: u32, burst: u32, now_ms: u32) -> bool {
+        GameplayRateLimiter::charge(&mut self.0, &BucketParams::new(rate_per_sec, burst), now_ms)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OverflowStreak {
+    since_ms: u32,
+    last_ms: u32,
+}
+
 #[derive(Clone, Copy, Default)]
 struct PeerBuckets {
     input: GameplayBucket,
+    input_overflow: Option<OverflowStreak>,
     discrete: GameplayBucket,
+    registration: GameplayBucket,
 }
 
 pub struct GameplayRateLimiter {
     input: BucketParams,
     discrete: BucketParams,
+    registration: BucketParams,
     peers: std::collections::HashMap<u32, PeerBuckets>,
 }
 
@@ -1150,16 +1383,38 @@ impl GameplayRateLimiter {
         Self {
             input: BucketParams::new(input_max_hz, input_burst),
             discrete: BucketParams::new(discrete_rate_per_sec, discrete_burst),
+            registration: BucketParams::new(SCENE_CONTENT_RATE_PER_SEC, SCENE_CONTENT_BURST),
             peers: std::collections::HashMap::new(),
         }
     }
 
-    pub fn try_accept_input(&mut self, peer: u32, now_ms: u32) -> bool {
+    /// An input over the bucket is dropped, not refused: each input carries the whole player
+    /// state, and an uplink stall delivers seconds of inputs at once. The peer is disconnected only
+    /// when drops keep coming, each within [`INPUT_OVERFLOW_STREAK_GAP_MS`] of the one before, for
+    /// [`INPUT_SUSTAINED_OVERFLOW_MS`].
+    pub fn admit_input(&mut self, peer: u32, now_ms: u32) -> InputVerdict {
         if !self.input.is_enabled() {
-            return true;
+            return InputVerdict::Accept;
         }
-        let bucket = &mut self.peers.entry(peer).or_default().input;
-        Self::charge(bucket, &self.input, now_ms)
+        let buckets = self.peers.entry(peer).or_default();
+        if Self::charge(&mut buckets.input, &self.input, now_ms) {
+            return InputVerdict::Accept;
+        }
+        let since_ms = match buckets.input_overflow {
+            Some(streak) if now_ms.wrapping_sub(streak.last_ms) <= INPUT_OVERFLOW_STREAK_GAP_MS => {
+                streak.since_ms
+            }
+            _ => now_ms,
+        };
+        buckets.input_overflow = Some(OverflowStreak {
+            since_ms,
+            last_ms: now_ms,
+        });
+        if now_ms.wrapping_sub(since_ms) >= INPUT_SUSTAINED_OVERFLOW_MS {
+            InputVerdict::Disconnect
+        } else {
+            InputVerdict::Drop
+        }
     }
 
     pub fn try_accept_discrete(&mut self, peer: u32, now_ms: u32) -> bool {
@@ -1168,6 +1423,11 @@ impl GameplayRateLimiter {
         }
         let bucket = &mut self.peers.entry(peer).or_default().discrete;
         Self::charge(bucket, &self.discrete, now_ms)
+    }
+
+    pub fn try_accept_registration(&mut self, peer: u32, now_ms: u32) -> bool {
+        let bucket = &mut self.peers.entry(peer).or_default().registration;
+        Self::charge(bucket, &self.registration, now_ms)
     }
 
     pub fn release(&mut self, peer: u32) {
@@ -1203,6 +1463,7 @@ mod limiter_tests {
     use super::{
         CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
         DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, GameplayRateLimiter,
+        INPUT_OVERFLOW_STREAK_GAP_MS, INPUT_SUSTAINED_OVERFLOW_MS, InputVerdict,
     };
 
     #[test]
@@ -1264,18 +1525,18 @@ mod limiter_tests {
     fn gameplay_release_resets_buckets() {
         let mut l = GameplayRateLimiter::new(20, 16, 5, 10);
         for _ in 0..16 {
-            assert!(l.try_accept_input(1, 1000));
+            assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
         }
-        assert!(!l.try_accept_input(1, 1000));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Drop);
         l.release(1);
-        assert!(l.try_accept_input(1, 1000));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
     }
 
     #[test]
     fn gameplay_disabled_passes_everything() {
         let mut l = GameplayRateLimiter::new(0, 16, 0, 10);
         for _ in 0..100 {
-            assert!(l.try_accept_input(1, 0));
+            assert_eq!(l.admit_input(1, 0), InputVerdict::Accept);
             assert!(l.try_accept_discrete(1, 0));
         }
     }
@@ -1284,10 +1545,68 @@ mod limiter_tests {
     fn gameplay_refills_over_time() {
         let mut l = GameplayRateLimiter::new(20, 16, 5, 10);
         for _ in 0..16 {
-            assert!(l.try_accept_input(1, 1000));
+            assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
         }
-        assert!(!l.try_accept_input(1, 1000));
-        assert!(l.try_accept_input(1, 1050));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Drop);
+        assert_eq!(l.admit_input(1, 1050), InputVerdict::Accept);
+    }
+
+    #[test]
+    fn a_stall_delivered_at_once_drops_the_surplus_and_keeps_the_peer() {
+        for stall_ms in [2_000u32, 5_000, 30_000] {
+            let mut l = GameplayRateLimiter::new(DEFAULT_INPUT_MAX_HZ, DEFAULT_INPUT_BURST, 5, 10);
+            let mut now = 1_000;
+            for _ in 0..40 {
+                now += 50;
+                assert_eq!(l.admit_input(1, now), InputVerdict::Accept);
+            }
+            now += stall_ms;
+            let burst: Vec<_> = (0..stall_ms / 50).map(|_| l.admit_input(1, now)).collect();
+            assert!(!burst.contains(&InputVerdict::Disconnect), "{stall_ms} ms");
+            assert_eq!(
+                burst.iter().filter(|v| **v == InputVerdict::Accept).count(),
+                DEFAULT_INPUT_BURST as usize,
+                "{stall_ms} ms"
+            );
+            for _ in 0..200 {
+                now += 100;
+                assert_eq!(l.admit_input(1, now), InputVerdict::Accept, "{stall_ms} ms");
+            }
+            // stalls that are further apart than the gap do not add up to a disconnect
+            for _ in 0..10 {
+                now += INPUT_OVERFLOW_STREAK_GAP_MS + 1_000;
+                for _ in 0..60 {
+                    assert_ne!(l.admit_input(1, now), InputVerdict::Disconnect);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sustained_flood_is_disconnected_after_the_window() {
+        let mut l = GameplayRateLimiter::new(DEFAULT_INPUT_MAX_HZ, DEFAULT_INPUT_BURST, 5, 10);
+        let start = 1_000;
+        let mut now = start;
+        let mut first_drop = None;
+        let disconnected_at = loop {
+            now += 25;
+            match l.admit_input(1, now) {
+                InputVerdict::Disconnect => break now,
+                InputVerdict::Drop => {
+                    first_drop.get_or_insert(now);
+                }
+                InputVerdict::Accept => {}
+            }
+            assert!(
+                now - start < 4 * INPUT_SUSTAINED_OVERFLOW_MS,
+                "never disconnected"
+            );
+        };
+        let streak = disconnected_at - first_drop.expect("inputs were dropped first");
+        assert!(
+            (INPUT_SUSTAINED_OVERFLOW_MS..INPUT_SUSTAINED_OVERFLOW_MS + 100).contains(&streak),
+            "disconnected {streak} ms after the first drop"
+        );
     }
 }
 
@@ -1647,6 +1966,56 @@ mod tests {
         let path = ReplayPath::new("malformed");
         std::fs::write(&path.0, b"not a replay record\n").unwrap();
         assert!(HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).is_err());
+        // A refused journal is left as found, its unfinished last line included.
+        let torn = b"not a replay record\nS\t17000";
+        std::fs::write(&path.0, torn).unwrap();
+        assert!(HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).is_err());
+        assert_eq!(std::fs::read(&path.0).unwrap(), torn);
+    }
+
+    /// A crash mid-append leaves a last line without its newline: startup cuts it off instead of
+    /// refusing, keeps every complete record, and later appends start on a line of their own.
+    #[test]
+    fn a_torn_last_journal_line_is_cut_off_at_startup() {
+        use std::io::Write as _;
+
+        let path = ReplayPath::new("torn");
+        let signed = SIGNED + 1;
+        {
+            let mut first = HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).unwrap();
+            assert_eq!(
+                first.try_admit(SIGNED, None, "0xabc", &signed.to_string()),
+                Ok(())
+            );
+        }
+        let mut journal = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path.0)
+            .unwrap();
+        journal.write_all(b"S\t17000").unwrap();
+        drop(journal);
+        let complete = {
+            let mut restarted =
+                HandshakeReplayPolicy::durable_after_restart(true, SKEW, 4, &path.0, SIGNED)
+                    .unwrap();
+            assert_eq!(
+                restarted.try_admit(SIGNED, None, "0xabc", &signed.to_string()),
+                Err(ReplayRejection::Duplicate)
+            );
+            assert_eq!(
+                restarted.try_admit(SIGNED, None, "0xdef", &signed.to_string()),
+                Ok(())
+            );
+            std::fs::read_to_string(&path.0).unwrap()
+        };
+        assert!(!complete.contains("S\t17000\n"), "{complete:?}");
+        assert!(complete.ends_with('\n'), "{complete:?}");
+        let mut again =
+            HandshakeReplayPolicy::durable_after_restart(true, SKEW, 4, &path.0, SIGNED).unwrap();
+        assert_eq!(
+            again.try_admit(SIGNED, None, "0xdef", &signed.to_string()),
+            Err(ReplayRejection::Duplicate)
+        );
     }
 
     #[test]
@@ -1662,6 +2031,216 @@ mod tests {
             HandshakeReplayPolicy::durable_after_restart(true, SKEW, 4, &path.0, SIGNED).is_ok(),
             "the next process must acquire the journal after the owner exits"
         );
+    }
+
+    struct RetainedDir(std::path::PathBuf);
+
+    impl RetainedDir {
+        fn new(label: &str) -> Self {
+            let dir = ReplayPath::new(label).0.with_extension("d");
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn journal(&self) -> std::path::PathBuf {
+            self.0.join(RETAINED_REPLAY_JOURNAL)
+        }
+    }
+
+    impl Drop for RetainedDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_retained_journal_refuses_after_replacement_every_pair_it_recorded_while_fresh() {
+        let dir = RetainedDir::new("retained-replacement");
+        // Signed after the replacement starts: only the retained journal keeps them used.
+        let admitted = SIGNED + SKEW;
+        let started = SIGNED - SKEW * RETAINED_INITIAL_FLOOR_WINDOWS - 1;
+        {
+            let mut first =
+                HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, true, started).unwrap();
+            assert_eq!(
+                first.try_admit(SIGNED, None, "0xabc", &admitted.to_string()),
+                Ok(())
+            );
+            assert_eq!(
+                first.try_admit(SIGNED, None, "0xdef", &SIGNED.to_string()),
+                Ok(())
+            );
+        }
+        let mut replacement =
+            HandshakeReplayPolicy::retained_after_restart(SKEW, 4, &dir.0, false, SIGNED + 1)
+                .unwrap();
+        replacement.forget_before(SIGNED + 1);
+        for (wallet, signed) in [("0xabc", admitted), ("0xdef", SIGNED)] {
+            assert!(
+                replacement
+                    .try_admit(SIGNED + 1, None, wallet, &signed.to_string())
+                    .is_err(),
+                "{wallet} was admitted before the replacement"
+            );
+        }
+        assert_eq!(
+            replacement.try_admit(SIGNED + 1, None, "0xabc", &admitted.to_string()),
+            Err(ReplayRejection::Duplicate)
+        );
+        assert_eq!(
+            replacement.try_admit(SIGNED + 1, None, "0xabc", &(admitted - 1).to_string()),
+            Ok(()),
+            "a fresh pair is still admitted"
+        );
+    }
+
+    #[test]
+    fn a_retained_journal_has_exactly_one_writer() {
+        let dir = RetainedDir::new("retained-single-writer");
+        let first = HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, true, SIGNED).unwrap();
+        let second = HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, false, SIGNED);
+        assert_eq!(
+            second.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::WouldBlock),
+            "a second writer must not open the retained journal while the first holds it"
+        );
+        drop(first);
+        assert!(
+            HandshakeReplayPolicy::retained_after_restart(SKEW, 4, &dir.0, false, SIGNED).is_ok(),
+            "the successor acquires the journal once the owner has stopped"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_unverified_retained_journal_admits_nothing() {
+        let dir = RetainedDir::new("retained-missing");
+        let missing = HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, false, SIGNED);
+        assert_eq!(
+            missing.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        assert!(!dir.journal().exists(), "a refused open creates no journal");
+
+        let not_mounted =
+            HandshakeReplayPolicy::retained(true, SKEW, 4, dir.0.join("not-mounted"), true, SIGNED);
+        assert_eq!(
+            not_mounted.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        assert!(
+            !dir.0.join("not-mounted").exists(),
+            "initialization never creates the retained directory"
+        );
+
+        // A journal Pulse wrote always starts with its floor; without one, records may be lost.
+        for contents in ["", "S\t1700000000000\t0xabc\t1700000000000\n"] {
+            std::fs::write(dir.journal(), contents).unwrap();
+            for initialize in [false, true] {
+                let unverified =
+                    HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, initialize, SIGNED);
+                assert_eq!(
+                    unverified.err().map(|error| error.kind()),
+                    Some(std::io::ErrorKind::InvalidData),
+                    "{contents:?}, initialize {initialize}"
+                );
+            }
+            assert_eq!(std::fs::read_to_string(dir.journal()).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn initializing_an_empty_retained_volume_refuses_what_the_previous_writer_admitted() {
+        let previous = RetainedDir::new("retained-previous");
+        let replacement = RetainedDir::new("retained-empty");
+        // The previous writer admits a pair signed a whole window ahead of its clock.
+        let ahead = SIGNED + SKEW;
+        {
+            let mut old = HandshakeReplayPolicy::retained(
+                true,
+                SKEW,
+                4,
+                &previous.0,
+                true,
+                SIGNED - 3 * SKEW,
+            )
+            .unwrap();
+            assert_eq!(
+                old.try_admit(SIGNED, None, "0xabc", &ahead.to_string()),
+                Ok(())
+            );
+        }
+        // Its successor starts on an empty volume, on a host whose clock runs a whole window
+        // behind, so the pair is still fresh there.
+        let behind = SIGNED - SKEW;
+        let mut fresh =
+            HandshakeReplayPolicy::retained(true, SKEW, 4, &replacement.0, true, behind).unwrap();
+        fresh.forget_before(behind);
+        assert_eq!(
+            fresh.try_admit(behind, None, "0xabc", &ahead.to_string()),
+            Err(ReplayRejection::Forgotten)
+        );
+        let floor = behind + SKEW * RETAINED_INITIAL_FLOOR_WINDOWS;
+        assert_eq!(
+            fresh.try_admit(floor, None, "0xdef", &floor.to_string()),
+            Err(ReplayRejection::Forgotten),
+            "admission stays closed through the floor"
+        );
+        assert_eq!(
+            fresh.try_admit(floor + 1, None, "0xdef", &(floor + 1).to_string()),
+            Ok(()),
+            "admission reopens once the clock passes the floor"
+        );
+        drop(fresh);
+        // Initializing again keeps the existing journal and its floor.
+        let mut again =
+            HandshakeReplayPolicy::retained_after_restart(SKEW, 4, &replacement.0, true, behind)
+                .unwrap();
+        assert_eq!(
+            again.try_admit(floor + 1, None, "0xdef", &(floor + 1).to_string()),
+            Err(ReplayRejection::Duplicate)
+        );
+        assert_eq!(
+            again.try_admit(behind, None, "0xabc", &ahead.to_string()),
+            Err(ReplayRejection::Forgotten)
+        );
+    }
+
+    #[test]
+    fn interrupted_compaction_or_initialization_leaves_the_retained_journal_safe() {
+        let dir = RetainedDir::new("retained-interrupted");
+        let temporary = dir.journal().with_extension("replay-journal.tmp");
+        // An initialization interrupted before its rename leaves no journal, only the
+        // temporary file, which is no evidence of continuity.
+        std::fs::write(&temporary, "F\t0\n").unwrap();
+        assert_eq!(
+            HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, false, SIGNED)
+                .err()
+                .map(|error| error.kind()),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        {
+            let mut first =
+                HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, true, SIGNED - 3 * SKEW)
+                    .unwrap();
+            assert_eq!(
+                first.try_admit(SIGNED, None, "0xabc", &SIGNED.to_string()),
+                Ok(())
+            );
+        }
+        // A compaction interrupted before its rename leaves a partial temporary file beside
+        // the previous whole journal.
+        std::fs::write(&temporary, "F\t").unwrap();
+        let mut reopened =
+            HandshakeReplayPolicy::retained_after_restart(SKEW, 4, &dir.0, false, SIGNED).unwrap();
+        assert_eq!(
+            reopened.try_admit(SIGNED, None, "0xabc", &SIGNED.to_string()),
+            Err(ReplayRejection::Duplicate)
+        );
+        // Opening compacted the journal again through the temporary file.
+        assert!(!temporary.exists());
+        let contents = std::fs::read_to_string(dir.journal()).unwrap();
+        assert!(contents.starts_with("F\t"), "{contents}");
+        assert!(contents.contains("\t0xabc\t1700000000000\n"), "{contents}");
     }
 
     async fn settle(

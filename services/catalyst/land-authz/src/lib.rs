@@ -66,6 +66,7 @@ pub(crate) use dcl_http as http;
 pub mod events;
 pub mod indexer;
 pub mod lands_access;
+mod publication;
 pub mod resolve;
 pub mod routes;
 
@@ -270,8 +271,13 @@ pub struct LandAuthzState {
     pub(crate) replay_requested: AtomicBool,
     // Retry range hint only; losing it on restart cannot advance durable progress.
     pub(crate) retry_upper: AtomicU64,
+    // Independent of the live walk. Only reuse a repair hint for the same first missing block.
+    pub(crate) transfer_retry: parking_lot::Mutex<Option<(u64, u64)>>,
     // Fetches remaining until the next batch probe; durable progress stays in PostgreSQL.
     pub(crate) single_timestamp_headers: AtomicUsize,
+    /// This process's walk of the token time fill ([`indexer::fill_token_times`]).
+    /// Losing it on restart costs one more walk, which writes nothing.
+    pub(crate) token_time_fill: parking_lot::Mutex<indexer::TokenTimeFill>,
 }
 
 pub type SharedState = Arc<LandAuthzState>;
@@ -371,7 +377,9 @@ impl LandAuthzState {
             settings,
             replay_requested: AtomicBool::new(false),
             retry_upper: AtomicU64::new(u64::MAX),
+            transfer_retry: parking_lot::Mutex::new(None),
             single_timestamp_headers: AtomicUsize::new(0),
+            token_time_fill: parking_lot::Mutex::new(indexer::TokenTimeFill::default()),
         }
     }
 
@@ -587,6 +595,16 @@ impl LandAuthzState {
     /// are set: one periodic job with a 15 s first-fire jitter and a 1 h
     /// error cap (an RPC outage doubles the pause, never hammers).
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        self.spawn_jobs_with(jobs, || async {});
+    }
+
+    /// Give derived consumers a chance to drain changed keys after a
+    /// successful pass, including when no further logs were found.
+    pub fn spawn_jobs_with<F, Fut>(self: &Arc<Self>, jobs: &Jobs, after: F)
+    where
+        F: Fn() -> Fut + Send + Sync + Clone + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
         if !self.settings.index_enabled {
             tracing::info!(
                 "LAND_AUTHZ_INDEX_ENABLED is false: the LAND authorization indexer is off; the readers answer \
@@ -606,7 +624,12 @@ impl LandAuthzState {
             index_schedule(self.settings.interval),
             move |ctx| {
                 let state = state.clone();
-                async move { indexer::run_pass(&state, &ctx).await.map(|_| ()) }
+                let after = after.clone();
+                async move {
+                    indexer::run_job_pass(&state, &ctx).await?;
+                    after().await;
+                    Ok(())
+                }
             },
         );
     }

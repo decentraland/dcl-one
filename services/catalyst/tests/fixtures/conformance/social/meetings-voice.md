@@ -24,7 +24,7 @@ stream from OBS, and talk over voice (nearby, private calls, community voice).
 | Community voice (stage, raise hand, promote, mute, kick, end) | Server at parity. The HUD offers a moderator Mute and the client enforces it. |
 | OBS/RTMP stream onto a scene screen | Served: `/scene-stream-access` and LiveKit Ingress into the scene room. The local stack runs the ingress (`tooling/dev.py`); an RTMP push to a key created with the request the API makes reaches the room as H264 and Opus. Not run end to end through the API and a client. |
 | Share a screen or camera from a browser (Decentraland Cast) | Served: every `/cast/*` route, and the `apps/sites` streamer and watcher pages. `pnpm drive:cast` (`apps/sites/scripts/drive/cast.mts`) runs them headless against a real node: a world owner's scene-signed stream link, then stream-info, streamer, watcher and presenters answers from `catalyst serve` and a local LiveKit. No multi-client run in the explorer. |
-| Presentations (slides) and presenters | Presenters routes and the presentation-bot token served; `POST /cast-presenter-service/presentations` presents PDF slides through a `cast-bot` process (MV-5). `pnpm drive:cast` presents a PDF through the node, moves it with `navigate` from a presenter and stops it, and the watcher page shows each slide. Client composition (`slide`, the slide pictures route, `presenterIdentity`, `presenter:claim`) is served with `CAST_PRESENTER_PUBLIC_URL`. No PPTX or embedded video. |
+| Presentations (slides) and presenters | Presenters routes and the presentation-bot token served; `POST /cast-presenter-service/presentations` presents PDF and PPTX slides through a `cast-bot` process (MV-5). `pnpm drive:cast` presents a PDF through the node, moves it with `navigate` from a presenter and stops it, and the watcher page shows each slide. Client composition (`slide`, the slide pictures route, `presenterIdentity`, `presenter:claim`) is served with `CAST_PRESENTER_PUBLIC_URL`. The bot decodes embedded media and publishes video and audio during playback. |
 
 ## How upstream Cast works
 
@@ -160,8 +160,9 @@ if the room still shows the speaker muted. A later mute or a demotion takes effe
 - The Creator Hub Admin Toolkit (Cast, live stream, scene admins and bans) calls the realm's own
   deployment: under a non-Decentraland realm's origin, `<origin>/comms-gatekeeper/...` and
   `<origin>/cast-presenter-service/presentations`; on a `decentraland.org`, `.zone` or `.today`
-  realm, upstream's per-service hosts (`serviceUrl` in
-  `apps/creator-hub/packages/asset-packs/src/admin-toolkit-ui/fetch-utils.ts`).
+  realm, upstream's per-service hosts. Cast and live stream use `serviceUrl` in
+  `library/js-sdk-toolchain/packages/@dcl/sdk/src/cast/machine.ts`. Scene admins and bans use
+  `serviceUrl` in `apps/creator-hub/packages/asset-packs/src/admin-toolkit-ui/fetch-utils.ts`.
 
 ## Backlog
 
@@ -172,7 +173,7 @@ MV-1 to MV-4 (Cast routes, watcher token, the `apps/sites` streamer and watcher,
 Toolkit's base URLs) are done; see the Cast table and the client notes above.
 
 5. **MV-5: Presenter service.** P1 for slides, M–L. Upstream: `decentraland/cast-presenter-server` @
-   `cae7861`. Served for PDF at `POST <node>/cast-presenter-service/presentations`, the path the Admin
+   `96178887`. Served for PDF and PPTX at `POST <node>/cast-presenter-service/presentations`, the path the Admin
    Toolkit calls (`C/comms/src/cast_presenter/`; the gateway admits a 101 MiB body there). The bot's
    LiveKit connection is a `cast-bot` process per session (`C/cast-bot`, the Explorer's LiveKit SDK
    rev; [ADR](../../../../../../docs/adr/2026-11-17-cast-presenter-bot-process.md)) at `CAST_BOT_BIN`.
@@ -183,16 +184,14 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - Answers and statuses: `create-presentation-handler.ts:38-178`. A token LiveKit refuses answers
      401 on the JSON path, before the download, and 500 on the multipart path, as upstream.
    - Data channel: the RFC-4 `Packet.scene` framing on topic `presentation` (`comms.ts:1-86`), with
-     commands only from the room metadata's `presenters`. `navigate`, `get-state`, `stop` and
-     `overlay:update` are handled; the `presentation:state`, `presentation:stopped` and bot-metadata
-     JSON is byte for byte (`component.ts:320-335`, `1405`, `1432-1448`; publisher
-     `component.ts:62`, `208-211`).
-   - Track and lifetime: one SCREENSHARE VP8 track `presentation`, the last frame repeated every
+     commands from authorized presenters. Navigation, state, stop, overlay and video controls
+     use the same presenter checks. The bot broadcasts state and publishes room metadata.
+   - Track and lifetime: the SCREENSHARE VP8 track `presentation`, the last frame repeated every
      500 ms; a session with no remote participant for 5 minutes stops.
    - Client composition, with `CAST_PRESENTER_PUBLIC_URL` (upstream: `PUBLIC_BASE_URL` and the
      `cast-client-composition` flag): after `overlay`, `slide {url, width, height}`,
      `presenterIdentity` (the request's, then a presenter's last `presentation:presenter:claim`) and
-     the `null` video position fields (`component.ts:1450-1476`); `GET
+     the slide picture route `GET
      /presentations/:id/slides/:hash.png` answers a session's last 8 slides as `image/png`,
      `Cache-Control: private, max-age=31536000, immutable`, else 404 (`slide-image-handler.ts`). The
      Unity Explorer composes from these and fetches only from
@@ -219,6 +218,7 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - PDFs render with hayro, not pdfjs: pixels differ, and annotation appearance streams are not drawn.
    - `ws://` LiveKit URLs are accepted on loopback hosts.
    - The SSRF resolver reads the hosts file.
+   - `GET /status` answers `{"active": bool}`: whether a bot holds a slot. Upstream has no such route.
    - A composing session keeps the `presentation` track, which upstream drops, for the clients that
      show it ([ADR](../../../../../../docs/adr/2026-11-20-cast-client-composition.md)), and encodes
      a slide's picture before it pushes the frame.
@@ -226,15 +226,24 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
      (`stream:<place>:<uuid>`): with a place name over 47 characters they pass neither the
      `presenterIdentity` pattern nor the Unity Explorer's 128-character limit, and that client draws
      the slide without the camera.
-   Not served:
-   - PPTX (422 `Unable to render the presentation`).
-   - Embedded video: `video:play` is answered with a `presentation:error` event
-     (`video-playback-failed`); the other `video:*` commands are ignored and `videoState` stays
-     `idle`. With client composition there is no `presentation-video` or `presentation-audio`
-     track and no `slideVideos[i].source`.
-   - `/api/drive-video` and `/ping`.
+   Media contract (`cast-presenter-server` at `96178887`):
+   - See [state construction](https://github.com/decentraland/cast-presenter-server/blob/961788876ce018e0b04e46531b1590f55168c179/src/logic/presentation-manager/component.ts#L1005-L1048)
+     for `videoErrorCode`, `videoErrorReason`, `videoPositionMs` and `videoPositionAt`.
+     ONE retains its existing JSON order and gates the picture and presenter on a public picture URL.
+   - PresentationML rendering resolves slide order, images, text and embedded clips locally.
+     Complex PowerPoint layouts can differ. A corrupt ZIP still fails rendering.
+     Compare the [title and subtitle](cast/title.png) and [text inside a shape](cast/shape.png)
+     from a 4∶3 PowerPoint deck. The original PDF-only presenter rejected this input with 422.
+   - Embedded clips use `presentation-video` and `presentation-audio`. Clients play supported
+     YouTube, Drive and Vimeo HLS URLs using the source and clock in the state. A slide change
+     clears playback. Timing fields are independent of slide picture configuration.
+   - `GET /api/drive-video` checks the file ID against current playback or explicit operator
+     configuration before fetching from Google. `GET /ping` returns the path.
    Not run: a scene client presenting through the Admin Toolkit; the Unity Explorer composing a
-   presentation of this node. No client of this tree sends `presenterIdentity` or the claim. The APIs image carries `cast-bot` and
+   presentation of this node. The Cast streamer page of this tree sends the claim when the bot
+   shows a slide whose presenter is not in the room
+   (`apps/sites/src/features/social/cast-live/presenter.ts`); no client of this tree sends
+   `presenterIdentity`. The APIs image carries `cast-bot` and
    sets `CAST_BOT_BIN` (`infra/containers/README.md`).
 8. **MV-8: End-to-end run.** P1, M. Two clients, a real LiveKit with Ingress and the webhook: private
    call, community stage, nearby audio and an RTMP stream on a scene screen. The Cast part runs:

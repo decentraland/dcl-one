@@ -75,34 +75,59 @@ export type TagProps = TagCommon &
         container?: never
         emphasis?: never
         icon?: never
+        viewport?: never
       }
     | {
         /** Figma's generic `tag` (3742:28456): a short status or value, such as a purchase's "Processing". */
         variant: 'label'
         /** The surface: `light` (white at 10%, the default), `dark` (black at 40%) or `none`. */
         container?: 'none' | 'light' | 'dark'
-        /** `primary` (the default): semibold primary text. `secondary`: regular secondary text. */
-        emphasis?: 'primary' | 'secondary'
+        /**
+         * `primary` (the default): semibold primary text. `secondary`: regular secondary text. `secondaryOnBrand`:
+         * Figma's secondary tone on a brand surface, regular text in text/secondary-on-brand.
+         */
+        emphasis?: 'primary' | 'secondary' | 'secondaryOnBrand'
+        /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px; 14px at `xs`), in the text's colour. */
+        icon?: ReactNode
+        /**
+         * `md` (default) is the 26px tag (24px below 1024px) with body/sm text. `sm` is Figma's size sm: 24px at every
+         * width, radius/xs and a 20px line (a community's role in a list). `xs` is Figma's size xs, read with
+         * `container="none"`: 22px high, body/xs text, a 14px icon and no space at its ends.
+         */
+        size?: 'md' | 'sm' | 'xs'
         tone?: never
-        size?: never
-        icon?: never
+        viewport?: never
       }
     | {
         variant: 'item'
-        /** The 16px mark before the text, decorative. */
+        /** The mark before the text, decorative: 16px on desktop, 14px on mobile. */
         icon?: ReactNode
+        /** Figma's viewport: `desktop` 26px (the default), `mobile` 24px; `responsive` is the mobile tag below 768px or on a coarse pointer. */
+        viewport?: 'desktop' | 'mobile' | 'responsive'
         tone?: never
         size?: never
         container?: never
         emphasis?: never
       }
     | {
-        variant: Exclude<TagVariant, 'category' | 'label' | 'item'>
+        /** Figma's `community-type` (9803:3828): who can see something, with a lock or a globe before the word. */
+        variant: 'public' | 'private'
+        /** `md` (default) is Figma's: 12px text and a 10px mark. `lg` is not in Figma: 16px text and a 14px mark, beside a page title. */
+        size?: 'md' | 'lg'
+        tone?: never
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'label' | 'item' | 'public' | 'private'>
         tone?: never
         size?: never
         container?: never
         emphasis?: never
         icon?: never
+        viewport?: never
       }
   )
 
@@ -162,14 +187,14 @@ function ListeningMark() {
   )
 }
 
-function mark(variant: TagVariant): ReactNode {
+function mark(variant: TagVariant, large = false): ReactNode {
   switch (variant) {
     case 'live':
       return <GeneralLive className={styles.icon} size={18} {...hidden} />
     case 'online':
       return <span className={styles.dot} aria-hidden="true" />
     case 'streaming':
-      return <StreamMark size={18} />
+      return <StreamMark size={16} />
     case 'voiceStream':
       return (
         <span className={styles.halo} aria-hidden="true">
@@ -183,9 +208,9 @@ function mark(variant: TagVariant): ReactNode {
     case 'location':
       return <GeneralMapPin className={styles.icon} size={14} {...hidden} />
     case 'public':
-      return <GeneralPublic className={styles.icon} size={10} {...hidden} />
+      return <GeneralPublic className={styles.icon} size={large ? 14 : 10} {...hidden} />
     case 'private':
-      return <GeneralPrivate className={styles.icon} size={10} {...hidden} />
+      return <GeneralPrivate className={styles.icon} size={large ? 14 : 10} {...hidden} />
     default:
       return null
   }
@@ -207,6 +232,7 @@ export function Tag({
   container,
   emphasis,
   icon,
+  viewport,
   className,
   ...rest
 }: TagProps) {
@@ -226,8 +252,11 @@ export function Tag({
       data-appearance={appearance}
       {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
       {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
+      {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
+      {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
+      {...(variant === 'label' && (size === 'sm' || size === 'xs') ? { 'data-size': size } : null)}
     >
-      {variant === 'item' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant)}
+      {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>

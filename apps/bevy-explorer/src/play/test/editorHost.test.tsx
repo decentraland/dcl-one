@@ -145,9 +145,9 @@ describe('editor host', () => {
     expect(source!.base).toMatch(/^https:\/\/cdn\.jsdelivr\.net\/npm\/@dcl-regenesislabs\/web-editor@\d+\.\d+\.\d+\/$/)
   })
 
-  it('offers Create in the rail\'s System panel and the menu top bar only where an editor is available; both open the Create page', async () => {
+  it('offers Create as a rail button and in the menu top bar only where an editor is available; both open the Create page', async () => {
     const navigate = vi.fn()
-    const system = (): HTMLElement => within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name: 'System' })
+    const rail = (): HTMLElement => screen.getByRole('navigation', { name: 'Main navigation' })
     const s = fakeSession()
     const surfaces = (
       <>
@@ -158,16 +158,19 @@ describe('editor host', () => {
       </>
     )
     const plain = render(surfaces)
-    await userEvent.click(system())
+    expect(screen.queryAllByRole('button', { name: /Create/ })).toEqual([])
+    // the System panel no longer carries a Create row in any build
+    await userEvent.click(within(rail()).getByRole('button', { name: 'System' }))
     expect(screen.queryAllByRole('button', { name: /Create/ })).toEqual([])
     plain.unmount()
 
     render(<EditorOffered.Provider value>{surfaces}</EditorOffered.Provider>)
-    await userEvent.click(system())
-    await userEvent.click(within(screen.getByRole('dialog', { name: 'System' })).getByRole('button', { name: 'Create' }))
+    await userEvent.click(within(rail()).getByRole('button', { name: 'Create' }))
     expect(s.create.toggle).toHaveBeenCalledTimes(1)
-    // the row closed its panel: the top bar's tab is the one Create left
-    await userEvent.click(screen.getByRole('button', { name: /Create/ }))
+    await userEvent.click(within(rail()).getByRole('button', { name: 'System' }))
+    expect(within(screen.getByRole('dialog', { name: 'System' })).queryAllByRole('button', { name: 'Create' })).toEqual([])
+    // the top bar's Create is the one outside the rail
+    await userEvent.click(screen.getAllByRole('button', { name: /Create/ }).find((b) => !rail().contains(b))!)
     expect(navigate).toHaveBeenCalledWith('create')
   })
 
@@ -319,6 +322,14 @@ describe('editor host', () => {
     host().openCreatePage()
     await vi.waitFor(() => expect(travel).toHaveBeenLastCalledWith('boedo.dcl.eth', { x: 3, y: 4 }))
 
+    // scenes opened from the startup lobby: back there, with no travel
+    await host().openPreview('my-scene', '4,-2')
+    const travelled = travel.mock.calls.length
+    vi.mocked(session.editor.returnToLobby).mockReturnValueOnce(true)
+    host().openCreatePage()
+    await act(async () => {})
+    expect(travel).toHaveBeenCalledTimes(travelled)
+
     host().exit()
     bridge.close()
     expect(session.create.show).toHaveBeenLastCalledWith(false)
@@ -384,9 +395,45 @@ describe('editor host', () => {
     vi.unstubAllGlobals()
   })
 
-  it('keeps the Create page over the travel back to scenes', () => {
-    const travelling: EngineSession = { ...session, phase: 'entering', create: { ...session.create, open: true } }
-    render(<EditorHost session={travelling} entrySearch="" onNavigate={vi.fn()} />)
+  it('leaves the scene when the player signs out while its server starts, and travels nowhere', async () => {
+    const editor = { mountHome: () => () => {}, unmount: vi.fn() }
+    w.__dclEditor = editor
+    const { result, rerender } = renderHook(({ s }) => useEditorHost('', s), { initialProps: { s: session } })
+    await act(async () => void result.current!.load().catch(() => {}))
+    const sent: string[] = []
+    const bridge = new BroadcastChannel(bridgeChannelName())
+    bridge.onmessage = ({ data }: MessageEvent<Envelope>) => void (data.to === 'scene' && sent.push(data.msg.kind))
+    let answer: ((response: Response) => void) | null = null
+    vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => (answer = resolve)))
+    const opening = host().openPreview('my-scene', '4,-2')
+    await vi.waitFor(() => expect(answer).not.toBeNull())
+    rerender({ s: { ...session, phase: 'login' } })
+    expect(editor.unmount).toHaveBeenCalledTimes(1)
+    expect(session.editor.setMode).toHaveBeenLastCalledWith('off')
+    answer!(new Response(null, { status: 404 }))
+    await expect(opening).rejects.toThrow('superseded')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sent).toEqual([])
+    bridge.close()
+    delete w.__dclEditor
+    vi.unstubAllGlobals()
+  })
+
+  it('opens Create over the startup lobby for an `?editor` link, once the sign-in has ended', () => {
+    const lobby = (busy: boolean): EngineSession => ({ ...session, phase: 'lobby', login: { ...session.login, busy } })
+    vi.mocked(session.create.show).mockClear()
+    const { rerender } = renderHook(({ s }) => useEditorHost('?editor', s), { initialProps: { s: lobby(true) } })
+    expect(session.create.show).not.toHaveBeenCalled()
+    rerender({ s: lobby(false) })
+    expect(session.create.show).toHaveBeenCalledExactlyOnceWith(true)
+  })
+
+  it.each([
+    ['the travel back to scenes', 'entering'],
+    ['the startup lobby', 'lobby']
+  ] as const)('keeps the Create page over %s', (_, phase) => {
+    const under: EngineSession = { ...session, phase, create: { ...session.create, open: true } }
+    render(<EditorHost session={under} entrySearch="" onNavigate={vi.fn()} />)
     expect(document.getElementById('dcl-editor-home')).toBeInTheDocument()
   })
 })

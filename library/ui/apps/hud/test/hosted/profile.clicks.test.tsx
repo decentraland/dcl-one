@@ -33,6 +33,22 @@ describe('profile panel clicks', () => {
     expect(link).toHaveAttribute('target', '_blank')
   })
 
+  it('should draw only links a browser opens as a page', () => {
+    const p = panel({
+      data: {
+        address: '0xme',
+        name: 'Me',
+        hasClaimedName: true,
+        isGuest: false,
+        // a profile deployed outside the HUD may carry any scheme
+        links: [{ title: 'Script', url: 'javascript:alert(1)' }, { title: 'Data', url: 'data:text/html,x' }, { title: 'Site', url: 'https://example.com' }]
+      }
+    })
+    render(<ProfilePanel profile={p} />)
+    expect(screen.getAllByRole('link').map((l) => l.textContent)).toEqual(['Site'])
+    expect(screen.queryByText('Script')).toBeNull()
+  })
+
   it('shows the unavailable state with no profile data', () => {
     render(<ProfilePanel profile={panel({ data: null })} />)
     expect(screen.getByText(/Profile unavailable/i)).toBeInTheDocument()

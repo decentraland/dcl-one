@@ -22,6 +22,19 @@ SQL transactions with local lock, statement and idle-transaction timeouts as wel
 as client deadlines. If COMMIT begins but its result is unavailable, the response
 reports an unknown outcome and the durable status endpoint to consult before retrying.
 
+The console's read-only and accepting-users switches, the `/challenge` text and
+the EVM relay's method allowlist follow the same rule: one stored row each, the
+edit and its audit record in one transaction, and 503 with nothing changed when
+it could not be stored. They keep their exemption from the operator data-write
+switch and now survive a restart. Every serve, including API-only replicas,
+follows them within 11 seconds while it can read the database. Read-only fails
+safe: a replica that cannot read the row keeps the last value it read, one that
+never read it follows `READ_ONLY`, and the console cannot lift `READ_ONLY`. The
+relay's upstream URLs stay in the memory of one process because they can carry a
+gateway key, and the answer says so. The operator's `disconnect` ends the
+wallet's sockets here and asks the other replicas over the social event bus,
+which delivers at most once; the answer counts only local sockets.
+
 Sync reads current intent before admitting each new pointer-changes fetch and
 snapshot pass. A successful read authorizes that work; previously admitted work
 may finish, including the remaining queued downloads of an admitted snapshot
@@ -74,6 +87,26 @@ the existing held connection is sufficient: the 429 decision remains and uses
 a full configured expiry plus cleanup interval as a conservative estimate. The
 read requires the existing transaction and installs local SQL timeouts, so a
 blocked diagnostic query cannot hold the upload session through its release.
+
+## Note: place rebuild requests (pending decision)
+
+This note records what the code does now; it does not change the decision
+above. The owner has not yet decided whether place rebuild requests follow it.
+The place catalogue rebuild requests (`POST /admin/api/places/rebuild` and
+`POST /admin/api/places/rebuild-world`, described in
+[places](../../services/catalyst/docs/places.md#rebuilding-on-demand)) keep a
+requested and a completed generation like snapshot rebuilds, and the jobs API
+and page show them as `placeRebuildIntent`. They depart from the decision in
+two ways:
+
+- They are gated by the operator data-write switch (`OPS_WRITES_ENABLED`): with
+  writes off both answer 503 `writes-disabled`, while sync and snapshot
+  controls are exempt from that switch.
+- When no process holds the `places-derive` lease and the answering process
+  does not run that job, both answer 503 `place-derive-not-running` and
+  nothing is persisted or audited. The decision instead has any replica
+  persist intent, including one without a local worker, and keeps a
+  generation with no ready worker visibly pending.
 
 ## Consequences
 

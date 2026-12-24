@@ -33,6 +33,14 @@ impl UrnType {
     pub fn is_collection_asset(self) -> bool {
         matches!(self, Self::CollectionV1Asset | Self::CollectionV2Asset)
     }
+
+    /// A third-party URN that names no NFT, so its ownership cannot be checked.
+    pub fn is_third_party_without_nft(self) -> bool {
+        matches!(
+            self,
+            Self::ThirdPartyName | Self::ThirdPartyCollection | Self::ThirdParty
+        )
+    }
 }
 
 /// The networks the resolver accepts.
@@ -57,6 +65,15 @@ pub struct Parsed {
 }
 
 impl Parsed {
+    /// The decoded provider name of a third-party registry URN.
+    pub fn into_third_party_name(mut self) -> Option<String> {
+        if self.kind == UrnType::ThirdPartyName {
+            self.parts.pop()
+        } else {
+            None
+        }
+    }
+
     /// The decoded `{registry}` of an off-chain URN
     /// (`decentraland:off-chain:{registry}:{name}`).
     pub fn off_chain_registry(&self) -> Option<&str> {

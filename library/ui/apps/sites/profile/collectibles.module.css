@@ -1,4 +1,4 @@
-/* The collectible grid uses two columns before the desktop breakpoint and a 250px column
+/* The collectible grid uses two columns before the desktop breakpoint and a 220px column
  * floor on desktop. NAME rows use compact tiles and the shared button styles. */
 .root {
   width: 100%;
@@ -36,26 +36,6 @@
   margin-bottom: var(--dcl-space-16);
 }
 
-.viewAll {
-  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-4);
-  color: var(--dcl-text-link);
-  font-size: var(--dcl-font-size-body-sm);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.viewAll:hover {
-  text-decoration: underline;
-}
-
-.viewAll:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
-}
-
 .status,
 .count {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
@@ -69,12 +49,14 @@
   color: var(--dcl-text-primary);
 }
 
+/* Not in Figma, which draws no count: the secondary grey reads under 4.5:1 on the profile gradient. */
 .count {
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-secondary-on-brand);
 }
 
+/* On the profile gradient the secondary grey falls under 4.5:1; this one reads at 5.4:1 or more. */
 .note {
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-secondary-on-brand);
   font-style: italic;
   line-height: 1.5;
 }
@@ -122,10 +104,28 @@
 .photos {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--dcl-space-12);
+  /* Each Photo reserves 8px on every side for its interaction frame. */
+  gap: 0;
   margin: 0;
+  margin-inline: calc(-1 * var(--dcl-space-8));
   padding: 0;
   list-style: none;
+}
+
+@media (max-width: 767px) {
+  [data-creations] .header {
+    flex-direction: column;
+    row-gap: var(--dcl-space-16);
+  }
+
+  [data-creations] .aside {
+    align-self: flex-end;
+    margin-bottom: 0;
+  }
+
+  [data-creations] .status {
+    margin-bottom: var(--dcl-space-8);
+  }
 }
 
 @media (min-width: 768px) {
@@ -140,6 +140,30 @@
   min-width: 0;
 }
 
+/* A grid cell, so the skeleton, which has no width of its own, fills the column as the card will. */
+.skeletonCell {
+  display: grid;
+  min-width: 0;
+}
+
+.photos .skeletonCell {
+  padding: var(--dcl-space-8);
+}
+
+/* A NAME row's place while the list loads: the loaded row is 72px tall at the same corners. */
+.rowSkeleton {
+  width: 100%;
+  height: 72px;
+  border-radius: var(--dcl-radius-md);
+}
+
+/* A photo's frame while the gallery loads, in the 16:9 of the photos it stands for. */
+.photoSkeleton {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
 .more {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   display: flex;
@@ -151,23 +175,25 @@
   font-size: var(--dcl-font-size-body-sm);
 }
 
+/* Its list item is a flex row: the NAME row fills it, so every row spans the list's width (Figma 3169:17425). */
 .name {
   display: flex;
   box-sizing: border-box;
-  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
   gap: var(--dcl-space-16);
-  padding: var(--dcl-space-12) var(--dcl-space-16);
-  border: 1px solid var(--dcl-transparencies-white-10);
+  padding: var(--dcl-space-12);
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-20);
-  transition:
-    background-color 150ms ease,
-    border-color 150ms ease;
+  background: var(--dcl-transparencies-black-40);
 }
 
-.name:hover {
-  border-color: var(--dcl-transparencies-white-20);
-  background: var(--dcl-transparencies-black-40);
+/* The NAME and its tile on one line, as Figma's name-row draws them. */
+.nameInfo {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-16);
+  min-width: 0;
 }
 
 .nameTile {
@@ -177,7 +203,7 @@
   justify-content: center;
   width: 48px;
   height: 48px;
-  border-radius: 10px;
+  border-radius: var(--dcl-radius-sm);
   background: linear-gradient(135deg, var(--dcl-brand-ruby) 0%, var(--dcl-brand-violet) 100%);
   color: var(--dcl-neutrals-snow);
 }
@@ -200,16 +226,27 @@
   font-weight: 500;
 }
 
+/* On a phone the two actions share the row's width under the NAME (Figma 3169:17453). */
 .nameActions {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: var(--dcl-space-8);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dcl-space-12);
 }
 
 @media (min-width: 768px) {
-  .nameActions {
+  .name {
     flex-direction: row;
+    align-items: center;
+    padding: var(--dcl-space-12) var(--dcl-space-16);
+  }
+
+  .nameInfo {
+    flex: 1 1 auto;
+  }
+
+  .nameActions {
+    display: flex;
+    flex-shrink: 0;
   }
 }
 
@@ -218,6 +255,13 @@
   .grid {
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 28px var(--dcl-space-16);
+  }
+
+  [data-creations] .grid {
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(max(220px, calc((100% - 5 * var(--dcl-space-16)) / 6)), 1fr)
+    );
   }
 }
 
@@ -229,4 +273,10 @@
 
 .badge {
   display: inline-flex;
+}
+
+/* The empty state sits 48px under the filters (design review, 2026-12-08). The shared EmptyState keeps no top padding
+   of its own at `lg`, so the panel places it. */
+.empty {
+  margin-top: var(--dcl-space-48);
 }

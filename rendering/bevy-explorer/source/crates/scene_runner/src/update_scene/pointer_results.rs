@@ -12,7 +12,10 @@ use bevy::{
     ui::{CameraCursorPosition, RelativeCursorPosition, UiSystem},
 };
 use bevy_console::ConsoleCommand;
-use comms::global_crdt::ForeignPlayer;
+use comms::{
+    global_crdt::{CrdtContexts, ForeignPlayer, GlobalCrdtState},
+    BlockedOrBanned,
+};
 use console::{reply, DoAddConsoleCommand};
 use serde::Serialize;
 use system_bridge::{HoverAction, HoverEvent, ProximityEvent, SystemApi};
@@ -56,7 +59,9 @@ use dcl_component::{
     SceneComponentId, SceneEntityId,
 };
 use dcl_types::interface::CrdtType;
-use input_manager::{InputManager, InputPriority, InputType, MouseInteractionComponent};
+use input_manager::{
+    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses, WalkToggle,
+};
 
 pub trait IaToDcl {
     fn to_dcl(&self) -> InputAction;
@@ -114,7 +119,7 @@ pub struct PointerResultPlugin;
 
 impl Plugin for PointerResultPlugin {
     fn build(&self, app: &mut App) {
-        // AvatarColliders and PointerRay are owned by SceneRunnerPlugin: they are also read
+        // AvatarColliderSet and PointerRay are owned by SceneRunnerPlugin: they are also read
         // by trigger areas and the avatar crate, which must work without this plugin.
         app.init_resource::<PointerTarget>()
             .init_resource::<PointerActionTarget>()
@@ -328,10 +333,39 @@ impl UiPointerTargetValue {
     }
 }
 
-#[derive(Resource, Default)]
-pub struct AvatarColliders {
+/// The player colliders of a crdt context, on the context's entity: a context allocates its players'
+/// scene entity ids, so a scene's trigger areas test only its own context's set. A client has the
+/// shared one alone.
+#[derive(Component, Default)]
+pub struct AvatarColliderSet {
     pub collider_data: SceneColliderData,
     pub lookup: HashMap<ColliderId, Entity>,
+}
+
+/// Gives every crdt context, spawned already or later, its [`AvatarColliderSet`]. An observer
+/// rather than a required component: the shared context may exist before this builds.
+pub struct AvatarColliderSetsPlugin;
+
+impl Plugin for AvatarColliderSetsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_observer(
+            |trigger: Trigger<OnAdd, GlobalCrdtState>, mut commands: Commands| {
+                commands
+                    .entity(trigger.target())
+                    .insert_if_new(AvatarColliderSet::default());
+            },
+        );
+        let world = app.world_mut();
+        let contexts = world
+            .query_filtered::<Entity, With<GlobalCrdtState>>()
+            .iter(world)
+            .collect::<Vec<_>>();
+        for context in contexts {
+            world
+                .entity_mut(context)
+                .insert_if_new(AvatarColliderSet::default());
+        }
+    }
 }
 
 #[derive(Default, Debug, Resource, Clone, PartialEq)]
@@ -379,7 +413,13 @@ fn update_pointer_target(
     windows: Query<&Window>,
     containing_scenes: ContainingScene,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &mut SceneColliderData)>,
-    mut avatar_colliders: ResMut<AvatarColliders>,
+    // `moderated`: hidden by moderation (blocked either way, or banned from the scene); the pointer
+    // passes through them, while trigger areas still see their collider.
+    (mut avatar_colliders, crdt_contexts, moderated): (
+        Query<&mut AvatarColliderSet>,
+        Res<CrdtContexts>,
+        Query<(), With<BlockedOrBanned>>,
+    ),
     mut world_target: ResMut<WorldPointerTarget>,
     mut pointer_ray: ResMut<PointerRay>,
     mut from_screen_center: ResMut<PointerRayFromScreenCenter>,
@@ -480,31 +520,46 @@ fn update_pointer_target(
             },
         );
 
-    let maybe_nearest_avatar = avatar_colliders.collider_data.cast_ray_nearest(
-        ray.origin,
-        ray.direction.into(),
-        maybe_nearest_hit
-            .as_ref()
-            .map(|(_, hit)| hit.toi)
-            .unwrap_or(f32::MAX),
-        u32::MAX,
-        true,
-        false,
-        None,
-    );
+    // only a client picks players, and all of them are in its shared context;
+    // the player's own avatar is no pointer target: it must not hide what is behind it
+    let own_avatar = ColliderId::new(SceneEntityId::PLAYER, None, 0);
+    let maybe_nearest_avatar = avatar_colliders
+        .get_mut(crdt_contexts.shared())
+        .ok()
+        .and_then(|mut avatars| {
+            let avatars = &mut *avatars;
+            let avatar_hit = avatars.collider_data.cast_ray_nearest(
+                ray.origin,
+                ray.direction.into(),
+                maybe_nearest_hit
+                    .as_ref()
+                    .map(|(_, hit)| hit.toi)
+                    .unwrap_or(f32::MAX),
+                u32::MAX,
+                true,
+                false,
+                std::iter::once(&own_avatar).chain(
+                    avatars
+                        .lookup
+                        .iter()
+                        .filter(|(_, entity)| moderated.contains(**entity))
+                        .map(|(id, _)| id),
+                ),
+            )?;
+            let nearest_point = avatars
+                .collider_data
+                .closest_point_to(player_translation, &avatar_hit.id)
+                .unwrap_or(player_translation);
+            let avatar = *avatars.lookup.get(&avatar_hit.id).unwrap();
+            Some((avatar_hit, nearest_point, avatar))
+        });
 
     world_target.0 = None;
-    if let Some(avatar_hit) = maybe_nearest_avatar {
-        let nearest_point = avatar_colliders
-            .collider_data
-            .closest_point_to(player_translation, &avatar_hit.id)
-            .unwrap_or(player_translation);
+    if let Some((avatar_hit, nearest_point, avatar)) = maybe_nearest_avatar {
         let distance = (nearest_point - player_translation).length();
 
-        let avatar = avatar_colliders.lookup.get(&avatar_hit.id).unwrap();
-
         world_target.0 = Some(PointerTargetInfo {
-            container: *avatar,
+            container: avatar,
             mesh_name: None,
             distance: FloatOrd(distance),
             camera_distance: FloatOrd(avatar_hit.toi),
@@ -1419,13 +1474,16 @@ fn write_pointer_result(
     );
 }
 
+/// The id the scenes know the target by: `None` for a foreign player without a scene slot,
+/// whom no scene sees.
 fn resolve_scene_entity_id(
     maybe_scene_entity: Option<&SceneEntity>,
     maybe_foreign_player: Option<&ForeignPlayer>,
-) -> SceneEntityId {
-    maybe_scene_entity
-        .map(|se| se.id)
-        .unwrap_or_else(|| maybe_foreign_player.unwrap().scene_id)
+) -> Option<SceneEntityId> {
+    match maybe_scene_entity {
+        Some(se) => Some(se.id),
+        None => maybe_foreign_player.unwrap().scene_id,
+    }
 }
 
 /// Walks all pointer-event entries on the target. Returns the first in-range
@@ -1463,6 +1521,11 @@ fn send_hover_event(
             continue;
         }
 
+        let Some(scene_entity_id) =
+            resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player)
+        else {
+            continue;
+        };
         let Ok((mut context, scene_transform)) = scenes.get_mut(scene) else {
             continue;
         };
@@ -1471,7 +1534,7 @@ fn send_hover_event(
             &mut context,
             scene_transform,
             info,
-            resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player),
+            scene_entity_id,
             InputAction::IaPointer,
             ev_type,
             None,
@@ -1513,7 +1576,7 @@ fn send_action_event(
     potential_entries.peek()?;
 
     let mut consumer = None;
-    let scene_entity_id = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player);
+    let scene_entity_id = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player)?;
     for (scene, ev) in potential_entries {
         if !info.in_scene {
             continue;
@@ -1786,6 +1849,7 @@ fn send_action_events(
     pointer_requests: Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &GlobalTransform)>,
     input_mgr: InputManager,
+    walk: Res<WalkToggle>,
     timestamp: Res<MonotonicTimestamp<PbPointerEventsResult>>,
     time: Res<Time>,
     mut action_target: ResMut<PointerActionTarget>,
@@ -1795,10 +1859,17 @@ fn send_action_events(
     synthetic: Res<SyntheticPointer>,
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
+    mut presses: Local<ScenePresses>,
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
-    for down in input_mgr.iter_scene_just_down().map(IaToDcl::to_dcl) {
+    // An entity hears the walk key go down and up with the key, as any button, so a press capture
+    // (a drag lock, and the cursor lock with it) ends with the key. The scene roots hear walking
+    // start and stop instead (`WalkToggle`: a tap keeps it on until the next one), whatever entity
+    // took the key's press.
+    let edges = input_mgr.scene_edges(&mut presses);
+
+    for down in edges.down.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1873,13 +1944,18 @@ fn send_action_events(
             }
             None => None,
         };
-        events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
+        if down != InputAction::IaWalk {
+            events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
+        }
+    }
+    if walk.started() {
+        events_and_consumers.push((PointerEventType::PetDown, InputAction::IaWalk, None));
     }
 
     // Release lifecycle. The Release category covers PetUp and PetDragEnd —
     // resolved independently from the press so a PetUp-only entity doesn't
     // outbid a PetDown-only proximity candidate for the press itself.
-    for up in input_mgr.iter_scene_just_up().map(IaToDcl::to_dcl) {
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1903,7 +1979,12 @@ fn send_action_events(
             ),
             None => None,
         };
-        events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
+        if up != InputAction::IaWalk {
+            events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
+        }
+    }
+    if walk.stopped() {
+        events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
     }
 
     // send any drags
@@ -1935,8 +2016,7 @@ fn send_action_events(
     }
 
     // send drag ends
-    for up in input_mgr.iter_scene_just_up() {
-        let up = up.to_dcl();
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         if let Some(cap) = action_target.entities.remove(&up) {
             send_action_event(
                 &pointer_requests,
@@ -2193,6 +2273,240 @@ fn handle_proximity_stream(
 }
 
 #[cfg(test)]
+mod walk_toggle_tests {
+    use super::*;
+    use crate::initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers};
+    use common::inputs::InputMap;
+    use dcl_component::proto_components::sdk::components::PbPointerEvents;
+    use dcl_types::SceneId;
+    use input_manager::{update_walk_toggle, CumulativeAxisData, InputPriorities, WalkToggle};
+    use prost::Message;
+    use scene_material::SceneBounds;
+
+    const UNDER_THE_CURSOR: SceneEntityId = SceneEntityId {
+        id: 512,
+        generation: 0,
+    };
+
+    /// A scene the player stands in, with an entity under the cursor that takes any button's down
+    /// and up and locks the pointer while that button is held (`PetDown`, `PetUp` and
+    /// `PetDragLocked`, no button).
+    fn app() -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<InputMap>()
+            .init_resource::<Time>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<CumulativeAxisData>()
+            .init_resource::<InputPriorities>()
+            .init_resource::<WalkToggle>()
+            .init_resource::<ProximityCandidates>()
+            .init_resource::<MonotonicTimestamp<PbPointerEventsResult>>()
+            .init_resource::<PointerActionTarget>()
+            .init_resource::<CursorLocks>()
+            .init_resource::<SyntheticPointer>()
+            .init_resource::<PointerEventLog>()
+            .init_resource::<FrameCount>()
+            .init_resource::<PortableScenes>()
+            .add_systems(Update, (update_walk_toggle, send_action_events).chain());
+        let scene = app
+            .world_mut()
+            .spawn((
+                RendererSceneContext::new(
+                    SceneId::DUMMY,
+                    "scene".to_owned(),
+                    "storage_root".to_owned(),
+                    false,
+                    0,
+                    "title".to_owned(),
+                    IVec2::ZERO,
+                    HashSet::from_iter([IVec2::ZERO]),
+                    vec![],
+                    SceneBounds::default(),
+                    vec![],
+                    Entity::PLACEHOLDER,
+                    0.,
+                    false,
+                    "sdk7",
+                    false,
+                    false,
+                ),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let entry = |event_type: PointerEventType| Entry {
+            event_type: event_type as i32,
+            interaction_type: None,
+            event_info: None,
+        };
+        let container = app
+            .world_mut()
+            .spawn((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id: UNDER_THE_CURSOR,
+                },
+                PointerEvents::from(PbPointerEvents {
+                    pointer_events: vec![
+                        entry(PointerEventType::PetDown),
+                        entry(PointerEventType::PetUp),
+                        entry(PointerEventType::PetDragLocked),
+                    ],
+                }),
+            ))
+            .id();
+        app.insert_resource(PointerTarget(Some(PointerTargetInfo {
+            container,
+            mesh_name: None,
+            distance: FloatOrd(1.0),
+            camera_distance: FloatOrd(1.0),
+            in_scene: true,
+            position: None,
+            normal: None,
+            face: None,
+            ty: PointerTargetType::World,
+            screen_space: false,
+        })));
+        let mut pointers = ScenePointers::default();
+        pointers.insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+        let mut live = LiveScenes::default();
+        live.scenes.insert("scene".to_owned(), scene);
+        app.insert_resource(pointers).insert_resource(live);
+        app.world_mut().spawn((
+            PrimaryUser::default(),
+            GlobalTransform::from_xyz(8.0, 0.0, -8.0),
+        ));
+        (app, scene)
+    }
+
+    /// One frame that took `millis` before it, with the walk key's edges set before it, then the
+    /// edges cleared as bevy does.
+    fn frame(app: &mut App, millis: u64) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(millis));
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+    }
+
+    fn press(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ControlLeft);
+    }
+
+    fn release(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::ControlLeft);
+    }
+
+    /// A tap of the walk key within one frame: it toggles walking.
+    fn tap(app: &mut App) {
+        press(app);
+        release(app);
+        frame(app, 16);
+    }
+
+    fn captured(app: &App) -> bool {
+        *app.world().resource::<PointerActionTarget>() != PointerActionTarget::default()
+    }
+
+    fn cursor_locked(app: &App) -> bool {
+        app.world().resource::<CursorLocks>().0.contains("pointer")
+    }
+
+    /// The pointer results the scene got on `entity`.
+    fn results(
+        app: &App,
+        scene: Entity,
+        entity: SceneEntityId,
+    ) -> Vec<(PointerEventType, InputAction)> {
+        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
+        context
+            .crdt_store
+            .go
+            .get(&SceneComponentId::POINTER_RESULT)
+            .and_then(|results| results.0.get(&entity))
+            .into_iter()
+            .flatten()
+            .map(|entry| {
+                let result = PbPointerEventsResult::decode(entry.data.as_slice()).unwrap();
+                (result.state(), result.button())
+            })
+            .collect()
+    }
+
+    const DOWN: (PointerEventType, InputAction) = (PointerEventType::PetDown, InputAction::IaWalk);
+    const UP: (PointerEventType, InputAction) = (PointerEventType::PetUp, InputAction::IaWalk);
+
+    #[test]
+    fn an_entity_hears_the_walk_key_held_and_its_drag_lock_lasts_while_the_key_is_down() {
+        let (mut app, scene) = app();
+        press(&mut app);
+        frame(&mut app, 16);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN],
+            "walking started"
+        );
+        assert!(captured(&app) && cursor_locked(&app), "the drag lock holds");
+
+        frame(&mut app, 300);
+        assert!(
+            captured(&app) && cursor_locked(&app),
+            "while the key is down"
+        );
+
+        release(&mut app);
+        frame(&mut app, 16);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN, UP]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN, UP],
+            "the hold ended: walking stopped"
+        );
+        assert!(!captured(&app), "the key's up ends the capture");
+        frame(&mut app, 16);
+        assert!(!cursor_locked(&app));
+    }
+
+    #[test]
+    fn a_walk_tap_over_a_drag_lock_leaves_the_cursor_free_while_walking_stays_on() {
+        let (mut app, scene) = app();
+        tap(&mut app);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN, UP]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN],
+            "walking toggled on"
+        );
+        assert!(!captured(&app), "no press capture outlasts the key");
+        frame(&mut app, 16);
+        assert!(!cursor_locked(&app), "nor the cursor lock");
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), [DOWN]);
+
+        tap(&mut app);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN, UP, DOWN, UP]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN, UP],
+            "walking toggled off"
+        );
+    }
+}
+
+#[cfg(test)]
 mod distance_tests {
     use super::*;
     use dcl_component::proto_components::sdk::components::pb_pointer_events::Info;
@@ -2429,8 +2743,8 @@ mod pointer_target_tests {
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
     use scene_material::SceneBounds;
 
-    #[test]
-    fn the_pointer_passes_a_scenes_collider_over_another_scenes_parcel() {
+    /// A world with the notch scene below and the player aiming along -z at the post behind it.
+    fn notch_world() -> (World, Entity) {
         // A scene around a notch: parcels (0, 0) and (2, 0), joined by the row (0, 1), (1, 1),
         // (2, 1). The notch at (1, 0), which is not the scene's, spans world x 16 to 32 and z
         // -16 to 0; the scene's row behind it spans z -32 to -16.
@@ -2503,7 +2817,10 @@ mod pointer_target_tests {
         world.insert_resource(pointers);
         world.insert_resource(live);
         world.init_resource::<PortableScenes>();
-        world.init_resource::<AvatarColliders>();
+        let shared = world.spawn(AvatarColliderSet::default()).id();
+        world.insert_resource(CrdtContexts(
+            [(String::new(), shared)].into_iter().collect(),
+        ));
         world.init_resource::<WorldPointerTarget>();
         world.init_resource::<PointerRay>();
         world.init_resource::<PointerRayFromScreenCenter>();
@@ -2535,10 +2852,77 @@ mod pointer_target_tests {
             started_frame: 0,
         })));
 
+        (world, behind_the_notch)
+    }
+
+    #[test]
+    fn the_pointer_passes_a_scenes_collider_over_another_scenes_parcel() {
+        let (mut world, behind_the_notch) = notch_world();
+
         world.run_system_once(update_pointer_target).unwrap();
 
         let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
         assert_eq!(hit.container, behind_the_notch);
         assert!((hit.camera_distance.0 - 21.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_pointer_passes_through_a_player_hidden_by_moderation() {
+        let (mut world, behind_the_notch) = notch_world();
+        // a remote player standing between the camera and the post
+        let player = world.spawn(BlockedOrBanned).id();
+        let id = ColliderId::new(
+            SceneEntityId {
+                id: 600,
+                generation: 0,
+            },
+            None,
+            0,
+        );
+        let shared = world.resource::<CrdtContexts>().shared();
+        let mut avatars = world.get_mut::<AvatarColliderSet>(shared).unwrap();
+        avatars.collider_data.set_collider(
+            &id,
+            ColliderBuilder::capsule_y(0.5, 0.4).build(),
+            Some(player),
+        );
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -12.0));
+        avatars.lookup.insert(id, player);
+
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
+        assert_eq!(hit.ty, PointerTargetType::World);
+
+        world.entity_mut(player).remove::<BlockedOrBanned>();
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, player);
+        assert_eq!(hit.ty, PointerTargetType::Avatar);
+    }
+
+    #[test]
+    fn the_players_own_avatar_does_not_hide_what_is_behind_it() {
+        let (mut world, behind_the_notch) = notch_world();
+        // the player's capsule across the ray, in front of the post
+        let own_avatar = world.spawn_empty().id();
+        let id = ColliderId::new(SceneEntityId::PLAYER, None, 0);
+        let capsule = ColliderBuilder::capsule_y(0.5, 0.3).build();
+        let shared = world.resource::<CrdtContexts>().shared();
+        let mut avatars = world.get_mut::<AvatarColliderSet>(shared).unwrap();
+        avatars
+            .collider_data
+            .set_collider(&id, capsule, Some(own_avatar));
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -8.0));
+        avatars.lookup.insert(id, own_avatar);
+
+        world.run_system_once(update_pointer_target).unwrap();
+
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
     }
 }

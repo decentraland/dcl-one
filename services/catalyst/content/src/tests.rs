@@ -125,9 +125,13 @@ pub(crate) mod support {
     }
     pub(crate) use require_test_db;
 
-    /// The transactions queued (not yet granted) on the store lock in `mode`
-    /// (`ShareLock` or `ExclusiveLock`) in `pool`'s database.
+    /// The transactions waiting for the store lock in `mode` (`ShareLock` or
+    /// `ExclusiveLock`) in `pool`'s database: queued for the shared side, trying
+    /// for the exclusive one (never queued).
     pub async fn store_lock_waiters(pool: &sqlx::PgPool, mode: &str) -> Vec<String> {
+        if mode == "ExclusiveLock" {
+            return crate::storage::gc::exclusive_store_lock_tries(pool).await;
+        }
         sqlx::query_scalar(
             "SELECT virtualtransaction FROM pg_locks \
              WHERE locktype = 'advisory' AND mode = $2 AND NOT granted \
@@ -642,6 +646,37 @@ async fn about_carries_the_comms_block_and_its_health_gates_the_realm() {
         "a stale core heartbeat takes the realm down, as the old probe did"
     );
     assert_eq!(body["comms"]["healthy"], false);
+}
+
+/// A core whose population is unavailable: the count is unknown.
+struct UnknownCore;
+impl super::about_comms::CommsCore for UnknownCore {
+    fn core_status(&self) -> (bool, u64) {
+        (true, 0)
+    }
+    fn core_probe(&self) -> (bool, u64, bool) {
+        (true, 0, false)
+    }
+}
+
+/// An unavailable population keeps the integer shapes: `usersCount` 0, no `userParcels`,
+/// the block healthy, and a `MAX_USERS` of zero does not refuse on an unknown count.
+#[tokio::test]
+async fn an_unknown_count_keeps_the_integer_shapes_and_does_not_refuse() {
+    let node = TestNode::without_db("about-comms-unknown").await;
+    node.state.sync.set_state(SyncState::Syncing);
+    let about = about_comms_state(Some(0), None);
+    about.attach_core(std::sync::Arc::new(UnknownCore));
+    node.state.attach_about_comms(about);
+    let (status, body) = get_json(node.router(), "/about").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["comms"]["usersCount"], 0);
+    assert_eq!(body["comms"]["healthy"], true);
+    assert_eq!(body["acceptingUsers"], true);
+    let (status, body) = get_json(node.router(), "/lambdas/explore/realms").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["usersCount"], 0);
+    assert_eq!(body[0]["userParcels"], json!([]));
 }
 
 /// The old conformance suite's `example/about-golden.json`, the one stage-1

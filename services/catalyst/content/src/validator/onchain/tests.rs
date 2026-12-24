@@ -324,6 +324,61 @@ async fn a_third_party_root_is_asked_of_the_registry() {
 }
 
 #[tokio::test]
+async fn amoy_checks_the_registry_active_at_deployment_even_on_retry() {
+    let legacy = addr("0x41e07f9d48586df0ac59a09a940ffdf4af306a13");
+    let current = CONTRACTS.l2["amoy"].third_party.0;
+    let tp = "urn:decentraland:amoy:collections-thirdparty:example";
+    let timestamp = |block: i64| (fake_chain::GENESIS + block * fake_chain::INTERVAL - 8) * 1000;
+    let first = timestamp(5_706_694);
+    let switch = timestamp(12_126_197);
+    let earlier = five_min_before(switch - 2000);
+    let chain = fake_chain::serve(move |q, block| match q {
+        Query::ThirdParty { registry, root, .. } => Reply::Yes(
+            (*registry == legacy && (root.0 == [7; 32] || (root.0 == [9; 32] && block == earlier)))
+                || (*registry == current && root.0 == [8; 32]),
+        ),
+        other => panic!("{other:?}"),
+    })
+    .await;
+    chain.set_chain_id(80_002);
+    let a = OnChainAccess::new(
+        Outbound::for_tests(),
+        "sepolia",
+        None,
+        Some(chain.url.clone()),
+    );
+    let polygon = access(None, Some(&chain.url));
+    for _ in 0..2 {
+        assert!(!polygon.third_party_root(tp, [7; 32], first).await.unwrap());
+        assert!(a.third_party_root(tp, [7; 32], first).await.unwrap());
+        assert!(!a.third_party_root(tp, [7; 32], first - 2000).await.unwrap());
+        assert!(
+            a.third_party_root(tp, [9; 32], switch - 2000)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !a.third_party_root(tp, [8; 32], switch - 2000)
+                .await
+                .unwrap()
+        );
+        // The earlier block still has the old registry. It must not grant a new deployment.
+        assert!(!a.third_party_root(tp, [7; 32], switch).await.unwrap());
+        assert!(a.third_party_root(tp, [8; 32], switch).await.unwrap());
+        assert!(!a.third_party_root(tp, [7; 32], TS).await.unwrap());
+        assert!(
+            !a.third_party_root(
+                "urn:decentraland:mumbai:collections-thirdparty:example",
+                [7; 32],
+                first
+            )
+            .await
+            .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
 async fn items_are_owned_by_token_and_third_party_nfts_by_their_standard() {
     let erc721 = "0x7210000000000000000000000000000000000001";
     let erc1155 = "0x1155000000000000000000000000000000000001";
@@ -961,7 +1016,6 @@ async fn a_block_read_is_asked_again_after_an_error_or_an_empty_answer() {
 
 #[tokio::test]
 async fn a_block_the_rpc_never_answers_is_undecided_after_three_reads() {
-    let chain = fake_chain::serve(|_, _| Reply::Yes(true)).await;
     type Fault = fn(&fake_chain::FakeChain, usize);
     let faults: [(&str, Fault, &str); 2] = [
         (
@@ -976,7 +1030,10 @@ async fn a_block_the_rpc_never_answers_is_undecided_after_three_reads() {
         ),
     ];
     for (what, fault, needle) in faults {
-        chain.clear();
+        // A chain of its own for each fault. The LAND check below reads two blocks at once and
+        // returns at the first failure, so a read of the other block can still reach the chain
+        // after the check returned. On a shared chain that read would count in the next fault.
+        let chain = fake_chain::serve(|_, _| Reply::Yes(true)).await;
         fault(&chain, usize::MAX);
         let recorder = crate::series::test_support::recorder();
         let metrics = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1006,7 +1063,6 @@ async fn a_block_the_rpc_never_answers_is_undecided_after_three_reads() {
             matches!(err, ValidatorError::BlockchainQuery(_)),
             "{what}: {err}"
         );
-        fault(&chain, 0);
     }
 }
 

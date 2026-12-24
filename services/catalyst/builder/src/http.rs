@@ -14,10 +14,21 @@ use axum::extract::MatchedPath;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use serde::Serializer;
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 pub use crate::shared::errors::ApiData;
+
+/// [`ApiData`] of a listing of the signer's own rows, with
+/// `third_parties_unavailable: true` when the third-party registry couldn't
+/// tell which linked rows are the signer's, so `data` holds none of them.
+#[derive(Debug, Serialize)]
+pub struct OwnRows<T> {
+    pub ok: bool,
+    pub data: T,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub third_parties_unavailable: bool,
+}
 
 const INTERNAL_MESSAGE: &str = "Internal Server Error";
 
@@ -109,6 +120,8 @@ pub enum ApiError {
     Internal(String),
     /// 429 with a `Retry-After` of the wait, in whole seconds.
     Limited(std::time::Duration),
+    /// 503 with `error` and a `Retry-After` of `after_secs`.
+    RetryLater { error: String, after_secs: u64 },
 }
 
 impl ApiError {
@@ -239,6 +252,7 @@ impl ApiError {
             Self::Refused { refusal, .. } => refusal.status(),
             Self::Database(_) | Self::Internal(_) => 500,
             Self::Limited(_) => Refusal::TooMany.status(),
+            Self::RetryLater { .. } => Refusal::Unavailable.status(),
         }
     }
 }
@@ -250,6 +264,7 @@ impl fmt::Display for ApiError {
             Self::Database(e) => write!(f, "database error: {e}"),
             Self::Internal(m) => f.write_str(m),
             Self::Limited(_) => f.write_str(TOO_MANY),
+            Self::RetryLater { error, .. } => f.write_str(error),
         }
     }
 }
@@ -276,6 +291,13 @@ impl From<crate::storage::StorageError> for ApiError {
                 tracing::warn!(%error, "builder blob authority unavailable");
                 Self::service_unavailable("content authority temporarily unavailable")
             }
+            error if error.retryable_write() => {
+                tracing::warn!(%error, "a stored builder blob could not be published");
+                Self::RetryLater {
+                    error: "The content store is busy; retry shortly".into(),
+                    after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+                }
+            }
             other => Self::internal(other.to_string()),
         }
     }
@@ -290,6 +312,17 @@ impl IntoResponse for ApiError {
                 if let Ok(after) = seconds.clamp(1, 86_400).to_string().try_into() {
                     response.headers_mut().insert(header::RETRY_AFTER, after);
                 }
+                return response;
+            }
+            Self::RetryLater { error, after_secs } => {
+                let mut response = envelope(Refusal::Unavailable.status(), &error, json!({}));
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, after_secs.into());
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
                 return response;
             }
             Self::Refused {
@@ -425,6 +458,23 @@ mod tests {
         assert!(answer.extensions().get::<Failure>().is_some());
         log_failure("PATCH", "/v1/collections/{id}/items/status", &mut answer);
         assert!(answer.extensions().get::<Failure>().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_store_that_could_not_keep_its_blob_is_retried_later() {
+        let error =
+            crate::storage::StorageError::NotRefreshed(std::io::ErrorKind::PermissionDenied.into());
+        let response = ApiError::from(error).into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({ "ok": false, "data": {}, "error": "The content store is busy; retry shortly" })
+        );
     }
 
     #[tokio::test]

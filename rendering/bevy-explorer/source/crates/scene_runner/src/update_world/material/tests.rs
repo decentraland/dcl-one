@@ -1062,6 +1062,31 @@ fn a_mesh_drawn_with_a_normal_map_gets_tangents() {
     assert!(!has_tangents(&plain));
 }
 
+#[test]
+fn a_mesh_only_the_render_world_keeps_is_left_alone() {
+    let (mut app, _) = material_app();
+    let world = app.world_mut();
+    let image = world.resource_mut::<Assets<Image>>().add(Image::default());
+    for normal_map in [false, true] {
+        // as the render world leaves it once extracted: no vertex data in the main world
+        let mut mesh = Mesh::from(Cuboid::default());
+        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        let _ = mesh.take_gpu_copy();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let material = world
+            .resource_mut::<Assets<SceneMaterial>>()
+            .add(SceneMaterial {
+                base: StandardMaterial {
+                    normal_map_texture: normal_map.then_some(image.clone()),
+                    ..Default::default()
+                },
+                extension: SceneBound::new_unbounded(),
+            });
+        world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+    }
+    app.update();
+}
+
 mod definition {
     use dcl_component::proto_components::{
         common::{texture_union::Tex, Color3, Color4, Texture, TextureUnion, Vector2},
@@ -1589,4 +1614,74 @@ mod readback {
             gltf: gltf(),
         }
     }
+}
+
+/// The materials changed by one update of an app that runs `update_bias` alone.
+fn bias_changes(app: &mut App) -> usize {
+    app.update();
+    let mut changed = 0;
+    let world = app.world_mut();
+    world
+        .resource_mut::<Events<AssetEvent<SceneMaterial>>>()
+        .drain()
+        .for_each(|event| changed += matches!(event, AssetEvent::Modified { .. }) as usize);
+    changed
+}
+
+#[test]
+fn the_transparency_bias_changes_a_material_only_when_its_value_does() {
+    use bevy::render::view::DynamicSkinnedMeshBounds;
+    use scene_material::SceneBound;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<SceneMaterial>()
+        .add_systems(Update, update_bias);
+    let material = |app: &mut App, alpha_mode| {
+        app.world_mut()
+            .resource_mut::<Assets<SceneMaterial>>()
+            .add(SceneMaterial {
+                base: StandardMaterial {
+                    alpha_mode,
+                    ..Default::default()
+                },
+                extension: SceneBound::new_unbounded(),
+            })
+    };
+    let aabb = |size: f32| Aabb::from_min_max(Vec3::ZERO, Vec3::splat(size));
+    let bias = |app: &App, handle: &Handle<SceneMaterial>| {
+        let materials = app.world().resource::<Assets<SceneMaterial>>();
+        materials.get(handle).unwrap().base.depth_bias
+    };
+    let opaque = material(&mut app, AlphaMode::Opaque);
+    let blend = material(&mut app, AlphaMode::Blend);
+    let skinned = material(&mut app, AlphaMode::Blend);
+    let world = app.world_mut();
+    world.spawn((aabb(1.0), MeshMaterial3d(opaque.clone())));
+    let blended = world.spawn((aabb(1.0), MeshMaterial3d(blend.clone()))).id();
+    let by_joints = world
+        .spawn((
+            aabb(1.0),
+            MeshMaterial3d(skinned.clone()),
+            DynamicSkinnedMeshBounds,
+        ))
+        .id();
+    // the first biases
+    bias_changes(&mut app);
+
+    assert_eq!(bias(&app, &opaque), 0.0);
+    let first = bias(&app, &blend);
+    assert!(first > 0.0);
+    assert_eq!(bias(&app, &skinned), first);
+    assert_eq!(bias_changes(&mut app), 0);
+
+    for entity in [blended, by_joints] {
+        app.world_mut().entity_mut(entity).insert(aabb(2.0));
+    }
+    assert_eq!(bias_changes(&mut app), 1);
+    assert!(bias(&app, &blend) > first);
+    assert_eq!(bias(&app, &skinned), first);
+
+    app.world_mut().entity_mut(blended).insert(aabb(2.0));
+    assert_eq!(bias_changes(&mut app), 0);
 }

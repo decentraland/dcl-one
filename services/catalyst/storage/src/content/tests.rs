@@ -28,6 +28,285 @@ fn strings(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|s| s.to_string()).collect()
 }
 
+#[tokio::test]
+async fn publication_requires_identical_bytes_in_every_view_even_on_retry() {
+    let (tmp, _) = fresh("read-views").await;
+    let a = tmp.join("reader");
+    let b = tmp.join("gateway");
+    let layout = StorageLayout::legacy(&tmp)
+        .with_read_views(vec![a.clone(), b.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let data = Bytes::from(vec![1; 131_073]);
+    let mut wrote = false;
+    assert!(
+        storage
+            .store_recording("bad-id", data.clone(), &mut wrote)
+            .await
+            .is_err()
+    );
+    assert!(!wrote);
+    let pending = storage
+        .store_recording(HASH, data.clone(), &mut wrote)
+        .await
+        .unwrap_err();
+    assert!(wrote);
+    assert!(matches!(&pending, StorageError::NotVisible(error)
+        if error.kind() == std::io::ErrorKind::NotFound));
+    assert!(
+        pending.retryable_write() && pending.publication_incomplete() && pending.is_view_delayed()
+    );
+    assert!(!a.exists() && !b.exists());
+    assert!(storage.exist(HASH).await.unwrap());
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
+
+    let a = resolve_file_path(&a, HASH).unwrap();
+    let b = resolve_file_path(&b, HASH).unwrap();
+    for path in [&a, &b] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &data).unwrap();
+    }
+    let mut stale = data.to_vec();
+    *stale.last_mut().unwrap() = 2;
+    std::fs::write(&b, &stale).unwrap();
+    assert!(
+        storage
+            .store(HASH, data.clone())
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert!(storage.touch(HASH).await.unwrap_err().retryable_write());
+    assert!(
+        storage
+            .published_multiple(&[HASH])
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert_eq!(std::fs::read(&b).unwrap(), stale);
+    std::fs::write(&b, &data).unwrap();
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert!(storage.touch(HASH).await.unwrap());
+    let batch = storage
+        .published_multiple(&[HASH, OTHER, "../bad"])
+        .await
+        .unwrap();
+    assert!(batch[HASH] && !batch[OTHER] && !batch["../bad"]);
+
+    // Equal lengths alone cannot prove that an earlier write stored these bytes.
+    assert!(
+        storage
+            .store(HASH, stale.into())
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert!(matches!(
+        storage.store("../bad", data).await,
+        Err(StorageError::InvalidId(_))
+    ));
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn spooled_files_check_their_own_namespace_and_recover_during_publication() {
+    let (tmp, _) = fresh("private-views").await;
+    let items = tmp.join("item-replica");
+    let evidence = tmp.join("evidence-replica");
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("evidence"))))
+        .with_read_views(vec![], vec![items.clone()], vec![evidence.clone()])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let src = tmp.join("upload");
+    std::fs::write(&src, b"item").unwrap();
+    storage
+        .store(HASH, Bytes::from_static(b"public"))
+        .await
+        .unwrap();
+    let private = storage.item_files().unwrap();
+    let path = resolve_file_path(&items, HASH).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for bytes in [b"ite".as_slice(), b"items", b"ITEM"] {
+        std::fs::write(&path, bytes).unwrap();
+        let mismatch = private.store_file(HASH, &src).await.unwrap_err();
+        assert!(matches!(&mismatch, StorageError::NotVisible(error)
+            if error.kind() == std::io::ErrorKind::InvalidData));
+        assert!(mismatch.retryable_write() && mismatch.publication_incomplete());
+        assert!(!mismatch.is_view_delayed());
+    }
+    std::fs::remove_file(&path).unwrap();
+    let publish = private.store_file(HASH, &src);
+    let copy = async {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        std::fs::write(&path, b"item").unwrap();
+    };
+    tokio::join!(publish, copy).0.unwrap();
+    let other = tmp.join("different");
+    std::fs::write(&other, b"ITEM").unwrap();
+    assert!(
+        private
+            .store_file(HASH, &other)
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert!(!evidence.exists());
+    let path = resolve_file_path(&evidence, HASH).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    storage
+        .report_evidence()
+        .unwrap()
+        .store(HASH, Bytes::new())
+        .await
+        .unwrap();
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn metadata_rechecks_cover_every_view_without_comparing_bytes_or_waiting_for_copies() {
+    let (tmp, local) = fresh("view-metadata").await;
+    let views = [tmp.join("peer"), tmp.join("gateway")];
+    let layout = StorageLayout::legacy(&tmp)
+        .with_read_views(views.to_vec(), vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    assert!(!storage.present_on_views(HASH).await.unwrap());
+    local
+        .store(HASH, Bytes::from_static(b"item"))
+        .await
+        .unwrap();
+    let [peer, gateway] = views.map(|root| resolve_file_path(&root, HASH).unwrap());
+    for path in [&peer, &gateway] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"item").unwrap();
+    }
+    storage.published(HASH).await.unwrap();
+    std::fs::write(&gateway, b"ITEM").unwrap();
+    assert!(storage.touch_verified(HASH).await.unwrap());
+    assert!(
+        storage
+            .touch(HASH)
+            .await
+            .unwrap_err()
+            .publication_incomplete()
+    );
+    let batch = storage
+        .present_on_views_multiple(&[HASH, OTHER, "../bad"])
+        .await
+        .unwrap();
+    assert!(batch[HASH] && !batch[OTHER] && !batch["../bad"]);
+    assert!(matches!(
+        storage.published_multiple(&[HASH]).await,
+        Err(StorageError::NotVisible(error)) if error.kind() == std::io::ErrorKind::InvalidData
+    ));
+    std::fs::write(&gateway, b"longer").unwrap();
+    assert!(matches!(
+        storage.present_on_views(HASH).await,
+        Err(StorageError::NotVisible(error)) if error.kind() == std::io::ErrorKind::InvalidData
+    ));
+    std::fs::remove_file(&gateway).unwrap();
+    let missing = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        storage.present_on_views_multiple(&[HASH]),
+    )
+    .await
+    .expect("no replication grace under the lock")
+    .unwrap_err();
+    assert!(missing.is_view_delayed());
+    local.delete_strict(HASH).await.unwrap();
+    assert!(!storage.present_on_views(HASH).await.unwrap());
+    let shard = shard_dir_of(&local, HASH);
+    assert!(wait_for_staging_cleanup(&shard).await.is_empty());
+    std::fs::remove_dir(shard).unwrap();
+    assert!(matches!(
+        storage.present_on_views(HASH).await,
+        Err(StorageError::Io(_))
+    ));
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn offline_view_does_not_block_startup_and_cannot_alias_a_writer_at_publication() {
+    use std::os::unix::fs::symlink;
+
+    let (tmp, local) = fresh("view-offline").await;
+    let parent = tmp.join("offline");
+    let root = parent.join("contents");
+    // Even a metadata lookup below this path fails with ELOOP.
+    symlink(&parent, &parent).unwrap();
+    let layout = StorageLayout::legacy(&tmp)
+        .with_read_views(vec![root.clone()], vec![], vec![])
+        .unwrap();
+    assert_eq!(layout.tree_overlapping(&tmp.join("static")).unwrap(), None);
+    let storage = Storage::open_layout(layout, true).await.unwrap();
+    local
+        .store(HASH, Bytes::from_static(b"file"))
+        .await
+        .unwrap();
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), b"file"[..]);
+    assert!(storage.published(HASH).await.unwrap_err().retryable_write());
+
+    std::fs::remove_file(&parent).unwrap();
+    symlink(&tmp, &parent).unwrap();
+    assert!(storage.published(HASH).await.unwrap_err().retryable_write());
+    assert!(
+        storage
+            .present_on_views(HASH)
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    std::fs::remove_file(&parent).unwrap();
+    std::fs::create_dir(&parent).unwrap();
+    symlink(local.root(), &root).unwrap();
+    assert!(storage.published(HASH).await.unwrap_err().retryable_write());
+    std::fs::remove_file(&root).unwrap();
+    let path = resolve_file_path(&root, HASH).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"file").unwrap();
+    assert!(storage.published(HASH).await.unwrap());
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_view_cannot_follow_blob_or_shard_symlinks() {
+    let (tmp, _) = fresh("view-links").await;
+    let view = tmp.join("view");
+    let layout = StorageLayout::legacy(&tmp)
+        .with_read_views(vec![view.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let path = resolve_file_path(&view, HASH).unwrap();
+    let original = resolve_file_path(storage.root(), HASH).unwrap();
+    let shard = path.parent().unwrap();
+    std::fs::create_dir_all(&view).unwrap();
+    std::os::unix::fs::symlink(original.parent().unwrap(), shard).unwrap();
+    assert!(
+        storage
+            .store(HASH, Bytes::new())
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    std::fs::remove_file(shard).unwrap();
+    std::fs::create_dir(shard).unwrap();
+    std::os::unix::fs::symlink(original, &path).unwrap();
+    assert!(storage.published(HASH).await.unwrap_err().retryable_write());
+    assert!(
+        storage
+            .present_on_views(HASH)
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
 #[cfg(unix)]
 #[allow(unsafe_code, reason = "reads the effective uid through libc")]
 fn running_as_root() -> bool {
@@ -1143,7 +1422,8 @@ async fn moderation_preserves_a_borrowed_transactions_shorter_statement_budget()
     let denylist = crate::Denylist::default();
     denylist.bind_authority(reader.clone());
     let mut tx = reader.begin().await.unwrap();
-    sqlx::query("SET LOCAL statement_timeout='100ms'")
+    // Shorter than moderation's own 2 s, and long enough for a loaded runner's empty read.
+    sqlx::query("SET LOCAL statement_timeout='1500ms'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -1157,7 +1437,7 @@ async fn moderation_preserves_a_borrowed_transactions_shorter_statement_budget()
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(timeout, "100ms");
+    assert_eq!(timeout, "1500ms");
     tx.rollback().await.unwrap();
     let mut lock = writer.begin().await.unwrap();
     sqlx::query("LOCK TABLE camera_reel.withheld_blobs IN ACCESS EXCLUSIVE MODE")
@@ -1400,14 +1680,98 @@ async fn a_blob_removed_after_the_probe_is_written_again() {
     storage.store(HASH, data.clone()).await.unwrap();
     let path = storage.file_path(HASH).await.unwrap().unwrap();
 
-    assert!(storage.holds(&path, data.len() as u64).await);
+    assert!(matches!(
+        storage.found(&path, data.len() as u64).await.unwrap(),
+        Found::Intact
+    ));
     tokio::fs::remove_file(&path).await.unwrap();
-    assert!(!refresh_stored(&path).await, "nothing left to keep");
+    let gone = refresh_stored(set_times_to_now, &path).await.unwrap_err();
+    assert_eq!(
+        gone.kind(),
+        std::io::ErrorKind::NotFound,
+        "nothing left to keep"
+    );
 
     storage.store(HASH, data.clone()).await.unwrap();
     assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+struct BatchTestRoot(PathBuf);
+
+impl Drop for BatchTestRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn deployment_sizes_use_one_authority_statement_per_batch() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("deployment-size-batches").await;
+    let _root = BatchTestRoot(tmp);
+    storage.denylist().bind_authority(pool.clone());
+    let mut hashes = Vec::new();
+    for length in 1..=33 {
+        let bytes = Bytes::from(vec![0; length]);
+        let hash = crate::auth::hash::hash_bytes_v1(&bytes);
+        storage.store(&hash, bytes).await.unwrap();
+        hashes.push(hash);
+    }
+    let ids: Vec<_> = hashes.iter().map(String::as_str).collect();
+    let mut expected = Vec::new();
+    for hash in &ids {
+        expected.push(storage.file_info(hash).await.unwrap().map(|info| info.size));
+    }
+    let single_reads = storage.denylist().authority_statement_count();
+    assert_eq!(single_reads, 33);
+    assert_eq!(storage.deployment_sizes(&ids).await.unwrap(), expected);
+    assert_eq!(
+        storage.denylist().authority_statement_count() - single_reads,
+        2
+    );
+}
+
+#[tokio::test]
+async fn deployment_sizes_batches_authority_and_preserves_misses_and_faults() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("deployment-sizes").await;
+    let _root = BatchTestRoot(tmp);
+    storage.denylist().bind_authority(pool.clone());
+    storage
+        .store(HASH, Bytes::from_static(b"abc"))
+        .await
+        .unwrap();
+    storage
+        .store(OTHER, Bytes::from_static(b"xy"))
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.deployment_sizes(&[HASH, OTHER]).await.unwrap(),
+        [Some(3), Some(2)]
+    );
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    assert_eq!(
+        storage.deployment_sizes(&[HASH, "../"]).await.unwrap(),
+        [Some(3), None]
+    );
+    storage
+        .denylist()
+        .set_remote("moderation", [OTHER.to_owned()]);
+    assert_eq!(
+        storage.deployment_sizes(&[HASH, OTHER]).await.unwrap(),
+        [Some(3), None]
+    );
+    pool.close().await;
+    assert!(matches!(
+        storage.deployment_sizes(&[HASH]).await,
+        Err(StorageError::Authority(_))
+    ));
 }
 
 #[tokio::test]
@@ -1454,4 +1818,1113 @@ async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
         Err(StorageError::Authority(_))
     ));
     tokio::fs::remove_dir_all(tmp).await.unwrap();
+}
+
+/// The staging and owner files under `shard`, sorted.
+fn staging_entries(shard: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(shard)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.to_str().is_some_and(|p| {
+                        p.ends_with(crate::STAGING_SUFFIX)
+                            || p.ends_with(crate::STAGING_OWNER_SUFFIX)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+/// What a [`sweeping_hook`] saw at each step: the step, what its sweep took, what stayed.
+type Sightings = Arc<parking_lot::Mutex<Vec<(crate::StagingStep, usize, usize)>>>;
+
+/// A hook that, at each step once the owner's lock is held, ages every staging and owner file in
+/// `shard` past the orphan age and runs a sweep with no age to wait for, recording the step, what
+/// it swept and what stayed. Before the lock a sweep may take the owner file, which the claim
+/// then fails on ([`a_sweep_before_the_lock_fails_every_publication_before_it_stages`]).
+fn sweeping_hook(root: PathBuf, shard: PathBuf) -> (crate::StagingHook, Sightings) {
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let hook: crate::StagingHook = Arc::new(move |step| {
+        let before = staging_entries(&shard);
+        let swept = if step == crate::StagingStep::OwnerCreated {
+            0
+        } else {
+            for path in &before {
+                age_to_two_hours(path);
+            }
+            crate::sweep_staging(&root, std::time::Duration::ZERO).swept
+        };
+        let after = staging_entries(&shard);
+        assert_eq!(
+            before, after,
+            "{step:?}: a sweep removed a live writer's files"
+        );
+        record.lock().push((step, swept, after.len()));
+    });
+    (hook, seen)
+}
+
+/// Every writer of every CID tree, linking and copying, paused after the owner's lock, once the
+/// staging file is exposed and right before the publishing rename, with a sweep running there over
+/// files aged past the orphan age: the sweep takes nothing, the owner file exists before the
+/// staging file, the bytes are published, and nothing of the staging is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn paused_publications_keep_their_staging_on_every_tree() {
+    use crate::StagingStep::{Exposed, Locked, OwnerCreated, Synced};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-paused-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("report-evidence"))));
+    let mut storage = Storage::from_layout(layout).await.unwrap();
+    for copy in [false, true] {
+        if copy {
+            let no_link: fn(&Path, &Path) -> std::io::Result<()> =
+                |_, _| Err(std::io::Error::from_raw_os_error(libc::EXDEV));
+            storage.hard_link = no_link;
+            for tree in [&mut storage.item_files, &mut storage.report_evidence] {
+                Arc::get_mut(tree.as_mut().unwrap()).unwrap().hard_link = no_link;
+            }
+        }
+        let scratch = storage.scratch_dir();
+        tokio::fs::create_dir_all(&scratch).await.unwrap();
+        let namespaces: Vec<Namespace> = storage.cid_trees().map(|t| t.namespace()).collect();
+        assert_eq!(
+            namespaces,
+            [
+                Namespace::Content,
+                Namespace::ItemFiles,
+                Namespace::ReportEvidence
+            ]
+        );
+        for namespace in namespaces {
+            let tree = storage.tree(namespace).unwrap();
+            for (hash, by_file) in [(HASH, false), (OTHER, true)] {
+                let _ = tree.delete(hash).await;
+                let shard = shard_dir_of(tree, hash);
+                let (hook, seen) = sweeping_hook(tree.root().to_path_buf(), shard.clone());
+                let bytes = format!("{namespace:?} {by_file} {copy}").into_bytes();
+                if by_file {
+                    let src = scratch.join("part");
+                    std::fs::write(&src, &bytes).unwrap();
+                    tree.store_file_with(hash, &src, hook).await.unwrap();
+                } else {
+                    tree.store_with(hash, Bytes::from(bytes.clone()), hook)
+                        .await
+                        .unwrap();
+                }
+                let what = format!("{namespace:?} by_file={by_file} copy={copy}");
+                let stored = resolve_file_path(tree.root(), hash).unwrap();
+                assert_eq!(std::fs::read(&stored).unwrap(), bytes, "{what}");
+                let steps: Vec<_> = seen.lock().iter().map(|(s, _, _)| *s).collect();
+                assert_eq!(steps, [OwnerCreated, Locked, Exposed, Synced], "{what}");
+                assert!(
+                    seen.lock().iter().all(|(_, swept, _)| *swept == 0),
+                    "{what}: {:?}",
+                    seen.lock()
+                );
+                let held: Vec<_> = seen.lock().iter().map(|(_, _, n)| *n).collect();
+                assert_eq!(
+                    held,
+                    [1, 1, 2, 2],
+                    "{what}: the owner exists before the staging"
+                );
+                let leaked = wait_for_staging_cleanup(&shard).await;
+                assert!(leaked.is_empty(), "{what}: {leaked:?}");
+            }
+        }
+    }
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// `store_file` from a locked source -- a Builder item video or a peer snapshot is a file
+/// [`ScratchClaim`](crate::upload_spool::ScratchClaim) whose lock is on the very inode the
+/// staging name links -- neither blocks on that lock nor takes it from its owner, and a sweep of
+/// either root at the exposed step leaves both.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn store_file_from_a_locked_scratch_claim_keeps_the_claim() {
+    use crate::upload_spool::{ClaimKind, ScratchClaim, sweep_unclaimed};
+    use std::os::unix::fs::MetadataExt;
+
+    let (tmp, storage) = fresh(&format!("claimed-src-{}", uuid::Uuid::new_v4().simple())).await;
+    let scratch = storage.scratch_dir();
+    let claim = ScratchClaim::create(&scratch, "video-", ClaimKind::File, "test")
+        .await
+        .unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut file = claim.file().unwrap();
+        file.write_all(b"claimed bytes").await.unwrap();
+        file.sync_all().await.unwrap();
+    }
+    let src = claim.path().to_path_buf();
+    let shard = shard_dir_of(&storage, HASH);
+    let (sweep, seen) = sweeping_hook(storage.root().to_path_buf(), shard.clone());
+    let probe_src = src.clone();
+    let hook: crate::StagingHook = Arc::new(move |step| {
+        sweep(step);
+        if step == crate::StagingStep::Exposed {
+            let staged = staging_entries(&shard)
+                .into_iter()
+                .find(|p| p.to_str().unwrap().ends_with(crate::STAGING_SUFFIX))
+                .unwrap();
+            assert_eq!(
+                std::fs::metadata(&staged).unwrap().ino(),
+                std::fs::metadata(&probe_src).unwrap().ino(),
+                "the staging name links the claimed inode"
+            );
+            let probe = std::fs::File::open(&probe_src).unwrap();
+            assert!(
+                probe.try_lock().is_err(),
+                "the claim's owner still holds its lock"
+            );
+        }
+    });
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        storage.store_file_with(HASH, &src, hook),
+    )
+    .await
+    .expect("publishing a locked source never waits on its lock")
+    .unwrap();
+    assert_eq!(seen.lock().len(), 4);
+    let stored = resolve_file_path(storage.root(), HASH).unwrap();
+    assert_eq!(std::fs::read(&stored).unwrap(), b"claimed bytes");
+    assert_eq!(
+        std::fs::metadata(&stored).unwrap().ino(),
+        std::fs::metadata(&src).unwrap().ino()
+    );
+    assert_eq!(
+        sweep_unclaimed(
+            &scratch,
+            "video-",
+            ClaimKind::File,
+            std::time::Duration::ZERO
+        )
+        .await,
+        0,
+        "the source's claim is still held"
+    );
+    assert!(src.exists());
+    drop(claim);
+    assert!(!src.exists());
+    assert!(stored.exists(), "the published link outlives the claim");
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A sweep that takes the owner file while its writer is paused before locking it fails that
+/// publication, on every tree and for both writers, before any staging file exists: no bytes are
+/// published and nothing is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_before_the_lock_fails_every_publication_before_it_stages() {
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-lost-claim-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("report-evidence"))));
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part");
+    std::fs::write(&src, b"never published").unwrap();
+    for tree in storage.cid_trees() {
+        for by_file in [false, true] {
+            let what = format!("{:?} by_file={by_file}", tree.namespace());
+            let shard = shard_dir_of(tree, HASH);
+            let root = tree.root().to_path_buf();
+            let swept = Arc::new(AtomicU64::new(0));
+            let counted = swept.clone();
+            let hook: crate::StagingHook = Arc::new(move |step| {
+                if step == crate::StagingStep::OwnerCreated {
+                    let n = crate::sweep_staging(&root, std::time::Duration::ZERO).swept;
+                    counted.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                assert!(
+                    matches!(step, crate::StagingStep::OwnerCreated),
+                    "{step:?}: a lost claim went on"
+                );
+            });
+            let stored = if by_file {
+                tree.store_file_with(HASH, &src, hook).await
+            } else {
+                tree.store_with(HASH, Bytes::from_static(b"never published"), hook)
+                    .await
+            };
+            assert!(stored.is_err(), "{what}");
+            assert_eq!(swept.load(Ordering::Relaxed), 1, "{what}");
+            assert!(
+                !resolve_file_path(tree.root(), HASH).unwrap().exists(),
+                "{what}"
+            );
+            let leaked = wait_for_staging_cleanup(&shard).await;
+            assert!(leaked.is_empty(), "{what}: {leaked:?}");
+        }
+    }
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A writer that died with its staging exposed, on every CID tree and for both writers, leaves
+/// names the sweep recognizes and reclaims; `.own`/`.tmp` pairs, malformed names and links beside
+/// them that the generator does not make stay, however old and unlocked.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sweep_reclaims_only_generated_names_on_every_tree() {
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-generated-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("report-evidence"))));
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part");
+    std::fs::write(&src, b"published").unwrap();
+    for tree in storage.cid_trees() {
+        for by_file in [false, true] {
+            let what = format!("{:?} by_file={by_file}", tree.namespace());
+            let _ = tree.delete(HASH).await;
+            let shard = shard_dir_of(tree, HASH);
+            // The names this writer exposed, recreated below as a crashed writer leaves them.
+            let exposed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let seen = exposed.clone();
+            let probe = shard.clone();
+            let hook: crate::StagingHook = Arc::new(move |step| {
+                if step == crate::StagingStep::Exposed {
+                    *seen.lock() = staging_entries(&probe);
+                }
+            });
+            if by_file {
+                tree.store_file_with(HASH, &src, hook).await.unwrap();
+            } else {
+                tree.store_with(HASH, Bytes::from_static(b"published"), hook)
+                    .await
+                    .unwrap();
+            }
+            assert!(wait_for_staging_cleanup(&shard).await.is_empty(), "{what}");
+            let crashed = exposed.lock().clone();
+            assert_eq!(crashed.len(), 2, "{what}: {crashed:?}");
+            let mut unknown: Vec<PathBuf> = [
+                format!("{HASH}.4242.0"),
+                "crashed".to_string(),
+                format!("{HASH}.{}.0", "A".repeat(32)),
+                format!("{OTHER}.{}.0", "a".repeat(32)),
+            ]
+            .iter()
+            .flat_map(|stem| {
+                [crate::STAGING_OWNER_SUFFIX, crate::STAGING_SUFFIX]
+                    .map(|suffix| shard.join(format!("{stem}{suffix}")))
+            })
+            .collect();
+            let linked = shard.join(format!("linked{}", crate::STAGING_OWNER_SUFFIX));
+            std::os::unix::fs::symlink(&src, &linked).unwrap();
+            for path in crashed.iter().chain(&unknown) {
+                std::fs::write(path, b"x").unwrap();
+                age_to_two_hours(path);
+            }
+            unknown.push(linked);
+            unknown.sort();
+
+            let sweep = crate::sweep_staging(tree.root(), std::time::Duration::ZERO);
+            assert_eq!(sweep.swept, 1, "{what}");
+            assert_eq!(sweep.unowned, 0, "{what}");
+            assert_eq!(sweep.unknown, unknown.len(), "{what}");
+            assert_eq!(staging_entries(&shard), unknown, "{what}");
+            assert_eq!(
+                std::fs::read(resolve_file_path(tree.root(), HASH).unwrap()).unwrap(),
+                b"published",
+                "{what}"
+            );
+            for path in &unknown {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+    assert_eq!(std::fs::read(&src).unwrap(), b"published");
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// Every existence probe opens the file: a removed file is a miss through each of them.
+#[tokio::test]
+async fn a_removed_file_is_a_miss_through_every_existence_probe() {
+    let (tmp, storage) = fresh("probe-removed").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    assert!(storage.exist(HASH).await.unwrap());
+
+    std::fs::remove_file(resolve_file_path(storage.root(), HASH).unwrap()).unwrap();
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert_eq!(
+        storage.exist_multiple(&[HASH]).await.unwrap().get(HASH),
+        Some(&false)
+    );
+    assert!(!storage.touch(HASH).await.unwrap());
+    assert!(storage.file_info(HASH).await.unwrap().is_none());
+    assert!(storage.file_path(HASH).await.unwrap().is_none());
+    assert!(storage.stored_metadata(HASH).await.unwrap().is_none());
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A file the process cannot open is a fault, not a hit: the probe opens it rather than stat it,
+/// which would succeed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_existence_probe_opens_the_file() {
+    if running_as_root() {
+        eprintln!("skipping: permissions do not bind when running as root");
+        return;
+    }
+    let (tmp, storage) = fresh("probe-opens").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+    set_mode(&path, 0o000);
+
+    assert!(std::fs::metadata(&path).is_ok(), "a stat still answers");
+    assert!(matches!(
+        storage.exist(HASH).await,
+        Err(StorageError::Io(_))
+    ));
+    assert!(storage.stored_metadata(HASH).await.is_err());
+
+    set_mode(&path, 0o644);
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn replicated_rekey_refuses_before_changing_either_key() {
+    let (tmp, local) = fresh("replicated-rekey").await;
+    local
+        .store(HASH, Bytes::from_static(b"original"))
+        .await
+        .unwrap();
+    let layout = local
+        .layout()
+        .clone()
+        .with_read_views(vec![tmp.join("peer")], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    assert!(
+        matches!(storage.rekey(HASH, OTHER).await, Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::Unsupported)
+    );
+    assert!(local.exist(HASH).await.unwrap());
+    assert!(!local.exist(OTHER).await.unwrap());
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn rekey_restarts_the_moved_files_age() {
+    let (tmp, storage) = fresh("rekey-age").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    age_to_two_hours(&resolve_file_path(storage.root(), HASH).unwrap());
+
+    assert!(storage.rekey(HASH, OTHER).await.unwrap());
+    let moved = resolve_file_path(storage.root(), OTHER).unwrap();
+    assert!(age_of(&moved) < std::time::Duration::from_secs(60));
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn a_file_set_aside_is_discarded_without_leftovers() {
+    let (tmp, storage) = fresh("aside-discard").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    assert!(
+        !storage.exist(HASH).await.unwrap(),
+        "moved away from the id"
+    );
+    assert_eq!(std::fs::read(aside.path()).unwrap(), b"x");
+    assert_eq!(
+        staging_entries(&shard).len(),
+        2,
+        "the moved file and its owner"
+    );
+    aside.discard().await.unwrap();
+
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert!(staging_entries(&shard).is_empty());
+    assert!(storage.set_aside(HASH).await.unwrap().is_none());
+    assert!(staging_entries(&shard).is_empty(), "a miss leaves no claim");
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn a_file_set_aside_is_restored_unless_the_id_was_stored_again() {
+    let (tmp, storage) = fresh("aside-restore").await;
+    storage
+        .store(HASH, Bytes::from_static(b"old"))
+        .await
+        .unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    assert_eq!(aside.restore().await.unwrap(), Restored::PutBack);
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), "old");
+    assert!(staging_entries(&shard).is_empty());
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    storage
+        .store(HASH, Bytes::from_static(b"new"))
+        .await
+        .unwrap();
+    assert_eq!(aside.restore().await.unwrap(), Restored::NewerKept);
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), "new");
+    assert!(staging_entries(&shard).is_empty());
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    drop(aside);
+    assert_eq!(
+        storage.retrieve(HASH).await.unwrap().unwrap(),
+        "new",
+        "dropped unsettled, it goes back"
+    );
+    assert!(staging_entries(&shard).is_empty());
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A put-back the shard refuses leaves the moved file for the sweep, whether restored or dropped.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_put_back_leaves_the_moved_file_for_the_sweep() {
+    if running_as_root() {
+        return;
+    }
+    let (tmp, storage) = fresh("aside-put-back-fails").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    for drop_it in [false, true] {
+        let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+        let moved = aside.path().to_path_buf();
+        set_mode(&shard, 0o555);
+        if drop_it {
+            drop(aside);
+        } else {
+            assert!(aside.restore().await.is_err());
+        }
+        set_mode(&shard, 0o755);
+
+        assert_eq!(std::fs::read(&moved).unwrap(), b"x", "the moved file stays");
+        assert_eq!(staging_entries(&shard).len(), 2, "with its owner");
+        assert!(!storage.exist(HASH).await.unwrap());
+        age_to_two_hours(&crate::staging_owner(&moved).unwrap());
+        let sweep = crate::sweep_staging(storage.root(), crate::STAGING_ORPHAN_AGE);
+        assert_eq!(sweep.swept, 1, "the sweep recognizes it");
+        assert!(staging_entries(&shard).is_empty());
+        storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// Only a provably absent path is replaced: a copy that cannot be opened stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_put_back_never_replaces_a_path_it_cannot_open() {
+    if running_as_root() {
+        return;
+    }
+    let (tmp, storage) = fresh("aside-put-back-unopenable").await;
+    storage
+        .store(HASH, Bytes::from_static(b"old"))
+        .await
+        .unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+
+    for drop_it in [false, true] {
+        let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+        let moved = aside.path().to_path_buf();
+        std::fs::write(&path, b"new").unwrap();
+        set_mode(&path, 0o000);
+        if drop_it {
+            drop(aside);
+        } else {
+            let error = aside.restore().await.unwrap_err();
+            assert!(
+                matches!(&error, StorageError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+                "{error:?}"
+            );
+        }
+        set_mode(&path, 0o644);
+
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"new",
+            "the newer copy stays"
+        );
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            b"old",
+            "and so does the moved one"
+        );
+        assert_eq!(staging_entries(&shard).len(), 2);
+        crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+        assert!(staging_entries(&shard).is_empty());
+        std::fs::write(&path, b"old").unwrap();
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A directory where the file was stored is no newer copy: the moved file stays for the sweep.
+#[tokio::test]
+async fn a_put_back_keeps_the_moved_file_when_a_directory_took_its_path() {
+    let (tmp, storage) = fresh("aside-put-back-directory").await;
+    storage
+        .store(HASH, Bytes::from_static(b"old"))
+        .await
+        .unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+
+    for drop_it in [false, true] {
+        let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+        let moved = aside.path().to_path_buf();
+        std::fs::create_dir(&path).unwrap();
+        if drop_it {
+            drop(aside);
+        } else {
+            assert!(aside.restore().await.is_err());
+        }
+        assert!(path.is_dir(), "the directory is left alone");
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            b"old",
+            "the moved file stays"
+        );
+        assert_eq!(staging_entries(&shard).len(), 2, "with its owner");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+        crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+        assert!(staging_entries(&shard).is_empty());
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A process that dies holding a file aside leaves names the staging sweep recognizes.
+#[tokio::test]
+async fn an_abandoned_file_set_aside_is_swept() {
+    let (tmp, storage) = fresh("aside-swept").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    let mut aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    aside.guard.take().unwrap().abandon();
+    drop(aside);
+    assert_eq!(staging_entries(&shard).len(), 2);
+
+    let sweep = crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+    assert_eq!(
+        sweep,
+        crate::StagingSweep {
+            swept: 1,
+            unowned: 0,
+            unknown: 0,
+            ..Default::default()
+        }
+    );
+    assert!(staging_entries(&shard).is_empty());
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A stored blob that cannot be opened fails the store: nothing is renamed over it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_stored_blob_fails_the_store_and_is_not_replaced() {
+    use std::os::unix::fs::MetadataExt as _;
+    if running_as_root() {
+        return;
+    }
+    let (tmp, storage) = fresh("holds-unreadable").await;
+    let data = Bytes::from_static(b"held by readers");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let path = storage.file_path(HASH).await.unwrap().unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let spooled = tmp.join("spooled");
+    std::fs::write(&spooled, &data).unwrap();
+
+    set_mode(&path, 0o000);
+    assert!(matches!(
+        storage.store(HASH, data.clone()).await,
+        Err(StorageError::Io(_))
+    ));
+    assert!(matches!(
+        storage.store_file(HASH, &spooled).await,
+        Err(StorageError::Io(_))
+    ));
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    set_mode(&path, 0o644);
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// Yields `left` bytes of `inner`, then fails every read as a file another host removed does.
+struct FailAfter<R> {
+    inner: R,
+    left: usize,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FailAfter<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(Err(std::io::Error::from_raw_os_error(libc::ESTALE)));
+        }
+        let mut room = vec![0u8; self.left.min(buf.remaining())];
+        let mut part = tokio::io::ReadBuf::new(&mut room);
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, &mut part);
+        if polled.is_ready() {
+            self.left -= part.filled().len();
+            buf.put_slice(part.filled());
+        }
+        polled
+    }
+}
+
+impl<R: tokio::io::AsyncSeek + Unpin> tokio::io::AsyncSeek for FailAfter<R> {
+    fn start_seek(
+        mut self: std::pin::Pin<&mut Self>,
+        position: std::io::SeekFrom,
+    ) -> std::io::Result<()> {
+        std::pin::Pin::new(&mut self.inner).start_seek(position)
+    }
+
+    fn poll_complete(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<u64>> {
+        std::pin::Pin::new(&mut self.inner).poll_complete(cx)
+    }
+}
+
+pub(crate) fn failing(blob: &[u8], left: usize) -> OpenedContent {
+    OpenedContent::from_reader(
+        FailAfter {
+            inner: std::io::Cursor::new(blob.to_vec()),
+            left,
+        },
+        blob.len() as u64,
+    )
+}
+
+/// A read that fails mid-file fails the body: the size a route announces stays the whole file,
+/// so the transfer breaks instead of ending short and complete.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_fault_mid_file_fails_the_body_never_a_short_one() {
+    let blob = vec![7u8; 200 * 1024];
+
+    let opened = failing(&blob, 70 * 1024);
+    assert_eq!(opened.size, blob.len() as u64);
+    assert!(
+        axum::body::to_bytes(opened.into_body(Bytes::new()), usize::MAX)
+            .await
+            .is_err()
+    );
+
+    let opened = failing(&blob, 70 * 1024);
+    assert_eq!(opened.size, blob.len() as u64);
+    let body = opened
+        .into_range_body(1024, blob.len() as u64 - 1)
+        .await
+        .unwrap();
+    assert!(axum::body::to_bytes(body, usize::MAX).await.is_err());
+
+    assert!(matches!(
+        failing(&blob, 16).read_range(0, 63).await,
+        Err(StorageError::Io(e)) if e.raw_os_error() == Some(libc::ESTALE)
+    ));
+}
+
+/// A file shorter than the size its open reported is an error, not a short window.
+#[tokio::test]
+async fn a_window_past_an_early_end_of_file_is_an_error() {
+    let mut opened = OpenedContent::from_reader(std::io::Cursor::new(b"0123".to_vec()), 10);
+    assert!(matches!(
+        opened.read_range(0, 9).await,
+        Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+    assert_eq!(&opened.read_range(0, 3).await.unwrap()[..], b"0123");
+}
+
+/// The inode at `hash`'s path.
+#[cfg(unix)]
+fn inode_of(storage: &Storage, hash: &str) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(resolve_file_path(storage.root(), hash).unwrap())
+        .unwrap()
+        .ino()
+}
+
+fn refused(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::EACCES))
+}
+
+/// A blob already stored whose age cannot be restarted fails both stores, which may be retried,
+/// and stays the same file: a replacement would cut its readers on other hosts.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kept_blob_whose_age_cannot_be_restarted_fails_the_store_and_stays() {
+    let (tmp, mut storage) = fresh("refresh-refused").await;
+    let data = Bytes::from_static(b"read on another host");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let inode = inode_of(&storage, HASH);
+    let spooled = tmp.join("spooled");
+    std::fs::write(&spooled, &data).unwrap();
+
+    storage.set_times = refused;
+    for stored in [
+        storage.store(HASH, data.clone()).await,
+        storage.store_file(HASH, &spooled).await,
+    ] {
+        let Err(StorageError::NotRefreshed(error)) = stored else {
+            panic!("{stored:?}");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+    assert_eq!(inode_of(&storage, HASH), inode, "never renamed over");
+    storage.set_times = set_times_to_now;
+    storage.refuse_refresh(true);
+    let refused = storage.store(HASH, data.clone()).await;
+    assert!(
+        matches!(refused, Err(StorageError::NotRefreshed(_))),
+        "{refused:?}"
+    );
+    storage.refuse_refresh(false);
+    assert!(
+        wait_for_staging_cleanup(&shard_dir_of(&storage, HASH))
+            .await
+            .is_empty()
+    );
+    storage.set_times = set_times_to_now;
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert_eq!(inode_of(&storage, HASH), inode);
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A copy another writer publishes while a store stages its own is kept when intact, through
+/// both stores, with links and without (`EMLINK`, as the shared mount answers); a corrupt one
+/// (another length) is replaced, and its readers are cut.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_copy_published_meanwhile_is_kept_unless_corrupt() {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let (tmp, mut storage) = fresh("publish-race").await;
+    let data = Bytes::from_static(b"the same bytes");
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+    let spooled = tmp.join("spooled");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(&spooled, &data).unwrap();
+    for links in [true, false] {
+        if !links {
+            storage.hard_link = |_, _| Err(std::io::Error::from_raw_os_error(libc::EMLINK));
+        }
+        for (other, kept) in [(&b"the same bytes"[..], true), (&b"short"[..], false)] {
+            for from_file in [false, true] {
+                let _ = std::fs::remove_file(&path);
+                let theirs = std::sync::Arc::new(AtomicU64::new(0));
+                let (target, body, seen) = (path.clone(), other.to_vec(), theirs.clone());
+                let hook: crate::StagingHook = std::sync::Arc::new(move |step| {
+                    if step == StagingStep::Synced {
+                        std::fs::write(&target, &body).unwrap();
+                        let inode = std::fs::metadata(&target).unwrap().ino();
+                        seen.store(inode, Ordering::SeqCst);
+                    }
+                });
+                if from_file {
+                    storage.store_file_with(HASH, &spooled, hook).await.unwrap();
+                } else {
+                    storage.store_with(HASH, data.clone(), hook).await.unwrap();
+                }
+                let case = format!("links {links}, kept {kept}, from a file {from_file}");
+                let theirs = theirs.load(Ordering::SeqCst);
+                if kept {
+                    assert_eq!(inode_of(&storage, HASH), theirs, "{case}");
+                } else {
+                    assert_ne!(inode_of(&storage, HASH), theirs, "{case}");
+                    assert_eq!(std::fs::read(&path).unwrap(), data, "{case}");
+                }
+                assert!(
+                    wait_for_staging_cleanup(&shard_dir_of(&storage, HASH))
+                        .await
+                        .is_empty(),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A publication links its staging file and never replaces what took the path first; it
+/// renames only over a corrupt file, and leaves the rename to its caller where links do not work.
+#[test]
+fn a_publication_replaces_only_when_told_or_without_links() {
+    let tmp = std::env::temp_dir().join(format!("publish-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (staging, path) = (tmp.join("staging"), tmp.join("blob"));
+    let link: fn(&Path, &Path) -> std::io::Result<()> = |a, b| std::fs::hard_link(a, b);
+    let no_link: fn(&Path, &Path) -> std::io::Result<()> =
+        |_, _| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+
+    std::fs::write(&staging, b"new").unwrap();
+    assert!(matches!(
+        publish(link, &staging, &path, false),
+        Ok(Published::Linked)
+    ));
+    assert!(staging.exists(), "left for the guard");
+    std::fs::remove_file(&staging).unwrap();
+
+    std::fs::write(&staging, b"other").unwrap();
+    assert!(matches!(
+        publish(link, &staging, &path, false),
+        Ok(Published::Taken)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert!(matches!(
+        publish(link, &staging, &path, true),
+        Ok(Published::Renamed)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"other");
+
+    std::fs::write(&staging, b"no links").unwrap();
+    assert!(matches!(
+        publish(no_link, &staging, &path, false),
+        Ok(Published::Unlinkable)
+    ));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"other",
+        "left to the caller"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A re-key onto a key already stored with the same length keeps that file and removes the old
+/// key; one of another length is replaced; and a kept file whose age cannot be restarted fails
+/// the re-key with both files in place.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rekey_keeps_an_intact_file_under_the_new_key() {
+    let (tmp, mut storage) = fresh("rekey-keep").await;
+    storage
+        .store(HASH, Bytes::from_static(b"moved"))
+        .await
+        .unwrap();
+    storage
+        .store(OTHER, Bytes::from_static(b"there"))
+        .await
+        .unwrap();
+    let there = inode_of(&storage, OTHER);
+    let dst = resolve_file_path(storage.root(), OTHER).unwrap();
+    age_to_two_hours(&dst);
+
+    storage.set_times = refused;
+    assert!(storage.rekey(HASH, OTHER).await.is_err());
+    assert!(storage.exist(HASH).await.unwrap());
+    assert_eq!(inode_of(&storage, OTHER), there);
+    storage.set_times = set_times_to_now;
+
+    assert!(storage.rekey(HASH, OTHER).await.unwrap());
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert_eq!(inode_of(&storage, OTHER), there, "kept");
+    assert!(age_of(&dst) < std::time::Duration::from_secs(60));
+
+    storage
+        .store(HASH, Bytes::from_static(b"longer bytes"))
+        .await
+        .unwrap();
+    let moved = inode_of(&storage, HASH);
+    assert!(storage.rekey(HASH, OTHER).await.unwrap());
+    assert_eq!(
+        inode_of(&storage, OTHER),
+        moved,
+        "a corrupt file is replaced"
+    );
+    assert_eq!(
+        storage.retrieve(OTHER).await.unwrap().unwrap(),
+        "longer bytes"
+    );
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert!(
+        !storage.rekey(HASH, OTHER).await.unwrap(),
+        "nothing to move"
+    );
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn guarded_collection_keeps_a_faulty_blob_and_collects_the_next_one() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("guarded-fault-{}", uuid::Uuid::new_v4()));
+    let layout = StorageLayout::legacy(&root);
+    for tree in [layout.content(), layout.item_files()] {
+        std::fs::create_dir_all(&tree.dir).unwrap();
+    }
+    let storage = Storage::open_layout(layout, true)
+        .await
+        .unwrap()
+        .with_unlink(|path| {
+            if path.ends_with(HASH.min(OTHER)) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            std::fs::remove_file(path)
+        });
+    for key in [HASH, OTHER] {
+        storage
+            .store(key, Bytes::from_static(b"orphan"))
+            .await
+            .unwrap();
+    }
+    let options = crate::gc::GcOptions {
+        dry_run: false,
+        min_age: std::time::Duration::ZERO,
+        allow_empty_reference_set: true,
+    };
+    let report = crate::gc::collect(&pool, &storage, &[], options)
+        .await
+        .unwrap();
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.removed, 1);
+    assert!(storage.exist(HASH.min(OTHER)).await.unwrap());
+    assert!(!storage.exist(HASH.max(OTHER)).await.unwrap());
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
+async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover() {
+    let root = std::env::temp_dir().join(format!("guarded-{}", uuid::Uuid::new_v4()));
+    let evidence = root.join("evidence");
+    let layout =
+        StorageLayout::legacy(&root).with_report_evidence(Some(TreeBinding::any(evidence.clone())));
+    assert!(Storage::open_layout(layout.clone(), true).await.is_err());
+    assert!(!root.exists());
+    for tree in [
+        layout.content(),
+        layout.item_files(),
+        layout.report_evidence().unwrap(),
+    ] {
+        std::fs::create_dir_all(&tree.dir).unwrap();
+    }
+    let storage = Storage::open_layout(layout, true).await.unwrap();
+    let data = Bytes::from_static(b"kept");
+    #[cfg(unix)]
+    {
+        let error = storage
+            .sync_parent(&root.join("missing/name"))
+            .await
+            .unwrap_err();
+        assert!(error.retryable_write() && error.publication_incomplete());
+    }
+    storage.store(HASH, data.clone()).await.unwrap();
+    let displaced = root.join("displaced");
+    std::fs::rename(storage.root(), &displaced).unwrap();
+    // Exercise the shard creation path directly, independent of probe timing.
+    assert!(
+        ensure_file_path(storage.root(), OTHER, &storage.known_shards, true)
+            .await
+            .is_err()
+    );
+    assert!(storage.store(OTHER, data.clone()).await.is_err());
+    assert!(!storage.root().exists());
+    std::fs::rename(displaced, storage.root()).unwrap();
+
+    // No blocking probe under the lock. A failure detected elsewhere
+    // revokes even an already admitted hold.
+    let storage = Storage::open_layout(storage.layout().clone(), true)
+        .await
+        .unwrap();
+    let items = storage.item_files().unwrap();
+    storage.store(OTHER, data.clone()).await.unwrap();
+    let pins = crate::gc::Pins::new(&storage, &[]);
+    let batch = pins.admit_unlink().await.unwrap();
+    let stale = pins.admit_unlink().await.unwrap();
+    std::fs::remove_dir(&evidence).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(pins.admit_unlink().await.is_err());
+    assert!(matches!(
+        batch.delete(OTHER).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(storage.exist(OTHER).await.unwrap());
+    // An error counts toward giving the sweep's lease to another process.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    assert!(matches!(
+        storage.sweep_due_staging(cancel).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(storage.set_aside(HASH).await.is_err());
+    assert!(matches!(
+        batch.set_aside(HASH).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(storage.exist(HASH).await.unwrap());
+    assert!(items.store(HASH, data.clone()).await.is_err());
+    assert!(storage.touch(HASH).await.is_err());
+    assert!(storage.delete_strict(HASH).await.is_err());
+    let pool = sqlx::PgPool::connect_lazy("postgres:///unused").unwrap();
+    pool.close().await;
+    assert!(matches!(
+        crate::gc::begin_for_rows(&pool, &storage, &[(HASH, data.clone())]).await,
+        Err(crate::gc::GcError::Store(StorageError::Unavailable))
+    ));
+    let options = crate::gc::GcOptions {
+        dry_run: false,
+        min_age: std::time::Duration::ZERO,
+        allow_empty_reference_set: true,
+    };
+    assert!(matches!(
+        crate::gc::collect(&pool, &storage, &[], options).await,
+        Err(crate::gc::GcError::Store(_))
+    ));
+    std::fs::create_dir(&evidence).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(storage.require_available().await.is_ok());
+    assert!(matches!(
+        stale.delete(OTHER).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(storage.exist(OTHER).await.unwrap());
+    assert_eq!(storage.retrieve(HASH).await.unwrap(), Some(data.clone()));
+    items.store(HASH, data.clone()).await.unwrap();
+    let lose_mount: crate::StagingHook = std::sync::Arc::new(move |step| {
+        if step == crate::StagingStep::Synced {
+            std::fs::remove_dir(&evidence).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    });
+    assert!(matches!(
+        items.store_with(OTHER, data, lose_mount).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(!items.exist(OTHER).await.unwrap());
+    std::fs::remove_dir_all(root).unwrap();
 }

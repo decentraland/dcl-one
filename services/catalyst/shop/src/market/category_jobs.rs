@@ -95,9 +95,36 @@ pub(super) async fn pending(
     Ok(Some(rows))
 }
 
-async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
+/// A hint from one snapshot. The cursor and journal are still checked
+/// under the network lock. A commit after this read is found next pass.
+async fn batch(pool: &PgPool, net: ChainNet, deadline: std::time::Instant) -> anyhow::Result<bool> {
     let n = net.db_name();
+    let (ready, scan, dirty): (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT FROM shop.sale_category_scan
+                        WHERE network=$1 AND contract_address='' AND scope='contract' AND asset_id=-1),
+                EXISTS (SELECT FROM shop.sale_category_scan WHERE network=$1 AND NOT complete)
+                OR EXISTS (SELECT FROM shop.sale_category_dirty WHERE network=$1 AND block_number=-1),
+                EXISTS (SELECT FROM shop.sale_category_dirty WHERE network=$1 AND block_number>=0)",
+    )
+    .bind(n)
+    .fetch_one(pool)
+    .await?;
+    if ready && !scan && !dirty {
+        return Ok(false);
+    }
     let mut connection = pool.acquire().await?;
+    // Give a previous scan's durable backlog the first transaction of
+    // the next pass, even after a cancellation or a change of owner.
+    let classified_first = ready && dirty;
+    let first_progress = if classified_first {
+        let progressed = classify(&mut connection, n).await?;
+        if !scan || std::time::Instant::now() >= deadline {
+            return Ok(progressed);
+        }
+        progressed
+    } else {
+        false
+    };
     let mut tx = connection.begin_with(BEGIN_WORK).await?;
     // The scan cursor also serializes successor workers across a lease handover.
     sqlx::query("INSERT INTO shop.sale_category_scan(network,contract_address) VALUES($1,'') ON CONFLICT DO NOTHING")
@@ -169,6 +196,11 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     // Release the catalogue rescan row before classifying a batch. Catalogue
     // writers only contend with the position lookup and its checkpoint.
     tx.commit().await?;
+    // Do not start a second transaction after a long first stage. A
+    // committed scan leaves any positions in the journal for the next pass.
+    if classified_first || std::time::Instant::now() >= deadline {
+        return Ok(first_progress || retired != 0 || scans.is_some());
+    }
     let classified = classify(&mut connection, n).await?;
     Ok(retired != 0 || scans.is_some() || classified)
 }
@@ -215,8 +247,205 @@ pub(super) async fn classify(connection: &mut PgConnection, n: &str) -> anyhow::
     Ok(classified)
 }
 
+/// Lease each network separately, including during upgrades from the
+/// dedicated timers. The two transactions resume from committed scan state.
+pub(super) fn register(jobs: &crate::jobs::Jobs, pool: PgPool, net: ChainNet) {
+    use std::time::Duration;
+    jobs.register_expiry(
+        format!("sale-categories-{}", net.db_name()),
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(2))
+            .with_error_backoff(Duration::from_secs(30)),
+        move |_| {
+            let pool = pool.clone();
+            async move { refresh(&pool, net).await }
+        },
+    );
+}
+
 pub(super) async fn refresh(pool: &PgPool, net: ChainNet) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while batch(pool, net).await? && std::time::Instant::now() < deadline {}
+    while batch(pool, net, deadline).await? && std::time::Instant::now() < deadline {}
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The empty-contract cursor row's version and lock stamp (`xmin`,
+    /// `xmax`, `ctid`): a row lock or an update changes them.
+    async fn cursor(pool: &PgPool, n: &str) -> Option<(String, String, String)> {
+        sqlx::query_as(
+            "SELECT xmin::text, xmax::text, ctid::text FROM shop.sale_category_scan \
+             WHERE network=$1 AND contract_address=''",
+        )
+        .bind(n)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Whether the worker has nothing left on `n`: its cursor row stands
+    /// complete, no scan is pending and no change is queued.
+    async fn settled(pool: &PgPool, n: &str) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM shop.sale_category_scan WHERE network=$1 AND contract_address='' AND complete)
+                AND NOT EXISTS (SELECT FROM shop.sale_category_scan WHERE network=$1 AND NOT complete)
+                AND NOT EXISTS (SELECT FROM shop.sale_category_dirty WHERE network=$1)",
+        )
+        .bind(n)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn interrupted_classification_retries_before_another_scan() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        refresh(&pool, net).await.unwrap();
+        sqlx::raw_sql("UPDATE shop.sale_category_scan SET complete=false WHERE network='matic';
+            INSERT INTO shop.sale_category_dirty(network,block_number,log_index) VALUES ('matic',100,1)")
+            .execute(&pool).await.unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM shop.sale_category_dirty WHERE network='matic' FOR UPDATE")
+            .fetch_one(&mut *blocker).await.unwrap();
+        // Drop the worker while it waits in the classification transaction.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                result = refresh(&pool, net) => panic!("unexpected completion {result:?}"),
+                () = async {
+                    loop {
+                        let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
+                            .bind(pid).fetch_one(&pool).await.unwrap();
+                        if waiting { break; }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                } => {}
+            }
+        }).await.unwrap();
+        blocker.rollback().await.unwrap();
+        // Even a pass whose budget expires in the first transaction can
+        // advance classification without retiring the outstanding scan.
+        assert!(batch(&pool, net, std::time::Instant::now()).await.unwrap());
+        let remaining: (bool, bool) = sqlx::query_as(
+            "SELECT
+            EXISTS (SELECT FROM shop.sale_category_scan WHERE network='matic' AND NOT complete),
+            EXISTS (SELECT FROM shop.sale_category_dirty WHERE network='matic')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, (true, false));
+        refresh(&pool, net).await.unwrap();
+        assert!(settled(&pool, "matic").await);
+    }
+
+    #[tokio::test]
+    async fn blocked_network_does_not_delay_another_network_or_the_fold() {
+        use std::time::Duration;
+        let Some(pool) = crate::db::scratch::isolated_pool(7).await else {
+            return;
+        };
+        refresh(&pool, ChainNet::Matic).await.unwrap();
+        sqlx::query("INSERT INTO shop.sale_category_dirty(network,block_number,log_index) VALUES ('matic',100,1)")
+            .execute(&pool).await.unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM shop.sale_category_scan WHERE network='matic' AND contract_address='' FOR UPDATE")
+            .fetch_one(&mut *blocker).await.unwrap();
+        sqlx::query("INSERT INTO shop.trades_count_deltas(mirrored,local) VALUES (2,1),(1,3)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        for network in ChainNet::ALL {
+            register(&jobs, pool.clone(), network);
+        }
+        crate::market::trades_count::spawn(&jobs, pool.clone());
+        jobs.start_expiry_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
+                    .bind(pid).fetch_one(&pool).await.unwrap();
+                let folded: bool = sqlx::query_scalar("SELECT count(*)=1 FROM shop.trades_count_deltas").fetch_one(&pool).await.unwrap();
+                if waiting && folded && settled(&pool, "ethereum").await { break; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert!(!settled(&pool, "matic").await);
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+        blocker.rollback().await.unwrap();
+        refresh(&pool, ChainNet::Matic).await.unwrap();
+        assert!(settled(&pool, "matic").await);
+    }
+
+    /// A pass with nothing to do opens no transaction on the cursor row: it
+    /// neither locks nor rewrites it.
+    #[tokio::test]
+    async fn an_idle_pass_leaves_the_cursor_row_untouched() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        let n = net.db_name();
+        refresh(&pool, net).await.unwrap();
+        assert!(settled(&pool, n).await);
+        let before = cursor(&pool, n).await;
+        assert!(before.is_some());
+        refresh(&pool, net).await.unwrap();
+        assert_eq!(cursor(&pool, n).await, before);
+        assert!(settled(&pool, n).await);
+    }
+
+    /// Every kind of work the worker does is still done from an idle state:
+    /// a missing cursor row, a reset marker, a queued change, a pending
+    /// contract scan, a pending cursor scan and an unsold item's scan.
+    #[tokio::test]
+    async fn every_kind_of_work_drains_from_an_idle_state() {
+        let cases: [(&str, &str); 6] = [
+            (
+                "a missing cursor row",
+                "DELETE FROM shop.sale_category_scan WHERE network='matic' AND contract_address=''",
+            ),
+            (
+                "a reset marker",
+                "INSERT INTO shop.sale_category_dirty(network,block_number,log_index) VALUES ('matic',-1,-1)",
+            ),
+            (
+                "a queued change",
+                "INSERT INTO shop.sale_category_dirty(network,block_number,log_index) VALUES ('matic',100,1)",
+            ),
+            (
+                "a pending contract scan",
+                "SELECT shop.rescan_sale_categories('matic','0x00000000000000000000000000000000000000c0','contract',-1)",
+            ),
+            (
+                "a pending cursor scan",
+                "UPDATE shop.sale_category_scan SET complete=false WHERE network='matic' AND contract_address=''",
+            ),
+            (
+                "an unsold item's scan",
+                "INSERT INTO shop.sale_category_scan(network,contract_address,scope,asset_id) \
+                 VALUES ('matic','0x00000000000000000000000000000000000000c0','item',1)",
+            ),
+        ];
+        for (case, work) in cases {
+            let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+                return;
+            };
+            let net = ChainNet::Matic;
+            let n = net.db_name();
+            refresh(&pool, net).await.unwrap();
+            assert!(settled(&pool, n).await, "{case}: idle before");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(work.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(!settled(&pool, n).await, "{case}: owed");
+            refresh(&pool, net).await.unwrap();
+            assert!(settled(&pool, n).await, "{case}: drained");
+        }
+    }
 }

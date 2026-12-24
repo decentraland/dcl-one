@@ -4,8 +4,6 @@
 // pinned fixture shapes in ./types for the credits routes, and `unknown` where neither pins one yet.
 
 import type { CreditsProgramProgressResponse } from "@catalyst-api/credits/CreditsProgramProgressResponse";
-import type { ManaTopupOut } from "@catalyst-api/credits/ManaTopupOut";
-import type { ManaTopupQuoteOut } from "@catalyst-api/credits/ManaTopupQuoteOut";
 import type { PackIntentOut } from "@catalyst-api/credits/PackIntentOut";
 import type { PriceQuotesOut } from "@catalyst-api/credits/PriceQuotesOut";
 import type { SeasonsData } from "@catalyst-api/credits/SeasonsData";
@@ -13,6 +11,7 @@ import type { UnityCreditPacksResponse } from "@catalyst-api/credits/UnityCredit
 import type { UserCreditsResponse } from "@catalyst-api/credits/UserCreditsResponse";
 import type { Account } from "@catalyst-api/market/Account";
 import type { BidsEnvelope } from "@catalyst-api/market/BidsEnvelope";
+import type { Campaign } from "@catalyst-api/market/Campaign";
 import type { Collection } from "@catalyst-api/market/Collection";
 import type { Contract } from "@catalyst-api/market/Contract";
 import type { DataTotal } from "@catalyst-api/market/DataTotal";
@@ -139,7 +138,6 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       removePick: <T = unknown>(id: string, itemId: string, o?: Opts) => get<T>(E.deleteListPick, { params: { id, itemId }, ...o }),
       grantAccess: <T = unknown>(id: string, body: unknown, o?: Opts) => get<T>(E.grantListAccess, { params: { id }, body, ...o }),
       revokeAccess: <T = unknown>(id: string, body: unknown, o?: Opts) => get<T>(E.revokeListAccess, { params: { id }, body, ...o }),
-      itemPicks: <T = unknown>(itemId: string, query?: Q, o?: Opts) => get<T>(E.itemPicks, { params: { itemId }, query, ...o }),
       itemPickStats: <T = unknown>(itemId: string, query?: Q, o?: Opts) => get<T>(E.itemPickStats, { params: { itemId }, query, ...o }),
       picksStats: <T = PicksStatsEnvelope>(query?: Q, o?: Opts) => get<T>(E.picksStats, { query, ...o }),
       pickUnpick: <T = PickUnpickEnvelope>(itemId: string, body: unknown, o?: Opts) => get<T>(E.pickUnpick, { params: { itemId }, body, ...o }),
@@ -184,13 +182,6 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       submitted: (body: CreditSubmissionRequest, o?: Opts) => get<CreditSubmissionResult>(E.reportCreditSubmission, { body, ...o }),
       publication: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.authorizePublication, { body, ...o }),
     },
-    topups: {
-      mana: <T = ManaTopupOut>(body: unknown, o?: Opts) => get<T>(E.manaTopup, { body, ...o }),
-      quote: <T = ManaTopupQuoteOut>(query?: Q, o?: Opts) => get<T>(E.manaTopupQuote, { query, ...o }),
-      config: <T = unknown>(o?: Opts) => get<T>(E.manaTopupConfig, { ...o }),
-      nonce: <T = unknown>(address: string, o?: Opts) => get<T>(E.manaTopupNonce, { params: { address: address.toLowerCase() }, ...o }),
-      balance: <T = unknown>(address: string, o?: Opts) => get<T>(E.manaTopupBalance, { params: { address: address.toLowerCase() }, ...o }),
-    },
     iap: {
       quote: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.iapQuote, { body, ...o }),
       register: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.iapRegister, { body, ...o }),
@@ -205,6 +196,12 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       remove: <T = unknown>(id: string, o?: Opts) => get<T>(E.deleteOutfit, { params: { id }, ...o }),
       uploadThumbnail: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.uploadOutfitThumbnail, { body, ...o }),
       thumbnailUrl: (hash: string) => api.url(E.outfitThumbnail, { params: { hash } }),
+    },
+    campaigns: {
+      active: (o?: Opts) => get<{ ok?: boolean; data: Campaign | null }>(E.campaignActive, { ...o }),
+      get: (id: string, o?: Opts) => get<{ ok?: boolean; data: Campaign }>(E.campaign, { params: { id }, ...o }),
+      collections: (tags: string[], o?: Opts) => get<{ ok?: boolean; data: string[] }>(E.campaignCollections, { query: { tag: tags }, ...o }),
+      imageUrl: (hash: string) => api.url(E.campaignImage, { params: { hash } }),
     },
     notify: {
       list: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.notifyRequests, { query, ...o }),

@@ -85,6 +85,10 @@ export interface WorldState {
   address: string | null
   guest: boolean
   realm: string
+  /** The realm's own name: the catalyst's (`artemis`) in Genesis City, the world's in a world, whose
+   *  `realm` stays the catalyst's URL. Null before the realm's about has loaded, or when it names
+   *  none (the engine's `Option<String>`). */
+  realmName: string | null
   realmConnected: boolean
   worldHeld: boolean
   outOfWorld: boolean | null
@@ -118,6 +122,10 @@ export interface SettleReport {
   settled: boolean
   /** what holds a blocked scene (`frozen`, `gltfs loading`, ...) */
   blocked?: string[]
+  /** on a scene that has stopped (failed, broken or frozen): whether the lifecycle loads it again
+   *  later, as a new instance, because its download failed for a reason that may pass. Absent on
+   *  a client that predates it */
+  loadsAgain?: boolean
   warning?: string
 }
 
@@ -161,6 +169,9 @@ export interface SceneStateReport {
   crdt: number
   javascript: number
   failed: number
+  /** the failed scenes whose failure may pass, which the lifecycle loads again if they are still
+   *  required when their wait is over. Absent on a client that predates it */
+  retrying?: number
   running: number
   blocked: number
   broken: number
@@ -611,6 +622,14 @@ export interface Portable {
 
 const PORTABLE_STATES: readonly PortableState[] = ['loading', 'running', 'failed', 'blocked', 'stopped']
 
+/** What `/changerealm` takes to go back to the realm `state` was read in: a World by its name (its
+ *  `realm` stays the catalyst's URL, so that URL would land in Genesis City), any other realm by
+ *  its URL. */
+export function realmTarget(state: Pick<WorldState, 'realm' | 'realmName'>): string {
+  const name = state.realmName ?? ''
+  return name.toLowerCase().endsWith('.eth') ? name : state.realm
+}
+
 /** `/live_scenes`: `<title> [<hash>, portable, smart wearable, broken]` per line, the flags
  *  optional, or `no scenes loaded`. */
 export function parseLiveScenes(reply: string): LiveScene[] {
@@ -1030,13 +1049,24 @@ export class Explorer {
     return this.#waitArrival(before, options.timeoutMs ?? DEFAULT_ARRIVAL_TIMEOUT_MS, `the arrival in ${realm}`)
   }
 
+  /** Back in the realm `before` was read in, a World included (`realmTarget`), and the arrival
+   *  waited for; nothing when the player is still there (the same `realm` and `realmName`). */
+  async returnToRealm(before: Pick<WorldState, 'realm' | 'realmName'>, options: { timeoutMs?: number } = {}): Promise<WorldState | undefined> {
+    const now = await this.worldState()
+    if (now.realm === before.realm && now.realmName === before.realmName) return undefined
+    return this.changeRealm(realmTarget(before), options)
+  }
+
   #waitArrival(before: number, timeoutMs: number, what: string): Promise<WorldState> {
     return until(() => this.worldState(), (state) => state.arrivals > before && state.inWorld, { timeoutMs, what })
   }
 
-  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m). */
-  async walkTo(x: number, y: number, z: number, timeoutS = 20): Promise<void> {
-    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}`)
+  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m).
+   *  A scene's `InputModifier` that disables movement fails the walk, unless
+   *  `ignoreInputModifiers`: this walk then goes as though none were set. The engine takes that
+   *  option in preview only and fails the walk elsewhere. */
+  async walkTo(x: number, y: number, z: number, timeoutS = 20, options: { ignoreInputModifiers?: boolean } = {}): Promise<void> {
+    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}${options.ignoreInputModifiers ? ' --ignore-input-modifiers' : ''}`)
   }
 
   /** Move straight to a world position (Decentraland coordinates) as a scene's `movePlayerTo`

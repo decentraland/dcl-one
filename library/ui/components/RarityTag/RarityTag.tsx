@@ -15,12 +15,23 @@ const figmaColors: Partial<Record<RarityTagRarity, readonly [fill: string, light
 
 export type RarityTagRarity = 'base' | Exclude<keyof typeof rarities, `${string}Light`>
 
+/**
+ * The fill and the light colour a rarity's tag draws, for a part that must match the tag beside it (a card's
+ * rarity corner and glow). Base and Base Light are Silver and Pearl in Figma.
+ */
+export function rarityTagPalette(rarity: RarityTagRarity): readonly [fill: string, light: string] {
+  return rarity === 'base'
+    ? [neutrals.silver, neutrals.pearl]
+    : (figmaColors[rarity] ?? [rarities[rarity], rarities[`${rarity}Light`]])
+}
+
 export type RarityTagProps = {
   rarity: RarityTagRarity
   /** The localized name of the rarity. */
   label: string
   appearance?: 'solid' | 'semi-transparent'
-  viewport?: 'desktop' | 'mobile'
+  /** Figma's viewport: `desktop` 26px, `mobile` 24px; `responsive` is the mobile tag below 768px or on a coarse pointer. */
+  viewport?: 'desktop' | 'mobile' | 'responsive'
   /** Supply counts as whole numbers. Invalid or incomplete counts are omitted. */
   count?: Readonly<{ minted: number; total: number; accessibleLabel?: string }>
 }
@@ -32,11 +43,7 @@ export function RarityTag({
   viewport = 'desktop',
   count
 }: RarityTagProps) {
-  // Base and Base Light use the same colors as Silver and Pearl in Figma.
-  const [fill, light] =
-    rarity === 'base'
-      ? [neutrals.silver, neutrals.pearl]
-      : (figmaColors[rarity] ?? [rarities[rarity], rarities[`${rarity}Light`]])
+  const [fill, light] = rarityTagPalette(rarity)
   const palette = { '--rarity-fill': fill, '--rarity-light': light } as CSSProperties
   const validCount =
     count &&
@@ -53,7 +60,6 @@ export function RarityTag({
       data-appearance={appearance}
       data-viewport={viewport}
       data-rarity={rarity}
-      data-count={validCount ? '' : undefined}
       style={palette}
     >
       <span>{label}</span>

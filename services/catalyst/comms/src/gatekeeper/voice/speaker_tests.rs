@@ -53,7 +53,7 @@ async fn exercise(
     state.livekit.api_url = host;
     state.livekit.api_key = "key".into();
     state.livekit.api_secret = "secret".into();
-    let result = set_speaker(&state, CommunityId::new(), "wallet", speaker).await;
+    let result = set_speaker(&state, "test-room", "wallet", speaker).await;
     server.abort();
     let bodies = updates.lock().clone();
     (result, bodies)

@@ -1,0 +1,18 @@
+/* The NFT card's tags, drawn as its badges: a 20px square for an icon, a 20px pill for words. */
+.icon,
+.words {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--dcl-transparencies-white-20);
+  color: var(--dcl-neutrals-snow);
+}
+.icon {
+  width: 20px;
+}
+.words {
+  padding: 0 7px;
+  font-size: 12px;
+}

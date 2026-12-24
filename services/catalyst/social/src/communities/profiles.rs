@@ -7,7 +7,7 @@
 //! identity is separate from requested actor/authentication. Batch decoration
 //! can omit unavailable data; single owner lookups preserve source errors.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -278,8 +278,9 @@ impl RegistryReader {
             return;
         }
         // One write per source key; later returned entries win, while the
-        // caller's returned list retains every cached/fetched duplicate.
-        let mut last = HashMap::new();
+        // caller's returned list retains every cached/fetched duplicate. In key
+        // order, so two processes lock shared rows in the same order.
+        let mut last = BTreeMap::new();
         for (key, profile) in profiles {
             last.insert(key.clone(), profile);
         }
@@ -407,7 +408,16 @@ impl RegistryReader {
     /// Bounded expiry work, using the same shared job lifecycle as other social facts.
     pub async fn cleanup_expired(&self) -> Result<u64, sqlx::Error> {
         let Some(pool) = &self.pool else { return Ok(0) };
-        Ok(sqlx::query("DELETE FROM social.registry_profile_cache WHERE ctid=ANY(ARRAY(SELECT ctid FROM social.registry_profile_cache WHERE expires_at<=timezone('UTC',statement_timestamp()) ORDER BY expires_at,profile_key LIMIT 1000))").execute(pool).await?.rows_affected())
+        Ok(sqlx::query(
+            "DELETE FROM social.registry_profile_cache WHERE ctid = ANY(ARRAY( \
+                 SELECT ctid FROM social.registry_profile_cache \
+                 WHERE expires_at <= timezone('UTC', statement_timestamp()) \
+                 ORDER BY expires_at, profile_key LIMIT 1000 FOR UPDATE SKIP LOCKED \
+             ))",
+        )
+        .execute(pool)
+        .await?
+        .rows_affected())
     }
     #[cfg(test)]
     async fn clear_seen(&self) {
@@ -642,6 +652,37 @@ pub async fn enrich_posts_with_authors(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn profile_cleanup_skips_locked_rows_and_retries_after_release() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let reader = RegistryReader::new(Some(pool.clone()));
+        sqlx::query(
+            "INSERT INTO social.registry_profile_cache(profile_key,profile,expires_at) VALUES \
+         ('locked','{}',timezone('UTC',now())-interval '2 days'), \
+         ('free','{}',timezone('UTC',now())-interval '1 day')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM social.registry_profile_cache WHERE profile_key='locked' FOR UPDATE",
+        )
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        let removed =
+            tokio::time::timeout(std::time::Duration::from_secs(5), reader.cleanup_expired())
+                .await
+                .expect("locked entries must not delay the batch")
+                .unwrap();
+        assert_eq!(removed, 1);
+        lock.rollback().await.unwrap();
+        assert_eq!(reader.cleanup_expired().await.unwrap(), 1);
+    }
 
     async fn deploy_registry_profile(
         pool: &PgPool,

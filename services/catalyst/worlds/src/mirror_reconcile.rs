@@ -39,13 +39,21 @@ async fn retire_beside_local(pool: &PgPool, name: &str) -> Result<u64> {
 }
 
 /// Who holds `world`'s name as this node's own owner lookup says ([`Policy::current_owner`]),
-/// asked only when an owner marked a setting of the row here: the source's `/permissions` owner
-/// is the source's stored copy and trails a sale by up to its owner job's interval. `None`
-/// (no policy, no answer, nobody) keeps every mark ([`mirror_keeps_local`]).
-async fn name_holder(pool: &PgPool, owners: Option<&Policy>, world: &WorldName) -> Option<Address> {
+/// asked only when the answer can matter: an owner marked a setting of the row here, or the row
+/// stores an owner, whose grants end when the name has another holder
+/// ([`replace_mirrored_access`]). The source's `/permissions` owner is the source's stored copy
+/// and trails a sale by up to its owner job's interval. `None` (no policy, no answer, nobody)
+/// keeps every mark ([`mirror_keeps_local`]) and the stored owner; a pass that could not ask
+/// leaves the stored owner to the next pass that can.
+pub(crate) async fn name_holder(
+    pool: &PgPool,
+    owners: Option<&Policy>,
+    world: &WorldName,
+) -> Option<Address> {
     let owners = owners?;
-    let marked: bool = sqlx::query_scalar(
-        "SELECT access_set_here OR settings_set_here FROM worlds.worlds WHERE name = $1",
+    let asked: bool = sqlx::query_scalar(
+        "SELECT access_set_here OR settings_set_here OR owner IS NOT NULL \
+         FROM worlds.worlds WHERE name = $1",
     )
     .bind(world.key())
     .fetch_optional(pool)
@@ -53,13 +61,13 @@ async fn name_holder(pool: &PgPool, owners: Option<&Policy>, world: &WorldName) 
     .ok()
     .flatten()
     .unwrap_or(false);
-    if !marked {
+    if !asked {
         return None;
     }
     match owners.current_owner(world).await {
         Ok(holder) => holder,
         Err(e) => {
-            tracing::warn!(%world, error = ?e, "name holder unknown; the marks set here are kept");
+            tracing::warn!(%world, error = ?e, "name holder unknown; the marks set here and the stored owner are kept");
             None
         }
     }
@@ -119,7 +127,7 @@ async fn still_stored(
     catalyst_storage::gc::lock_store_shared_within(tx, catalyst_storage::gc::SHARED_LOCK_WAIT)
         .await
         .context("the content store is being collected")?;
-    let present = storage.exist_multiple(named).await?;
+    let present = storage.present_on_views_multiple(named).await?;
     if let Some(gone) = named
         .iter()
         .find(|h| !present.get(h.as_str()).copied().unwrap_or(false))
@@ -300,6 +308,127 @@ async fn check_fence(
     Ok(crate::jobs::check_fence(fence, tx).await?)
 }
 
+async fn upstream_about(
+    client: &crate::http::Outbound,
+    source: &str,
+    name: &str,
+    require_public: bool,
+) -> Result<Option<Value>> {
+    let url = world_url(source, name, "about")?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("GET {url}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        if require_public && !matches!(status.as_u16(), 401 | 403 | 404 | 410 | 451) {
+            bail!("GET {url} answered {status}");
+        }
+        return Ok(None);
+    }
+    let about = serde_json::from_slice(&read_body_capped(response, MAX_ABOUT_BYTES).await?)
+        .with_context(|| format!("parsing {url}"))?;
+    Ok(Some(about))
+}
+
+enum PublicWorld {
+    Open(Value),
+    Excluded(&'static str),
+    Unavailable,
+}
+
+async fn check_public_world(
+    client: &crate::http::Outbound,
+    source: &str,
+    name: &str,
+) -> PublicWorld {
+    let check = async {
+        if !matches!(
+            upstream_access(client, source, name).await?,
+            AccessSetting::Unrestricted
+        ) {
+            return Ok(PublicWorld::Excluded("upstream world access is restricted"));
+        }
+        // The source can report unrestricted permissions for an absent or blocked name.
+        let Some(about) = upstream_about(client, source, name, true).await? else {
+            return Ok(PublicWorld::Excluded(
+                "upstream /about has no public scenes",
+            ));
+        };
+        let urns = about["configurations"]["scenesUrn"]
+            .as_array()
+            .context("upstream /about returned no scenesUrn array")?;
+        if urns.is_empty() {
+            return Ok(PublicWorld::Excluded("upstream world has no scenes"));
+        }
+        if !scene_refs(&about)
+            .iter()
+            .any(|(cid, base)| is_canonical_cid(cid) && !base.is_empty())
+        {
+            bail!("upstream /about returned no valid scene reference");
+        }
+        Ok(PublicWorld::Open(about))
+    };
+    match check.await {
+        Ok(world) => world,
+        Err(error) => {
+            let error: anyhow::Error = error;
+            tracing::debug!(world = %name, error = %error, "could not confirm public World");
+            PublicWorld::Unavailable
+        }
+    }
+}
+
+async fn skip_public_world(
+    pool: &PgPool,
+    name: &str,
+    owners: Option<&Policy>,
+    fence: Option<&crate::jobs::Fence>,
+    eligibility: PublicWorld,
+) -> Result<Outcome> {
+    let PublicWorld::Excluded(why) = eligibility else {
+        return Ok(Outcome::NothingUpstream(
+            "upstream public world status could not be verified",
+        ));
+    };
+    let world = WorldName::parse(name)?;
+    let holder = name_holder(pool, owners, &world).await;
+    let mut tx = pool.begin().await?;
+    // The local publisher takes this row first. Retire only scenes written by a mirror.
+    let mirrored: Option<bool> = sqlx::query_scalar(
+        "SELECT mirror_source IS NOT NULL FROM worlds.worlds WHERE name = $1 FOR UPDATE",
+    )
+    .bind(world.key())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if mirrored != Some(true) {
+        return Ok(Outcome::NothingUpstream(why));
+    }
+    let retired = sqlx::query(
+        "DELETE FROM worlds.world_scenes WHERE world_name = $1 AND mirror_source IS NOT NULL",
+    )
+    .bind(world.key())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if retired > 0 {
+        scene_identity::retire_orphans(&mut tx, &[world.key().to_owned()]).await?;
+        replace_mirrored_access(
+            &mut tx,
+            &world,
+            &AccessSetting::SharedSecret {
+                secret_hash: NO_SECRET_MATCHES.to_owned(),
+            },
+            holder.as_ref(),
+        )
+        .await?;
+    }
+    check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(Outcome::RetiredNonPublic { why, retired })
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the mirror pass takes its client, stores, policy and catalogue"
@@ -330,6 +459,15 @@ pub(super) async fn mirror_world(
     if verify.is_some() && kept_here(pool, name).await? {
         return Ok(Outcome::RefusedLocalPublish { retired: 0 });
     }
+
+    let public_about = if settings.public_only {
+        match check_public_world(client, source, name).await {
+            PublicWorld::Open(about) => Some(about),
+            eligibility => return skip_public_world(pool, name, owners, fence, eligibility).await,
+        }
+    } else {
+        None
+    };
 
     let held: Vec<String> = sqlx::query_scalar(
         "SELECT entity_id FROM worlds.world_scenes WHERE world_name = lower($1) AND mirror_source IS NOT NULL",
@@ -365,16 +503,26 @@ pub(super) async fn mirror_world(
             // without a deployment, and the listing carries what rows written before it was kept
             // (or while it gave none) lack: the deploy times, size, chain and deployer.
             // An unreadable access setting keeps the stored one and the rest of the sync.
-            let access = upstream_access(client, source, name)
-                .await
-                .inspect_err(|e| {
-                    tracing::warn!(world = %name, error = %e, "keeping the stored access setting");
-                })
-                .ok();
+            let access = if public_about.is_some() {
+                Some(AccessSetting::Unrestricted)
+            } else {
+                upstream_access(client, source, name)
+                    .await
+                    .inspect_err(|e| {
+                        tracing::warn!(world = %name, error = %e, "keeping the stored access setting");
+                    })
+                    .ok()
+            };
             let listed = listed_scenes(client, source, name).await?;
             let world_settings = upstream_settings(client, pool, storage, source, name).await;
             let world = WorldName::parse(name)?;
             let holder = name_holder(pool, owners, &world).await;
+            if settings.public_only {
+                let eligibility = check_public_world(client, source, name).await;
+                if !matches!(&eligibility, PublicWorld::Open(_)) {
+                    return skip_public_world(pool, name, owners, fence, eligibility).await;
+                }
+            }
             let mut tx = pool.begin().await.context("begin tx")?;
             let thumbnail = world_settings
                 .as_ref()
@@ -395,19 +543,15 @@ pub(super) async fn mirror_world(
         }
     }
 
-    let url = world_url(source, name, "about")?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("GET {url}"))?;
-    if !resp.status().is_success() {
+    let access_checked = public_about.is_some();
+    let Some(about) = (match public_about {
+        Some(about) => Some(about),
+        None => upstream_about(client, source, name, false).await?,
+    }) else {
         return Ok(Outcome::NothingUpstream(
             "upstream /about did not answer 2xx",
         ));
-    }
-    let about: Value = serde_json::from_slice(&read_body_capped(resp, MAX_ABOUT_BYTES).await?)
-        .with_context(|| format!("parsing {url}"))?;
+    };
     let Some((_, base)) = scene_refs(&about).first().cloned() else {
         return Ok(Outcome::NothingUpstream("upstream world has no scenes"));
     };
@@ -490,7 +634,11 @@ pub(super) async fn mirror_world(
         scenes.push((listed, file, entity, signed));
     }
     // Asked once the scenes check, so a refused read-through asks nothing more.
-    let access = upstream_access(client, source, name).await?;
+    let access = if access_checked {
+        AccessSetting::Unrestricted
+    } else {
+        upstream_access(client, source, name).await?
+    };
 
     let mut new_blobs = 0usize;
     // Every blob the rows written below name, re-checked under the store lock.
@@ -501,7 +649,7 @@ pub(super) async fn mirror_world(
     for (listed, file, entity, signed) in scenes {
         let cid = listed.id.clone();
         match file {
-            EntityFile::Stored => {}
+            EntityFile::Stored => storage.verify_publication(&cid).await?,
             EntityFile::Held(bytes) => {
                 storage.store(&cid, bytes).await?;
                 new_blobs += 1;
@@ -590,6 +738,12 @@ pub(super) async fn mirror_world(
 
     let world = WorldName::parse(name)?;
     let holder = name_holder(pool, owners, &world).await;
+    if access_checked {
+        let eligibility = check_public_world(client, source, name).await;
+        if !matches!(&eligibility, PublicWorld::Open(_)) {
+            return skip_public_world(pool, name, owners, fence, eligibility).await;
+        }
+    }
     let mut tx = pool.begin().await.context("begin tx")?;
     // The pass fetched without the store lock, so an unlink batch may have removed a blob it
     // found stored. Under the lock's shared side, held until the rows commit, every named blob

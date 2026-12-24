@@ -1,14 +1,12 @@
-use std::{
-    collections::VecDeque,
-    marker::PhantomData,
-    panic::Location,
-    path::{Path, PathBuf},
-};
+use std::{collections::VecDeque, marker::PhantomData, panic::Location};
+
+/// Defined in `platform`, below this crate, whose own file writes use it too.
+pub use platform::JoinRelativeExt;
 
 use alloy_core::primitives::Address;
 use bevy::{
     app::Update,
-    asset::{AsAssetId, AssetServer, UntypedAssetId},
+    asset::{AsAssetId, AssetServer, Assets, RenderAssetUsages, UntypedAssetId},
     ecs::{
         component::{Component, Mutable},
         schedule::IntoScheduleConfigs,
@@ -20,7 +18,7 @@ use bevy::{
     log::error,
     math::Vec3,
     pbr::{MeshMaterial3d, StandardMaterial},
-    prelude::{Bundle, Command, Entity, GlobalTransform, Plugin, Res, World},
+    prelude::{Bundle, Command, Entity, GlobalTransform, Image, Mesh, Plugin, Res, With, World},
     render::{
         mesh::Mesh3d,
         view::{Layer, RenderLayers},
@@ -294,7 +292,7 @@ pub use dcl_assert;
 
 use crate::{
     sets::SceneSets,
-    structs::{AudioEmitter, Rolloff},
+    structs::{AudioEmitter, PrimaryCameraRes, PrimaryUser, Rolloff},
 };
 
 // quaternion normalization
@@ -439,9 +437,14 @@ pub struct AudioReceiver {
     pub layers: RenderLayers,
 }
 
+/// Metres within which a positioned sound fades to the centre of the stereo field.
+const CENTRED_WITHIN: f32 = 0.5;
+
 #[derive(SystemParam)]
 pub struct VolumePanning<'w, 's> {
-    receivers: Query<'w, 's, (&'static GlobalTransform, &'static AudioReceiver)>,
+    receivers: Query<'w, 's, (Entity, &'static GlobalTransform, &'static AudioReceiver)>,
+    player: Query<'w, 's, &'static GlobalTransform, With<PrimaryUser>>,
+    primary_camera: Res<'w, PrimaryCameraRes>,
 }
 
 impl VolumePanning<'_, '_> {
@@ -461,12 +464,38 @@ impl VolumePanning<'_, '_> {
         }
     }
 
-    pub fn volume_and_panning(
+    /// A nearby player's voice: its gain and panning, 0 (left) to 1 (right).
+    ///
+    /// The camera sits behind the player, so the speaker's position is taken relative to the
+    /// listening player and then read in the camera's frame: a player standing beside you is
+    /// heard at full volume, fully to that side, wherever the camera is. A listener that is not
+    /// the primary camera, such as a scene's camera, hears from where it is.
+    pub fn voice_volume_and_panning(
         &self,
         translation: Vec3,
         layers: Option<&RenderLayers>,
     ) -> (f32, f32) {
-        self.volume_and_panning_with(translation, layers, Rolloff::Quadratic)
+        let player = self.player.single().ok().map(|player| player.translation());
+        let primary_camera = self.primary_camera.0;
+        let listeners = self.listeners(layers).map(|(entity, transform)| {
+            let origin = match player {
+                Some(player) if entity == primary_camera => player,
+                _ => transform.translation(),
+            };
+            (transform, origin)
+        });
+        Self::mix(translation, Rolloff::NearbyVoice, listeners)
+    }
+
+    /// The listeners that hear a sound on `layers`.
+    fn listeners<'a>(
+        &'a self,
+        layers: Option<&'a RenderLayers>,
+    ) -> impl Iterator<Item = (Entity, &'a GlobalTransform)> + 'a {
+        self.receivers
+            .iter()
+            .filter(move |(_, _, receiver)| layers.unwrap_or_default().intersects(&receiver.layers))
+            .map(|(entity, transform, _)| (entity, transform))
     }
 
     fn volume_and_panning_with(
@@ -475,28 +504,47 @@ impl VolumePanning<'_, '_> {
         layers: Option<&RenderLayers>,
         rolloff: Rolloff,
     ) -> (f32, f32) {
+        let listeners = self
+            .listeners(layers)
+            .map(|(_, transform)| (transform, transform.translation()));
+        Self::mix(translation, rolloff, listeners)
+    }
+
+    /// The gain and panning of a sound at `translation`, summed over the listeners: each is a
+    /// transform that gives the direction and the point the distance is measured from. A sound
+    /// nobody hears is centred, and one inside half a metre of a listener fades to the centre:
+    /// this holds for every positioned sound, not only voices.
+    fn mix<'a>(
+        translation: Vec3,
+        rolloff: Rolloff,
+        listeners: impl Iterator<Item = (&'a GlobalTransform, Vec3)>,
+    ) -> (f32, f32) {
         let (mut left, mut right): (f32, f32) = (0.0, 0.0);
 
-        for (transform, _) in self
-            .receivers
-            .iter()
-            .filter(|(_, receiver)| layers.unwrap_or_default().intersects(&receiver.layers))
-        {
-            let sound_path = translation - transform.translation();
-            let volume = rolloff.gain(sound_path.length());
-            let panning = if sound_path.length() > f32::EPSILON {
-                let right_ear_angle = transform.right().angle_between(sound_path);
-                (right_ear_angle.cos() + 1.) / 2.
+        for (transform, origin) in listeners {
+            let sound_path = translation - origin;
+            let distance = sound_path.length();
+            let volume = rolloff.gain(distance);
+            // inside half a metre a sound has no side to speak of: its direction is a few
+            // centimetres of movement, so it fades to the centre rather than flipping ears
+            let side = if distance > f32::EPSILON {
+                transform.right().dot(sound_path / distance) * (distance / CENTRED_WITHIN).min(1.0)
             } else {
-                0.5
+                0.0
             };
+            let panning = (side + 1.) / 2.;
 
             left += volume * (1.0 - panning);
             right += volume * panning;
         }
 
         let volume = left + right;
-        let panning = right / (left + right).max(f32::EPSILON);
+        // a sound nobody hears has no side: centred, not hard left
+        let panning = if volume > f32::EPSILON {
+            right / volume
+        } else {
+            0.5
+        };
 
         (volume, panning)
     }
@@ -799,7 +847,7 @@ fn embedded_ipv4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     }
 }
 
-/// SSRF guard for scene-controlled URLs (fetch / signedFetch / readFile). Enforces an
+/// SSRF guard for scene-controlled URLs (fetch / signedFetch). Enforces an
 /// http(s)/ws(s) scheme and resolves the host, rejecting if ANY resolved address is
 /// non-public (defeats a literal private IP and static-DNS pointers to internal hosts).
 /// `allow_private` permits the local network for preview and trusted native system scenes,
@@ -1005,6 +1053,37 @@ impl Curve {
     }
 }
 
+pub fn watch_send_if_modified<T: PartialEq>(
+    watch: &tokio::sync::watch::Sender<T>,
+    value: T,
+) -> bool {
+    watch.send_if_modified(|old_value| {
+        let diff = old_value != &value;
+        *old_value = value;
+        diff
+    })
+}
+
+/// Sends a mesh loaded cpu-side to the GPU as well, with its joint weights normalized and its
+/// morph targets. glTF morph-target images take the mesh's load usage; a morph mesh whose
+/// target image is not in the render world is skipped by the renderer.
+pub fn upload_mesh(mesh: &mut Mesh, images: &mut Assets<Image>) {
+    mesh.normalize_joint_weights();
+    mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+    let Some(id) = mesh.morph_targets().map(|image| image.id()) else {
+        return;
+    };
+    // a mutable borrow uploads the image again, which panics once its data went to the GPU
+    if images
+        .get(id)
+        .is_some_and(|image| !image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD))
+    {
+        if let Some(image) = images.get_mut(id) {
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1017,7 +1096,10 @@ mod tests {
         use bevy::ecs::system::SystemState;
 
         let mut world = World::new();
-        world.spawn((GlobalTransform::IDENTITY, AudioReceiver::default()));
+        let camera = world
+            .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()))
+            .id();
+        world.insert_resource(PrimaryCameraRes(camera));
         let mut state = SystemState::<VolumePanning>::new(&mut world);
         let pan = state.get(&world);
         let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -5.27));
@@ -1048,6 +1130,110 @@ mod tests {
                 emitter.global
             );
         }
+    }
+
+    /// A listening player with the camera 5 m behind it, and the voice system state over them.
+    fn voice_world() -> (World, Entity) {
+        let mut world = World::new();
+        world.spawn((GlobalTransform::IDENTITY, PrimaryUser::default()));
+        let camera = world
+            .spawn((
+                GlobalTransform::from_translation(Vec3::new(0.0, 2.0, 5.0)),
+                AudioReceiver::default(),
+            ))
+            .id();
+        world.insert_resource(PrimaryCameraRes(camera));
+        (world, camera)
+    }
+
+    fn voice(world: &mut World, at: Vec3) -> (f32, f32) {
+        use bevy::ecs::system::SystemState;
+
+        let mut state = SystemState::<VolumePanning>::new(world);
+        let pan = state.get(world);
+        pan.voice_volume_and_panning(at, None)
+    }
+
+    /// The camera looks along -Z from behind the player, so +X is to the right of both. A voice
+    /// 2 m to the player's right is within full-volume range and fully to the right, though the
+    /// camera is 5.4 m from it and sees it 20 degrees off its line of sight.
+    #[test]
+    fn a_voice_beside_the_player_is_loud_and_fully_to_that_side() {
+        let (mut world, _) = voice_world();
+        for (at, side) in [
+            (Vec3::new(2.0, 0.0, 0.0), 1.0),
+            (Vec3::new(-2.0, 0.0, 0.0), 0.0),
+        ] {
+            let (volume, panning) = voice(&mut world, at);
+            assert!(
+                (volume - 1.0).abs() < 1e-5 && (panning - side).abs() < 1e-5,
+                "{at}: volume {volume}, panning {panning}"
+            );
+        }
+    }
+
+    /// A voice ahead of the player centres, and its gain follows the player's distance to it,
+    /// not the camera's: 8 m ahead is half volume and 16 m is silent.
+    #[test]
+    fn a_voice_fades_with_its_distance_from_the_player() {
+        let (mut world, _) = voice_world();
+        for (distance, expected) in [(0.0, 1.0), (3.0, 1.0), (8.0, 0.5), (16.0, 0.0), (40.0, 0.0)] {
+            let (volume, panning) = voice(&mut world, Vec3::new(0.0, 0.0, -distance));
+            // a silent voice has no direction to check
+            assert!(
+                (volume - expected).abs() < 1e-5
+                    && (expected == 0.0 || (panning - 0.5).abs() < 1e-5),
+                "{distance} m: volume {volume}, panning {panning}, expected {expected}"
+            );
+        }
+    }
+
+    /// The panning is read in the camera's frame: once it has turned a quarter turn to the left,
+    /// +X is behind it and centres, and what was ahead of it is on its right.
+    #[test]
+    fn a_voice_follows_the_direction_the_camera_faces() {
+        let (mut world, camera) = voice_world();
+        // the camera turns a quarter turn to the left: +X, once to its right, is now behind it
+        world.entity_mut(camera).insert(GlobalTransform::from(
+            Transform::from_xyz(0.0, 2.0, 5.0).looking_to(Vec3::NEG_X, Vec3::Y),
+        ));
+        let (volume, panning) = voice(&mut world, Vec3::new(2.0, 0.0, 0.0));
+        assert!((volume - 1.0).abs() < 1e-5 && (panning - 0.5).abs() < 1e-5);
+        let (_, panning) = voice(&mut world, Vec3::new(0.0, 0.0, -2.0));
+        assert!(
+            (panning - 1.0).abs() < 1e-5,
+            "ahead of the player is to the camera's right"
+        );
+    }
+
+    /// A voice nobody hears is centred, and one inside half a metre fades to the centre instead
+    /// of taking the side a few centimetres put it on.
+    #[test]
+    fn a_silent_or_overlapping_voice_is_centred() {
+        let (mut world, _) = voice_world();
+        let (volume, panning) = voice(&mut world, Vec3::new(30.0, 0.0, 0.0));
+        assert_eq!((volume, panning), (0.0, 0.5));
+        for (at, side) in [(0.0, 0.5), (0.25, 0.75), (0.5, 1.0), (2.0, 1.0)] {
+            let (_, panning) = voice(&mut world, Vec3::new(at, 0.0, 0.0));
+            assert!(
+                (panning - side).abs() < 1e-5,
+                "{at} m: panning {panning}, expected {side}"
+            );
+        }
+    }
+
+    /// A listener that is not the primary camera, such as a scene's camera, hears from where it
+    /// is: the player's position is no part of its distance.
+    #[test]
+    fn a_scene_camera_hears_from_its_own_position() {
+        let (mut world, _) = voice_world();
+        world.spawn((
+            GlobalTransform::from_translation(Vec3::new(30.0, 0.0, 0.0)),
+            AudioReceiver::default(),
+        ));
+        // 2 m beside the player: loud for the player's camera, 28 m away for the scene camera
+        let (volume, _) = voice(&mut world, Vec3::new(2.0, 0.0, 0.0));
+        assert!((volume - 1.0).abs() < 1e-5, "volume {volume}");
     }
 
     /// The egress policy hinges on this split: `allow_private` opens loopback and
@@ -1263,76 +1449,5 @@ mod tests {
         make_test!(Vec3::new(-1., 1., -1.), false);
         make_test!(Vec3::new(1., -1., -1.), false);
         make_test!(Vec3::new(-1., -1., -1.), true);
-    }
-}
-
-/// Join a path fragment that came from outside, keeping the result under the base.
-pub trait JoinRelativeExt {
-    /// `self.join(rhs)`, or `None` if `rhs` would escape `self`.
-    ///
-    /// [`Path::join`] and [`PathBuf::push`] discard the base entirely when the right side is
-    /// absolute, so any fragment whose contents we do not control has to be checked first.
-    ///
-    /// Tests the components rather than [`Path::is_absolute`], which on windows demands both a
-    /// prefix and a root and so answers `false` for `C:x` and `\\windows\\x` - both of which still
-    /// replace all or part of the base. Ordinary separators are fine; only escapes are rejected.
-    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf>;
-}
-
-impl JoinRelativeExt for Path {
-    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf> {
-        let rhs = rhs.as_ref();
-        use std::path::Component;
-        let escapes = rhs.components().any(|c| {
-            matches!(
-                c,
-                Component::Prefix(_) | Component::RootDir | Component::ParentDir
-            )
-        });
-        (!escapes).then(|| self.join(rhs))
-    }
-}
-
-pub fn watch_send_if_modified<T: PartialEq>(
-    watch: &tokio::sync::watch::Sender<T>,
-    value: T,
-) -> bool {
-    watch.send_if_modified(|old_value| {
-        let diff = old_value != &value;
-        *old_value = value;
-        diff
-    })
-}
-
-#[cfg(test)]
-mod join_relative_tests {
-    use super::*;
-
-    #[test]
-    fn only_escapes_are_rejected() {
-        let base = Path::new("/cache");
-        for ok in ["abc", "b64-aGVsbG8/d29ybGQ", "a/b", "./a"] {
-            assert!(base.join_relative(ok).is_some(), "{ok} should be allowed");
-        }
-        // a `b64-` id is standard base64, so `/` is expected and must stay allowed
-        assert_eq!(
-            base.join_relative("b64-aGVsbG8/d29ybGQ"),
-            Some(PathBuf::from("/cache/b64-aGVsbG8/d29ybGQ"))
-        );
-        for bad in ["/etc/x", "../x", "a/../../x"] {
-            assert!(
-                base.join_relative(bad).is_none(),
-                "{bad} should be rejected"
-            );
-        }
-        // these are only prefix/root components on windows; elsewhere they are ordinary names,
-        // which is the correct platform answer - `Component` decides, not a hand-rolled rule
-        #[cfg(windows)]
-        for bad in [r"\\host\share", r"C:\x", "C:x", r"\windows\x"] {
-            assert!(
-                base.join_relative(bad).is_none(),
-                "{bad} should be rejected"
-            );
-        }
     }
 }

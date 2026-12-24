@@ -23,7 +23,6 @@ use crate::auth::hash_bytes_v1;
 use crate::chain_index::ChainIndex;
 use crate::chain_index::graph::test_support::{Names, index_with_names};
 use crate::comms::world_identity::{Parcel, ParcelSet, SceneId, WorldName};
-use crate::content::forward;
 use crate::policy::{Deploy, Permission, PersonalWorldsPolicy, Policy};
 use crate::rooms;
 use crate::shared::identity::Address;
@@ -67,9 +66,8 @@ async fn wait_for_lock(pool: &PgPool, blocker: i32, count: i64) {
 /// personal world in the shared scratch database, so a route test that
 /// leaves one behind would fail `policy::tests`; the cap and the personal
 /// owner rule are covered there.
-/// `forward_to`: the publishes are queued for that (loopback) upstream.
-async fn fixture_with(personal: PersonalWorldsPolicy, forward_to: Option<&str>) -> Option<Fixture> {
-    fixture_full(personal, forward_to, None, test_settings()).await
+async fn fixture_with(personal: PersonalWorldsPolicy) -> Option<Fixture> {
+    fixture_full(personal, None, test_settings()).await
 }
 
 fn test_settings() -> Settings {
@@ -82,7 +80,6 @@ async fn fixture_with_access_caps(wallets: u32, communities: u32) -> Option<Fixt
     fixture_full(
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings().with_access_caps(wallets, communities),
     )
     .await
@@ -93,7 +90,6 @@ async fn fixture_with_ens(ens_cap: i64) -> Option<(Fixture, crate::ens::test_sup
     let (resolver, ens) = crate::ens::test_support::resolver().await;
     let f = fixture_full(
         PersonalWorldsPolicy::disabled(),
-        None,
         Some((resolver, ens_cap)),
         test_settings(),
     )
@@ -107,12 +103,11 @@ static GC_RUNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn fixture_full(
     personal: PersonalWorldsPolicy,
-    forward_to: Option<&str>,
     ens: Option<(Arc<crate::ens::EnsResolver>, i64)>,
     settings: Settings,
 ) -> Option<Fixture> {
     let pool = crate::db::scratch::pool(8).await?;
-    Some(fixture_on_pool(pool, personal, forward_to, ens, settings, "").await)
+    Some(fixture_on_pool(pool, personal, ens, settings, "").await)
 }
 
 /// A fixture on its own scratch database whose name deny list blocks
@@ -123,7 +118,6 @@ async fn fixture_blocking(blocked_world_names: &str) -> Option<Fixture> {
         fixture_on_pool(
             pool,
             PersonalWorldsPolicy::disabled(),
-            None,
             None,
             test_settings(),
             blocked_world_names,
@@ -137,21 +131,11 @@ async fn fixture_blocking(blocked_world_names: &str) -> Option<Fixture> {
 async fn fixture_on_pool(
     pool: PgPool,
     personal: PersonalWorldsPolicy,
-    forward_to: Option<&str>,
     ens: Option<(Arc<crate::ens::EnsResolver>, i64)>,
     settings: Settings,
     blocked_world_names: &str,
 ) -> Fixture {
-    fixture_with_names(
-        pool,
-        personal,
-        forward_to,
-        ens,
-        settings,
-        blocked_world_names,
-        None,
-    )
-    .await
+    fixture_with_names(pool, personal, ens, settings, blocked_world_names, None).await
 }
 
 /// [`fixture_on_pool`] whose policy reads its DCL NAMEs from `name_source`
@@ -159,7 +143,6 @@ async fn fixture_on_pool(
 async fn fixture_with_names(
     pool: PgPool,
     personal: PersonalWorldsPolicy,
-    forward_to: Option<&str>,
     ens: Option<(Arc<crate::ens::EnsResolver>, i64)>,
     settings: Settings,
     blocked_world_names: &str,
@@ -183,15 +166,6 @@ async fn fixture_with_names(
     if let Some((resolver, cap)) = ens {
         policy = policy.with_ens(Some(resolver), cap);
     }
-    let forwarder = forward_to.map(|target| {
-        forward::test_support::forwarder(
-            pool.clone(),
-            storage.clone(),
-            super::forwarding::LANE,
-            target,
-            3,
-        )
-    });
     let allowance = Arc::new(super::quota::test_support::FixedAllowance::default());
     let social = Arc::new(crate::comms::interfaces::test_support::StubDirectory::default());
     let state = Arc::new(
@@ -202,7 +176,6 @@ async fn fixture_with_names(
             settings,
             None,
         )
-        .with_forwarder(forwarder)
         .with_allowance(allowance.clone())
         .with_notices(super::notices::Notices::new(
             Some(social.clone()),
@@ -223,7 +196,7 @@ async fn fixture_with_names(
 }
 
 async fn fixture() -> Option<Fixture> {
-    fixture_with(PersonalWorldsPolicy::disabled(), None).await
+    fixture_with(PersonalWorldsPolicy::disabled()).await
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -576,7 +549,6 @@ async fn deploy(
             parcels: &parcels(footprint),
             size: 1,
             replacement,
-            forward_to: None,
             quota: None,
             name_check: None,
         },
@@ -677,8 +649,10 @@ async fn first_deploy_seeds_the_resolved_name_owner() {
     assert!(deployed_entity_ids(&f.pool, &other).await.is_empty());
 }
 
-/// A grantee's publish refreshes `worlds.owner` to the live NAME holder, and
-/// is refused when nobody holds the NAME.
+/// A grantee's publish is refused when nobody holds the NAME, and once the
+/// NAME has another holder than the owner that granted it. A grant on a row
+/// without a stored owner has no recorded issuer: it applies, and the
+/// publish records the live NAME holder as `worlds.owner`.
 #[tokio::test]
 async fn a_grantee_publish_refreshes_the_owner_to_the_live_name_holder() {
     let Some(f) = fixture().await else { return };
@@ -718,6 +692,23 @@ async fn a_grantee_publish_refreshes_the_owner_to_the_live_name_holder() {
 
     f.names.set(&new.address, world.label());
     f.market.graph.name_owner.clear();
+    let body = post_entity(
+        &f.app,
+        &deployment(&grantee, &world, "Stale", "0,0", &["0,0"]).await,
+        400,
+    )
+    .await;
+    assert_eq!(body["message"], no_permission(world.display()));
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(old.address.as_str())
+    );
+
+    sqlx::query("UPDATE worlds.worlds SET owner = NULL WHERE name = $1")
+        .bind(world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
     post_entity(
         &f.app,
         &deployment(&grantee, &world, "Grantee", "0,0", &["0,0"]).await,
@@ -728,6 +719,7 @@ async fn a_grantee_publish_refreshes_the_owner_to_the_live_name_holder() {
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(new.address.as_str())
     );
+    assert_eq!(stored_grants(&f.pool, &world).await.len(), 1);
 }
 
 /// A NAME transfer: the previous holder loses the publish and every owner
@@ -799,6 +791,322 @@ async fn a_name_transfer_moves_ownership_on_the_next_publish() {
     )
     .await;
     assert_eq!(permissions["owner"].as_str(), Some(new.address.as_str()));
+}
+
+/// The grants of `world` by permission, as stored.
+async fn stored_grants(pool: &PgPool, world: &WorldName) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT permission, address FROM worlds.world_permissions WHERE world_name = $1 \
+         ORDER BY permission, address",
+    )
+    .bind(world.key())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A NAME transfer ends the grants its previous holder issued: the grantees
+/// are refused as soon as the authority names the new holder, while
+/// `worlds.owner` still names the old one, and the owner reconcile drops the
+/// rows. A grant the new holder issues applies.
+#[tokio::test]
+async fn a_name_transfer_ends_the_previous_owners_grants() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let w = world.display();
+    let (old, new) = (Wallet::random(), Wallet::random());
+    let (deployer, streamer, guest) = (Wallet::random(), Wallet::random(), Wallet::random());
+    f.names.set(&old.address, world.label());
+    post_entity(
+        &f.app,
+        &deployment(&old, &world, "Before", "0,0", &["0,0"]).await,
+        200,
+    )
+    .await;
+    sqlx::query("UPDATE worlds.worlds SET access_type = 'allow-list' WHERE name = $1")
+        .bind(world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let grant = |permission: &str, to: &Wallet| {
+        format!(
+            "/world/{w}/permissions/{permission}/{}",
+            to.address.as_str()
+        )
+    };
+    for (permission, to) in [
+        ("deployment", &deployer),
+        ("streaming", &streamer),
+        ("access", &guest),
+    ] {
+        expect(
+            &f.app,
+            Case::new("put", grant(permission, to)).signed(&old).await,
+            204,
+        )
+        .await;
+    }
+    let policy = &f.state.policy;
+    let holds = async |permission, who: &Wallet| {
+        policy
+            .has_world_wide_permission(&world, permission, &who.address)
+            .await
+            .unwrap()
+    };
+    assert!(holds(Permission::Deployment, &deployer).await);
+    assert!(holds(Permission::Streaming, &streamer).await);
+    post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Granted", "0,0", &["0,0"]).await,
+        200,
+    )
+    .await;
+
+    f.names.forget(&old.address);
+    f.names.set(&new.address, world.label());
+    f.market.graph.names.clear();
+    f.market.graph.name_owner.clear();
+
+    // Before any write records the new holder.
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(old.address.as_str())
+    );
+    let body = post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Stale", "0,0", &["0,0"]).await,
+        400,
+    )
+    .await;
+    assert_eq!(body["message"], no_permission(world.display()));
+    assert!(!holds(Permission::Deployment, &deployer).await);
+    assert!(!holds(Permission::Streaming, &streamer).await);
+    assert!(
+        !policy
+            .has_permission_covering(
+                &world,
+                Permission::Deployment,
+                &deployer.address,
+                &parcels(&["0,0"])
+            )
+            .await
+            .unwrap()
+    );
+    assert!(!matches!(
+        policy.can_stream(&world, &streamer.address, None).await,
+        crate::shared::identity::PermissionDecision::Allowed
+    ));
+    let now = chrono::Utc::now().naive_utc();
+    assert_eq!(
+        policy
+            .can_access(&world, &guest.address, None, None, None, now)
+            .await
+            .unwrap(),
+        crate::policy::Access::NotAllowed
+    );
+    // Neither listed as a scene admin nor kept from the new holder's bans.
+    assert_eq!(
+        policy
+            .world_grantees(&world, &parcels(&["0,0"]))
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::new()
+    );
+    assert_eq!(
+        policy
+            .protected_addresses(&world, &parcels(&["0,0"]))
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::from([new.address.clone()])
+    );
+    assert_eq!(stored_grants(&f.pool, &world).await.len(), 3);
+
+    let report = super::owners::reconcile_owners(&f.state).await.unwrap();
+    assert!(report.updated >= 1, "{report:?}");
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(new.address.as_str())
+    );
+    assert_eq!(stored_grants(&f.pool, &world).await, Vec::new());
+    post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Dropped", "0,0", &["0,0"]).await,
+        400,
+    )
+    .await;
+
+    expect(
+        &f.app,
+        Case::new("put", grant("deployment", &deployer))
+            .signed(&new)
+            .await,
+        204,
+    )
+    .await;
+    assert!(holds(Permission::Deployment, &deployer).await);
+    assert_eq!(
+        policy
+            .world_grantees(&world, &parcels(&["0,0"]))
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::from([deployer.address.clone()])
+    );
+    post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Regranted", "0,0", &["0,0"]).await,
+        200,
+    )
+    .await;
+}
+
+/// A mirrored row that stores an owner and carries no "set here" mark
+/// follows a NAME transfer on the next mirror pass: the pass asks for the
+/// holder, records it, drops the previous owner's grants and copies the
+/// source's allow-list under the new holder, so the listed guest is admitted.
+#[tokio::test]
+async fn a_mirror_pass_records_the_new_holder_of_an_unmarked_row() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let (old, new) = (Wallet::random(), Wallet::random());
+    let (streamer, guest) = (Wallet::random(), Wallet::random());
+    f.names.set(&old.address, world.label());
+    sqlx::query(
+        "INSERT INTO worlds.worlds (name, owner, mirror_source, access_type) \
+         VALUES ($1, $2, 'https://upstream.example', 'allow-list')",
+    )
+    .bind(world.key())
+    .bind(&old.address)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO worlds.world_permissions (world_name, permission, address) \
+         VALUES ($1, 'streaming', $2)",
+    )
+    .bind(world.key())
+    .bind(&streamer.address)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let policy = &f.state.policy;
+    let source = AccessSetting::AllowList {
+        wallets: vec![guest.address.as_str().to_owned()],
+        communities: Vec::new(),
+    };
+    let pass = async || {
+        let holder = crate::mirror::name_holder(&f.pool, Some(policy), &world).await;
+        let mut tx = f.pool.begin().await.unwrap();
+        store::replace_mirrored_access(&mut tx, &world, &source, holder.as_ref())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        holder
+    };
+    assert_eq!(pass().await, Some(old.address.clone()));
+    assert_eq!(stored_grants(&f.pool, &world).await.len(), 2);
+
+    f.names.forget(&old.address);
+    f.names.set(&new.address, world.label());
+    f.market.graph.names.clear();
+    f.market.graph.name_owner.clear();
+
+    assert_eq!(pass().await, Some(new.address.clone()));
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(new.address.as_str())
+    );
+    assert_eq!(
+        stored_grants(&f.pool, &world).await,
+        vec![("access".to_owned(), guest.address.as_str().to_owned())]
+    );
+    let now = chrono::Utc::now().naive_utc();
+    assert_eq!(
+        policy
+            .can_access(&world, &guest.address, None, None, None, now)
+            .await
+            .unwrap(),
+        crate::policy::Access::Allowed(crate::policy::AccessGrant::AllowListed)
+    );
+}
+
+/// The new holder's first permission edit, and its first publish, each
+/// record it as the owner and drop the previous holder's grants before the
+/// reconcile runs, so the edit is not mixed with them.
+#[tokio::test]
+async fn a_new_holders_edit_or_publish_drops_the_previous_owners_grants() {
+    let Some(f) = fixture().await else { return };
+    for by_publish in [false, true] {
+        let world = world_name();
+        let w = world.display();
+        let (old, new) = (Wallet::random(), Wallet::random());
+        let (stale, fresh) = (Wallet::random(), Wallet::random());
+        f.names.set(&old.address, world.label());
+        post_entity(
+            &f.app,
+            &deployment(&old, &world, "Before", "0,0", &["0,0"]).await,
+            200,
+        )
+        .await;
+        let grant = |permission: &str, to: &Wallet| {
+            format!(
+                "/world/{w}/permissions/{permission}/{}",
+                to.address.as_str()
+            )
+        };
+        expect(
+            &f.app,
+            Case::new("put", grant("deployment", &stale))
+                .signed(&old)
+                .await,
+            204,
+        )
+        .await;
+
+        f.names.forget(&old.address);
+        f.names.set(&new.address, world.label());
+        f.market.graph.names.clear();
+        f.market.graph.name_owner.clear();
+
+        if by_publish {
+            post_entity(
+                &f.app,
+                &deployment(&new, &world, "After", "0,0", &["0,0"]).await,
+                200,
+            )
+            .await;
+            assert_eq!(stored_grants(&f.pool, &world).await, Vec::new());
+        }
+        expect(
+            &f.app,
+            Case::new("put", grant("streaming", &fresh))
+                .signed(&new)
+                .await,
+            204,
+        )
+        .await;
+        assert_eq!(
+            stored_owner(&f.pool, &world).await.as_deref(),
+            Some(new.address.as_str())
+        );
+        assert_eq!(
+            stored_grants(&f.pool, &world).await,
+            vec![("streaming".to_string(), fresh.address.as_str().to_string())]
+        );
+        assert!(
+            f.state
+                .policy
+                .has_world_wide_permission(&world, Permission::Streaming, &fresh.address)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !f.state
+                .policy
+                .has_world_wide_permission(&world, Permission::Deployment, &stale.address)
+                .await
+                .unwrap()
+        );
+    }
 }
 
 /// A world this node only mirrored becomes local on its owner's publish: the
@@ -1605,6 +1913,55 @@ async fn publishing_an_older_entity_answers_400_and_keeps_the_newer_scene() {
     );
 }
 
+#[tokio::test]
+async fn admin_block_and_unblock_wake_the_world_index_after_commit() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "world-index-hints",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let revision = || async {
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM worlds.index_revision WHERE singleton")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    for blocked in [true, false] {
+        let before = revision().await;
+        assert!(
+            store::admin_set_world_blocked(&db.pool, &world, blocked)
+                .await
+                .unwrap()
+        );
+        assert!(
+            revision().await > before,
+            "the fallback revision must advance"
+        );
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("world block edit should wake index readers")
+            .unwrap();
+        assert_eq!(message.payload(), "world-index-reload");
+        assert_eq!(blocked_since(&db.pool, &world).await.is_some(), blocked);
+    }
+    drop(listener);
+    db.drop().await;
+}
+
 async fn blocked_since(pool: &PgPool, world: &WorldName) -> Option<chrono::NaiveDateTime> {
     sqlx::query_scalar("SELECT blocked_since FROM worlds.worlds WHERE name = $1")
         .bind(world.key())
@@ -1877,11 +2234,15 @@ async fn undeploys_recentre_or_clear_the_spawn() {
 }
 
 async fn retired_ids(f: &Fixture, world: &WorldName) -> Vec<String> {
+    retired_ids_for_pool(&f.pool, world).await
+}
+
+async fn retired_ids_for_pool(pool: &PgPool, world: &WorldName) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT entity_id FROM worlds.retired_world_scenes WHERE world_name = $1 ORDER BY entity_id",
     )
     .bind(world.key())
-    .fetch_all(&f.pool)
+    .fetch_all(pool)
     .await
     .unwrap()
 }
@@ -1964,6 +2325,38 @@ async fn replaced_and_undeployed_scenes_are_retained_until_evicted() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn eviction_pass_yields_after_a_thousand_scenes_and_idles_when_drained() {
+    use std::time::Duration;
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO worlds.retired_world_scenes (world_name, entity_id, entity, parcels, retired_at)
+        SELECT $1, i::text, '{}', '{}', timezone('UTC', now()) - interval '8 days'
+        FROM generate_series(1, 1001) i")
+        .bind(world.key())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let week = Duration::from_secs(7 * 24 * 3600);
+    assert_eq!(
+        super::eviction_pass(&pool, week).await.unwrap(),
+        crate::jobs::RetentionBatch::More
+    );
+    assert_eq!(retired_ids_for_pool(&pool, &world).await.len(), 1);
+    assert_eq!(
+        super::eviction_pass(&pool, week).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(Duration::from_secs(3600))
+    );
+    assert!(retired_ids_for_pool(&pool, &world).await.is_empty());
 }
 
 /// `GET /worlds` search: full-text (stemmed), escaped ILIKE wildcards.
@@ -2201,7 +2594,6 @@ async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_fa
         database.pool.clone(),
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -2250,7 +2642,6 @@ async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_fa
         .await
         .unwrap(),
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         "",
@@ -2646,6 +3037,38 @@ async fn a_settings_thumbnail_waits_for_an_unlink_batch_and_stores_what_it_remov
         assert_eq!(settings.thumbnail_hash.as_deref(), Some(hash.as_str()));
     }
     assert!(f.storage.exist(&hash).await.unwrap(), "stored again");
+}
+
+#[tokio::test]
+async fn settings_reject_concurrent_claims_to_the_same_realm_override() {
+    let Some(f) = fixture().await else { return };
+    let (first, second, owner) = (world_name(), world_name(), Wallet::random().address);
+    let alias = format!("realm-{}", Uuid::new_v4().simple());
+    let original = WorldSettingsUpdate {
+        realm_name_override: Some(alias.clone()),
+        realm_name_override_provided: true,
+        ..Default::default()
+    };
+    let folded = WorldSettingsUpdate {
+        realm_name_override: Some(alias.to_uppercase()),
+        ..original.clone()
+    };
+    let (left, right) = tokio::join!(
+        store::update_world_settings(&f.pool, &first, &owner, Some(&owner), &original, None),
+        store::update_world_settings(&f.pool, &second, &owner, Some(&owner), &folded, None),
+    );
+    let (winner, refusal) = match (left, right) {
+        (Ok(_), Err(error)) => (&first, error),
+        (Err(error), Ok(_)) => (&second, error),
+        outcomes => panic!("expected one alias claim: {outcomes:?}"),
+    };
+    assert!(refusal.is_bad_request());
+    assert!(refusal.public_message().contains("already assigned"));
+    assert!(
+        store::update_world_settings(&f.pool, winner, &owner, Some(&owner), &original, None)
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -3674,7 +4097,6 @@ async fn a_community_closure_rechecks_livekit_when_its_queue_insert_fails() {
             pool,
             PersonalWorldsPolicy::disabled(),
             None,
-            None,
             test_settings(),
             "",
         )
@@ -4376,6 +4798,42 @@ async fn insert_scene(
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registry_layout_keeps_the_scene_set_it_checked() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    insert_scene(&f.pool, &world, "first", &["1,0".into()], None).await;
+
+    // Commit a second scene after the registry has selected its candidates.
+    let layout = store::registry_manifest(&f.pool, &world, |id| {
+        assert_eq!(id, "first");
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(insert_scene(
+                &f.pool,
+                &world,
+                "second",
+                &["2,0".into()],
+                None,
+            ));
+        });
+        false
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(layout.parcels, ["1,0"]);
+    let next = store::registry_manifest(&f.pool, &world, |_| false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.parcels, ["1,0", "2,0"]);
+}
+
 /// The Registry route's layout lists every occupied parcel of the world's
 /// local scenes, which the worlds route's capped list does not; a world held
 /// only as a mirrored copy is not its to answer; a blocked world, a refused
@@ -4909,7 +5367,7 @@ async fn every_route_answers_its_contract() {
     });
     assert_eq!(*other.0.lock().unwrap(), 2);
     assert_eq!(
-        f.state.presence.world_participant_count(world.key()),
+        f.state.presence.livekit_lobby_count(world.key()),
         0,
         "the live presence is the gatekeeper's webhook to feed"
     );
@@ -5195,6 +5653,49 @@ async fn every_route_answers_its_contract() {
     assert_eq!(&bytes[..], b"{}");
 }
 
+#[tokio::test]
+async fn an_operator_block_is_stored_with_its_room_removal_or_not_at_all() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "operator-block",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let pool = &database.pool;
+    let (blocked, refused) = (Wallet::random().address, Wallet::random().address);
+    super::store::admin_block_wallet(pool, &blocked)
+        .await
+        .unwrap();
+    let queued: Vec<(String, String)> =
+        sqlx::query_as("SELECT cause_kind, wallet FROM social.livekit_removal_intents")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        queued,
+        [("block".to_string(), blocked.as_str().to_string())]
+    );
+
+    sqlx::query("ALTER TABLE social.livekit_removal_intents RENAME TO unavailable")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        super::store::admin_block_wallet(pool, &refused)
+            .await
+            .is_err()
+    );
+    let stored: Vec<String> = sqlx::query_scalar("SELECT wallet FROM worlds.blocked_wallets")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, [blocked.as_str()]);
+    database.drop().await;
+}
+
 const NEST: &str = "/worlds-content-server";
 
 /// A request to `route` on the `worlds-content-server.<domain>` host: the
@@ -5382,424 +5883,31 @@ async fn owner_gated_permission_routes_verify_the_bare_path_through_the_gateway_
     assert_eq!(perms["permissions"]["streaming"]["wallets"], json!([]));
 }
 
-/// A worlds upstream applies the last publish it receives, so a world's rows
-/// go one at a time: while one is being sent, no other row of that world is
-/// claimed, for half the upstream's window at most. A worker whose lease
-/// another process took claims and sends nothing.
 #[tokio::test]
-async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_nothing() {
-    use tokio_util::sync::CancellationToken;
-
-    let upstream = forward::test_support::FakeUpstream::start("").await;
-    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
-        return;
-    };
-    let forwarder = f.state.forwarder.clone().unwrap();
+async fn local_publication_never_queues_a_forward_or_allows_retry() {
+    let Some(f) = fixture().await else { return };
     let world = world_name();
     let owner = Wallet::random();
     f.names.set(&owner.address, world.label());
-    let first = deployment(&owner, &world, "First", "0,0", &["0,0"]).await;
-    post_entity(&f.app, &first, 200).await;
-    let second = deployment(&owner, &world, "Second", "1,0", &["1,0"]).await;
-    post_entity(&f.app, &second, 200).await;
-    let statuses = async || -> Vec<(String, i32)> {
-        sqlx::query_as(
-            "SELECT status, attempts FROM worlds.forward_outbox WHERE entity_id = ANY($1) ORDER BY id",
-        )
-        .bind(vec![first.entity_id.clone(), second.entity_id.clone()])
-        .fetch_all(&f.pool)
-        .await
-        .unwrap()
-    };
-    let cancel = CancellationToken::new();
-
-    // Another worker is sending the first row.
-    sqlx::query(
-        "UPDATE worlds.forward_outbox SET status = 'sending', attempts = 1, \
-             next_attempt_at = timezone('UTC', now()) + interval '5 minutes' WHERE entity_id = $1",
-    )
-    .bind(&first.entity_id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    assert_eq!(forwarder.run_pass(&cancel).await.unwrap().total(), 0);
-    assert!(upstream.posts().is_empty(), "the world's next row waits");
-    assert_eq!(
-        statuses().await,
-        vec![("sending".to_string(), 1), ("queued".to_string(), 0)]
-    );
-
-    // That worker died with its claim, which still has minutes to run. Past
-    // half the upstream's window the world's next publish no longer waits
-    // for it: waiting out the claim would leave it too old to be accepted.
-    sqlx::query(
-        "UPDATE worlds.forward_outbox SET updated_at = timezone('UTC', now()) - $2 * interval '1 millisecond' \
-         WHERE entity_id = $1",
-    )
-    .bind(&first.entity_id)
-    .bind(super::forwarding::LANE.in_flight_block_ms() + 1000)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    let report = forwarder.run_pass(&cancel).await.unwrap();
-    assert_eq!((report.accepted, report.total()), (1, 1));
-    assert_eq!(
-        statuses().await,
-        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)]
-    );
-    assert_eq!(upstream.posts().len(), 1);
-
-    // The dead worker's claim ran out: its row is due again.
-    sqlx::query(
-        "UPDATE worlds.forward_outbox SET next_attempt_at = timezone('UTC', now()) - interval '1 second' \
-         WHERE entity_id = $1",
-    )
-    .bind(&first.entity_id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-
-    // A worker whose lease moved claims nothing and sends nothing.
-    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
-    let leases = Arc::new(crate::jobs::Leases::new(
-        f.pool.clone(),
-        crate::jobs::LeaseSettings {
-            namespace: namespace.clone(),
-            ..Default::default()
-        },
-    ));
-    let held = leases.try_acquire("worlds-forward").await.unwrap().unwrap();
-    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
-        .bind(&namespace)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let stale = forwarder
-        .run_pass_fenced(&cancel, Some(held.fence()))
-        .await
-        .unwrap();
-    assert_eq!(stale.total(), 0);
-    assert_eq!(upstream.posts().len(), 1, "nothing more was sent");
-    assert_eq!(
-        statuses().await,
-        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)],
-        "the row was not claimed"
-    );
-    held.release().await;
-
-    // The fenced claim dropped its transaction rather than rolling it back:
-    // sqlx sends that ROLLBACK as the connection returns to the pool, so the
-    // row it locked stays locked a moment longer, and a claim, which skips
-    // locked rows, would pass it over until then. Wait for the lock to go.
-    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let mut probe = f.pool.begin().await.unwrap();
-        let read = sqlx::query(
-            "SELECT 1 FROM worlds.forward_outbox WHERE entity_id = $1 FOR UPDATE NOWAIT",
-        )
-        .bind(&first.entity_id)
-        .fetch_optional(&mut *probe)
-        .await;
-        probe.rollback().await.unwrap();
-        match read {
-            Ok(_) => break,
-            Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03") => {
-                assert!(
-                    tokio::time::Instant::now() < until,
-                    "the fenced claim's row lock outlived 5 s"
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            Err(e) => panic!("probing the first row's lock: {e}"),
-        }
-    }
-    let report = forwarder.run_pass(&cancel).await.unwrap();
-    assert_eq!((report.accepted, report.total()), (1, 1));
-    let mut sent = Vec::new();
-    for post in &upstream.posts() {
-        sent.push(forward::test_support::parse(post).await.fields["entityId"].clone());
-    }
-    assert_eq!(
-        sent,
-        vec![second.entity_id.clone(), first.entity_id.clone()],
-        "each once: the second while the first was held, then the first"
-    );
-}
-
-/// A local publish is queued in its transaction and sent, unchanged, to the
-/// upstream's `POST /entities` with only the files it lacks; a scene
-/// replaced before its send is superseded, never sent (the upstream applies
-/// the last publish it receives); a refused publish is never queued.
-#[tokio::test]
-async fn local_publishes_are_forwarded_unchanged_and_replaced_ones_superseded() {
-    use crate::auth::{AuthChain, verify::verify_auth_chain_async};
-    use crate::content::create_entity::extract_auth_chain_from_fields;
-    use tokio_util::sync::CancellationToken;
-
-    let upstream = forward::test_support::FakeUpstream::start("").await;
-    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
-        return;
-    };
-    let forwarder = f.state.forwarder.clone().unwrap();
-    let world = world_name();
-    let owner = Wallet::random();
-    let stranger = Wallet::random();
-    f.names.set(&owner.address, world.label());
-
-    let refused = deployment(&stranger, &world, "Stranger", "0,0", &["0,0"]).await;
-    let (status, _) = hit(
-        &f.app,
-        Case::new("post", "/entities").body(refused.body.clone(), &refused.content_type),
-    )
-    .await;
-    assert_ne!(status, StatusCode::OK);
-    let first = deployment(&owner, &world, "First", "0,0", &["0,0"]).await;
-    post_entity(&f.app, &first, 200).await;
-    let second = deployment(&owner, &world, "Second", "0,0", &["0,0"]).await;
-    post_entity(&f.app, &second, 200).await;
-    let other = deployment(&owner, &world, "Other", "1,0", &["1,0"]).await;
-    upstream.hold(&other.thumb_hash);
-    post_entity(&f.app, &other, 200).await;
-
-    let ids = [
-        refused.entity_id.clone(),
-        first.entity_id.clone(),
-        second.entity_id.clone(),
-        other.entity_id.clone(),
-    ];
-    let queued: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT entity_id, world_name, status FROM worlds.forward_outbox WHERE entity_id = ANY($1) ORDER BY id",
-    )
-    .bind(&ids[..])
-    .fetch_all(&f.pool)
-    .await
-    .unwrap();
-    let key = world.key().to_string();
-    assert_eq!(
-        queued,
-        [&first, &second, &other]
-            .iter()
-            .map(|d| (d.entity_id.clone(), key.clone(), "queued".to_string()))
-            .collect::<Vec<_>>()
-    );
-
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!(
-        (report.accepted, report.superseded, report.total()),
-        (2, 1, 3)
-    );
-
-    let posts = upstream.posts();
-    assert_eq!(posts.len(), 2);
-    for (post, d, lacking) in [(&posts[0], &second, true), (&posts[1], &other, false)] {
-        assert_eq!(post.content_length, Some(post.body.len() as u64));
-        let form = forward::test_support::parse(post).await;
-        assert_eq!(form.fields["entityId"], d.entity_id);
-        let sent: AuthChain = serde_json::from_value(
-            extract_auth_chain_from_fields(&form.fields)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        verify_auth_chain_async(&sent, &d.entity_id, None, None)
-            .await
-            .expect("the forwarded chain signs the forwarded entity");
-        let stored: Value = sqlx::query_scalar(
-            "SELECT deployment_auth_chain FROM worlds.world_scenes WHERE entity_id = $1",
-        )
-        .bind(&d.entity_id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-        let stored: AuthChain = serde_json::from_value(stored).unwrap();
-        assert_eq!(sent.len(), stored.len());
-        for (sent, stored) in sent.iter().zip(&stored) {
-            assert_eq!(
-                (&sent.link_type, &sent.payload),
-                (&stored.link_type, &stored.payload)
-            );
-            assert_eq!(
-                sent.signature.as_deref().unwrap_or_default(),
-                stored.signature.as_deref().unwrap_or_default()
-            );
-        }
-        let entity = f.storage.retrieve(&d.entity_id).await.unwrap().unwrap();
-        assert_eq!(
-            hash_bytes_v1(&entity),
-            d.entity_id,
-            "the client's entity bytes"
-        );
-        let mut expected = vec![(d.entity_id.clone(), entity)];
-        if lacking {
-            let thumb = f.storage.retrieve(&d.thumb_hash).await.unwrap().unwrap();
-            expected.push((d.thumb_hash.clone(), thumb));
-        }
-        assert_eq!(form.files, expected);
-    }
-
-    let record = expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", first.entity_id)).bearer(ADMIN_TOKEN),
-        200,
-    )
-    .await;
-    assert_eq!(record["status"], json!("superseded"));
-    assert_eq!(record["worldName"], json!(key));
-    assert_eq!(record["target"], json!(upstream.base));
-    expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", first.entity_id)),
-        401,
-    )
-    .await;
-    expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", refused.entity_id)).bearer(ADMIN_TOKEN),
-        404,
-    )
-    .await;
-    // Paged from just past each row, the newest accepted record is that
-    // one, whatever other tests queue on the shared database meanwhile.
-    for entity_id in [&second.entity_id, &other.entity_id] {
-        let id: i64 =
-            sqlx::query_scalar("SELECT id FROM worlds.forward_outbox WHERE entity_id = $1")
-                .bind(entity_id)
-                .fetch_one(&f.pool)
-                .await
-                .unwrap();
-        let page = expect(
-            &f.app,
-            Case::new(
-                "get",
-                format!(
-                    "/admin/forwarding?status=accepted&before={}&limit=1",
-                    id + 1
-                ),
-            )
-            .bearer(ADMIN_TOKEN),
-            200,
-        )
-        .await;
-        assert_eq!(page["forwards"].as_array().unwrap().len(), 1, "{page}");
-        assert_eq!(page["forwards"][0]["entityId"], json!(entity_id));
-    }
-    expect(
-        &f.app,
-        Case::new("get", "/admin/forwarding?status=bogus").bearer(ADMIN_TOKEN),
-        400,
-    )
-    .await;
-
-    // A re-publish of an accepted scene is a fresh record, queued again.
-    sqlx::query("DELETE FROM worlds.world_scenes WHERE entity_id = $1")
-        .bind(&other.entity_id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    post_entity(&f.app, &other, 200).await;
-    let again: (String, i32) =
-        sqlx::query_as("SELECT status, attempts FROM worlds.forward_outbox WHERE entity_id = $1")
-            .bind(&other.entity_id)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-    assert_eq!(again, ("queued".to_string(), 0));
-
-    // The upstream refuses it; the operator requeues it once the cause is
-    // fixed. A superseded record is not requeued: the scene is gone here.
-    upstream.answer(400, "refused upstream");
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!((report.rejected, report.total()), (1, 1));
-    let retry = format!("/admin/forwarding/{}/retry", other.entity_id);
-    expect(&f.app, Case::new("post", retry.clone()), 401).await;
-    let record = expect(&f.app, Case::new("post", retry).bearer(ADMIN_TOKEN), 200).await;
-    assert_eq!(
-        (&record["status"], &record["attempts"], &record["worldName"]),
-        (&json!("queued"), &json!(0), &json!(key))
-    );
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!((report.accepted, report.total()), (1, 1));
-    expect(
-        &f.app,
-        Case::new(
-            "post",
-            format!("/admin/forwarding/{}/retry", first.entity_id),
-        )
-        .bearer(ADMIN_TOKEN),
-        409,
-    )
-    .await;
-    expect(
-        &f.app,
-        Case::new(
-            "post",
-            format!("/admin/forwarding/{}/retry", refused.entity_id),
-        )
-        .bearer(ADMIN_TOKEN),
-        404,
-    )
-    .await;
-
-    sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = ANY($1)")
-        .bind(&ids[..])
-        .execute(&f.pool)
-        .await
-        .unwrap();
-}
-
-/// A publish the mirror took over before its send (the scene row now has a
-/// `mirror_source`) is no longer this node's: superseded, never sent. The
-/// requeue route answers 503 while no upstream is named, and the lane keeps
-/// a worlds server's window (`DEPLOYMENT_TTL`, five minutes).
-#[tokio::test]
-async fn a_publish_mirrored_over_before_its_send_is_superseded() {
-    use tokio_util::sync::CancellationToken;
-
-    assert_eq!(
-        (
-            super::forwarding::LANE.max_age_ms,
-            super::forwarding::LANE.max_ahead_ms
-        ),
-        (5 * 60_000, 15 * 60_000)
-    );
-    let upstream = forward::test_support::FakeUpstream::start("").await;
-    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
-        return;
-    };
-    let forwarder = f.state.forwarder.clone().unwrap();
-    let world = world_name();
-    let owner = Wallet::random();
-    f.names.set(&owner.address, world.label());
-    let d = deployment(&owner, &world, "Mirrored", "0,0", &["0,0"]).await;
+    let d = deployment(&owner, &world, "Local", "0,0", &["0,0"]).await;
     post_entity(&f.app, &d, 200).await;
-    sqlx::query(
-        "UPDATE worlds.world_scenes SET mirror_source = 'https://mirror.example' WHERE entity_id = $1",
-    )
-    .bind(&d.entity_id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!((report.superseded, report.total()), (1, 1));
-    assert!(upstream.posts().is_empty() && upstream.probed().is_empty());
-    let record = expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", d.entity_id)).bearer(ADMIN_TOKEN),
-        200,
-    )
-    .await;
-    assert_eq!(record["status"], json!("superseded"));
-
-    let off = fixture().await.unwrap();
+    let record = format!("/admin/forwarding/{}", d.entity_id);
+    expect(&f.app, Case::new("get", &record).bearer(ADMIN_TOKEN), 404).await;
+    sqlx::query("INSERT INTO worlds.forward_outbox (entity_id, world_name, target, status) VALUES ($1, 'legacy.dcl.eth', 'https://example.org', 'queued')")
+        .bind(&d.entity_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     expect(
-        &off.app,
-        Case::new("post", format!("/admin/forwarding/{}/retry", d.entity_id)).bearer(ADMIN_TOKEN),
+        &f.app,
+        Case::new("post", format!("{record}/retry")).bearer(ADMIN_TOKEN),
         503,
     )
     .await;
-
-    sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = $1")
+    let old = expect(&f.app, Case::new("get", record).bearer(ADMIN_TOKEN), 200).await;
+    assert_eq!(old["status"], "queued");
+    assert_eq!(old["nextAttemptAt"], serde_json::Value::Null);
+    sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id=$1")
         .bind(&d.entity_id)
         .execute(&f.pool)
         .await
@@ -6879,6 +6987,72 @@ async fn world_storage_cors_sends_no_credentials_and_worlds_routes_do() {
     }
 }
 
+/// `/worlds/status` reads the comms block from the population view: `null` counts while
+/// the view is unavailable (before any member pass), then the Worlds' players.
+#[tokio::test]
+async fn worlds_status_comms_counts_follow_the_population_view() {
+    use crate::comms::population::View;
+    use crate::comms::protocol::bus::statistics::Member;
+    let Some(f) = fixture().await else { return };
+    let mut settings = crate::Settings::for_tests("https://worlds.example.org");
+    settings.livekit_client_url = "wss://dcl.livekit.cloud".into();
+    let presence = Arc::new(crate::comms::presence::Presence::new());
+    let state = Arc::new(
+        crate::WorldsState::new(
+            f.pool.clone(),
+            f.storage.clone(),
+            settings,
+            None,
+            crate::http::Outbound::for_tests(),
+        )
+        .with_presence(presence.clone()),
+    );
+    let app = crate::router(state);
+    let comms = || async {
+        let (status, _, body) = served_with(&app, "GET", "/worlds/status", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<Value>(&body).unwrap()["comms"].clone()
+    };
+
+    // No view attached: unknown, not zero.
+    let unknown = comms().await;
+    assert_eq!(unknown["adapterType"], "livekit");
+    assert_eq!(
+        (&unknown["rooms"], &unknown["users"]),
+        (&Value::Null, &Value::Null)
+    );
+    // A view that never received a member pass is unknown too.
+    let view = Arc::new(View::new("main"));
+    assert!(presence.attach_population(view.clone()));
+    let unknown = comms().await;
+    assert_eq!(
+        (&unknown["rooms"], &unknown["users"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    let member = |wallet: &str, realm: &str| Member {
+        wallet: wallet.into(),
+        realm: Some(realm.into()),
+        position: [0.0; 3],
+        parcel: Some((0, 0)),
+        updated_ms: 1,
+    };
+    view.replace_members_for_test(
+        vec![
+            member("0xa1", "foo.dcl.eth"),
+            member("0xa2", "foo.dcl.eth"),
+            member("0xa3", "bar.dcl.eth"),
+            member("0xa4", "main"),
+        ],
+        1_800_000_000_000,
+    );
+    let known = comms().await;
+    assert_eq!((&known["rooms"], &known["users"]), (&json!(2), &json!(3)));
+    view.replace_members_for_test(Vec::new(), 1_800_000_001_000);
+    let empty = comms().await;
+    assert_eq!((&empty["rooms"], &empty["users"]), (&json!(0), &json!(0)));
+}
+
 async fn served_with(
     app: &Router,
     method: &str,
@@ -7120,7 +7294,6 @@ async fn active_entities_skip_a_blocked_world_name() {
         f.pool.clone(),
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         &format!(" , {} ", blocked.display().to_uppercase()),
     )
@@ -7170,7 +7343,6 @@ async fn configured_world_names_are_hidden_from_the_world_reads() {
     let blocking = fixture_on_pool(
         f.pool.clone(),
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         &configured,
@@ -7278,7 +7450,6 @@ async fn configured_world_names_are_invalid_on_the_permission_routes() {
     let blocking = fixture_on_pool(
         f.pool.clone(),
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         &format!(" , {} ", world.display().to_uppercase()),
@@ -7606,6 +7777,44 @@ async fn wallet_contribute_lists_the_signer_grants() {
     ];
     want.sort_by_key(|d| d["name"].as_str().unwrap().to_string());
     assert_eq!(domains, want);
+}
+
+#[tokio::test]
+async fn creator_hub_reads_storage_contributions_without_land_or_world_writes() {
+    let Some(mut f) = fixture().await else { return };
+    let wallet = "0xAa00000000000000000000000000000000000001";
+    let path = format!("/account-holdings/{wallet}");
+    expect(&f.app, Case::new("post", "/account-holdings/invalid"), 400).await;
+    // A byte cap by itself cannot supply a breakdown.
+    expect(&f.app, Case::new("post", &path), 503).await;
+    drop(f.app);
+    let holdings = Arc::new(super::holdings::tests::name_and_mana_only().await);
+    Arc::get_mut(&mut f.state).unwrap().allowance = holdings.clone();
+    let app = crate::writes::guard(router(f.state.clone()), false);
+    let busy = super::holdings::tests::occupy_public_slots(&holdings);
+    expect(&app, Case::new("post", &path), 503).await;
+    drop(busy);
+    let body = expect(&app, Case::new("post", &path), 200).await;
+    assert_eq!(
+        body,
+        json!({"data": {
+            "owner": wallet,
+            "ownedNames": 1,
+            "ownedLands": 0,
+            "ownedMana": 2000.5,
+            "spaceAllowance": 200
+        }})
+    );
+    let stats = expect(
+        &app,
+        Case::new("get", format!("/wallet/{wallet}/stats")),
+        200,
+    )
+    .await;
+    assert_eq!(
+        stats["maxAllowedSpace"],
+        (200 * super::quota::MIB).to_string()
+    );
 }
 
 #[tokio::test]
@@ -8115,7 +8324,7 @@ async fn a_publish_past_the_upload_slots_gets_the_byte_budget_503() {
     settings.upload_limits.max_concurrent_uploads = 1;
     // The slot counter is process-wide: other tests' uploads only make the shed more certain.
     let _held = super::upload_limits::try_acquire_upload_slot(u64::MAX).expect("a slot");
-    let Some(f) = fixture_full(PersonalWorldsPolicy::disabled(), None, None, settings).await else {
+    let Some(f) = fixture_full(PersonalWorldsPolicy::disabled(), None, settings).await else {
         return;
     };
     let world = world_name();
@@ -8226,7 +8435,6 @@ async fn a_deploy_reusing_a_blob_the_collector_removed_is_deferred_under_the_sto
                     parcels: &parcels(&["0,0"]),
                     size: 1,
                     replacement: &Deploy::Owner,
-                    forward_to: None,
                     quota: None,
                     name_check: None,
                 },
@@ -8685,6 +8893,63 @@ async fn a_quota_block_spares_the_personal_and_mirrored_worlds() {
 }
 
 #[tokio::test]
+async fn unlimited_quota_skips_the_catalogue_only_while_there_are_no_blocks() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "unlimited-quota",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    f.allowance
+        .unconfigured
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE worlds.worlds IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), f.state.quota_pass())
+        .await
+        .expect("an unlimited pass with no blocks does not read worlds")
+        .unwrap();
+    held.rollback().await.unwrap();
+
+    let owner = Wallet::random().address;
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
+    sqlx::query(
+        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)",
+    )
+    .bind(&owner)
+    .bind(old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    f.state.quota_pass().await.unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    f.state.quota_pass().await.unwrap();
+    assert_eq!(
+        notices_of(&f, super::notices::ACCESS_RESTORED, &owner).len(),
+        1
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn the_quota_pass_blocks_owners_over_their_allowance_and_lifts_stale_blocks() {
     let Some(f) = fixture().await else { return };
     let _quota = super::quota::test_support::QUOTA_DB.lock().await;
@@ -8735,6 +9000,92 @@ async fn the_quota_pass_blocks_owners_over_their_allowance_and_lifts_stale_block
         1
     );
     assert!(notices_of(&f, super::notices::ACCESS_RESTORED, &unknown).is_empty());
+}
+
+#[tokio::test]
+async fn a_quota_pass_cut_short_fails_after_lifting_the_blocks_it_verified() {
+    let Some(database) =
+        crate::db::scratch::OwnedDatabase::new("quota-outage", crate::db::scratch::Schema::Full, 2)
+            .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
+    let wallet = |n: i32| Address::parse(&format!("0x{n:040x}")).unwrap();
+    // Five failures in a row among few, then most wallets without five in a row.
+    for (checked, failing) in [(12, vec![8, 9, 10, 11, 12]), (5, vec![1, 2, 4])] {
+        for n in &failing {
+            f.allowance.set(&wallet(*n), None);
+        }
+        sqlx::query(
+            "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) \
+             SELECT wallet, $2, $2 FROM unnest($1::text[]) AS wallet",
+        )
+        .bind(
+            (1..=checked)
+                .map(|n| wallet(n).as_str().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .bind(old)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+        let error = f.state.quota_pass().await.unwrap_err().to_string();
+        let expected = format!("{} of {checked} wallets unchecked", failing.len());
+        assert!(error.contains(&expected), "{error}");
+        let kept: Vec<String> =
+            sqlx::query_scalar("SELECT wallet FROM worlds.quota_blocks ORDER BY wallet")
+                .fetch_all(&f.pool)
+                .await
+                .unwrap();
+        let unchecked: Vec<_> = failing.iter().map(|n| wallet(*n)).collect();
+        assert_eq!(
+            kept,
+            unchecked.iter().map(|w| w.as_str()).collect::<Vec<_>>()
+        );
+
+        for wallet in &unchecked {
+            f.allowance.set(wallet, Some(1000));
+        }
+        f.state.quota_pass().await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+    database.drop().await;
+}
+
+#[test]
+fn a_few_unresolved_names_do_not_fail_the_owner_reconcile() {
+    let lookups = |(checked, unresolved)| super::owners::Lookups {
+        checked,
+        unresolved,
+    };
+    let passes = |ens, dcl| {
+        super::owners::ReconcileReport {
+            updated: 0,
+            ens: lookups(ens),
+            dcl: lookups(dcl),
+        }
+        .check_outcome()
+        .is_ok()
+    };
+    assert!(passes((0, 0), (0, 0)));
+    assert!(passes((10, 5), (10, 5)));
+    assert!(!passes((0, 0), (10, 6)));
+    assert!(!passes((100, 0), (90, 90)), "one authority is down");
+    assert!(!passes((90, 90), (100, 0)), "one authority is down");
 }
 
 #[tokio::test]
@@ -8983,7 +9334,6 @@ async fn concurrent_first_publishes_by_different_holders_report_the_replaced_own
                     parcels: &parcels(&[base]),
                     size: 1,
                     replacement: &Deploy::Owner,
-                    forward_to: None,
                     quota: None,
                     name_check: None,
                 },
@@ -9029,6 +9379,48 @@ fn ens_world_name() -> WorldName {
         &Uuid::new_v4().simple().to_string()[..12]
     ))
     .unwrap()
+}
+
+#[tokio::test]
+async fn owner_reconciliation_registers_only_with_a_reader() {
+    let Some(f) = fixture().await else { return };
+    let without_reader = Arc::new(super::CoreState::new(
+        f.pool.clone(),
+        f.storage.clone(),
+        Arc::new(Policy::new(
+            f.pool.clone(),
+            PersonalWorldsPolicy::disabled(),
+            None,
+        )),
+        test_settings(),
+        None,
+    ));
+    for (state, enabled) in [(without_reader, false), (f.state.clone(), true)] {
+        for fleet in [false, true] {
+            let jobs = super::Jobs::new().with_fleet_jobs(fleet);
+            state.spawn_jobs(&jobs);
+            let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
+            let handlers = jobs.group_reports();
+            let handler = |name: &str| handlers.iter().find(|job| job.name == name);
+            assert_eq!(handler("worlds-owner-reconcile").is_some(), enabled);
+            assert!(handler("worlds-quota").is_some());
+            assert!(handlers.iter().all(|job| job.fleet_wide));
+            assert_eq!(registered("worlds-maintenance"), fleet);
+            assert!(!registered("worlds-owner-reconcile"));
+            assert!(!registered("worlds-quota"));
+            assert!(!registered("worlds-scene-eviction"));
+            assert!(
+                jobs.expiry_names()
+                    .iter()
+                    .any(|name| name == "worlds-scene-eviction")
+            );
+            assert!(
+                jobs.shutdown(std::time::Duration::from_secs(3))
+                    .await
+                    .is_empty()
+            );
+        }
+    }
 }
 
 /// The reconcile job rewrites a stale `worlds.owner` from the authority and
@@ -9089,7 +9481,10 @@ async fn the_owner_reconcile_follows_a_name_transfer() {
     ens.set_down(true);
 
     let report = super::owners::reconcile_owners(&f.state).await.unwrap();
-    assert!(report.updated >= 1 && report.unresolved >= 1, "{report:?}");
+    assert!(
+        report.updated >= 1 && report.ens.unresolved >= 1,
+        "{report:?}"
+    );
     assert_eq!(
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(new.address.as_str())
@@ -9353,7 +9748,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
         transaction: &mut sqlx::PgConnection,
         notifications: &[crate::comms::interfaces::UserNotification],
     ) -> Result<(), sqlx::Error> {
-        use crate::shared::notifications::{NewNotification, insert_notifications};
+        use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
         use std::sync::atomic::Ordering;
         let batch: Vec<_> = notifications
             .iter()
@@ -9365,7 +9760,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
                 occurred_at: notice.occurred_at,
             })
             .collect();
-        insert_notifications(transaction, &batch).await?;
+        insert_notifications_without_wake(transaction, &batch).await?;
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if call == self.fail_on_call.load(Ordering::SeqCst) {
             return Err(sqlx::Error::Protocol("injected user notice failure".into()));
@@ -9570,7 +9965,6 @@ async fn concurrent_publishes_cannot_overrun_the_allowance_together() {
                     parcels: &parcels(&["0,0"]),
                     size: 100,
                     replacement: &Deploy::Owner,
-                    forward_to: None,
                     quota: Some(&charge),
                     name_check: None,
                 },
@@ -9853,4 +10247,185 @@ async fn deploy_form_and_auth_chain_refusals_answer_upstreams_texts() {
         post(bytes, content_type).await,
         refused("Deployment failed: must be equal to one of the allowed values".into())
     );
+}
+
+#[tokio::test]
+async fn owner_reconcile_shares_only_matching_lookups_and_recovers_after_cancellation() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let live = Wallet::random().address;
+    f.names.set(&live, world.label());
+    let candidates = [(world.clone(), None)];
+    let mut leader = Box::pin(super::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut leader).is_pending());
+    let mut pending = Box::pin(super::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut pending).is_pending());
+    let other = super::owners::resolve(&f.state, &[(world.clone(), Some(live.clone()))]).await;
+    assert_eq!(other[world.key()], Ok(Some(live.clone())));
+    assert_eq!(
+        f.state.owner_lookups.lock().values().next().unwrap().len(),
+        1
+    );
+    drop(leader);
+    assert!(f.state.owner_lookups.lock().is_empty());
+    assert_eq!(pending.await[world.key()], Ok(Some(live)));
+    assert!(f.state.owner_lookups.lock().is_empty());
+}
+
+#[tokio::test]
+async fn owner_reconcile_pages_preserve_quota_and_local_scene_filters() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds (name, mirror_source)
+        SELECT 'w'||i::text||'.dcl.eth', CASE WHEN i=258 THEN 'remote' END FROM generate_series(1,259) i")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size,mirror_source)
+        SELECT name,name,'[]','{}','deployer',ARRAY['0,0'],1,CASE WHEN name='w259.dcl.eth' THEN 'remote' END FROM worlds.worlds")
+        .execute(&pool).await.unwrap();
+    use super::owners::Inventory;
+    for inventory in [Inventory::All, Inventory::Quota] {
+        let quota = matches!(inventory, Inventory::Quota);
+        let mut after = String::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = 0;
+        while let Some(rows) = super::owners::page(&pool, &mut after, inventory)
+            .await
+            .unwrap()
+        {
+            pages += 1;
+            assert!(pages <= 2);
+            for (world, _) in rows {
+                assert!(seen.insert(world.key().to_owned()));
+            }
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(seen.len(), if quota { 257 } else { 258 });
+        assert_eq!(seen.contains("w258.dcl.eth"), !quota);
+        assert!(!seen.contains("w259.dcl.eth"));
+    }
+}
+
+#[tokio::test]
+async fn owner_reconcile_cannot_hold_a_quota_lookup_behind_ens() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let resolver = crate::ens::EnsResolver::new(
+        crate::http::Outbound::for_tests(),
+        &format!("http://{}/", listener.local_addr().unwrap()),
+        crate::ens::test_support::contracts(),
+    );
+    let Some(f) = fixture_full(
+        PersonalWorldsPolicy::disabled(),
+        Some((Arc::new(resolver), 1024)),
+        test_settings(),
+    )
+    .await
+    else {
+        return;
+    };
+    let dcl = world_name();
+    let wallet = Wallet::random().address;
+    f.names.set(&wallet, dcl.label());
+    let page = [(dcl.clone(), None), (ens_world_name(), None)];
+    let owner = super::owners::resolve(&f.state, &page);
+    tokio::pin!(owner);
+    // Keep the RPC open. A concurrent quota lookup for the DCL name
+    // must be able to finish while the mixed page remains pending.
+    let _rpc = tokio::select! {
+        _ = &mut owner => panic!("owner lookup should be waiting for ENS"),
+        stream = listener.accept() => stream.unwrap(),
+    };
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        super::owners::resolve(&f.state, &page[..1]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer[dcl.key()], Ok(Some(wallet)));
+}
+
+#[tokio::test]
+async fn quota_pass_rechecks_a_blocked_wallet_that_moves_behind_the_cursor() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let earlier = WorldName::parse("aaa.dcl.eth").unwrap();
+    let later = WorldName::parse("zzz.dcl.eth").unwrap();
+    let blocked = Wallet::random().address;
+    let other = Wallet::random().address;
+    f.names.set(&other, earlier.label());
+    f.names.set(&blocked, later.label());
+    sized_scene(&f, &earlier, &other, 'a', &["0,0"], 250).await;
+    sized_scene(&f, &later, &blocked, 'z', &["0,0"], 250).await;
+    f.allowance.set(&blocked, Some(100));
+    sqlx::query(
+        "INSERT INTO worlds.worlds (name)
+        SELECT 'middle'||i::text||'.dcl.eth' FROM generate_series(1,255) i",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size)
+        SELECT name,name,'[]','{}','deployer',ARRAY['0,0'],1 FROM worlds.worlds WHERE name LIKE 'middle%'")
+        .execute(&f.pool).await.unwrap();
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(10);
+    sqlx::query(
+        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)",
+    )
+    .bind(&blocked)
+    .bind(old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    // Pause the first page after its inventory read, then finish its
+    // outstanding lookup with the answer from before the transfer.
+    let key = (earlier.key().to_owned(), Some(other.clone()));
+    f.state.owner_lookups.lock().insert(key.clone(), vec![]);
+    let pass = f.state.quota_pass();
+    tokio::pin!(pass);
+    tokio::select! {
+        _ = &mut pass => panic!("expected a pending owner resolution"),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("first page not reached"),
+        _ = async {
+            while f.state.owner_lookups.lock()[&key].is_empty() {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    f.names.forget(&other);
+    f.names.forget(&blocked);
+    f.names.set(&blocked, earlier.label());
+    f.names.set(&other, later.label());
+    sqlx::query("UPDATE worlds.worlds SET owner = CASE WHEN name=$1 THEN $2 ELSE $3 END WHERE name IN ($1,$4)")
+        .bind(earlier.key()).bind(&blocked).bind(&other).bind(later.key())
+        .execute(&f.pool).await.unwrap();
+    f.state
+        .owner_lookups
+        .lock()
+        .remove(&key)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .send(Some(Ok(Some(other))))
+        .unwrap();
+    pass.await.unwrap();
+    let created_at: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT created_at FROM worlds.quota_blocks WHERE wallet=$1")
+            .bind(&blocked)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        created_at.and_utc().timestamp_micros(),
+        old.and_utc().timestamp_micros()
+    );
+    assert!(notices_of(&f, super::notices::ACCESS_RESTORED, &blocked).is_empty());
 }

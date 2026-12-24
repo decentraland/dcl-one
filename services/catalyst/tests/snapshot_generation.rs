@@ -106,6 +106,24 @@ fn settings(tick_ms: u64) -> snapshot_gen::Settings {
     }
 }
 
+fn start_generator(state: &Arc<ContentState>, jobs: &Jobs, generator: &Arc<SnapshotGenerator>) {
+    let config = catalyst::config::Config::parse_for_tests(&[
+        "catalyst",
+        "--database-url",
+        "postgres:///catalyst",
+        "--content-history-prune-enabled",
+        "false",
+    ])
+    .unwrap();
+    state.spawn_maintenance(
+        jobs,
+        Some(generator),
+        catalyst::http::Outbound::for_tests(),
+        Vec::new(),
+        catalyst::content::history_prune::PruneOptions::from_config(&config),
+    );
+}
+
 /// An active deployment with only the columns the probe reads mattering.
 async fn insert_deployment(
     pool: &PgPool,
@@ -210,7 +228,7 @@ async fn the_job_generates_at_the_first_tick_after_a_deployment_lands_on_an_empt
         },
     );
     let jobs = Jobs::new();
-    generator.spawn_job(&jobs);
+    start_generator(&state, &jobs, &generator);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while generator.report().last_finished_ms.is_none() {
         assert!(
@@ -1147,6 +1165,13 @@ async fn a_pass_reuses_regenerates_prunes_and_rekeys() {
     let bytes = state.storage.retrieve(&month.hash).await.unwrap().unwrap();
     let wrong = catalyst::auth::hash_bytes_v1(b"a CID from a broken DAG");
     state.storage.store(&wrong, bytes.clone()).await.unwrap();
+    // Older than the collector's age floor: the re-key must restart its age.
+    std::fs::File::options()
+        .write(true)
+        .open(state.storage.file_path(&wrong).await.unwrap().unwrap())
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+        .unwrap();
     sqlx::query("UPDATE content.snapshots SET hash = $1 WHERE hash = $2")
         .bind(&wrong)
         .bind(&month.hash)
@@ -1167,6 +1192,11 @@ async fn a_pass_reuses_regenerates_prunes_and_rekeys() {
     assert_eq!(
         state.storage.retrieve(&month.hash).await.unwrap().unwrap(),
         bytes
+    );
+    let moved = state.storage.file_info(&month.hash).await.unwrap().unwrap();
+    assert!(
+        moved.modified.unwrap().elapsed().unwrap() < std::time::Duration::from_secs(600),
+        "the re-keyed file is young again"
     );
 
     // An entity of the year window overwritten after the pass: the outdated
@@ -1785,7 +1815,7 @@ async fn a_second_node_syncs_from_the_first_nodes_snapshots_and_pointer_changes(
     // deployments and the sync worker against the stub peer.
     let jobs_a = Arc::new(Jobs::new());
     let gen_a = SnapshotGenerator::new(node_a.clone(), true, settings(100));
-    gen_a.spawn_job(&jobs_a);
+    start_generator(&node_a, &jobs_a, &gen_a);
     let old_local = seed_old_local_scene(&node_a, now).await;
     let deployer = WriteDeployer::with_partial_validation_for_tests(
         db_a.pool.clone(),
@@ -1811,13 +1841,13 @@ async fn a_second_node_syncs_from_the_first_nodes_snapshots_and_pointer_changes(
         .await
         .unwrap_or_else(|e| panic!("local deploy on A: {:?}", e.errors()));
     let prior = jobs_a
-        .report()
+        .group_reports()
         .iter()
         .find(|job| job.name == snapshot_gen::JOB_NAME)
         .map_or(0, |job| job.passes);
     assert!(
         catalyst::shared::test_wait::until(async || jobs_a
-            .report()
+            .group_reports()
             .iter()
             .any(|job| job.name == snapshot_gen::JOB_NAME && job.passes > prior))
         .await
@@ -2545,7 +2575,7 @@ async fn the_job_regenerates_a_marked_window_at_the_next_tick() {
         },
     );
     let jobs = Jobs::new();
-    generator.spawn_job(&jobs);
+    start_generator(&node, &jobs, &generator);
     wait_until("the first pass", 20, || {
         generator
             .report()
@@ -2683,7 +2713,7 @@ async fn a_window_stamped_before_it_began_is_not_rewritten_at_every_tick() {
         },
     );
     let jobs = Jobs::new();
-    generator.spawn_job(&jobs);
+    start_generator(&node, &jobs, &generator);
     wait_until("the first pass", 20, || {
         generator
             .report()
@@ -2713,14 +2743,14 @@ async fn a_window_stamped_before_it_began_is_not_rewritten_at_every_tick() {
         "an unchanged window is current"
     );
     let prior = jobs
-        .report()
+        .group_reports()
         .iter()
         .find(|job| job.name == snapshot_gen::JOB_NAME)
         .unwrap()
         .passes;
     assert!(
         catalyst::shared::test_wait::until(async || jobs
-            .report()
+            .group_reports()
             .iter()
             .any(|job| job.name == snapshot_gen::JOB_NAME && job.passes >= prior + 2))
         .await

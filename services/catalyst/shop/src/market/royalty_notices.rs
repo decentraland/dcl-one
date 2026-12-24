@@ -36,7 +36,7 @@ use super::notice_cursor;
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::identity::Address;
 use crate::shared::notifications::format_mana;
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, queue_shop_notifications};
 
 pub const KIND: &str = notice_cursor::ROYALTIES_EARNED;
 /// MarketplaceV2 on Polygon, the one emitter whose sales carry royalties.
@@ -240,7 +240,10 @@ async fn drain(
         return Ok(Pass::NotReady);
     };
     let producer = venue.producer();
-    notice_cursor::seed(pool, producer, None, published, i32::MAX).await?;
+    if !notice_cursor::pending(pool, producer, published).await? {
+        notice_cursor::report_lag(producer, published, published);
+        return Ok(Pass::Emitted(0));
+    }
     let page_sql = venue.sql();
     let mut emitted = 0;
     loop {
@@ -317,7 +320,8 @@ async fn drain(
                 })
             })
             .collect();
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         let full = held.is_none() && rows.len() == crate::market::casts::page(PAGE_SIZE);
         let (to_block, to_log) = match (held, ready.last()) {
             (Some(_), Some(last)) => (last.block_number, last.log_index),
@@ -329,6 +333,9 @@ async fn drain(
             notice_cursor::advance(&mut txn, producer, None, to_block, to_log).await?;
         }
         txn.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         // The cursor stands at `published` once a page read everything.
         notice_cursor::report_lag(producer, published, to_block);
         if !full {
@@ -351,9 +358,13 @@ pub fn spawn(
         sales_index_enabled,
         "royalties_earned producer up: reads the published Polygon nft and sales indexes"
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "royalty-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::NFT)
+            .with_wake(crate::shared::notifications::wake::SALES)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {

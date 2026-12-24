@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { ConsoleError, FakeConsole, commandOf, redactLine } from '../driver/console.ts'
-import { type CameraModeChange, type CaptureSequence, type CommandRecord, Explorer, type MoveReport, parseLiveScenes, type PhotoPoseState, parsePortables, parseSceneLogs, parseSmartWearables, saveCaptureFrames, type WorldState } from '../driver/explorer.ts'
+import { type CameraModeChange, type CaptureSequence, type CommandRecord, Explorer, type MoveReport, parseLiveScenes, type PhotoPoseState, parsePortables, parseSceneLogs, parseSmartWearables, realmTarget, saveCaptureFrames, type WorldState } from '../driver/explorer.ts'
 import { enterWorld } from '../driver/session.ts'
 
 function world(overrides: Partial<WorldState> = {}): string {
@@ -260,6 +260,14 @@ describe('Explorer', () => {
     assert.deepEqual(await explorer.userData(), { name: 'Jane Doe', address: '0x1111111111111111111111111111111111111111', version: 7, web3: false })
     assert.equal(await explorer.profileVersion(), 7)
     assert.deepEqual(await explorer.position(), { x: 8, y: 0.5, z: -3 })
+  })
+
+  test('walkTo sends the walk with its timeout, and the input modifier bypass when asked', async () => {
+    const fake = new FakeConsole({ walk_player_to: 'arrived at (2395, 0, 2409)' })
+    const explorer = new Explorer(fake)
+    await explorer.walkTo(2395, 0, 2409)
+    await explorer.walkTo(-1.5, 0, 2, 4, { ignoreInputModifiers: true })
+    assert.deepEqual(fake.lines, ['/walk_player_to 2395 0 2409 20', '/walk_player_to -1.5 0 2 4 --ignore-input-modifiers'])
   })
 
   test('moveTo sends the waiting move with its targets and parses the report', async () => {
@@ -797,6 +805,18 @@ describe('Explorer', () => {
     const png = await explorer.screenshot()
     assert.equal(png.length, 9000)
     assert.match(records[0]!.reply ?? '', /\.\.\. \(12000 chars\)$/)
+  })
+})
+
+describe('realmTarget', () => {
+  test('a World is gone back to by its name, since its realm is the catalyst URL', () => {
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: '33.dcl.eth' }), '33.dcl.eth')
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: 'Pixelpixie.DCL.eth' }), 'Pixelpixie.DCL.eth')
+  })
+
+  test('Genesis City, or a realm with no name, is gone back to by its URL', () => {
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: 'artemis' }), 'https://peer.decentraland.zone')
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: null }), 'https://peer.decentraland.zone')
   })
 })
 

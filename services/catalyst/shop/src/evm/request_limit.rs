@@ -146,6 +146,28 @@ mod tests {
     }
 
     #[test]
+    fn relay_shares_a_window_within_each_ipv6_64_and_separates_neighbouring_networks() {
+        let limiter = limiter(30, MINUTE);
+        let now = *limiter.origin.lock();
+        let proxies = ["10.0.0.0/8".parse().unwrap()];
+        let gateway = Some("10.0.0.5:443".parse().unwrap());
+        let warned = AtomicBool::new(false);
+        // Five networks in one /48 can each spend their full allowance.
+        for network in 1..=5 {
+            let mut headers = HeaderMap::new();
+            for host in 1..=30 {
+                let ip = format!("2001:db8:1:{network}::{host}");
+                headers.insert("x-real-ip", ip.parse().unwrap());
+                let key = client_source_with(&headers, gateway, &proxies, &warned).unwrap();
+                assert!(limiter.check_with_clock(&key, || now).is_ok());
+            }
+            let peer = format!("[2001:db8:1:{network}::ff]:443").parse().unwrap();
+            let key = client_source_with(&HeaderMap::new(), Some(peer), &[], &warned).unwrap();
+            assert_eq!(limiter.check_with_clock(&key, || now), Err(MINUTE));
+        }
+    }
+
+    #[test]
     fn only_a_distinct_public_client_is_burst_limited() {
         let mut headers = HeaderMap::new();
         headers.insert("x-real-ip", "198.51.100.7".parse().unwrap());

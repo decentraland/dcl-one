@@ -275,6 +275,8 @@ pub enum RoomServiceError {
     RemovalRoomMissing,
     #[error("livekit removal definitely rejected")]
     RemovalRejected,
+    #[error("livekit removal never sent")]
+    RemovalNotSent,
     #[error("livekit token mint failed")]
     Token(#[from] LivekitError),
     #[error("livekit request failed")]
@@ -293,6 +295,7 @@ impl std::fmt::Debug for RoomServiceError {
             Self::RemovalParticipantAbsent => "RemovalParticipantAbsent",
             Self::RemovalRoomMissing => "RemovalRoomMissing",
             Self::RemovalRejected => "RemovalRejected",
+            Self::RemovalNotSent => "RemovalNotSent",
             Self::Token(_) => "Token",
             Self::Request => "Request",
             Self::InvalidResponse => "InvalidResponse",
@@ -336,6 +339,17 @@ async fn bounded_admin_body(
     Ok(bytes)
 }
 
+/// Logs a listed room's participant read that no node answered (503): an orphaned room, left by
+/// a node that stopped without closing it, until presence recovery re-homes it.
+pub fn warn_if_unanswered<T>(room: &str, answer: &Result<T, RoomServiceError>) {
+    if let Err(RoomServiceError::Status(503)) = answer {
+        tracing::warn!(
+            room,
+            "LiveKit lists the room but no node answered its participant read"
+        );
+    }
+}
+
 /// Runs one admin call under [`ADMIN_REQUEST_TIMEOUT`]; an elapsed deadline is
 /// a request failure.
 async fn within_admin_deadline<T>(
@@ -355,13 +369,23 @@ async fn twirp_post(
     token: &str,
     body: &serde_json::Value,
 ) -> Result<reqwest::Response, RoomServiceError> {
+    twirp_send(http, url, token, body)
+        .await
+        .map_err(|_| RoomServiceError::Request)
+}
+
+async fn twirp_send(
+    http: &reqwest::Client,
+    url: String,
+    token: &str,
+    body: &serde_json::Value,
+) -> reqwest::Result<reqwest::Response> {
     http.post(url)
         .bearer_auth(token)
         .timeout(ADMIN_REQUEST_TIMEOUT)
         .json(body)
         .send()
         .await
-        .map_err(|_| RoomServiceError::Request)
 }
 
 /// Reads a bounded response body as JSON.
@@ -475,6 +499,36 @@ pub struct RoomServiceClient<'a> {
     pub api_url: String,
     pub api_key: String,
     pub api_secret: String,
+    connect_failure_is_unsent: bool,
+}
+
+/// Shorter than every removal deadline, so a LiveKit that never accepts ends as a connect
+/// failure and not as an unknown outcome.
+const REMOVAL_CONNECT_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+/// The HTTP client of removals whose outcome is stored. It neither redirects nor retries, so a
+/// connect failure proves LiveKit received nothing. It keeps no idle connection, so a stopped
+/// LiveKit fails at connect and not after a write.
+#[derive(Clone)]
+pub struct RemovalHttp(reqwest::Client);
+
+impl RemovalHttp {
+    pub fn new() -> reqwest::Result<Self> {
+        Self::from_builder(Self::config().builder())
+    }
+
+    fn config() -> crate::http::HttpClientCfg {
+        crate::http::HttpClientCfg {
+            max_redirects: None,
+            ..Default::default()
+        }
+        .with_connect_timeout(REMOVAL_CONNECT_TIMEOUT)
+        .with_pool(Duration::ZERO, 0)
+    }
+
+    fn from_builder(builder: reqwest::ClientBuilder) -> reqwest::Result<Self> {
+        builder.retry(reqwest::retry::never()).build().map(Self)
+    }
 }
 
 /// Strict recovery records preserve source identity/session bytes.
@@ -808,6 +862,146 @@ mod recovery_contract_tests {
         server.abort();
     }
 
+    async fn cutoff_removal(http: &RemovalHttp, url: &str) -> Result<Removal, RoomServiceError> {
+        RoomServiceClient::for_removals(http, url, "key", "secret")
+            .remove_participant_with_cutoff("room", "wallet", Some(105))
+            .await
+    }
+
+    async fn refused_url() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_removal_is_not_sent_only_when_the_connector_failed() {
+        let http = RemovalHttp::new().unwrap();
+        let refused = refused_url().await;
+        for url in [refused.as_str(), "http://livekit.invalid"] {
+            assert!(
+                matches!(
+                    cutoff_removal(&http, url).await,
+                    Err(RoomServiceError::RemovalNotSent)
+                ),
+                "{url}"
+            );
+        }
+        // A name lookup that never answers ends at the connect deadline.
+        let unanswered =
+            crate::http::ReservedNamesResolver::over(|_| Box::pin(std::future::pending()));
+        let stalled =
+            RemovalHttp::from_builder(RemovalHttp::config().builder().dns_resolver(unanswered))
+                .unwrap();
+        assert!(matches!(
+            cutoff_removal(&stalled, "http://livekit.example.com").await,
+            Err(RoomServiceError::RemovalNotSent)
+        ));
+        // The shared client follows redirects and reuses connections, so it proves nothing.
+        let shared = reqwest::Client::new();
+        assert!(matches!(
+            RoomServiceClient::new(&shared, &refused, "key", "secret")
+                .remove_participant_with_cutoff("room", "wallet", Some(105))
+                .await,
+            Err(RoomServiceError::Request)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_removal_that_may_have_been_sent_stays_unknown() {
+        use axum::{http::StatusCode, response::IntoResponse, routing::post};
+        use tokio::io::AsyncReadExt;
+        let http = RemovalHttp::new().unwrap();
+        let removal = "/twirp/livekit.RoomService/RemoveParticipant";
+        let refused = refused_url().await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reset = format!("http://{}", listener.local_addr().unwrap());
+        let resetting = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket.set_zero_linger().unwrap();
+        });
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unanswered = format!("http://{}", silent.local_addr().unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app = format!("http://{}", listener.local_addr().unwrap());
+        let failing = axum::Router::new()
+            .route(
+                &format!("/unavailable{removal}"),
+                post(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({"code": "unavailable"})),
+                    )
+                }),
+            )
+            .route(
+                &format!("/moved{removal}"),
+                post(move || async move {
+                    let mut response = (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        axum::Json(serde_json::json!({})),
+                    )
+                        .into_response();
+                    response
+                        .headers_mut()
+                        .insert(axum::http::header::LOCATION, refused.parse().unwrap());
+                    response
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, failing).await.unwrap() });
+        let (unavailable, moved) = (format!("{app}/unavailable"), format!("{app}/moved"));
+        let (reset, unanswered, unavailable, moved) = tokio::join!(
+            cutoff_removal(&http, &reset),
+            cutoff_removal(&http, &unanswered),
+            cutoff_removal(&http, &unavailable),
+            cutoff_removal(&http, &moved),
+        );
+        assert!(matches!(reset, Err(RoomServiceError::Request)), "{reset:?}");
+        assert!(
+            matches!(unanswered, Err(RoomServiceError::Request)),
+            "{unanswered:?}"
+        );
+        assert!(
+            matches!(unavailable, Err(RoomServiceError::Status(503))),
+            "{unavailable:?}"
+        );
+        assert!(
+            matches!(moved, Err(RoomServiceError::Status(307))),
+            "{moved:?}"
+        );
+        resetting.await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_livekit_that_stopped_after_a_removal_received_nothing_more() {
+        let http = RemovalHttp::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(axum::routing::post(|| async {
+            axum::Json(serde_json::json!({}))
+        }));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async { drop(stopped.await) })
+                .await
+                .unwrap();
+        });
+        assert!(matches!(
+            cutoff_removal(&http, &url).await,
+            Ok(Removal::Removed)
+        ));
+        drop(stop);
+        server.await.unwrap();
+        assert!(matches!(
+            cutoff_removal(&http, &url).await,
+            Err(RoomServiceError::RemovalNotSent)
+        ));
+    }
+
     #[tokio::test]
     async fn cutoff_removal_requires_exact_twirp_confirmation_and_classifies_rejections() {
         use axum::{Router, http::StatusCode, routing::post};
@@ -860,6 +1054,21 @@ impl<'a> RoomServiceClient<'a> {
             api_url: api_base_url(api_url),
             api_key: api_key.to_string(),
             api_secret: api_secret.to_string(),
+            connect_failure_is_unsent: false,
+        }
+    }
+
+    /// A client whose cutoff removals answer [`RoomServiceError::RemovalNotSent`] when LiveKit
+    /// provably received nothing.
+    pub fn for_removals(
+        http: &'a RemovalHttp,
+        api_url: &str,
+        api_key: &str,
+        api_secret: &str,
+    ) -> Self {
+        Self {
+            connect_failure_is_unsent: true,
+            ..Self::new(&http.0, api_url, api_key, api_secret)
         }
     }
 
@@ -887,7 +1096,16 @@ impl<'a> RoomServiceClient<'a> {
         let strict_removal = method == "RemoveParticipant" && body.get("revokeTokenTs").is_some();
         within_admin_deadline(async {
             let token = room_admin_token(&self.api_key, &self.api_secret, room)?;
-            let resp = twirp_post(self.http, self.endpoint(method), &token, &body).await?;
+            let resp = twirp_send(self.http, self.endpoint(method), &token, &body)
+                .await
+                .map_err(|error| {
+                    // A connect timeout is a timeout too; the connector failed before any write.
+                    if strict_removal && self.connect_failure_is_unsent && error.is_connect() {
+                        RoomServiceError::RemovalNotSent
+                    } else {
+                        RoomServiceError::Request
+                    }
+                })?;
             let status = resp.status();
             if strict_removal && !status.is_success() {
                 let error = twirp_json(resp, limit).await?;
@@ -951,9 +1169,11 @@ impl<'a> RoomServiceClient<'a> {
     }
 
     /// The room's identities, or an error unless LiveKit answered a complete roster. A room
-    /// that does not exist is empty: the store answers `200 {"participants": []}`, the room
-    /// node (psrpc) twirp `not_found` "requested room does not exist". Every other non-2xx,
-    /// any other 404 included, is an error.
+    /// that does not exist is empty when LiveKit says so: the store answers
+    /// `200 {"participants": []}`, a room node twirp `not_found` "requested room does not exist".
+    /// Every other non-2xx, any other 404 included, is an error, among them the psrpc read's
+    /// `503 unavailable` "no response from servers" for a room no node hosts, missing or orphaned
+    /// ([`Self::listed_identities`] skips the missing one).
     pub async fn strict_identities(&self, room: &str) -> Result<Vec<String>, RoomServiceError> {
         within_admin_deadline(async {
             let token = room_admin_token(&self.api_key, &self.api_secret, room)?;
@@ -1223,6 +1443,45 @@ impl<'a> RoomServiceClient<'a> {
         }
     }
 
+    /// `read` for a room `ListRooms` lists (LiveKit lists every occupied room), `absent`
+    /// without a call otherwise; each call keeps its own deadline and failures stay errors.
+    async fn when_listed<T, F>(&self, room: &str, absent: T, read: F) -> Result<T, RoomServiceError>
+    where
+        F: Future<Output = Result<T, RoomServiceError>>,
+    {
+        if self.get_room_info(room).await?.is_none() {
+            return Ok(absent);
+        }
+        let answer = read.await;
+        warn_if_unanswered(room, &answer);
+        answer
+    }
+
+    /// [`Self::strict_identities`] that answers an unlisted room empty without reading it.
+    pub async fn listed_identities(&self, room: &str) -> Result<Vec<String>, RoomServiceError> {
+        self.when_listed(room, Vec::new(), self.strict_identities(room))
+            .await
+    }
+
+    /// [`Self::get_participant`] that answers `None` for an unlisted room without reading it.
+    pub async fn listed_participant(
+        &self,
+        room: &str,
+        identity: &str,
+    ) -> Result<Option<ParticipantInfo>, RoomServiceError> {
+        self.when_listed(room, None, self.get_participant(room, identity))
+            .await
+    }
+
+    /// [`Self::list_participants`] that answers an unlisted room empty without reading it.
+    pub async fn listed_participants(
+        &self,
+        room: &str,
+    ) -> Result<Vec<ParticipantInfo>, RoomServiceError> {
+        self.when_listed(room, Vec::new(), self.list_participants(room))
+            .await
+    }
+
     pub async fn update_participant(
         &self,
         room: &str,
@@ -1489,11 +1748,10 @@ impl<'a> IngressClient<'a> {
             .unwrap_or_default())
     }
 
-    /// Exact ingress state for reconciliation. Unknown states preserve the SQL flag.
-    pub async fn is_ingress_streaming(
+    async fn ingress_by_id(
         &self,
         ingress_id: &str,
-    ) -> Result<Option<bool>, RoomServiceError> {
+    ) -> Result<Option<serde_json::Value>, RoomServiceError> {
         let body = match tokio::time::timeout(
             Duration::from_secs(5),
             self.call(
@@ -1505,8 +1763,48 @@ impl<'a> IngressClient<'a> {
         .map_err(|_| RoomServiceError::Request)?
         {
             Ok(body) => body,
-            Err(RoomServiceError::NotFound) => return Ok(Some(false)),
+            Err(RoomServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(error),
+        };
+        Ok(Some(body))
+    }
+
+    /// Only the ingress bound to this credential and source room may feed a broadcast.
+    pub async fn broadcast_identity(
+        &self,
+        ingress_id: &str,
+        room: &str,
+    ) -> Result<Option<String>, RoomServiceError> {
+        if ingress_id.is_empty() || room.is_empty() {
+            return Ok(None);
+        }
+        let Some(body) = self.ingress_by_id(ingress_id).await? else {
+            return Ok(None);
+        };
+        Ok(body
+            .get("items")
+            .and_then(|items| items.as_array())
+            .into_iter()
+            .flatten()
+            .find(|item| {
+                proto_field(item, "ingress_id", "ingressId").and_then(|v| v.as_str())
+                    == Some(ingress_id)
+                    && proto_field(item, "room_name", "roomName").and_then(|v| v.as_str())
+                        == Some(room)
+            })
+            .and_then(|item| proto_field(item, "participant_identity", "participantIdentity"))
+            .and_then(|v| v.as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned))
+    }
+
+    /// Exact ingress state for reconciliation. Unknown states preserve the SQL flag.
+    pub async fn is_ingress_streaming(
+        &self,
+        ingress_id: &str,
+    ) -> Result<Option<bool>, RoomServiceError> {
+        let Some(body) = self.ingress_by_id(ingress_id).await? else {
+            return Ok(Some(false));
         };
         ingress_streaming_state(&body, ingress_id)
     }
@@ -1673,6 +1971,9 @@ impl std::fmt::Debug for LiveKit {
             .finish()
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn decode_jwt_payload(jwt: &str) -> serde_json::Value {
@@ -2411,6 +2712,103 @@ mod tests {
         ));
     }
 
+    fn abc() -> serde_json::Value {
+        serde_json::json!({"identity": "0xabc", "sid": "PA_1"})
+    }
+
+    #[tokio::test]
+    async fn listed_reads_answer_an_unlisted_room_empty_without_reading_it() {
+        let http = reqwest::Client::new();
+        let livekit = std::sync::Arc::new(test_support::FakeLivekit::default());
+        livekit.host("other", vec![abc()]);
+        let (host, server) = livekit.serve().await;
+        let client = RoomServiceClient::new(&http, &host, "devkey", "devsecret");
+        assert!(client.listed_identities("r").await.unwrap().is_empty());
+        assert!(
+            client
+                .listed_participant("r", "0xabc")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(client.listed_participants("r").await.unwrap().is_empty());
+        assert_eq!(livekit.methods(), vec!["ListRooms"; 3]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn listed_reads_read_a_listed_room() {
+        let http = reqwest::Client::new();
+        let livekit = std::sync::Arc::new(test_support::FakeLivekit::default());
+        livekit.host("r", vec![abc()]);
+        livekit.list("other", 0);
+        let (host, server) = livekit.serve().await;
+        let client = RoomServiceClient::new(&http, &host, "devkey", "devsecret");
+        assert_eq!(client.listed_identities("r").await.unwrap(), vec!["0xabc"]);
+        assert_eq!(
+            client
+                .listed_participant("r", "0xabc")
+                .await
+                .unwrap()
+                .map(|p| p.identity),
+            Some("0xabc".to_owned())
+        );
+        assert_eq!(
+            client
+                .listed_participants("r")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.identity)
+                .collect::<Vec<_>>(),
+            vec!["0xabc"]
+        );
+        assert_eq!(
+            livekit.methods(),
+            vec![
+                "ListRooms",
+                "ListParticipants",
+                "ListRooms",
+                "GetParticipant",
+                "ListRooms",
+                "ListParticipants"
+            ]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn listed_reads_keep_a_failed_listing_and_a_leftover_room_as_errors() {
+        let http = reqwest::Client::new();
+        let down = std::sync::Arc::new(test_support::FakeLivekit::default());
+        *down.list_reply.lock() = Some((500, r#"{"code":"internal"}"#.into()));
+        let (host, server) = down.serve().await;
+        let client = RoomServiceClient::new(&http, &host, "devkey", "devsecret");
+        assert!(client.listed_identities("r").await.is_err());
+        assert!(client.listed_participant("r", "0xabc").await.is_err());
+        assert!(client.listed_participants("r").await.is_err());
+        assert_eq!(down.methods(), vec!["ListRooms"; 3]);
+        server.abort();
+        // Listed, but no node hosts it.
+        let leftover = std::sync::Arc::new(test_support::FakeLivekit::default());
+        leftover.list("r", 1);
+        let (host, server) = leftover.serve().await;
+        let client = RoomServiceClient::new(&http, &host, "devkey", "devsecret");
+        assert!(matches!(
+            client.listed_identities("r").await,
+            Err(RoomServiceError::Status(503))
+        ));
+        assert!(matches!(
+            client.listed_participant("r", "0xabc").await,
+            Err(RoomServiceError::Status(503))
+        ));
+        assert!(matches!(
+            client.listed_participants("r").await,
+            Err(RoomServiceError::Status(503))
+        ));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn participant_metadata_read_failure_never_writes_an_empty_base() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2510,6 +2908,40 @@ mod tests {
             serde_json::json!(["owner", "admin"])
         );
         assert_eq!(metadata["bannedAddresses"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn broadcast_identity_requires_the_exact_ingress_and_source_room() {
+        let http = reqwest::Client::new();
+        for (response, expected) in [
+            (
+                r#"{"items":[{"ingressId":"other","roomName":"scene","participantIdentity":"wrong"},{"ingressId":"IN_1","roomName":"other","participantIdentity":"wrong"}]}"#,
+                None,
+            ),
+            (
+                r#"{"items":[{"ingressId":"IN_1","roomName":"scene","participantIdentity":"obs"}]}"#,
+                Some("obs"),
+            ),
+            (
+                r#"{"items":[{"ingress_id":"IN_1","room_name":"scene","participant_identity":"obs"}]}"#,
+                Some("obs"),
+            ),
+            (
+                r#"{"items":[{"ingressId":"IN_1","roomName":"scene","participantIdentity":""}]}"#,
+                None,
+            ),
+        ] {
+            let (host, rx) = capture_once("200 OK", response).await;
+            let client = IngressClient::new(&http, &host, "devkey", "devsecret");
+            let actual = client.broadcast_identity("IN_1", "scene").await.unwrap();
+            assert_eq!(actual.as_deref(), expected);
+            let request = rx.await.unwrap();
+            assert_eq!(
+                request.line,
+                "POST /twirp/livekit.Ingress/ListIngress HTTP/1.1"
+            );
+            assert_eq!(request.body, serde_json::json!({"ingressId":"IN_1"}));
+        }
     }
 
     #[tokio::test]

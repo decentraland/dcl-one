@@ -144,6 +144,17 @@ describe('TabsBar', () => {
       expect(picked).toEqual(['emotes', 'wearables', 'emotes'])
     })
 
+    it('falls back to the pill look for plain, which the hud does not draw either', () => {
+      render(
+        <TabsBar appearance="hud" variant="plain" label="Sections">
+          <Tabs appearance="hud" label="One" selected />
+        </TabsBar>
+      )
+      const list = screen.getByRole('tablist')
+      expect(list.className).toMatch(/hudPill/)
+      expect(list.className).not.toMatch(/plain/)
+    })
+
     it('falls back to the pill look for a variant the hud does not draw, and to no label attribute without one', () => {
       render(
         <TabsBar appearance="hud" variant="compact" label="">
@@ -319,6 +330,105 @@ describe('TabsBar', () => {
         </TabsBar>
       )
       expect(screen.getByRole('tablist')).toHaveAttribute('aria-orientation', 'vertical')
+    })
+  })
+})
+
+describe('TabsBar sliding indicator', () => {
+  const bar = (indicator?: 'slide', variant?: 'compact' | 'pill') =>
+    render(
+      <TabsBar label="Sections" variant={variant} indicator={indicator}>
+        <Tabs label="One" selected variant={variant === 'pill' ? 'pill' : undefined} />
+        <Tabs label="Two" variant={variant === 'pill' ? 'pill' : undefined} />
+      </TabsBar>
+    ).container.querySelector('[role="tablist"]') as HTMLElement
+
+  it('draws one bar for the selected tab and keeps the tablist to its tabs', () => {
+    const list = bar('slide')
+    const slider = list.querySelector('[role="presentation"]') as HTMLElement
+    expect(slider).not.toBeNull()
+    expect(slider.style.transform).toBe('translateX(0px)')
+    expect(list.querySelectorAll('[role="tab"]')).toHaveLength(2)
+  })
+
+  it('positions the bar from the first render, so the first measurement is against it', () => {
+    const list = bar('slide')
+    expect(list.className).toMatch(/slideHost/)
+  })
+
+  it('draws none unless asked', () => {
+    expect(bar().querySelector('[role="presentation"]')).toBeNull()
+  })
+
+  it('leaves a variant without an underline as it is', () => {
+    expect(bar('slide', 'pill').querySelector('[role="presentation"]')).toBeNull()
+  })
+
+  describe('with tabs that come and go', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('stops observing a tab once it is removed, and observes one that is added', async () => {
+      // jsdom has no ResizeObserver: this one records what is observed.
+      const observed = new Set<Element>()
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(target: Element) {
+            observed.add(target)
+          }
+          disconnect() {
+            observed.clear()
+          }
+          unobserve(target: Element) {
+            observed.delete(target)
+          }
+        }
+      )
+      const strip = (labels: string[]) => (
+        <TabsBar label="Sections" indicator="slide">
+          {labels.map((label, index) => (
+            <Tabs key={label} label={label} selected={index === 0} />
+          ))}
+        </TabsBar>
+      )
+      const { rerender } = render(strip(['One', 'Two', 'Three']))
+      const three = screen.getByRole('tab', { name: 'Three' })
+      expect(observed.has(three)).toBe(true)
+
+      rerender(strip(['One', 'Two', 'Four']))
+      const four = screen.getByRole('tab', { name: 'Four' })
+      await vi.waitFor(() => expect(observed.has(four)).toBe(true))
+      expect(observed.has(three)).toBe(false)
+    })
+
+    it('keeps observing the same tabs when only the selection changes', async () => {
+      let resets = 0
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe() {}
+          disconnect() {
+            resets += 1
+          }
+          unobserve() {}
+        }
+      )
+      const strip = (selected: string) => (
+        <TabsBar label="Sections" indicator="slide">
+          {['One', 'Two'].map((label) => (
+            <Tabs key={label} label={label} selected={label === selected} />
+          ))}
+        </TabsBar>
+      )
+      const { rerender, container } = render(strip('One'))
+      // The bar's first appearance adds an element, which observes the tabs again once.
+      await vi.waitFor(() => expect(container.querySelector('[role="presentation"]')).not.toBeNull())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const before = resets
+      rerender(strip('Two'))
+      await vi.waitFor(() => expect(screen.getByRole('tab', { name: 'Two' })).toHaveAttribute('aria-selected', 'true'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(resets).toBe(before)
     })
   })
 })

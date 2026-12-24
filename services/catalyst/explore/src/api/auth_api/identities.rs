@@ -124,7 +124,7 @@ pub(super) async fn create_identity(
     peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
-    super::RelayJson(body): super::RelayJson<IdentityRequestBody>,
+    body: axum::body::Bytes,
 ) -> Response {
     let source = super::request_source(
         &headers,
@@ -138,6 +138,10 @@ pub(super) async fn create_identity(
             Ok(signer) => signer,
             Err(refusal) => return *refusal,
         };
+    let body: IdentityRequestBody = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(_) => return super::invalid_json_body(),
+    };
     if body.identity.is_null() {
         return bad_request("AuthIdentity is required in request body");
     }
@@ -382,10 +386,12 @@ async fn verify_identity_post(
         if let Some(undecided) = undecided {
             return Box::new(chain_refused(validation::refusal(undecided)));
         }
-        let (_, message) = err.http_status_and_message();
+        // Preserve ADR-44 status codes (400 for missing/malformed auth chains,
+        // 401 for invalid/expired signatures); 503/429 are handled above.
+        let (status, message) = err.http_status_and_message();
         Box::new(
             (
-                StatusCode::UNAUTHORIZED,
+                StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
                 Json(json!({
                     "error": message,
                     "message": "This endpoint requires a signed fetch request. See ADR-44.",
@@ -402,8 +408,9 @@ pub async fn sweep_expired_identities(
     conn: &mut PgConnection,
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
-    sqlx::query("DELETE FROM explore_api.auth_identities WHERE expiration < $1")
+    sqlx::query("DELETE FROM explore_api.auth_identities WHERE identity_id IN (SELECT identity_id FROM explore_api.auth_identities WHERE expiration < $1 ORDER BY expiration LIMIT $2 FOR UPDATE SKIP LOCKED)")
         .bind(naive(now))
+        .bind(super::SWEEP_BATCH)
         .execute(conn)
         .await
         .map(|done| done.rows_affected())
@@ -415,8 +422,9 @@ pub async fn sweep_identity_tombstones(
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
     let horizon = now - Duration::seconds(IDENTITY_STATUS_TTL_SECONDS);
-    sqlx::query("DELETE FROM explore_api.auth_identity_tombstones WHERE created_at < $1")
+    sqlx::query("DELETE FROM explore_api.auth_identity_tombstones WHERE identity_id IN (SELECT identity_id FROM explore_api.auth_identity_tombstones WHERE created_at < $1 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED)")
         .bind(naive(horizon))
+        .bind(super::SWEEP_BATCH)
         .execute(conn)
         .await
         .map(|done| done.rows_affected())

@@ -8,6 +8,13 @@ pub(crate) const PRIVATE_RING_RECOVERY_MISSES: CounterFamily<2> = CounterFamily:
     &["reason", "stage"],
 );
 
+pub(crate) const VOICE_CONNECTION_DETACHES: CounterFamily<0> = CounterFamily::new(
+    "social_voice_connection_detaches_total",
+    "Database connections discarded when voice presence operations are interrupted.",
+    Some(Unit::Count),
+    &[],
+);
+
 pub const FAMILIES: &[Descriptor] = &[
     Descriptor::gauge(
         "badges_processor_cursor_gaps",
@@ -25,6 +32,12 @@ pub const FAMILIES: &[Descriptor] = &[
         "badges_processor_cursor_lag",
         "Distance between a badge worker's cursor and its source head.",
         None,
+        &["source"],
+    ),
+    Descriptor::counter(
+        "badges_relay_forward_expired_total",
+        "Paid relay purchases passed without a badge because they aged out before the nft index published their forward.",
+        Some(Unit::Count),
         &["source"],
     ),
     Descriptor::counter(
@@ -70,6 +83,7 @@ pub const FAMILIES: &[Descriptor] = &[
         &["reason"],
     ),
     PRIVATE_RING_RECOVERY_MISSES.descriptor,
+    VOICE_CONNECTION_DETACHES.descriptor,
     Descriptor::counter(
         "social_subscription_queue_overflow",
         "Social subscription updates refused because their queue was full.",

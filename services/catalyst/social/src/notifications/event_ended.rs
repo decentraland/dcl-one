@@ -59,10 +59,7 @@ struct Ended {
 }
 
 pub(super) async fn run_once(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
-    let mut tx = super::events::timed_transaction(pool).await?;
-    sqlx::query("SET LOCAL statement_timeout = '2s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = super::events::timed_transaction(pool, super::events::Budget::Scan).await?;
     let initialized = sqlx::query(
         "INSERT INTO social.event_ended_activation (activated_at) VALUES ($1) ON CONFLICT DO NOTHING",
     )
@@ -89,6 +86,10 @@ pub(super) async fn run_once(pool: &PgPool, now: NaiveDateTime) -> anyhow::Resul
         .bind(PAGE)
         .fetch_all(&mut *tx)
         .await?;
+    if rows.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
     for row in &rows {
         // `Event/cron.ts:176-182`
         tracing::info!(

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { ProfilePic, Tag } from '@dcl/one-ui'
+import { ProfilePic, RarityTag, Tag } from '@dcl/one-ui'
 import '@dcl/one-ui/foundations.css'
 
 // A 1x1 white picture, so a loaded picture is measured without the network.
@@ -59,5 +59,20 @@ createRoot(document.getElementById('root')!).render(
     <Tag id="tag-item" variant="item">
       Upper body
     </Tag>
+    {/* The product page's tags: the desktop ones from 768px with a fine pointer, the mobile ones otherwise. */}
+    <Tag
+      id="tag-item-responsive"
+      variant="item"
+      viewport="responsive"
+      icon={<svg viewBox="0 0 16 16" />}
+    >
+      Eyewear
+    </Tag>
+    <Tag id="tag-item-mobile" variant="item" viewport="mobile" icon={<svg viewBox="0 0 16 16" />}>
+      Eyewear
+    </Tag>
+    <span id="rarity-responsive">
+      <RarityTag rarity="epic" label="Epic" viewport="responsive" />
+    </span>
   </main>
 )

@@ -342,7 +342,7 @@ describe('when a call is sent through the relayer', () => {
       expect(sent()).toHaveLength(0)
     })
 
-    it.each([400, 403, 409, 422, 429])('should send it from the wallet after a %s, which sends nothing', async status => {
+    it.each([400, 403, 409, 422, 429])('should send it from the wallet after a %s with not_sent', async status => {
       nodeAndRelayer(REFUSAL, status)
       const { session, sent } = walletOn(80002)
       await expect(sendContractTransaction(session, transfer)).resolves.toBe(HASH)
@@ -372,19 +372,20 @@ describe('when a call is sent through the relayer', () => {
   })
 
   describe('and the relay refuses without saying nothing was sent', () => {
-    it.each([400, 409, 422])(
-      'should fail with the refusal on a %s, never sending the call a second time',
-      async status => {
-        nodeAndRelayer({ ok: false, message: 'Max limit reached', code: 'user_limit_reached' }, status)
-        const { session, sent } = walletOn(80002)
-        await expect(sendContractTransaction(session, transfer)).rejects.toMatchObject({
-          message: 'Max limit reached',
-          code: 'user_limit_reached',
-          indeterminate: true
-        })
-        expect(sent()).toHaveLength(0)
-      }
-    )
+    it.each([
+      { status: 400, code: 'user_limit_reached' },
+      { status: 409, code: 'relay_unknown' },
+      { status: 409, code: 'relay_in_flight' },
+      { status: 422, code: 'user_limit_reached' },
+      { status: 429, code: 'rate_limited' }
+    ])('should keep $status $code indeterminate without another relay or wallet send', async ({ status, code }) => {
+      const message = 'Relay response'
+      const { relayed } = nodeAndRelayer({ ok: false, code, error: code, message }, status)
+      const { session, sent } = walletOn(80002)
+      await expect(sendContractTransaction(session, transfer)).rejects.toMatchObject({ message, code, indeterminate: true })
+      expect(relayed()).toHaveLength(1)
+      expect(sent()).toHaveLength(0)
+    })
   })
 
   describe('and the relay answers a status that does not prove it sent nothing', () => {
@@ -695,13 +696,6 @@ describe('when choosing the transactions relay', () => {
   describe('and the page is served by this deployment, as on localhost or its own domain', () => {
     it("should be the transactions relay of the node behind the page's origin", () => {
       expect(relayUrl()).toBe(`${window.location.origin}/transactions-api/v1`)
-      expect(relayUrl('dcl.example')).toBe(`${window.location.origin}/transactions-api/v1`)
-    })
-  })
-
-  describe('and the page is on a Decentraland host', () => {
-    it("should be that environment's transactions relay", () => {
-      expect(relayUrl('decentraland.zone')).toBe('https://transactions-api.decentraland.zone/v1')
     })
   })
 })

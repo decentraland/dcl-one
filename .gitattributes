@@ -6,11 +6,15 @@ rendering/bevy-explorer/source/crates/scene_runner/src/test/test_assets/** -text
 # The embedded SDK6 adapter is pinned by its SHA-256.
 rendering/bevy-explorer/source/crates/scene_runner/src/sdk6_adapter/** -text -whitespace
 # The shared HUD input manifest hashes these source and asset bytes on every platform.
+library/ui/** text=auto eol=lf
+library/shop/** text=auto eol=lf
+library/catalyst-api/** text=auto eol=lf
+library/web-core/** text=auto eol=lf
 library/explorer-core/** -text
 library/ui/apps/hud/** -text
 library/vendor/rusty_enet/** -text -whitespace
 rendering/bevy-explorer/patches/** -text -whitespace
-rendering/bevy-explorer/source/vendor/basisu/** -text -whitespace
+library/vendor/basisu/** -text -whitespace
 rendering/bevy-explorer/vendor/bevy_dui/** -text -whitespace
 rendering/bevy-explorer/vendor/rpc-rust/** -text -whitespace
 
@@ -55,6 +59,7 @@ apps/sites/content/docs/**/*.psd filter=lfs diff=lfs merge=lfs -text
 apps/sites/content/docs/**/*.ai filter=lfs diff=lfs merge=lfs -text
 apps/sites/content/docs/**/*.pkr filter=lfs diff=lfs merge=lfs -text
 apps/sites/content/docs/**/*.unitypackage filter=lfs diff=lfs merge=lfs -text
+apps/sites/public/whitepaper*.pdf filter=lfs diff=lfs merge=lfs -text
 apps/sites/content/docs/**/*.pdf filter=lfs diff=lfs merge=lfs -text
 apps/sites/content/docs/**/*.zip filter=lfs diff=lfs merge=lfs -text
 apps/sites/content/docs/**/*.wasm filter=lfs diff=lfs merge=lfs -text

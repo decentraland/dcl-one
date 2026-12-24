@@ -24,7 +24,11 @@ let
       # All that the build reads under library/, beside the crates. A change to any other library
       # file keeps this derivation, so the image job does not compile the backend again. A new
       # compile-time read of another library file fails this build: add its path here.
+      # The Events avatar placeholder is the HUD's neutral portrait.
+      (library + /ui/apps/hud/assets/lobby/default-profile-thumbnail.png)
       (library + /vendor/rusty_enet)
+      # The vendored Basis Universal transcoder, which dcl-satellite-tiles links.
+      (library + /vendor/basisu)
       (library + /protocol/proto)
       (lib.fileset.fileFilter (file: file.hasExt "json") (library + /catalyst-api/openapi))
       (root + /.cargo/config.toml)
@@ -63,7 +67,7 @@ let
       patchedSource.vendoredCrates craneLib.craneUtils fetched fetched.src crates;
   };
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
-  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });
+  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   # `workspace`: what message-router.nix builds its member of this workspace from.
@@ -71,5 +75,8 @@ in craneLib.buildPackage (common // {
     inherit cargoArtifacts cargoVendorDir vendorGit;
     workspace = { inherit (common) src version cargoToml cargoLock postUnpack; };
   };
+  postInstall = ''
+    install -Dm444 ${src}/services/catalyst/comms/assets/fonts/OFL.txt "$out/share/licenses/catalyst/NotoSans-OFL.txt"
+  '';
   meta.mainProgram = "catalyst";
 })
