@@ -10,7 +10,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     sets::SceneSets,
-    structs::{SceneGlobalLight, TimeOfDay},
+    structs::{IsolatedView, SceneGlobalLight, TimeOfDay},
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -36,7 +36,8 @@ pub struct SceneEnvironmentPlugin;
 
 impl Plugin for SceneEnvironmentPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SceneEnvironment>();
+        app.init_resource::<SceneEnvironment>()
+            .init_resource::<IsolatedView>();
         app.add_crdt_lww_component::<PbSkybox, Skybox>(
             SceneComponentId::SKYBOX,
             ComponentPosition::RootOnly,
@@ -218,6 +219,7 @@ fn update_environment(
     time: Res<TimeOfDay>,
     images: Res<Assets<Image>>,
     server: Res<AssetServer>,
+    isolated: Res<IsolatedView>,
     mut state: ResMut<SceneEnvironment>,
 ) {
     let mut next = SceneEnvironment {
@@ -226,6 +228,11 @@ fn update_environment(
         texture_state: "unset",
         ..default()
     };
+    // no scene changes the light of an isolated view
+    if isolated.0 {
+        state.set_if_neq(next);
+        return;
+    }
     let day_fraction = time.elapsed_secs().rem_euclid(86400.0) / 86400.0;
     let sample = |ramp: &Option<ColorRamp>| ramp.as_ref().map(|ramp| ramp.sample(day_fraction));
 
@@ -679,6 +686,48 @@ mod tests {
             .abs_diff_eq(Vec3::X * preset.max_element() * 4.0, 1e-5));
     }
 
+    /// The light of an isolated view is the same at any hour, comes and goes within a frame and
+    /// has no fog; the world's light is what it was afterwards.
+    #[test]
+    fn an_isolated_view_is_lit_the_same_at_any_hour() {
+        let mut app = light_app();
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), DistanceFog::default()))
+            .id();
+        let world_light = app.world().resource::<SceneGlobalLight>().clone();
+        let see = |app: &mut App, hour: f32, isolated: bool| {
+            app.world_mut().resource_mut::<TimeOfDay>().time = hour * 3600.0;
+            *app.world_mut().resource_mut::<SceneGlobalLight>() = SceneGlobalLight {
+                isolated,
+                dir_illuminance: if isolated { 500.0 } else { 1000.0 },
+                ..world_light.clone()
+            };
+            app.update();
+            let fog = app.world().get::<DistanceFog>(camera).unwrap();
+            let FogFalloff::Exponential { density } = fog.falloff else {
+                panic!("{:?}", fog.falloff);
+            };
+            let ambient = app.world().resource::<AmbientLight>();
+            (
+                sky(app).phase,
+                density,
+                ambient.color.to_linear(),
+                ambient.brightness,
+            )
+        };
+        for _ in 0..3 {
+            see(&mut app, 21.0, false);
+        }
+        let night = see(&mut app, 21.0, false);
+        let alone = see(&mut app, 21.0, true);
+        assert_ne!(alone.0, night.0);
+        assert!(night.1 > 0.0);
+        assert_eq!(alone.1, 0.0);
+        assert_eq!(see(&mut app, 12.0, true), alone);
+        assert_eq!(see(&mut app, 21.0, false), night);
+    }
+
     #[test]
     fn scene_bands_clear_when_the_component_goes() {
         use common::structs::{OutOfWorld, PrimaryPlayerRes};
@@ -691,6 +740,7 @@ mod tests {
             .init_resource::<ScenePointers>()
             .init_resource::<LiveScenes>()
             .init_resource::<PortableScenes>()
+            .init_resource::<IsolatedView>()
             .add_systems(Update, update_environment.before(crate::apply_global_light));
         // a player out of the world is in the super-user portables
         let scene = app
@@ -738,7 +788,15 @@ mod tests {
             .id();
         world.insert_resource(PrimaryPlayerRes(player));
         app.update();
-        assert_eq!(sky(&app).scene_zenith, Vec4::new(3.0, 0.0, 0.0, 1.0));
+        let shown = Vec4::new(3.0, 0.0, 0.0, 1.0);
+        assert_eq!(sky(&app).scene_zenith, shown);
+        // an entity shown alone is not lit by the scene's sky
+        app.world_mut().resource_mut::<IsolatedView>().0 = true;
+        app.update();
+        assert_eq!(sky(&app).scene_zenith, Vec4::ZERO);
+        app.world_mut().resource_mut::<IsolatedView>().0 = false;
+        app.update();
+        assert_eq!(sky(&app).scene_zenith, shown);
         app.world_mut().entity_mut(scene).remove::<Skybox>();
         app.update();
         assert_eq!(sky(&app).scene_zenith, Vec4::ZERO);

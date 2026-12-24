@@ -17,8 +17,8 @@ use common::{
         LIGHT_INTENSITY_BY_TIME, LIGHT_UNIT_LUX,
     },
     structs::{
-        AppConfig, PrimaryUser, SceneGlobalLight, TimeOfDay, PRIMARY_AVATAR_LIGHT_LAYER,
-        SPOT_SHADOW_MAX_DISTANCE,
+        AppConfig, IsolatedView, PrimaryUser, SceneGlobalLight, TimeOfDay, ISOLATED_LIGHT_HOUR,
+        ISOLATED_RENDERLAYER, PRIMARY_AVATAR_LIGHT_LAYER, SPOT_SHADOW_MAX_DISTANCE,
     },
     util::TryPushChildrenEx,
 };
@@ -96,7 +96,7 @@ impl Plugin for LightsPlugin {
             SceneComponentId::SUN,
             ComponentPosition::RootOnly,
         );
-        app.add_systems(
+        app.init_resource::<IsolatedView>().add_systems(
             Update,
             (
                 update_directional_light,
@@ -519,9 +519,14 @@ pub fn update_directional_light(
     containing_scene: ContainingScene,
     player: Query<Entity, With<PrimaryUser>>,
     time: Res<TimeOfDay>,
+    isolated: Res<IsolatedView>,
 ) {
     // the colour from the ramp at the phase, the direction and intensity from the time
-    let hours = time.elapsed_secs() / 3600.0;
+    let hours = if isolated.0 {
+        ISOLATED_LIGHT_HOUR
+    } else {
+        time.elapsed_secs() / 3600.0
+    };
     let sun_direction = sun_direction(hours);
     let (dir_direction, dir_illuminance) = directional_light(hours);
     let dir = sample_ramp(&DIRECTIONAL_COLOR_RAMP, time_to_phase(day_fraction(hours)));
@@ -539,9 +544,16 @@ pub fn update_directional_light(
         sun_direction,
         ambient_color: Color::WHITE,
         ambient_brightness: 1.0,
-        sun_hidden: false,
+        sun_hidden: isolated.0,
         layers: RenderLayers::default(),
+        isolated: isolated.0,
     };
+
+    if isolated.0 {
+        // the texture cameras keep the sun of layer 0
+        global_light.layers = global_light.layers.union(&ISOLATED_RENDERLAYER);
+        return;
+    }
 
     let Ok(player) = player.single() else {
         return;
@@ -822,6 +834,7 @@ fn manage_shadow_casters(
         &LightEntity,
         &ChildOf,
         Has<SpotLight>,
+        Option<&RenderLayers>,
     )>,
     mut write_lights: Query<(
         Option<&mut PointLight>,
@@ -833,6 +846,7 @@ fn manage_shadow_casters(
     containing_scene: ContainingScene,
     config: Res<AppConfig>,
     switches: Res<LightSwitches>,
+    isolated: Res<IsolatedView>,
     mut lights: Local<Vec<(Entity, bool, FloatOrd, bool, LightKind, f32)>>,
 ) {
     let (player, player_gt) = player.into_inner();
@@ -844,8 +858,12 @@ fn manage_shadow_casters(
     lights.extend(
         read_lights
             .iter()
-            .map(|(entity, gt, light, parent, is_spot)| {
+            .map(|(entity, gt, light, parent, is_spot, layers)| {
+                // a lamp out of an isolated view takes no place among the lit ones
+                let in_view = !isolated.0
+                    || layers.is_some_and(|layers| layers.intersects(&ISOLATED_RENDERLAYER));
                 let enabled = light.enabled
+                    && in_view
                     && parent_visibility
                         .get(parent.parent())
                         .is_ok_and(|pv| pv.get());

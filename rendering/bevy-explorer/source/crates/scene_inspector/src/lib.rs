@@ -9,6 +9,7 @@ mod active_scene;
 mod asset_commands;
 mod capture;
 mod editor_instances;
+mod editor_isolate;
 mod editor_mesh;
 mod editor_wire;
 mod manual_registry;
@@ -48,6 +49,7 @@ impl Plugin for SceneInspectorPlugin {
         app.add_plugins(editor_mesh::EditorMeshPlugin);
         app.add_plugins(editor_instances::EditorInstancesPlugin);
         app.add_plugins(model_ready::ModelReadyPlugin);
+        app.add_plugins(editor_isolate::EditorIsolatePlugin);
 
         // after the scene loop so replies are handled the frame they arrive, and before pruning
         // so a reply that raced a scene breaking is still delivered

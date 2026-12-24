@@ -217,7 +217,7 @@ type Template = Arc<Vec<Part>>;
 
 /// A set, on its root entity, which is a child of its scene's root.
 #[derive(Component)]
-struct InstanceSet {
+pub(crate) struct InstanceSet {
     id: String,
     path: String,
     gltf: Handle<Gltf>,

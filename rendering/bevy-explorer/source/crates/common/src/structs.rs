@@ -2803,6 +2803,17 @@ pub const PRIMARY_AVATAR_LIGHT_LAYER: RenderLayers =
 pub const PROFILE_UI_RENDERLAYER: RenderLayers = RenderLayers::layer(3);
 // layer for ground
 pub const GROUND_RENDERLAYER: RenderLayers = RenderLayers::layer(4);
+// layer for the one entity the editor shows alone (`IsolatedView`); 5 bakes imposters
+pub const ISOLATED_RENDERLAYER: RenderLayers = RenderLayers::layer(6);
+
+/// The editor shows one entity of a scene alone (`/editor_isolate`, scene_inspector): the main
+/// camera draws `ISOLATED_RENDERLAYER` only, by a light that no scene and no clock changes.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
+pub struct IsolatedView(pub bool);
+
+/// The hour whose sun and sky light an isolated view: high enough for no long shadow, low enough
+/// for a box to have a dark side.
+pub const ISOLATED_LIGHT_HOUR: f32 = 10.0;
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
 pub enum SceneImposterBake {
@@ -3234,6 +3245,20 @@ pub struct SceneGlobalLight {
     /// a scene hid the sun and moon discs (not their light)
     pub sun_hidden: bool,
     pub layers: RenderLayers,
+    /// the light of an `IsolatedView`: it follows neither scene nor clock, comes and goes at
+    /// once, and draws no fog
+    pub isolated: bool,
+}
+
+impl SceneGlobalLight {
+    /// The hour the sky and the ambient light show, at the world's `time`.
+    pub fn hour(&self, time: &TimeOfDay) -> f32 {
+        if self.isolated {
+            ISOLATED_LIGHT_HOUR
+        } else {
+            time.elapsed_secs() / 3600.0
+        }
+    }
 }
 
 /// The time the sky shows and who sets it. Sent whole to every scene, which reads it with

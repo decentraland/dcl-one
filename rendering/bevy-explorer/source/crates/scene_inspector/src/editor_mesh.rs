@@ -149,7 +149,7 @@ impl Stored {
 
 /// The root of an editor mesh: its id and what its parts keep.
 #[derive(Component)]
-struct EditorMeshRoot {
+pub(crate) struct EditorMeshRoot {
     id: String,
     stored: Stored,
 }

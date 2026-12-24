@@ -19,7 +19,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     sets::PostUpdateSets,
-    structs::{scaled_bloom, CameraLook, CameraOverride, PrimaryCamera},
+    structs::{scaled_bloom, CameraLook, CameraOverride, IsolatedView, PrimaryCamera},
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -39,7 +39,8 @@ pub struct PostProcessingPlugin;
 
 impl Plugin for PostProcessingPlugin {
     fn build(&self, app: &mut App) {
-        app.register_required_components::<PrimaryCamera, PrimaryBlend>()
+        app.init_resource::<IsolatedView>()
+            .register_required_components::<PrimaryCamera, PrimaryBlend>()
             .add_systems(
                 PostUpdate,
                 (show_primary, show_other_cameras).in_set(PostUpdateSets::PostProcessing),
@@ -447,6 +448,7 @@ fn show_primary(
     changed_settings: Query<(), Changed<PostProcessing>>,
     mut removed_settings: RemovedComponents<PostProcessing>,
     contexts: Query<&RendererSceneContext>,
+    isolated: Res<IsolatedView>,
     settings: Query<&PostProcessing>,
     virtual_cameras: Query<(), With<VirtualCamera>>,
     mut camera: Query<(
@@ -481,7 +483,11 @@ fn show_primary(
             on_camera(scene).is_some()
         })
         .unwrap_or(state.scene);
-    let base_settings = scene.and_then(on_camera).unwrap_or_default();
+    // no scene's look on an isolated view
+    let base_settings = scene
+        .filter(|_| !isolated.0)
+        .and_then(on_camera)
+        .unwrap_or_default();
 
     // a virtual camera's own settings, while the camera's last move went to it
     let camera_move = primary.last_move.as_ref();
@@ -926,6 +932,7 @@ mod app_tests {
                 .insert_resource(pointers)
                 .init_resource::<LiveScenes>()
                 .init_resource::<PortableScenes>()
+                .init_resource::<IsolatedView>()
                 .register_required_components::<PrimaryCamera, PrimaryBlend>()
                 .add_systems(PostUpdate, (show_primary, show_other_cameras));
             let player = app.world_mut().spawn(GlobalTransform::default()).id();
@@ -1066,6 +1073,19 @@ mod app_tests {
                 .get_mut::<PrimaryCamera>(self.camera)
                 .unwrap()
                 .last_move = Some(CameraMove { to, time, started });
+        }
+    }
+
+    #[test]
+    fn an_isolated_view_has_no_scenes_look() {
+        let mut test = Test::new();
+        test.scene_on(IVec2::ZERO, Some(exposure(1.0)));
+        test.stand_on(IVec2::ZERO);
+        test.step(SETTLE);
+        for (isolated, shown) in [(true, 0.0), (false, 1.0)] {
+            test.app.world_mut().resource_mut::<IsolatedView>().0 = isolated;
+            test.step(1);
+            assert_eq!(test.exposure(), shown);
         }
     }
 
