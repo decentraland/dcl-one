@@ -8429,6 +8429,16 @@ handful of campaigns a year, one active at a time.
   primary key and serves the bytes immutable. Rows grow by the operator's
   uploads only (tens a season).
 
+A save, a delete and a replacement of a campaign's items or a tag's
+collections each add one `ops.admin_audit` row (domain `market`, actions
+`campaign.save`, `campaign.delete`, `campaign.items` and
+`campaign.collections`) in the write's own transaction. Its `detail` keeps
+what the write replaced under `previous`: the stored row (null for a new
+campaign), the items or the collections; a delete also keeps the campaign's
+`items`. The row of a save holds at most one stored campaign (under 64 KiB)
+and there are tens a season. The target is the campaign's id, or the tag for
+its collections.
+
 ## Shop broadcast control and pack admission
 
 The operator's broadcast admission control is one `shop.relayer_control` row,
