@@ -16,6 +16,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* The tabs' height, which a title standing alone keeps: the sort is centred on it. */
+  min-height: 64px;
 }
 
 .panel {
@@ -36,6 +38,10 @@
 
 .sort {
   width: 100%;
+}
+
+.offerAction {
+  align-self: center;
 }
 
 /* table-header-cell: label/xs-caps in text/secondary, over the rows' columns. */
@@ -59,7 +65,15 @@
 
 .header[data-chevron],
 .row[data-kind="owner"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  /* The issue number sits by the chevron, centred under its title. The chevron's own width, not `auto`: the header has
+     none, and its columns would sit elsewhere than the rows'. */
+  grid-template-columns: minmax(0, 1fr) 160px 32px;
+}
+
+.header[data-chevron] > :nth-child(2),
+.row[data-kind="owner"] > .desktopOnly {
+  justify-content: center;
+  text-align: center;
 }
 
 .header:not([data-action], [data-chevron], [data-sales]),
@@ -174,7 +188,7 @@
   min-height: 0;
 }
 
-.salesTitle {
+.title {
   margin: 0;
   font-size: var(--dcl-font-size-heading-4, 20px);
   font-weight: 600;
@@ -260,6 +274,10 @@
     margin-inline: calc(-50vw + 50%);
     padding: var(--dcl-space-16);
     border-radius: 0;
+  }
+
+  .topBar {
+    min-height: 0;
   }
 
   .sortSlot {

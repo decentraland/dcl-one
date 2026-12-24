@@ -3,9 +3,10 @@
 //! ONE pool) for `/v1/nfts`. `isOnRent` with a LAND category narrows the
 //! page to the assets of the newest 1000 listings in `rentalStatus`
 //! (default `open`), and a page's parcels and estates carry their listing
-//! (`rental`, `nft.openRentalId`). `tenant` and `rentalDays` were parsed and
-//! never applied by the old query builder; they still are not. A listing
-//! without periods is not a listing (the old inner join on the aggregate).
+//! (`rental`, `nft.openRentalId`). `tenant` and `rentalDays` narrow those
+//! listings ([`Narrowing`]) and, as upstream, do nothing without `isOnRent`.
+//! A listing without periods is not a listing (the old inner join on the
+//! aggregate).
 
 #[cfg(test)]
 use sqlx::PgPool;
@@ -206,25 +207,46 @@ pub(super) async fn account_open_listings(
     Ok(rows.iter().map(row_to_listing).collect())
 }
 
-/// The newest [`NEWEST_LISTINGS`] listings in these statuses.
+/// What an `isOnRent` page asks of a listing besides its status.
+#[derive(Debug, Default)]
+pub struct Narrowing<'a> {
+    /// The wallet that rented it.
+    pub tenant: Option<&'a str>,
+    /// The assets `tenant` rents now (`rentals::active`): its `executed`
+    /// listings count only there, since one stays `executed` until a claim.
+    pub rented_now: &'a [String],
+    /// Days one of its periods must take; any of them, or empty for all.
+    pub days: &'a [i64],
+}
+
+/// The newest [`NEWEST_LISTINGS`] listings in these statuses, oldest first
+/// so a later listing of the same asset wins.
 pub async fn newest_listings<'e>(
     conn: impl sqlx::PgExecutor<'e>,
     chain_id: i64,
     statuses: &[String],
+    narrowing: &Narrowing<'_>,
 ) -> Result<Vec<RentalListing>, sqlx::Error> {
     if statuses.is_empty() {
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{LISTING} {SOURCES} AND r.chain_id=$3 AND signatures.offer_status(r.status,r.expiration) = ANY($1::signatures.rental_status[]) ORDER BY r.created_at DESC, r.id LIMIT $2"
+        "{LISTING} {SOURCES} AND r.chain_id=$3 AND signatures.offer_status(r.status,r.expiration) = ANY($1::signatures.rental_status[]) \
+         AND ($4::text IS NULL OR (l.tenant=$4 AND (r.status <> 'executed' OR a.nft_id = ANY($5)))) \
+         AND (cardinality($6::bigint[]) = 0 OR EXISTS (SELECT 1 FROM signatures.rental_periods p \
+              JOIN unnest($6::bigint[]) d ON d BETWEEN p.min_days AND p.max_days WHERE p.rental_id = r.id)) \
+         ORDER BY r.created_at DESC, r.id LIMIT $2"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(statuses)
         .bind(NEWEST_LISTINGS)
         .bind(chain_id)
+        .bind(narrowing.tenant)
+        .bind(narrowing.rented_now)
+        .bind(narrowing.days)
         .fetch_all(conn)
         .await?;
-    Ok(rows.iter().map(row_to_listing).collect())
+    Ok(rows.iter().rev().map(row_to_listing).collect())
 }
 
 #[cfg(test)]
@@ -337,7 +359,8 @@ mod tests {
             [executed.as_str(), open.as_str()],
             "oldest first, the period-less one left out"
         );
-        let newest = newest_listings(&pool, 1, &statuses(&["executed".into()]))
+        let everyone = Narrowing::default();
+        let newest = newest_listings(&pool, 1, &statuses(&["executed".into()]), &everyone)
             .await
             .unwrap();
         assert!(
@@ -345,7 +368,7 @@ mod tests {
                 && !newest.iter().any(|l| l.id == open || l.id == bare)
         );
         assert!(
-            newest_listings(&pool, 1, &statuses(&["bogus".into()]))
+            newest_listings(&pool, 1, &statuses(&["bogus".into()]), &everyone)
                 .await
                 .unwrap()
                 .is_empty()

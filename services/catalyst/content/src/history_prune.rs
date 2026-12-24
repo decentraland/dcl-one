@@ -15,7 +15,9 @@
 //! batched form, `deployed_entity_ids`), a read of the same table, so a pruned
 //! entity a peer offers again is fetched once more and lands as a superseded row:
 //! the pointer succession in `sync_deployer::flush_batch` never moves a
-//! pointer back to an older entity, and the next pass prunes the row again.
+//! pointer back to an older entity it has a newer row for, and the next pass
+//! prunes the row again. On a parcel no scene serves, the newest superseded
+//! scene stays, since its row is what keeps an older scene off that parcel.
 //! A peer's snapshots list only its active entities and the pointer-changes
 //! feed resumes from the last durable cursor, so the grace period (hours)
 //! covers what a restart can replay (minutes); the cost of a re-offer is a
@@ -24,7 +26,7 @@
 //! Pruning is the operator's choice (`CONTENT_HISTORY_PRUNE_ENABLED`),
 //! independent of `CONTENT_WRITES_ENABLED`. Local scenes and the rows they
 //! superseded always stay; every other superseded version, local or peer,
-//! goes. Peers only need the active entity, and only scenes can be unpublished.
+//! goes, except the newest scene of an empty parcel. Peers only need the active entity, and only scenes can be unpublished.
 //!
 //! Superseded at: a row has no such column; it is the later of the row's own
 //! `local_timestamp` (a late replay lands already superseded) and its
@@ -155,7 +157,9 @@ pub struct PruneReport {
 }
 
 /// The candidates of one batch: not the active entity of any pointer, not
-/// this node's own scene nor superseded by one, and out of `active_pointers` for longer than the grace;
+/// this node's own scene nor superseded by one, not a superseded scene with an empty parcel
+/// its deleter leaves uncovered (a deleter with none of its own covers nothing: it can go
+/// first), and out of `active_pointers` for longer than the grace;
 /// keyset-paged on id inside one `ID_WINDOW`, rows a concurrent flush holds
 /// are left for the next pass. `$1` last id seen, `$2` grace in seconds,
 /// `$3` batch, `$4` the window's last id.
@@ -166,7 +170,10 @@ const SELECT_CANDIDATES_SQL: &str = "SELECT d.id, d.entity_id \
        AND NOT EXISTS (SELECT 1 FROM content.active_pointers ap WHERE ap.entity_id = d.entity_id) \
        AND (d.entity_type <> 'scene' \
             OR (NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = d.entity_id) \
-                AND NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = newer.entity_id))) \
+                AND NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = newer.entity_id) \
+                AND (d.deleter_deployment IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(d.entity_pointers) p \
+                    WHERE NOT EXISTS (SELECT 1 FROM content.active_pointers ap WHERE ap.pointer = p) \
+                      AND (newer.deleter_deployment IS NOT NULL AND p = ANY(newer.entity_pointers)) IS NOT TRUE)))) \
        AND GREATEST(d.local_timestamp, COALESCE(newer.local_timestamp, d.local_timestamp)) \
            < timezone('UTC', now()) - ($2::bigint * interval '1 second') \
      ORDER BY d.id \
@@ -856,6 +863,147 @@ mod tests {
         .execute(&admin)
         .await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Scenes land as sync lands them, over a database of their own.
+    struct Scenes {
+        pool: PgPool,
+        admin: PgPool,
+        name: String,
+        dir: std::path::PathBuf,
+        storage: Storage,
+        deployer: crate::sync_deployer::LiveSyncDeployer,
+    }
+
+    impl Scenes {
+        async fn new() -> Option<Self> {
+            use crate::sync_deployer::{LiveSyncDeployer, SyncValidation};
+
+            let (pool, admin, name) = own_database().await?;
+            let dir = std::env::temp_dir().join(format!(
+                "catalyst-history-prune-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            Some(Self {
+                storage: Storage::from_config(&dir).await.unwrap(),
+                deployer: LiveSyncDeployer::without_store(
+                    pool.clone(),
+                    1,
+                    SyncValidation::AuthChainOnly,
+                ),
+                pool,
+                admin,
+                name,
+                dir,
+            })
+        }
+
+        async fn deploy(&self, id: &str, pointers: &[&str], timestamp: i64) {
+            let raw = serde_json::json!({
+                "type": "scene", "pointers": pointers, "timestamp": timestamp, "metadata": {}
+            });
+            let chain = crate::sync_test_support::signed_chain(id).await;
+            let context = crate::sync_types::DeploymentContext::Synced;
+            self.deployer
+                .deploy_entity(raw.to_string().as_bytes(), id, &chain, context, None, None)
+                .await
+                .unwrap();
+            self.deployer.flush().await.unwrap();
+        }
+
+        /// The active scenes, as `pointer=id`.
+        async fn serving(&self) -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT pointer || '=' || entity_id FROM content.active_pointers ORDER BY pointer",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+        }
+
+        /// One pass without a grace period; the ids still stored after it.
+        async fn prune(&self) -> Vec<String> {
+            run_once(&self.pool, &self.storage, &options(Duration::ZERO, 10))
+                .await
+                .unwrap();
+            sqlx::query_scalar("SELECT entity_id FROM content.deployments ORDER BY entity_id")
+                .fetch_all(&self.pool)
+                .await
+                .unwrap()
+        }
+
+        async fn drop_database(self) {
+            self.pool.close().await;
+            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE \"{}\" WITH (FORCE)",
+                self.name
+            )))
+            .execute(&self.admin)
+            .await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A scene replaced by one that leaves some of its parcels stays while one of them is empty:
+    /// it keeps an older scene, offered later, from taking that parcel, also once the row
+    /// of the scene that replaced it is pruned.
+    #[tokio::test]
+    async fn a_replaced_scene_stays_until_another_serves_each_of_its_parcels() {
+        let Some(node) = Scenes::new().await else {
+            return;
+        };
+        node.deploy("wide", &["0,0", "1,0"], 2).await;
+        node.deploy("narrow", &["1,0"], 3).await;
+        let kept = node.prune().await;
+        node.deploy("older", &["0,0"], 1).await;
+        assert_eq!(node.serving().await, ["1,0=narrow"]);
+        assert_eq!(kept, ["narrow", "wide"]);
+
+        node.deploy("later", &["1,0"], 4).await;
+        assert_eq!(node.prune().await, ["later", "wide"]);
+        node.deploy("oldest", &["0,0"], 0).await;
+        assert_eq!(node.serving().await, ["1,0=later"]);
+
+        node.deploy("next", &["0,0"], 5).await;
+        assert_eq!(node.prune().await, ["later", "next"]);
+        assert_eq!(node.serving().await, ["0,0=next", "1,0=later"]);
+        node.drop_database().await;
+    }
+
+    /// Of the versions of a scene that left a parcel, the newest is enough to keep it empty.
+    #[tokio::test]
+    async fn only_the_newest_replaced_scene_of_an_empty_parcel_stays() {
+        let Some(node) = Scenes::new().await else {
+            return;
+        };
+        for (id, timestamp) in [("first", 1), ("second", 2), ("third", 3)] {
+            node.deploy(id, &["0,0", "1,0"], timestamp).await;
+        }
+        node.deploy("moved", &["1,0"], 4).await;
+        assert_eq!(node.prune().await, ["moved", "third"]);
+        node.deploy("older", &["0,0"], 0).await;
+        assert_eq!(node.serving().await, ["1,0=moved"]);
+        node.drop_database().await;
+    }
+
+    /// A row without a deleter goes once no pointer names it, so it does not stand in for the
+    /// one it replaced.
+    #[tokio::test]
+    async fn a_scene_replaced_by_one_no_pointer_names_stays() {
+        let Some(node) = Scenes::new().await else {
+            return;
+        };
+        node.deploy("first", &["0,0"], 1).await;
+        node.deploy("second", &["0,0"], 2).await;
+        sqlx::query("DELETE FROM content.active_pointers")
+            .execute(&node.pool)
+            .await
+            .unwrap();
+        assert_eq!(node.prune().await, ["first"]);
+        node.deploy("older", &["0,0"], 0).await;
+        assert_eq!(node.serving().await, Vec::<String>::new());
+        assert_eq!(node.prune().await, ["first"]);
+        node.drop_database().await;
     }
 
     /// A local profile carries no provenance: a local profile superseded by a

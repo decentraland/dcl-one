@@ -286,10 +286,12 @@ function editorMetadata(metadata: Record<string, unknown>): boolean {
   return folded.signer === 'dcl:editor' || (typeof folded.intent === 'string' && folded.intent.startsWith('dcl:editor:'))
 }
 
-/** The console line that puts the clock back, from the engine's reply to a bare `/time`. */
+/** The console line that puts the clock back, from the engine's reply to a bare `/time`: a running
+ *  clock on the day cycle, as the Auto switch does, a stopped one at its hour. */
 function clockRestore(reply: string): string | null {
   const clock = /speed (\S+) \(elapsed: ([\d.]+)\)/.exec(reply)
-  return clock == null ? null : `/time ${Number(clock[2]) / 3600} ${clock[1]}`
+  if (clock == null) return null
+  return Number(clock[1]) === 0 ? `/time ${Number(clock[2]) / 3600} 0` : '/time --day-cycle'
 }
 
 function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps, flag: string | boolean): void {

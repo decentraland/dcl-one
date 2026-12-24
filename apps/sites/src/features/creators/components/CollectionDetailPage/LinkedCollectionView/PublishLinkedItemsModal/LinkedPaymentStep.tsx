@@ -183,8 +183,8 @@ export function LinkedPaymentStep({
                 <h4 className={styles.lead}>{t('publish_collection_modal.payment_step.payment_method')}</h4>
                 <PaymentMethodCard
                   method="mana"
-                  price={formatMana(fee.manaWei)}
-                  balance={formatMana(balance)}
+                  price={formatMana(fee.manaWei, intl.locale)}
+                  balance={formatMana(balance, intl.locale)}
                   hasEnough={hasEnough}
                   getMoreUrl={siteUrl('/account')}
                   selected

@@ -1174,6 +1174,14 @@ pub const BACKFILL_WITHDRAWALS: dcl_metrics::CounterFamily<1> = dcl_metrics::Cou
     Some(dcl_metrics::Unit::Count),
     &["network"],
 );
+/// Walks dispatched, once per projection: `shared` with a companion, or why
+/// the projection walked alone (`chain_jobs::alone_because`).
+pub(crate) const WALKS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_walks_total",
+    "Projection walks by indexer, network and outcome (shared, or the reason it walked alone).",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "outcome"],
+);
 const COMMITTED_BLOCKS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
     "catalyst_index_committed_blocks_total",
     "Forward blocks committed by a projection, including replayed ranges.",
@@ -1226,6 +1234,7 @@ const PUBLISH_LAG: dcl_metrics::HistogramFamily<2> = dcl_metrics::HistogramFamil
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     FOLD_HOLDS.descriptor,
     BACKFILL_WITHDRAWALS.descriptor,
+    WALKS.descriptor,
     COMMITTED_BLOCKS.descriptor,
     COMMITTED_LOGS.descriptor,
     COMMITTED_ROWS.descriptor,
@@ -1398,22 +1407,23 @@ async fn wake_publication(pool: &PgPool, owner: &Owner) {
     }
 }
 
-// The grid reads Ethereum only. Other consumers still need the ordinary
-// publication signals on empty ranges. Rewinds and rebuilds commit and
-// end a pass before publication, so signal those separately too.
-fn map_changed(indexer: &str, net: ChainNet, out: &PassOutcome) -> bool {
+// The grid reads the served Ethereum chain (`ethereum_chain`) only, and each
+// Ethereum chain has a rentals index of its own. Other consumers still need
+// the ordinary publication signals on empty ranges. Rewinds and rebuilds
+// commit and end a pass before publication, so signal those separately too.
+fn map_changed(indexer: &str, net: ChainNet, ethereum_chain: i64, out: &PassOutcome) -> bool {
+    let rentals = crate::rentals::index::RentalsChain::from_id(ethereum_chain);
     net == ChainNet::Ethereum
-        && matches!(
-            indexer,
-            INDEXER_NFT | INDEXER_TRADE_EVENTS | crate::rentals::index::INDEXER_RENTALS
-        )
+        && (matches!(indexer, INDEXER_NFT | INDEXER_TRADE_EVENTS)
+            || rentals.is_some_and(|chain| chain.indexer() == indexer))
         && (out.rebuilt
             || out.reorg_rewound_to.is_some()
             || (out.published && out.rows_written > 0))
 }
 
 fn hint_map_change(pool: &PgPool, owner: &Owner, out: &PassOutcome) {
-    if map_changed(owner.indexer, owner.net, out) {
+    let (ethereum, _) = super::catalog::served_chains();
+    if map_changed(owner.indexer, owner.net, ethereum, out) {
         crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
     }
 }
@@ -3445,26 +3455,44 @@ mod tests {
             ChainNet::{Ethereum, Matic},
             INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS, PassOutcome, map_changed,
         };
-        use crate::rentals::index::INDEXER_RENTALS;
-        for index in [INDEXER_NFT, INDEXER_TRADE_EVENTS, INDEXER_RENTALS] {
+        use crate::rentals::index::{INDEXER_RENTALS, INDEXER_RENTALS_SEPOLIA};
+        let mainnet = Ethereum.chain_id();
+        let sepolia = Ethereum.testnet_chain_id();
+        for (index, chain) in [
+            (INDEXER_NFT, mainnet),
+            (INDEXER_TRADE_EVENTS, mainnet),
+            (INDEXER_RENTALS, mainnet),
+            (INDEXER_NFT, sepolia),
+            (INDEXER_TRADE_EVENTS, sepolia),
+            (INDEXER_RENTALS_SEPOLIA, sepolia),
+        ] {
             let mut out = PassOutcome {
                 published: true,
                 ..Default::default()
             };
-            assert!(!map_changed(index, Ethereum, &out), "head renewal");
+            assert!(!map_changed(index, Ethereum, chain, &out), "head renewal");
             out.rows_written = 1;
-            assert!(map_changed(index, Ethereum, &out));
-            assert!(!map_changed(index, Matic, &out));
-            assert!(!map_changed(INDEXER_SALES, Ethereum, &out));
+            assert!(map_changed(index, Ethereum, chain, &out));
+            assert!(!map_changed(index, Matic, chain, &out));
+            assert!(!map_changed(INDEXER_SALES, Ethereum, chain, &out));
+            for (rentals, other) in [
+                (INDEXER_RENTALS, sepolia),
+                (INDEXER_RENTALS_SEPOLIA, mainnet),
+            ] {
+                assert!(
+                    !map_changed(rentals, Ethereum, other, &out),
+                    "a chain this node does not serve"
+                );
+            }
             out.published = false;
-            assert!(!map_changed(index, Ethereum, &out));
+            assert!(!map_changed(index, Ethereum, chain, &out));
             out.rows_written = 0;
             out.reorg_rewound_to = Some(0);
-            assert!(map_changed(index, Ethereum, &out));
-            assert!(!map_changed(index, Matic, &out));
+            assert!(map_changed(index, Ethereum, chain, &out));
+            assert!(!map_changed(index, Matic, chain, &out));
             out.reorg_rewound_to = None;
             out.rebuilt = true;
-            assert!(map_changed(index, Ethereum, &out));
+            assert!(map_changed(index, Ethereum, chain, &out));
         }
     }
 

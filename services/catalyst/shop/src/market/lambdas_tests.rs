@@ -1875,6 +1875,90 @@ async fn filtered_emote_links_resume_in_urn_order_while_ethereum_rebuilds() {
     db.drop().await;
 }
 
+/// A client that follows `next` reaches every item, also past items no
+/// deployed entity describes.
+#[tokio::test]
+async fn catalogue_pages_continue_past_items_without_a_definition() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    let collection = format!("urn:decentraland:matic:collections-v2:{COFFEE}");
+    for (item, like) in [("0", "1"), ("10", "2"), ("11", "2")] {
+        sqlx::query(
+            "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, \
+             available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
+             SELECT network, contract_address, $1::numeric, chain_id, item_type, $2, creator, rarity, total_supply, max_supply, \
+             available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at FROM shop.items WHERE urn=$3",
+        )
+        .bind(item)
+        .bind(format!("{collection}:{item}"))
+        .bind(format!("{collection}:{like}"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests(),
+    ));
+    let base = "urn:decentraland:off-chain:base-avatars";
+    let both = format!("collectionId={base}&collectionId={collection}");
+    for (kind, query, expected) in [
+        (
+            "wearables",
+            format!("collectionId={collection}&limit=1"),
+            vec![format!("{collection}:1")],
+        ),
+        (
+            "wearables",
+            format!("{both}&limit=2"),
+            vec![
+                format!("{base}:BaseFemale"),
+                format!("{base}:eyes_00"),
+                format!("{collection}:1"),
+            ],
+        ),
+        (
+            "wearables",
+            format!("{both}&limit=3"),
+            vec![
+                format!("{base}:BaseFemale"),
+                format!("{base}:eyes_00"),
+                format!("{collection}:1"),
+            ],
+        ),
+        (
+            "emotes",
+            format!("collectionId={collection}&limit=1"),
+            vec![format!("{collection}:2")],
+        ),
+        (
+            "emotes",
+            format!("collectionId={collection}&limit=2"),
+            vec![format!("{collection}:2")],
+        ),
+    ] {
+        let mut uri = format!("/lambdas/collections/{kind}?{query}");
+        let mut ids = Vec::new();
+        for page in 0.. {
+            assert!(page < 8, "{uri}: the pages do not end");
+            let (status, body) = get(&state, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            let items = body[kind].as_array().unwrap();
+            ids.extend(items.iter().map(|i| i["id"].as_str().unwrap().to_owned()));
+            let Some(next) = body["pagination"]["next"].as_str() else {
+                break;
+            };
+            uri = format!("/lambdas/collections/{kind}{next}");
+        }
+        assert_eq!(ids, expected, "{kind}?{query}");
+    }
+    drop(state);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publication() {
     use super::catalogue::owning;
@@ -1945,7 +2029,12 @@ async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publi
         third["wearables"][0]["id"],
         format!("urn:decentraland:matic:collections-v2:{COFFEE}:1")
     );
-    assert!(third["pagination"].get("next").is_none());
+    // The item behind it has no definition: its page is empty, and the last.
+    let last_uri = format!("{path}{}", third["pagination"]["next"].as_str().unwrap());
+    let (code, last) = get(&restarted, &last_uri).await;
+    assert_eq!(code, StatusCode::OK, "{last}");
+    assert_eq!(last["wearables"], json!([]));
+    assert!(last["pagination"].get("next").is_none());
     let (code, dance) = get(&restarted, emotes).await;
     assert_eq!(code, StatusCode::OK, "{dance}");
     assert_eq!(

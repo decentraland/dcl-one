@@ -61,7 +61,7 @@ import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/feat
 import { shopStepLeave, type ShopPaymentMethod, type ShopPurchaseItem, type ShopPurchaseStep, type ShopPaymentProgress } from '@dcl/one-ui/apps/shop/ui'
 import { manaGuardedProvider, type ManaPurchaseIntent, type ManaSaleTerms } from './manaGuard'
 import { SEND_MS } from './manaPurchase'
-import { boundedReader, createManaEvidence, EVIDENCE_READ_MS, type ManaEvidence } from './manaEvidence'
+import { boundedReader, createManaEvidence, EVIDENCE_READ_MS, type ManaEvidence } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 import { checkoutSiteUrl } from '../../lib/baseDomain'
 import {
   parseBuyRequest,
@@ -319,7 +319,7 @@ export interface ShellShopServices {
   manaBalance(buyer: string, chainId: number): Promise<bigint>
   /** The wallet bound to one confirmed purchase paid in MANA (./manaGuard). */
   manaGuard(provider: Eip1193Provider, intent: ManaPurchaseIntent): Eip1193Provider
-  /** What the chain says about a MANA sale (./manaEvidence). */
+  /** What the chain says about a MANA sale (chain/manaEvidence). */
   manaEvidence(): ManaEvidence
   /** How long a MANA sale's relay request (`sendMs`) and each of its chain reads (`readMs`) may take before they give way. */
   manaTimeouts(): { sendMs: number; readMs: number }
@@ -1683,6 +1683,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     } else {
       const following: GroupProgress =
         progress.status === 'submitted' || progress.status === 'pending' ? progress : { ...progress, status: op.txHash || progress.txHash ? 'pending' : 'submitted', txHash: progress.txHash ?? op.txHash ?? null }
+      // The watcher skips an attempt its store doesn't hold, as when the checkout's own writes were lost: put it back.
+      const held = store.getSnapshot().checkout?.groups[0]
+      if (!held || held.attemptId !== following.attemptId) store.replaceCheckout({ id: op.id, account: op.buyer, groups: [following], createdAt: op.createdAt })
       const result = await svc.watch(watchDeps(op, store), following).catch((): GroupResult => ({ status: 'pending', txHash: following.txHash }))
       if (result.status === 'confirmed') {
         settled(op, 'succeeded', { txHash: result.txHash })
@@ -3425,6 +3428,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       result = await svc.run(
         {
           creditSurface: 'in_world',
+          shopCheckout: op.cart || op.cartSplit || op.checkout?.cart ? 'cart' : 'buy_now',
           // The buyer's confirmation still stands while the sign-in, the wallet and the quote it was given on do
           // (`current`): every credit, approval and sale of the run reads it right before starting (`@shop/model/review`).
           ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current } },
