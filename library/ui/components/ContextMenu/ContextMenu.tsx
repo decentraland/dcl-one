@@ -97,7 +97,7 @@ function classes(...names: (string | false | undefined)[]): string {
   return names.filter(Boolean).join(' ')
 }
 
-/** Whether an item is a row the keyboard moves to: not a separator, a title, a caption, a header or a disabled row. */
+/** Whether an item can be the menu's Tab stop: not a separator, a title, a caption, a header or a disabled row. */
 function isRow(item: ContextMenuItem): boolean {
   if (item.kind === 'separator' || item.kind === 'title' || item.kind === 'caption' || item.kind === 'header') return false
   if ((item.kind == null || item.kind === 'item' || item.kind === 'submenu') && item.disabledReason != null) return false

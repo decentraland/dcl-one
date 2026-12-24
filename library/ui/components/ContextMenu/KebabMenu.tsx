@@ -124,7 +124,9 @@ export function KebabMenu({
   const dialog = modal?.portal != null
   const flips = !dialog && portalTarget != null
   const focusFirstRow = (which: 'first' | 'last' = 'first') => {
-    const rows = surface.current?.querySelectorAll<HTMLElement>(FIRST_ROW)
+    const enabled = surface.current?.querySelectorAll<HTMLElement>(FIRST_ROW)
+    // With no enabled row, a creators menu's disabled ones still take the focus, so a keyboard reader learns of them.
+    const rows = enabled?.length ? enabled : surface.current?.querySelectorAll<HTMLElement>('[data-focusable]')
     const row = which === 'first' ? rows?.[0] : rows?.[rows.length - 1]
     if (!row) return false
     returnFocus.current = true
