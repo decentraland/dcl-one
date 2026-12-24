@@ -1324,6 +1324,39 @@ python3 tooling/satellite-base-chunks.py verify --url https://<node>/satellite-m
 
 `stage` checks that every chunk is a 512 px JPEG and names the version after their content; `verify` reads the manifest and all 64 chunks through the node and compares them with the staged set. Catalyst re-reads the manifest every five minutes, or after 30 seconds when a request names a version it lacks. A new set is a new version, and `"base"` is switched last, so the old set stays served until then.
 
+### On-demand Credits grants
+
+Leave `CREDITS_ON_DEMAND_GRANT_AUDIENCE` empty to keep signed issuance
+unmounted. GET balance reads and the operator console have separate
+controls. The Shop alias accepts no grant POST. Keep the signer disabled
+until all of these conditions hold.
+
+- Serve only the intended Credits virtual host over HTTPS. Accept only the
+  literal POST path `/users/{address}/credits` without a query. Reject
+  ambiguous encodings, aliases, redirects and conflicting authorities before
+  normalization. Route to the node under `/credits`. Strip untrusted forwarding
+  headers. Restrict browser origins and signed headers to the operator tool.
+  Disable response caching and request logging of wallet paths, bodies,
+  signatures and identity headers.
+- Confirm that every replica uses the same write membership, Core source
+  and database. Verify the signed route with the operator client through
+  the intended ingress in isolation. Keep the operation ID and request
+  bytes for retries. Reconcile any uncertain outcome before replacing an ID.
+- Stop and drain the existing writer. Fence all environments accepting
+  the same operators under a weaker policy. Reconcile the frozen UTC
+  allowance and verify the opening record, ceiling, paid ledger, operator
+  audit and notification delivery. Confirm a single publisher for any
+  downstream event. See the [database workload](../../DATABASE.md#on-demand-credits-workload).
+- Only an approved handover pairs the production operator client with
+  audience `dcl-one-credits-production`. Configure the matching value on
+  the node and restrict `CREDITS_WRITE_ADMIN_ADDRESSES` to approved signers.
+  The general writes gate and the database policy must also admit issuance.
+
+Pause the shared issuer and drain active operations before changing
+membership or returning authority. Preserve the receipts, reconcile
+commits and pending requests, and verify all replicas before reopening.
+Never enable two writers for the same allowance.
+
 ### Marketplace execution tracking
 
 Set `MARKETPLACE_EXECUTIONS_IDLE_SECS` on both API and tracking replicas to enable longer sleeps when no transaction receipt is due. The default of `0` keeps fixed polling. Only values above `MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS` enable the change, up to 60 seconds. A pass that processes receipts keeps the usual interval.

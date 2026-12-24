@@ -7306,6 +7306,16 @@ retained data is not a supported application feature.
 
 ## On-demand Credits workload
 
+A configured Credits host can expose `POST /users/{address}/credits`
+through the `/credits` mount. It uses the same transaction as the operator
+console. Authenticate the signed method, public path, audience, timestamp
+and body digest before interpreting the body. Check the request lifetime
+and earliest delegation expiry again at the database decision. The
+receipt binds the service audience and exact body digest to the operation.
+Only a currently authorized signer can read it through a retry. The
+[issuance decision](docs/adr/2026-12-24-on-demand-credits.md) defines
+the authority and the handover requirements.
+
 An operator submits one confirmed grant at a time, including each row of
 a batch. A lost response can bring the same operation to another replica.
 All enabled entry points on one database share one UTC allowance for

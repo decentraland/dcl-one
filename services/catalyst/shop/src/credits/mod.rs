@@ -22,6 +22,9 @@
 //! wallet signature from `CREDITS_READ_ADMIN_ADDRESSES` or
 //! `CREDITS_WRITE_ADMIN_ADDRESSES` (`handlers/reports.rs`), and the studio
 //! changes behind the bearer or one from `CREDITS_WRITE_ADMIN_ADDRESSES`.
+//! A separate POST on the Credits balance resource requires an explicitly
+//! configured audience and a write administrator's signed operation. It
+//! has no bearer fallback and no Shop alias. See `signed_grant`.
 //!
 //! Where each route reads and writes:
 //! - the wallet routes and the quote: local (`credits.wallets`, `ledger`,
@@ -112,6 +115,7 @@ pub mod reconcile;
 pub mod reports;
 pub mod scene_rewards;
 pub mod settlement;
+mod signed_grant;
 pub mod store;
 pub mod stream;
 pub mod stripe;
@@ -189,6 +193,7 @@ pub struct RawSettings {
     /// `CREDITS_WRITE_ADMIN_ADDRESSES` (empty): comma-separated wallets whose
     /// signed requests may change the studios, and read what a read admin reads.
     pub write_admin_addresses: String,
+    pub grant_audience: String,
     /// `CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY` (false): refuse a wallet's
     /// admin write (`admin::require_write_admin`) or studio grant
     /// (`handlers::studio_operators`) that signs no `bodySha256`.
@@ -319,6 +324,7 @@ impl Default for RawSettings {
             wallet_flags_api_only: false,
             read_admin_addresses: String::new(),
             write_admin_addresses: String::new(),
+            grant_audience: String::new(),
             admin_writes_require_bound_body: false,
             captcha_secret: None,
             captcha_verify_url: DEFAULT_CAPTCHA_VERIFY_URL.to_string(),
@@ -392,6 +398,7 @@ pub struct Settings {
     /// the studios with a signed request (`admin::require_write_admin`); they
     /// read too.
     pub write_admin_addresses: Vec<String>,
+    pub signed_grants: bool,
     /// A wallet's admin write or studio grant must sign its body
     /// (`bodySha256`); off, one that signs none is accepted with a warning.
     pub admin_writes_require_bound_body: bool,
@@ -472,7 +479,7 @@ pub fn parse_admin_addresses(env: &str, raw: &str) -> anyhow::Result<Vec<String>
         .map(|s| {
             crate::shared::identity::Address::parse(s)
                 .map(|a| a.into_string())
-                .map_err(|_| anyhow::anyhow!("{env}: {s:?} is not a wallet address"))
+                .map_err(|_| anyhow::anyhow!("{env}: invalid wallet address"))
         })
         .collect()
 }
@@ -498,6 +505,19 @@ impl Settings {
     /// Names the variable in every refusal, never a value. The two external
     /// endpoints (Stripe, hCaptcha) must be public https: both carry a secret.
     pub fn parse(raw: RawSettings) -> anyhow::Result<Self> {
+        let signed_grants = match raw.grant_audience.as_str() {
+            "" => false,
+            signed_grant::AUDIENCE => true,
+            _ => anyhow::bail!("invalid CREDITS_ON_DEMAND_GRANT_AUDIENCE"),
+        };
+        if signed_grants {
+            anyhow::ensure!(
+                raw.write_admin_addresses
+                    .split(',')
+                    .all(|value| !value.trim().is_empty()),
+                "signed grants require CREDITS_WRITE_ADMIN_ADDRESSES"
+            );
+        }
         let admin_token = non_empty(raw.admin_token);
         anyhow::ensure!(
             !raw.wallet_flags_api_only || !raw.writes_enabled || admin_token.is_some(),
@@ -732,6 +752,7 @@ impl Settings {
             wallet_flags_api_only: raw.wallet_flags_api_only,
             read_admin_addresses: parse_read_admin_addresses(&raw.read_admin_addresses)?,
             admin_writes_require_bound_body: raw.admin_writes_require_bound_body,
+            signed_grants,
             write_admin_addresses: parse_admin_addresses(
                 "CREDITS_WRITE_ADMIN_ADDRESSES",
                 &raw.write_admin_addresses,
@@ -1306,6 +1327,12 @@ impl State {
 /// upstream credits-server Stripe path beside v2's `/stripe/webhook`; both
 /// stay registered with Stripe until rotated ([`crate::paths::ALIASES`]).
 pub fn router(state: SharedState) -> Router {
+    let balance = get(handlers::users::user_credits);
+    let balance = if state.settings.signed_grants {
+        balance.post(signed_grant::grant)
+    } else {
+        balance
+    };
     let writes_enabled = state.settings.writes_enabled;
     let api = Router::new()
         .route("/users", post(handlers::users::enroll))
@@ -1315,10 +1342,7 @@ pub fn router(state: SharedState) -> Router {
             "/users/{wallet_id}/progress",
             get(handlers::users::progress),
         )
-        .route(
-            "/users/{wallet_id}/credits",
-            get(handlers::users::user_credits),
-        )
+        .route(crate::paths::CREDITS_USER_BALANCE, balance)
         .route(
             "/users/{wallet_id}/credits/stream",
             get(stream::credits_stream),

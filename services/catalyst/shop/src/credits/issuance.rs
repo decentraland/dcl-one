@@ -14,6 +14,8 @@ use crate::shared::{audit, feature_flags, identity::Address, js::is_js_whitespac
 pub enum Refusal {
     Invalid,
     Unauthorized,
+    TooLarge,
+    Media,
     Disabled,
     Forbidden,
     Conflict,
@@ -68,15 +70,16 @@ pub struct Grant<'a> {
 impl State {
     pub async fn console_grant(&self, grant: Grant<'_>) -> Result<Receipt, Refusal> {
         let binding = json!([grant.credits, grant.reason, grant.annotation]).to_string();
-        self.issue_grant(grant, "console", &Sha256::digest(binding))
+        self.issue_grant(grant, "console", &Sha256::digest(binding), None)
             .await
     }
 
-    async fn issue_grant(
+    pub(super) async fn issue_grant(
         &self,
         grant: Grant<'_>,
         audience: &str,
         digest: &[u8],
+        validity: Option<super::signed_grant::Validity>,
     ) -> Result<Receipt, Refusal> {
         let Grant {
             operator,
@@ -130,6 +133,9 @@ impl State {
         let now: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
             .fetch_one(&mut *tx)
             .await?;
+        if let Some(proof) = validity {
+            proof.check(now.and_utc().timestamp_millis())?;
+        }
         if current > now.date() {
             return Err(Refusal::Unavailable);
         }
@@ -283,7 +289,15 @@ impl axum::response::IntoResponse for Refusal {
         use axum::{Json, http::StatusCode};
         let (status, error) = match self {
             Self::Invalid => (StatusCode::BAD_REQUEST, "Invalid grant"),
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "Unauthorized"),
+            Self::Unauthorized => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(super::errors::AuthChainErrorBody::adr44()),
+                )
+                    .into_response();
+            }
+            Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Request too large"),
+            Self::Media => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected JSON"),
             Self::Disabled => (StatusCode::NOT_FOUND, "Unavailable"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "Grant refused"),
             Self::Conflict => (StatusCode::CONFLICT, "Grant refused"),
@@ -295,12 +309,12 @@ impl axum::response::IntoResponse for Refusal {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::credits::tests::{StateCfg, scratch_wallet, test_state};
     use sqlx::PgPool;
 
-    async fn policy(pool: &PgPool) {
+    pub(in crate::credits) async fn policy(pool: &PgPool) {
         sqlx::raw_sql(
             "INSERT INTO credits.grant_days(utc_day,opening_cents,spent_cents,provenance)
           VALUES ((now() AT TIME ZONE 'utc')::date,20,20,'fixture');
@@ -315,7 +329,7 @@ mod tests {
         .unwrap();
     }
 
-    async fn counts(pool: &PgPool) -> (i64, i64, i64, i64) {
+    pub(in crate::credits) async fn counts(pool: &PgPool) -> (i64, i64, i64, i64) {
         sqlx::query_as(
             "SELECT (SELECT sum(spent_cents)::bigint FROM credits.grant_days),
             (SELECT count(*) FROM credits.grant_receipts),

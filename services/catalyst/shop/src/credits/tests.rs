@@ -299,7 +299,7 @@ pub(super) async fn signed_headers_with(
     w: &Wallet,
     method: &str,
     path: &str,
-    metadata: &'static str,
+    metadata: &str,
 ) -> HeaderMap {
     let timestamp = chrono::Utc::now().timestamp_millis().to_string();
     let payload = build_payload_v6(method, path, &timestamp, metadata);
@@ -326,7 +326,10 @@ pub(super) async fn signed_headers_with(
         AUTH_TIMESTAMP_HEADER,
         HeaderValue::from_str(&timestamp).unwrap(),
     );
-    headers.insert(AUTH_METADATA_HEADER, HeaderValue::from_static(metadata));
+    headers.insert(
+        AUTH_METADATA_HEADER,
+        HeaderValue::from_str(metadata).unwrap(),
+    );
     for (i, link) in chain.iter().enumerate() {
         headers.insert(
             axum::http::HeaderName::from_bytes(format!("{AUTH_CHAIN_HEADER_PREFIX}{i}").as_bytes())
@@ -8637,7 +8640,12 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
 
 /// `w`'s request as the explorer signs it after a login: `w` (the root) signs a fresh
 /// ephemeral key, and that key signs the request.
-async fn signed_through_ephemeral(w: &Wallet, method: &str, path: &str) -> HeaderMap {
+pub(super) async fn signed_through_ephemeral(
+    w: &Wallet,
+    method: &str,
+    path: &str,
+    metadata: &str,
+) -> HeaderMap {
     let ephemeral = PrivateKeySigner::random();
     let login = format!(
         "Decentraland Login\nEphemeral address: {:#x}\nExpiration: 2099-01-01T00:00:00.000Z",
@@ -8650,7 +8658,7 @@ async fn signed_through_ephemeral(w: &Wallet, method: &str, path: &str) -> Heade
         .unwrap()
         .to_string();
     let timestamp = chrono::Utc::now().timestamp_millis().to_string();
-    let payload = build_payload_v6(method, path, &timestamp, "{}");
+    let payload = build_payload_v6(method, path, &timestamp, metadata);
     let signature = ephemeral
         .sign_message(payload.as_bytes())
         .await
@@ -8678,7 +8686,10 @@ async fn signed_through_ephemeral(w: &Wallet, method: &str, path: &str) -> Heade
         AUTH_TIMESTAMP_HEADER,
         HeaderValue::from_str(&timestamp).unwrap(),
     );
-    headers.insert(AUTH_METADATA_HEADER, HeaderValue::from_static("{}"));
+    headers.insert(
+        AUTH_METADATA_HEADER,
+        HeaderValue::from_str(metadata).unwrap(),
+    );
     for (i, link) in chain.iter().enumerate() {
         headers.insert(
             axum::http::HeaderName::from_bytes(format!("{AUTH_CHAIN_HEADER_PREFIX}{i}").as_bytes())
@@ -8731,7 +8742,7 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
     let op = "2b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
 
     // On the list, through a fresh ephemeral key: the root signer is the buyer.
-    let headers = signed_through_ephemeral(&wallet, "post", path).await;
+    let headers = signed_through_ephemeral(&wallet, "post", path, "{}").await;
     let (status, _, first) = send(
         &on_list,
         "POST",
@@ -11285,11 +11296,20 @@ impl crate::auth::eip1654::Eip1654Validator for ContractRefuses {
 /// EIP-1654 ephemeral delegation, and the request payload the ephemeral key
 /// signs.
 pub(super) async fn contract_wallet_headers(contract: &str, method: &str, path: &str) -> HeaderMap {
+    bound_contract_headers(contract, method, path, "{}").await
+}
+
+pub(super) async fn bound_contract_headers(
+    contract: &str,
+    method: &str,
+    path: &str,
+    metadata: &str,
+) -> HeaderMap {
     let ephemeral = PrivateKeySigner::random();
     let timestamp = chrono::Utc::now().timestamp_millis().to_string();
     let expiration =
         (chrono::Utc::now() + chrono::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S%.3fZ");
-    let payload = build_payload_v6(method, path, &timestamp, "{}");
+    let payload = build_payload_v6(method, path, &timestamp, metadata);
     let signature = ephemeral
         .sign_message(payload.as_bytes())
         .await
@@ -11310,7 +11330,7 @@ pub(super) async fn contract_wallet_headers(contract: &str, method: &str, path: 
         );
     }
     headers.insert("x-identity-timestamp", timestamp.parse().unwrap());
-    headers.insert("x-identity-metadata", "{}".parse().unwrap());
+    headers.insert("x-identity-metadata", metadata.parse().unwrap());
     headers
 }
 

@@ -24,6 +24,10 @@
 /// The canonical backend prefix.
 pub const PREFIX: &str = "/shop-api";
 
+/// Under the Credits mount, GET reads a wallet balance. Only this mount
+/// can enable POST for signed operator grants. The Shop alias stays GET only.
+pub(crate) const CREDITS_USER_BALANCE: &str = "/users/{wallet_id}/credits";
+
 /// Every renamed Shop route and every route outside the marketplace surface,
 /// one per row: `METHOD canonical legacy...`. The rest of the marketplace
 /// surface answers under `/marketplace-api` with the same subpath.

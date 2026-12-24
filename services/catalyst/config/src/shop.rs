@@ -614,6 +614,11 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_WRITE_ADMIN_ADDRESSES", default_value = "")]
     pub credits_write_admin_addresses: String,
 
+    /// Enable wallet-signed on-demand grants only for the configured Credits
+    /// audience. Empty keeps the POST handler unregistered.
+    #[arg(long, env = "CREDITS_ON_DEMAND_GRANT_AUDIENCE", default_value = "")]
+    pub credits_on_demand_grant_audience: String,
+
     /// Refuse a write admin's wallet-signed change, and a studio operator's
     /// grant, that does not sign its body's SHA-256 (`bodySha256` in the
     /// signed metadata). Off, such a change is accepted with a warning, as the
