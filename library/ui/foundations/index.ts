@@ -12,7 +12,9 @@ export {
   GeneralGameplay,
   GeneralLocked,
   GeneralPaste,
+  GeneralPolygonManaColor,
   GeneralPrivateAllowedUnlocked,
   GeneralShareOutline,
+  GeneralStream,
   GeneralUser
 } from './icon-additions'

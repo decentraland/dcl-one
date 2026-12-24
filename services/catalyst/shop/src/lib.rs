@@ -16,6 +16,7 @@
 //! | [`outfits`] | the curated shoppable looks of shop-server (authoring behind the creator allowlist, thumbnails in the blob store) | `shop.outfits`, `shop.outfit_thumbnails` |
 //! | [`subscriptions`] | the "notify me when available" waitlist of shop-server (signed subscriptions, the availability watcher, the delivery outbox) | `shop.item_notify_requests`, `shop.item_notify_outbox`, `shop.item_availability_watch` |
 //! | [`rentals`] | the LAND/estate rentals listings store (the old signatures service) and the `rentals` chain index that moves a listing's status | `signatures.*`, `shop.rental_event` |
+//! | `reported` | the tokens reported as stolen, which no sale, offer or rental takes | reads `land_authz.estate_land` |
 //! | [`mana`] | the MANA purchases: quotes with the rule applied, seller/owner actions, tracked executions | `shop.executions` |
 //! | [`types`], [`policy`], [`policy_entry`], [`guards`] | the canonical identities, money units, THE payment rule, the readers that turn an entry's inputs into its facts, and the guard at every entry | none |
 //!
@@ -51,6 +52,7 @@ pub mod campaigns;
 pub mod checkout;
 pub mod coupons;
 pub mod credits;
+mod email;
 pub mod evm;
 pub mod guards;
 pub mod import;
@@ -62,6 +64,7 @@ pub mod policy;
 pub mod policy_entry;
 pub mod proceeds;
 pub mod rentals;
+mod reported;
 pub mod stores;
 pub mod subscriptions;
 pub mod treasury;
@@ -89,6 +92,19 @@ pub use types::{
     PaymentMethod, SaleKind, Session, SettlementCall, SettlementGroupKey, SettlementOperation,
     TokenRef, UsdCents,
 };
+
+/// Schedule NAME receipt recovery and credit revocations independently.
+/// Each operation keeps its own signer requirement, lease and retry delay.
+pub fn spawn_transaction_reconciliation(
+    jobs: &jobs::Jobs,
+    economy: &evm::SharedState,
+    credits: &credits::State,
+) {
+    jobs.spawn_leased_group("transaction-reconciliation", |group| {
+        checkout::register_broker(group, economy);
+        credits::settlement::register_revocations(group, credits);
+    });
+}
 
 /// The market routes the slice-5 modules add to `market::market_router`
 /// (so they answer under `/shop-api` and its `/marketplace-api` alias
@@ -127,8 +143,8 @@ pub struct States {
 /// The canonical `/shop-api` tree ([`paths`]; `library/shop/api/endpoints.ts`
 /// is the client's table of it):
 /// the marketplace-server paths as they are, the credits paths under their
-/// resource names, the rentals store's `/v1/rentals-listings`, the MANA
-/// top-up reads, and the operator routes under `/admin`. Every route is a
+/// resource names, the rentals store's `/v1/rentals-listings`,
+/// and the operator routes under `/admin`. Every route is a
 /// module's own handler behind that module's write gate; a path the UI
 /// calls that no handler serves yet answers the documented unavailable
 /// envelope naming the missing piece ([`pending_router`]), never a 404 that
@@ -138,8 +154,7 @@ pub fn router(states: States) -> Router {
         .merge(market::market_router(states.market.clone()))
         .merge(market::shop_admin_router(states.market))
         .merge(credits::shop_router(states.credits))
-        .merge(checkout::shop_router(states.economy.clone()))
-        .merge(treasury::shop_router(states.economy))
+        .merge(checkout::shop_router(states.economy))
         .merge(rentals::router(states.signatures))
         .merge(mana::shop_router(states.mana))
         .merge(outfits::shop_router(states.outfits))

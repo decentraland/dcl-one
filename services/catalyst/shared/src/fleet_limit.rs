@@ -95,6 +95,11 @@ impl std::fmt::Debug for FleetReceipt<'_> {
 }
 
 impl FleetReceipt<'_> {
+    /// Expensive operations can decline a local-only admission during a store outage.
+    pub fn charged_globally(&self) -> bool {
+        self.shared.is_some()
+    }
+
     /// Gives the spend back to both tiers: the part of it that has not
     /// refilled yet. A shared refund that fails leaves the charge.
     pub async fn refund(self, pool: &PgPool) {
@@ -187,6 +192,13 @@ impl FleetLimiter {
     pub fn with_store_deadline(mut self, deadline: Duration) -> Self {
         self.store_deadline = deadline;
         self
+    }
+
+    /// The tokens this budget holds and the time it takes to refill them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn budget(&self) -> (u32, Duration) {
+        let window = u64::try_from(self.window_micros).unwrap_or_default();
+        (self.capacity, Duration::from_micros(window))
     }
 
     /// Spends `cost` tokens of `key`, or says how long to wait. A zero cost

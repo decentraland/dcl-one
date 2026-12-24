@@ -45,6 +45,7 @@ vi.mock("@/data/lib/auth/index", async () => {
   return { useAuth: () => useSyncExternalStore(auth.subscribe, () => auth.state) };
 });
 
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
 import { playUrl } from "@/data/lib/catalyst/bases";
 import { formatPhotoDate, type ProfilePhoto } from "@/data/lib/catalyst/social/photos";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
@@ -83,7 +84,7 @@ function profile(over: Partial<ProfileVM> = {}): ProfileVM {
   return { ...emptyProfile(A), name: "kurd", ...over };
 }
 
-function show({ own = false, path = `/profile/${A}/photos`, strict = false, inDialog = false } = {}) {
+function show({ own = false, path = `/profile/${A}/photos`, strict = false, inDialog = false } = {}, locale?: SitesLocale) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [{ path: "*", element: <ProfileShell profile={profile()} own={own} tabs={tabs} active="photos" onTab={vi.fn()}>
@@ -96,10 +97,11 @@ function show({ own = false, path = `/profile/${A}/photos`, strict = false, inDi
       <RouterProvider router={router} />
     </QueryClientProvider>
   );
-  const navigation = inDialog ? { selectTab: vi.fn(), showMutual: vi.fn() } : null;
+  const localized = locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{tree}</SitesLocaleContext.Provider> : tree;
+  const navigation = inDialog ? { selectTab: vi.fn(), showMutual: vi.fn(), mobileView: "menu" as const, showMenu: vi.fn() } : null;
   render(
     <ProfileDialogNavigation.Provider value={navigation}>
-      {strict ? <StrictMode>{tree}</StrictMode> : tree}
+      {strict ? <StrictMode>{localized}</StrictMode> : localized}
     </ProfileDialogNavigation.Provider>,
   );
   return { client, router };
@@ -303,6 +305,18 @@ describe("ProfilePhotosScreen", () => {
   describe("when the owner views their photos", () => {
     beforeEach(() => {
       auth.state = { identity, isConnected: true, address: A };
+    });
+
+    it("invites the owner to enter in Spanish", async () => {
+      net.fetchUserPhotos.mockResolvedValue(page([]));
+      show({ own: true }, "es");
+      expect((await screen.findByRole("link", { name: "Entrar" })).textContent).toContain("Entrar");
+    });
+
+    it.each([["es", "Todas"], ["fr", "Toutes"]] as const)("uses the feminine All filter for photos in %s", async (locale, label) => {
+      net.fetchUserPhotos.mockResolvedValue(page([photo(0)]));
+      show({ own: true }, locale);
+      expect(await screen.findByRole("tab", { name: label })).toBeTruthy();
     });
 
     describe("and the owner has no photos", () => {

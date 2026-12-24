@@ -278,6 +278,22 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_INDEX_INTERVAL_SECS", default_value_t = 5)]
     pub marketplace_index_interval_secs: u64,
 
+    /// Allow eligible projections to poll less often while both heads stall.
+    /// A solo Committee pass can extend the interval up to 15 seconds only
+    /// if its final hint says no further solo walk is needed.
+    /// This has no effect when MARKETPLACE_INDEX_INTERVAL_SECS is 15 or more,
+    /// including the mirror default of 30 seconds.
+    #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_idle_backoff: bool,
+
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    #[arg(long, env = "MARKETPLACE_INDEX_ADAPTIVE_WINDOWS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_adaptive_windows: bool,
+
+    /// Share concurrent hash-pinned timestamp batches within a network supervisor.
+    #[arg(long, env = "MARKETPLACE_INDEX_SHARE_TIMESTAMPS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_share_timestamps: bool,
+
     /// Pause between two passes of the MANA executions tracker. A pass reads receipts only for
     /// the executions still open, so an idle one costs a database query and no RPC call.
     #[arg(
@@ -286,6 +302,16 @@ pub struct MarketplaceConfig {
         default_value_t = 5
     )]
     pub marketplace_executions_track_interval_secs: u64,
+
+    /// Upper bound for idle execution recovery. Zero keeps the fixed interval.
+    /// Set above the active interval to enable longer idle waits.
+    #[arg(
+        long,
+        env = "MARKETPLACE_EXECUTIONS_IDLE_SECS",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=60)
+    )]
+    pub marketplace_executions_idle_secs: u64,
 
     /// eth_getLogs calls one network's pass may make; the catch-up backpressure.
     #[arg(
@@ -338,6 +364,15 @@ pub struct MarketplaceConfig {
     /// (the other logs, headers, heads) from the RPC.
     #[arg(long, env = "CHAIN_LOGS_SOURCE", default_value = "rpc", value_parser = ["rpc", "shadow", "portal"])]
     pub chain_logs_source: String,
+
+    /// Opaque deployment and source policy label for temporary RPC measurements.
+    /// Includes LAND and Shop. Leave both observation labels empty to disable collection.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_SCOPE", default_value = "")]
+    pub chain_rpc_observe_scope: String,
+
+    /// Unique opaque label for this index process during a measurement.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_REPLICA", default_value = "")]
+    pub chain_rpc_observe_replica: String,
 
     /// In portal mode, how long one window's coverage read and portal pages
     /// (limiter waits included) may take before it is read from the RPC
@@ -767,7 +802,7 @@ pub struct ShopConfig {
     pub credits_name_route_rate_tolerance_bps: u32,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
-    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them), the MANA top-up routes refuse, and the node refuses to start with a card
+    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them). The node refuses to start with a card
     /// rail, a mock card, a relay fallback, an uncapped relay or no revoker. The relay's writes
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
@@ -792,8 +827,10 @@ pub struct ShopConfig {
     pub credits_trial_relay_all_wallets: bool,
 
     /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
-    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. The rest of the trial
-    /// stays (no card rail, the revoker, the capped relay). Ignored outside a trial.
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. Needs
+    /// CREDITS_TRIAL_RELAY_ALL_WALLETS=true, or the node refuses to start: the relay would refuse
+    /// the new buyers' purchases. The rest of the trial stays (no card rail, the revoker, the
+    /// capped relay). Ignored outside a trial.
     #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_all_buyers: bool,
 
@@ -933,14 +970,6 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_USAGE_START_BLOCK")]
     pub credits_usage_start_block: Option<u64>,
 
-    /// MANA top-ups mined before this block are refused; unset, any block.
-    #[arg(long, env = "CREDITS_TOPUP_START_BLOCK")]
-    pub credits_topup_start_block: Option<u64>,
-
-    /// Blocks a MANA top-up transfer needs on top of it before it is credited.
-    #[arg(long, env = "CREDITS_TOPUP_MIN_CONFIRMATIONS", default_value_t = 64)]
-    pub credits_topup_min_confirmations: u64,
-
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,
 
@@ -1073,6 +1102,9 @@ mod tests {
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
         );
+        assert!(!c.marketplace.marketplace_index_idle_backoff);
+        assert!(!c.marketplace.marketplace_index_adaptive_windows);
+        assert!(!c.marketplace.marketplace_index_share_timestamps);
         assert!(
             c.marketplace.marketplace_committee_index_enabled,
             "the committee index is on unless turned off: the builder reads the curation committee from it alone"

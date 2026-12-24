@@ -2,7 +2,9 @@
 // source=components/NavCreditsBalance/NavCreditsBalance.tsx
 // component=NavCreditsBalance
 // contract=1
-// states=state
+
+// Hand-written component: hover is CSS, but pressed has no look of its own (Figma draws a white border), so `state`
+// stays unmapped and the resolver reports it.
 import figma from 'figma'
 
 export default {

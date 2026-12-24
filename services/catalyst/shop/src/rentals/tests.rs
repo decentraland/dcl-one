@@ -620,6 +620,10 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         .unwrap();
     assert_eq!(repaired.created_at, 1_600_000_000);
 
+    let mut wakes = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    wakes.listen("catalyst_jobs").await.unwrap();
     let (status, _, out) = send(
         app(),
         "POST",
@@ -629,6 +633,15 @@ async fn create_refresh_and_list_from_the_published_land_index() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{out}");
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+        .await
+        .expect("a new listing wakes the map")
+        .unwrap();
+    assert_eq!(
+        wake.payload(),
+        crate::shared::notifications::wake::MAP_INPUTS
+    );
+    drop(wakes);
     assert_eq!(out["ok"], true);
     let listing = &out["data"];
     assert_eq!(listing["nftId"], format!("{LAND}-{token}"));
@@ -2042,6 +2055,53 @@ async fn a_signed_mainnet_listing_cannot_use_sepolia_registry_rights() {
     ));
 }
 
+/// An Estate holding a reported parcel can't be offered for rent, nor can the
+/// parcel itself; the Estate can once the parcel leaves it.
+#[tokio::test]
+async fn an_estate_holding_a_reported_parcel_is_not_listed_for_rent() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let parcel = crate::reported::a_reported_parcel();
+    let w = wallet();
+    publish_land(&pool).await;
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id) VALUES ('rentals','ethereum',0,100,100,timezone('UTC',now()),true,1)")
+        .execute(&pool).await.unwrap();
+    transfer(&pool, ESTATE, "7", &w.address, 1, 1_600_000_000).await;
+    sqlx::query("INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) VALUES ($1::text::numeric, 7, 2, 0), (5, 7, 2, 1)")
+        .bind(&parcel).execute(&pool).await.unwrap();
+    let state = state_over(pool.clone(), Some(market()), true);
+    let path = "/v1/rentals-listings";
+    let post = async |contract: &str, token: &str| {
+        let mut body = creation(token, "");
+        body.contract_address = contract.into();
+        body.signature = sign_listing(&w, &body).await;
+        send(
+            router(state.clone()),
+            "POST",
+            path,
+            signed_headers(&w, "post", path).await,
+            Some(creation_json(&body)),
+        )
+        .await
+    };
+    for (contract, token) in [(ESTATE, "7"), (LAND, parcel.as_str())] {
+        let (status, _, out) = post(contract, token).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+        assert_eq!(
+            out["message"],
+            crate::reported::Refusal::Reported.to_string()
+        );
+    }
+    sqlx::query("DELETE FROM land_authz.estate_land WHERE land_token_id = $1::text::numeric")
+        .bind(&parcel)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, out) = post(ESTATE, "7").await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+}
+
 #[tokio::test]
 async fn an_estate_reads_its_members_size_and_proximity() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -2601,4 +2661,94 @@ async fn wallet_rentals_uses_the_published_chain_and_current_custody() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (status, _, _) = request(path).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn expired_offer_is_hidden_before_pagination_and_relisting_has_one_winner() {
+    use super::db::{ListingFilters, ListingQuery, PriceFilters};
+    let Some(own) = crate::test_db::OwnDatabase::create("rental_read_expiry").await else {
+        return;
+    };
+    let db = Database::new(own.pool.clone());
+    let first = insert(&db, "27", LESSOR, "old").await.unwrap();
+    sqlx::query(
+        "UPDATE signatures.rentals SET expiration=timezone('UTC',now())-interval '1 second'",
+    )
+    .execute(&own.pool)
+    .await
+    .unwrap();
+    for (status, total) in [("open", 0), ("cancelled", 1)] {
+        let page = db
+            .get_listings(&ListingQuery {
+                sort_by: None,
+                sort_direction: None,
+                offset: 0,
+                limit: 1,
+                history: true,
+                filter: ListingFilters {
+                    status: vec![status.to_owned()],
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, total);
+        if total == 1 {
+            assert_eq!(page.results[0].status, status);
+        }
+    }
+    assert!(
+        db.get_prices(&PriceFilters::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        db.open_listing_conflict(&creation("27", "next"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        crate::market::rentals::newest_listings(&own.pool, 1, &["open".to_owned()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A duplicate signature must roll back the physical close as well.
+    assert!(insert(&db, "27", LESSOR, "old").await.is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT status::text FROM signatures.rentals WHERE signature='old'"
+        )
+        .fetch_one(&own.pool)
+        .await
+        .unwrap(),
+        "open"
+    );
+    let (a, b) = tokio::join!(
+        insert(&db, "27", LESSOR, "new-a"),
+        insert(&db, "27", LESSOR, "new-b")
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let conflict = a.err().or_else(|| b.err()).unwrap();
+    assert!(Database::is_open_conflict(&conflict));
+    assert_eq!(
+        db.get_listing_by_id(&first.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT cancel_reason FROM signatures.rentals WHERE signature='old'"
+        )
+        .fetch_one(&own.pool)
+        .await
+        .unwrap(),
+        "expired"
+    );
+    own.drop().await;
 }

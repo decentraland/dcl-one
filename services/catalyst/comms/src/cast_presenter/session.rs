@@ -1,8 +1,11 @@
-//! Presentation sessions, in memory as upstream keeps them
+//! Presentation sessions in memory
 //! (`src/logic/presentation-manager/component.ts`): create (connect first,
 //! then render and publish), the data-channel commands, the state broadcast,
-//! stop, and the idle reaper (every 60 s, a session with no audience for
+//! stop, and the idle deadline (a session with no audience for
 //! 5 minutes stops; other bots and the RTMP ingress are no audience).
+//! The presentation manager checks every minute. Here the deadline runs
+//! from the empty-room event, so a brief visit resets the full grace period
+//! and expiry does not wait up to another minute for a poll.
 //!
 //! The bot token is checked here before anything else: signed by this
 //! node's LiveKit key, unexpired, a `presentation-bot:` identity in the room
@@ -37,15 +40,13 @@
 //! LiveKit keeps its participant and last slide for about 20 s: the node
 //! sends `presentation:stopped` in its place and removes the participant.
 //!
-//! The PDF load and each render run on [`RENDER_THREADS`] blocking threads
-//! at most. A render waits up to [`RENDER_WAIT`] for a thread; with none
-//! free it is busy: a creation answers 503, a slide change is dropped and the
-//! session stays on its slide. Once it holds a thread, the render has
-//! [`RENDER_TIMEOUT`]. hayro cannot be interrupted, so a timed-out render
-//! keeps its thread until it returns, and that thread stays one of the
-//! [`RENDER_THREADS`]: the creation or that render's session fails at once
-//! and releases its slot, while stuck renders take render capacity, never
-//! more of tokio's shared blocking pool.
+//! Each render or extraction runs in a supervised child. A request waits
+//! up to [`RENDER_WAIT`] for one of [`RENDER_PROCESSES`] slots. A full
+//! pool rejects creation with 503 or leaves the current slide unchanged.
+//! Dropping the request or reaching [`RENDER_TIMEOUT`] terminates the child.
+//! Its permit is returned only after the supervisor reaps it.
+//! A navigation worker lost before a valid reply ends the presentation,
+//! so queued retries cannot keep hitting the same resource limit.
 //!
 //! Client composition, with a public URL only: each render also gives the
 //! slide's PNG, the session keeps the last [`SLIDE_PICTURES`], and the state
@@ -59,27 +60,26 @@ use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use super::bot::{BotLauncher, BotLink, ClipControl, ConnectError, RoomData, RoomState};
-use super::render::{Frame, PdfDocument, Picture};
+use super::render::{Frame, Picture};
 use super::wire::{
     self, Command, Composition, DEFAULT_OVERLAY, FileType, Navigate, Overlay, PresentationInfo,
     PresentationState, Slide, SlideVideo, VideoState,
 };
+use super::worker::{self, Reply, Request};
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-pub const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const OVERLAY_BROADCAST_INTERVAL: Duration = Duration::from_millis(250);
-/// The PDF load, and each slide render, from when it holds a thread.
+/// Time allowed for one worker, including input, output and exit.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a load or render waits for one of the [`RENDER_THREADS`].
+/// How long a request waits for one of the [`RENDER_PROCESSES`].
 pub const RENDER_WAIT: Duration = Duration::from_secs(10);
-/// The blocking threads PDF loads and renders take at once, timed-out ones
-/// included.
-pub const RENDER_THREADS: usize = 4;
+/// Concurrent local rendering processes per presenter.
+pub const RENDER_PROCESSES: usize = 4;
 /// The slide pictures a session keeps (upstream's `SLIDE_IMAGE_CACHE_SIZE`).
 pub const SLIDE_PICTURES: usize = 8;
 /// `MAX_CONCURRENT_PRESENTATIONS` when unset.
@@ -102,6 +102,9 @@ pub enum CreateError {
     /// 422: a slide failed to render.
     #[error("{0}")]
     SlideRender(String),
+    /// The container was recognized but it is not a readable presentation.
+    #[error("Invalid or unsupported PPTX. Export an unencrypted .pptx and try again.")]
+    InvalidPptx,
     /// 500: the LiveKit connect failed (upstream does not tell a refused
     /// token from any other failure on this path), the PDF did not load,
     /// or publishing failed.
@@ -115,8 +118,8 @@ pub enum CreateError {
     /// not answer.
     #[error("{0}")]
     Unavailable(String),
-    /// 503: no render thread came free within [`RENDER_WAIT`].
-    #[error("No render thread available")]
+    /// 503: no render slot came free within [`RENDER_WAIT`].
+    #[error("No render slot available")]
     Busy,
 }
 
@@ -276,7 +279,7 @@ struct Session {
     slide_count: usize,
     /// Where clients fetch slide pictures; `None` is client composition off.
     public_url: Option<String>,
-    doc: Arc<PdfDocument>,
+    doc: bytes::Bytes,
     renders: Arc<RenderPool>,
     bot: Arc<dyn BotLink>,
     /// Where the bot is.
@@ -287,8 +290,8 @@ struct Session {
     playback: Mutex<Playback>,
     /// The room's metadata and participant count, as the bot reports them.
     room: watch::Receiver<RoomState>,
-    /// When the reaper last saw a participant.
-    last_active: Mutex<Instant>,
+    /// An initially empty room gets the full grace period once ready.
+    started: tokio::time::Instant,
     /// Set by the stop before it announces `presentation:stopped`; a state
     /// is published under this lock only while it is unset, so none follows
     /// the stop.
@@ -363,7 +366,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         if self.held {
             self.presenter.in_flight.fetch_sub(1, Ordering::SeqCst);
-            self.presenter.seats.lock().remove(&self.seat.identity);
+            release_seat(&self.presenter.seats, &self.seat.identity);
         }
     }
 }
@@ -376,16 +379,24 @@ struct SeatRelease<'a> {
 
 impl Drop for SeatRelease<'_> {
     fn drop(&mut self) {
-        self.seats.lock().remove(self.identity);
+        release_seat(self.seats, self.identity);
     }
+}
+
+fn release_seat(seats: &Mutex<HashSet<String>>, identity: &str) {
+    let mut seats = seats.lock();
+    seats.remove(identity);
+    tracing::info!(occupied_seats = seats.len(), "Cast presenter occupancy");
 }
 
 /// Why a render did not give a slide.
 pub(super) enum RenderError {
     Failed(String),
-    /// The render held a thread for [`RENDER_TIMEOUT`] without a result.
+    /// A started worker was lost, for example to the OS CPU limit.
+    WorkerLost,
+    /// The render held a slot for [`RENDER_TIMEOUT`] without a result.
     TimedOut,
-    /// No thread came free within [`RENDER_WAIT`]; nothing ran.
+    /// No slot came free within [`RENDER_WAIT`]; nothing ran.
     Busy,
 }
 
@@ -393,90 +404,38 @@ impl RenderError {
     fn message(self, index: usize) -> String {
         match self {
             RenderError::Failed(message) => message,
+            RenderError::WorkerLost => format!("Renderer lost while loading slide {index}"),
             RenderError::TimedOut => format!(
                 "Failed to render slide {index}: no result in {}s",
                 RENDER_TIMEOUT.as_secs()
             ),
-            RenderError::Busy => "No render thread available".to_string(),
+            RenderError::Busy => "No render slot available".to_string(),
         }
     }
 }
 
-/// The blocking threads PDF work runs on: at most `threads` at once, each
-/// held until its work returns, whether or not anyone still waits for it.
-pub(super) struct RenderPool {
-    threads: Arc<Semaphore>,
-    wait: Duration,
-    timeout: Duration,
+/// Every started renderer owns one slot through process exit.
+struct RenderPool {
+    slots: Arc<Semaphore>,
+    #[cfg(test)]
+    next_child: Mutex<Option<worker::TestChild>>,
 }
 
 impl RenderPool {
-    pub(super) fn new(threads: usize, wait: Duration, timeout: Duration) -> Self {
-        Self {
-            threads: Arc::new(Semaphore::new(threads)),
-            wait,
-            timeout,
+    async fn run(&self, file: &bytes::Bytes, request: Request) -> Result<Reply, RenderError> {
+        let permit = tokio::time::timeout(RENDER_WAIT, self.slots.clone().acquire_owned())
+            .await
+            .map_err(|_| RenderError::Busy)?
+            .expect("never closed");
+        #[cfg(test)]
+        {
+            let child = self.next_child.lock().take();
+            if let Some(child) = child {
+                return worker::test_run(permit, RENDER_TIMEOUT, child, request, file.clone())
+                    .await;
+            }
         }
-    }
-
-    /// `work` on one of the pool's threads: [`RenderError::Busy`] when no
-    /// thread came free within `wait`, [`RenderError::TimedOut`] when the
-    /// work gave no result within `timeout` of starting.
-    pub(super) async fn run<T: Send + 'static>(
-        &self,
-        work: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, RenderError> {
-        let Ok(thread) =
-            tokio::time::timeout(self.wait, self.threads.clone().acquire_owned()).await
-        else {
-            return Err(RenderError::Busy);
-        };
-        let thread = thread.expect("never closed");
-        let running = tokio::task::spawn_blocking(move || {
-            let _thread = thread;
-            work()
-        });
-        match tokio::time::timeout(self.timeout, running).await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(e)) => Err(RenderError::Failed(e.to_string())),
-            Err(_) => Err(RenderError::TimedOut),
-        }
-    }
-
-    /// The slide, its video links and, when `picture`, its PNG.
-    async fn render(
-        &self,
-        doc: &Arc<PdfDocument>,
-        index: usize,
-        picture: bool,
-    ) -> Result<(Frame, Vec<SlideVideo>, Option<Picture>), RenderError> {
-        let doc = doc.clone();
-        let render = move || -> Result<_, String> {
-            let (frame, videos) = doc.render(index)?;
-            let picture = picture.then(|| frame.picture()).transpose()?;
-            Ok((frame, videos, picture))
-        };
-        match self.run(render).await {
-            Ok(result) => result.map_err(RenderError::Failed),
-            Err(RenderError::Failed(e)) => Err(RenderError::Failed(format!(
-                "Failed to render slide {index}: {e}"
-            ))),
-            Err(e) => Err(e),
-        }
-    }
-
-    async fn load(&self, file: Vec<u8>) -> Result<PdfDocument, CreateError> {
-        let pptx = file.starts_with(b"PK\x03\x04");
-        match self.run(move || PdfDocument::load(file)).await {
-            Ok(result) if pptx => result.map_err(CreateError::SlideRender),
-            Ok(result) => result.map_err(CreateError::Internal),
-            Err(RenderError::Failed(e)) => Err(CreateError::Internal(e)),
-            Err(RenderError::TimedOut) => Err(CreateError::Internal(format!(
-                "PDF did not load in {}s",
-                self.timeout.as_secs()
-            ))),
-            Err(RenderError::Busy) => Err(CreateError::Busy),
-        }
+        worker::run(permit, RENDER_TIMEOUT, request, file.clone()).await
     }
 }
 
@@ -489,6 +448,7 @@ impl Presenter {
         public_url: Option<String>,
     ) -> Arc<Self> {
         let max_concurrent = (max_concurrent > 0).then_some(max_concurrent);
+        tracing::info!(occupied_seats = 0, "Cast presenter occupancy");
         Arc::new(Self {
             durations: duration::Durations::default(),
             launcher,
@@ -502,17 +462,33 @@ impl Presenter {
             seats: Mutex::default(),
             room_service: OnceLock::new(),
             uploads: max_concurrent.map(|max| Arc::new(Semaphore::new(max))),
-            renders: Arc::new(RenderPool::new(RENDER_THREADS, RENDER_WAIT, RENDER_TIMEOUT)),
+            renders: Arc::new(RenderPool {
+                slots: Arc::new(Semaphore::new(RENDER_PROCESSES)),
+                #[cfg(test)]
+                next_child: Mutex::default(),
+            }),
         })
     }
 
-    /// Every render thread, held until the permit drops.
     #[cfg(test)]
-    pub(super) async fn hold_render_threads(&self) -> OwnedSemaphorePermit {
+    pub(super) fn next_child(&self, child: worker::TestChild) {
+        *self.renders.next_child.lock() = Some(child);
+    }
+
+    #[cfg(test)]
+    pub(super) async fn with_locked_state(&self, id: &str, action: impl Future<Output = ()>) {
+        let session = self.sessions.lock().get(id).cloned().expect("live session");
+        let _guard = session.state.lock().await;
+        action.await;
+    }
+
+    /// Every render slot, held until the permit drops.
+    #[cfg(test)]
+    pub(super) async fn hold_render_slots(&self) -> OwnedSemaphorePermit {
         self.renders
-            .threads
+            .slots
             .clone()
-            .acquire_many_owned(u32::try_from(RENDER_THREADS).unwrap())
+            .acquire_many_owned(u32::try_from(RENDER_PROCESSES).unwrap())
             .await
             .expect("never closed")
     }
@@ -544,6 +520,11 @@ impl Presenter {
 
     pub fn active_sessions(&self) -> usize {
         self.sessions.lock().len()
+    }
+
+    /// Whether any bot holds a seat, one starting or shutting down included.
+    pub fn occupied(&self) -> bool {
+        !self.seats.lock().is_empty()
     }
 
     /// Whether every slot is taken now (a hint: [`Self::create`] decides).
@@ -674,8 +655,13 @@ impl Presenter {
             if self.full(sessions.len() - in_room) {
                 return Err(self.capacity_error());
             }
-            if !self.seats.lock().insert(seat.identity.clone()) {
-                return Err(CreateError::TokenInUse);
+            {
+                // Emit counts under the seat lock so concurrent changes stay ordered.
+                let mut seats = self.seats.lock();
+                if !seats.insert(seat.identity.clone()) {
+                    return Err(CreateError::TokenInUse);
+                }
+                tracing::info!(occupied_seats = seats.len(), "Cast presenter occupancy");
             }
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             if replaces {
@@ -832,19 +818,43 @@ impl Presenter {
         bot.update_metadata(wire::bot_metadata(id, None))
             .await
             .map_err(|e| CreateError::Internal(e.to_string()))?;
-        let doc = Arc::new(self.renders.load(file).await?);
-        let slide_count = doc.page_count();
-        if slide_count == 0 {
-            return Err(CreateError::Internal("PDF contains no pages".into()));
-        }
-        let (frame, slide_videos, picture) = self
+        let file_type = if file.starts_with(b"PK\x03\x04") {
+            FileType::Pptx
+        } else {
+            FileType::Pdf
+        };
+        let doc = bytes::Bytes::from(file);
+        let slide = self
             .renders
-            .render(&doc, 0, self.public_url.is_some())
+            .run(
+                &doc,
+                Request::Slide {
+                    index: 0,
+                    picture: self.public_url.is_some(),
+                },
+            )
             .await
-            .map_err(|e| match e {
+            .map_err(|error| match error {
                 RenderError::Busy => CreateError::Busy,
-                e => CreateError::SlideRender(e.message(0)),
+                other => CreateError::Internal(other.message(0)),
             })?;
+        if matches!(slide, Reply::Unrenderable) {
+            return Err(CreateError::SlideRender(
+                "Unable to render the presentation".into(),
+            ));
+        }
+        let Reply::Slide(worker::Slide {
+            count: slide_count,
+            frame,
+            videos: slide_videos,
+            picture,
+        }) = slide
+        else {
+            return Err(match file_type {
+                FileType::Pdf => CreateError::Internal("Invalid PDF".into()),
+                FileType::Pptx => CreateError::InvalidPptx,
+            });
+        };
         bot.publish_video(frame.width, frame.height)
             .await
             .map_err(|e| CreateError::Internal(e.to_string()))?;
@@ -855,7 +865,7 @@ impl Presenter {
         Ok(Arc::new(Session {
             id: id.to_string(),
             file_name: super::files::presentation_name(file_name),
-            file_type: doc.file_type(),
+            file_type,
             playback: Mutex::default(),
             slide_count,
             public_url: self.public_url.clone(),
@@ -875,16 +885,50 @@ impl Presenter {
                 presenter_identity: None,
             }),
             room,
-            last_active: Mutex::new(Instant::now()),
+            started: tokio::time::Instant::now(),
             ended: tokio::sync::Mutex::new(false),
             announced: watch::Sender::new(false),
         }))
     }
 
+    /// Poll expiry alongside commands, including while rendering or sending.
+    /// Keep both futures alive until any stop in progress finishes.
+    async fn run(self: Arc<Self>, session: Arc<Session>, data: mpsc::Receiver<RoomData>) {
+        tokio::join!(
+            self.commands(&session, data),
+            self.expire_when_idle(&session)
+        );
+    }
+
+    async fn expire_when_idle(&self, session: &Session) {
+        let mut room = session.room.clone();
+        let mut stopped = session.announced.subscribe();
+        loop {
+            let empty = room.borrow_and_update().empty_since;
+            let due = empty.map(|since| since.max(session.started) + IDLE_TIMEOUT);
+            tokio::select! {
+                _ = async { let _ = stopped.wait_for(|done| *done).await; } => return,
+                changed = room.changed() => {
+                    if changed.is_err() { return; }
+                }
+                _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                    if room.borrow().empty_since == empty {
+                        tracing::info!(presentation = %session.id, "idle with no participants, stopping");
+                        self.stop(&session.id).await;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     /// One session's room, handled one packet at a time; a room change is
     /// read before the packets that follow it.
-    async fn run(self: Arc<Self>, session: Arc<Session>, mut data: mpsc::Receiver<RoomData>) {
+    async fn commands(&self, session: &Session, mut data: mpsc::Receiver<RoomData>) {
         let mut room = session.room.clone();
+        // During a render only a verified stop may jump the queue.
+        // Replay other commands in order, with the same cap as the inbox.
+        let mut queued = VecDeque::new();
         // Keep just one upload in this loop. Dropping it cancels future chunks
         // and prevents late acknowledgements from changing the next slide.
         let mut upload: BoxFuture<'_, anyhow::Result<u64>> = Box::pin(pending());
@@ -896,7 +940,7 @@ impl Presenter {
         while !*stopped.borrow() {
             let packet = tokio::select! {
                 biased;
-                _ = stopped.changed() => break,
+                _ = async { let _ = stopped.wait_for(|done| *done).await; } => break,
                 changed = room.changed() => {
                     if changed.is_err() {
                         tracing::warn!(presentation = %session.id, "bot gone");
@@ -937,7 +981,12 @@ impl Presenter {
                     session.broadcast_state().await;
                     continue;
                 }
-                packet = data.recv() => packet,
+                packet = async {
+                    match queued.pop_front() {
+                        Some(packet) => Some(packet),
+                        None => data.recv().await,
+                    }
+                } => packet,
             };
             let Some(RoomData { identity, payload }) = packet else {
                 tracing::warn!(presentation = %session.id, "bot gone");
@@ -947,9 +996,10 @@ impl Presenter {
             if !self.is_live(&session.id) {
                 break;
             }
-            let Some(command) = session.authorize(&identity, &payload).await else {
+            let Some((command, scene)) = session.authorize(&identity, &payload).await else {
                 continue;
             };
+            session.remember_scene(scene).await;
             match command {
                 Command::Stop => {
                     self.stop(&session.id).await;
@@ -968,7 +1018,14 @@ impl Presenter {
                 }
                 other => {
                     let was_playing = session.playback.lock().state == VideoState::Playing;
-                    if !session.handle(other, &mut upload).await {
+                    let rendering = matches!(other, Command::Navigate(_) | Command::VideoPlay(_));
+                    let work = session.handle(other, &mut upload);
+                    let keep = if rendering {
+                        session.interruptible(work, &mut data, &mut queued).await
+                    } else {
+                        work.await
+                    };
+                    if !keep {
                         self.stop(&session.id).await;
                         break;
                     }
@@ -1069,43 +1126,6 @@ impl Presenter {
         session.bot.shutdown().await;
         tracing::info!(presentation = %id, "presentation stopped");
     }
-
-    /// One reaper pass at `now`: a session with participants is active; one
-    /// without any for [`IDLE_TIMEOUT`] stops.
-    pub async fn reap_idle(&self, now: Instant) {
-        let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
-        for session in sessions {
-            let idle = {
-                let mut last_active = session.last_active.lock();
-                if session.room.borrow().participants > 0 {
-                    *last_active = now;
-                    false
-                } else {
-                    now.duration_since(*last_active) >= IDLE_TIMEOUT
-                }
-            };
-            if idle {
-                tracing::info!(presentation = %session.id, "idle with no participants, stopping");
-                self.stop(&session.id).await;
-            }
-        }
-    }
-
-    /// The reaper, every [`IDLE_CHECK_INTERVAL`], for the life of the process.
-    pub fn spawn_reaper(self: &Arc<Self>) {
-        let presenter = Arc::downgrade(self);
-        crate::shared::task::spawn(async move {
-            let mut tick = tokio::time::interval(IDLE_CHECK_INTERVAL);
-            tick.tick().await;
-            loop {
-                tick.tick().await;
-                let Some(presenter) = presenter.upgrade() else {
-                    break;
-                };
-                presenter.reap_idle(Instant::now()).await;
-            }
-        });
-    }
 }
 
 // A paused browser has one minute to finish buffering. Its playback clock
@@ -1194,9 +1214,8 @@ impl Session {
         drop(ended);
     }
 
-    /// The command in a packet, when its sender is a presenter. Only a
-    /// presenter's packet moves the scene id the bot answers with.
-    async fn authorize(&self, identity: &str, payload: &[u8]) -> Option<Command> {
+    /// Check authority without waiting on locks held or awaited by a suspended command.
+    async fn authorize(&self, identity: &str, payload: &[u8]) -> Option<(Command, Option<String>)> {
         let incoming = wire::decode_packet(payload)?;
         let kind = incoming.message.get("type").and_then(|t| t.as_str())?;
         let command = wire::parse_command(&incoming.message)?;
@@ -1210,16 +1229,58 @@ impl Session {
             tracing::debug!(presentation = %self.id, identity, kind, "presenter SQL authority refused command");
             return None;
         }
-        let mut state = self.state.lock().await;
-        if let Some(scene_id) = incoming.scene_id {
-            state.scene_id = scene_id;
-        }
-        drop(state);
-        Some(command)
+        Some((command, incoming.scene_id))
     }
 
-    /// Handles a command; `false` when the session must stop (its own render
-    /// timed out). A slide change with no render thread free is dropped: the
+    async fn remember_scene(&self, scene: Option<String>) {
+        if let Some(scene_id) = scene {
+            self.state.lock().await.scene_id = scene_id;
+        }
+    }
+
+    /// A verified stop, replacement or loss of this room cancels even a
+    /// render blocked on admission. Dropping `work` tells its supervisor to
+    /// kill and reap the child. Other packets wait for normal authorization.
+    async fn interruptible(
+        &self,
+        work: impl Future<Output = bool>,
+        data: &mut mpsc::Receiver<RoomData>,
+        queued: &mut VecDeque<RoomData>,
+    ) -> bool {
+        let mut stopped = self.announced.subscribe();
+        let mut lifecycle = self.room.clone();
+        let stop_scene = {
+            tokio::pin!(work);
+            loop {
+                let packet = tokio::select! {
+                    biased;
+                    _ = stopped.wait_for(|done| *done) => return false,
+                    _ = lifecycle.wait_for(|state| state.sid != self.room_sid) => return false,
+                    keep = &mut work => return keep,
+                    packet = data.recv(), if queued.len() < data.max_capacity() => packet,
+                };
+                let Some(packet) = packet else { return false };
+                let command = wire::decode_packet(&packet.payload)
+                    .and_then(|p| wire::parse_command(&p.message));
+                if !matches!(command, Some(Command::Stop)) {
+                    queued.push_back(packet);
+                    continue;
+                }
+                if let Some((Command::Stop, scene)) =
+                    self.authorize(&packet.identity, &packet.payload).await
+                {
+                    break scene;
+                }
+            }
+        };
+        // The suspended future may be first in the state mutex's FIFO.
+        // Drop it before trying to acquire that mutex for the stop.
+        self.remember_scene(stop_scene).await;
+        false
+    }
+
+    /// Handles a command; `false` when a slide timed out or lost its worker.
+    /// A slide change with no render slot free is dropped: the
     /// session stays on its slide and broadcasts that state.
     async fn handle<'a>(
         &'a self,
@@ -1234,11 +1295,15 @@ impl Session {
                     tracing::error!(presentation = %self.id, "a slide did not render in time, stopping");
                     return false;
                 }
+                Err(RenderError::WorkerLost) => {
+                    tracing::error!(presentation = %self.id, "slide renderer lost, stopping");
+                    return false;
+                }
                 Err(RenderError::Failed(e)) => {
                     tracing::warn!(presentation = %self.id, "navigate failed: {e}");
                 }
                 Err(RenderError::Busy) => {
-                    tracing::warn!(presentation = %self.id, "navigate dropped: no render thread free");
+                    tracing::warn!(presentation = %self.id, "navigate dropped: no render slot free");
                 }
             },
             Command::VideoPlay(index) => self.play(index, upload).await,
@@ -1363,8 +1428,16 @@ impl Session {
                 ..Default::default()
             };
             if video.client.is_none() {
-                let Some(bytes) = self.doc.embedded_video(&url) else {
-                    return self.playback_error(index, wire::UNSUPPORTED_VIDEO).await;
+                let bytes = match self
+                    .renders
+                    .run(&self.doc, Request::Clip(url.clone()))
+                    .await
+                {
+                    Ok(Reply::Clip(bytes)) => bytes,
+                    Ok(Reply::Unrenderable) => {
+                        return self.playback_error(index, wire::UNSUPPORTED_VIDEO).await;
+                    }
+                    _ => return self.playback_error(index, wire::PLAYBACK_FAILED).await,
                 };
                 video.state = VideoState::Loading;
                 *self.playback.lock() = video;
@@ -1425,10 +1498,29 @@ impl Session {
         }
         let rendered = self
             .renders
-            .render(&self.doc, target, self.public_url.is_some())
-            .await;
+            .run(
+                &self.doc,
+                Request::Slide {
+                    index: target,
+                    picture: self.public_url.is_some(),
+                },
+            )
+            .await
+            .and_then(|reply| match reply {
+                Reply::Slide(slide) if slide.count == self.slide_count => Ok(slide),
+                _ => Err(RenderError::Failed("Invalid presentation".into())),
+            });
+        let ended = self.ended.lock().await;
+        if *ended {
+            return Ok(());
+        }
         match rendered {
-            Ok((frame, videos, picture)) => {
+            Ok(worker::Slide {
+                frame,
+                videos,
+                picture,
+                ..
+            }) => {
                 self.clear_video().await;
                 if let Err(e) = self.bot.push_frame(&frame).await {
                     tracing::warn!(presentation = %self.id, "frame push failed: {e}");
@@ -1446,14 +1538,16 @@ impl Session {
                         }
                     }
                 }
+                drop(ended);
                 tracing::info!(presentation = %self.id, slide = target, "navigated");
                 self.broadcast_state().await;
                 Ok(())
             }
-            Err(RenderError::TimedOut) => Err(RenderError::TimedOut),
+            Err(e @ (RenderError::TimedOut | RenderError::WorkerLost)) => Err(e),
             Err(e) => {
                 let last_frame = self.state.lock().await.last_frame.clone();
                 let _ = self.bot.push_frame(&last_frame).await;
+                drop(ended);
                 self.broadcast_state().await;
                 Err(e)
             }

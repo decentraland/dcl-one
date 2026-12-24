@@ -33,7 +33,7 @@ use super::{SharedState, calls, verify};
 use crate::policy::{Authoritative, CartLine, Quote, Refusal, eligibility, partition, quote};
 use crate::types::{
     AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
-    SettlementGroupKey,
+    SettlementGroupKey, TokenRef,
 };
 
 pub const ROUTE: &str = "/v1/purchase-offers";
@@ -100,11 +100,13 @@ pub async fn mana_usd_rates(pool: &sqlx::PgPool) -> Result<QuoteRates, sqlx::Err
 /// that is earlier (`PriceSnapshot::age_at`). No freshness budget is
 /// applied here; readers that need a live spot ask [`spot_is_fresh`].
 /// `price_snapshots_newest_idx`.
-pub(crate) async fn newest_spot(pool: &sqlx::PgPool) -> Result<Option<(String, i64)>, sqlx::Error> {
+pub(crate) async fn newest_spot<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> Result<Option<(String, i64)>, sqlx::Error> {
     let row: Option<(String, chrono::NaiveDateTime)> = sqlx::query_as(
         "SELECT mana_usd::text, LEAST(taken_at, COALESCE(source_updated_at, taken_at)) FROM economy.price_snapshots ORDER BY taken_at DESC LIMIT 1",
     )
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(row.map(|(rate, quoted_at)| (rate.trim().to_string(), quoted_at.and_utc().timestamp())))
 }
@@ -398,6 +400,31 @@ pub(crate) fn marketplace_offered(sale: SaleKind, kind: AssetKind, marketplace_o
     marketplace_on || (sale != SaleKind::Secondary && kind != AssetKind::Rental)
 }
 
+/// The existing tokens a line's purchase moves: the one it names, and every
+/// token of the trade that sells it.
+fn sold_tokens(resolved: &Resolved) -> Vec<crate::reported::Token> {
+    let chain_id = resolved.chain.chain_id.0;
+    let mut tokens = Vec::new();
+    if let TokenRef::Token { token_id } = resolved.asset.token {
+        tokens.push(crate::reported::Token {
+            chain_id,
+            contract: resolved.asset.contract.address(),
+            token_id,
+        });
+    }
+    if let Listing::Trade { trade, .. } = &resolved.listing {
+        tokens.extend(trade.sent.iter().chain(&trade.received).filter_map(|a| {
+            crate::reported::Token::of_asset(
+                chain_id,
+                a.asset_type,
+                &a.contract_address,
+                a.token_id.as_deref(),
+            )
+        }));
+    }
+    tokens
+}
+
 /// One line's offer, or why there is none.
 pub async fn quote_line(
     state: &SharedState,
@@ -412,6 +439,18 @@ pub async fn quote_line(
             Ok(r) => r,
             Err(e) => return OfferAnswer::Error(line_error(index, e)),
         };
+    if let Err(refusal) = crate::reported::refuse(&state.pool, sold_tokens(&resolved)).await {
+        return OfferAnswer::Error(LineError {
+            index,
+            error: match refusal {
+                crate::reported::Refusal::Reported => "Forbidden",
+                crate::reported::Refusal::Unchecked => "Service Unavailable",
+            },
+            message: refusal.to_string(),
+            refusal: None,
+            source: None,
+        });
+    }
     let reader = match state.reader(resolved.chain.chain_id).await {
         Ok(reader) => reader,
         Err(refusal) => {

@@ -1,5 +1,5 @@
-//! The shared cache probe compares all manifest fields. A mirror can change
-//! metadata without changing the blob. Each reader retains its own deadline.
+//! The shared cache probe compares all manifest fields. Metadata can change
+//! without changing the blob. Each reader retains its own deadline.
 use std::time::Duration;
 
 use anyhow::Context;
@@ -23,6 +23,7 @@ async fn bounded(
 }
 
 pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Duration) {
+    super::map::observe(state, jobs, every);
     let satellite = state.clone();
     jobs.watch_cache(
         &state.pool,
@@ -110,7 +111,7 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
-    async fn three_unchanged_projections_share_one_database_observation() {
+    async fn four_unchanged_projections_share_one_database_observation() {
         let Some(db) = scratch_database().await else {
             return;
         };
@@ -144,6 +145,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.world_manifest.snapshot().unwrap().cid, cid);
+        let checked = chrono::Utc::now().naive_utc();
+        let stamp = checked.and_utc().timestamp_millis();
+        super::super::map::store_guarded(&pool, None, stamp, "grid", 0, &[], checked)
+            .await
+            .unwrap();
+        state.map.set(super::super::map::Grid::from_tiles(
+            Default::default(),
+            stamp,
+            checked,
+        ));
+        super::super::map::follow(&state).await.unwrap();
+        assert_eq!(state.map.checked_at(), stamp);
         let jobs = Jobs::new();
         let before = checkouts.load(Ordering::Relaxed);
         spawn(&state, &jobs, Duration::from_millis(500), RELOAD_TIMEOUT);
@@ -154,7 +167,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(jobs.cache_reports().len(), 3);
+        assert_eq!(jobs.cache_reports().len(), 4);
         assert_eq!(checkouts.load(Ordering::Relaxed) - before, 1);
         jobs.shutdown(Duration::from_secs(2)).await;
         pool.close().await;

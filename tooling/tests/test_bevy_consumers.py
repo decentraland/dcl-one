@@ -100,12 +100,44 @@ class PlatformPackageTests(unittest.TestCase):
         self.launcher.write_text(json.dumps(self.package))
         self.names = list(self.package['optionalDependencies'])
 
-    def archive(self, name, version='0.1.0-42.commit-aaaaaaa', filename=None):
-        body = json.dumps({'name': name, 'version': version}).encode()
+    def archive(self, name, version='0.1.0-42.commit-aaaaaaa', filename=None, *,
+                cpu=None, declared_os=None, missing=None, mode=0o755, sidecar='file'):
+        os_name, arch = name.rsplit('-', 2)[1:]
+        body = json.dumps({'name': name, 'version': version, 'os': [declared_os or os_name], 'cpu': [cpu or arch]}).encode()
         with tarfile.open(self.root / (filename or name.split('/')[-1] + '.tgz'), 'w:gz') as tar:
             member = tarfile.TarInfo('package/package.json')
             member.size = len(body)
             tar.addfile(member, io.BytesIO(body))
+            for binary in ('headless', 'dcl_deno_ipc'):
+                if binary != missing:
+                    suffix = '.exe' if os_name == 'win32' else ''
+                    member = tarfile.TarInfo(f'package/bin/{binary}{suffix}')
+                    member.size = 1
+                    member.mode = 0o644 if os_name == 'win32' else mode
+                    if binary == 'dcl_deno_ipc' and sidecar == 'empty':
+                        member.size = 0
+                    if binary == 'dcl_deno_ipc' and sidecar == 'symlink':
+                        # Keep a nonzero header size to exercise the type check independently.
+                        member.type = tarfile.SYMTYPE
+                        member.linkname = 'headless'
+                        tar.addfile(member)
+                        continue
+                    tar.addfile(member, io.BytesIO(b'x'))
+
+    def test_invalid_arm64_archive_never_pins_the_launcher(self):
+        before = self.launcher.read_bytes()
+        arm64 = self.package['name'] + '-linux-arm64'
+        for name in self.names:
+            if name != arm64:
+                self.archive(name)
+        for error in ({'cpu': 'x64'}, {'declared_os': 'darwin'}, {'missing': 'headless'},
+                      {'missing': 'dcl_deno_ipc'}, {'mode': 0o644}, {'sidecar': 'empty'}, {'sidecar': 'symlink'}):
+            with self.subTest(error=error):
+                self.launcher.write_bytes(before)
+                self.archive(arm64, **error)
+                with self.assertRaises(ValueError):
+                    packages.pin_launcher(self.root, self.launcher, "a" * 40)
+                self.assertEqual(self.launcher.read_bytes(), before)
 
     def test_uses_built_version_instead_of_callback_revision(self):
         for name in self.names:

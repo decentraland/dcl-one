@@ -18,10 +18,9 @@
 //! rows or has already unlinked the file, and the flush finds it gone. A
 //! missing entity file is stored again (unless the denylist withholds it)
 //! from the bytes the entity was validated from, which the buffered entity
-//! keeps until its flush ends, so
-//! an eviction in another process after validation does not send the entity
-//! to the retry worker. An entity missing
-//! a content file is left out of the batch and recorded as a failed
+//! keeps until its flush ends. With read views that repair precedes the
+//! lock so it can compare the new copies. A later eviction or a missing
+//! content file leaves the entity out of the batch and records a failed
 //! deployment, so the retry worker downloads it again; the rest of the batch
 //! commits.
 //!
@@ -53,7 +52,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use crate::storage::Storage;
 
 use super::batch_deployer::DeploymentReport;
-use super::deploy_remote_entity::ByteBudget;
+use super::deploy_remote_entity::{ByteBudget, DownloadedFiles};
 use super::sync_types::{
     AuthChain, DeploymentContext, FailedDeployment, FailureReason, SyncError, Timestamp,
 };
@@ -92,6 +91,8 @@ struct ParsedEntity {
     /// The entity file it was validated from, stored again by the flush if another process
     /// removed the stored copy.
     entity_file: bytes::Bytes,
+    /// Files compared on this store by this download, never by an earlier attempt.
+    verified: HashSet<String>,
 }
 
 /// Entity ids a deployer of this process accepted and has not finished flushing.
@@ -250,6 +251,7 @@ fn parse_entity_for_deploy(
         backlog_permit: None,
         buffered: None,
         entity_file: bytes::Bytes::copy_from_slice(entity_data),
+        verified: HashSet::new(),
     })
 }
 
@@ -379,13 +381,110 @@ impl Default for SyncMemoryLimits {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BatchDeadline {
+    started: tokio::time::Instant,
+    at: tokio::time::Instant,
+}
+
+/// Only an empty-to-partial transition arms a timer. The watch value is
+/// retained even if the owning job has not started yet. Update it under the
+/// row lock so a timer and an explicit flush cannot take the same rows.
+struct FlushBatch<T> {
+    rows: Mutex<Vec<T>>,
+    epoch: tokio::time::Instant,
+    deadline: tokio::sync::watch::Sender<Option<BatchDeadline>>,
+}
+
+impl<T> Drop for FlushBatch<T> {
+    fn drop(&mut self) {
+        // A cancelled lease may discard a partial buffer before handoff.
+        if self.deadline.borrow().is_some() {
+            crate::metrics::SYNC_BATCH_PENDING.handle([]).decrement(1.0);
+        }
+    }
+}
+
+impl<T> FlushBatch<T> {
+    fn new() -> Self {
+        Self {
+            rows: Mutex::new(Vec::with_capacity(BATCH_SIZE)),
+            epoch: tokio::time::Instant::now(),
+            deadline: tokio::sync::watch::channel(None).0,
+        }
+    }
+
+    async fn push(&self, row: T, flush: impl FnOnce(Vec<T>)) {
+        let mut rows = self.rows.lock().await;
+        rows.push(row);
+        if rows.len() >= BATCH_SIZE {
+            self.take(&mut rows, "full", flush);
+        } else if rows.len() == 1 {
+            // Use the next shared tick boundary. Starting a fresh interval here
+            // would delay rows arriving just before the next scheduled flush.
+            let now = tokio::time::Instant::now();
+            let period = u128::from(BATCH_TIMEOUT_MS) * 1_000_000;
+            let remaining = period - now.duration_since(self.epoch).as_nanos() % period;
+            let nanos = u64::try_from(remaining).expect("batch interval fits in u64 nanos");
+            self.deadline.send_replace(Some(BatchDeadline {
+                started: now,
+                at: now + std::time::Duration::from_nanos(nanos),
+            }));
+            crate::metrics::SYNC_BATCH_PENDING.handle([]).increment(1.0);
+        }
+    }
+
+    async fn drain(&self, trigger: &'static str, flush: impl FnOnce(Vec<T>)) {
+        let mut rows = self.rows.lock().await;
+        self.take(&mut rows, trigger, flush);
+    }
+
+    // Start in-flight accounting before making the empty buffer visible.
+    fn take(&self, rows: &mut Vec<T>, trigger: &'static str, flush: impl FnOnce(Vec<T>)) {
+        if !rows.is_empty() {
+            if let Some(deadline) = self.deadline.send_replace(None) {
+                crate::metrics::SYNC_BATCH_PENDING.handle([]).decrement(1.0);
+                crate::metrics::SYNC_BATCH_AGE
+                    .handle([])
+                    .record(deadline.started.elapsed().as_secs_f64());
+            }
+            flush(std::mem::take(rows));
+            crate::metrics::SYNC_BATCH_HANDOFFS
+                .handle([trigger])
+                .increment(1);
+        }
+    }
+
+    async fn flush_due(&self, flush: impl FnOnce(Vec<T>)) {
+        let mut changes = self.deadline.subscribe();
+        loop {
+            let deadline = *changes.borrow_and_update();
+            if let Some(BatchDeadline { at, .. }) = deadline {
+                tokio::select! {
+                    _ = changes.changed() => continue,
+                    () = tokio::time::sleep_until(at) => {}
+                }
+                let mut rows = self.rows.lock().await;
+                // A complete batch or an explicit flush can win the lock.
+                // Only a batch still due at this boundary may be taken.
+                if !changes.has_changed().unwrap_or(true) && tokio::time::Instant::now() >= at {
+                    self.take(&mut rows, "timeout", flush);
+                    return;
+                }
+            } else {
+                let _ = changes.changed().await;
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct LiveSyncDeployer {
     pool: PgPool,
     /// The store the flush checks under the shared store lock; `None` only in test fixtures
     /// that store no files ([`LiveSyncDeployer::without_store`]).
     storage: Option<Arc<Storage>>,
-    batch: Arc<Mutex<Vec<ParsedEntity>>>,
+    batch: Arc<FlushBatch<ParsedEntity>>,
 
     flush_sem: Arc<Semaphore>,
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
@@ -487,6 +586,7 @@ fn spawn_flush_with<F>(
     tokio::spawn(async move {
         let _flushing = flushing;
         let _permit = flush_sem.acquire().await;
+        let started = std::time::Instant::now();
         // A panic is a failed flush: its entities are recorded for retry.
         let flushed =
             crate::jobs::catch_panic(async { flush(&pool, storage.as_deref(), &entities).await })
@@ -496,6 +596,9 @@ fn spawn_flush_with<F>(
                         "the batch flush panicked: {panic}"
                     )))
                 });
+        crate::metrics::SYNC_FLUSH_DURATION
+            .handle([])
+            .record(started.elapsed().as_secs_f64());
         let failed = match flushed {
             Ok(dropped) if dropped.is_empty() => return,
             Ok(dropped) => {
@@ -668,7 +771,7 @@ impl LiveSyncDeployer {
         Self {
             pool,
             storage,
-            batch: Arc::new(Mutex::new(Vec::with_capacity(BATCH_SIZE))),
+            batch: Arc::new(FlushBatch::new()),
             flush_sem: Arc::new(Semaphore::new(flush_concurrency.max(1))),
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             idle_notify: Arc::new(tokio::sync::Notify::new()),
@@ -766,26 +869,17 @@ impl LiveSyncDeployer {
         self.flush_backlog_max - self.backlog.available_permits()
     }
 
-    /// The batch ticker as a job of the shared lifecycle (`sync-batch-flush`
-    /// in `/admin/api/jobs`), scoped to the leased sync job that owns this
-    /// deployer (`parent`; it ends with the lease): every [`BATCH_TIMEOUT_MS`]
-    /// a partial batch that no arrival completed is handed to a flush.
-    /// `deploy_entity` flushes full batches itself, and [`flush`](Self::flush)
-    /// drains on demand, so a deployer without the ticker (the tests) only
-    /// lacks the timeout.
+    /// The scoped waiter sleeps until there is a partial batch. Full
+    /// batches and explicit flushes still hand off rows synchronously.
     pub fn spawn_flush_ticker(&self, jobs: &crate::jobs::Jobs, parent: &crate::jobs::JobContext) {
         let background = self.clone();
-        let cfg =
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_millis(BATCH_TIMEOUT_MS))
-                .after_first_interval();
-        jobs.spawn_periodic_scoped(parent, "sync-batch-flush", cfg, move |_ctx| {
-            let background = background.clone();
-            async move {
-                let mut buf = background.batch.lock().await;
-                if !buf.is_empty() {
-                    background.trigger_flush(std::mem::take(&mut *buf));
+        jobs.spawn_scoped(parent, "sync-batch-flush", move |ctx| async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Ok(()),
+                    () = background.batch.flush_due(|rows| background.trigger_flush(rows)) => ctx.pass_done(),
                 }
-                Ok(())
             }
         });
     }
@@ -821,9 +915,34 @@ impl LiveSyncDeployer {
     }
 }
 
-/// Writes a batch in one transaction. Under the shared store lock (when `storage` is set) a
-/// missing entity file is stored again; answers the entities left out because a content file
-/// their rows name is no longer stored, each with the reason to record.
+async fn restore_missing_entities(
+    storage: &Storage,
+    entities: &[&ParsedEntity],
+    stored: &mut HashMap<String, bool>,
+) {
+    // An entity file another process removed (a refused read-through, a corrupt-file
+    // eviction) is stored again from the bytes this entity was validated from; a withheld
+    // (denylisted) one is not, and an entity whose file could not be stored is left out as
+    // a missing one is, without failing the rest of the batch.
+    for e in entities {
+        if !stored.get(&e.entity_id).copied().unwrap_or(false) && !storage.withholds(&e.entity_id) {
+            match storage.store(&e.entity_id, e.entity_file.clone()).await {
+                Ok(()) => {
+                    stored.insert(e.entity_id.clone(), true);
+                }
+                Err(error) => tracing::warn!(
+                    entity_id = e.entity_id,
+                    %error,
+                    "a removed entity file could not be stored again; the entity is left out"
+                ),
+            }
+        }
+    }
+}
+
+/// Writes a batch in one transaction. With views, restore missing entity files
+/// before the lock so an upload never compares bytes under it. Files lost
+/// between verification and commit send their entities to the retry worker.
 async fn flush_batch(
     pool: &PgPool,
     storage: Option<&Storage>,
@@ -842,17 +961,7 @@ async fn flush_batch(
             .collect()
     };
 
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
-
-    if let Some(storage) = storage {
-        // Held until commit: an unlink under the exclusive side either sees these rows or
-        // happened before the probe below.
-        crate::storage::gc::lock_store_shared(&mut tx)
-            .await
-            .map_err(|e| SyncError::Storage(e.to_string()))?;
+    let named = if let Some(storage) = storage {
         let mut named: Vec<&str> = entities
             .iter()
             .flat_map(|e| {
@@ -862,29 +971,52 @@ async fn flush_batch(
             .collect();
         named.sort_unstable();
         named.dedup();
-        let mut stored = storage
-            .exist_multiple(&named)
+        if storage.has_read_views() {
+            // Compare each reused file once per batch before taking a connection.
+            let verified: HashSet<_> = entities
+                .iter()
+                .flat_map(|e| e.verified.iter().map(String::as_str))
+                .collect();
+            let reused: Vec<_> = named
+                .iter()
+                .copied()
+                .filter(|h| !verified.contains(h))
+                .collect();
+            let mut checked = storage.published_multiple(&reused).await?;
+            // A verified entity can still have been evicted while buffered.
+            let uploaded: Vec<_> = entities
+                .iter()
+                .map(|e| e.entity_id.as_str())
+                .filter(|h| verified.contains(h))
+                .collect();
+            checked.extend(storage.exist_multiple(&uploaded).await?);
+            restore_missing_entities(storage, &entities, &mut checked).await;
+            // A concurrent arrival cannot make an unverified file publishable.
+            // Leave a failed repair out of the probe and retry just its entity.
+            named.retain(|h| {
+                checked
+                    .get(*h)
+                    .copied()
+                    .unwrap_or_else(|| verified.contains(h))
+            });
+        }
+        named
+    } else {
+        Vec::new()
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| SyncError::Storage(e.to_string()))?;
+
+    if let Some(storage) = storage {
+        // Held until commit. An unlink either sees these rows or precedes the probe.
+        crate::storage::gc::lock_store_shared(&mut tx)
             .await
             .map_err(|e| SyncError::Storage(e.to_string()))?;
-        // An entity file another process removed (a refused read-through, a corrupt-file
-        // eviction) is stored again from the bytes this entity was validated from; a withheld
-        // (denylisted) one is not, and an entity whose file could not be stored is left out as
-        // a missing one is, without failing the rest of the batch.
-        for e in &entities {
-            if !stored.get(&e.entity_id).copied().unwrap_or(false)
-                && !storage.withholds(&e.entity_id)
-            {
-                match storage.store(&e.entity_id, e.entity_file.clone()).await {
-                    Ok(()) => {
-                        stored.insert(e.entity_id.clone(), true);
-                    }
-                    Err(error) => tracing::warn!(
-                        entity_id = e.entity_id,
-                        %error,
-                        "a removed entity file could not be stored again; the entity is left out"
-                    ),
-                }
-            }
+        let mut stored = storage.present_on_views_multiple(&named).await?;
+        if !storage.has_read_views() {
+            restore_missing_entities(storage, &entities, &mut stored).await;
         }
         entities.retain(|e| {
             let mut gone: Vec<&str> = std::iter::once(e.entity_id.as_str())
@@ -1235,7 +1367,7 @@ impl LiveSyncDeployer {
         clippy::too_many_arguments,
         reason = "the remote deploy carries its context, report, retry and renders"
     )]
-    pub async fn deploy_entity_with_files(
+    pub(crate) async fn deploy_entity_with_files(
         &self,
         entity_data: &[u8],
         entity_id: &str,
@@ -1243,7 +1375,7 @@ impl LiveSyncDeployer {
         context: DeploymentContext,
         report: Option<&Arc<DeploymentReport>>,
         retry_state: Option<(u32, u64)>,
-        renders: Option<(&crate::storage::Storage, Vec<(String, String)>)>,
+        files: Option<DownloadedFiles<'_>>,
     ) -> Result<(), SyncError> {
         let mut parsed = parse_entity_for_deploy(entity_data, entity_id, auth_chain)?;
         let verdict = self
@@ -1281,17 +1413,31 @@ impl LiveSyncDeployer {
                 .await
                 .map_err(|_| SyncError::Stopped)?,
         );
-        if let Some((storage, renders)) = renders {
-            parsed.content.extend(
-                crate::deploy_remote_entity::touch_renders(storage, entity_id, renders).await?,
-            );
+        if let Some(DownloadedFiles {
+            storage,
+            snapshots,
+            mut verified,
+        }) = files
+        {
+            let held = crate::deploy_remote_entity::touch_renders(
+                storage, entity_id, snapshots, &verified,
+            )
+            .await?;
+            if storage.has_read_views()
+                && self
+                    .storage
+                    .as_deref()
+                    .is_some_and(|own| std::ptr::eq(own, storage))
+            {
+                verified.extend(held.iter().map(|(_, hash)| hash.clone()));
+                parsed.verified = verified;
+            }
+            parsed.content.extend(held);
         }
 
-        let mut buf = self.batch.lock().await;
-        buf.push(parsed);
-        if buf.len() >= BATCH_SIZE {
-            self.trigger_flush(std::mem::take(&mut *buf));
-        }
+        self.batch
+            .push(parsed, |rows| self.trigger_flush(rows))
+            .await;
 
         Ok(())
     }
@@ -1353,10 +1499,9 @@ impl LiveSyncDeployer {
 
     /// Flushes the buffer and waits for every in-flight flush to finish.
     pub async fn flush(&self) -> Result<(), SyncError> {
-        {
-            let mut buf = self.batch.lock().await;
-            self.trigger_flush(std::mem::take(&mut *buf));
-        }
+        self.batch
+            .drain("explicit", |batch| self.trigger_flush(batch))
+            .await;
 
         loop {
             let notified = self.idle_notify.notified();

@@ -669,7 +669,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         let base = Parcel::parse("5,6").unwrap();
         let policy = StubPolicy {
             world_owner: Ok(Some(crate::Address::parse(owner).unwrap())),
-            protected: Ok([crate::Address::parse(protected).unwrap()]
+            grantees: Ok([crate::Address::parse(protected).unwrap()]
                 .into_iter()
                 .collect()),
             land: Ok(Some(Arc::new(Some(crate::access::LandOperators {
@@ -800,7 +800,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         let current_ban = "0x3333333333333333333333333333333333333333";
         Arc::get_mut(&mut state).unwrap().policy = Arc::new(StubPolicy {
             world_owner: Ok(Some(crate::Address::parse(current_owner).unwrap())),
-            protected: Ok([crate::Address::parse(current_protected).unwrap()]
+            grantees: Ok([crate::Address::parse(current_protected).unwrap()]
                 .into_iter()
                 .collect()),
             land: Ok(Some(Arc::new(Some(crate::access::LandOperators {
@@ -939,6 +939,67 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
             "205 other rooms cannot introduce a periodic/global scan into event initialization"
         );
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn initial_metadata_world_owner_failure_retries_then_absence_completes_the_receipt() {
+    let Some((mut state, _)) = resolving_state().await else {
+        return;
+    };
+    let (api, url, server) = room_api().await;
+    let world = crate::world_identity::WorldName::parse("ownerless.dcl.eth").unwrap();
+    let mut scene = resolved("");
+    scene.room = crate::rooms::worlds_service_scene_room(&world, scene.scene_id.as_ref().unwrap());
+    scene.realm = RealmId::World(world);
+    scene.deployment.as_mut().unwrap().namespace = None;
+    let room = scene.room.clone();
+    let grantee = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let previous = r#"{"sceneAdmins":["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}"#;
+    api.put(&room, "RM_owner", previous);
+    let node = Arc::get_mut(&mut state).unwrap();
+    node.livekit.api_url = url;
+    node.scenes = Arc::new(StubScenes {
+        room: Ok(scene),
+        ..Default::default()
+    });
+    node.policy = Arc::new(StubPolicy {
+        world_owner: Err(crate::AuthorityNotEstablished::store_unavailable(
+            "worlds.worlds",
+            &sqlx::Error::PoolClosed,
+        )),
+        ..Default::default()
+    });
+    let started = event("owner-retry", "room_started", &room, "RM_owner");
+    let failure = deliver(state.clone(), &started, "secret")
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, 503);
+    assert_eq!(failure.message, "place owner unavailable");
+    assert_eq!(
+        api.metadata(&room),
+        serde_json::from_str::<Value>(previous).unwrap()
+    );
+
+    Arc::get_mut(&mut state).unwrap().policy = Arc::new(StubPolicy {
+        world_owner: Ok(None),
+        grantees: Ok([crate::Address::parse(grantee).unwrap()].into()),
+        ..Default::default()
+    });
+    retry_due(&state, "owner-retry").await;
+    let receipt = durable::claim_due(&state.pool).await.unwrap().unwrap();
+    process_receipt(&state, &receipt).await.unwrap();
+    let completed: bool = sqlx::query_scalar(
+        "SELECT completed FROM social.livekit_webhook_events WHERE event_id='owner-retry'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(completed);
+    assert_eq!(
+        api.metadata(&room)["sceneAdmins"],
+        serde_json::json!([grantee])
+    );
     server.abort();
 }
 

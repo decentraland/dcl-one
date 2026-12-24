@@ -14,7 +14,7 @@
 //! Idle without a configured link (`NATS_URL`): it subscribes to nothing, ignores announcements
 //! and is indistinguishable from the component not existing.
 
-use crate::gatekeeper::admission::cluster::safety::DispatchState;
+use crate::gatekeeper::admission::cluster::safety::{Dispatch, DispatchState, DueTakeover};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -30,6 +30,7 @@ use crate::protocol::bus::cluster::{ClusterChange, ClusterLookup, valid_reply};
 use crate::protocol::bus::{BusError, MAX_PAYLOAD_BYTES, MAX_SUBJECT_BYTES};
 use crate::protocol::pulse::decentraland::pulse::PeerClusterChange;
 use crate::protocol::pulse::decentraland::pulse::PeerClusterSnapshot;
+use crate::protocol::pulse::decentraland::pulse::PendingTakeover;
 
 use crate::gatekeeper::admission::cluster::fence::{
     AssignmentDocument, AssignmentFence, PulseAdmissionStamp, TokenFence,
@@ -64,6 +65,8 @@ pub enum GatewayError {
     DefiniteRejection,
     #[error("cluster gateway operation failed")]
     RoomMissing,
+    #[error("cluster gateway operation failed")]
+    NotSent,
 }
 
 impl std::fmt::Debug for GatewayError {
@@ -111,6 +114,13 @@ pub enum IslandOccupant {
 pub trait ClusterGateway: Send + Sync {
     fn safety_store(&self) -> Option<super::safety::SafetyStore> {
         None
+    }
+    /// Check ownership in the transaction that publishes a fresh removal dispatch.
+    async fn check_removal_dispatch(
+        &self,
+        _connection: &mut sqlx::PgConnection,
+    ) -> Result<(), GatewayError> {
+        Ok(())
     }
     async fn ensure_recovery_room(&self, _room: &str) -> Result<(), GatewayError> {
         Err(GatewayError::Unknown)
@@ -351,6 +361,19 @@ impl ClusterSubscriber {
 
     pub fn is_ready(&self) -> bool {
         self.bus.is_enabled() && self.bus.is_ready()
+    }
+
+    /// Start the link before checking eligibility. A brokerless standalone
+    /// connector can own a term without a feed.
+    pub(super) fn connect_candidate(&self) -> (bool, super::BrokerTiming) {
+        let enabled = self.bus.is_enabled();
+        if enabled {
+            self.bus.connect();
+        }
+        (
+            enabled,
+            super::BrokerTiming::new(self.config.broker_grace_ms),
+        )
     }
 
     /// Registers the one subscription on Pulse's cluster feed and kicks off the connection; from
@@ -1119,7 +1142,7 @@ impl ClusterSubscriber {
     async fn operation_current(
         &self,
         expected: &PeerClusterSnapshot,
-        operation: &crate::protocol::pulse::decentraland::pulse::PendingTakeover,
+        operation: &PendingTakeover,
     ) -> bool {
         self.same_authority(expected)
             .await
@@ -1240,7 +1263,7 @@ impl ClusterSubscriber {
                             return false;
                         }
                     }
-                    Err(GatewayError::DefiniteRejection) => {
+                    Err(GatewayError::DefiniteRejection | GatewayError::NotSent) => {
                         self.receipts.reject(source, wallet, &operation.takeover_id);
                         minimum = receipt.cutoff;
                         if attempt < 2 && self.config.takeover_retry_delay_ms > 0 {
@@ -1297,7 +1320,11 @@ impl ClusterSubscriber {
                         &operation.takeover_id,
                         CleanupState::Confirmed,
                     ),
-                    Err(GatewayError::DefiniteRejection | GatewayError::RoomMissing) => {
+                    Err(
+                        GatewayError::DefiniteRejection
+                        | GatewayError::RoomMissing
+                        | GatewayError::NotSent,
+                    ) => {
                         self.receipts.reject(source, wallet, &operation.takeover_id);
                         return false;
                     }
@@ -1485,7 +1512,7 @@ impl ClusterSubscriber {
         if !self.selected_transport_is_current(initial) {
             return true;
         }
-        let lease = match authority.lock_selected(initial).await {
+        let mut lease = match authority.lock_selected(initial).await {
             Ok(lease) => lease,
             Err(crate::gatekeeper::admission::cluster::fence::FenceError::Unowned) => return false,
             Err(error) => {
@@ -1524,6 +1551,7 @@ impl ClusterSubscriber {
                         IslandOccupant::Absent | IslandOccupant::Session(_)
                     )))
         {
+            lease.confirm().await;
             crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_suppressed();
             return true;
         }
@@ -1704,6 +1732,53 @@ fn snapshot_extends(expected: &PeerClusterSnapshot, current: &PeerClusterSnapsho
 #[cfg(test)]
 mod tests;
 
+/// Whose takeover a stored removal finishes, and so what each attempt must still hold.
+enum Cleanup<'a> {
+    Current {
+        expected: &'a PeerClusterSnapshot,
+        operation: &'a PendingTakeover,
+        guard: Option<&'a RecoveryGuard>,
+    },
+    Superseded {
+        audience: &'a str,
+        due: &'a DueTakeover,
+    },
+}
+impl<'a> Cleanup<'a> {
+    fn wallet(&self) -> &'a str {
+        match self {
+            Self::Current { expected, .. } => &expected.wallet,
+            Self::Superseded { due, .. } => &due.wallet,
+        }
+    }
+    fn operation(&self) -> &'a PendingTakeover {
+        match self {
+            Self::Current { operation, .. } => operation,
+            Self::Superseded { due, .. } => &due.operation,
+        }
+    }
+    fn guard(&self) -> Option<&'a RecoveryGuard> {
+        match self {
+            Self::Current { guard, .. } => *guard,
+            Self::Superseded { .. } => None,
+        }
+    }
+    fn cancelled(&self) -> bool {
+        self.guard().is_some_and(RecoveryGuard::cancelled)
+    }
+    /// A receipt does not name its successor's room, so a replaced Pulse's always waits.
+    fn waits_out_tokens(&self) -> bool {
+        match self {
+            Self::Current {
+                expected,
+                operation,
+                ..
+            } => operation.displaced_cluster_id == expected.cluster_id,
+            Self::Superseded { .. } => true,
+        }
+    }
+}
+
 impl ClusterSubscriber {
     async fn clean_durable(
         &self,
@@ -1711,7 +1786,6 @@ impl ClusterSubscriber {
         expected: &PeerClusterSnapshot,
         guard: Option<&RecoveryGuard>,
     ) -> bool {
-        use super::safety::Settlement;
         for operation in &expected.pending_takeovers {
             if !self.operation_current(expected, operation).await {
                 return false;
@@ -1728,122 +1802,12 @@ impl ClusterSubscriber {
             {
                 return false;
             }
-            let room = island_room_name(&operation.displaced_cluster_id);
-            let mut confirmed = None;
-            let mut created = false;
-            for attempt in 0..3 {
-                if !self.operation_current(expected, operation).await {
-                    return false;
-                }
-                // Scope starts before polling begin, including its commit acknowledgment.
-                if guard.is_some_and(RecoveryGuard::cancelled) {
-                    return false;
-                }
-                let _scope = guard.map(RecoveryGuard::enter);
-                let Ok(Some(mut dispatch)) = store
-                    .begin_takeover(
-                        &expected.wallet,
-                        &expected.source_incarnation,
-                        operation,
-                        expected.token_not_before.unwrap_or(0),
-                    )
-                    .await
-                else {
-                    return false;
-                };
-                if dispatch.state == DispatchState::Quarantine {
-                    let Ok(Some(final_dispatch)) =
-                        store.begin_quarantine_final(dispatch.dispatch_id).await
-                    else {
-                        return false;
-                    };
-                    dispatch = final_dispatch;
-                }
-                if dispatch.fresh {
-                    // The shared immutable dispatch is committed before polling
-                    // SFU RPC. Cancellation or unknown leaves every replica closed.
-                    let outcome = self
-                        .gateway
-                        .remove_participant(
-                            &room,
-                            &expected.wallet,
-                            Some(crate::protocol::bus::cluster::cutoff_seconds(
-                                dispatch.cutoff,
-                            )),
-                        )
-                        .await;
-                    use super::safety::{QuarantinePolicy, RemovalOutcome, classify_removal};
-                    let classified = match outcome {
-                        Ok(_) => RemovalOutcome::Positive,
-                        Err(GatewayError::Unknown) => RemovalOutcome::Unknown,
-                        Err(GatewayError::DefiniteRejection | GatewayError::RoomMissing) => {
-                            RemovalOutcome::Rejected
-                        }
-                    };
-                    let quarantine = if self.config.self_hosted_token_quarantine {
-                        QuarantinePolicy::Enabled {
-                            applies: operation.displaced_cluster_id == expected.cluster_id,
-                        }
-                    } else {
-                        QuarantinePolicy::Disabled
-                    };
-                    let Some(settlement) = classify_removal(
-                        classified,
-                        dispatch.phase,
-                        quarantine,
-                        self.admission_now_ms(),
-                        dispatch.cutoff,
-                    ) else {
-                        return false;
-                    };
-                    if !matches!(
-                        store.settle(dispatch.dispatch_id, settlement).await,
-                        Ok(true)
-                    ) {
-                        return false;
-                    }
-                    drop(_scope);
-                    if guard.is_some_and(RecoveryGuard::cancelled) {
-                        return false;
-                    }
-                    match settlement {
-                        Settlement::Confirmed => dispatch.state = DispatchState::Confirmed,
-                        Settlement::Quarantine(_) => return false,
-                        Settlement::Rejected => {
-                            if matches!(outcome, Err(GatewayError::RoomMissing)) && !created {
-                                created = true;
-                                if self.gateway.ensure_recovery_room(&room).await.is_err() {
-                                    return false;
-                                }
-                            }
-                            if attempt < 2 && self.config.takeover_retry_delay_ms > 0 {
-                                tokio::time::sleep(Duration::from_millis(
-                                    self.config.takeover_retry_delay_ms,
-                                ))
-                                .await;
-                            }
-                            continue;
-                        }
-                        Settlement::SettledLate => {
-                            if matches!(outcome, Err(GatewayError::RoomMissing)) && !created {
-                                created = true;
-                                if self.gateway.ensure_recovery_room(&room).await.is_err() {
-                                    return false;
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                }
-                if dispatch.state != DispatchState::Confirmed
-                    || guard.is_some_and(RecoveryGuard::cancelled)
-                {
-                    return false;
-                }
-                confirmed = Some(dispatch);
-                break;
-            }
-            let Some(dispatch) = confirmed else {
+            let cleanup = Cleanup::Current {
+                expected,
+                operation,
+                guard,
+            };
+            let Some(dispatch) = self.settle_takeover(store, &cleanup).await else {
                 return false;
             };
             if !self.operation_current(expected, operation).await {
@@ -1880,6 +1844,169 @@ impl ClusterSubscriber {
         }
         true
     }
+
+    /// Drives one stored takeover to its confirmed removal. `None` leaves the wallet closed
+    /// with whatever the last attempt settled.
+    async fn settle_takeover(
+        &self,
+        store: &super::safety::SafetyStore,
+        cleanup: &Cleanup<'_>,
+    ) -> Option<Dispatch> {
+        use super::safety::{QuarantinePolicy, RemovalOutcome, Settlement, classify_removal};
+        let operation = cleanup.operation();
+        let room = island_room_name(&operation.displaced_cluster_id);
+        let mut created = false;
+        for attempt in 0..3 {
+            if let Cleanup::Current { expected, .. } = cleanup
+                && !self.operation_current(expected, operation).await
+            {
+                return None;
+            }
+            // Scope starts before polling begin, including its commit acknowledgment.
+            if cleanup.cancelled() {
+                return None;
+            }
+            let _scope = cleanup.guard().map(RecoveryGuard::enter);
+            let gateway = self.gateway.as_ref();
+            let begun = match cleanup {
+                Cleanup::Current { expected, .. } => {
+                    store
+                        .begin_takeover_through(
+                            Some(gateway),
+                            &expected.wallet,
+                            &expected.source_incarnation,
+                            operation,
+                            expected.token_not_before.unwrap_or(0),
+                        )
+                        .await
+                }
+                Cleanup::Superseded { audience, due } => {
+                    store
+                        .begin_superseded_takeover(gateway, audience, due)
+                        .await
+                }
+            };
+            let mut dispatch = begun.ok()??;
+            if dispatch.state == DispatchState::Quarantine {
+                dispatch = store
+                    .begin_quarantine_final_through(dispatch.dispatch_id, Some(gateway))
+                    .await
+                    .ok()??;
+            }
+            if dispatch.fresh {
+                // The shared immutable dispatch is committed before polling
+                // SFU RPC. Cancellation or unknown leaves every replica closed.
+                let outcome = gateway
+                    .remove_participant(
+                        &room,
+                        cleanup.wallet(),
+                        Some(crate::protocol::bus::cluster::cutoff_seconds(
+                            dispatch.cutoff,
+                        )),
+                    )
+                    .await;
+                let classified = match outcome {
+                    Ok(_) => RemovalOutcome::Positive,
+                    Err(GatewayError::Unknown) => RemovalOutcome::Unknown,
+                    Err(
+                        GatewayError::DefiniteRejection
+                        | GatewayError::RoomMissing
+                        | GatewayError::NotSent,
+                    ) => RemovalOutcome::Rejected,
+                };
+                let quarantine = if self.config.self_hosted_token_quarantine {
+                    QuarantinePolicy::Enabled {
+                        applies: cleanup.waits_out_tokens(),
+                    }
+                } else {
+                    QuarantinePolicy::Disabled
+                };
+                let settlement = classify_removal(
+                    classified,
+                    dispatch.phase,
+                    quarantine,
+                    self.admission_now_ms(),
+                    dispatch.cutoff,
+                )?;
+                if !matches!(
+                    store.settle(dispatch.dispatch_id, settlement).await,
+                    Ok(true)
+                ) {
+                    return None;
+                }
+                drop(_scope);
+                // LiveKit is down: the next scheduled claim retries.
+                if cleanup.cancelled() || matches!(outcome, Err(GatewayError::NotSent)) {
+                    return None;
+                }
+                match settlement {
+                    Settlement::Confirmed => dispatch.state = DispatchState::Confirmed,
+                    Settlement::Quarantine(_) => return None,
+                    Settlement::Rejected => {
+                        if matches!(outcome, Err(GatewayError::RoomMissing)) && !created {
+                            created = true;
+                            gateway.ensure_recovery_room(&room).await.ok()?;
+                        }
+                        if attempt < 2 && self.config.takeover_retry_delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(
+                                self.config.takeover_retry_delay_ms,
+                            ))
+                            .await;
+                        }
+                        continue;
+                    }
+                    Settlement::SettledLate => {
+                        if matches!(outcome, Err(GatewayError::RoomMissing)) && !created {
+                            created = true;
+                            gateway.ensure_recovery_room(&room).await.ok()?;
+                        }
+                        continue;
+                    }
+                }
+            }
+            if dispatch.state != DispatchState::Confirmed || cleanup.cancelled() {
+                return None;
+            }
+            return Some(dispatch);
+        }
+        None
+    }
+
+    /// Queues one replaced Pulse's takeover on its wallet's lane, in the maintenance share so
+    /// a backlog cannot hold the running slots of live changes.
+    fn finish_superseded(self: &Arc<Self>, audience: String, due: DueTakeover) {
+        let lifecycle = self.lifecycle.lock();
+        let Some(owner) = lifecycle.owner.clone() else {
+            return;
+        };
+        let wallet = due.wallet.clone();
+        self.spawn_class(
+            owner,
+            wallet,
+            move |me| {
+                Box::pin(async move {
+                    let Some(store) = &me.safety else {
+                        return;
+                    };
+                    let cleanup = Cleanup::Superseded {
+                        audience: &audience,
+                        due: &due,
+                    };
+                    if me.settle_takeover(store, &cleanup).await.is_none()
+                        || store
+                            .retire_superseded(&audience, &due.wallet, &due.source)
+                            .await
+                            .is_err()
+                    {
+                        return;
+                    }
+                    tracing::info!(wallet = %due.wallet, source_incarnation = %due.source, "finished an island takeover left by a replaced Pulse");
+                    me.announce_connect(&due.wallet, &due.successor);
+                })
+            },
+            true,
+        );
+    }
 }
 impl ClusterSubscriber {
     pub(crate) async fn maintenance_capacity_changed(&self) {
@@ -1897,15 +2024,31 @@ impl ClusterSubscriber {
         };
         // Durable takeover recovery and events use the event reservation before maintenance.
         if due && let Some(store) = &self.safety {
-            match store.due_takeovers().await {
+            let audience = self.config.control_v4_audience.as_deref();
+            match store.due_takeovers(audience).await {
                 Ok(due) => {
-                    for (wallet, session) in due {
-                        self.announce_connect(&wallet, &session);
+                    for takeover in due {
+                        self.announce_connect(&takeover.wallet, &takeover.successor);
                     }
                 }
                 Err(_) => tracing::warn!(
                     "island durable recovery scheduling unavailable; admission remains closed"
                 ),
+            }
+            let room = i64::try_from(self.queue.cold_maintenance_capacity().min(16)).unwrap_or(0);
+            if let Some(audience) = audience
+                && room > 0
+            {
+                match store.due_superseded_takeovers(audience, room).await {
+                    Ok(due) => {
+                        for takeover in due {
+                            self.finish_superseded(audience.to_owned(), takeover);
+                        }
+                    }
+                    Err(_) => tracing::warn!(
+                        "replaced Pulse takeovers cannot be claimed; admission remains closed"
+                    ),
+                }
             }
         }
         if let Some(authority) = &self.assignment_fence {

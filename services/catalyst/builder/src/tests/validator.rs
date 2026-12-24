@@ -62,38 +62,151 @@ fn iso(t: DateTime<Utc>) -> String {
     crate::http::iso(&t)
 }
 
+/// A loopback Slack Web API: every call by method with its body, each
+/// message answered in channel [`SLACK_CHANNEL_ID`] with a `ts` of its own,
+/// and the external upload's handshake, upload and lookup.
 #[derive(Clone, Default)]
 pub(super) struct FakeSlack {
-    texts: Arc<Mutex<Vec<String>>>,
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+    uploads: Arc<Mutex<Vec<(String, usize)>>>,
+    upload_base: Arc<Mutex<String>>,
+    /// The error code answered to the next `chat.postMessage` reply in a
+    /// thread.
+    pub(super) refuse_replies: Arc<Mutex<Option<&'static str>>>,
+    /// The error code answered to the next `chat.postMessage` root.
+    pub(super) refuse_roots: Arc<Mutex<Option<&'static str>>>,
+    /// Holds every `chat.postMessage` answer this long.
+    pub(super) post_delay: Arc<Mutex<std::time::Duration>>,
 }
+
+pub(super) const SLACK_CHANNEL_ID: &str = "C0EXAMPLE1";
 
 impl FakeSlack {
     pub(super) async fn start(&self) -> String {
         let fake = self.clone();
-        let app = Router::new().route(
-            "/api/chat.postMessage",
-            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
-                let fake = fake.clone();
-                async move {
-                    fake.texts
-                        .lock()
-                        .unwrap()
-                        .push(body["text"].as_str().unwrap_or_default().to_string());
-                    axum::Json(json!({ "ok": true }))
-                }
-            }),
-        );
+        let app = Router::new()
+            .route(
+                "/api/{method}",
+                axum::routing::post(
+                    move |axum::extract::Path(method): axum::extract::Path<String>,
+                          headers: axum::http::HeaderMap,
+                          body: axum::body::Bytes| {
+                        let fake = fake.clone();
+                        async move {
+                            let delay = *fake.post_delay.lock().unwrap();
+                            if method == "chat.postMessage" && !delay.is_zero() {
+                                tokio::time::sleep(delay).await;
+                            }
+                            axum::Json(fake.answer(&method, &headers, &body))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/upload/{file}",
+                axum::routing::post({
+                    let fake = self.clone();
+                    move |axum::extract::Path(file): axum::extract::Path<String>,
+                          headers: axum::http::HeaderMap,
+                          body: axum::body::Bytes| {
+                        let fake = fake.clone();
+                        async move {
+                            assert!(
+                                headers.get("authorization").is_none(),
+                                "the token never goes to an upload URL"
+                            );
+                            fake.uploads.lock().unwrap().push((file, body.len()));
+                            "OK"
+                        }
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        *self.upload_base.lock().unwrap() = format!("http://{addr}/upload");
         format!("http://{addr}/api")
     }
 
+    fn answer(&self, method: &str, headers: &axum::http::HeaderMap, body: &[u8]) -> Value {
+        if headers.get("authorization").and_then(|v| v.to_str().ok())
+            != Some(&format!("Bearer {SLACK_TOKEN}"))
+        {
+            return json!({ "ok": false, "error": "invalid_auth" });
+        }
+        let body: Value = serde_json::from_slice(body).unwrap_or_else(|_| {
+            Value::Object(
+                url::form_urlencoded::parse(body)
+                    .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                    .collect(),
+            )
+        });
+        let mut calls = self.calls.lock().unwrap();
+        calls.push((method.to_string(), body.clone()));
+        let n = calls.len();
+        drop(calls);
+        match method {
+            "chat.postMessage" => {
+                let refused = if body.get("thread_ts").is_some() {
+                    &self.refuse_replies
+                } else {
+                    &self.refuse_roots
+                };
+                if let Some(error) = refused.lock().unwrap().take() {
+                    return json!({ "ok": false, "error": error });
+                }
+                json!({ "ok": true, "channel": SLACK_CHANNEL_ID, "ts": format!("1767225600.{n:06}") })
+            }
+            "files.getUploadURLExternal" => json!({
+                "ok": true,
+                "upload_url": format!("{}/F{n}", self.upload_base.lock().unwrap()),
+                "file_id": format!("F{n}"),
+            }),
+            "files.info" => {
+                json!({ "ok": true, "file": { "shares": { "public": { SLACK_CHANNEL_ID: [] } } } })
+            }
+            _ => json!({ "ok": true }),
+        }
+    }
+
+    /// The calls of `method`, in order.
+    pub(super) fn calls(&self, method: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    pub(super) fn uploads(&self) -> Vec<(String, usize)> {
+        self.uploads.lock().unwrap().clone()
+    }
+
+    /// The curators' notices, sorted: every message but the review threads'
+    /// short roots and the validator's reports.
     pub(super) fn texts(&self) -> Vec<String> {
-        let mut texts = self.texts.lock().unwrap().clone();
+        let mut texts: Vec<String> = self
+            .calls("chat.postMessage")
+            .iter()
+            .map(|body| body["text"].as_str().unwrap_or_default().to_string())
+            .filter(|text| !is_root_or_report(text))
+            .collect();
         texts.sort();
         texts
     }
+}
+
+/// A review thread's short root, a report's collection message or one of
+/// its item replies.
+pub(super) fn is_root_or_report(text: &str) -> bool {
+    text.contains(" Review of <")
+        || text.starts_with("*Collection ")
+        || text
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("_item "))
 }
 
 #[derive(Clone)]
@@ -1302,7 +1415,26 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
     let mut retryable = result_of(&retaken, "error");
     retryable["retryable"] = json!(true);
     retryable["reason"] = json!("render server crashed");
+    let reports = || {
+        node.slack
+            .calls("chat.postMessage")
+            .iter()
+            .filter(|body| {
+                body["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("*Collection "))
+            })
+            .count()
+    };
+    node.state.notices.settled().await;
+    let reported = reports();
     assert_eq!(verdict(&node, other, &retryable).await, (204, Value::Null));
+    node.state.notices.settled().await;
+    assert_eq!(
+        reports(),
+        reported,
+        "a retryable error is reported by the verdict after it"
+    );
     assert_eq!(
         verdict(&node, other, &result_of(&retaken, "passed")).await,
         (204, Value::Null),
@@ -1565,6 +1697,40 @@ async fn a_validator_that_dies_lets_its_lease_lapse_and_the_third_lapse_abandons
         expected.sort();
         expected
     });
+}
+
+#[tokio::test]
+async fn a_failed_retention_delete_does_not_lose_the_expiry_notice() {
+    let Some(node) = node().await else { return };
+    let (id, _) = published(&node, "Overdue", 1).await;
+    advance(Duration::days(8));
+    sqlx::raw_sql(
+        "CREATE FUNCTION builder.fail_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'retention failure'; END $$;
+         CREATE TRIGGER fail_retention BEFORE DELETE ON builder.validation_requests
+            FOR EACH STATEMENT EXECUTE FUNCTION builder.fail_retention()",
+    )
+    .execute(&node.pool)
+    .await
+    .unwrap();
+    let err = crate::validator::sweep(&node.state).await.unwrap_err();
+    assert!(err.to_string().contains("retention failure"), "{err:#}");
+    node.state.notices.settled().await;
+    let expired = notice(id, "Overdue", "the automated review did not run");
+    assert!(node.slack.texts().contains(&expired));
+    sqlx::query("DROP TRIGGER fail_retention ON builder.validation_requests")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    sweep(&node).await;
+    assert_eq!(
+        node.slack
+            .texts()
+            .iter()
+            .filter(|text| **text == expired)
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -2037,7 +2203,7 @@ async fn what_a_creator_names_reaches_the_validator_as_data_and_slack_escaped() 
 }
 
 /// A PNG of `side` pixels a side, made distinct by `n`.
-fn picture_png(side: u32, n: u8) -> Vec<u8> {
+pub(super) fn picture_png(side: u32, n: u8) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     png.extend_from_slice(&side.to_be_bytes());
     png.extend_from_slice(&side.to_be_bytes());
@@ -2045,7 +2211,7 @@ fn picture_png(side: u32, n: u8) -> Vec<u8> {
     png
 }
 
-async fn upload_picture(
+pub(super) async fn upload_picture(
     node: &Node,
     validation: &Value,
     claim: &Value,

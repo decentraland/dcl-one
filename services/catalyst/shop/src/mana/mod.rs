@@ -52,6 +52,8 @@ pub struct Settings {
     pub writes_enabled: bool,
     /// Between two tracker passes (`MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS`).
     pub track_interval: Duration,
+    /// `MARKETPLACE_EXECUTIONS_IDLE_SECS` extends only empty passes. Committed submissions wake the owner.
+    pub idle_interval: Duration,
     /// `COLLECTIONS_CHAIN_ID`: which book of venues the process settles on
     /// ([`settlement_book`]).
     pub collections_chain_id: u64,
@@ -62,6 +64,7 @@ impl Default for Settings {
         Self {
             writes_enabled: false,
             track_interval: Duration::from_secs(15),
+            idle_interval: Duration::ZERO,
             collections_chain_id: ChainId::POLYGON.0,
         }
     }
@@ -132,6 +135,7 @@ fn settlement_book_for(
 }
 
 pub struct State {
+    execution_hint: Arc<tokio::sync::Notify>,
     pub pool: PgPool,
     pub http: Outbound,
     pub settings: Settings,
@@ -157,6 +161,7 @@ impl State {
     ) -> anyhow::Result<Self> {
         let venues = settlement_book(settings.collections_chain_id, &market)?;
         Ok(Self {
+            execution_hint: Arc::default(),
             pool,
             http,
             settings,
@@ -177,6 +182,7 @@ impl State {
         venues: venues::Book,
     ) -> Self {
         Self {
+            execution_hint: Arc::default(),
             pool,
             http,
             settings,
@@ -432,5 +438,101 @@ mod tests {
             chain::verified_reader(http, unreachable, 80_002).await,
             Err(chain::EndpointRefusal::Unknown { .. })
         ));
+    }
+
+    /// A stored trade of a reported token is neither quoted nor its bid
+    /// prepared for acceptance; its signer can still cancel it. The same
+    /// trades of another token of the collection pass this rule.
+    #[tokio::test]
+    async fn a_reported_token_is_not_quoted_and_its_bid_is_not_accepted() {
+        use crate::types::{AssetId, EvmAddress, Session};
+        const COLLECTION: &str = "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd";
+        let Some(db) = crate::test_db::OwnDatabase::create("reported_mana").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let market = market("mainnet", 137);
+        let rentals = Arc::new(crate::rentals::State::new(
+            pool.clone(),
+            Some(market.clone()),
+            crate::rentals::Settings {
+                writes_enabled: true,
+            },
+            None,
+        ));
+        let state: SharedState = Arc::new(State::with_venues(
+            pool.clone(),
+            Outbound::for_tests(),
+            market,
+            rentals,
+            Settings::default(),
+            venues::Book::production(|_| None),
+        ));
+        let chain = state.venues.chain(ChainId::POLYGON).unwrap().clone();
+        let venue = chain.latest_marketplace().unwrap().address;
+        let signer = Address::repeat_byte(0x44);
+        let actor = Address::repeat_byte(0x55);
+        let mut salt = 0;
+        let mut store = async |kind: &str, token_id: &str| {
+            salt += 1;
+            let nft = format!(
+                r#"{{"assetType":3,"contractAddress":"{COLLECTION}","tokenId":"{token_id}","extra":"0x","beneficiary":"{signer:#x}"}}"#
+            );
+            let paid = format!(
+                r#"{{"assetType":1,"contractAddress":"{:#x}","amount":"1000000000000000000","extra":"0x","beneficiary":"{signer:#x}"}}"#,
+                chain.mana
+            );
+            let (sent, received) = if kind == "bid" {
+                (paid, nft)
+            } else {
+                (nft, paid)
+            };
+            let trade = crate::market::listings::test_support::parse(&format!(
+                r#"{{"signer":"{signer:#x}","signature":"0x{salt:0130x}","type":"{kind}","network":"MATIC","chainId":137,
+                  "checks":{{"uses":1,"expiration":4102444800000,"effective":0,"salt":"0x{salt:064x}","contractSignatureIndex":0,"signerSignatureIndex":0,"allowedRoot":"0x","externalChecks":[]}},
+                  "sent":[{sent}],"received":[{received}]}}"#
+            ));
+            crate::market::listings::insert_trade(&pool, &trade, "MATIC", &format!("{venue:#x}"))
+                .await
+                .unwrap()
+        };
+        let refusal = crate::reported::Refusal::Reported.to_string();
+        let rates = quote::QuoteRates::default();
+        for (token_id, reported) in [("359", true), ("358", false)] {
+            let listing = store("public_nft_order", token_id).await;
+            let line: wire::LineRequest = serde_json::from_value(serde_json::json!({
+                "asset": AssetId::token(
+                    ChainId::POLYGON,
+                    EvmAddress::parse(COLLECTION).unwrap(),
+                    token_id.parse().unwrap(),
+                ),
+                "listing": { "tradeId": listing },
+            }))
+            .unwrap();
+            let session = Session::Web3 {
+                wallet: EvmAddress::new(actor),
+            };
+            let answer = quote::quote_line(&state, session, 0, &line, &rates, 1_000).await;
+            let refused = matches!(
+                &answer,
+                wire::OfferAnswer::Error(e) if e.error == "Forbidden" && e.message == refusal
+            );
+            assert_eq!(refused, reported, "quote of {token_id}: {answer:?}");
+
+            let bid = store("bid", token_id).await;
+            for (kind, who, refused) in [
+                ("acceptBid", actor, reported),
+                ("cancelTrade", signer, false),
+            ] {
+                let answer = actions::prepared_status(&state, &chain, who, kind, &bid).await;
+                assert_eq!(
+                    answer == Err(StatusCode::FORBIDDEN),
+                    refused,
+                    "{kind} of {token_id}: {answer:?}"
+                );
+                assert_eq!(answer.is_ok(), !refused, "{kind} of {token_id}: {answer:?}");
+            }
+        }
+        db.drop().await;
     }
 }

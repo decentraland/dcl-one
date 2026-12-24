@@ -42,8 +42,9 @@
 //!   before any broadcast) + chain, behind the admin bearer
 //!   (`CATALYRST_ECONOMY_ADMIN_TOKEN`; the old loopback exemption is gone
 //!   with the per-service listener) and the write gate.
-//! - `broker-reconcile` job: the two NAME ledgers' unsettled rows -> receipts.
-//! - `relayer-accounts` job (every process): the OZ relayer's account list,
+//! - `broker-reconcile` in `transaction-reconciliation` checks receipts
+//!   for the two NAME ledgers.
+//! - `relayer-accounts` job on relay writers: the OZ relayer's account list,
 //!   which `POST /v1/transactions` refuses as the user.
 //!
 //! Every write is local authority behind `DATA_WRITES_ENABLED`
@@ -63,7 +64,9 @@ pub mod handlers;
 pub mod meta_tx;
 pub mod metrics;
 pub mod oracle;
+mod recovery;
 pub mod relayer;
+mod replay;
 mod request_limit;
 pub mod rpc;
 pub mod signer;
@@ -185,6 +188,10 @@ pub struct Settings {
     /// credits lane keeps its own copy of the buyers, and the trial's one capped route and the
     /// per-address quota stay. Ignored outside a trial.
     pub trial_relay_all_wallets: bool,
+    /// `CREDITS_TRIAL_ALL_BUYERS` (false): under `CREDITS_TRIAL_MODE`, new credits go to every
+    /// wallet, so the relay must accept every wallet too ([`Self::trial_relay_all_wallets`]).
+    /// The credits lane reads it from its own settings; here it is checked and logged only.
+    pub trial_all_buyers: bool,
     /// `OZ_RELAYER_URL`, `OZ_RELAYER_ID`, `OZ_RELAYER_API_KEY` (`_FILE`): the OZ Defender relayer, active with all three.
     pub oz_relayer_url: Option<String>,
     pub oz_relayer_id: Option<String>,
@@ -249,6 +256,7 @@ impl Settings {
             trial_mode: false,
             trial_buyers: None,
             trial_relay_all_wallets: false,
+            trial_all_buyers: false,
             oz_relayer_url: None,
             oz_relayer_id: None,
             oz_relayer_api_key: None,
@@ -303,6 +311,15 @@ impl Settings {
 
     fn has(o: &Option<String>) -> bool {
         o.as_deref().is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Shared by relay admission and the local account-list refresh.
+    fn relay_writes_enabled(&self) -> bool {
+        if self.trial_mode {
+            self.ops_writes_enabled
+        } else {
+            self.data_writes_enabled
+        }
     }
 
     pub fn has_relayer(&self) -> bool {
@@ -363,7 +380,11 @@ impl Settings {
                 "CREDITS_TRIAL_RELAY_ALL_WALLETS needs a positive MAX_RELAYED_TRANSACTIONS_PER_DAY (0 is no limit across wallets)"
             );
         }
-        Ok(())
+        crate::credits::trial::refuse_all_buyers_without_relay(
+            self.trial_mode,
+            self.trial_all_buyers,
+            self.trial_relay_all_wallets,
+        )
     }
 
     /// The wallets the relay serves alone: the trial's buyers, unless the trial relays for every
@@ -479,14 +500,27 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
-/// Starts this process's `relayer-accounts` job, which keeps the OZ relayer's account list (the
-/// accounts a relay refuses as the user) current, so a relay request never waits for that read.
+/// Register settlement recovery even on readers. Only configured relay
+/// writers refresh the list of relayer accounts forbidden as senders.
 pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    if !state.transaction.has_oz_relayer() {
+    // Recovery can finish a provider-confirmed result even after the relay
+    // is disabled. It never submits a transaction or reads a signing key.
+    let recovery = state.clone();
+    let catch_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    jobs.register_claimed_delivery(
+        "approval-settlement-recovery",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(15)),
+        move |ctx| {
+            let state = recovery.clone();
+            let catch_up = catch_up.clone();
+            async move { handlers::transactions::recover_approvals(&state, &ctx, &catch_up).await }
+        },
+    );
+    if !state.settings.relay_writes_enabled() || !state.transaction.has_oz_relayer() {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic(
+    jobs.spawn_periodic_with_delay(
         "relayer-accounts",
         crate::jobs::PeriodicCfg::every(relayer::ACCOUNTS_RETRY),
         move |_ctx| {
@@ -510,7 +544,11 @@ impl State {
     pub fn new(pool: PgPool, http: Outbound, settings: Settings) -> anyhow::Result<Self> {
         if settings.trial_mode {
             settings.refuse_an_open_trial_relay()?;
-            if settings.trial_relay_all_wallets {
+            if settings.trial_all_buyers {
+                tracing::info!(
+                    "economy: the trial relay pays gas for every wallet's meta-transactions (CREDITS_TRIAL_RELAY_ALL_WALLETS); new credits go to every wallet too (CREDITS_TRIAL_ALL_BUYERS)"
+                );
+            } else if settings.trial_relay_all_wallets {
                 tracing::info!(
                     "economy: the trial relay pays gas for every wallet's meta-transactions (CREDITS_TRIAL_RELAY_ALL_WALLETS); new credits still go to CREDITS_TRIAL_BUYERS only"
                 );
@@ -691,11 +729,8 @@ impl State {
 pub fn router(state: SharedState) -> Router {
     let settings = &state.settings;
     let gate = crate::shared::writes::Gate {
-        enabled: if settings.trial_mode {
-            settings.ops_writes_enabled
-        } else {
-            settings.data_writes_enabled
-        },
+        enabled: settings.relay_writes_enabled(),
+        // Emergency controls stay reachable even on a read-only node.
         open_while_disabled: RELAYER_CONTROLS,
         refuse: if settings.trial_mode {
             || writes_disabled(crate::shared::writes::WRITES_DISABLED_MESSAGE)

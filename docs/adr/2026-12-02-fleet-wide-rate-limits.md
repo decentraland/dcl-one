@@ -107,6 +107,12 @@ node's budget.
   each other: over a bus that may drop a message, a lost release would close a
   live socket. A divided socket cap would refuse a person's own devices, and a
   divided subscription burst would refuse a reconnecting client's streams.
+- These budgets per client also stay whole in each process, so a client that
+  reaches N processes can spend up to N times each: the Builder's budgets other
+  than the newsletter's per email and per node, transaction relay requests a
+  minute, `POST /entities` a day and `/contents` reads a minute, an hour and a
+  day. The relay's
+  daily quotas, which bound what it spends, count in SQL.
 - Every `serve` keeps its own complete LiveKit occupancy reads at their cadence,
   because presence corrects missed room events from them
   ([World presence](2026-11-21-world-presence-counts-as-online.md)). The load on
@@ -117,15 +123,9 @@ node's budget.
 A read of an upstream that every process repeats is either made by one process
 and shared through the database, or kept per process with its cost stated.
 
-- **Social's DAPPS flags document.** One process fetches it under a lease and
-  stores it; every process loads the stored document every 30 seconds. The flags
-  service gets one request per refresh interval from the node. A process that
-  does not hold the lease follows a new document up to 30 seconds later than the
-  one that fetched it, which also delays a moderator removed from the flag by
-  that much there. A process that takes the lease fetches at once, so losing the
-  holder adds the takeover time to the document's age and not a second interval.
-  A starting process fetches only when no stored document is younger than the
-  interval, and does not replace one stored while it was fetching.
+- **Feature flag documents (Social, Shop, Credits, Explorer, Builder, Events).** One
+  process fetches them under a lease and stores them, and every process follows the
+  stored documents ([shared feature flags](2026-12-15-shared-feature-flags.md)).
 - **The wallet deny list (`DENY_LIST_URL`).** The archipelago connector and the
   gatekeeper of one process share one cached list. Each process still fetches it
   at most once per five minutes while it has admissions to check.
@@ -140,17 +140,12 @@ and shared through the database, or kept per process with its cost stated.
 
 - **The content deny lists (`DENYLIST_URLS`).** One process fetches each URL under
   a lease, as it takes the lease and every 120 seconds, and stores the list in
-  `content.denylist_remote`; every process loads the stored lists every 30
-  seconds. Each URL gets one request per interval from the node. A process that
-  does not hold the lease hides a newly listed id up to 30 seconds later. A
-  process that starts before a URL has a stored list fetches it once for itself.
+  `content.denylist_remote`; every process follows the stored lists, on a signal
+  or within five seconds ([content cache wakes](2026-12-17-content-cache-wakes.md)).
+  Each URL gets one request per interval from the node. A process that starts
+  before a URL has a stored list fetches it once for itself.
   The lists stay out of the operator's `content.denylist`, and a URL is stored as
   its SHA-256, because its query may carry a credential.
-- **Shop's DAPPS document and the two Credits goal documents.** Kept per process,
-  by decision: one fetch of each every 60 seconds per process. Sharing them would
-  have Shop and Credits read a row another area owns, an ownership edge this
-  saving does not justify. The flags service answers by the asking site, so
-  Shop's and Social's `dapps` documents are not one row.
 
 ## Next work
 
@@ -159,7 +154,8 @@ budget, direct messages and community federation calls (`DATABASE.md`, "Shared
 rate limit buckets", lists the scopes). So do Shop's trade posts, studio grants,
 federation calls, tip forwards and Wert signing requests, Explore's place reports
 and poster uploads, and the
-gatekeeper's player report evidence budgets per client address. Explore's two
+gatekeeper's player report evidence budgets per client address and the Builder's
+newsletter budgets per email and for the node. Explore's two
 were fixed windows; as shared buckets they refill continuously, so a key that
 spent its hour's budget gets one action back every hour divided by the budget
 instead of the whole budget when the window closes.

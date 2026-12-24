@@ -10,7 +10,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
 
-import { Alert, Button, cardRarity, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
@@ -23,7 +23,7 @@ import { shopPath } from "@shop/route-pages";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { fetchBidsByAsset } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceName } from "@shop/market/lib/contracts";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { useManaRate } from "../../credits/hooks";
 import ManaGuidance from "../../wallet/ManaGuidance";
@@ -31,7 +31,7 @@ import { parseTypedMana, readManaBalance, typedManaProblem } from "../lib/mana";
 import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
-import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
 import { useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -40,12 +40,40 @@ const DAY = 86_400_000;
 /** The account's wallets, where it buys or moves MANA. */
 export const WALLETS_HREF = "/account/wallets";
 
-const PHASE_TEXT: Record<BidPhase, string> = {
-  clearing: CLEARING_FIRST,
-  approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
-  signing: "Sign your bid in your wallet…",
-  publishing: "Publishing your bid…",
-};
+/** An offer being sent: the phase it is in, none while its balance is checked, and the MANA its approval covers, if it takes one. */
+type Sending = { phase: BidPhase | null; approves: { total: string | null } | null };
+
+/** What happens now. `asks`: the account's own wallet asks it to confirm; an email account's in-app one doesn't. */
+function sendingLead({ phase, approves }: Sending, asks: boolean, chain: string): string {
+  if (phase === "clearing") return CLEARING_FIRST;
+  if (phase === "approving") return asks ? `Authorize ${approves?.total ? `${approves.total} MANA` : "your MANA"} in your wallet, then wait for ${chain} to confirm it.` : "Authorizing your MANA…";
+  if (phase === "signing") return asks ? "Sign the offer in your wallet. It has no network fee." : "Signing your offer…";
+  if (phase === "publishing") return "Publishing your offer…";
+  return "Checking your MANA balance…";
+}
+
+/** The steps the offer takes, and where it is in them. */
+function sendingSteps({ phase, approves }: Sending, contract: { name: string; href?: string }, chain: string): ShopSendOfferSendStep[] {
+  const steps = [...(approves ? (["approving"] as const) : []), "signing" as const, "publishing" as const];
+  const at = phase === null ? -1 : steps.indexOf(phase === "clearing" ? "approving" : phase);
+  const total = approves?.total ? `up to ${approves.total} MANA` : "your MANA";
+  return steps.map((id, i) => {
+    const state = i < at ? "done" : i === at ? "current" : "waiting";
+    if (id === "approving")
+      return {
+        id,
+        state,
+        label: state === "done" ? "MANA authorized" : `Authorize ${total}`,
+        detail: (
+          <>
+            For <ShopContractLink {...contract} /> on {chain}
+          </>
+        ),
+      };
+    if (id === "signing") return { id, state, label: state === "done" ? "Offer signed" : "Sign the offer" };
+    return { id, state, label: "Publish the offer" };
+  });
+}
 
 /** What an offer is made on: the token or the item, and what the dialog shows of it. */
 export type BidSubject = {
@@ -61,7 +89,7 @@ export type BidSubject = {
   price?: OfferPrice | null;
 };
 
-/** The next local day: an offer lasts until its date starts, so today's has already begun. */
+/** The start of the next local day: the first day a form takes. */
 export function tomorrow(ms: number): number {
   const day = new Date(ms);
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
@@ -159,10 +187,10 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
-  const write = useWrite(isOwner || !signs || !!block);
+  const write = useWrite(isOwner || !signs || !!block, { flow: "make_offer", chainId });
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !(expiresAtMs > now());
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const short = amount !== null && balance.isSuccess && balance.data < amount;
   // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
   const covered = amount !== null && balance.isSuccess && balance.data >= amount;
@@ -173,6 +201,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const approves = offers && total !== null && offers.allowance < total ? total : null;
   const beyond = total !== null && balance.isSuccess && total > balance.data ? total : null;
   const ready = covered && (!relayed || total !== null) && estate.ready;
+  const [sendingNow, setSendingNow] = useState<Sending>({ phase: null, approves: null });
+  const contract = { name: marketplaceName({ contract: latestOffChainMarketplace(chainId).address, chainId }), href: explorerAddressUrl(chainId, offers?.spender ?? latestOffChainMarketplace(chainId).address) ?? undefined };
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -184,7 +214,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     // The offers, the allowance and the total on screen as the buyer sends it: the approval is for these or nothing.
     const shown = offers;
     sending.current = true;
-    const sent = write.run("Checking your MANA balance…", "Bid placed.", async (progress, review) => {
+    // On Ethereum the allowance is read as the offer goes out, so its step is always there, with no amount.
+    setSendingNow({ phase: null, approves: approves !== null ? { total: formatMana(approves, { group: true }) } : relayed ? null : { total: null } });
+    const sent = write.run("Sending your offer…", "Offer sent.", async (_progress, review) => {
       // The balance on screen may be half a minute old, and the dialog may have been open past the expiry.
       const held = await qc.fetchQuery({ ...balanceRead, staleTime: 0 }).catch(() => {
         throw new Error("We couldn't check your MANA balance. Nothing was sent.");
@@ -208,7 +240,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       const phases: BidPhase[] = [];
       const onPhase = (phase: BidPhase) => {
         phases.push(phase);
-        progress(phase === "approving" && approves !== null ? `Allowing the marketplace to take up to ${formatMana(approves, { group: true })} MANA…` : PHASE_TEXT[phase]);
+        setSendingNow((now) => ({ ...now, phase }));
       };
       const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, fingerprint, onPhase }).catch(async (e: unknown) => {
         // The amounts on screen are read again before the buyer is told they changed.
@@ -216,7 +248,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
         else if (relayed && !(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
         if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
-          throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`);
+          throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`, { cause: e });
         }
         throw e;
       });
@@ -274,7 +306,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 status: (
                   <>
                     <WriteStatus state={write.state} />
-                    {write.busy ? null : balance.isError ? (
+                    {balance.isError ? (
                       <Alert
                         tone="error"
                         control={
@@ -314,19 +346,19 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                     ) : null}
                   </>
                 ),
-                busy: write.busy,
                 amount: amount === null ? undefined : formatMana(amount, { group: true }),
                 approval:
                   offers && approves !== null && amount !== null
                     ? {
                         total: formatMana(approves, { group: true }),
                         parts: offers.open > 0n ? { offer: formatMana(amount, { group: true }), others: formatMana(offers.open, { group: true }) } : undefined,
-                        contract: { name: latestOffChainMarketplace(chainId).name, href: explorerAddressUrl(chainId, offers.spender) ?? undefined },
+                        contract,
                         chain: chainLabel(chainId),
                       }
                     : undefined,
                 beyondBalance: beyond !== null && balance.isSuccess ? { total: roughly(beyond, "up"), balance: roughly(balance.data, "down"), getManaHref: WALLETS_HREF } : undefined,
-                canSend: ready && !invalidDate && !write.busy,
+                canSend: ready && !invalidDate,
+                sending: write.busy ? { lead: sendingLead(sendingNow, session.kind === "web3", chainLabel(chainId)), steps: sendingSteps(sendingNow, contract, chainLabel(chainId)) } : undefined,
                 onSend: submit,
               };
 

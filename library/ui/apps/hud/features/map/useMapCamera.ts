@@ -3,9 +3,10 @@
 // position themselves from, so a drag or a zoom step repaints without re-rendering the page.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { growRect, levelFor, rectContains } from '@explorer-core/features/map/atlas'
 import { PARCEL_UNITS, coordsToPosition, parcelWithinBounds, type Vec2 } from '@explorer-core/features/map/mapCoords'
-import type { DetailView } from '@explorer-core/features/map/satelliteTiles'
+import { nextDetailView, type DetailView, type DetailViewSource } from '@explorer-core/features/map/satelliteTiles'
+// The page is drawn inside a scaled overlay, so a client px is not a layout px.
+import { layoutScale } from '@explorer-core/lib/hudScale'
 import {
   BASE_ZOOM,
   DEFAULT_ZOOM_LEVEL,
@@ -26,9 +27,6 @@ import {
   type MapView
 } from '@explorer-core/features/map/mapZoom'
 
-/** Share of the view's own size the detail view reaches past it, so a short pan changes nothing. */
-const DETAIL_MARGIN = 0.25
-
 /** How far under its marker a title sits, in marker units. */
 const TITLE_BASE_Y = -1.2
 
@@ -36,7 +34,7 @@ export interface MapCamera {
   viewportRef: (el: HTMLDivElement | null) => void
   /** What the satellite detail layer must cover, as an external store: it changes when the view
    *  leaves the rectangle last reported or crosses into another detail level, not on every frame. */
-  detail: { subscribe: (listener: () => void) => () => void; getSnapshot: () => DetailView | null }
+  detail: DetailViewSource
   level: number
   /** The map-unit rectangle in view, refreshed when it moves by a meaningful amount. */
   visible: { xMin: number; yMin: number; xMax: number; yMax: number }
@@ -60,9 +58,6 @@ interface DragState {
   camY: number
   ratio: number
 }
-
-// The page is drawn inside a scaled overlay, so a client px is not a layout px.
-const layoutScale = (el: HTMLDivElement): number => (el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1)
 
 /** `onZoom` is told of each zoom step as it starts, and not of a zoom that was refused. */
 export function useMapCamera(onZoom?: (zoomIn: boolean) => void): MapCamera {
@@ -124,9 +119,9 @@ export function useMapCamera(onZoom?: (zoomIn: boolean) => void): MapCamera {
     const halfWUnits = v.ortho * (v.width / v.height)
     const exact = { xMin: (v.x - halfWUnits) / PARCEL_UNITS, xMax: (v.x + halfWUnits) / PARCEL_UNITS, yMin: (v.y - v.ortho) / PARCEL_UNITS, yMax: (v.y + v.ortho) / PARCEL_UNITS }
     const pxPerParcel = PARCEL_UNITS * k * pageScale.current * (typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1)
-    const reported = detailView.current
-    if (reported == null || !rectContains(reported.rect, exact) || levelFor(pxPerParcel) !== levelFor(reported.pxPerParcel)) {
-      detailView.current = { rect: growRect(exact, DETAIL_MARGIN), pxPerParcel }
+    const next = nextDetailView(detailView.current, exact, pxPerParcel)
+    if (next != null) {
+      detailView.current = next
       for (const listener of [...detailListeners.current]) listener()
     }
 

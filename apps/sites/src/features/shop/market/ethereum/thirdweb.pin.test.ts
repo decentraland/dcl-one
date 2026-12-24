@@ -87,7 +87,7 @@ describe("the thirdweb in-app wallet", { timeout: 30_000 }, () => {
       maxFeePerGas: 21_000_000_000n,
       maxPriorityFeePerGas: 1_000_000_000n,
     };
-    const raw = await signer.signTransaction(tx);
+    const raw = await signer.signTransaction(tx, () => {});
 
     expect(signer.address).toBe(account);
     expect(read).toContain(tokenKey(CLIENT_ID));
@@ -99,6 +99,13 @@ describe("the thirdweb in-app wallet", { timeout: 30_000 }, () => {
     // Signed exactly as handed: the SDK chose no nonce, gas or fee of its own.
     const parsed = parseTransaction(raw);
     expect(parsed).toMatchObject({ type: "eip1559", chainId: 1, nonce: 7, gas: 60_000n, maxFeePerGas: 21_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n });
+    expect(payloads).toHaveLength(1);
+    // An attempt that ended asks the service for nothing more.
+    await expect(
+      signer.signTransaction(tx, () => {
+        throw new Error("the attempt ended");
+      }),
+    ).rejects.toThrow("the attempt ended");
     expect(payloads).toHaveLength(1);
     // Who the SDK talks to: the in-app wallet's service, and its analytics, which stay on as they are on
     // decentraland.org. An event names the action, the chain, the wallet's kind and address; never the token.

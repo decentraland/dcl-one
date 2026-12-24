@@ -1,9 +1,11 @@
 //! Finalized Shop activity. The sender consumes committed history independently
 //! of the folds. No production transport is constructed in shadow mode.
+mod across;
 mod cards;
 mod chain;
 mod delivery;
 mod ledger;
+mod shared_credits;
 pub(super) use ledger::{activity_owns, missing_epoch, terminal};
 #[cfg(test)]
 mod tests;
@@ -18,6 +20,7 @@ use sqlx::{FromRow, PgPool};
 use std::{sync::Arc, time::Duration};
 
 const FRESH: i64 = 900;
+const ETH_SALE_WINDOW: i64 = 30 * 60;
 const SALE_GRACE: i64 = 60;
 const FINANCIAL_WINDOW: i64 = 24 * 60 * 60;
 const FINANCIAL: [&str; 8] = [
@@ -164,10 +167,20 @@ struct Event {
     batch: Option<uuid::Uuid>,
 }
 
+fn sale_lifetime(network: &str) -> i64 {
+    if network == "ethereum" {
+        ETH_SALE_WINDOW
+    } else {
+        FRESH
+    }
+}
+
 impl Event {
     fn lifetime(&self) -> i64 {
         if FINANCIAL.contains(&self.kind.as_str()) {
             FINANCIAL_WINDOW
+        } else if self.sale() {
+            sale_lifetime(self.field("network"))
         } else {
             FRESH
         }
@@ -264,12 +277,18 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     }
     // Observation flags are independent of the frozen presentation. A
     // later lane can close the overlap without reopening a delivery.
+    // The raw trade has no settled price. At the same execution retain
+    // the sale's publication as well as its payment, so reservation still
+    // checks the generation that proved the amount.
     let row=sqlx::query("INSERT INTO credits.shop_activity AS a
         (identity,live,kind,occurred,due,data,state,observed,epoch,saw_sale,saw_raw,canonical,canonical_time)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
-            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','rawRevision',$6::jsonb->'rawRevision','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint) END,$4)
+            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','rawRevision',$6::jsonb->'rawRevision','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint)
+                || CASE WHEN $6::jsonb->>'method' IN ('sharedCredits','sharedCreditsWithMana')
+                    THEN jsonb_build_object('shared',jsonb_build_array($6::jsonb->'method',$6::jsonb->'address',$6::jsonb->'payment'))
+                    ELSE '{}'::jsonb END END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
-          canonical=excluded.canonical, canonical_time=excluded.canonical_time,
+          canonical_time=excluded.canonical_time,
           due=CASE WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL
                     AND a.data->>'sourceKind'='raw' AND a.data->>'method'='unknown'
                     THEN CASE WHEN excluded.data->>'sourceKind' IN ('sale','both')
@@ -277,18 +296,30 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
                    WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL AND (a.canonical IS NULL OR a.canonical?'pendingHeader')
                     AND excluded.canonical IS NOT NULL THEN least(a.due,$8) ELSE a.due END,
           saw_sale=a.saw_sale OR excluded.saw_sale, saw_raw=a.saw_raw OR excluded.saw_raw,
-          data=CASE WHEN a.state='pending' AND a.batch IS NULL AND a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both')
+          (canonical,data)=(SELECT
+             CASE WHEN keep_sale THEN a.canonical ELSE excluded.canonical END,
+             CASE WHEN keep_sale THEN a.data
+             WHEN a.state='pending' AND a.batch IS NULL AND a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both')
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
              WHEN a.state='pending' AND a.batch IS NULL AND a.kind='sale'
                AND (jsonb_typeof(a.canonical->'funding')='object' OR jsonb_typeof(excluded.canonical->'funding')='object'
-                    OR a.data->>'method' IN ('Credits','Credits + MANA'))
+                    OR a.data->>'method' IN ('Credits','Credits + MANA','sharedCredits','sharedCreditsWithMana')
+                    OR excluded.canonical?'shared')
                AND (a.canonical->'block' IS DISTINCT FROM excluded.canonical->'block'
+                    OR a.canonical->'index' IS DISTINCT FROM excluded.canonical->'index'
                     OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
-                    OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding')
-             THEN (a.data - ARRAY['address','profile','method','payment','funding','source'])
+                    OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding'
+                    OR a.canonical->'shared' IS DISTINCT FROM excluded.canonical->'shared')
+             THEN (a.data - ARRAY['address','profile','deliveryProfile','method','payment','funding','source'])
                  || jsonb_strip_nulls(jsonb_build_object('address',excluded.data->'address',
                     'method',excluded.data->'method','payment',excluded.data->'payment','funding',excluded.data->'funding'))
              ELSE a.data END
+             FROM (SELECT excluded.data->>'sourceKind'='raw'
+                   AND a.canonical->>'sourceKind' IN ('sale','both')
+                   AND a.canonical->'block'=excluded.canonical->'block'
+                   AND a.canonical->'index'=excluded.canonical->'index'
+                   AND a.canonical->'blockHash'=excluded.canonical->'blockHash'
+                   AND a.canonical_time=excluded.canonical_time AS keep_sale) proof)
           WHERE a.epoch=excluded.epoch AND
               (a.data->>'eventDigest') IS NOT DISTINCT FROM (excluded.data->>'eventDigest') AND
               ((excluded.canonical IS NOT NULL AND (a.canonical IS DISTINCT FROM excluded.canonical OR a.canonical_time IS DISTINCT FROM excluded.canonical_time))
@@ -355,8 +386,15 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> R
         let rpc = crate::chain_index::rpc::Rpc::at(http, &s.endpoints[i]);
         if !matches!(
             tokio::time::timeout(
-                Duration::from_secs(20),
-                chain::scan(pool, s, net, &rpc, start)
+                chain::SCAN_LIMIT,
+                chain::scan(
+                    pool,
+                    s,
+                    net,
+                    &rpc,
+                    &crate::chain_index::rpc::Rpc::at(http, &s.endpoints[1]),
+                    start
+                )
             )
             .await,
             Ok(Ok(()))

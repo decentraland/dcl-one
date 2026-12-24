@@ -28,7 +28,7 @@ import { SceneVoiceChatBanner } from './features/voiceChat/SceneVoiceChatBanner'
 import { VoiceChatToasts } from './features/voiceChat/voiceChatToasts'
 import { NearbyVoiceRefusals } from './features/voice/NearbyVoiceRefusals'
 import { GalleryPage } from './features/gallery/GalleryPage'
-import { travelToPhoto } from './features/gallery/reelActions'
+import { nameExtraFor, travelToPhoto } from './features/gallery/reelActions'
 import { Sidebar } from './features/sidebar/Sidebar'
 import { Pointer } from './features/pointer/Pointer'
 import { PhotoModeOverlay } from './features/photoMode/PhotoModeOverlay'
@@ -40,7 +40,7 @@ import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDia
 import { PopupHost, ToastHost, hasOpenPopup, showDialog, subscribePopups } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
-import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
+import { bootMode, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
 import { ShellPurchasePreview } from './features/shop/ShellPurchasePreview'
@@ -55,9 +55,9 @@ import { usePlatformBanNotices } from './features/session/PlatformBanDialog'
 import { useEngineSession, type EngineSession, type OpenItemPurchase } from './features/session/useEngineSession'
 import { useWindowKeyDown } from './lib/useWindowKeyDown'
 import { useHudInsetReport } from './lib/hudInset'
-import { isMobile, isChromiumBased, hasBypassCookie } from '@explorer-core/lib/isMobile'
+import { bootGpu, webGateReason } from '@explorer-core/lib/enginePreload'
 import { inShell } from '@explorer-core/lib/shell'
-import { probeGpu, type GpuAdapterInfo } from '@explorer-core/lib/gpu'
+import type { GpuAdapterInfo } from '@explorer-core/lib/gpu'
 import { integratedGpuOnWindows } from '@explorer-core/lib/integratedGpu'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import { MobileGate, GateChecking } from './features/gate/MobileGate'
@@ -75,26 +75,23 @@ import { isLaunchValueAllowed } from '@explorer-core/lib/launchAllowed'
 import { loadingScreenShown } from '@explorer-core/features/session/loadingFailure'
 import { DIALOG_TITLE, isDialogSource } from '@explorer-core/features/error/fatalError'
 import { openEntryParamsDialog } from './features/gate/EntryParamsDialog'
-import { EDITOR_BUILD, editorOffered, FEATURES_PARAM } from '@explorer-core/features/editorHost/config'
+import { EDITOR_BUILD, FEATURES_PARAM } from '@explorer-core/features/editorHost/config'
 import { EditorOffered } from './features/editorHost/EditorOffered'
 import { useTipEmote } from './features/donate/useDonate'
 import { useGiftTransfers } from './features/gifting/giftTracking'
 import { UiSoundRoot } from './features/sound/UiSoundRoot'
 import { usePanelSounds } from './features/sound/usePanelSounds'
 import { openWebShop, shopInWorld } from './features/shop/whereShopOpens'
+import { signOutFor } from './features/gate/signOutFor'
 import { menuPageRoute } from './features/menu/menuPageRoute'
+import { editorOnPage, pageMode } from './lib/pageMode'
 // The scene editor's host and Create page: loaded once Create is first opened. lazy() keeps a
 // failed load, so a crash swaps in a fresh one for the next open.
 const loadEditorHost = () => lazy(() => import('./features/editorHost/EditorHost'))
 let EditorHost = /* @__PURE__ */ loadEditorHost()
 
 const params = new URLSearchParams(location.search)
-// MOCK (?mock=1): UI only, no engine, fake bridge (?previousLogin=1 → returning user).
-// ENGINE (default): real engine in a same-document canvas (EngineHost — no iframe) + super-user bridge scene.
-// NATIVE (?native=1): HUD in a CEF offscreen webview over the native bevy engine — a JS shim
-// bridges this app's BroadcastChannel to the engine's native relay (no iframe, no mock).
-const MODE: 'mock' | 'engine' | 'native' =
-  params.get('mock') === '1' ? 'mock' : isNativeHud() ? 'native' : 'engine'
+const MODE = pageMode(location.search)
 const SHOWCASE = params.get('showcase') === '1'
 // Embedded/debug mode (?hud=0 or ?systemScene= — see lib/bootMode.ts): render ONLY the
 // engine — no React HUD at all (no sidebar, chat, pointer, panels, or the sign-in /
@@ -107,21 +104,7 @@ const HIDE_HUD = bootMode().hideHud
 // 0%). `?gate=1` forces the mobile variant, `?gate=browser` the browser variant, `?gate=gpu` the
 // no-GPU variant (all for testing); `?nogate=1` bypasses. The mobile/browser checks are synchronous
 // (UA); the real no-GPU detection is async (see useGpuProbe) — `?gate=gpu` short-circuits it here for a deterministic gate.
-function gateReason(): 'mobile' | 'browser' | 'gpu' | null {
-  // Precedence: a real device constraint wins over a test override — mobile is checked before
-  // `?gate=browser`, so on an actual phone that param still (correctly) yields the mobile variant.
-  // Native (CEF webview over native bevy): no browser/mobile gate — the host app IS the platform.
-  if (MODE === 'native') return null
-  if (params.get('nogate') === '1') return null
-  if (isMobile() || params.get('gate') === '1') return 'mobile'
-  if (params.get('gate') === 'browser') return 'browser'
-  if (params.get('gate') === 'gpu') return 'gpu'
-  if (!isChromiumBased()) return 'browser'
-  // inside the shell the engine's SharedArrayBuffer needs Document-Isolation-Policy (Chrome 137+)
-  if (inShell && !crossOriginIsolated) return 'browser'
-  return null
-}
-const GATE_REASON = gateReason()
+const GATE_REASON = MODE === 'native' ? null : webGateReason(params, inShell)
 // `?gpuGuide=1` shows the integrated-GPU guide (features/gate/IntegratedGpuGuide.tsx) whatever the
 // machine, for a look at it (mock mode included); otherwise the probe's adapter decides.
 const GPU_GUIDE_FORCED = params.get('gpuGuide') === '1'
@@ -151,7 +134,7 @@ function useLaunchRealmTrust(): RealmTrust {
   }, [])
   return trust
 }
-const EDITOR = EDITOR_BUILD && MODE === 'engine' && editorOffered(location.hostname, location.search)
+const EDITOR = EDITOR_BUILD && editorOnPage(location.search)
 // the ENTRY url: the engine's url sync rewrites it
 const ENTRY_SEARCH = location.search
 // Entry-url params nothing reads (lib/entryParams.ts) — told to the user once the HUD is up.
@@ -263,18 +246,14 @@ function useFpsToggle(): boolean {
 // Async pre-boot GPU probe. 'checking' → 'ok' (boot) or 'blocked' (→ the no-GPU gate), with what the
 // adapter reports about itself once known. `skip` (a sync gate already decided, mock, native, or
 // showcase) resolves immediately to 'ok'. `?nogate=1` and the shared bypass cookie skip the gate too;
-// `?gate=gpu` is handled synchronously in gateReason(), so this only runs the real detection path.
+// `?gate=gpu` is handled synchronously in webGateReason(), so this only runs the real detection path.
 type GpuProbeState = { state: 'checking' | 'ok' | 'blocked'; adapter: GpuAdapterInfo | null }
 function useGpuProbe(skip: boolean): GpuProbeState {
   const [probe, setProbe] = useState<GpuProbeState>({ state: skip ? 'ok' : 'checking', adapter: null })
   useEffect(() => {
     if (skip) return
-    if (params.get('nogate') === '1' || hasBypassCookie()) {
-      setProbe({ state: 'ok', adapter: null })
-      return
-    }
     let cancelled = false
-    void probeGpu().then((result) => {
+    void bootGpu(params).then((result) => {
       if (!cancelled) setProbe({ state: result.usable ? 'ok' : 'blocked', adapter: result.adapter })
     })
     return () => {
@@ -399,7 +378,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   }, [travelError])
 
   // The platform ban: blocking before the world, dismissible after a refused travel.
-  usePlatformBanNotices({ phase: session.phase, ...session.platformBan, signOut: session.logout, openExternalUrl: session.openExternalUrl })
+  usePlatformBanNotices({ phase: session.phase, ...session.platformBan, signOut: signOutFor(session), openExternalUrl: session.openExternalUrl })
 
   // Deploying the Backpack's look failed: try it again, or go back to the last look that deployed.
   // A deliberate choice only: Escape reverts, a stray click outside does nothing.
@@ -490,7 +469,14 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         <EventsPage events={session.events} profile={session.profile} friends={session.friends} onNavigate={goToMenuPage} />
       </SurfaceBoundary>
       <SurfaceBoundary name="Gallery" open={session.gallery.open} onCrash={session.closeAllPanels}>
-        <GalleryPage gallery={session.gallery} profile={session.profile} onNavigate={goToMenuPage} onJumpIn={(place) => travelToPhoto(place, session.map)} onViewProfile={(u) => openPassport(u.address)} />
+        <GalleryPage
+          gallery={session.gallery}
+          profile={session.profile}
+          onNavigate={goToMenuPage}
+          onJumpIn={(place) => travelToPhoto(place, session.map)}
+          onViewProfile={(u) => openPassport(u.address)}
+          onTakePhoto={() => session.photoMode.set(true, 'button')}
+        />
       </SurfaceBoundary>
     </>
   )
@@ -558,17 +544,17 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       {(session.phase === 'login' || session.phase === 'welcome') && <StartupFlow flow={session.login} music={loginMusic} />}
       {session.phase === 'picking' && <PlacesPicker account={discoveryAccount} onPick={session.pickDestination} />}
       {session.phase === 'lobby' && (
-        <>
+        <EditorOffered.Provider value={EDITOR}>
           <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
           <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
-            <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor="lobby" />
+            <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} anchor="lobby" />
           </SurfaceBoundary>
           <SurfaceBoundary name="Backpack" open={session.backpack.open} onCrash={session.closeAllPanels}>
             <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal />
           </SurfaceBoundary>
           {discoveryPages}
           {shopPage(true)}
-        </>
+        </EditorOffered.Provider>
       )}
       {loadingShown && (
         <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} tips={session.loadingTips} />
@@ -581,7 +567,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           {/* The full-screen menu pages own the whole screen; hide the rail + chat so
               they don't show through (the map page's body is transparent). */}
           {session.photoMode.active && !pageOpen && (
-            <PhotoModeOverlay photoMode={session.photoMode} onOpenGallery={session.gallery.toggle} />
+            <PhotoModeOverlay photoMode={session.photoMode} onOpenGallery={session.gallery.toggle} nameExtra={nameExtraFor(session.profile.data)} />
           )}
           {chrome && <Sidebar session={session} onViewProfile={viewMyProfile} />}
           {/* Not gated by `chrome`: mounted while a menu page, photo mode or the editor is open. */}
@@ -609,12 +595,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address, 'friends_panel')} />
           </SurfaceBoundary>
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
-            <ProfilePanel profile={session.profile} />
+            <ProfilePanel profile={session.profile} onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)} />
           </SurfaceBoundary>
           {/* Docked by the rail, so it is drawn only with it; HideUi, photo mode and the editor close it first. The in-world lobby is a page and drops it under its own bell. */}
           {(chrome || session.lobbyPage.open) && (
             <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
-              <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
+              <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
             </SurfaceBoundary>
           )}
           <SurfaceBoundary name="Emotes" open={session.emotes.open} onCrash={session.closeAllPanels}>
@@ -657,7 +643,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
       <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
-      <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} />
+      {/* The toast shows over photo mode and the scene editor too, where its click must not take the player away. */}
+      <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.photoMode.active || session.editor.mode !== 'off' ? undefined : session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} />
       <VoiceChatToasts />
       <NearbyVoiceRefusals />
       </UiSoundRoot>

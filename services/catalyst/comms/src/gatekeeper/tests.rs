@@ -3022,6 +3022,7 @@ fn known_lobby_scenes(name: &str) -> StubScenes {
 #[tokio::test]
 async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_events_only() {
     use super::webhook::test_support::webhook_jwt;
+    let bus = Arc::new(super::bus::InProcessBus::new());
     let body = serde_json::json!({ "id": "verified-join", "createdAt": 1718900000, "event": "participant_joined", "room": { "name": "world-w.dcl.eth" }, "participant": { "identity": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sid": "PA_verified" } });
     let body = serde_json::to_vec(&body).unwrap();
     let sink = Arc::new(RecordingSink::default());
@@ -3045,7 +3046,8 @@ async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_
             Arc::new(crate::presence::Presence::new()),
             Arc::new(crate::interfaces::test_support::StubDirectory::default()),
         )
-        .with_room_event_sink(sink.clone()),
+        .with_room_event_sink(sink.clone())
+        .with_bus(bus.clone()),
     );
     let app = super::router(state.clone());
     // The worlds host's copy (`serve` nests it under `/worlds-content-server`).
@@ -3080,6 +3082,7 @@ async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_
         sink.0.lock().is_empty(),
         "an unverified event never reaches the worlds sink"
     );
+    assert!(bus.published().is_empty());
     assert_eq!(
         post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
         StatusCode::OK
@@ -3096,6 +3099,7 @@ async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_
         worlds_post(Some(webhook_jwt(&body, &key, &secret))).await,
         StatusCode::OK
     );
+    assert_eq!(bus.published().len(), 1);
 
     let dev = Settings {
         livekit: super::LiveKit {
@@ -4173,7 +4177,7 @@ async fn deny_listed_wallet_is_refused_by_every_world_mint_and_private_messages(
     let error = voice::private_messages_token(
         State(state.clone()),
         at(path),
-        signed(KEY, "get", path, metadata).await,
+        signed(KEY, "get", path, r#"{"signer":"dcl:explorer"}"#).await,
         None,
     )
     .await
@@ -4572,6 +4576,7 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         "scene:LocalPreview:SignedScene",
         "world-foo.eth",
         "scene:main:SignedScene",
+        "scene:x:SignedScene",
     ] {
         livekit.host(
             room,
@@ -4586,22 +4591,18 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.livekit.configured = true;
     state.livekit.api_url = api_url;
-    state.scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: crate::world_identity::RealmId::Shared("main".to_string()),
-            scene_id: Some(crate::world_identity::SceneId::parse("SignedScene").unwrap()),
-            deployment: None,
-            room: "unused-worlds-room".to_string(),
-        }),
-        scene: Ok(None),
-    });
     let expected = vec!["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()];
-    for (realm, pointer) in [
-        ("Foo.eth", Some("0,0")),
-        ("LocalPreview", Some("0,0")),
-        ("Foo.eth", None),
+    let base = crate::world_identity::Parcel { x: 0, y: 0 };
+    for (node, realm_name, alias, pointer, room_realm) in [
+        ("x", None, Some("Foo.eth"), Some("0,0"), "Foo.eth"),
+        ("x", None, Some("LocalPreview"), Some("0,0"), "LocalPreview"),
+        ("x", None, Some("Foo.eth"), None, "Foo.eth"),
+        ("main", None, None, Some("0,0"), "main"),
+        ("x", None, None, Some("0,0"), "x"),
+        ("x", Some("main"), None, Some("0,0"), "x"),
     ] {
-        let parsed = crate::world_identity::RealmId::parse(realm).unwrap();
+        state.settings.realm_name = node.to_string();
+        let parsed = crate::world_identity::RealmId::parse(room_realm).unwrap();
         let id = crate::world_identity::SceneId::parse("SignedScene").unwrap();
         let room = match &parsed {
             crate::world_identity::RealmId::World(world) => {
@@ -4614,8 +4615,16 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         state.scenes = Arc::new(StubScenes {
             room: Ok(crate::rooms::ResolvedRoom {
                 realm: parsed,
-                scene_id: Some(id),
-                deployment: None,
+                scene_id: Some(id.clone()),
+                // A deployment makes StubScenes check the requested realm and parcel.
+                deployment: Some(crate::rooms::ActiveDeployment {
+                    scene_id: id,
+                    title: None,
+                    parcels: [base].into_iter().collect(),
+                    base,
+                    namespace: None,
+                    local: true,
+                }),
                 room,
             }),
             scene: Ok(None),
@@ -4623,8 +4632,8 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         let addresses = handlers::participants(
             &state,
             handlers::ParticipantsQuery {
-                realm_name: None,
-                room: Some(realm.to_string()),
+                realm_name: realm_name.map(str::to_string),
+                room: alias.map(str::to_string),
                 pointer: pointer.map(str::to_string),
             },
         )
@@ -4632,12 +4641,27 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         .unwrap();
         assert_eq!(addresses, expected);
     }
+    state.settings.realm_name = "foo.eth".to_string();
+    let error = handlers::participants(
+        &state,
+        handlers::ParticipantsQuery {
+            realm_name: None,
+            room: None,
+            pointer: Some("0,0".to_string()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, 503);
     assert_eq!(
         livekit.rooms_asked("ListParticipants"),
         vec![
             "w1:7:foo.ethSignedScene",
             "scene:LocalPreview:SignedScene",
             "world-foo.eth",
+            "scene:main:SignedScene",
+            "scene:x:SignedScene",
+            "scene:x:SignedScene",
         ]
     );
     server.abort();

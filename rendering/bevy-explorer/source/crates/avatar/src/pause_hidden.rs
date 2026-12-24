@@ -10,8 +10,8 @@
 //! wrote that frame, so without it they would compound on their own output (feet turning on a
 //! slope, fingers curling further) and the bones, and anything attached to them, would drift.
 //! Skipping them also saves a hidden avatar's foot raycasts, and the foot IK resets its state so
-//! it ramps back in from the live pose on reveal. Head IK rests its chain every frame and keeps
-//! running.
+//! it ramps back in from the live pose on reveal. Head IK rests its chain every frame and skips the
+//! solve for hidden remote players.
 //!
 //! The player, its transitions and the emote logic keep running, so the clock stays in step
 //! with other clients: when the avatar shows again its bones take the current pose.
@@ -30,7 +30,10 @@ pub struct PauseHiddenAvatarsPlugin;
 
 impl Plugin for PauseHiddenAvatarsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, pause_hidden_avatar_animation);
+        app.add_systems(
+            Update,
+            pause_hidden_avatar_animation.in_set(common::sets::SceneSets::PostLoop),
+        );
     }
 }
 
@@ -44,7 +47,7 @@ pub struct PausedAnimation {
     bones: Vec<(Entity, AnimationTarget)>,
 }
 
-fn pause_hidden_avatar_animation(
+pub(super) fn pause_hidden_avatar_animation(
     mut commands: Commands,
     builds: Query<
         (Entity, &InheritedVisibility, Ref<AvatarProcessed>, &ChildOf),
@@ -86,16 +89,7 @@ fn pause_hidden_avatar_animation(
             (false, Some(paused)) if paused.build == build => (),
             // hidden, or rebuilt hidden while the earlier build was paused
             (false, _) if !primary.contains(avatar) => {
-                let bones: Vec<_> = children
-                    .iter_descendants(build)
-                    .filter_map(|bone| {
-                        targets
-                            .get(bone)
-                            .ok()
-                            .filter(|target| target.player == avatar)
-                            .map(|target| (bone, *target))
-                    })
-                    .collect();
+                let bones = animated_bones(build, avatar, &children, &targets);
                 if bones.is_empty() {
                     continue;
                 }
@@ -111,8 +105,26 @@ fn pause_hidden_avatar_animation(
     }
 }
 
+pub(super) fn animated_bones(
+    build: Entity,
+    avatar: Entity,
+    children: &Query<&Children>,
+    targets: &Query<&AnimationTarget>,
+) -> Vec<(Entity, AnimationTarget)> {
+    children
+        .iter_descendants(build)
+        .filter_map(|bone| {
+            targets
+                .get(bone)
+                .ok()
+                .filter(|target| target.player == avatar)
+                .map(|target| (bone, *target))
+        })
+        .collect()
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bevy::animation::AnimationTargetId;
 
     use super::*;
@@ -177,7 +189,7 @@ mod tests {
     }
 
     /// A build under `root` with one bone `root` animates.
-    fn spawn_build(
+    pub(crate) fn spawn_build(
         app: &mut App,
         root: Entity,
         visibility: InheritedVisibility,

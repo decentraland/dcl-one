@@ -169,3 +169,24 @@ describe('when a text placeholder follows a literal brace in a quoted JSX attrib
     expect(parseMappingSource(source, 'Button.figma.ts').issues).toEqual([])
   })
 })
+
+describe('when the header names a required property', () => {
+  const parse = (property: string) =>
+    parseMappingSource(
+      mappingSource().replace('// contract=1\n', `// contract=1\n// required=${property}\n`),
+      'Button.figma.ts'
+    )
+
+  it('should keep one that a getEnum reads', () => {
+    const mapping = parse('Kind')
+
+    expect(mapping.header.required).toEqual(['Kind'])
+    expect(mapping.issues).toEqual([])
+  })
+
+  it('should reject one that no getEnum reads', () => {
+    expect(parse('Knd').issues).toMatchObject([
+      { code: 'unsupported-construct', details: { property: 'Knd' } }
+    ])
+  })
+})

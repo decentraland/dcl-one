@@ -6,18 +6,30 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { ShopApiError } from "@shop/api/client";
 import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
+import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
+import { ethereumWalletNow, holdWallet, walletHeld, type EthereumWallet } from "../ethereum/capability";
+import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
+import { dateInputValue } from "../pages/tokenActionUi";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
 const NOW = Date.UTC(2026, 11, 16, 12);
+/** The dialog's clock: `NOW` unless a test moves it. */
+const clock = { now: NOW };
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
-const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[] }));
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[], buying: null as unknown }));
+vi.mock("../../mana/useEthereumFunding", async (original) => {
+  const { useEthereumFunding } = await original<typeof import("../../mana/useEthereumFunding")>();
+  return { useEthereumFunding: (asked: Parameters<typeof useEthereumFunding>[0]) => ({ ...useEthereumFunding(asked), ...(asked.free && s.buying ? { dialog: s.buying } : {}) }) };
+});
 vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
 vi.mock("../ethereum/lock", async (original) => ({ ...(await original<object>()), oneAtATime: (_a: string, _c: number, run: () => Promise<unknown>) => run() }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: "web2", account: ACCOUNT }, host: { provider: () => ({ request: vi.fn() }) } }) }));
@@ -37,17 +49,19 @@ const net = landNetwork(1);
 const FUNDS = { mana: { needed: 80n * MANA, balance: 500n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
 const REVIEW = { allowanceLeft: null, spender: "the Marketplace", price: 80n * MANA, approve: 80n * MANA, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["approve"] };
 const DONE = { kind: "approved", steps: [] };
-let did: { refresh: ReturnType<typeof vi.fn>; confirm: ReturnType<typeof vi.fn>; confirmFee: ReturnType<typeof vi.fn> };
+let did: { refresh: ReturnType<typeof vi.fn>; confirmWith: ReturnType<typeof vi.fn>; confirmFeeWith: ReturnType<typeof vi.fn> };
 const show = (over: Partial<Record<keyof EthereumPurchaseView, unknown>> = {}) => {
   s.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 const bid = (over = {}) => ({ id: "bid-1", tradeId: "trade-1", bidder: ACCOUNT, price: (120n * MANA).toString(), expiresAt: NOW + 7 * 86_400_000, chainId: 1, contractAddress: net.land, tokenId: "42", ...over });
 
 beforeEach(() => {
-  did = { refresh: vi.fn(async () => true), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) };
+  clock.now = NOW;
+  did = { refresh: vi.fn(async () => true), confirmWith: vi.fn(async () => true), confirmFeeWith: vi.fn(async () => true) };
   show();
   s.seen = [];
   s.intents = [];
+  s.buying = null;
   for (const read of Object.values(api)) read.mockReset();
   api.open.mockResolvedValue(0n);
   api.mine.mockResolvedValue({ results: [], total: 0 });
@@ -63,13 +77,13 @@ async function mount(over: Partial<BidSubject> = {}, { strict = false, ...props 
   const tree = (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} />
+        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => clock.now} />
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
   await act(async () => {});
-  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} /></MemoryRouter></QueryClientProvider>) };
+  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => clock.now} /></MemoryRouter></QueryClientProvider>) };
 }
 const type = async (price = "80") => {
   fireEvent.change(await screen.findByLabelText("Price"), { target: { value: price } });
@@ -81,10 +95,197 @@ const send = async () => {
   await act(async () => fireEvent.click(sendButton()));
 };
 
+describe("the wallet an offer is held to", () => {
+  /** What the store answers of a confirmation held to `wallet`: its sender sends only while that is the account's wallet. */
+  const storeAnswers = async (wallet: EthereumWallet | null) => {
+    const confirmed = { account: ACCOUNT };
+    holdWallet(confirmed, wallet);
+    return walletHeld(confirmed, ACCOUNT);
+  };
+  /** The account signs in again while the offer's first check reads its open offers. */
+  const signsInAgainOnTheCheck = () =>
+    api.open.mockImplementationOnce(async () => {
+      setThirdwebSession({ token: "token-for-the-test-5678", address: ACCOUNT });
+      return 0n;
+    });
+  const FEE_MOVED = { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: 10n };
+
+  beforeEach(() => {
+    primeRemoteFlags({ [`dapps-${REMOTE_FLAG.ethereumByEmail}`]: true });
+    recordSignIn(ACCOUNT, "managed");
+    setThirdwebSession({ token: "token-for-the-test-1234", address: ACCOUNT });
+    onTestFinished(() => {
+      setThirdwebSession(null);
+      forgetSignIn();
+      primeRemoteFlags(null);
+    });
+    show({ review: null, done: DONE });
+  });
+
+  it("should be the one the account had when it pressed to send it", async () => {
+    await mount();
+    await type();
+    await send();
+    await waitFor(() => expect(s.intents).toHaveLength(1));
+    expect(walletHeld(s.intents[0] as object, ACCOUNT)).toBe(true);
+  });
+
+  it("should stay that one when the account signs in again before the offer is signed", async () => {
+    await mount();
+    await type();
+    // What the offer reads once it was pressed and before it is signed takes a while: meanwhile the account signs in again.
+    did.refresh.mockImplementation(async () => {
+      setThirdwebSession({ token: "token-for-the-test-5678", address: ACCOUNT });
+      return true;
+    });
+    await send();
+    await waitFor(() => expect(s.intents).toHaveLength(1));
+    expect(did.refresh).toHaveBeenCalled();
+    expect(walletHeld(s.intents[0] as object, ACCOUNT)).toBe(false);
+  });
+
+  it("should hold the approval to the review of the press, whatever is read again while the offer is checked", async () => {
+    show();
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    // A safeguard: nothing in the form reads the review again during the check today.
+    api.open.mockImplementationOnce(async () => {
+      show({ review: { ...REVIEW, fee: { likely: 2n * 10n ** 15n, max: 4n * 10n ** 15n } } });
+      return 0n;
+    });
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
+    expect(did.confirmWith.mock.calls[0]![1]).toBe(REVIEW);
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+  });
+
+  it("should say above its button that the fee was updated when that is why nothing was sent, until the next press", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    await mount();
+    await type();
+    await send();
+    const line = await screen.findByTestId("shop-fee-updated");
+    expect(line).toHaveTextContent("We just updated the network fee, so nothing was sent. Check it and try again.");
+    expect(screen.getByTestId("shop-fee-updated-status")).toHaveAttribute("role", "status");
+    expect(line.compareDocumentPosition(sendButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    did.confirmWith.mockResolvedValue(false);
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+    expect(api.sign).not.toHaveBeenCalled();
+  });
+  it("should give the field an offer was sent from its focus back with the line, and count Enter held there once", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    const price = screen.getByLabelText<HTMLInputElement>("Price");
+    price.focus();
+    const focused = vi.spyOn(price, "focus");
+    await act(async () => {
+      fireEvent.submit(price.form!);
+      // A browser takes the focus from a field that goes off.
+      price.blur();
+    });
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    expect(price).toHaveFocus();
+    // The line stays in view: only the button is brought into it.
+    expect(focused).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(fireEvent.keyDown(price, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(price, { key: "Enter" })).toBe(true);
+  });
+
+  it("should say that the fee was updated once buying ETH closes when it opened before the line could show", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => {
+      s.buying = <p>buying ETH</p>;
+      onUpdated();
+      return false;
+    });
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("buying ETH")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+    s.buying = null;
+    await act(async () => update());
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+  });
+
+  it("should not say again that the fee was updated after buying ETH took the form's place", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    s.buying = <p>buying ETH</p>;
+    await act(async () => update());
+    expect(screen.getByText("buying ETH")).toBeInTheDocument();
+    s.buying = null;
+    await act(async () => update());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+  });
+
+
+  it.each([
+    ["signs in again while the offer is checked", true],
+    ["stays signed in as it was", false],
+  ])("should hold the approval to the wallet of the press when the account %s", async (_what, again) => {
+    show();
+    did.confirmWith.mockImplementation(storeAnswers);
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    const pressed = ethereumWalletNow(ACCOUNT);
+    if (again) signsInAgainOnTheCheck();
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
+    expect(did.confirmWith).toHaveBeenCalledWith(pressed, REVIEW, expect.any(Function));
+    if (again) {
+      expect(await screen.findByRole("button", { name: /^(Offer|Send offer)/ })).toBeInTheDocument();
+      expect(api.sign).not.toHaveBeenCalled();
+      expect(api.post).not.toHaveBeenCalled();
+    } else await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+  });
+
+  it.each([
+    ["signs in again while the offer is checked", true],
+    ["stays signed in as it was", false],
+  ])("should hold a new fee's confirmation to the wallet of its own press when the account %s", async (_what, again) => {
+    show();
+    did.confirmWith.mockResolvedValue(false);
+    did.confirmFeeWith.mockImplementation(storeAnswers);
+    const { update } = await mount();
+    await type();
+    await send();
+    // Signed in again before the new fee is confirmed: its press holds to the wallet there then, not the first one.
+    setThirdwebSession({ token: "token-for-the-test-9012", address: ACCOUNT });
+    show({ review: null, send: FEE_MOVED });
+    update();
+    const pressed = ethereumWalletNow(ACCOUNT);
+    if (again) signsInAgainOnTheCheck();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
+    await waitFor(() => expect(did.confirmFeeWith).toHaveBeenCalledOnce());
+    expect(did.confirmFeeWith).toHaveBeenCalledWith(pressed);
+    expect(pressed).not.toEqual(did.confirmWith.mock.calls[0][0]);
+    if (again) {
+      await act(async () => {});
+      expect(api.sign).not.toHaveBeenCalled();
+      expect(api.post).not.toHaveBeenCalled();
+    } else await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+  });
+});
+
 describe("EthereumOffer", () => {
   it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {
     await mount();
-    expect(await screen.findByLabelText("Expiration Date")).toHaveValue("2026-12-23");
+    expect(await screen.findByLabelText("Expiration Date")).toHaveValue(dateInputValue(NOW + 7 * 86_400_000));
     expect(screen.getByText(/Offers last 7 days unless you pick another date/)).toHaveTextContent("Cancelling sooner costs a network fee.");
   });
 
@@ -95,7 +296,7 @@ describe("EthereumOffer", () => {
     await waitFor(() => expect(s.seen.at(-1)).toMatchObject({ kind: "offer", chainId: 1, open: 100n * MANA, price: 80n * MANA }));
     expect(screen.getByText(/Sending it also lets/)).toHaveTextContent("180 MANA on Ethereum: 80 for this offer and 100 for your other open offers");
     await send();
-    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
     expect(s.intents).toEqual([expect.objectContaining({ kind: "bid", account: ACCOUNT, chainId: 1, asset: { kind: "token", contract: net.land, tokenId: 42n }, priceWei: 80n * MANA })]);
     expect(api.post).toHaveBeenCalledOnce();
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
@@ -107,7 +308,7 @@ describe("EthereumOffer", () => {
     await type();
     expect(await screen.findByText(/costs no network fee/)).toBeInTheDocument();
     await send();
-    expect(did.confirm).not.toHaveBeenCalled();
+    expect(did.confirmWith).not.toHaveBeenCalled();
     expect(api.post).toHaveBeenCalledOnce();
   });
 
@@ -124,7 +325,7 @@ describe("EthereumOffer", () => {
     await mount();
     await type();
     await send();
-    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
     expect(api.sign).not.toHaveBeenCalled();
     expect(api.post).not.toHaveBeenCalled();
     expect(await screen.findByLabelText("Price")).toHaveValue("80");
@@ -141,6 +342,12 @@ describe("EthereumOffer", () => {
     expect(sendButton()).toBeDisabled();
   });
 
+  it("should show the dollars of a stored offer set in them, never as MANA", async () => {
+    api.mine.mockResolvedValue({ results: [{ ...bid(), priceInUsd: true }], total: 1 });
+    await mount();
+    expect(await screen.findByText(/^\$120\.00, until /)).toBeInTheDocument();
+  });
+
   it("should show the open offer with its cancel in place of the form, as the node takes only one", async () => {
     api.mine.mockResolvedValue({ results: [bid()], total: 1 });
     await mount();
@@ -150,23 +357,58 @@ describe("EthereumOffer", () => {
     expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
   });
 
-  it.each([
-    ["another offer went out", () => api.open.mockResolvedValue(5n * MANA), "Your open offers changed"],
+  // What changed in the account's offers, and what the dialog says then: the same before the approval and after it. An
+  // offer of the account on this token, read by the check, takes the form's place with its own panel.
+  const CHANGES: [string, () => void, string][] = [
+    ["another offer went out", () => api.open.mockResolvedValue(5n * MANA), "Your open offers changed, so the offer wasn't sent. Check the amounts and send it again."],
     ["there is one on this token now", () => api.mine.mockResolvedValue({ results: [bid()], total: 1 }), "You already have an offer on this"],
-    ["they can't be read", () => api.open.mockRejectedValue(new Error("down")), "We couldn't check your other offers"],
-  ])("should pay for nothing and sign nothing when %s since it was shown", async (_what, change, says) => {
+    ["they can't be read", () => api.open.mockRejectedValue(new Error("down")), "We couldn't check your other offers, so the offer wasn't sent. Try again in a moment."],
+    ["its date went by", () => (clock.now = NOW + 365 * 86_400_000), "The expiration date has already passed, so the offer wasn't sent."],
+  ];
+
+  it.each(CHANGES)("should pay for nothing and sign nothing when %s since it was shown", async (_what, change, says) => {
     await mount();
     await type();
     await waitFor(() => expect(sendButton()).toBeEnabled());
     change();
     await act(async () => fireEvent.click(sendButton()));
-    expect(await screen.findByText(new RegExp(says))).toBeInTheDocument();
-    expect(did.confirm).not.toHaveBeenCalled();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(did.confirmWith).not.toHaveBeenCalled();
     expect(api.sign).not.toHaveBeenCalled();
   });
 
+  it.each(CHANGES)("should sign nothing when %s while the approval went through, and say only that the offer wasn't sent", async (_what, change, says) => {
+    // The approval is sent and mined: it was sent, so the form never says that nothing was.
+    did.confirmWith.mockImplementation(async () => {
+      change();
+      return true;
+    });
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
+    expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the sign-in or the switch changed", "capability", "The offer wasn't sent. Check that your wallet is still available and try again."],
+    ["the wallet couldn't sign", "signer", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+    ["the wallet isn't the offer's account", "intent", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+  ] as const)("should say that the offer wasn't sent, never that nothing was, when %s after the approval went through", async (_what, reason, says) => {
+    api.sign.mockRejectedValue(new SendRefusedError(reason));
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it("should stop at a fee that rose, and go on from there once it is confirmed", async () => {
-    did.confirm.mockResolvedValue(false);
+    did.confirmWith.mockResolvedValue(false);
     const { update } = await mount();
     await type();
     await send();
@@ -174,12 +416,12 @@ describe("EthereumOffer", () => {
     show({ review: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: 10n } });
     update();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
-    expect(did.confirmFee).toHaveBeenCalledOnce();
+    expect(did.confirmFeeWith).toHaveBeenCalledOnce();
     expect(api.post).toHaveBeenCalledOnce();
   });
 
   it("should go back to the form with the reason when something changed while the new fee waited", async () => {
-    did.confirm.mockResolvedValue(false);
+    did.confirmWith.mockResolvedValue(false);
     const { update } = await mount();
     await type();
     await send();
@@ -188,9 +430,9 @@ describe("EthereumOffer", () => {
     api.open.mockResolvedValue(5n * MANA);
     did.refresh.mockClear();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
-    expect(await screen.findByText(/Your open offers changed/)).toBeInTheDocument();
+    expect(await screen.findByText("Your open offers changed, so the offer wasn't sent. Check the amounts and send it again.")).toBeInTheDocument();
     expect(screen.getByLabelText("Price")).toHaveValue("80");
-    expect(did.confirmFee).not.toHaveBeenCalled();
+    expect(did.confirmFeeWith).not.toHaveBeenCalled();
     expect(did.refresh).toHaveBeenCalled();
   });
 
@@ -203,13 +445,26 @@ describe("EthereumOffer", () => {
 
   it("should sign nothing once it was closed", async () => {
     let approved: (value: boolean) => void = () => {};
-    did.confirm.mockImplementation(() => new Promise((resolve) => (approved = resolve)));
+    did.confirmWith.mockImplementation(() => new Promise((resolve) => (approved = resolve)));
     const { unmount } = await mount();
     await type();
     await send();
     unmount();
     await act(async () => approved(true));
     expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it("should last through the whole day chosen, which can't be today", async () => {
+    await mount();
+    await type();
+    const date = screen.getByLabelText("Expiration Date");
+    fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    const chosen = dateInputValue(NOW + 2 * 86_400_000);
+    fireEvent.change(date, { target: { value: chosen } });
+    await send();
+    expect(api.sign).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: new Date(`${chosen}T23:59:59`).getTime() }));
   });
 
   it("should say that it may be out when no answer came, and send only the same signed offer again", async () => {
@@ -307,7 +562,7 @@ describe("EthereumOffer", () => {
   });
 
   it("should wait for another purchase or offer on its way", async () => {
-    show({ review: null, funds: "checking", waitsForAnother: { txUrl: null } });
+    show({ review: null, funds: "checking", waitsForAnother: { txUrl: null, earlierTransfer: false } });
     await mount();
     await type();
     expect(await screen.findByText(/Another purchase or offer of yours is still on its way/)).toBeInTheDocument();
@@ -378,13 +633,30 @@ describe("EthereumOffer", () => {
       expect(await screen.findByRole("button", { name: "Cancel it" })).toBeInTheDocument();
     });
 
+    it.each([
+      ["its parcels changed", async () => ({ fingerprint: FINGERPRINT, asShown: false }), "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The offer wasn't sent."],
+      ["they can't be read", async () => Promise.reject(new Error("down")), "We couldn't read this Estate's parcels. The offer wasn't sent; try again in a moment."],
+    ])("should sign nothing when %s while the approval went through, and say only that the offer wasn't sent", async (_what, read, says) => {
+      did.confirmWith.mockImplementation(async () => {
+        api.estate.mockImplementation(read);
+        return true;
+      });
+      await mount({ target } as Partial<BidSubject>);
+      await type();
+      await send();
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+      expect(did.confirmWith).toHaveBeenCalledOnce();
+      expect(api.sign).not.toHaveBeenCalled();
+    });
+
     it("should send nothing when its parcels changed", async () => {
       api.estate.mockResolvedValue({ fingerprint: FINGERPRINT, asShown: false });
       await mount({ target } as Partial<BidSubject>);
       await type();
       await send();
       expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
-      expect(did.confirm).not.toHaveBeenCalled();
+      expect(did.confirmWith).not.toHaveBeenCalled();
     });
   });
 
