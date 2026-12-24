@@ -615,7 +615,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     </>
   );
 
-  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock) || (!classic && block !== null && block === emailBlock && !block.title));
+  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock));
   if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell
