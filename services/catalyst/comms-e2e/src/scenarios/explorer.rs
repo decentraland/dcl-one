@@ -204,7 +204,11 @@ pub(super) struct Subject {
 /// A wallet seed no other run, scenario or repeat uses: explorers all enter the realm the stack
 /// names, so only their wallets keep runs apart.
 fn wallet_seed(ctx: &Ctx, index: u32) -> u64 {
-    let digest = Sha256::digest(format!("{}/{}/{index}", ctx.realm("explorer"), ctx.seed()));
+    wallet_seed_for(ctx, "explorer", index)
+}
+
+pub(super) fn wallet_seed_for(ctx: &Ctx, label: &str, index: u32) -> u64 {
+    let digest = Sha256::digest(format!("{}/{}/{index}", ctx.realm(label), ctx.seed()));
     u64::from_be_bytes(digest[..8].try_into().expect("eight bytes")) | 1
 }
 
@@ -324,6 +328,17 @@ async fn pulse_state(explorer: &Explorer) -> Result<String, String> {
     Ok(state["state"].as_str().unwrap_or("unknown").to_owned())
 }
 
+pub(super) async fn pulse_alive(explorer: &Explorer) -> Result<(), String> {
+    match pulse_state(explorer).await?.as_str() {
+        "authenticated" => Ok(()),
+        "terminal disconnect" => Err(format!(
+            "fatal: {} reports a terminal disconnect: Pulse is over until the realm changes",
+            explorer.name()
+        )),
+        other => Err(format!("{} reports Pulse as {other}", explorer.name())),
+    }
+}
+
 /// Waits until the explorer says Pulse is authenticated. Its terminal state ends the wait at
 /// once: nothing brings a session back from it but a change of realm.
 async fn expect_pulse(
@@ -332,27 +347,12 @@ async fn expect_pulse(
     what: &str,
     deadline: Duration,
 ) -> Result<()> {
-    expect_async(ctx, what, deadline, CONSOLE_TICK, || async {
-        match pulse_state(explorer).await?.as_str() {
-            "authenticated" => Ok(()),
-            "terminal disconnect" => {
-                Err("fatal: the explorer reports a terminal disconnect: Pulse is over until the realm changes".to_owned())
-            }
-            other => Err(format!("the explorer reports Pulse as {other}")),
-        }
-    })
-    .await
+    expect_async(ctx, what, deadline, CONSOLE_TICK, || pulse_alive(explorer)).await
 }
 
 /// Checks that the explorer keeps saying Pulse is authenticated for the whole window.
 async fn pulse_stays(ctx: &Ctx, explorer: &Explorer, what: &str, window: Duration) -> Result<()> {
-    holds_for_async(ctx, what, window, CONSOLE_TICK, || async {
-        match pulse_state(explorer).await?.as_str() {
-            "authenticated" => Ok(()),
-            other => Err(format!("the explorer reports Pulse as {other}")),
-        }
-    })
-    .await
+    holds_for_async(ctx, what, window, CONSOLE_TICK, || pulse_alive(explorer)).await
 }
 
 /// A bot standing next to the explorer, in its realm, that has seen it.
@@ -373,10 +373,21 @@ pub(super) async fn observer(ctx: &Ctx, subject: &Subject) -> Result<PulseBot> {
 }
 
 async fn move_to(explorer: &Explorer, world: [f32; 3]) -> Result<()> {
-    let line = format!("/move_player_to {} {} {}", world[0], world[1], world[2]);
-    let answer = explorer.command(&line, Duration::from_secs(5)).await?;
+    move_over(explorer, world, None).await
+}
+
+pub(super) async fn move_over(
+    explorer: &Explorer,
+    target: [impl std::fmt::Display; 3],
+    duration: Option<f64>,
+) -> Result<()> {
+    let [x, y, z] = target;
+    let timeout = Duration::from_secs(if duration.is_some() { 15 } else { 5 });
+    let duration = duration.map_or_else(String::new, |duration| format!(" {duration}"));
+    let command = format!("/move_player_to {x} {y} {z}{duration}");
+    let answer = explorer.command(&command, timeout).await?;
     if !answer.ok {
-        bail!("the explorer refused `{line}`: {}", answer.output);
+        bail!("{} refused `{command}`: {}", explorer.name(), answer.output);
     }
     Ok(())
 }

@@ -293,8 +293,9 @@ commands they use and the shape of each answer:
 | `/connectivity_state` | JSON: `rooms`, each with a `scope` (`realm`, `scene`, `private_chat`, `pulse`) and a `state` (`connected`, `connecting`, `not_connected`, `identity_conflict`, …) |
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players` |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
-| `/connected_players`, `/player_position`, `/get_user_data` | Text |
-| `/movement_profile <wallet>`, `/foreign_movement` | `replication`: select a remote subject, then read its rendered position, latest server timestamp, age and playback timeline |
+| `/connected_players`, `/get_user_data` | Text |
+| `/player_position` | World coordinates as `(x, y, z)` text |
+| `/movement_profile <wallet>`, `/foreign_movement` | `replication`: select a remote subject, then read `wallet` and whether there is a rendered `position` (Bevy coordinates: negate Z for world coordinates). The answer also has `count`, `timestamp`, `age` and the playback `timeline` |
 | `/live_record start [wallet]`, `drain [--max-lines n]`, `stop` | `replication`: JSON Lines (`header`; a frame's `t`, `dt`, `wz`, `player.pos` and `ghost`, absent while the other player is not drawn; `footer` with `frames` and `dropped`), drained until a reply is not full, and after `stop` until one is empty. Preview mode only. |
 | `/session_graphics fps <n>`, `/teleport x y --wait`, `/changerealm <realm>`, `/current_scene_state` | `replication` on the web: the frame rate, and the way to the scene (`tick` over 0 once it runs) |
 | `/pulse_connection disconnect\|connect` | `replication` on the web: ends the Pulse session and begins a new one, before every case. Not in the headless explorer. |
