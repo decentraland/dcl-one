@@ -3828,7 +3828,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // A realm change from the HUD: the loader shows from the request until the engine reports the
   // outcome (it validates the destination before leaving the current realm).
   const travel = useCallback((msg: ChangeRealmRequest | (TeleportRequest & { realm: string })) => {
-    if (releasedTrip.current != null) finishLink()
+    // A player choice replaces even a link the engine launched without a welcome trip.
+    finishLink()
     setLobbyOpen(false)
     const travelId = ++travelSeq.current
     for (const id of gotoReplies.current.keys()) {
@@ -4985,9 +4986,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     heldDest.current = undefined
     welcomeLink.current = null
     if (dest === undefined || lobbyRef.current) return
-    // Retrying the same welcome trip must not retire its link as a new destination would.
-    releasedTrip.current = undefined
+    // This is the link's own trip. Keep it for a retry after sign-out or a ban.
+    const link = urlDestination.current
     travelFromLobby(dest)
+    urlDestination.current = link
     releasedTrip.current = { dest, refused: false, cleared: false }
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
@@ -6238,14 +6240,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         resolveLogin({ cached: false, method: 'ANY' }, welcomeShown())
         // at once: the welcome page's answer may come before the next render
         submittedRef.current = true
-        welcomeLink.current = urlDestination.current
+        // The player can already be ready. Keep the link until the deferred
+        // destination pick asks for welcome, just as it does for a stored login.
+        setWelcomePending(welcomeShown())
+        if (urlDestination.current != null) return
         if (welcomeShown() && driverRef.current != null) askWelcome(driverRef.current)
         // the engine booted holding the world, as for Jump in: the pick is the lobby's
-        if (urlDestination.current == null) {
-          setLobby(true)
-          setLobbyStageReady(false)
-          setWelcomePending(welcomeShown())
-        }
+        setLobby(true)
+        setLobbyStageReady(false)
       })
       .catch((e: unknown) => {
         if (attempt !== authAttempt.current) return // cancelled: the rejection is expected
@@ -6255,7 +6257,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         const msg = e instanceof Error ? e.message : String(e)
         setError(msg !== '' ? msg : 'Sign-in failed')
       })
-  }, [busy, resolveLogin])
+  }, [askWelcome, busy, resolveLogin])
 
   // Abort an in-flight fresh sign-in: drop the engine's login task and invalidate the pending
   // loginNew promise (it settles late — as cancelled from the relay or rejected — and is ignored).
