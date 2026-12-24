@@ -457,9 +457,14 @@
     .root[data-variant='label'],
     .root[data-variant='label'][data-emphasis='secondary'],
     .root[data-variant='label'][data-emphasis='secondaryOnBrand'],
+    .root[data-variant='outlined'],
     .root[data-appearance='overlay'] {
       background: Canvas;
       color: CanvasText;
+    }
+
+    .root[data-variant='outlined'] {
+      border-color: CanvasText;
     }
 
     .root[data-variant='live'],

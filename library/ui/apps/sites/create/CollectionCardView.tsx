@@ -10,7 +10,10 @@ export type CollectionCardViewProps = {
   status: ReactNode
   /** A badge over the media's bottom right corner, such as the viewer's role; it takes the corner's class. */
   renderRole?: (className?: string) => ReactNode
-  /** A badge over the media's top left corner, such as an unread review reply; it takes the corner's class. */
+  /**
+   * A badge over the media's top left corner, such as an unread review reply. It takes the corner's class, which also
+   * gives it a dark background, to stay readable over the art.
+   */
   renderReply?: (className?: string) => ReactNode
   itemCount: string
   updated: string

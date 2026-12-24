@@ -319,6 +319,8 @@
   width: max-content;
   min-width: 240px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   background: var(--dcl-brand-purple-dark);
   border: 1px solid rgba(255, 255, 255, 0.5);
   box-shadow: 0 16px 48px var(--dcl-transparencies-black-60);
@@ -332,14 +334,18 @@
 .creators .item {
   min-height: 44px;
   color: var(--dcl-neutrals-snow);
-  font-size: 14px;
+  font-size: var(--dcl-font-size-body-sm);
   line-height: 1.4;
 }
 .creators .item:hover:not([aria-disabled='true']),
 .creators .item:focus-visible {
   background: var(--dcl-bg-hover);
   color: var(--dcl-neutrals-white);
-  outline: none;
+}
+/* Inside the row: the menu scrolls and would cut a ring drawn around it. */
+.creators .item:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: -2px;
 }
 .creators .item[aria-disabled='true'] {
   cursor: default;
@@ -365,9 +371,9 @@
   margin: var(--dcl-space-8) var(--dcl-space-4);
   background: var(--dcl-transparencies-white-10);
 }
-/* Over the creators pages' own overlays (= their --creators-z-tooltip). */
+/* Over the creators pages' own overlays, as their tooltips. */
 .kebabPortal.creatorsPortal {
-  z-index: 10010;
+  z-index: var(--creators-z-tooltip, 10010);
 }
 /* A label can carry a trailing mark, such as an external link's. */
 .creators .label {

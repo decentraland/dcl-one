@@ -1,7 +1,15 @@
-import { useContext, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import {
+  useContext,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode
+} from 'react'
 import {
   GeneralCheck,
   GeneralEthereum,
+  GeneralLink,
   GeneralPrivate,
   GeneralVerified,
   Alert,
@@ -1367,7 +1375,7 @@ export const feedbackEntries: GalleryEntry[] = [
           <EmptyState
             variant="panel"
             titleAs="h2"
-            title="Sign in to see your collections"
+            title="Sign in to view your collections"
             subtitle="Your collections, items and drafts will show up here."
             actions={<Button size="md">Sign in</Button>}
           />
@@ -1705,6 +1713,27 @@ export const feedbackEntries: GalleryEntry[] = [
             <Tag variant="role">Member</Tag>
             <Tag variant="role" appearance="emphasized">
               Owner
+            </Tag>
+          </div>
+        )
+      },
+      {
+        id: 'outlined',
+        title: 'Outlined: the text colour by default, and colours the caller sets',
+        render: () => (
+          <div className={layout.row}>
+            <Tag variant="outlined">Draft</Tag>
+            <Tag
+              variant="outlined"
+              icon={<GeneralLink size={16} />}
+              style={
+                {
+                  '--outlined-tag-color': 'var(--dcl-brand-lavender)',
+                  '--outlined-tag-border': 'var(--dcl-brand-violet)'
+                } as CSSProperties
+              }
+            >
+              Linked
             </Tag>
           </div>
         )

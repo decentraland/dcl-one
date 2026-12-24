@@ -3,6 +3,9 @@ import { portalRoot } from '../../portalRoot'
 import { MoreHorizIcon } from '../Icons'
 import styles from './ActionsMenu.module.css'
 
+/** No row opens a list beside it: the menu scrolls, which would cut that list off. */
+type ActionsMenuItem = ContextMenuItem & { items?: never }
+
 type Props = {
   label: string
   /** Compact 32px trigger for table rows; the default is the page-header icon button. */
@@ -12,7 +15,7 @@ type Props = {
   /** Trigger test id; the open menu gets `${testId}-menu`. */
   testId: string
   /** Falsy entries are left out, so a caller can list its conditional rows inline. */
-  items: (ContextMenuItem | false | null | undefined)[]
+  items: (ActionsMenuItem | false | null | undefined)[]
 }
 
 /** The ⋯ menu of the creators pages: the shared KebabMenu, drawn over the page so a scrolling table never clips it. */
@@ -41,7 +44,7 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
       )}
       items={close =>
         items
-          .filter((item): item is ContextMenuItem => Boolean(item))
+          .filter((item): item is ActionsMenuItem => Boolean(item))
           .map(item =>
             item.kind == null || item.kind === 'item'
               ? {

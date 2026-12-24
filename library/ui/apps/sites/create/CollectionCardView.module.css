@@ -39,8 +39,8 @@
 
 .roleBadge {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
+  right: var(--dcl-space-8);
+  bottom: var(--dcl-space-8);
 
   @media (max-width: 768px) {
     right: var(--dcl-space-4);
@@ -52,8 +52,8 @@
 
 .replyBadge {
   position: absolute;
-  top: 8px;
-  left: 8px;
+  top: var(--dcl-space-8);
+  left: var(--dcl-space-8);
   /* The mosaic behind is arbitrary art: the tint alone would not keep the label readable. */
   background: var(--dcl-transparencies-black-60);
 }

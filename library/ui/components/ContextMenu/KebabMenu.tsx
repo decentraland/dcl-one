@@ -124,12 +124,14 @@ export function KebabMenu({
   const dialog = modal?.portal != null
   const flips = !dialog && portalTarget != null
   const focusFirstRow = (which: 'first' | 'last' = 'first') => {
-    const rows = surface.current?.querySelectorAll<HTMLElement>(FIRST_ROW)
+    const enabled = surface.current?.querySelectorAll<HTMLElement>(FIRST_ROW)
+    // With no enabled row, a creators menu's disabled ones still take the focus, so a keyboard reader learns of them.
+    const rows = enabled?.length ? enabled : surface.current?.querySelectorAll<HTMLElement>('[data-focusable]')
     const row = which === 'first' ? rows?.[0] : rows?.[rows.length - 1]
     if (!row) return false
     returnFocus.current = true
-    // An inline page menu scrolls its row into view; a dialog's is placed first, and a host's (the HUD's) clips.
-    row.focus({ preventScroll: hosted || portal != null })
+    // A page's menu scrolls its row into view; a dialog's is placed first, and a host's (the HUD's) clips.
+    row.focus({ preventScroll: hosted || dialog })
     return true
   }
 
@@ -140,10 +142,10 @@ export function KebabMenu({
       if (!rect) return
       // A fixed box's `right` is measured from the viewport without its scrollbar.
       const right = document.documentElement.clientWidth - rect.right
-      // A host's portal opens the menu above the button when there is no room below it.
+      // Without room below the button, a web page's menu opens above it, or as near as keeps it whole on screen.
       const height = surface.current?.offsetHeight ?? 0
-      const above = flips && rect.bottom + height > window.innerHeight && rect.top > height
-      setPosition({ top: above ? rect.top - height - 2 * GAP : rect.bottom, right })
+      const fits = !flips || rect.bottom + GAP + height <= window.innerHeight
+      setPosition({ top: fits ? rect.bottom : Math.max(GAP, rect.top - height - 2 * GAP), right })
     }
     measure()
     window.addEventListener('resize', measure)
@@ -196,6 +198,19 @@ export function KebabMenu({
       off?.()
     }
   }, [open, close])
+
+  useEffect(() => {
+    if (!open || !flips || hosted) return
+    // A press on a separator, or Tab past a menu with no row, leaves the focus where no handler of the menu hears Escape.
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      trigger.current?.focus({ preventScroll: true })
+      close()
+    }
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [open, flips, hosted, close])
   const triggerProps: MenuTriggerProps = {
     ref: trigger,
     'aria-label': label,
