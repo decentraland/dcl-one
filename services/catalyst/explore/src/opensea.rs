@@ -39,7 +39,9 @@
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
-//! remembered for five minutes. Deviations: redirects are the ONE client's
+//! remembered for five minutes. That 404 counts only when every remote leg
+//! says too that there is no such token: after one that failed, the stored
+//! copy answers, or 503. Deviations: redirects are the ONE client's
 //! two guarded hops (the script followed five), the query string is not
 //! forwarded to the fallback, and the item and LAND legs keep their upstream
 //! image/metadata URLs where the script rewrote `peer.decentraland.org` to
@@ -72,6 +74,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::api::Shared;
 use crate::api::map::meta;
 use crate::api::registry::slots;
+use crate::http::jsonrpc::{Rpc, RpcError};
 use crate::shared::cache::TtlMap;
 use crate::shared::client_ip::{distinct_client_ip, source_key};
 use crate::shared::fleet_limit::FleetLimiter;
@@ -99,7 +102,7 @@ const SLOW_TTL: Duration = Duration::from_secs(60);
 const REMEMBERED_ENTRIES: usize = 10_000;
 const BODY_CAP: usize = 2_000_000;
 const RPC_TIMEOUT: Duration = Duration::from_secs(6);
-/// For each gateway; the shortest timeout of the remote legs.
+/// For each gateway.
 const IPFS_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 1_500 } else { 4_000 });
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const EXPIRY_BATCH: i64 = 1000;
@@ -119,10 +122,12 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 2
 const SLOT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 /// What slow remote legs leave of `ANSWER_WITHIN` for the fallback.
 const FALLBACK_SHARE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
-// All the gateways in turn fit in the time of the remote legs.
+/// All the gateways in turn. Remote legs cut off after less, for a slot that
+/// came late, do not show that a token is slow.
+const LEGS_IN_FULL: Duration = IPFS_TIMEOUT.saturating_mul(4);
 const _: () = assert!(
-    IPFS_TIMEOUT.as_millis() * (IPFS_GATEWAYS.len() as u128)
-        < ANSWER_WITHIN.as_millis() - FALLBACK_SHARE.as_millis()
+    IPFS_GATEWAYS.len() == 4
+        && LEGS_IN_FULL.as_millis() < ANSWER_WITHIN.as_millis() - FALLBACK_SHARE.as_millis()
 );
 /// What an answer waits for its own storing, also past `ANSWER_WITHIN`.
 const STORE_WITHIN: Duration = Duration::from_secs(2);
@@ -321,6 +326,17 @@ enum Local {
     Unknown,
 }
 
+/// Why a source gave no document. Of several sources, the greatest holds.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Miss {
+    /// It says that there is none.
+    Absent,
+    /// It failed: there may be one.
+    Failed,
+    /// It ran out of time: there may be one.
+    Slow,
+}
+
 fn render(req: &NftRequest, f: Found) -> String {
     let body = Envelope {
         nft: Nft {
@@ -436,27 +452,36 @@ pub fn id_hex(id: &str) -> Option<String> {
     Some(format!("{:0>64}", format!("{v:x}")))
 }
 
-/// The script's `fetchText`: the body of a 2xx under the cap, else `None`.
-async fn fetch_text(state: &Shared, url: &str, timeout: Duration, accept: &str) -> Option<Vec<u8>> {
+/// The script's `fetchText`: the body of a 2xx under the cap.
+async fn fetch_text(
+    state: &Shared,
+    url: &str,
+    limit: Duration,
+    accept: &str,
+) -> Result<Vec<u8>, Miss> {
     if url.starts_with("data:") {
-        return decode_data_url(url);
+        return decode_data_url(url).ok_or(Miss::Absent);
     }
-    let target = state.settings.guarded_url(url).ok()?;
-    let resp = state
-        .http
-        .get(target)
-        .timeout(timeout)
-        .header(header::ACCEPT, accept)
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    if resp.content_length().is_some_and(|n| n > BODY_CAP as u64) {
-        return None;
-    }
-    crate::http::read_body_capped(resp, BODY_CAP).await.ok()
+    let target = state.settings.guarded_url(url).map_err(|_| Miss::Absent)?;
+    let fetched = timeout(limit, async {
+        let request = state.http.get(target).header(header::ACCEPT, accept);
+        let resp = request.send().await.map_err(|e| match e.is_timeout() {
+            true => Miss::Slow,
+            false => Miss::Failed,
+        })?;
+        match resp.status() {
+            status if status.is_success() => {}
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Err(Miss::Absent),
+            _ => return Err(Miss::Failed),
+        }
+        if resp.content_length().is_some_and(|n| n > BODY_CAP as u64) {
+            return Err(Miss::Absent);
+        }
+        crate::http::read_body_capped(resp, BODY_CAP)
+            .await
+            .map_err(|_| Miss::Failed)
+    });
+    fetched.await.unwrap_or(Err(Miss::Slow))
 }
 
 /// The first `OPENSEA_IPFS_GATEWAYS` entry; none (empty) leaves `ipfs://`
@@ -473,9 +498,9 @@ fn first_gateway(state: &Shared) -> String {
 
 /// The script's `fetchMetadata`: the document and the IPFS gateway that
 /// served it (images from the same document go through that gateway).
-async fn fetch_metadata(state: &Shared, uri: &str) -> Option<(Value, Option<String>)> {
+async fn fetch_metadata(state: &Shared, uri: &str) -> Result<(Value, Option<String>), Miss> {
     if let Some(rest) = uri.strip_prefix("data:application/json") {
-        let (header, payload) = rest.split_once(',')?;
+        let (header, payload) = rest.split_once(',').ok_or(Miss::Absent)?;
         let base64 = header.split(';').any(|p| p == "base64");
         let charset_only = header
             .split(';')
@@ -485,11 +510,12 @@ async fn fetch_metadata(state: &Shared, uri: &str) -> Option<(Value, Option<Stri
             let body = if base64 {
                 base64::engine::general_purpose::STANDARD
                     .decode(payload.as_bytes())
-                    .ok()?
+                    .map_err(|_| Miss::Absent)?
             } else {
                 urlencoding::decode_binary(payload.as_bytes()).into_owned()
             };
-            return serde_json::from_slice(&body).ok().map(|meta| (meta, None));
+            let meta = serde_json::from_slice(&body).map_err(|_| Miss::Absent)?;
+            return Ok((meta, None));
         }
     }
     let attempts: Vec<(String, Option<String>)> = match ipfs_path(uri) {
@@ -513,25 +539,42 @@ async fn fetch_metadata(state: &Shared, uri: &str) -> Option<(Value, Option<Stri
     } else {
         HTTP_TIMEOUT
     };
+    let mut miss = Miss::Absent;
     for (url, gateway) in attempts {
-        if let Some(text) = fetch_text(state, &url, timeout, "application/json").await
-            && let Ok(meta) = serde_json::from_slice::<Value>(&text)
-        {
-            return Some((meta, gateway));
+        match fetch_text(state, &url, timeout, "application/json").await {
+            Ok(text) => {
+                if let Ok(meta) = serde_json::from_slice::<Value>(&text) {
+                    return Ok((meta, gateway));
+                }
+            }
+            Err(other) => miss = miss.max(other),
         }
     }
-    None
+    Err(miss)
 }
 
-async fn eth_call(state: &Shared, rpc: &str, to: &str, data: &str) -> Option<String> {
-    let target = state.settings.guarded_url(rpc).ok()?;
-    let rpc = crate::http::jsonrpc::Rpc::new(&state.http, target.as_str())
-        .with_timeout(RPC_TIMEOUT)
-        .with_body_cap(BODY_CAP);
-    rpc.call_hex("eth_call", json!([{"to": to, "data": data}, "latest"]))
-        .await
-        .ok()
-        .filter(|r| r.len() > 2)
+/// Whether the contract itself ended the call: a revert, or what compilers
+/// wrote before there was one.
+fn ended_by_contract(e: &RpcError) -> bool {
+    e.is_revert()
+        || matches!(e, RpcError::Response { message, .. } if {
+            let message = message.to_ascii_lowercase();
+            message.contains("invalid opcode") || message.contains("invalid jump")
+        })
+}
+
+/// The string a contract's view answers.
+async fn call_string(state: &Shared, rpc: &str, to: &str, data: &str) -> Result<String, Miss> {
+    let target = state.settings.guarded_url(rpc).map_err(|_| Miss::Failed)?;
+    // The client's error does not tell a timeout, so the limit is set here.
+    let rpc = Rpc::new(&state.http, target.as_str()).with_body_cap(BODY_CAP);
+    let call = rpc.call_hex("eth_call", json!([{"to": to, "data": data}, "latest"]));
+    match timeout(RPC_TIMEOUT, call).await {
+        Ok(Ok(result)) => decode_abi_string(Some(&result)).ok_or(Miss::Absent),
+        Ok(Err(e)) if ended_by_contract(&e) => Err(Miss::Absent),
+        Ok(Err(_)) => Err(Miss::Failed),
+        Err(_) => Err(Miss::Slow),
+    }
 }
 
 /// This node's own copy of the token: the tile grid for LAND and Estates,
@@ -610,19 +653,19 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Local> {
     Ok(Local::Unknown)
 }
 
-async fn cryptokitty(state: &Shared, req: &NftRequest) -> Option<Found> {
+async fn cryptokitty(state: &Shared, req: &NftRequest) -> Result<Found, Miss> {
     let api = &state.settings.opensea.cryptokitties_api;
     if req.chain != "ethereum" || req.contract != CRYPTOKITTIES || api.is_empty() {
-        return None;
+        return Err(Miss::Absent);
     }
     let url = format!("{}/v3/kitties/{}", api.trim_end_matches('/'), req.id);
     let text = fetch_text(state, &url, HTTP_TIMEOUT, "application/json").await?;
-    let k: Value = serde_json::from_slice(&text).ok()?;
+    let k: Value = serde_json::from_slice(&text).map_err(|_| Miss::Absent)?;
     let image = match k.get("image_url_png") {
         Some(v) if !v.is_null() => v.clone(),
         _ => or_null(k.get("image_url")),
     };
-    Some(Found {
+    Ok(Found {
         name: or_null(k.get("name")),
         description: or_null(k.get("bio")),
         image,
@@ -631,41 +674,34 @@ async fn cryptokitty(state: &Shared, req: &NftRequest) -> Option<Found> {
     })
 }
 
-async fn on_chain(state: &Shared, req: &NftRequest) -> Option<Found> {
-    let id_hex = id_hex(&req.id)?;
+async fn on_chain(state: &Shared, req: &NftRequest) -> Result<Found, Miss> {
+    let id_hex = id_hex(&req.id).ok_or(Miss::Absent)?;
     let rpc = if req.is_polygon() {
         &state.settings.opensea.rpc_polygon
     } else {
         &state.settings.opensea.rpc_ethereum
     };
     if rpc.is_empty() {
-        return None;
+        return Err(Miss::Absent);
     }
-    let mut standard = "erc721";
-    let mut uri = decode_abi_string(
-        eth_call(state, rpc, &req.contract, &format!("0xc87b56dd{id_hex}"))
-            .await
-            .as_deref(),
-    );
-    if uri.is_none() {
-        uri = decode_abi_string(
-            eth_call(state, rpc, &req.contract, &format!("0x0e89341c{id_hex}"))
-                .await
-                .as_deref(),
-        )
-        .map(|u| u.replace("{id}", &id_hex));
-        if uri.is_some() {
-            standard = "erc1155";
+    let token_uri = format!("0xc87b56dd{id_hex}");
+    let (uri, standard) = match call_string(state, rpc, &req.contract, &token_uri).await {
+        Ok(uri) => (uri, "erc721"),
+        Err(miss) => {
+            let uri = format!("0x0e89341c{id_hex}");
+            match call_string(state, rpc, &req.contract, &uri).await {
+                Ok(uri) => (uri.replace("{id}", &id_hex), "erc1155"),
+                Err(other) => return Err(miss.max(other)),
+            }
         }
-    }
-    let uri = uri?;
+    };
     let (meta, gateway) = fetch_metadata(state, &uri).await?;
     let gw = gateway.unwrap_or_else(|| first_gateway(state));
     let image = match meta.get("image") {
         Some(v) if !v.is_null() => Some(v),
         _ => meta.get("image_url"),
     };
-    Some(Found {
+    Ok(Found {
         name: or_null(meta.get("name")),
         description: or_null(meta.get("description")),
         image: to_http(image, &gw),
@@ -712,14 +748,16 @@ fn resolved(req: &NftRequest, found: Found, source: Source) -> Resolved {
     }
 }
 
-/// The remote legs, in order; `None` for "NFT not found".
-async fn remote(state: &Shared, req: &NftRequest) -> Option<Resolved> {
-    if let Some(found) = cryptokitty(state, req).await {
-        return Some(resolved(req, found, Source::CryptoKitties));
+/// The remote legs, in order.
+async fn remote(state: &Shared, req: &NftRequest) -> Result<Resolved, Miss> {
+    let miss = match cryptokitty(state, req).await {
+        Ok(found) => return Ok(resolved(req, found, Source::CryptoKitties)),
+        Err(miss) => miss,
+    };
+    match on_chain(state, req).await {
+        Ok(found) => Ok(resolved(req, found, Source::Chain)),
+        Err(other) => Err(miss.max(other)),
     }
-    on_chain(state, req)
-        .await
-        .map(|found| resolved(req, found, Source::Chain))
 }
 
 struct Cached {
@@ -813,6 +851,7 @@ enum FallbackOutcome {
     Disabled,
     Found(String),
     NotFound(Bytes),
+    TimedOut,
     Failed(StatusCode),
 }
 
@@ -841,11 +880,11 @@ async fn fallback(state: &Shared, req: &NftRequest) -> FallbackOutcome {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, "the OpenSea fallback is unreachable");
-            return FallbackOutcome::Failed(if e.is_timeout() {
-                StatusCode::GATEWAY_TIMEOUT
+            return if e.is_timeout() {
+                FallbackOutcome::TimedOut
             } else {
-                StatusCode::BAD_GATEWAY
-            });
+                FallbackOutcome::Failed(StatusCode::BAD_GATEWAY)
+            };
         }
     };
     let status = resp.status();
@@ -903,8 +942,8 @@ fn slot_wait(entered: Instant) -> Duration {
 enum Outside {
     Found(String, Source),
     NotFound(Bytes),
-    /// The remote legs or the fallback ran out of time: nobody has said that
-    /// the token does not exist.
+    /// The remote legs or the fallback had their time and ran out of it:
+    /// nobody has said that the token does not exist.
     Slow,
     /// The answer when the cache holds no copy.
     Failed(Response),
@@ -918,41 +957,42 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
         return Outside::Failed(busy());
     };
     let deadline = entered + ANSWER_WITHIN;
-    let started = Instant::now();
-    // A leg that ran out of time took at least the shortest timeout.
-    let ran_long = || started.elapsed() >= IPFS_TIMEOUT;
-    // Whether the legs may still have the token, and whether they had their time.
-    let (mut unsure, mut tried) = (own_failed, false);
-    if !own_failed {
-        let until = match state.settings.opensea.fallback {
-            Some(_) => deadline - FALLBACK_SHARE,
-            None => deadline,
-        };
-        match timeout_at(until, remote(state, req)).await {
-            Ok(Some(r)) => return Outside::Found(r.document, r.source),
-            Ok(None) => (unsure, tried) = (ran_long(), true),
-            Err(_) => (unsure, tried) = (true, ran_long()),
+    let until = match state.settings.opensea.fallback {
+        Some(_) => deadline - FALLBACK_SHARE,
+        None => deadline,
+    };
+    // What the legs say, and whether they had the time to say it.
+    let (miss, in_full) = if own_failed {
+        (Miss::Failed, false)
+    } else {
+        let left = until.saturating_duration_since(Instant::now());
+        match timeout(left, remote(state, req)).await {
+            Ok(Ok(r)) => return Outside::Found(r.document, r.source),
+            Ok(Err(miss)) => (miss, true),
+            Err(_) => (Miss::Slow, left >= LEGS_IN_FULL),
         }
-    }
-    match timeout_at(deadline, fallback(state, req)).await {
-        Ok(FallbackOutcome::Found(document)) => Outside::Found(document, Source::Fallback),
-        Ok(FallbackOutcome::NotFound(body)) if !unsure => {
+    };
+    let fallback = timeout_at(deadline, fallback(state, req)).await;
+    match fallback.unwrap_or(FallbackOutcome::TimedOut) {
+        FallbackOutcome::Found(document) => Outside::Found(document, Source::Fallback),
+        FallbackOutcome::NotFound(body) if miss == Miss::Absent => {
             Outside::NotFound(match serde_json::from_slice::<Value>(&body) {
                 Ok(_) => body,
                 Err(_) => Bytes::from(json!({ "errors": ["NFT not found"] }).to_string()),
             })
         }
-        _ if tried && ran_long() => Outside::Slow,
-        Ok(FallbackOutcome::Failed(status)) => {
+        _ if in_full && miss == Miss::Slow => Outside::Slow,
+        FallbackOutcome::TimedOut if in_full => Outside::Slow,
+        FallbackOutcome::Failed(status) => {
             Outside::Failed(errors(status, "the OpenSea fallback failed"))
         }
-        Ok(FallbackOutcome::Disabled) if own_failed => {
+        FallbackOutcome::Disabled if own_failed => {
             Outside::Failed(errors(StatusCode::INTERNAL_SERVER_ERROR, "resolver error"))
         }
-        Ok(FallbackOutcome::Disabled) if !unsure => {
+        FallbackOutcome::Disabled if miss == Miss::Absent => {
             Outside::Failed(errors(StatusCode::NOT_FOUND, "NFT not found"))
         }
-        // Too little time was left to tell.
+        // A source failed or had too little time: the token may exist.
         _ => Outside::Failed(busy()),
     }
 }

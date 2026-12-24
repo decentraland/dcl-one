@@ -31,6 +31,8 @@ struct Stub {
     /// tokenURI answer per token id hex (eth_call data suffix)
     token_uris: Mutex<HashMap<String, String>>,
     rpc_down: Mutex<bool>,
+    /// The JSON-RPC error /rpc answers every call with.
+    rpc_error: Mutex<Option<Value>>,
     /// Holds every /rpc answer until it is closed.
     rpc_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     metadata: Mutex<HashMap<String, Value>>,
@@ -96,6 +98,9 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
         if *stub.rpc_down.lock() {
             return StatusCode::BAD_GATEWAY.into_response();
         }
+        if let Some(error) = stub.rpc_error.lock().clone() {
+            return axum::Json(json!({"jsonrpc": "2.0", "id": 1, "error": error})).into_response();
+        }
         let call: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let data = call["params"][0]["data"]
             .as_str()
@@ -111,6 +116,9 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
             _ => "0x".into(),
         };
         return axum::Json(json!({"jsonrpc": "2.0", "id": 1, "result": result})).into_response();
+    }
+    if path.starts_with("/down/") {
+        return StatusCode::BAD_GATEWAY.into_response();
     }
     if let Some(name) = path.strip_prefix("/meta/") {
         return match stub.metadata.lock().get(name).cloned() {
@@ -1723,8 +1731,8 @@ async fn opensea_resolves_a_token_once_its_own_data_is_read_again() {
     assert_eq!((unread, read), ((503, 503), (200, 200)));
 }
 
-/// A token nobody has is asked for once: a request that waited for the first
-/// one takes its answer.
+/// A token nobody has is asked for once, however long the chain takes to say
+/// so: a request that waited for the first one takes its answer.
 #[tokio::test]
 async fn opensea_asks_once_for_a_token_nobody_has() {
     let Some(db) = scratch_database().await else {
@@ -1742,8 +1750,8 @@ async fn opensea_asks_once_for_a_token_nobody_has() {
         while stub.hits("/rpc") == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // The other request reaches the key meanwhile.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The other request reaches the key meanwhile. Longer than a gateway has.
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
         gate.close();
     };
     let (first, second, ()) = tokio::join!(call(&app, &path, &[]), call(&app, &path, &[]), release);
@@ -1752,6 +1760,137 @@ async fn opensea_asks_once_for_a_token_nobody_has() {
         (first.0, second.0, stub.hits_prefixed("/fallback/")),
         (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, 1)
     );
+}
+
+/// A token whose remote legs are cut off because its slot came late is not
+/// remembered as slow: it is resolved when it is asked for again.
+#[tokio::test]
+async fn opensea_asks_again_for_a_token_whose_slot_came_late() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let uri = format!("http://{addr}/meta/99.json");
+    stub.token_uris
+        .lock()
+        .insert(opensea::id_hex("99").unwrap(), uri);
+    stub.metadata
+        .lock()
+        .insert("99.json".into(), json!({"name": "99"}));
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let ask = |id: u32| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let app = app.clone();
+        tokio::spawn(async move {
+            let (status, headers, _) = call(&app, &path, &[]).await;
+            let again = headers.get(header::RETRY_AFTER);
+            (
+                status.as_u16(),
+                again.map(|s| s.to_str().unwrap().to_owned()),
+            )
+        })
+    };
+    // They hold every slot of the contract.
+    let holders: Vec<_> = (0..16).map(ask).collect();
+    while stub.hits("/rpc") < 16 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let late = ask(99);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for holder in holders {
+        holder.abort();
+    }
+    let late = late.await.unwrap();
+    gate.close();
+    let again = ask(99).await.unwrap();
+    db.teardown().await;
+    assert_eq!((late, again), ((503, Some("1".into())), (200, None)));
+}
+
+/// The fallback's 404 counts, and is kept, only when every other source says
+/// too that there is no such token. After one that failed, the stored copy
+/// answers, or 503, and the next request asks again.
+#[tokio::test]
+async fn opensea_tells_a_failed_source_from_a_token_nobody_has() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    for id in ["1", "2"] {
+        let uri = format!("http://{addr}/meta/{id}.json");
+        stub.token_uris
+            .lock()
+            .insert(opensea::id_hex(id).unwrap(), uri);
+        stub.metadata
+            .lock()
+            .insert(format!("{id}.json"), json!({"name": id}));
+    }
+    stub.token_uris
+        .lock()
+        .insert(opensea::id_hex("3").unwrap(), "ipfs://QmMeta3".into());
+    let mut settings = settings_at(addr);
+    settings.opensea.ipfs_gateways = ["ipfs-a", "down", "ipfs-b"]
+        .map(|g| format!("http://{addr}/{g}/"))
+        .into();
+    let mut alone = settings.clone();
+    alone.opensea.fallback = None;
+    let dir = tmp_dir();
+    let app = router(node_at(settings, db.pool.clone(), &dir.0).await);
+    let alone = router(node_at(alone, db.pool.clone(), &dir.0).await);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         VALUES ('ethereum', $1, '2', '{\"nft\": {\"name\": \"old\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = async |app: &Router, id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let (status, _, body) = call(app, &path, &[]).await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        (status.as_u16(), body["nft"]["name"].clone())
+    };
+    let fails = |code: i64, message: &str| {
+        *stub.rpc_error.lock() = Some(json!({"code": code, "message": message}));
+    };
+    let mut failed = vec![ask(&app, "3").await];
+    *stub.rpc_down.lock() = true;
+    for (app, id) in [(&app, "1"), (&app, "2"), (&alone, "1")] {
+        failed.push(ask(app, id).await);
+    }
+    *stub.rpc_down.lock() = false;
+    fails(-32005, "limit exceeded");
+    failed.push(ask(&app, "1").await);
+    fails(3, "execution reverted: ERC721: invalid token ID");
+    let mut absent = vec![ask(&app, "4").await, ask(&alone, "4").await];
+    fails(-32000, "Invalid opcode: 0xfe");
+    absent.push(ask(&app, "5").await);
+    *stub.rpc_error.lock() = None;
+    let asked = stub.hits_prefixed("/fallback/");
+    absent.extend([ask(&app, "4").await, ask(&app, "5").await]);
+    let asked_again = stub.hits_prefixed("/fallback/") - asked;
+    let back = [ask(&app, "1").await, ask(&app, "2").await];
+    db.teardown().await;
+    let nothing = (503, Value::Null);
+    assert_eq!(
+        failed,
+        [
+            nothing.clone(),
+            nothing.clone(),
+            (200, json!("old")),
+            nothing.clone(),
+            nothing,
+        ]
+    );
+    assert_eq!((absent, asked_again), (vec![(404, Value::Null); 5], 0));
+    assert_eq!(back, [(200, json!("1")), (200, json!("2"))]);
 }
 
 /// A legacy grid must not seed the 30-day cache with a temporary empty name.
