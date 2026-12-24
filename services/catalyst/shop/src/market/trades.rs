@@ -208,10 +208,11 @@ fn parse_asset(v: &Value, direction: &'static str) -> Result<UpstreamTradeAsset,
         },
         other => return Err(format!("unsupported assetType {other}")),
     };
+    // Only what the signer receives has one, as in `listings::insert_trade`.
     let beneficiary = v
         .get("beneficiary")
         .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| direction == "received" && !s.is_empty())
         .map(|s| s.to_lowercase());
     Ok(UpstreamTradeAsset {
         direction,
@@ -2117,6 +2118,9 @@ mod tests {
             "received beneficiary is stored lowercase"
         );
         assert_eq!(received.extra, "", "a bare '0x' extra normalizes to ''");
+        let mut both = fixture_detail();
+        both["sent"][0]["beneficiary"] = both["received"][0]["beneficiary"].clone();
+        assert_eq!(parse_detail_assets(&both).unwrap(), assets);
         assert_eq!(
             received.value,
             AssetValue::Erc20 {
