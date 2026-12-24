@@ -1,6 +1,7 @@
 // What a failed write says of itself: whether anything went out. A wallet or a relay that was asked and whose answer was
 // lost says neither, and a write like that is never offered again as if it had failed.
 
+import { relayWaitText } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { MetaTransactionError } from "../lib/metaTx";
 import { GaslessCancelFailedError } from "../lib/trades";
@@ -48,7 +49,7 @@ export async function guardStep<T>(provider: Eip1193Provider, run: (step: { prov
   } catch (thrown) {
     const error = thrown instanceof GaslessCancelFailedError ? thrown.original : thrown;
     if (isTxPending(error) || isTxReverted(error)) throw error;
-    if (posted) throw relayRefused(error) ? error : new OutcomeUnknownError();
+    if (posted) throw relayRefused(error) ? error : new OutcomeUnknownError(relayWaitText(error), true);
     throw watched.outcome(error);
   }
 }

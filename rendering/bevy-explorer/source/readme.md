@@ -54,8 +54,17 @@ The shell sets `CARGO_BUILD_BUILD_DIR` to `~/.cache/dcl-one/explorer-build` unle
 
 The engine is compiled to wasm and boots **in the React page's own document** (no iframe): the canvas sits behind the HUD, and the bridge scene relays between them.
 
-Hidden tabs and an editor viewport covered by another preview run at up to 5 FPS. Returning
-to the viewport restores the configured frame rate without changing saved graphics settings.
+Hidden tabs normally stop. Turn on **Settings → Performance → Run in Background** to keep
+playing at up to 10 FPS while hidden. This uses more CPU, GPU and battery. Browsers can
+still throttle or freeze a tab. To override it for one session, use
+`/session_graphics run_in_background true` or replace `true` with `false`.
+Omit the value to restore the saved setting. The Performance debug panel also has
+a session switch and a **Restore saved background setting** button.
+
+The editor uses this session override to pause hidden scenes until a tool needs the
+engine. The page wakes the render worker to apply the command even if the tab is
+already hidden. Leaving the editor restores the player's choice. A visible viewport
+covered by another preview stays capped at 5 FPS until uncovered.
 
 ```bash
 rustup toolchain install nightly-2026-04-15 --target wasm32-unknown-unknown --component rust-src
@@ -426,6 +435,11 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
   replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,
   which does not mean the scene there is ready (`/teleport --wait` waits for that).
+  `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]` walks there through the
+  movement scene, which applies a scene's `InputModifier`: one that disables movement fails the
+  walk, unless `--ignore-input-modifiers` (preview only, refused elsewhere), which sends the
+  scenes no active input modifier while that walk runs. A scene's own `walkPlayerTo` cannot ask
+  for it.
   `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
   a scene holds the camera.
 - How remote avatars play: `/remote_playback show` replies the settings every remote avatar plays

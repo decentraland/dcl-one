@@ -83,6 +83,14 @@ impl Control {
 
 pub const FLAG_BINARY: u8 = 0b0000_0001;
 
+/// Bytes ahead of a data frame's payload: the channel id and the flags.
+pub const DATA_HEADER_BYTES: usize = 5;
+
+/// The largest trunk message either side sends, and the limit each sets on
+/// what it reads. A request body larger than one frame crosses the trunk as
+/// several data frames; a websocket message is always one.
+pub const TRUNK_MESSAGE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataFrame {
     pub ch: u32,
@@ -91,7 +99,7 @@ pub struct DataFrame {
 }
 
 pub fn encode_data(ch: u32, binary: bool, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(5 + payload.len());
+    let mut out = Vec::with_capacity(DATA_HEADER_BYTES + payload.len());
     out.extend_from_slice(&ch.to_be_bytes());
     out.push(if binary { FLAG_BINARY } else { 0 });
     out.extend_from_slice(payload);
@@ -99,14 +107,14 @@ pub fn encode_data(ch: u32, binary: bool, payload: &[u8]) -> Vec<u8> {
 }
 
 pub fn decode_data(bytes: &[u8]) -> Option<DataFrame> {
-    if bytes.len() < 5 {
+    if bytes.len() < DATA_HEADER_BYTES {
         return None;
     }
     let ch = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     Some(DataFrame {
         ch,
         binary: bytes[4] & FLAG_BINARY != 0,
-        payload: bytes[5..].to_vec(),
+        payload: bytes[DATA_HEADER_BYTES..].to_vec(),
     })
 }
 

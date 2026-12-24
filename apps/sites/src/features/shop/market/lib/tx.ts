@@ -99,10 +99,13 @@ export function declined(e: unknown): boolean {
   return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
 }
 
-/** The wallet or the relay was asked and its answer was lost: the write may have gone out. */
+/** The wallet or the relay was asked and its answer was lost: the write may have gone out. `relayed`: the relay had it, so the wallet's activity never shows it. */
 export class OutcomeUnknownError extends Error {
   override name = "OutcomeUnknownError";
-  constructor() {
+  constructor(
+    readonly wait?: string,
+    readonly relayed = false,
+  ) {
     super("It isn't known whether the transaction went out.");
   }
 }

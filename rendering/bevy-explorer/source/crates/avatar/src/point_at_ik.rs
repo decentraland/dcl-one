@@ -81,11 +81,8 @@ const TARGET_TAU: f32 = 0.15;
 const POLE_DIR_WORLD: Vec3 = Vec3::NEG_Y;
 
 /// Yaw deviation (degrees, body forward → target, signed) past which the
-/// body commits to rotating to face the target. Asymmetric — values
-/// derived empirically from observing Unity's behavior (~+17° / -53°);
-/// settings asset has presumably moved since the source we read.
-/// Once triggered the body still slews fully to face the target; only the
-/// trigger angle differs per side.
+/// body commits to rotating to face the target. Only the trigger angle
+/// differs per side. Once triggered, the body turns fully toward the target.
 const BODY_ROTATE_TRIGGER_LEFT_DEG: f32 = 17.5;
 const BODY_ROTATE_TRIGGER_RIGHT_DEG: f32 = 53.0;
 
@@ -123,7 +120,7 @@ const UPPER_ARM_MAX_Z_LOCAL: f32 = 0.2;
 /// stuttery catch-up.
 const BODY_ROTATE_FINISH_DEG: f32 = 1.0;
 
-/// Slew rate for body rotation. Matches Unity's PointAt rotation speed.
+/// Slew rate for body rotation.
 const BODY_ROTATE_DEG_PER_SEC: f32 = 250.0;
 
 /// Per-bone curl applied at full IK weight: angle (degrees, positive curls
@@ -208,7 +205,7 @@ pub(crate) fn cache_point_at_rig(
 }
 
 pub(crate) fn apply_point_at_ik(
-    time: Res<Time>,
+    clock: crate::PoseClock,
     mut avatars: Query<
         (Entity, &mut PointAtIkRig, &PointAtSync, Has<PrimaryUser>),
         // a paused avatar's fingers keep last frame's curl, which another curl would compound on
@@ -217,17 +214,6 @@ pub(crate) fn apply_point_at_ik(
     parents: Query<&ChildOf>,
     mut tx: ParamSet<(Query<&mut Transform>, TransformHelper)>,
 ) {
-    let dt = time.delta_secs();
-    let alpha = if dt > 0.0 {
-        1.0 - (-dt / WEIGHT_TAU).exp()
-    } else {
-        0.0
-    };
-    let target_alpha = if dt > 0.0 {
-        1.0 - (-dt / TARGET_TAU).exp()
-    } else {
-        0.0
-    };
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
     // (finger_bone, axis, scaled_angle_rad) collected alongside arm writes;
     // applied as a post-multiplied curl onto whatever the animation set, so
@@ -235,6 +221,21 @@ pub(crate) fn apply_point_at_ik(
     let mut finger_curls: Vec<(Entity, Vec3, f32)> = Vec::new();
 
     for (avatar_entity, mut rig, point_at, is_local) in &mut avatars {
+        let Some(dt) = clock.delta(avatar_entity) else {
+            continue;
+        };
+
+        let alpha = if dt > 0.0 {
+            1.0 - (-dt / WEIGHT_TAU).exp()
+        } else {
+            0.0
+        };
+        let target_alpha = if dt > 0.0 {
+            1.0 - (-dt / TARGET_TAU).exp()
+        } else {
+            0.0
+        };
+
         // PointAtSync.target_world is in DCL convention (z mirrored from bevy).
         let target_world = DclTranslation([
             point_at.target_world.x,
@@ -271,11 +272,8 @@ pub(crate) fn apply_point_at_ik(
                     };
                     let delta_deg = wrap_180_deg((desired_yaw - cur_yaw).to_degrees());
 
-                    // Cone matches Unity's asymmetric extents: 17.5° on the
-                    // anti-clockwise side, 53° on the clockwise side. Net
-                    // effect is the cone center sits ~18° toward the right
-                    // shoulder — pointing slightly right of forward is the
-                    // "comfortable" direction for a right-handed gesture.
+                    // The cone extends 17.5° anticlockwise and 53° clockwise,
+                    // centring it about 18° toward the right shoulder.
                     // Display in a slightly wider cone, trigger rotation in
                     // a slightly narrower one, so per-client rounding can't
                     // cause one of us to display while the other doesn't or
@@ -492,3 +490,44 @@ fn wrap_180_deg(deg: f32) -> f32 {
 
 #[cfg(all(test, feature = "explorer"))]
 mod bench;
+
+#[cfg(all(test, feature = "explorer"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_arm_waits_for_the_accumulated_pose_time() {
+        use crate::pose_lod::PoseCadence;
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_systems(Update, apply_point_at_ik);
+        let bone = app.world_mut().spawn_empty().id();
+        let root = app
+            .world_mut()
+            .spawn((
+                AvatarShape(default()),
+                PointAtSync::default(),
+                PoseCadence::held(),
+                PointAtIkRig {
+                    upper: bone,
+                    lower: bone,
+                    hand: bone,
+                    curled_fingers: vec![],
+                    weight: 1.,
+                    smoothed_target: None,
+                    is_rotating: false,
+                    body_yaw: None,
+                },
+            ))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<PointAtIkRig>(root).unwrap().weight, 1.);
+        app.world_mut().get_mut::<PoseCadence>(root).unwrap().delta = Some(WEIGHT_TAU);
+        app.update();
+        assert!(
+            (app.world().get::<PointAtIkRig>(root).unwrap().weight - 1. / std::f32::consts::E)
+                .abs()
+                < 1e-5
+        );
+    }
+}

@@ -30,8 +30,9 @@ pub trait DoAddConsoleCommand {
     ) -> &mut Self;
 }
 
-#[cfg(not(test))]
-fn is_preview_or_editor(
+/// Whether this run is a scene preview or the editor: where the preview-only commands, and the
+/// preview-only arguments of the others, are available.
+pub fn is_preview_or_editor(
     preview: Option<Res<common::structs::PreviewMode>>,
     editor: Option<Res<common::structs::EditorMode>>,
 ) -> bool {

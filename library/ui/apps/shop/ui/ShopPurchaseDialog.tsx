@@ -115,7 +115,8 @@ export type ShopPurchaseStep =
   | { step: 'nameExit'; name: string; buyer: string; stage: 'approve' | 'register'; hash: string | null; message: string; ended?: true }
   /**
    * A mainnet NAME's request on its way: its spinner and own words while Ethereum confirms it, or `message`, what else is
-   * known about it. `total: 2`: an approval then a registration ("Step 1 of 2").
+   * known about it. `total: 2`: an approval then a registration ("Step 1 of 2"). Its CTA row: CLOSE, END CHECKOUT (BUY ON
+   * WEB once `ended`) and CHECK AGAIN last, each where its handler is given; the Etherscan link stays under the text.
    */
   | { step: 'namePending'; message?: string; nameTransaction: { step: 'approve' | 'register'; hash: string | null; name: string; buyer: string; total?: 2 }; ended?: true }
   /**
@@ -291,7 +292,7 @@ export function ShopPurchaseDialog({
             <p className={styles.message}>{view.stage === 'approve' ? 'A later approval can set your controller allowance to 100 MANA and cost ETH gas.'
               : 'A later registration can still charge 100 MANA plus ETH gas. A failed registration can also cost gas.'}</p>
             <p className={styles.message}>{view.ended ? 'If the original request lands first, a purchase on the web can fail and cost gas. We keep following the original request here.'
-              : 'This NAME stays on hold. Each additional checkout can incur its own charges and fees.'}</p>
+              : 'Until we know how this request ends, you can’t start another checkout of this NAME here. Each additional checkout can incur its own charges and fees.'}</p>
           </div>
         </ShopModal>
       )
@@ -315,19 +316,25 @@ export function ShopPurchaseDialog({
       const words = view.message ?? (approve
         ? `Ethereum takes about 15 minutes to confirm it. Then you’ll register ${t.name}.dcl.eth. You can close this window: we keep checking.`
         : `Ethereum takes about 15 minutes to confirm your registration of ${t.name}.dcl.eth. You can close this window: we keep checking.`)
+      const etherscan = txLink(t.hash, 'View on Etherscan')
+      // What each choice does, where both are offered: checking again only asks, and ending stops nothing already sent.
+      const choices = onCheckAgain && onEndCheckout
+        ? view.ended ? 'You can check again, or buy this NAME on the web instead.' : 'You can check again, or end this checkout. Ending it doesn’t cancel a request your wallet already sent.'
+        : null
       return (
-        <ShopModal label={title} busy={view.message == null} actions={<Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>}>
+        <ShopModal label={title} busy={view.message == null} actions={<>
+          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
+          {onEndCheckout && <Button appearance="hud" variant="dark" size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</Button>}
+          {onCheckAgain && <Button appearance="hud" size="dialog" onClick={onCheckAgain}>Check again</Button>}
+        </>}>
           <ShopModalHeader>
             <h2 className={styles.title}>{title}</h2>
             {t.total === 2 && <p className={styles.count}>Step {approve ? 1 : 2} of 2</p>}
           </ShopModalHeader>
           {view.message == null && <Working label={title} size="small" />}
           <p className={styles.message} {...(view.message == null ? {} : { role: 'alert' })}>{words}</p>
-          <div className={styles.links}>
-            {txLink(t.hash, 'View on Etherscan')}
-            {onCheckAgain && <button type="button" className={styles.textAction} onClick={onCheckAgain}>Check now</button>}
-            {onEndCheckout && <button type="button" className={styles.textAction} onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</button>}
-          </div>
+          {choices && <p className={styles.message}>{choices}</p>}
+          {etherscan}
         </ShopModal>
       )
     }
@@ -829,7 +836,7 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
             ) : (
               <>
                 <span className={styles.face} aria-hidden="true">
-                  {item.creatorFace && <img src={item.creatorFace} alt="" />}
+                  <CreatorFace src={item.creatorFace} />
                 </span>
                 <span className={styles.creatorName}>{item.creator}</span>
               </>
@@ -846,6 +853,12 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
       </div>
     </div>
   )
+}
+
+/** The creator's picture inside its circle. A face not rendered yet answers 404, so the empty circle stays instead. */
+function CreatorFace({ src }: { src: string | undefined }): React.JSX.Element | null {
+  const [failed, setFailed] = useState<string | null>(null)
+  return src && src !== failed ? <img src={src} alt="" onError={() => setFailed(src)} /> : null
 }
 
 /** Where the item would be: the spinner, while the price is read or the purchase confirms. `size="small"`: under text. */

@@ -72,6 +72,11 @@ export function marketplaceVersion(trade: { contract: string; chainId: number })
   return deploymentOf(trade)?.version ?? null;
 }
 
+/** The marketplace a trade names, as the Shop calls it ("Decentraland Marketplace V3"); without a version for any other contract. */
+export function marketplaceName(trade: { contract: string; chainId: number }): string {
+  return `Decentraland Marketplace ${marketplaceVersion(trade) ?? ""}`.trim();
+}
+
 /** Every off-chain marketplace version on a chain, newest first (grants on older ones stay live). */
 export function deployedOffChainMarketplaces(chainId: ChainId): ContractData[] {
   return (["v3", "v2", "v1"] as const).flatMap((v) => OFF_CHAIN_MARKETPLACES[v][chainId] ?? []);
@@ -97,6 +102,17 @@ export const LEGACY_MARKETPLACE: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.POLYGON]: c(CHAIN.POLYGON, "0x480a0f4e360e8964e68858dd231c2922f1df45ef", "Decentraland Marketplace", "2"),
   [CHAIN.AMOY]: c(CHAIN.AMOY, "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0", "Decentraland Marketplace", "2"),
 };
+
+/** Every book whose orders the seller can remove, including the first Polygon marketplace. */
+export function orderMarketplaces(chainId: number): string[] {
+  const book = LEGACY_MARKETPLACE[chainId]?.address;
+  if (!book) return [];
+  return chainId === CHAIN.POLYGON ? [book, "0x02080031b45a3c67d338dd4a2cc309d28756a160"] : [book];
+}
+
+export function isOrderMarketplace(chainId: number, address: string): boolean {
+  return orderMarketplaces(chainId).includes(address.toLowerCase());
+}
 
 /** The legacy on-chain Bid contracts (a bid without a trade id). */
 export const LEGACY_BID: Partial<Record<ChainId, ContractData>> = {
@@ -233,6 +249,7 @@ export const ERC20_ABI = parseAbi([
 ]);
 
 export const LEGACY_MARKETPLACE_ABI = parseAbi([
+  "function orderByAssetId(address nftAddress, uint256 assetId) view returns (bytes32 id, address seller, address nftAddress, uint256 price, uint256 expiresAt)",
   "function executeOrder(address nftAddress, uint256 assetId, uint256 price)",
   "function safeExecuteOrder(address nftAddress, uint256 assetId, uint256 price, bytes fingerprint)",
   "function cancelOrder(address nftAddress, uint256 assetId)",

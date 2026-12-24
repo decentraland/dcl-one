@@ -51,6 +51,35 @@ the spawn order was left to this decision.
   download slots use: the Chebyshev parcel ring first, then in front of the camera before behind,
   then distance. The partition of a scene that is not yet spawned is measured from the parcels of
   its pointers in range and in the live ring.
+- **Loading again after a failure that may pass.** A scene whose entity definition, main.crdt
+  or main js could not be downloaded for a reason that may pass (`ipfs::may_pass_on_retry`: a
+  connection error, a timeout or stall, a status that is not a definitive client error) is
+  loaded again while it is still required. It waits first for the downloader's failure window
+  (10 s, so the new request is sent), then twice as long after each failure in a row, at most
+  60 s. Every other failure (a definitive status, a file that does not parse, a scene that
+  started and broke) stays final while the scene is kept.
+- **The failed scene stays until its replacement spawns.** The failed entity is kept and listed
+  until a lifecycle pass spawns the new one in its place. The new entity takes over the count of
+  failures in a row. A scene that leaves the keep range, or
+  is reloaded by `/reload`, is spawned afresh with no count. A failed or reloading scene shows no
+  content, so a stand-in it has within its band stays over its parcels meanwhile.
+- **A scene loading again holds back less.** It does not hold back the other scenes as the
+  player's own scene or a startup scene does on its first load, since it may keep failing, but
+  one that is not exempt still takes a wave slot. When slots are short it comes after the scenes
+  of its own ring loading for the first time, and before those of farther rings. It does not hold
+  the player either, unlike `/reload --current`. The portables list shows a portable that loads
+  again as loading.
+- **A scene reports at most one failure.** A scene reports one failed load, its first
+  attempt's. Loaded again, it reports only a success, its load time counted from its own spawn,
+  as every report times one attempt. When it is the scene of the latest arrival, it continues
+  that arrival for the first ring's timing, timed from when the arrival started.
+- **Where it does not apply.** A portable spawned on request that fails before the request is
+  answered is not loaded again: the request is answered with the failure and the portable is
+  dropped. Once answered (its renderer context exists), its main js failing is loaded again like
+  any scene's. A settling wait (`/teleport --wait`, `/reload --wait`) still ends on the failed
+  entity, and its reply says that the scene loads again (`loadsAgain`). The orchestrated
+  headless server turns loading again off: its orchestrator removes and re-adds a scene that
+  failed, within its restart budget.
 
 How many scenes are live stays set by the live ring and the two distance settings; this decision
 adds no cap on the total and no memory reaction.
@@ -142,7 +171,7 @@ the GPU.
   `Tier::Lod`: after every live scene's and before requests that are no scene's. Once the
   scene spawns, its own registration takes the hash to the scene tier.
 - **Hand-off.** The root stays hidden until each of its visuals containers is processed; then
-  the visuals show in one frame. If no model loaded, nothing shows and its parcels stay the
+  the visuals show in one frame. If no mesh is drawable, nothing shows and its parcels stay the
   imposters'; the colliders stay. The stand-in goes, both parts with it, in the frame the live
   scene's content is first on screen (`RendererSceneContext::content_shown`), and a scene whose
   content has been on screen never gets a stand-in again, even while its content is briefly
@@ -224,23 +253,42 @@ the same kind.
   the server has none for, waits to start again where it is (`FarLodStatus::recoveries`): the
   far LODs that started before the breaker tripped all fail during an outage, which after a
   teleport can be most of those in view, not five.
-- **Range in parcel rings.** It draws where the near LOD's keep band ends: its scene's nearest
-  parcel past the near keep ring (4 by default, about 64 m) and within the far ring ("Far LOD
-  Ring", default 20, about 320 m), the scene not wholly behind the camera. Nearer, it draws only
-  to stand in for near visuals that find no place under the near LOD count, were stopped, or have
-  nothing to show; past the near start ring, where near visuals cannot start, that is whenever
-  they are not already shown, so a scene there (after a teleport, or once the count stopped its
-  far LOD) is never left to its imposters. A far LOD stays, its visuals stopped, while its
-  scene's near LOD shows, so when the near visuals stop (the setting lowered, or the player walks
-  out) its mesh starts loading again at once, with no new far LOD to spawn and name; the scene
-  shows its imposters only while that mesh loads. Beyond the far ring only the imposters remain.
-  It has visuals only: no colliders part.
+- **Range in parcel rings.** A far mesh can start in view beyond the near keep ring, through
+  the far ring. Closer in, it can fill a missing near slot or join ready near models outside
+  the live ring. A scene in the near keep ring can start its far mesh before its near models
+  leave. Each set occupies its own slot until eviction or removal, including while hidden.
+- **Selection.** When both sets have drawable meshes, a `LodGroup` under the near root selects
+  them together. Its reference point follows the point on the scene's ground parcels closest
+  to the primary camera. The far mesh's vertical extent and the parcel count give the switch
+  distance at the player's normal field of view. The live ring plus half a parcel and the near
+  start ring bound that distance. A half-parcel reference keeps the threshold within the
+  screen even at the minimum 8 m distance. Zoom and LOD bias change the projected size. The group
+  never culls the last level because the streaming bands and imposter tiles own that boundary.
+  After first selection the target holds on either side by at least 5% by default.
+  The player camera's horizontal orbit radius widens this band up to one metre short
+  of the switch distance. Changing the band preserves the target and renderer bindings.
+  When the far mesh was clipped to fewer parcels than the near models cover, the near models
+  stay visible while both are ready. Otherwise the uncovered parcels would have no imposters.
+  The clipped far mesh still costs a download, a slot and memory. It stays available as
+  a fallback for its parcels on near eviction. The clip is fixed at creation, so even
+  walking closer can leave the pair pinned to the originals until the far mesh reloads.
+- **Handoff.** The first ready set draws alone. A second set joins with the first at full
+  coverage and the shared renderer transition can then run in either direction. If both
+  arrive together the camera picks the first draw. Losing either set restores the survivor
+  in the same frame. The near colliders remain independent of the draw. The Scene stand-ins
+  counts include both ready sets. The LOD groups section shows active transitions. Only preview
+  mode allows changes to the duration and bias.
 - **A count.** At most the far LOD count of far LODs (the far ring gives it, 200 at the default
-  ring; none while Distant Scene Rendering is off)
-  load or show at once, in view and behind the camera together, by the near LODs' visuals rule:
-  nearest in view first while a place is free, then one behind the camera, then one in view at
-  least two rings farther, making way for each in view; the rest show their imposter tiles.
-  Lowering it stops the farthest over it, those behind the camera first.
+  ring, none while Distant Scene Rendering is off) load or show at once. A scene without
+  near coverage takes priority over a second level for a scene whose near models stay
+  visible or ready to draw. This applies to starts, evictions and cap reductions. Both
+  levels share a scene download key, so optional far partners wait while a scene's only
+  far mesh is queued to start or loading. Continuous movement through a dense area can
+  defer a partner past near eviction. Imposters then cover the wait for its far mesh.
+  At equal near eviction priority, including squared distance, a scene with a ready far
+  mesh gives up near detail first. Mirrored parcels can tie even in front of the player.
+  Within each class the nearest in view starts first. When full, a set behind the camera makes
+  way first, then one in view at least two rings farther than the newcomer.
 - **Edge on imposter tiles.** Imposters are tiles of 2^level parcels a side, and any tile with a
   stand-in's parcel in it is split down to single parcels. A far LOD is therefore shown only if
   every parcel of its scene within the scan ring lies where the imposters would draw a tile of level
@@ -363,11 +411,11 @@ turns off. The HUD's Graphics Preset sets all four rings with it, so a preset is
 
 Settings, presets and the generation 7 migration keep the rings ordered; a hand-edited config
 may not be. A config value outside a range is clamped to it.
-Far LODs start one ring past the near keep ring, or past the live keep ring when the live ring
-reaches further. A near ring at or inside the live ring leaves near LODs only to live scenes
-still loading. A far ring inside the near keep ring leaves no normal far-start band; far LODs
-may still stand in for near LODs that wait over the near LOD count or have nothing to
-show. The Scene stand-ins debug section and `/scene_lod_state` report the active rings.
+The ordinary far band starts one ring past the near keep ring, or past the live keep ring when
+the live ring reaches further. A near ring at or inside the live ring leaves near LODs only to
+live scenes still loading. Even if the far ring ends inside the near keep ring, a far mesh can
+still fill a missing near slot or join a ready near set within that range. The Scene stand-ins
+debug section and `/scene_lod_state` report the active rings.
 
 ## Rejected
 

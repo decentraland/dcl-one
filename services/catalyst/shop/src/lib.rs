@@ -51,6 +51,7 @@ pub mod campaigns;
 pub mod checkout;
 pub mod coupons;
 pub mod credits;
+mod email;
 pub mod evm;
 pub mod guards;
 pub mod import;
@@ -140,8 +141,8 @@ pub struct States {
 /// The canonical `/shop-api` tree ([`paths`]; `library/shop/api/endpoints.ts`
 /// is the client's table of it):
 /// the marketplace-server paths as they are, the credits paths under their
-/// resource names, the rentals store's `/v1/rentals-listings`, the MANA
-/// top-up reads, and the operator routes under `/admin`. Every route is a
+/// resource names, the rentals store's `/v1/rentals-listings`,
+/// and the operator routes under `/admin`. Every route is a
 /// module's own handler behind that module's write gate; a path the UI
 /// calls that no handler serves yet answers the documented unavailable
 /// envelope naming the missing piece ([`pending_router`]), never a 404 that
@@ -151,8 +152,7 @@ pub fn router(states: States) -> Router {
         .merge(market::market_router(states.market.clone()))
         .merge(market::shop_admin_router(states.market))
         .merge(credits::shop_router(states.credits))
-        .merge(checkout::shop_router(states.economy.clone()))
-        .merge(treasury::shop_router(states.economy))
+        .merge(checkout::shop_router(states.economy))
         .merge(rentals::router(states.signatures))
         .merge(mana::shop_router(states.mana))
         .merge(outfits::shop_router(states.outfits))

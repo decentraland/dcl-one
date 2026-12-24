@@ -6,6 +6,7 @@ import videoMp4 from '../assets/video_landing.mp4'
 import videoWebm from '../assets/video_landing.webm'
 import {
   DownloadActions,
+  MobileDownloadCount,
   StoreBadge,
   type DownloadActionsProps,
   type StoreBadgeProps
@@ -17,7 +18,7 @@ type HeroProps = {
   title: ReactNode
   /** What the background shows, for screen readers. */
   imageAlt: string
-  /** Wide screens: the download actions. */
+  /** Wide-screen actions and the download count shared with phones. */
   actions?: DownloadActionsProps
   /** Narrow screens: their own heading, subtitle and store badges. Both
       layouts render and the viewport width picks one, as source does, so SSR markup is stable. */
@@ -124,6 +125,7 @@ function Hero({ title, imageAlt, actions, mobile, children }: HeroProps) {
                 <StoreBadge {...mobile.alternateStore} appearance="source" />
               ) : null}
             </div>
+            <MobileDownloadCount downloads={actions?.downloads} />
           </div>
         ) : null}
       </div>

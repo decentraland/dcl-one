@@ -1,5 +1,6 @@
 //! `social.translation_cache`: one row per (engine, target language, sha256
-//! of the source text). Read as one `= ANY($hashes)` probe per request on the
+//! of the source language, the format and the source text, [`key_hash`]).
+//! Read as one `= ANY($hashes)` probe per request on the
 //! primary key, written with one `UNNEST` upsert for the misses, pruned in
 //! bounded batches when a TTL is configured.
 
@@ -12,8 +13,18 @@ use tokio::time::{Instant, timeout_at};
 use super::backend::TranslatedItem;
 use crate::jobs::JobContext;
 
-pub fn hash_text(text: &str) -> Vec<u8> {
-    Sha256::digest(text.as_bytes()).to_vec()
+/// The `text_sha256` of one text: every request input that changes the
+/// engine's answer besides the target language, which has its own column.
+/// `source` and `format` are the validated, lower-cased request values, so
+/// neither holds the separator.
+pub fn key_hash(source: &str, format: &str, text: &str) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(source.as_bytes());
+    hasher.update([0]);
+    hasher.update(format.as_bytes());
+    hasher.update([0]);
+    hasher.update(text.as_bytes());
+    hasher.finalize().to_vec()
 }
 
 #[derive(sqlx::FromRow)]
@@ -59,6 +70,9 @@ pub async fn store(
     if rows.is_empty() {
         return Ok(());
     }
+    // In key order, so two processes lock shared rows in the same order.
+    let mut rows: Vec<_> = rows.iter().collect();
+    rows.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     let hashes: Vec<Vec<u8>> = rows.iter().map(|(h, _)| h.clone()).collect();
     let translated: Vec<String> = rows
         .iter()
@@ -174,13 +188,15 @@ mod tests {
     }
 
     #[test]
-    fn hashes_are_sha256_of_the_utf8_text() {
-        let h = hash_text("hola");
-        assert_eq!(h.len(), 32);
-        assert_eq!(
-            hex::encode(&h),
-            "b221d9dbb083a7f33428d7c2a3c3198ae925614d70210e28716ccaa7cd4ddb79"
-        );
+    fn the_key_covers_the_source_language_the_format_and_the_text() {
+        let key = key_hash("auto", "text", "hola");
+        assert_eq!(key.len(), 32);
+        assert_eq!(key, key_hash("auto", "text", "hola"));
+        assert_ne!(key, key_hash("es", "text", "hola"));
+        assert_ne!(key, key_hash("auto", "html", "hola"));
+        assert_ne!(key, key_hash("auto", "text", "hola!"));
+        assert_ne!(key_hash("es", "text", "a"), key_hash("e", "stext", "a"));
+        assert_ne!(key, Sha256::digest("hola").to_vec());
     }
 
     /// Pruning skips locked entries and removes only stale rows on retry.
@@ -190,7 +206,10 @@ mod tests {
             return;
         };
         let backend = format!("test-{}", uuid::Uuid::new_v4().simple());
-        let (a, b) = (hash_text("one"), hash_text("two"));
+        let (a, b) = (
+            key_hash("auto", "text", "one"),
+            key_hash("auto", "text", "two"),
+        );
         store(
             &pool,
             &backend,
@@ -203,7 +222,7 @@ mod tests {
             &pool,
             &backend,
             "es",
-            &[a.clone(), b.clone(), hash_text("three")],
+            &[a.clone(), b.clone(), key_hash("auto", "text", "three")],
             None,
         )
         .await

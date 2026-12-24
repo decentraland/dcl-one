@@ -15,7 +15,7 @@ import { LAND_NETWORKS } from "@shop/land/contracts";
 import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { routeSegment } from "@shop/discovery/lib/routes";
-import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery } from "@shop/discovery/lib/itemsGrid";
+import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery, networkRequestedIn } from "@shop/discovery/lib/itemsGrid";
 import { readUrlFilters } from "@shop/discovery/lib/urlFilters";
 import { REMOTE_FLAG, remoteFlagOn } from "@shop/discovery/lib/rolloutFlags";
 import { RAIL_KEYS, readDeals, readListings, readTrending } from "@shop/discovery/overviewRails";
@@ -425,7 +425,7 @@ async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promis
   const url = new URL(ctx.request.url);
   const seo = defaultShopSeo("items", publicPageUrl(ctx.request, url.pathname, env));
   const { q } = itemsQuery(url.searchParams);
-  const filters = readUrlFilters(url.searchParams, itemsFilterDefaults(q, dealsRequestedIn(url.searchParams, ctx.creatorSales)));
+  const filters = readUrlFilters(url.searchParams, itemsFilterDefaults(q, dealsRequestedIn(url.searchParams, ctx.creatorSales), networkRequestedIn(url.searchParams)));
   const grid = itemsGrid(filters, q, ctx.creatorSales);
   const { key, skip } = itemsPageRequest(grid.key, itemsPageIndex(url.searchParams));
   if (!key) return { queries: [], seo, status: 200 };

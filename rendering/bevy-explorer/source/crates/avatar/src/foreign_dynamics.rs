@@ -48,7 +48,7 @@ use crate::{
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
         curve::{Blocked, EdgeMode, PoseSampler, RenderedPose, RunOn},
         delay::{DelayController, PlayheadStep},
-        legacy_animation::{Announced, Locomotion, StateSampler},
+        legacy_animation::{Announced, Locomotion, Stance, StateSampler},
         Pose, Sample, SampleKind,
     },
 };
@@ -59,7 +59,10 @@ use comms::{
     },
     pulse::{plugin::SilenceProbe, PulseSampleKind},
 };
-use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
+use dcl_component::{
+    proto_components::kernel::comms::rfc4::movement::GlideState,
+    transform_and_parent::DclTransformAndParent, SceneEntityId,
+};
 use scene_runner::update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData};
 
 use bevy_console::ConsoleCommand;
@@ -83,8 +86,8 @@ const PRUNE_MARGIN_SECS: f64 = 0.6;
 /// lengthens half of them at once.
 const CADENCE_GAPS: usize = 6;
 /// The longest gap between two deltas the cadence takes in, server seconds. A longer one is a
-/// pause or a loss: a stream of two deltas a second or fewer is not told apart from a sender that
-/// moves now and then. So an interval this long or longer is not measured: an avatar a server sends
+/// pause or a loss: a stream of fewer than two deltas a second is not told apart from a sender that
+/// moves now and then. So an interval longer than this is not measured: an avatar a server sends
 /// that seldom plays at the nominal interval, its pairs read as pauses.
 const CADENCE_GAP_MAX_SECS: f64 = 0.5;
 
@@ -131,6 +134,7 @@ impl Plugin for PlayerMovementPlugin {
                     ("Target yaw (degrees)", "yaw"),
                     ("Packet velocity (X / Y / Z)", "velocity"),
                     ("Movement kind", "movement"),
+                    ("Fall or landing sent in the movement", "stance"),
                     (
                         "Remote players animated by a room clip",
                         "animation.room_clip",
@@ -340,12 +344,21 @@ fn movement_report(
         MoveKind::Glide => "glide",
         MoveKind::Emote => "emote",
     }));
+    let stance = timeline
+        .and_then(|timeline| timeline.locomotion)
+        .and_then(|locomotion| locomotion.stance());
+    report["stance"] = json!(stance.map(|stance| match stance {
+        Stance::LongFall => "long fall",
+        Stance::Slide => "slide",
+        Stance::Stunned => "stunned",
+    }));
     report["unavailable"] = json!({
         "": "No movement packet received for this player",
         "name": "Waiting for the player profile",
         "position": "The player has no rendered transform",
         "movement": "The player has no animation state",
         "jump": "The player has no animation state",
+        "stance": "No long fall, slide or stun at the playhead",
     });
     let Some((timeline, newest)) = timeline.and_then(|timeline| Some((timeline, timeline.newest?)))
     else {
@@ -400,6 +413,10 @@ impl RemoteGait {
         })
     }
 }
+
+/// The fall or hard landing the sender sends, at the playhead ([`Locomotion::stance`]).
+#[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
+pub struct RemoteStance(pub(crate) Option<Stance>);
 
 /// One remote avatar's playback: its received states on the clock that stamped them, a playhead a
 /// measured delay behind the newest one, and the pose drawn there.
@@ -685,6 +702,8 @@ impl Received {
                         Some(MoveKind::Glide) => Announced::Glide,
                         _ => Announced::None,
                     },
+                    fall: ev.fall,
+                    glide_opening: ev.glide_state == GlideState::OpeningProp,
                     movement_blend: Some(ev.movement_blend),
                     full_velocity: animated,
                     half_step: ev.precision,
@@ -928,6 +947,7 @@ fn ingest_remote_samples(
             timeline,
             AvatarDynamicState::default(),
             RemoteGait::default(),
+            RemoteStance::default(),
             pending,
         ));
     }
@@ -1146,7 +1166,7 @@ fn sample_remote_poses(
 fn apply_locomotion(dynamic_state: &mut AvatarDynamicState, locomotion: &Locomotion) {
     dynamic_state.jump_time = locomotion.take_off.unwrap_or(-1.0);
     dynamic_state.ground_height = if locomotion.grounded { 0.0 } else { 1.0 };
-    match locomotion.announced {
+    match locomotion.drawn() {
         Announced::DoubleJump => dynamic_state.move_kind = MoveKind::DoubleJump,
         Announced::Glide => dynamic_state.move_kind = MoveKind::Glide,
         Announced::Jump | Announced::None => {
@@ -1167,14 +1187,20 @@ fn write_remote_poses(
         &RemoteTimeline,
         &mut Transform,
         &mut AvatarDynamicState,
-        &mut RemoteGait,
+        (&mut RemoteGait, &mut RemoteStance),
         Option<&mut PendingSceneAnim>,
     )>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (foreign_ent, timeline, mut actual, mut dynamic_state, mut gait, mut maybe_pending) in
-        avatars.iter_mut()
+    for (
+        foreign_ent,
+        timeline,
+        mut actual,
+        mut dynamic_state,
+        (mut gait, mut stance),
+        mut maybe_pending,
+    ) in avatars.iter_mut()
     {
         let (Some(pose), Some(locomotion)) = (timeline.pose, timeline.locomotion) else {
             continue;
@@ -1187,6 +1213,7 @@ fn write_remote_poses(
         dynamic_state.velocity = pose.velocity;
         apply_locomotion(&mut dynamic_state, &locomotion);
         gait.0 = locomotion.movement_blend;
+        stance.0 = locomotion.stance();
 
         // The animation updates the playhead has reached land now, the lean with them.
         if let (Some(pending), Some(step)) = (maybe_pending.as_deref_mut(), timeline.step) {
@@ -1230,13 +1257,21 @@ mod tests {
     use std::{collections::VecDeque, time::Duration};
 
     use bevy::time::TimeUpdateStrategy;
-    use comms::pulse::PulseReceipt;
+    use common::structs::EmoteLifecycleEvent;
+    use comms::{
+        global_crdt::{position_event, SentFall},
+        pulse::{from_movement, PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt},
+    };
     use dcl_component::{
-        proto_components::{kernel::comms::rfc4::movement::GlideState, pulse},
+        proto_components::{
+            kernel::comms::rfc4::{self, movement::GlideState},
+            pulse,
+        },
         transform_and_parent::{DclQuat, DclTranslation},
     };
 
     use super::*;
+    use crate::animate::{animate, remote_stance::MovementSceneClips};
 
     /// A 60 Hz frame.
     const FRAME: Duration = Duration::from_micros(16_667);
@@ -1275,6 +1310,7 @@ mod tests {
             jump_count: 0,
             glide_state: GlideState::PropClosed,
             jumping: false,
+            fall: SentFall::default(),
             movement_blend: 0.0,
             teleport: false,
             precision: Vec3::ZERO,
@@ -2479,21 +2515,6 @@ mod tests {
         assert_interval(&walked, 0.1);
     }
 
-    /// Pulse sends the velocity and gait blend at every tier whenever they change, so a far
-    /// state is drawn with the ones the decoder holds, as a nearer tier's is.
-    #[test]
-    fn the_far_tier_keeps_the_velocity() {
-        let mut timeline = RemoteTimeline::new();
-        let mut clock = PulseClock::default();
-        for k in 0..9 {
-            timeline.ingest(received(0.2 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
-            let newest = timeline.buffer.points().last().unwrap();
-            assert_eq!(newest.velocity, Some(Vec3::X), "delta {k}");
-            assert_eq!(newest.movement_blend, Some(1.0), "delta {k}");
-        }
-        assert_interval(&timeline.cadence, 0.2);
-    }
-
     /// A cadence between the default tiers' 100 and 200 ms, as a server with other tick settings
     /// sends it: gaps of 130 to 170 ms, 150 ms their median. A silence starts a probe after three
     /// of those, 450 ms, not three of the shortest gap. A pair is the regular stream up to two
@@ -2521,6 +2542,25 @@ mod tests {
         }
     }
 
+    /// The message that brings a player in view, standing at `state`.
+    fn joined_message(state: &pulse::PlayerState, server_tick: u32) -> pulse::ServerMessage {
+        pulse::ServerMessage {
+            message: Some(pulse::server_message::Message::PlayerJoined(
+                pulse::PlayerJoined {
+                    user_id: format!("{:#x}", alloy_core::primitives::Address::repeat_byte(0xbb)),
+                    profile_version: 1,
+                    state: Some(pulse::PlayerStateFull {
+                        subject_id: 1,
+                        sequence: 1,
+                        server_tick,
+                        state: Some(state.clone()),
+                    }),
+                    realm: "far".to_owned(),
+                },
+            )),
+        }
+    }
+
     /// One far-tier delta from the state at sequence `from_seq` to the one at `seq`, as Pulse
     /// builds it for any tier: the fields that changed, the velocity and gait blend included.
     fn far_delta(
@@ -2545,10 +2585,28 @@ mod tests {
                     velocity_y: changed(from.velocity_y, to.velocity_y),
                     velocity_z: changed(from.velocity_z, to.velocity_z),
                     movement_blend: changed(from.movement_blend, to.movement_blend),
+                    state_flags: changed(from.state_flags, to.state_flags),
+                    jump_count: (from.jump_count != to.jump_count).then_some(to.jump_count),
+                    glide_state: (from.glide_state != to.glide_state).then_some(to.glide_state),
                     ..Default::default()
                 },
             )),
         }
+    }
+
+    /// The same at the nearest tier, the only one that carries the slide blend.
+    fn near_delta(
+        from: (u32, &pulse::PlayerState),
+        to: (u32, &pulse::PlayerState),
+        server_tick: u32,
+    ) -> pulse::ServerMessage {
+        let mut message = far_delta(from, to, server_tick);
+        if let Some(pulse::server_message::Message::PlayerStateDelta(delta)) = &mut message.message
+        {
+            delta.slide_blend =
+                (from.1.slide_blend != to.1.slide_blend).then_some(to.1.slide_blend);
+        }
+        message
     }
 
     /// A player who joined standing runs on at the far tier: steadily, then speeding up and
@@ -2564,12 +2622,6 @@ mod tests {
     /// interval is not measured yet and is not checked.
     #[test]
     fn a_far_tier_runner_is_drawn_at_the_velocity_it_sends() {
-        use comms::{
-            global_crdt::position_event,
-            pulse::{from_movement, PulseDecoder, PulseEvent, PulseParcelGrid},
-        };
-        use dcl_component::proto_components::kernel::comms::rfc4;
-
         const X0: f32 = 8.0;
         const PATH: f64 = 0.05;
         // The pace changes for 2.4 s after 2.4 s of a steady run, by up to 1.5 m/s either way.
@@ -2627,21 +2679,7 @@ mod tests {
         };
         let joined = state_at(X0, 0.0, 0.0);
         let received = start - SERVER_AHEAD + PATH;
-        let message = pulse::ServerMessage {
-            message: Some(pulse::server_message::Message::PlayerJoined(
-                pulse::PlayerJoined {
-                    user_id: format!("{:#x}", alloy_core::primitives::Address::repeat_byte(0xbb)),
-                    profile_version: 1,
-                    state: Some(pulse::PlayerStateFull {
-                        subject_id: 1,
-                        sequence: 1,
-                        server_tick: tick(start),
-                        state: Some(joined.clone()),
-                    }),
-                    realm: "far".to_owned(),
-                },
-            )),
-        };
+        let message = joined_message(&joined, tick(start));
         let at = first + Duration::from_secs_f64(received);
         take(decoder.handle_received(message, at, at, true), received);
         let mut held = (1, joined);
@@ -2723,6 +2761,244 @@ mod tests {
         assert!(
             delay > crate::remote_timeline::delay::DELAY_SECS,
             "the delay was not measured: {delay}"
+        );
+    }
+
+    /// The clips one remote avatar plays, in order, while `sent` reaches it over Pulse, a state
+    /// every 100 ms from its join on. The local player's movement scene runs.
+    fn clips_played(sent: &[rfc4::Movement]) -> Vec<String> {
+        clips_played_far_from(sent, sent.len())
+    }
+
+    /// The same, with the states from index `far` on sent at a far tier.
+    fn clips_played_far_from(sent: &[rfc4::Movement], far: usize) -> Vec<String> {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.world_mut().spawn(
+            MovementSceneClips::resolve("bafyown", |path| {
+                let file = path.rsplit('/').next()?.strip_suffix(".glb")?;
+                Some(file.replace('_', "").to_lowercase())
+            })
+            .expect("the movement scene has the clips"),
+        );
+        app.insert_resource(PulseCarriesSceneAnimation(true))
+            .add_event::<EmoteLifecycleEvent>()
+            .add_systems(PostUpdate, animate);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(GlobalTransform::default());
+        let first = app.world().resource::<Time<Real>>().first_update().unwrap();
+        let grid = PulseParcelGrid::default();
+        let tick = |s: f64| (s * 1000.0).round() as u32;
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        let mut states = Vec::new();
+        let mut held = None;
+        for (k, movement) in sent.iter().enumerate() {
+            let state = from_movement(movement, &grid).unwrap();
+            let (seq, s) = (1 + k as u32, SERVER_AHEAD + 0.5 + 0.1 * k as f64);
+            let message = match &held {
+                Some((from_seq, from)) => {
+                    let delta = if k < far { near_delta } else { far_delta };
+                    delta((*from_seq, from), (seq, &state), tick(s))
+                }
+                None => joined_message(&state, tick(s)),
+            };
+            let received = s - SERVER_AHEAD + 0.05;
+            let at = first + Duration::from_secs_f64(received);
+            for event in decoder.handle_received(message, at, at, held.is_none()) {
+                if let PulseEvent::Movement {
+                    movement: mut decoded,
+                    timestamp,
+                    teleport,
+                    receipt,
+                    ..
+                } = event
+                {
+                    // the clip rides the state it was sent with
+                    decoded.scene_driven_animation = movement.scene_driven_animation.clone();
+                    let ev = position_event(&decoded, avatar, timestamp, teleport, Some(receipt));
+                    states.push((received, ev));
+                }
+            }
+            held = Some((seq, state));
+        }
+        assert_eq!(states.len(), sent.len());
+
+        let mut feed = feed(states);
+        let mut played: Vec<String> = Vec::new();
+        while real_now(&app) < 1.5 + 0.1 * sent.len() as f64 {
+            frame(&mut app, &mut feed);
+            let Some(shown) = app.world().get::<ActiveEmote>(avatar) else {
+                continue;
+            };
+            let urn = shown.urn.as_str();
+            let clip = match shown.urn.scene_emote_hashes() {
+                Some((scene, file)) => format!("{scene}/{file}"),
+                None => urn.rsplit(':').next().unwrap_or(urn).to_owned(),
+            };
+            if played.last() != Some(&clip) {
+                played.push(clip);
+            }
+        }
+        played
+    }
+
+    /// A state of a player in the middle of a parcel, `height` up, falling at `speed`.
+    fn fallen(height: f32, speed: f32) -> rfc4::Movement {
+        rfc4::Movement {
+            position_x: 8.0,
+            position_y: height,
+            position_z: 8.0,
+            velocity_y: -speed,
+            is_grounded: speed == 0.0,
+            is_falling: speed > 3.0,
+            is_long_fall: speed > 8.0,
+            ..Default::default()
+        }
+    }
+
+    /// `count` states of a fall at `speed` that ends at `end` metres.
+    fn fall_to(end: f32, speed: f32, count: usize) -> Vec<rfc4::Movement> {
+        (0..count)
+            .map(|k| fallen(end + speed * 0.1 * (count - 1 - k) as f32, speed))
+            .collect()
+    }
+
+    #[test]
+    fn a_player_without_scene_clips_is_drawn_in_its_long_fall_and_stun() {
+        let mut sent = vec![fallen(14.0, 0.0); 3];
+        sent.extend(fall_to(9.0, 9.0, 6));
+        sent.extend(fall_to(0.9, 9.0, 9));
+        let stunned = rfc4::Movement {
+            is_stunned: true,
+            ..fallen(0.0, 0.0)
+        };
+        sent.extend(vec![stunned; 7]);
+        sent.extend(vec![fallen(0.0, 0.0); 5]);
+        assert_eq!(
+            clips_played(&sent),
+            [
+                "idle_male",
+                "bafyown/longfallloop",
+                "bafyown/hardlandingenter",
+                "idle_male"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_player_without_scene_clips_is_drawn_in_its_slide() {
+        let mut sent = vec![fallen(10.0, 0.0); 3];
+        for (k, blend) in [0.0, 0.0, 0.7, 1.0, 1.0, 1.0, 0.3, 0.0]
+            .into_iter()
+            .enumerate()
+        {
+            sent.push(rfc4::Movement {
+                slide_blend_value: blend,
+                ..fallen(9.5 - 0.5 * k as f32, 5.0)
+            });
+        }
+        assert_eq!(
+            clips_played(&sent),
+            ["idle_male", "jump", "bafyown/slide", "jump"]
+        );
+    }
+
+    /// The server sends the slide blend at its nearest tier alone, so the end of a slide that
+    /// leaves that tier never arrives: the landing ends it, or the jump off that landing when it
+    /// falls between two updates, and the next fall shows as itself.
+    #[test]
+    fn a_slide_that_ends_far_away_does_not_show_in_the_next_fall() {
+        let landing = vec![fallen(16.0, 0.0); 5];
+        let jump = [6.0, 4.0, 2.0].map(|rise| fallen(17.5 - 0.25 * rise, -rise));
+        for (case, end) in [("a landing", landing), ("a jump", jump.to_vec())] {
+            let mut sent = vec![fallen(20.0, 0.0); 3];
+            for (k, blend) in [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0].into_iter().enumerate() {
+                sent.push(rfc4::Movement {
+                    slide_blend_value: blend,
+                    ..fallen(19.5 - 0.5 * k as f32, 5.0)
+                });
+            }
+            let far = 8;
+            assert_eq!(sent[far - 1].slide_blend_value, 1.0);
+            assert_eq!(sent[far].slide_blend_value, 0.0);
+            sent.extend(end);
+            sent.extend(fall_to(4.0, 12.0, 10));
+            sent.extend(vec![
+                rfc4::Movement {
+                    is_stunned: true,
+                    ..fallen(4.0, 0.0)
+                };
+                4
+            ]);
+            let mut played = clips_played_far_from(&sent, far);
+            played.retain(|clip| clip.starts_with("bafyown/"));
+            assert_eq!(
+                played,
+                [
+                    "bafyown/slide",
+                    "bafyown/longfallloop",
+                    "bafyown/hardlandingenter"
+                ],
+                "{case}"
+            );
+        }
+    }
+
+    /// The sender keeps its jump count at 2 until it lands: the fall after a slide does not play
+    /// the air jump again.
+    #[test]
+    fn a_slide_after_an_air_jump_ends_in_a_plain_fall() {
+        let mut sent = vec![fallen(14.0, 0.0); 3];
+        for (k, blend) in [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+            .into_iter()
+            .enumerate()
+        {
+            sent.push(rfc4::Movement {
+                slide_blend_value: blend,
+                jump_count: 2,
+                ..fallen(13.5 - 0.5 * k as f32, 5.0)
+            });
+        }
+        assert_eq!(
+            clips_played(&sent),
+            ["idle_male", "double_jump", "bafyown/slide", "jump"]
+        );
+    }
+
+    /// A player whose client sends its scene's clip is drawn from the clip, whatever the fields
+    /// beside it say.
+    #[test]
+    fn a_player_with_scene_clips_is_drawn_from_them_in_every_fall_state() {
+        let clip = |file: &str, state: rfc4::Movement| rfc4::Movement {
+            scene_driven_animation: Some(rfc4::SceneDrivenAnimation {
+                scene_hash: Some("bafytheirs".to_owned()),
+                content_hash: Some(file.to_owned()),
+                r#loop: Some(true),
+                speed: Some(1.0),
+                ..Default::default()
+            }),
+            ..state
+        };
+        let mut sent = vec![clip("stand", fallen(17.4, 0.0)); 3];
+        sent.extend(fall_to(12.0, 9.0, 6).into_iter().map(|s| clip("fall", s)));
+        let slide = |state| rfc4::Movement {
+            slide_blend_value: 1.0,
+            ..state
+        };
+        let sliding = fall_to(9.0, 5.0, 5).into_iter().map(slide);
+        sent.extend(sliding.map(|s| clip("slide", s)));
+        sent.extend(fall_to(0.9, 9.0, 9).into_iter().map(|s| clip("fall", s)));
+        let stunned = rfc4::Movement {
+            is_stunned: true,
+            ..fallen(0.0, 0.0)
+        };
+        sent.extend(vec![clip("landing", stunned); 7]);
+        let played = clips_played(&sent);
+        // before the playhead reaches the first state
+        assert_eq!(played[0], "idle_male");
+        assert_eq!(
+            played[1..],
+            ["stand", "fall", "slide", "fall", "landing"].map(|file| format!("bafytheirs/{file}"))
         );
     }
 

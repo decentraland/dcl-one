@@ -1,5 +1,5 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
-//! asks for, the population Comms gives Explore, Shop's LAND listings
+//! asks for, the operator's deny list entries Explore holds for Comms, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
 //! route and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
@@ -382,7 +382,11 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         use explore::api::map::build;
         use shop::market::land_map;
         Box::pin(async move {
-            let land_map::LandMarketMarks { ready, marks } = land_map::land_market_marks(
+            let land_map::LandMarketMarks {
+                ready,
+                marks,
+                can_idle,
+            } = land_map::land_market_marks(
                 &self.0,
                 conn,
                 chain_id,
@@ -393,7 +397,11 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             )
             .await
             .map_err(land_market_error)?;
-            Ok(build::Marks { ready, marks })
+            Ok(build::Marks {
+                ready,
+                marks,
+                can_idle,
+            })
         })
     }
 
@@ -479,6 +487,15 @@ pub(super) struct ShopNameOwners(pub(super) Arc<shop::market::MarketplaceState>)
 impl comms::interfaces::NameOwnerReader for ShopNameOwners {
     async fn name_owner(&self, name: &str) -> Result<Option<Address>, String> {
         self.0.name_owner(name).await
+    }
+}
+
+/// The operator's entries on Explore's wallet deny list, as Comms' admission reads them.
+pub(super) struct ExplorerDenyListEntries(pub(super) Arc<explore::api::denylist::Snapshot>);
+
+impl comms::interfaces::DenyListEntries for ExplorerDenyListEntries {
+    fn entry(&self, wallet: &str) -> Option<bool> {
+        self.0.local(wallet)
     }
 }
 
@@ -950,7 +967,6 @@ mod credits_room_event_tests {
                     shop::credits::Sources {
                         market: None,
                         price: None,
-                        economy: None,
                     },
                     None,
                 ));
@@ -1720,5 +1736,216 @@ mod scene_reward_evidence_tests {
             None,
             "a denied scene pays nobody"
         );
+    }
+}
+
+#[cfg(test)]
+mod shop_land_market_tests {
+    use super::*;
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    use crate::http::Outbound;
+    use crate::land_authz::{LandAuthzState, Settings as LandSettings};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use shop::market::chain_walk::ChainNet;
+    use sqlx::PgPool;
+    use tower::ServiceExt;
+
+    /// An explorer API of `eth_network` over `pool`, its map grid read
+    /// through [`ShopLandMarket`] on Shop's served pair `chains`.
+    async fn node(
+        pool: &PgPool,
+        dir: &std::path::Path,
+        eth_network: &str,
+        chains: (i64, i64),
+    ) -> explore::api::Shared {
+        let storage = crate::storage::Storage::from_config(&dir.join("content"))
+            .await
+            .unwrap();
+        let state = content::ContentState::new(
+            pool.clone(),
+            content::Settings::for_tests(),
+            Arc::new(storage),
+        );
+        let mut settings = explore::api::Settings::for_tests(explore::api::Sources::defaults());
+        settings.mirrors_enabled = false;
+        settings.ab_cdn_enabled = false;
+        settings.ab_cdn_cache_dir = dir.join("ab-cdn");
+        let land = LandSettings::for_network(eth_network, None).unwrap();
+        settings.land_contract_address = land.land_registry.clone();
+        settings.estate_contract_address = land.estate_registry.clone();
+        let api = explore::api::State::new(
+            settings,
+            pool.clone(),
+            Outbound::for_tests(),
+            Arc::new(state),
+        )
+        .await
+        .unwrap();
+        api.attach_land_authz(Arc::new(LandAuthzState::new(
+            pool.clone(),
+            Outbound::for_tests(),
+            land,
+        )));
+        let mut market = shop::market::Settings::for_tests();
+        market.eth_network = eth_network.into();
+        market.data_writes_enabled = true;
+        market.market.indexes.chain_id_ethereum = chains.0;
+        market.market.indexes.chain_id_matic = chains.1;
+        shop::market::catalog::install_served_chains(&market.market.indexes);
+        api.attach_land_market(Arc::new(ShopLandMarket(Arc::new(
+            shop::market::MarketplaceState::new(pool.clone(), Outbound::for_tests(), market),
+        ))));
+        api
+    }
+
+    /// On a Sepolia node the grid is built from Sepolia's LAND index, legacy
+    /// orders and names, and the map routes serve it; while the nft index is
+    /// bound to mainnet the pass waits for it and they answer 503.
+    #[tokio::test]
+    async fn a_sepolia_node_builds_and_serves_its_map_grid() {
+        // The served chain pair is process-wide. Install the testnet pair in
+        // an isolated test process so concurrent mainnet tests keep theirs.
+        const CHILD: &str = "CATALYST_SEPOLIA_MAP_GRID_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(
+                        module_path!(),
+                        "::a_sepolia_node_builds_and_serves_its_map_grid"
+                    )
+                    .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let Some(db) = OwnedDatabase::new("sepolia_map_grid", Schema::Full, 6).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let dir = std::env::temp_dir().join(format!("catalyst-map-grid-{}", std::process::id()));
+        let (ethereum, matic) = (
+            ChainNet::Ethereum.testnet_chain_id(),
+            ChainNet::Matic.testnet_chain_id(),
+        );
+        let api = node(pool, &dir, "sepolia", (ethereum, matic)).await;
+        let app = explore::api::router(api.clone());
+        let get = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, body)
+            }
+        };
+        let jobs = crate::jobs::Jobs::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        jobs.spawn("probe", move |ctx| async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        });
+        let ctx = rx.await.unwrap();
+
+        // One parcel at 10,14 with a live legacy order and a name.
+        let land = LandSettings::for_network("sepolia", None).unwrap();
+        let owner = format!("0x{}", "a".repeat(40));
+        sqlx::query(
+            "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
+             VALUES ($1, $2, $3, 100, 100, timezone('UTC', now()), true)",
+        )
+        .bind(&land.network)
+        .bind(&land.land_registry)
+        .bind(&land.estate_registry)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log) \
+             VALUES ($1, 10 * 340282366920938463463374607431768211456::numeric + 14, 10, 14, $2, 90, 0)",
+        )
+        .bind(&land.land_registry)
+        .bind(&owner)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             VALUES ('ethereum', $1, 10 * 340282366920938463463374607431768211456::numeric + 14, '0x01', $2, 'open', $2, 1500000000000000000000, 4102444800000, 1700000100, 1700000100, 50, 0)",
+        )
+        .bind(&land.land_registry)
+        .bind(&owner)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) \
+             VALUES ($1, 10 * 340282366920938463463374607431768211456::numeric + 14, 'Corner', 'By the plaza', 60, 3)",
+        )
+        .bind(&land.land_registry)
+        .execute(pool)
+        .await
+        .unwrap();
+        // The trade verdicts are Sepolia's, the nft cursor still mainnet's.
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id, sepolia_trade_v1) \
+             VALUES ('nft', 'ethereum', 1, 100, 100, 100, timezone('UTC', now()), true, 1, false), \
+                    ('trade_events', 'ethereum', 1, 100, 100, 100, timezone('UTC', now()), true, $1, true)",
+        )
+        .bind(ethereum)
+        .execute(pool)
+        .await
+        .unwrap();
+        let refused = explore::api::map::run_pass(&api, &ctx).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("nft-index not ready"),
+            "{refused:#}"
+        );
+        let map = "/api/v1/map.png?width=64&height=64&center=10,14&size=5";
+        let (status, _) = get(map).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        sqlx::query("UPDATE shop.chain_cursor SET chain_id = $1 WHERE indexer = 'nft'")
+            .bind(ethereum)
+            .execute(pool)
+            .await
+            .unwrap();
+        explore::api::map::run_pass(&api, &ctx).await.unwrap();
+        let (status, body) = get("/api/v2/tiles?x1=10&x2=10&y1=14&y2=14").await;
+        assert_eq!(status, StatusCode::OK);
+        let tiles: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tile = &tiles["data"]["10,14"];
+        assert_eq!(tile["owner"], owner.as_str(), "{tiles}");
+        assert_eq!(tile["name"], "Corner", "{tiles}");
+        assert_eq!(tile["price"], 1500.0, "{tiles}");
+        let nft_id = tile["nftId"].as_str().unwrap();
+        assert!(nft_id.contains(land.land_registry.as_str()), "{tiles}");
+        for path in [map, "/api/v1/minimap.png"] {
+            let (status, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(body.starts_with(b"\x89PNG"), "{path}");
+        }
+        let (status, body) = get("/api/v2/parcels/10/14").await;
+        assert_eq!(status, StatusCode::OK);
+        let parcel: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parcel["name"], "Corner", "{parcel}");
+        assert_eq!(parcel["description"], "By the plaza", "{parcel}");
+        jobs.shutdown(std::time::Duration::from_secs(5)).await;
+        db.drop().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

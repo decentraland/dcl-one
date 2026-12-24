@@ -20,7 +20,7 @@ import { CHAIN } from "@shop/model/chain";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { createShopContracts } from "@shop/checkout/chain/contracts";
 import { evmAddress } from "@shop/model/address";
-import { chainContracts, contractAt, replacedCreditsManager, requireContracts } from "./contracts";
+import { chainContracts, contractAt, replacedCreditsManagers, requireContracts } from "./contracts";
 import {
   chainIdSalt,
   encodeExecuteMetaTransaction,
@@ -192,11 +192,28 @@ describe("the address book", () => {
     it("keeps the replaced registry manager listed, for its approvals only", () => {
       vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
       vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
-      expect(replacedCreditsManager(CHAIN.AMOY)).toMatchObject({ address: REGISTRY_AMOY, label: "CreditsManager (previous)" });
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toMatchObject([{ address: REGISTRY_AMOY, label: "CreditsManager (previous)" }]);
       expect(contractAt(CHAIN.AMOY, REGISTRY_AMOY)?.label).toBe("CreditsManager (previous)");
-      expect(replacedCreditsManager(CHAIN.POLYGON)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.POLYGON)).toEqual([]);
       vi.unstubAllEnvs();
-      expect(replacedCreditsManager(CHAIN.AMOY)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toEqual([]);
+    });
+
+    it("lists the registry and build spenders once each and excludes the current one", () => {
+      vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
+      vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
+      try {
+        window.__DCL_PUBLIC__ = { shopChainId: "80002", shopCreditsManager: `0x${"12".repeat(20)}` };
+        const previous = () => replacedCreditsManagers(CHAIN.AMOY).map((manager) => manager.address);
+        expect(previous()).toEqual([REGISTRY_AMOY, OWN.toLowerCase()]);
+        expect(contractAt(CHAIN.AMOY, OWN)?.label).toBe("CreditsManager (previous)");
+        window.__DCL_PUBLIC__ = { shopChainId: "80002" };
+        expect(previous()).toEqual([OWN.toLowerCase()]);
+        vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", REGISTRY_AMOY);
+        expect(previous()).toEqual([]);
+      } finally {
+        delete window.__DCL_PUBLIC__;
+      }
     });
 
     it("leaves the other chains' managers alone", () => {
@@ -303,6 +320,26 @@ describe("relaying a meta-transaction", () => {
     expect(body.transactionData.params[0]).toBe(target.address);
     const decoded = decodeFunctionData({ abi: OFFCHAIN_META_TX_ABI, data: body.transactionData.params[1] });
     expect((decoded.args[2] as Hex).slice(-2)).toBe("1c");
+  });
+
+  it.each(["15", "Wed, 01 Jan 2025 00:00:15 GMT"])("honors Retry-After %s before another signature or POST", async (value) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2025-01-01T00:00:00Z"));
+      const provider = { request: vi.fn(async () => `0x${"22".repeat(65)}`) };
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited" }), { status: 429, headers: { "Retry-After": value } }));
+      const relay = () => relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", relayerUrl: "https://limited.example/" + encodeURIComponent(value), fetchImpl });
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable", refusal: { error: "rate_limited", retryAt: 1735689615 } });
+      vi.advanceTimersByTime(14999);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-rejected" });
+      expect(provider.request).toHaveBeenCalledTimes(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable" });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends an execution already signed as the relay request it was, and tells a refusal from a lost answer", async () => {
