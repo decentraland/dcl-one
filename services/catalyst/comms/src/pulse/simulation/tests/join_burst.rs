@@ -4,6 +4,7 @@ use super::*;
 use crate::pulse::hardening::RESYNC_BURST;
 use crate::pulse::server::{DEFAULT_MAX_PEERS, FEATURE_SCENE_ANIMATION};
 use crate::pulse::snapshot::{EmoteInput, SceneContentTable};
+use crate::pulse::transport::host::{MAX_PEER_QUEUED_BYTES, PACKET_OVERHEAD};
 use crate::pulse::transport::webtransport::framing::STREAM_HEADER_SIZE;
 use crate::pulse::transport::webtransport::host::MAX_SESSION_QUEUED_BYTES;
 use crate::pulse::transport::webtransport::quic::QUEUED_FRAME_OVERHEAD;
@@ -46,7 +47,7 @@ fn full_state() -> PlayerState {
 }
 
 #[test]
-fn joining_the_largest_crowd_takes_less_than_half_a_sessions_queue() {
+fn joining_the_largest_crowd_takes_less_than_half_a_queue() {
     let mut w = World::sized(DEFAULT_MAX_PEERS);
     let mut files = SceneContentTable::default();
     for id in 1..=CROWD {
@@ -80,12 +81,13 @@ fn joining_the_largest_crowd_takes_less_than_half_a_sessions_queue() {
     // A key, a join and an emote for each.
     assert_eq!(burst.len(), 3 * CROWD as usize);
     assert!(burst.iter().all(|m| m.mode == PacketMode::Reliable));
-    let queued: usize = burst
-        .iter()
-        .map(|m| STREAM_HEADER_SIZE + m.message.encoded_len() + QUEUED_FRAME_OVERHEAD)
-        .sum();
-    assert!(
-        queued < MAX_SESSION_QUEUED_BYTES / 2,
-        "{queued} of {MAX_SESSION_QUEUED_BYTES}"
-    );
+    let payload: usize = burst.iter().map(|m| m.message.encoded_len()).sum();
+    let web = STREAM_HEADER_SIZE + QUEUED_FRAME_OVERHEAD;
+    for (overhead, limit) in [
+        (web, MAX_SESSION_QUEUED_BYTES),
+        (PACKET_OVERHEAD, MAX_PEER_QUEUED_BYTES),
+    ] {
+        let queued = payload + burst.len() * overhead;
+        assert!(queued < limit / 2, "{queued} of {limit}");
+    }
 }

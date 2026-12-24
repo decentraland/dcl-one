@@ -442,14 +442,21 @@ replica 0 only), restarted on every exit, after `schema` has run:
 
 ## What Pulse keeps for a slow peer
 
-Reliable frames for a WebTransport client wait in memory until it reads them. One session may have
-8 MiB queued, more than twice what a player joining a realm with every other place taken is sent
-at once. All sessions together may have 128 MiB; past that the session with the longest queue is
-closed (`pulse/transport/webtransport/host.rs`, `STREAM_QUEUE_LIMITS`). A session closed for
-either reason loses its queue at once and gets the `graceful` code, after which clients reconnect
-to the current states.
+Reliable messages wait in memory until the client has read them (WebTransport) or acknowledged
+them (ENet). The limits count the messages and what the transport allocates for each:
 
-Positions go as datagrams: at most 64 KiB wait for a slow link
+| Limit | Bytes | Where |
+| --- | --- | --- |
+| One WebTransport session | 8 MiB | `pulse/transport/webtransport/host.rs`, `MAX_SESSION_QUEUED_BYTES` |
+| One ENet peer | 12 MiB | `pulse/transport/host.rs`, `MAX_PEER_QUEUED_BYTES` |
+| All peers of both transports | 128 MiB | `pulse/transport/multi.rs`, `MAX_QUEUED_BYTES` |
+
+Each of the first two is more than twice what a player joining a realm with every other place taken
+is sent at once; ENet allocates more for each message. A peer past its own limit is disconnected,
+and past the limit for all peers the one with the longest queue is. Its queue is freed at once and
+it gets the `graceful` code, after which clients reconnect to the current states.
+
+Positions are not reliable messages. Over WebTransport at most 64 KiB of them wait for a slow link
 (`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). The oldest are dropped first, so
 the client asks for a resync instead of showing old positions.
 

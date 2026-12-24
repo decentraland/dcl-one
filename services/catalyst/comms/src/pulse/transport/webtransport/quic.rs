@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use web_transport_quinn::{Request, Session, quinn};
 
 use super::framing::STREAM_HEADER_SIZE;
+use crate::pulse::transport::send_queue::{PeerQueue, Queued};
 
 /// Buffer size for a single reliable-stream read. Raw chunks are forwarded as-is.
 const STREAM_READ_BUF: usize = 16 * 1024;
@@ -64,20 +65,19 @@ pub struct HostConfig {
     /// How long a connection may stay silent before it is closed; [`IDLE_TIMEOUT`] in
     /// production.
     pub idle_timeout: Duration,
-    pub stream_queue: StreamQueueLimits,
+    pub stream_queue: StreamQueueLimit,
     /// Where the reliable-stream writer counts what it wrote and what it could not.
     pub stream_counters: StreamCounters,
 }
 
-/// What reliable frames may take in memory while their clients have not read enough to let them
-/// be written. A session past a limit loses its queue at once and is closed.
+/// What reliable frames may take in memory while their client has not read enough to let them be
+/// written. A session past the limit loses its queue at once and is closed.
 #[derive(Debug, Clone, Copy)]
-pub struct StreamQueueLimits {
+pub struct StreamQueueLimit {
     /// Bytes one session may have queued.
-    pub session: usize,
-    /// Bytes all sessions may have queued. Past it, the session with the most is closed.
-    pub total: usize,
-    /// The application error code those sessions are closed with.
+    pub bytes: usize,
+    /// The application error code a session past the limit, or one [`SessionQueues::abandon`]
+    /// ends, is closed with.
     pub close_code: u32,
 }
 
@@ -91,7 +91,7 @@ pub struct StreamCounters {
     /// Frames that were not written: the one whose write failed, and every frame still queued
     /// when the stream stopped.
     pub failures: Arc<AtomicU64>,
-    /// Sessions closed because a queue was past one of the [`StreamQueueLimits`].
+    /// Sessions closed because their queue was abandoned.
     pub backlogged: Arc<AtomicU64>,
 }
 
@@ -142,49 +142,11 @@ pub enum Event {
 /// Commands sent from the polling thread into a connection's async task.
 enum PeerCommand {
     /// Write raw bytes to the peer's reliable bidi stream.
-    Stream(QueuedFrame),
-}
-
-/// Bytes queued for one session, and for all of them.
-#[derive(Clone, Default)]
-struct QueuedBytes {
-    session: Arc<AtomicUsize>,
-    total: Arc<AtomicUsize>,
-}
-
-/// A frame counted in [`QueuedBytes`] until it is dropped: written, or given up.
-struct QueuedFrame {
-    bytes: Bytes,
-    queued: QueuedBytes,
+    Stream(Queued<Bytes>),
 }
 
 /// What a queued frame takes besides its bytes: its place in the queue and its allocation.
-pub(crate) const QUEUED_FRAME_OVERHEAD: usize = size_of::<QueuedFrame>() + 16;
-
-impl QueuedFrame {
-    fn new(bytes: Bytes, queued: &QueuedBytes) -> Self {
-        let frame = Self {
-            bytes,
-            queued: queued.clone(),
-        };
-        let cost = frame.cost();
-        frame.queued.session.fetch_add(cost, Ordering::Relaxed);
-        frame.queued.total.fetch_add(cost, Ordering::Relaxed);
-        frame
-    }
-
-    fn cost(&self) -> usize {
-        self.bytes.len() + QUEUED_FRAME_OVERHEAD
-    }
-}
-
-impl Drop for QueuedFrame {
-    fn drop(&mut self) {
-        let cost = self.cost();
-        self.queued.session.fetch_sub(cost, Ordering::Relaxed);
-        self.queued.total.fetch_sub(cost, Ordering::Relaxed);
-    }
-}
+pub(crate) const QUEUED_FRAME_OVERHEAD: usize = size_of::<Queued<Bytes>>() + 16;
 
 /// Per-connection state retained by the host so the polling thread can send to a peer.
 struct PeerHandle {
@@ -192,9 +154,69 @@ struct PeerHandle {
     session: Session,
     /// Channel into the connection's writer task for the async reliable-stream path.
     cmd_tx: UnboundedSender<PeerCommand>,
-    queued: QueuedBytes,
+    queue: Arc<PeerQueue>,
     /// Makes the writer task drop the queue, without waiting for the connection to close.
     abandoned: CancellationToken,
+}
+
+/// The reliable queues of all sessions, for any thread to look at and to end one.
+#[derive(Clone)]
+pub(crate) struct SessionQueues {
+    peers: Arc<DashMap<u64, PeerHandle>>,
+    total: Arc<AtomicUsize>,
+    close_code: u32,
+    backlogged: Arc<AtomicU64>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl SessionQueues {
+    #[cfg(test)]
+    pub(super) fn empty() -> Self {
+        Self {
+            peers: Arc::default(),
+            total: Arc::default(),
+            close_code: 0,
+            backlogged: Arc::default(),
+            runtime: tokio::runtime::Handle::current(),
+        }
+    }
+
+    /// Bytes queued for all sessions.
+    pub(crate) fn bytes(&self) -> usize {
+        self.total.load(Ordering::Relaxed)
+    }
+
+    /// The session with the most bytes queued, and how many.
+    pub(crate) fn longest(&self) -> Option<(u64, usize)> {
+        self.peers
+            .iter()
+            .map(|peer| (*peer.key(), peer.queue.bytes()))
+            .max_by_key(|&(_, bytes)| bytes)
+    }
+
+    /// Closes a session and frees its queue. Does nothing for one already abandoned, whose queue
+    /// is on its way out.
+    pub(crate) fn abandon(&self, peer_id: u64) {
+        // Exclusive, so that two threads never both find it not yet abandoned.
+        let Some(handle) = self.peers.get_mut(&peer_id) else {
+            return;
+        };
+        if handle.abandoned.is_cancelled() {
+            return;
+        }
+        let queued = handle.queue.bytes();
+        // The first close wins, and the writer task closes too once it sees the token.
+        // `Session::close` must run inside a tokio runtime context.
+        let _guard = self.runtime.enter();
+        handle.session.close(self.close_code, b"");
+        handle.abandoned.cancel();
+        self.backlogged.fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(
+            peer_id,
+            queued,
+            "webtransport: client reads its stream too slowly -- closing"
+        );
+    }
 }
 
 /// A running WebTransport server. Construct with [`Host::new`], then drive it by repeatedly
@@ -205,9 +227,8 @@ pub struct Host {
     events_rx: Receiver<Event>,
     peers: Arc<DashMap<u64, PeerHandle>>,
     local_addr: SocketAddr,
-    limits: StreamQueueLimits,
-    queued_total: Arc<AtomicUsize>,
-    counters: StreamCounters,
+    queues: SessionQueues,
+    queue_limit: usize,
 }
 
 impl Host {
@@ -242,9 +263,15 @@ impl Host {
         let (events_tx, events_rx) = std::sync::mpsc::channel::<Event>();
         let peers = Arc::new(DashMap::new());
         let accept_peers = peers.clone();
-        let queued_total = Arc::new(AtomicUsize::new(0));
-        let accept_queued_total = queued_total.clone();
-        let counters = config.stream_counters.clone();
+        let queues = SessionQueues {
+            peers: peers.clone(),
+            total: Arc::default(),
+            close_code: config.stream_queue.close_code,
+            backlogged: config.stream_counters.backlogged.clone(),
+            runtime: runtime.handle().clone(),
+        };
+        let accept_total = queues.total.clone();
+        let counters = config.stream_counters;
 
         // Accept loop: assign sequential peer ids and serve each session on its own task.
         crate::shared::task::spawn_on(runtime.handle(), async move {
@@ -258,10 +285,7 @@ impl Host {
                     peer_id,
                     events_tx.clone(),
                     accept_peers.clone(),
-                    QueuedBytes {
-                        session: Arc::default(),
-                        total: accept_queued_total.clone(),
-                    },
+                    PeerQueue::new(accept_total.clone(), QUEUED_FRAME_OVERHEAD),
                     counters.clone(),
                 ));
             }
@@ -272,10 +296,13 @@ impl Host {
             events_rx,
             peers,
             local_addr,
-            limits: config.stream_queue,
-            queued_total,
-            counters: config.stream_counters,
+            queues,
+            queue_limit: config.stream_queue.bytes,
         })
+    }
+
+    pub(crate) fn queues(&self) -> SessionQueues {
+        self.queues.clone()
     }
 
     /// The address the endpoint is bound to, with the OS-assigned port resolved.
@@ -295,61 +322,25 @@ impl Host {
     }
 
     /// Retains the byte owner's allocation and queue permits until the stream write completes.
-    /// Closes a session whose queue is past the [`StreamQueueLimits`].
+    /// Closes a session whose queue is past the [`StreamQueueLimit`].
     pub fn send_stream_bytes(&self, peer_id: u64, data: Bytes) -> SendOutcome {
-        let session_queued = {
+        let queued = {
             let Some(handle) = self.peers.get(&peer_id) else {
                 return SendOutcome::NoPeer;
             };
-            let frame = QueuedFrame::new(data, &handle.queued);
+            let frame = Queued::new(data, handle.queue.clone());
             if handle.abandoned.is_cancelled()
                 || handle.cmd_tx.send(PeerCommand::Stream(frame)).is_err()
             {
                 return SendOutcome::Refused;
             }
-            handle.queued.session.load(Ordering::Relaxed)
+            handle.queue.bytes()
         };
-        if session_queued > self.limits.session {
-            self.abandon(peer_id);
+        if queued > self.queue_limit {
+            self.queues.abandon(peer_id);
             return SendOutcome::Refused;
         }
-        if self.queued_total.load(Ordering::Relaxed) > self.limits.total {
-            let longest = self
-                .peers
-                .iter()
-                .max_by_key(|peer| peer.queued.session.load(Ordering::Relaxed))
-                .map(|peer| *peer.key());
-            if let Some(longest) = longest {
-                self.abandon(longest);
-            }
-        }
         SendOutcome::Sent
-    }
-
-    /// Closes a session with the limits' code and frees its queue. Does nothing for one already
-    /// abandoned, whose queue is on its way out.
-    fn abandon(&self, peer_id: u64) {
-        let Some((abandoned, queued)) = self.peers.get(&peer_id).map(|handle| {
-            (
-                handle.abandoned.clone(),
-                handle.queued.session.load(Ordering::Relaxed),
-            )
-        }) else {
-            return;
-        };
-        if abandoned.is_cancelled() {
-            return;
-        }
-        // The first close wins, and the writer task closes too once it sees the token.
-        self.disconnect(peer_id, self.limits.close_code);
-        abandoned.cancel();
-        self.counters.backlogged.fetch_add(1, Ordering::Relaxed);
-        tracing::warn!(
-            peer_id,
-            queued,
-            total = self.queued_total.load(Ordering::Relaxed),
-            "webtransport: client reads its stream too slowly -- closing"
-        );
     }
 
     /// Send an unreliable datagram to the peer. `Refused` covers a session that rejects it
@@ -409,7 +400,7 @@ async fn serve_connection(
     peer_id: u64,
     events_tx: Sender<Event>,
     peers: Arc<DashMap<u64, PeerHandle>>,
-    queued: QueuedBytes,
+    queue: Arc<PeerQueue>,
     counters: StreamCounters,
 ) {
     let session = match request.ok().await {
@@ -426,7 +417,7 @@ async fn serve_connection(
         PeerHandle {
             session: session.clone(),
             cmd_tx,
-            queued,
+            queue,
             abandoned: abandoned.clone(),
         },
     );
@@ -557,8 +548,9 @@ async fn write_commands<C, W: FrameWriter>(
         let Some(PeerCommand::Stream(frame)) = command else {
             break;
         };
-        let payload = crate::casts::len_u64(frame.bytes.len().saturating_sub(STREAM_HEADER_SIZE));
-        if writer.write(&frame.bytes).await {
+        let payload =
+            crate::casts::len_u64(frame.as_ref().len().saturating_sub(STREAM_HEADER_SIZE));
+        if writer.write(frame.as_ref()).await {
             counters.sent_bytes.fetch_add(payload, Ordering::Relaxed);
             counters.sent_packets.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -677,7 +669,8 @@ mod tests {
     }
 
     fn command(payload: usize) -> PeerCommand {
-        PeerCommand::Stream(QueuedFrame::new(frame(payload), &QueuedBytes::default()))
+        let queue = PeerQueue::new(Arc::default(), QUEUED_FRAME_OVERHEAD);
+        PeerCommand::Stream(Queued::new(frame(payload), queue))
     }
 
     /// A writer that fails on its `fail_at`th call (counting from 1) and records what the
@@ -774,70 +767,6 @@ mod tests {
         assert_eq!(counters.sent_packets.load(Ordering::Relaxed), 0);
     }
 
-    /// Connects a client that never opens its stream, so what it is sent stays queued.
-    fn connect_unread(
-        host: &mut Host,
-        runtime: &tokio::runtime::Runtime,
-        hash: &[u8],
-    ) -> (u64, Session) {
-        let session = runtime.block_on(connect(host.local_addr(), hash.to_vec()));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            assert!(std::time::Instant::now() < deadline, "no connect event");
-            if let Some(Event::Connect { peer_id, .. }) = host.service(Duration::from_millis(50)) {
-                return (peer_id, session);
-            }
-        }
-    }
-
-    #[test]
-    fn past_the_total_only_the_session_with_the_longest_queue_is_closed() {
-        const FRAME: usize = 1024;
-        let counters = StreamCounters::default();
-        let limits = StreamQueueLimits {
-            session: usize::MAX,
-            total: 100 * (STREAM_HEADER_SIZE + FRAME + QUEUED_FRAME_OVERHEAD),
-            close_code: 1,
-        };
-        let (mut host, hash) = listen_limited(IDLE_TIMEOUT, limits, counters.clone());
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (short, _short_session) = connect_unread(&mut host, &runtime, &hash);
-        let (long, _long_session) = connect_unread(&mut host, &runtime, &hash);
-        let queue = |peer, frames| {
-            for _ in 0..frames {
-                assert_eq!(host.send_stream(peer, &frame(FRAME)), SendOutcome::Sent);
-            }
-        };
-        queue(long, 60);
-        queue(short, 40);
-        assert_eq!(counters.backlogged.load(Ordering::Relaxed), 0);
-
-        // The frame that passes the total belongs to the short queue, which keeps it.
-        queue(short, 1);
-
-        assert_eq!(counters.backlogged.load(Ordering::Relaxed), 1);
-        assert_eq!(host.send_stream(long, &frame(FRAME)), SendOutcome::Refused);
-        queue(short, 1);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while counters.failures.load(Ordering::Relaxed) < 60 {
-            assert!(std::time::Instant::now() < deadline, "the queue was kept");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(
-            host.queued_total.load(Ordering::Relaxed),
-            42 * (STREAM_HEADER_SIZE + FRAME + QUEUED_FRAME_OVERHEAD)
-        );
-        let closed = loop {
-            assert!(std::time::Instant::now() < deadline, "no disconnect event");
-            if let Some(Event::Disconnect { peer_id, .. }) = host.service(Duration::from_millis(50))
-            {
-                break peer_id;
-            }
-        };
-        assert_eq!(closed, long);
-        assert_eq!(counters.backlogged.load(Ordering::Relaxed), 1);
-    }
-
     #[test]
     fn a_send_to_a_peer_with_no_session_has_no_peer_as_its_outcome() {
         let (host, _hash) = listen();
@@ -875,19 +804,6 @@ mod tests {
     }
 
     fn listen_counting(idle_timeout: Duration, stream_counters: StreamCounters) -> (Host, Vec<u8>) {
-        let unlimited = StreamQueueLimits {
-            session: usize::MAX,
-            total: usize::MAX,
-            close_code: 1,
-        };
-        listen_limited(idle_timeout, unlimited, stream_counters)
-    }
-
-    fn listen_limited(
-        idle_timeout: Duration,
-        stream_queue: StreamQueueLimits,
-        stream_counters: StreamCounters,
-    ) -> (Host, Vec<u8>) {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let hash = Sha256::digest(cert.cert.der()).to_vec();
         let host = Host::new(HostConfig {
@@ -895,7 +811,10 @@ mod tests {
             cert_pem: cert.cert.pem(),
             key_pem: cert.signing_key.serialize_pem(),
             idle_timeout,
-            stream_queue,
+            stream_queue: StreamQueueLimit {
+                bytes: usize::MAX,
+                close_code: 1,
+            },
             stream_counters,
         })
         .unwrap();

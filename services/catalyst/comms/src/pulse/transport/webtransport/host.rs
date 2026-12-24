@@ -11,7 +11,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::pulse::transport::webtransport::quic::{
     Event as QuicEvent, Host as QuicHost, HostConfig as QuicConfig,
-    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, StreamCounters, StreamQueueLimits,
+    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, SessionQueues, StreamCounters,
+    StreamQueueLimit,
 };
 
 use crate::pulse::hardening::DisconnectReason;
@@ -30,11 +31,8 @@ use crate::pulse::transport::{Event, Packet};
 /// More than twice what a player joining the most crowded realm the player limit allows is sent at
 /// once (`simulation/tests/join_burst.rs`): a client gets there by hardly reading for minutes.
 pub(crate) const MAX_SESSION_QUEUED_BYTES: usize = 8 * 1024 * 1024;
-/// For all sessions: 400 players who join one crowd in the same tick fit.
-const MAX_TOTAL_QUEUED_BYTES: usize = 128 * 1024 * 1024;
-const STREAM_QUEUE_LIMITS: StreamQueueLimits = StreamQueueLimits {
-    session: MAX_SESSION_QUEUED_BYTES,
-    total: MAX_TOTAL_QUEUED_BYTES,
+const STREAM_QUEUE_LIMIT: StreamQueueLimit = StreamQueueLimit {
+    bytes: MAX_SESSION_QUEUED_BYTES,
     // A code clients reconnect after: a new session starts from the current states.
     close_code: DisconnectReason::Graceful as u32,
 };
@@ -186,6 +184,7 @@ pub struct WtHost {
     metrics: Arc<WtMetrics>,
     rtt: Arc<RttBoard>,
     application: Arc<ApplicationSenders>,
+    queues: SessionQueues,
     max_message_bytes: usize,
     max_datagram_bytes: usize,
 }
@@ -225,7 +224,7 @@ impl WtHost {
             cert_pem: config.cert_pem.clone(),
             key_pem: config.key_pem.clone(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
-            stream_queue: STREAM_QUEUE_LIMITS,
+            stream_queue: STREAM_QUEUE_LIMIT,
             stream_counters: StreamCounters {
                 sent_bytes: metrics.sent_bytes.clone(),
                 sent_packets: metrics.sent_packets.clone(),
@@ -235,6 +234,7 @@ impl WtHost {
         })
         .map_err(|e| anyhow::anyhow!("webtransport host bind: {e}"))?;
         let local_addr = quic.local_addr();
+        let queues = quic.queues();
 
         let (events_tx, events_rx) = unbounded_channel::<Event>();
         let (outbound_tx, outbound_rx) = std::sync::mpsc::channel::<Outbound>();
@@ -271,6 +271,7 @@ impl WtHost {
                 metrics,
                 rtt,
                 application,
+                queues,
                 max_message_bytes,
                 max_datagram_bytes,
             },
@@ -292,6 +293,10 @@ impl WtHost {
     /// Bytes of the global data and control send budgets held by queued application packets.
     pub(in crate::pulse::transport) fn application_budget_used(&self) -> (usize, usize) {
         self.application.global.used()
+    }
+
+    pub(in crate::pulse::transport) fn queues(&self) -> &SessionQueues {
+        &self.queues
     }
 
     /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.
@@ -789,6 +794,7 @@ mod tests {
                 global: ApplicationBudget::global(),
                 peers: DashMap::new(),
             }),
+            queues: SessionQueues::empty(),
             max_message_bytes: 4096,
             max_datagram_bytes: 1200,
         };
@@ -799,8 +805,8 @@ mod tests {
         host.counters().outbound_depth.load(Ordering::Relaxed)
     }
 
-    #[test]
-    fn queued_application_packets_keep_their_connection_across_slot_reuse() {
+    #[tokio::test]
+    async fn queued_application_packets_keep_their_connection_across_slot_reuse() {
         let (host, commands) = undrained();
         let connect = |connection| {
             host.application.peers.insert(
@@ -836,8 +842,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn webtransport_queue_depth_reports_undrained_commands() {
+    #[tokio::test]
+    async fn webtransport_queue_depth_reports_undrained_commands() {
         let (host, commands) = undrained();
         assert_eq!(depth(&host), 0);
 
@@ -857,8 +863,8 @@ mod tests {
         assert_eq!(depth(&host), 3);
     }
 
-    #[test]
-    fn commands_left_when_the_thread_stops_leave_the_depth() {
+    #[tokio::test]
+    async fn commands_left_when_the_thread_stops_leave_the_depth() {
         let (host, commands) = undrained();
         host.disconnect(1, 0);
         host.refuse_connection(7, 0);
@@ -888,7 +894,7 @@ mod tests {
             cert_pem: cert.cert.pem(),
             key_pem: cert.signing_key.serialize_pem(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
-            stream_queue: STREAM_QUEUE_LIMITS,
+            stream_queue: STREAM_QUEUE_LIMIT,
             stream_counters: StreamCounters::default(),
         })
         .unwrap();

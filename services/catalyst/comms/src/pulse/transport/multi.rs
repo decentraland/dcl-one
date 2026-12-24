@@ -2,6 +2,7 @@ use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::transport::Packet;
 use crate::pulse::transport::host::{Event, Host, HostTraffic};
 use crate::pulse::transport::silence::RelaySilence;
+use crate::pulse::transport::webtransport::quic::SessionQueues;
 use crate::pulse::transport::webtransport::{WtHost, WtMetrics};
 
 use crate::pulse::metrics::labels::Transport;
@@ -10,12 +11,17 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+/// Bytes the reliable messages of all peers, on both transports, may take while they wait: a
+/// quarter of the memory a Pulse process is given.
+const MAX_QUEUED_BYTES: usize = 128 * 1024 * 1024;
+
 pub struct Transports {
     enet: Host,
     wt: Option<WtHost>,
     wt_events: Option<UnboundedReceiver<Event>>,
     enet_capacity: u32,
     silence: RelaySilence,
+    max_queued_bytes: usize,
 }
 
 impl Transports {
@@ -26,6 +32,7 @@ impl Transports {
             wt_events: None,
             enet_capacity,
             silence: RelaySilence::default(),
+            max_queued_bytes: MAX_QUEUED_BYTES,
         }
     }
 
@@ -41,6 +48,7 @@ impl Transports {
             wt_events: Some(wt_events),
             enet_capacity,
             silence: RelaySilence::default(),
+            max_queued_bytes: MAX_QUEUED_BYTES,
         }
     }
 
@@ -118,10 +126,30 @@ impl Transports {
     /// Queues `packet` for `peer`; the result is whether the transport took it (see
     /// [`Host::send`] for ENet; for WebTransport, whether its thread accepted it).
     pub async fn send(&mut self, peer: u32, packet: Packet) -> std::io::Result<bool> {
-        if self.owns_wt(peer) {
-            Ok(self.wt.as_ref().is_some_and(|wt| wt.send(peer, packet)))
+        let taken = if self.owns_wt(peer) {
+            self.wt.as_ref().is_some_and(|wt| wt.send(peer, packet))
         } else {
-            self.enet.send(enet_peer(peer), packet).await
+            self.enet.send(enet_peer(peer), packet).await?
+        };
+        self.end_longest_queue_past_the_total();
+        Ok(taken)
+    }
+
+    /// Past [`MAX_QUEUED_BYTES`], ends the peer with the longest queue of both transports: that
+    /// frees the most, and a peer that keeps up has a short one.
+    fn end_longest_queue_past_the_total(&mut self) {
+        let sessions = self.wt.as_ref().map(WtHost::queues);
+        let queued = self.enet.queued_bytes() + sessions.map_or(0, SessionQueues::bytes);
+        if queued <= self.max_queued_bytes {
+            return;
+        }
+        let peer = self.enet.longest_queue();
+        let session = sessions.and_then(|queues| Some((queues, queues.longest()?)));
+        match (peer, session) {
+            (Some((_, bytes)), Some((queues, (id, more)))) if more > bytes => queues.abandon(id),
+            (Some((peer, _)), _) => self.enet.abandon(peer),
+            (None, Some((queues, (id, _)))) => queues.abandon(id),
+            (None, None) => {}
         }
     }
 
@@ -139,7 +167,7 @@ impl Transports {
         packet: Packet,
         control: bool,
     ) -> std::io::Result<()> {
-        if self.owns_wt(peer) {
+        let queued = if self.owns_wt(peer) {
             self.wt
                 .as_ref()
                 .expect("owns WebTransport peer")
@@ -153,7 +181,9 @@ impl Transports {
                 std::io::ErrorKind::NotConnected,
                 "application peer unavailable",
             ))
-        }
+        };
+        self.end_longest_queue_past_the_total();
+        queued
     }
 
     pub fn watch_relay_silence(&mut self, peer: u32, watched: bool) {
@@ -290,8 +320,11 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pulse::transport::host::PACKET_OVERHEAD;
     use crate::pulse::transport::silence::RELAY_SILENCE;
+    use crate::pulse::transport::webtransport::framing::STREAM_HEADER_SIZE;
     use crate::pulse::transport::webtransport::framing::stream_frame;
+    use crate::pulse::transport::webtransport::quic::QUEUED_FRAME_OVERHEAD;
     use std::io::ErrorKind;
     use std::time::Duration;
 
@@ -418,9 +451,81 @@ mod tests {
         });
     }
 
+    /// Neither client reads: one is on ENet, and the two on WebTransport never open their stream.
+    #[test]
+    fn past_the_total_only_the_longest_queue_of_both_transports_is_ended() {
+        const FRAME: usize = 1000;
+        let listening = testing::listen(2);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, 2).await;
+            let mut native = rusty_enet::Host::new(
+                std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+                rusty_enet::HostSettings::default(),
+            )
+            .unwrap();
+            let address = transports.enet.local_addr().unwrap();
+            native.connect(address, 3, 0).unwrap();
+            let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+            while transports.peer_rtt(0).is_none() {
+                assert!(Instant::now() < deadline, "ENet connect timed out");
+                native.service().unwrap();
+                transports.service().await.unwrap();
+            }
+            let (long, short) = (connected[0].0, connected[1].0);
+            let web = FRAME + STREAM_HEADER_SIZE + QUEUED_FRAME_OVERHEAD;
+            let enet = FRAME + PACKET_OVERHEAD;
+
+            // Fills the total: 60 frames for ENet, then 50 and 10 for the two sessions.
+            transports.max_queued_bytes = 60 * enet + 60 * web;
+            queue(&mut transports, 0, 60, 60 * enet).await;
+            queue(&mut transports, long, 50, 60 * enet + 50 * web).await;
+            queue(&mut transports, short, 10, 60 * enet + 60 * web).await;
+            assert_eq!(ended(&mut transports), (0, 0));
+
+            // The frame that passes the total is for a short queue, which keeps it.
+            queue(&mut transports, short, 1, 61 * web).await;
+            assert_eq!(transports.enet.queued_bytes(), 0);
+            assert_eq!(ended(&mut transports), (1, 0));
+
+            transports.max_queued_bytes = 61 * web;
+            queue(&mut transports, short, 1, 12 * web).await;
+            assert_eq!(ended(&mut transports), (0, 1));
+            assert!(connected[1].1.close_reason().is_none());
+            assert!(!left(&mut transports, short).await);
+        });
+    }
+
+    /// Sends `frames` to `peer` and waits until `total` bytes are queued for all peers: the
+    /// WebTransport threads queue and free on their own time.
+    async fn queue(transports: &mut Transports, peer: u32, frames: usize, total: usize) {
+        for _ in 0..frames {
+            let packet = Packet::reliable(0, vec![7; 1000]);
+            assert!(transports.send(peer, packet).await.unwrap());
+        }
+        let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+        loop {
+            transports.end_longest_queue_past_the_total();
+            let sessions = transports.wt.as_ref().unwrap().queues().bytes();
+            let queued = transports.enet.queued_bytes() + sessions;
+            if queued == total {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{queued} of {total} queued");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Peers ended for their queue since the last call on ENet, and ever on WebTransport.
+    fn ended(transports: &mut Transports) -> (u64, u64) {
+        let web = &transports.wt_metrics().unwrap().sessions_backlogged;
+        let web = web.load(Ordering::Relaxed);
+        (transports.take_enet_traffic().backlogged, web)
+    }
+
     #[test]
     fn a_webtransport_client_that_reads_late_gets_all_of_the_largest_join_in_order() {
-        // More than `joining_the_largest_crowd_takes_less_than_half_a_sessions_queue` measures.
+        // More than `joining_the_largest_crowd_takes_less_than_half_a_queue` measures.
         const FRAMES: u32 = 1000;
         const FRAME: usize = 4000;
         let listening = testing::listen(1);

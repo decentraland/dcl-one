@@ -564,7 +564,6 @@ fn webtransport_drops_record_deltas_across_flushes() {
         assert_eq!(atomics.datagrams_dropped_stale.load(Relaxed), 5);
 
         atomics.peers_refused_full.fetch_add(1, Relaxed);
-        atomics.sessions_backlogged.fetch_add(2, Relaxed);
         server.flush_metrics(&mut transports);
         let rendered = handle.render();
         assert_eq!(
@@ -573,13 +572,6 @@ fn webtransport_drops_record_deltas_across_flushes() {
                 "pulse_webtransport_drops_total{kind=\"refused_full\"}"
             ),
             1
-        );
-        assert_eq!(
-            reading(
-                &rendered,
-                "pulse_webtransport_drops_total{kind=\"backlogged\"}"
-            ),
-            2
         );
         assert_eq!(
             reading(&rendered, "pulse_disconnects_total{reason=\"server_full\"}"),
