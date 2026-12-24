@@ -26,12 +26,16 @@ export type ShopEthereumNoticeReason =
   | 'waits'
   /** The offer to cancel couldn't be read. */
   | 'offer-unread'
+  /** The offer to cancel isn't the one the page shows. */
+  | 'offer-changed'
+  /** The offer to cancel was withdrawn, taken or expired. */
+  | 'offer-closed'
 
 export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
   /** What couldn't start is about the account's offers, not a purchase: `history` and `waits` say so. */
   forOffers?: boolean
-  /** Read it again. Without it the notice only closes. */
+  /** Read it again: the page itself for an offer that changed or closed. Without it the notice only closes. */
   onRetry?: () => void
   /** `waits` only: the other purchase's transaction, on the block explorer. */
   txUrl?: string | null
@@ -50,6 +54,8 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   unsupported: "This listing can't be bought with an email account.",
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
   'offer-unread': "This offer couldn't be read. Nothing was sent.",
+  'offer-changed': 'This offer changed since this page loaded. Refresh to see it as it is now.',
+  'offer-closed': "This offer isn't open any more, so nothing was sent.",
   waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.'
 }
 
@@ -65,8 +71,10 @@ const FOR_OFFERS: Partial<Record<ShopEthereumNoticeReason, { title: string; text
   }
 }
 
+const outdated = (reason: ShopEthereumNoticeReason) => reason === 'offer-changed' || reason === 'offer-closed'
+
 const titleOf = (reason: ShopEthereumNoticeReason) =>
-  reason === 'waits' ? 'Another purchase is on its way' : reason === 'offer-unread' ? 'Cancel your offer' : "Can't buy this here"
+  reason === 'waits' ? 'Another purchase is on its way' : reason === 'offer-unread' || outdated(reason) ? 'Cancel your offer' : "Can't buy this here"
 
 /** A purchase on Ethereum that can't start, or can't go on. */
 export function ShopEthereumNotice({ reason, forOffers = false, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
@@ -84,7 +92,7 @@ export function ShopEthereumNotice({ reason, forOffers = false, onRetry, txUrl, 
           <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
-              {reason === 'waits' ? 'Check again' : 'Try again'}
+              {reason === 'waits' ? 'Check again' : outdated(reason) ? 'Refresh' : 'Try again'}
             </Button>
           ) : null}
           {/* "Done", not "Close": the title bar's close already has that name. */}
