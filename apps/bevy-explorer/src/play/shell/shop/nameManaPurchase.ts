@@ -9,7 +9,7 @@ import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { checkNameEvidence, readNameOwnership, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
-import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
+import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, registeredName, type NameRecord } from './nameManaJournal'
 import type { DialogSlot, ShellPurchaseItem } from './purchase'
 
 type Evidence = Awaited<ReturnType<typeof checkNameEvidence>>
@@ -269,19 +269,19 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   function pendingMessage(saved: NameRecord, checked?: Evidence) {
     const last = saved.handoffs.at(-1)!
     const ambiguous = !last.hash && last.ambiguous
-      ? `Your wallet answered with a transaction that belongs to another checkout (${last.ambiguous}). We can’t tell whether this request was sent${saved.released ? ', so this NAME stays on hold' : ''}.`
+      ? `Your wallet answered with a transaction that belongs to another checkout (${last.ambiguous}). We can’t tell whether this request was sent${saved.released ? ', so you can’t start another checkout of this NAME here yet' : ''}.`
       : undefined
     if (saved.released) {
       if (saved.ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(saved.ownership.height)}, this NAME was registered to your address.`
       if (journal.allowsWeb(saved)) return 'You can buy this NAME on the website. We keep following the original request here.'
-      return ambiguous ?? 'You ended this checkout. This NAME stays on hold while we follow the original request.'
+      return ambiguous ?? 'You ended this checkout, but the original request can still go through. Until we know, you can’t start another checkout of this NAME here.'
     }
-    if (!last.hash && refusals.has(last.id)) return 'This request never reached your wallet. Check now to save that.'
+    if (!last.hash && refusals.has(last.id)) return 'This request never reached your wallet. Check again to save that.'
     if (ambiguous) return ambiguous
     if (!last.hash) return 'We couldn’t confirm this request went out.'
     if (checked === 'missing') return 'Ethereum returned no receipt for this transaction.'
     if (checked === 'unfinalized') return 'Ethereum found this transaction and is still confirming it.'
-    if (checked === 'pending') return 'We couldn’t verify the Ethereum response. Check now to try again.'
+    if (checked === 'pending') return 'We couldn’t verify the Ethereum response. Check again in a moment.'
     return last.step === 'approve' ? 'We’re checking your Ethereum approval.' : 'We’re checking your NAME registration on Ethereum.'
   }
   return {
@@ -391,11 +391,12 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
               }
             })
           }
-          const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check now to retry saving it and check the receipt.'
+          const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check again to retry saving it and check the receipt.'
             : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check here after it saves the result.' : pendingMessage(saved, checked)
           // The ordinary wait, a bound transaction Ethereum hasn't finalized yet: the dialog's own words and spinner.
           const waiting = !unboundAnswer && !anotherSender && !saved.released && last.hash !== null && (checked === undefined || checked === 'unfinalized')
-          const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) ? undefined : allowWeb
+          // Buy on web only while the NAME may still be bought: never once a finalized read found it registered.
+          const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) || registeredName(saved) ? undefined : allowWeb
           ctx.slot.show(op, {
             step: 'namePending', ...(waiting ? {} : { message }),
             nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer, ...(last.step === 'approve' || saved.handoffs.length === 2 ? { total: 2 as const } : {}) },

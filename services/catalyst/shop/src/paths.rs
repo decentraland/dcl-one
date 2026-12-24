@@ -344,8 +344,9 @@ pub(crate) mod tests {
         let subscriptions = Arc::new(subscriptions::State::new(
             pool.clone(),
             Arc::new(UnconfiguredMailer),
+            market.clone(),
             subscriptions::Settings {
-                shop_base_url: String::new(),
+                links: subscriptions::Links::default(),
                 delivery_interval: std::time::Duration::from_secs(60),
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),

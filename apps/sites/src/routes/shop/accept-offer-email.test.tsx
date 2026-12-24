@@ -287,7 +287,7 @@ describe("when an email account accepts an offer on its wearable", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
     try {
       press(confirm);
-      expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByTestId("shop-accept-status")).toHaveTextContent("Checking the offer…"));
       // Its time runs from that read, which waits for the one of the permission: moved on before, the clock would skip nothing.
       await waitFor(() => expect(silent()).toBe(true));
       await act(() => vi.advanceTimersByTimeAsync(60_000));

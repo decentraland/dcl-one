@@ -523,7 +523,10 @@ export function ShopActivityOwners({
   )
 }
 
-/** Offers: bidder, price and expiry; with none open, Figma's empty state with a link to make one (`bidHref`). */
+/**
+ * Offers: bidder, price and expiry; with none open, Figma's empty state. Either way a link to make one (`bidHref`), or, for
+ * the token's owner, to the page where the open ones are accepted (`reviewHref`).
+ */
 export function ShopActivityOffers({
   rows,
   loaded,
@@ -535,6 +538,7 @@ export function ShopActivityOffers({
   onPage,
   network,
   bidHref,
+  reviewHref,
   Link,
   accountHref,
   profiles,
@@ -548,6 +552,7 @@ export function ShopActivityOffers({
     onSort(sort: ShopOfferSort): void
     network: ShopActivityNetwork
     bidHref: string
+    reviewHref?: string
     onNavigate?(href: string): void
   }) {
   const offersLoading = !loaded && !failed && rows.length === 0
@@ -597,7 +602,19 @@ export function ShopActivityOffers({
       notice={failed && rows.length > 0 ? <ActivityFailed onRetry={failed.onRetry} /> : null}
       footer={
         total ? (
-          <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+          <>
+            <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+            <Button
+              variant="text"
+              size="lg"
+              className={styles.offerAction}
+              href={reviewHref ?? bidHref}
+              data-testid={reviewHref ? 'activity-review-offers' : 'activity-make-offer'}
+              onClick={follow(reviewHref ?? bidHref, onNavigate)}
+            >
+              {pdpText(reviewHref ? 'activity.reviewOffers' : 'activity.makeOffer')}
+            </Button>
+          </>
         ) : null
       }
     >

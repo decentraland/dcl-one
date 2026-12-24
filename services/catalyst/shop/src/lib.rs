@@ -51,6 +51,7 @@ pub mod campaigns;
 pub mod checkout;
 pub mod coupons;
 pub mod credits;
+mod email;
 pub mod evm;
 pub mod guards;
 pub mod import;
