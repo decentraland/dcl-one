@@ -55,7 +55,11 @@ impl<'a> Rpc<'a> {
         self
     }
 
-    async fn post(&self, body: &Value, require_success: bool) -> Result<(u16, Vec<u8>), RpcError> {
+    async fn post(
+        &self,
+        body: &(impl serde::Serialize + ?Sized),
+        require_success: bool,
+    ) -> Result<(u16, Vec<u8>), RpcError> {
         let resp = self
             .http
             .post(self.url)
@@ -144,7 +148,21 @@ impl<'a> Rpc<'a> {
     /// batch with anything but an array answers no element, and the caller
     /// falls back per item.
     pub async fn batch(&self, requests: &[Value]) -> Result<Vec<Value>, RpcError> {
-        let (status, bytes) = self.post(&Value::Array(requests.to_vec()), false).await?;
+        self.batch_with_status_policy(requests, false).await
+    }
+
+    /// Header witnesses require successful HTTP status even when the gateway
+    /// returns a JSON array. Keep the ordinary batch policy for other readers.
+    pub async fn batch_strict_status(&self, requests: &[Value]) -> Result<Vec<Value>, RpcError> {
+        self.batch_with_status_policy(requests, true).await
+    }
+
+    async fn batch_with_status_policy(
+        &self,
+        requests: &[Value],
+        require_success: bool,
+    ) -> Result<Vec<Value>, RpcError> {
+        let (status, bytes) = self.post(requests, require_success).await?;
         match serde_json::from_slice::<Value>(&bytes) {
             Ok(Value::Array(items)) => Ok(items),
             _ if !(200..300).contains(&status) => Err(RpcError::Status(status)),

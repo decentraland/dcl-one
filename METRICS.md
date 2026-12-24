@@ -239,6 +239,18 @@ a series first appears before interpreting its rate.
 sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
 ```
 
+**Hourly JSON-RPC calls** count every element in a batch under the same
+phase labels. A batch of 100 headers with two omitted replies and two single
+retries contributes three HTTP attempts and 102 calls. Failed attempts and
+cancellations after handoff count in both metrics. Use the same deployment
+and time window for comparison, after every replica emits both metrics.
+These counts measure attempted work. Provider billing can weight methods
+differently or exclude failed requests.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_calls_total[1h]))
+```
+
 **Classified refusals per 100 attempts** helps locate retry pressure.
 Check the chain refusal reasons alongside this panel.
 

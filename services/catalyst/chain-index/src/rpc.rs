@@ -34,6 +34,12 @@ const INDEX_SENDS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::n
     Some(dcl_metrics::Unit::Count),
     &["indexer", "network", "phase"],
 );
+const INDEX_CALLS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_rpc_calls_total",
+    "JSON-RPC calls attempted by an indexing phase, counting each batch element separately.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "phase"],
+);
 const INDEX_REFUSALS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
     "catalyst_index_rpc_refusals_total",
     "Classified chain RPC refusals attributed to an indexing phase.",
@@ -50,17 +56,19 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     SENDS.descriptor,
     REFUSALS.descriptor,
     INDEX_SENDS.descriptor,
+    INDEX_CALLS.descriptor,
     SHARED_TIMESTAMPS.descriptor,
     INDEX_REFUSALS.descriptor,
     crate::observe::DROPS.descriptor,
 ];
 
 /// Resolve the phase's handles once, outside the send and retry loops.
-/// A shared source gets one pair for the whole group, regardless of how
+/// A shared source gets one set for the whole group, regardless of how
 /// many projections consume a response or charge their own budgets for it.
 pub struct RpcCost {
     labels: [&'static str; 3],
     sends: dcl_metrics::Counter,
+    calls: dcl_metrics::Counter,
     refusals: dcl_metrics::Counter,
 }
 
@@ -71,6 +79,7 @@ impl RpcCost {
         Self {
             labels,
             sends: INDEX_SENDS.handle(labels),
+            calls: INDEX_CALLS.handle(labels),
             refusals: INDEX_REFUSALS.handle(labels),
         }
     }
@@ -446,7 +455,7 @@ impl<'a> Rpc<'a> {
     }
 
     /// One HTTP request about to be sent.
-    fn jsonrpc(&self, method: &str) -> crate::http::jsonrpc::Rpc<'a> {
+    fn jsonrpc(&self, method: &str, calls: usize) -> crate::http::jsonrpc::Rpc<'a> {
         let method = match method {
             "eth_chainId" => "eth_chainId",
             "eth_blockNumber" => "eth_blockNumber",
@@ -460,6 +469,7 @@ impl<'a> Rpc<'a> {
         SENDS.handle([method]).increment(1);
         if let Some(cost) = self.cost {
             cost.sends.increment(1);
+            cost.calls.increment(calls as u64);
         }
         for sent in [self.sent, self.also].into_iter().flatten() {
             sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -474,10 +484,13 @@ impl<'a> Rpc<'a> {
         &self,
         requests: &[Value],
     ) -> Result<Vec<Value>, crate::http::jsonrpc::RpcError> {
-        self.jsonrpc("batch")
-            .batch(requests)
-            .await
-            .inspect_err(|e| self.transport_failure("batch", e))
+        let rpc = self.jsonrpc("batch", requests.len());
+        if self.strict_status {
+            rpc.batch_strict_status(requests).await
+        } else {
+            rpc.batch(requests).await
+        }
+        .inspect_err(|e| self.transport_failure("batch", e))
     }
 
     fn transport_failure(&self, method: &str, error: &crate::http::jsonrpc::RpcError) {
@@ -503,7 +516,7 @@ impl<'a> Rpc<'a> {
     /// Keep filter errors in the envelope for the log reader. Stop an
     /// eth_getLogs retry loop on a known endpoint failure.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let rpc = self.jsonrpc(method);
+        let rpc = self.jsonrpc(method, 1);
         let (status, answer) = if self.strict_status {
             let answer = rpc
                 .envelope_strict_status(method, params)
@@ -641,51 +654,25 @@ impl<'a> Rpc<'a> {
         if v.get("result") == Some(&Value::Null) {
             return Err(RpcError::BlockUnavailable(number));
         }
-        let block = v
-            .get("result")
-            .filter(|r| !r.is_null())
-            .ok_or_else(|| RpcError::Rpc(format!("eth_getBlockByNumber {number} returned {v}")))?;
-        if block
-            .get("number")
-            .and_then(Value::as_str)
-            .and_then(hex_to_i64)
-            != i64::try_from(number).ok()
-        {
-            return Err(RpcError::Rpc("block header number mismatch".into()));
-        }
-        let hash = block
-            .get("hash")
-            .and_then(Value::as_str)
-            .filter(|h| {
-                h.len() == 66
-                    && h.starts_with("0x")
-                    && h[2..].bytes().all(|c| c.is_ascii_hexdigit())
-            })
-            .map(str::to_ascii_lowercase);
-        let timestamp = block
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(hex_to_i64);
-        match (hash, timestamp) {
-            (Some(hash), Some(timestamp)) => Ok((
-                BlockHeader {
-                    number,
-                    hash,
-                    timestamp,
-                },
-                block
-                    .get("parentHash")
-                    .map(|v| v.as_str().unwrap_or_default().to_owned()),
-            )),
-            _ => Err(RpcError::Rpc(format!(
-                "eth_getBlockByNumber {number}: no hash or timestamp"
-            ))),
-        }
+        let block = &v["result"];
+        let header = numbered_header(block, number)
+            .ok_or_else(|| RpcError::Malformed(format!("invalid block header for {number}")))?;
+        Ok((
+            header,
+            block
+                .get("parentHash")
+                .map(|v| v.as_str().unwrap_or_default().to_owned()),
+        ))
     }
 
-    /// Read one bounded batch without retrying missing entries. The caller
-    /// validates requested heights and hashes before counting any progress.
+    /// Read one bounded batch without retrying missing entries. Check each
+    /// reply against its own request before it can leave this batch. Two
+    /// different replies to one ID make the response ambiguous, regardless of
+    /// which came first. An exact repeat adds nothing.
     pub async fn block_header_batch(&self, chunk: &[u64]) -> Result<Vec<BlockHeader>, RpcError> {
+        if chunk.is_empty() {
+            return Ok(Vec::new());
+        }
         if chunk.len() > HEADER_BATCH {
             return Err(RpcError::Transport("header batch exceeds limit".into()));
         }
@@ -701,13 +688,36 @@ impl<'a> Rpc<'a> {
             })
             .collect();
         let items = self
+            .with_strict_status()
             .batch(&body)
             .await
             .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
-        Ok(items
-            .iter()
-            .filter_map(|item| batch_header(item.get("result")?))
-            .collect())
+        let mut seen: [Option<&Value>; HEADER_BATCH] = [None; HEADER_BATCH];
+        let mut headers = Vec::with_capacity(chunk.len());
+        for item in &items {
+            let Some(id) = item["id"]
+                .as_u64()
+                .and_then(|id| usize::try_from(id).ok())
+                .filter(|&id| id < chunk.len())
+            else {
+                continue;
+            };
+            if let Some(first) = seen[id].replace(item) {
+                if first == item {
+                    continue;
+                }
+                return Err(RpcError::Malformed(format!(
+                    "conflicting replies to block header id {id}"
+                )));
+            }
+            if item["jsonrpc"] == "2.0"
+                && item["error"].is_null()
+                && let Some(header) = numbered_header(&item["result"], chunk[id])
+            {
+                headers.push(header);
+            }
+        }
+        Ok(headers)
     }
 
     /// `eth_getBlockByNumber` for many blocks, in JSON-RPC batches of at
@@ -721,7 +731,21 @@ impl<'a> Rpc<'a> {
         &self,
         numbers: &[u64],
     ) -> Result<(std::collections::HashMap<u64, BlockHeader>, usize), RpcError> {
-        let mut out = std::collections::HashMap::new();
+        // Index scans normally supply a sorted set. For overlapping inputs,
+        // ask once per height so two different chunks cannot prove it twice.
+        let unique;
+        let numbers = if numbers.is_sorted_by(|a, b| a < b) {
+            numbers
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            unique = numbers
+                .iter()
+                .copied()
+                .filter(|n| seen.insert(*n))
+                .collect::<Vec<_>>();
+            &unique
+        };
+        let mut out = HashMap::with_capacity(numbers.len());
         let mut requests = 0usize;
         for chunk in numbers.chunks(HEADER_BATCH) {
             for header in self.block_header_batch(chunk).await? {
@@ -926,16 +950,27 @@ impl<'a> Rpc<'a> {
     }
 }
 
-/// One batched `eth_getBlockByNumber` result; `None` drops it (a negative
-/// number included), and the single-block fallback refetches it.
-fn batch_header(block: &Value) -> Option<BlockHeader> {
-    let field = |k: &str| block.get(k).and_then(Value::as_str);
+/// Numbered reads require the same witness whether sent alone or in a batch.
+fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
+    let quantity = |key: &str| {
+        let digits = block[key].as_str()?.strip_prefix("0x")?;
+        if digits.starts_with(['+', '-']) {
+            return None;
+        }
+        i64::from_str_radix(digits, 16).ok()
+    };
+    if u64::try_from(quantity("number")?).ok()? != number {
+        return None;
+    }
+    let hash = block["hash"].as_str()?;
+    let digits = hash.strip_prefix("0x")?;
+    if digits.len() != 64 || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
     Some(BlockHeader {
-        number: field("number")
-            .and_then(hex_to_i64)
-            .and_then(|n| u64::try_from(n).ok())?,
-        hash: field("hash")?.to_ascii_lowercase(),
-        timestamp: field("timestamp").and_then(hex_to_i64)?,
+        number,
+        hash: hash.to_ascii_lowercase(),
+        timestamp: quantity("timestamp")?,
     })
 }
 
@@ -990,14 +1025,17 @@ mod tests {
     #[test]
     fn a_batched_header_with_a_negative_number_is_dropped() {
         let header = |number: &str| {
-            batch_header(&json!({ "number": number, "hash": "0xAB", "timestamp": "0x10" }))
+            numbered_header(
+                &json!({ "number": number, "hash": format!("0x{:064X}",171), "timestamp": "0x10" }),
+                5,
+            )
         };
         assert_eq!(header("0x-5"), None);
         assert_eq!(
             header("0x5"),
             Some(BlockHeader {
                 number: 5,
-                hash: "0xab".into(),
+                hash: format!("0x{:064x}", 171),
                 timestamp: 16,
             })
         );
@@ -1066,3 +1104,6 @@ mod tests {
         assert_eq!(hex_to_i64("0x0"), Some(0));
     }
 }
+
+#[cfg(test)]
+mod header_tests;
