@@ -39,7 +39,7 @@
     "row_actions": "Collection actions",
     "showing": "Showing {range} of {total} {total, plural, one {collection} other {collections}}",
     "sign_in": {
-      "title": "Sign in to see your collections",
+      "title": "Sign in to view your collections",
       "description": "Your collections, items and drafts will show up here.",
       "action": "Sign in"
     },
