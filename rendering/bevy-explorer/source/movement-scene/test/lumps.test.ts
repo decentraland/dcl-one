@@ -207,7 +207,7 @@ test('a long frame on the throw leaves the lumps their lives, and moves only whe
       for (let share = 0.01; share < 1; share += 0.07) {
         const lumps = pool(burst.lumps, () => share)
         const engineSide = new LumpEngine(lumps.lumps)
-        const player = { position: AT, rotation: NORTH, velocity: Vector3.create(speed, 0, 0), frame: DT, last: DT }
+        const player = { position: AT, rotation: NORTH, velocity: Vector3.create(speed, 0, 0), frame: DT }
         const starts: Vector3[] = []
         const vfx = new LocomotionVfx({
           tick: () => lumps.tick(),

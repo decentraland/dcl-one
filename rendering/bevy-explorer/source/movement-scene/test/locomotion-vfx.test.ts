@@ -11,7 +11,7 @@ import { Burst } from '../src/lumps'
 import {
   AIR_JUMP_SOUND, AvatarSounds, Foot, Footstep, LEAD_FRAME, SoundTick, STEP_MARKS, stepAllowed, STEPS,
 } from '../src/sounds'
-import { beginTick, previousFrame } from '../src/clock'
+import { beginTick } from '../src/clock'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
@@ -241,7 +241,7 @@ class Steps {
 }
 
 // A pool that records what is thrown, and throws while `accepting`; the player it is thrown for, and its feet.
-const STILL: PlayerMotion = { position: Vector3.create(8, 1, 8), rotation: Quaternion.Identity(), velocity: Vector3.Zero(), frame: DT, last: DT }
+const STILL: PlayerMotion = { position: Vector3.create(8, 1, 8), rotation: Quaternion.Identity(), velocity: Vector3.Zero(), frame: DT }
 const SOLES = { left: Vector3.create(-0.1, 0, 0.3), right: Vector3.create(0.1, 0, -0.3) }
 class Recorder {
   thrown: { burst: Burst; at: Vector3; facing: Quaternion.ReadonlyQuaternion }[] = []
@@ -261,6 +261,11 @@ class Recorder {
     this.vfx.update(now, { ...NONE, ...events }, steps)
     return this.thrown.slice(before).map(({ burst }) => (burst === RING ? 'ring' : 'puff'))
   }
+}
+// the clock on a tick whose last frame before it, as all before that, took `frame` s
+function evenFrames(frame: number) {
+  beginTick(frame, frame)
+  beginTick(frame, frame)
 }
 const puff = (src: string, foot: Foot, landsIn = 0): Puff => ({ src, foot, landsIn })
 
@@ -300,7 +305,8 @@ test('a burst starts where the avatar is on the frame that shows it: a step wher
   const r = new Recorder()
   const facing = Quaternion.fromEulerDegrees(0, 90, 0)
   // running east, up at 3 m/s
-  r.player = { position: Vector3.create(8, 1, 8), rotation: facing, velocity: Vector3.create(10, 3, 0), frame: DT, last: 0.01 }
+  r.player = { position: Vector3.create(8, 1, 8), rotation: facing, velocity: Vector3.create(10, 3, 0), frame: DT }
+  evenFrames(0.01)
   r.update(1, { jump: true, airJump: true }, [puff(LOCOMOTION.run, 'left', 0.03), puff(LOCOMOTION.run, 'right')])
   const at = (i: number, x: number, y: number, z: number) =>
     assert.ok(Vector3.distance(r.thrown[i].at, Vector3.create(x, y, z)) < 1e-6, `${i}: ${JSON.stringify(r.thrown[i].at)}`)
@@ -386,7 +392,8 @@ test("a step's puff starts on the ground where the foot lands, not ahead of the 
       // the clip's report: how many frames before the mark it stands when the step is taken
       for (const before of [1.05, 1.25, 1.5, 1.75, 1.95]) {
         const recorder = new Recorder()
-        const player = { ...STILL, rotation: facing, velocity: Vector3.create(speed, 0, 0), frame, last: frame }
+        const player = { ...STILL, rotation: facing, velocity: Vector3.create(speed, 0, 0), frame }
+        evenFrames(frame)
         const vfx = new LocomotionVfx(recorder, feet, () => player)
         const reported = (1 - before) * frame
         writeBack(feet.feet[0], Vector3.create(swung(SWING[gait].reach, reported), swung(SWING[gait].height, reported), 0.08))
@@ -427,7 +434,7 @@ test("a step's puff starts where the foot lands on a tick that covers several fr
         beginTick(frames[0], frames[0])
         beginTick(tick, last)
         const recorder = new Recorder()
-        const player = { ...STILL, rotation: facing, velocity: Vector3.create(speed, 0, 0), frame: last, last: previousFrame }
+        const player = { ...STILL, rotation: facing, velocity: Vector3.create(speed, 0, 0), frame: last }
         const vfx = new LocomotionVfx(recorder, feet, () => player)
         const reported = (1 - before) * last
         writeBack(feet.feet[0], Vector3.create(swung(SWING[gait].reach, reported), swung(SWING[gait].height, reported), 0.08))

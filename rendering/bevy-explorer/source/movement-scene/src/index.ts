@@ -8,7 +8,7 @@ import { slope } from './slope';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
 import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, VEC3_DOWN, VEC3_ZERO } from './constants';
 import { settings } from './settings';
-import { beginTick, previousFrame } from './clock';
+import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
 import { StartBlend } from './start-blend';
 import { Animator } from './animator';
@@ -136,7 +136,7 @@ const lumps = new LumpPool(POOL_SIZE);
 const feet = new Feet();
 const vfx = new LocomotionVfx(lumps, feet, () => ({
   position: playerPosition, rotation: playerRotation, velocity: engineMoveVelocity ?? velocity,
-  frame: Math.min(stepTime, LEAD_FRAME), last: previousFrame,
+  frame: Math.min(stepTime, LEAD_FRAME),
 }));
 // the steps the footstep dust takes before the sounds hear them, by up to STEP_LEAD frames of at most LEAD_FRAME each
 const dustSteps = new StepsAhead();

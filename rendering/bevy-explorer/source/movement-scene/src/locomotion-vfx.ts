@@ -4,6 +4,7 @@
 // frames sooner (StepsAhead). All of them throw lumps from one pool (lumps.ts).
 import { AvatarAnchorPointType, AvatarAttach, engine, Entity, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
+import { previousFrame } from './clock'
 import { AIR_JUMP_COOLDOWN } from './constants'
 import { LOCOMOTION } from './character-animator'
 import { Burst, burstsAtOnce, LumpPool } from './lumps'
@@ -85,11 +86,10 @@ export const POOL_SIZE =
 // ---------------------------------------------------------------- where they play
 
 // The player as the engine last reported it, and how it moves: its feet, its facing, its velocity (m/s) and the frame
-// (s) this tick's reply moves it for. `last`: the engine's last frame (s) before the tick, by which this report is later
-// than the report of the clip that plays (SoundTick.time), however many frames the tick covers.
+// (s) this tick's reply moves it for.
 export type PlayerMotion = {
   position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion; velocity: Vector3.ReadonlyVector3;
-  frame: number; last: number;
+  frame: number;
 };
 
 // Where the player's feet stand `ahead` s after the report. The lumps stay in the world where they are thrown, and the
@@ -161,7 +161,9 @@ export class LocomotionVfx {
     const flightFrame = median(this.frames) ?? player.frame;
     // every step taken puffs, where its foot lands or, landed already, where it is: StepsAhead holds them apart
     for (const { src, foot, landsIn } of steps) {
-      const ahead = landsIn - player.last;
+      // the player's report is later than the clip's (SoundTick.time) by the engine's last frame before the tick,
+      // however many frames the tick covers
+      const ahead = landsIn - previousFrame;
       const at = ahead > 0 ? Vector3.add(feetAt(player, ahead), this.feet.landing(foot, src, player.rotation))
         : Vector3.add(player.position, this.feet.sole(foot));
       this.lumps.throw(PUFF, at, player.rotation, flightFrame);
