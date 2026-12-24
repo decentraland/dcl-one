@@ -1445,8 +1445,10 @@ impl LiveSyncDeployer {
     /// Whether a newer active entity of the same type holds any pointer of `entity_data`, in the
     /// order pointer succession uses (`entity_timestamp`, then the lowercased entity id).
     /// Succession supersedes an entity as a whole, so such an entity can only land as a
-    /// superseded row. A scene a newer scene of this node's own (`local_entities`) would
-    /// supersede is never overtaken: the history prune keeps the rows such a scene superseded.
+    /// superseded row. A scene is overtaken once newer scenes hold every one of its parcels: on
+    /// the others its row replaces an older scene, and shows later that it did. A scene a newer
+    /// scene of this node's own (`local_entities`) would supersede is never overtaken: the
+    /// history prune keeps the rows such a scene superseded.
     /// A wearable or an emote this node accepted has a provenance row too, but the prune keeps
     /// nothing for it, so it overtakes as a peer's entity does.
     /// A timestamp Postgres cannot hold is never overtaken, so validation judges the entity.
@@ -1471,13 +1473,16 @@ impl LiveSyncDeployer {
                  SELECT d.entity_id, d.entity_type, d.entity_timestamp
                  FROM content.deployments d
                  WHERE d.entity_pointers && $1
-             )
-             SELECT EXISTS(
-                 SELECT 1 FROM content.active_pointers ap
+             ), taken AS (
+                 SELECT ap.pointer FROM content.active_pointers ap
                  JOIN content.deployments d ON d.entity_id = ap.entity_id
                  WHERE ap.pointer = ANY($1) AND d.entity_type = $4
                    AND (d.entity_timestamp, lower(d.entity_id))
-                       > (to_timestamp($2 / 1000.0), lower($3)))
+                       > (to_timestamp($2 / 1000.0), lower($3))
+             )
+             SELECT CASE WHEN $4 = 'scene'
+                 THEN NOT EXISTS(SELECT unnest($1) EXCEPT SELECT pointer FROM taken)
+                 ELSE EXISTS(SELECT 1 FROM taken) END
              -- Deliberately broader than the prune, which keeps only rows a local scene is the
              -- deleter of: any newer local scene on a shared pointer, active or not, keeps
              -- the entity. That errs toward storing a row the prune may later remove.
