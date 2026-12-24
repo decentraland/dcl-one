@@ -56,6 +56,7 @@ test("a lump's phases end where the reference's curves have their keys, at the s
   }
 })
 
+// 0.14, 0.17: the most that straight phases leave the curves (decisions guide; 0.17 is 0.1 m for a 0.3 s lump)
 test("between its phases' ends a lump keeps close to the curves", () => {
   for (const [name, burst, { sizeCurve, speedCurve }] of EFFECTS) {
     const peak = sizeCurve[1][1]

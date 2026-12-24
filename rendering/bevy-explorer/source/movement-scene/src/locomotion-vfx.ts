@@ -65,7 +65,8 @@ export const STEP_LEAD = 2;
 export const POOL_TICK = 1 / 30;
 // The slack in burstsAtOnce: a step is taken up to STEP_LEAD ticks before it lands, on a tick up to one late. A ring
 // plays up to a tick late, because the model steps within a tick. Rings can come AIR_JUMP_COOLDOWN apart, although an
-// airtime has one air jump: ground under an air jump's held height ends the airtime before the launch.
+// airtime has one air jump: ground that reaches the avatar at an air jump's held height ends the airtime before the
+// launch.
 const STEP_INTERVAL = Math.min(...Object.values(STEPS).map(({ interval }) => interval));
 export const POOL_SIZE =
   PUFF.lumps * (2 * burstsAtOnce(PUFF.phases.length, DUST_INTERVAL, POOL_TICK)
@@ -114,8 +115,8 @@ export class Feet {
   }
 
   // Where a foot in its swing lands on its mark of the clip `src`, relative to the player's feet at that time: at the
-  // clip's reach along `facing`, as far to the side as the foot is now, at the player's height. The foot's pose is not
-  // used, because the swing's last frames bring the foot down and back, so the pose is still ahead and above.
+  // clip's reach along `facing`, as far to the side as the foot is now, at the player's height. Only the pose's side
+  // offset is used: the swing's last frames bring the foot down and back, so the pose is still ahead and above.
   landing(foot: Foot, src: string, facing: Quaternion.ReadonlyQuaternion): Vector3 {
     const right = Vector3.rotate(Vector3.Right(), facing);
     const side = Vector3.scale(right, Vector3.dot(this.sole(foot), right));

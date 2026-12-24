@@ -72,8 +72,9 @@ test("from the model: dust at a ground jump's launch, the ring at an air jump's 
   assert.deepEqual(player.ticksOf('landing'), [player.events.length - 1])
 })
 
-// A ground jump, `air` ticks in the air, then an air jump press. The ground is reported at least `lag` ticks after the
-// model reaches it. reachedGround: the press step started above the ground, reached it and spent the press.
+// A ground jump, `air` ticks in the air, then an air jump press. The ground is reported no sooner than `lag` ticks
+// after the press, and not before the model is down. reachedGround: the press step started above the ground, reached
+// it and spent the press.
 function airPressAfter(air: number, lag: number): { player: EventPlayer; reachedGround: boolean } {
   const player = new EventPlayer()
   player.ticks(30, true)
@@ -813,8 +814,9 @@ test('a tick whose report reaches past two marks takes both, and takes neither a
   assert.deepEqual(puffs.flat(), [], 'the left foot heard, and the clip short of the next right foot')
 })
 
-// The left foot's tick draws at random every field that the step rule could read. A rule added to the sounds and not to
-// the dust, or to the dust and not to the sounds, fails here.
+// The left foot's tick draws at random its time, gait, move blend, jump and fall state, new jump, height and glider;
+// its pose and clips stay the walk's. A rule on those fields added to the sounds and not to the dust, or to the dust
+// and not to the sounds, fails here.
 test('the sounds and the footstep dust take a step by one rule, whatever else a tick carries', () => {
   const { walk } = LOCOMOTION
   const length = CHARACTER_ANIMATOR.clips[walk].length
