@@ -2,34 +2,29 @@
 //! unpublished items, read through a grant in the path). Their bytes stay out of every cache and
 //! shared download and a failure is not remembered. `common::scrub` hides the grant in text.
 
+use bevy::diagnostic::DiagnosticPath;
 use common::sync::{MutexExt, RwLockExt};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The most denied bases kept until the self-preview session takes them.
 const MAX_DENIED: usize = 64;
+
+pub const PRIVATE_READS_OK: DiagnosticPath = DiagnosticPath::const_new("IPFS_PRIVATE_READS_OK");
+pub const PRIVATE_READS_DENIED: DiagnosticPath =
+    DiagnosticPath::const_new("IPFS_PRIVATE_READS_DENIED");
 
 #[derive(Default)]
 pub(crate) struct PrivateRemotes {
     /// Each private prefix, with the base a scene is told for a file under it.
     prefixes: std::sync::RwLock<Vec<(String, String)>>,
-    state: std::sync::Mutex<State>,
+    denied: std::sync::Mutex<Vec<String>>,
+    ok: AtomicU64,
+    refused: AtomicU64,
 }
 
-#[derive(Default)]
-struct State {
-    denied: Vec<String>,
-    ok: u64,
-    refused: u64,
-}
-
-/// Reads of private remotes since launch, for diagnostics.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PrivateReads {
-    pub ok: u64,
-    pub denied: u64,
-}
-
+/// `url` normalised, with the trailing slash a prefix match needs.
 fn normalised(url: &str) -> Option<String> {
-    url::Url::parse(url).ok().map(|url| url.to_string())
+    crate::normalized_base(url).map(|base| base + "/")
 }
 
 impl PrivateRemotes {
@@ -68,18 +63,20 @@ impl PrivateRemotes {
         if !self.is_private(remote) {
             return;
         }
-        let mut state = self.state.lock_ignore_poison();
         match status {
-            None => state.ok += 1,
+            None => {
+                self.ok.fetch_add(1, Ordering::Relaxed);
+            }
             Some(401) => {
-                state.refused += 1;
+                self.refused.fetch_add(1, Ordering::Relaxed);
                 // the files' base: the remote without its hash
                 let base = match remote.rfind('/') {
                     Some(at) => remote[..=at].to_owned(),
                     None => return,
                 };
-                if !state.denied.contains(&base) && state.denied.len() < MAX_DENIED {
-                    state.denied.push(base);
+                let mut denied = self.denied.lock_ignore_poison();
+                if !denied.contains(&base) && denied.len() < MAX_DENIED {
+                    denied.push(base);
                 }
             }
             Some(_) => (),
@@ -87,15 +84,15 @@ impl PrivateRemotes {
     }
 
     pub(crate) fn take_denied(&self) -> Vec<String> {
-        std::mem::take(&mut self.state.lock_ignore_poison().denied)
+        std::mem::take(&mut self.denied.lock_ignore_poison())
     }
 
-    pub(crate) fn reads(&self) -> PrivateReads {
-        let state = self.state.lock_ignore_poison();
-        PrivateReads {
-            ok: state.ok,
-            denied: state.refused,
-        }
+    /// Private reads since launch that were answered, and that were refused with a 401.
+    pub(crate) fn counters(&self) -> [(DiagnosticPath, &AtomicU64); 2] {
+        [
+            (PRIVATE_READS_OK, &self.ok),
+            (PRIVATE_READS_DENIED, &self.refused),
+        ]
     }
 }
 
@@ -150,6 +147,7 @@ mod tests {
             [GRANTED.trim_end_matches("bafyfile")]
         );
         assert!(remotes.take_denied().is_empty());
-        assert_eq!(remotes.reads(), PrivateReads { ok: 1, denied: 2 });
+        assert_eq!(remotes.ok.load(Ordering::Relaxed), 1);
+        assert_eq!(remotes.refused.load(Ordering::Relaxed), 2);
     }
 }

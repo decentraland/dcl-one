@@ -5,7 +5,7 @@
 
 mod builder;
 
-use bevy::prelude::*;
+use bevy::{diagnostic::DiagnosticsStore, prelude::*};
 use bevy_console::ConsoleCommand;
 use builder::PreviewCollections;
 use collectibles::{
@@ -166,7 +166,7 @@ fn self_preview_state(
     mut input: ConsoleCommand<SelfPreviewStateCommand>,
     preview: Res<SelfPreview>,
     collections: Res<PreviewCollections>,
-    ipfs: Res<IpfsResource>,
+    diagnostics: Option<Res<DiagnosticsStore>>,
     force: Option<Res<ForceOpenBackpack>>,
     profile: Res<CurrentUserProfile>,
     outfits: Res<OutfitsState>,
@@ -174,7 +174,13 @@ fn self_preview_state(
     let Some(Ok(_)) = input.take() else {
         return;
     };
-    let reads = ipfs.private_reads();
+    let reads = [ipfs::PRIVATE_READS_OK, ipfs::PRIVATE_READS_DENIED].map(|path| {
+        diagnostics
+            .as_ref()
+            .and_then(|store| store.get(&path))
+            .and_then(|d| d.value())
+            .map_or(0, |count| count as u64)
+    });
     let mut reply = json!({
         "active": preview.active,
         "builderCollections": preview.builder_collections.len(),
@@ -182,7 +188,7 @@ fn self_preview_state(
         "emotes": preview.emotes.as_ref().map_or(0, Vec::len),
         "skipped": preview.skipped.len(),
         "registeredItems": builder::registered_items(&collections),
-        "privateReads": [reads.ok, reads.denied],
+        "privateReads": reads,
         "forceOpenBackpack": [force.is_some(), force.as_deref().is_some_and(|f| f.sent)],
         "localEdits": profile.local_edits,
         "refusedOutfits": outfits.refused,
