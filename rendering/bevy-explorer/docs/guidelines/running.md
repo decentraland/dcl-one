@@ -407,10 +407,12 @@ State, in every build:
   `builderCollections`, `wearables`, `emotes` and `skipped` (malformed values left out),
   `collections` (each launch collection as `[id, state, items]`, state `waiting`, `signing`,
   `registered`, `unsigned` (read without a grant), `stale` (the account changed
-  and the collection is not handed over again yet) or `failed:<reason>`), `grantSecondsLeft` per collection, `clockOffset` (the
+  and the collection is not handed over again yet) or `failed:<reason>`), `grantSecondsLeft` per collection, `recovering`
+  (a recovery waiting to be tried again, as its failed `tries` and `inSeconds`), `clockOffset` (the
   builder's clock minus the device's, in seconds, when its `Date` was read), `fileHost` (scheme
   and host only),
-  `registeredItems` as `[wearables, emotes]`, `privateReads` as `[ok, denied]`, `unavailable` (why a
+  `registeredItems` as `[wearables, emotes]`, `privateReads` as `[ok, denied]` (the
+  `IPFS_PRIVATE_READS_OK` and `IPFS_PRIVATE_READS_DENIED` diagnostics), `unavailable` (why a
   reading is null), `forceOpenBackpack` as `[asked, sent]`, `localEdits` (look changes applied
   locally) and `refusedOutfits`. No grant or full URL is in it. The session is set at launch by
   `--self-preview-wearables <urn,urn>`, `--self-preview-emotes <urn,urn>`,
@@ -419,7 +421,8 @@ State, in every build:
   `?forceOpenBackpack`); any list makes it `active`, and it then saves no profile or outfit
   ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The debug panel's
   "Self preview" section shows the same.
-- `/self_preview renew`: signs every held builder grant again now and answers `{"renewing": n}`
+- `/self_preview renew`: signs every held builder grant again now, a waiting recovery included,
+  and answers `{"renewing": n}`
   (the debug panel's "Sign grants again now"); fails when no registered collection has a grant.
   The engine signs a grant after the builder's signed `GET /v1/collections/{id}/preview-access`
   answers, and only for Decentraland's builders, `<page origin>/builder-api` on the web or a loopback

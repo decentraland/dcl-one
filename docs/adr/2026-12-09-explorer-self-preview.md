@@ -60,9 +60,12 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   under `/v1/storage/preview/<grant>/contents/`. No grant leaves the engine: the bridge, the
   page and scenes never see one, and draft thumbnails reach the HUD as data URLs of at most
   256 pixels, a small PNG or JPEG as it is and any other as PNG (`getPreviewThumbnail`). The bridge
-  reads a picture the engine could not read again 10 seconds later, up to three reads, and sends
-  the lists again when it arrives. Pictures are decoded off the engine's own thread. A wallet
-  whose delegation is not one ephemeral key fails the collection as `wallet-unsupported`.
+  reads the pictures the engine could not read again together 30 seconds later, up to four reads,
+  outlasting the engine's own recovery, and sends the lists again once when any arrives. Pictures
+  are decoded off the engine's own thread. A wallet whose delegation is not one ephemeral key
+  fails the collection as `wallet-unsupported`; a login delegation that has expired fails it as
+  `login-expired` before anything is signed. The engine also says which drafts are smart
+  wearables (`smart` in its answer), by the rule the catalogue uses.
 - **Draft files stay out of every cache.** Files under the builder's `/v1/storage/` are a private
   prefix: never written to the disk or web cache, never compressed or repaired into it, never
   joined to another read's download, never remembered as failed, and never played as a video or an
@@ -73,9 +76,11 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 - **Grants are renewed and recovered.** The engine signs a new grant three minutes before the old
   one expires and moves the registered files to it. A failed renewal keeps the current grant and is
   tried again every 30 seconds until that grant expires. When a file read answers 401, it reads the
-  node's reason once: an expired grant is signed again (once: the new grant refused as expired
-  while it should still hold fails as a clock problem); an invalid one fails the collection as
-  `clock`, since a device clock far off is what makes a well-formed grant invalid. A recovery that
+  node's reason once: an expired or invalid grant is signed again once, after the access check
+  reads the builder's clock again (a renewal skips that check, so a corrected device clock is
+  caught here); the new grant refused as expired while it should still hold fails as `clock`, and
+  refused as invalid fails as `unavailable`. A reason the node does not answer is a recovery
+  30 seconds later. The builder's `Date` moves a grant's times by an hour at most. A recovery that
   fails as unavailable (no answer, a timeout or a server error) is tried again 30 seconds later, up
   to three tries, before the collection fails, and a read refused meanwhile waits for it; a refusal
   fails it at once. After a recovery,
