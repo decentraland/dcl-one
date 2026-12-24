@@ -96,6 +96,7 @@ pub mod goals;
 pub mod handlers;
 pub mod history;
 pub mod iap;
+pub mod issuance;
 pub mod ledger_stats;
 pub mod maintenance;
 pub mod metrics;
@@ -188,6 +189,8 @@ pub struct RawSettings {
     /// `CREDITS_WRITE_ADMIN_ADDRESSES` (empty): comma-separated wallets whose
     /// signed requests may change the studios, and read what a read admin reads.
     pub write_admin_addresses: String,
+    /// Shared daily grant ceiling in integer USD cents.
+    pub daily_granter_limit_cents: String,
     /// `CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY` (false): refuse a wallet's
     /// admin write (`admin::require_write_admin`) or studio grant
     /// (`handlers::studio_operators`) that signs no `bodySha256`.
@@ -318,6 +321,7 @@ impl Default for RawSettings {
             wallet_flags_api_only: false,
             read_admin_addresses: String::new(),
             write_admin_addresses: String::new(),
+            daily_granter_limit_cents: String::new(),
             admin_writes_require_bound_body: false,
             captcha_secret: None,
             captcha_verify_url: DEFAULT_CAPTCHA_VERIFY_URL.to_string(),
@@ -391,6 +395,8 @@ pub struct Settings {
     /// the studios with a signed request (`admin::require_write_admin`); they
     /// read too.
     pub write_admin_addresses: Vec<String>,
+    /// A grant requires a configured ceiling equal to the locked policy.
+    pub daily_granter_limit_cents: Option<i64>,
     /// A wallet's admin write or studio grant must sign its body
     /// (`bodySha256`); off, one that signs none is accepted with a warning.
     pub admin_writes_require_bound_body: bool,
@@ -730,6 +736,7 @@ impl Settings {
             admin_token,
             wallet_flags_api_only: raw.wallet_flags_api_only,
             read_admin_addresses: parse_read_admin_addresses(&raw.read_admin_addresses)?,
+            daily_granter_limit_cents: issuance::daily_limit(&raw.daily_granter_limit_cents),
             admin_writes_require_bound_body: raw.admin_writes_require_bound_body,
             write_admin_addresses: parse_admin_addresses(
                 "CREDITS_WRITE_ADMIN_ADDRESSES",

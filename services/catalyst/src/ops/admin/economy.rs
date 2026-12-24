@@ -1,16 +1,9 @@
 //! `/admin/api/credits/*` and `/admin/api/price/*`.
 //!
-//! Credits: the ledger operations take their actor as an argument, so the
-//! console calls them with the session wallet and the grant, revoke or block
-//! records that wallet in its own `ops.admin_audit` row, in the same
-//! transaction as the ledger write (`credits::admin_store`); the console's
-//! row records the call. The input rules are the credits admin routes'
-//! (`credits::admin` validators). As in the old console, every call needs
-//! `CATALYRST_CREDITS_ADMIN_TOKEN` configured (403
-//! `credits-admin-token-not-configured` otherwise, like every other console
-//! family): the credits operator credential is what enables the console to
-//! mint, not the console session alone. Then `OPS_WRITES_ENABLED`, the
-//! credits gate's own predicate and 503.
+//! Credits operations require the configured service credential, the
+//! session wallet and the write gate. Grant issuance records its single
+//! audit within the ledger transaction. Revokes and blocks retain their
+//! console call audit as well as the ledger's operator audit.
 //!
 //! Price: the override console's `PUT`/`DELETE` handlers with the price
 //! bearer and the wallet as `x-catalyrst-admin` (the override's recorded
@@ -29,11 +22,7 @@ use super::console::{
     segment_field, service_headers, str_field, token_missing,
 };
 use crate::shared::writes::DataWrites;
-use crate::shop::credits::admin::{
-    normalize_address, refuse_studio_name, validate_idempotency_key, validate_positive_amount,
-    validated_reason,
-};
-use crate::shop::credits::admin_store::GrantRequest;
+use crate::shop::credits::admin::{normalize_address, validate_positive_amount, validated_reason};
 use crate::shop::credits::errors::ApiError as CreditsError;
 
 /// The credits state behind the credits admin credential and the credits
@@ -63,52 +52,63 @@ fn opt_string(body: &Value, key: &str) -> Option<String> {
     str_field(body, key).filter(|s| !s.trim().is_empty())
 }
 
-/// `POST /admin/api/credits/grant` `{address, amount, reason?, idempotencyKey?}`; a
-/// `studioName` is refused (`refuse_studio_name`).
+/// The form confirms one operation. Only the authenticated session supplies its actor.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct ConsoleGrant {
+    address: String,
+    amount: String,
+    reason: String,
+    annotation: Option<String>,
+    operation_id: String,
+    confirmed: bool,
+}
+
 pub async fn credits_grant(
     session: AdminSession,
     State(state): State<SharedState>,
-    Json(body): Json<Value>,
+    body: Result<Json<ConsoleGrant>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    use crate::shop::credits::issuance::{Grant, Refusal, operation_id};
     let cs = match credits_gate(&state, "/admin/credits/grant").await {
         Ok(cs) => cs,
         Err(resp) => return resp,
     };
-    let actor = session.address().to_string();
-    let answer = async {
-        let address = normalize_address(&str_field(&body, "address").unwrap_or_default())?;
-        let amount = validate_positive_amount(&str_field(&body, "amount").unwrap_or_default())?;
-        let reason = validated_reason(&opt_string(&body, "reason"))?;
-        let idempotency_key = validate_idempotency_key(&opt_string(&body, "idempotencyKey"))?;
-        refuse_studio_name(body.get("studioName"))?;
-        let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key, "via": "console" });
-        let outcome = cs.credits
-            .admin_grant_credits(GrantRequest {
-                address: &address,
-                amount: &amount,
-                kind: "grant",
-                reason: reason.as_deref(),
-                actor: Some(&actor),
-                idempotency_key: idempotency_key.as_deref(),
-                detail: &detail,
-                studio_name: None,
+    let grant = async {
+        let Json(form) = body.map_err(|_| Refusal::Invalid)?;
+        if !form.confirmed || !form.amount.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Refusal::Invalid);
+        }
+        let recipient = normalize_address(&form.address).map_err(|_| Refusal::Invalid)?;
+        let receipt = cs
+            .console_grant(Grant {
+                operator: session.address(),
+                recipient: &recipient,
+                operation: operation_id(&form.operation_id)?,
+                credits: form.amount.parse().map_err(|_| Refusal::Invalid)?,
+                reason: &form.reason,
+                annotation: form.annotation.as_deref(),
             })
             .await?;
-        Ok::<_, CreditsError>(Json(json!({ "address": address, "applied": outcome.applied, "available": outcome.available, "replayed": outcome.replayed })))
+        Ok(Json(
+            json!({"address":recipient,"applied":receipt.credits.to_string(),
+            "creditId":receipt.credit_id, "replayed":receipt.replayed}),
+        ))
     }
-    .await
-    .into_response();
-    let target = str_field(&body, "address")
-        .unwrap_or_default()
-        .to_lowercase();
-    finish(
-        &state,
-        Call::new(&session, "credits", "credits.grant")
-            .target(target)
-            .detail(body),
-        answer,
-    )
-    .await
+    .await;
+    // Successful retries share the issuer's original audit. Never copy a
+    // rejected request's untrusted target or free text to the audit.
+    let answer = grant.into_response();
+    if !answer.status().is_success() {
+        use crate::shared::audit;
+        let entry = audit::Entry::new(session.address(), "credits", "credits.grant")
+            .detail(json!({"status": answer.status().as_u16()}))
+            .result("error");
+        if audit::record(&state.pool, &entry).await.is_err() {
+            tracing::warn!("could not audit a refused console grant");
+        }
+    }
+    super::console::envelope(answer).await
 }
 
 /// `POST /admin/api/credits/revoke` `{address, amount, reason?}`.

@@ -962,18 +962,21 @@ async fn nothing_to_add(
     Ok(missing_columns(conn, table, columns).await?.is_empty())
 }
 
-/// Runs `stmt`, a step statement other than an `UPDATE`, waiting at most
-/// [`EXCLUSIVE_LOCK_TIMEOUT`] for any lock it takes, then puts the
+/// Runs one statement with a bounded wait for each lock, then puts the
 /// transaction's own `lock_timeout` back for the statements after it. Not
 /// `SET LOCAL lock_timeout TO DEFAULT`: that is the value without any `SET` of
 /// the session's (the server's, the database's or the role's), so a session
 /// that set its own would lose it for the rest of the migration.
-async fn run_exclusive(conn: &mut sqlx::PgConnection, stmt: &str) -> sqlx::Result<()> {
+async fn run_with_lock_timeout(
+    conn: &mut sqlx::PgConnection,
+    stmt: &str,
+    timeout: &str,
+) -> sqlx::Result<()> {
     let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
         .fetch_one(&mut *conn)
         .await?;
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-        .bind(EXCLUSIVE_LOCK_TIMEOUT)
+        .bind(timeout)
         .execute(&mut *conn)
         .await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
@@ -1938,7 +1941,7 @@ async fn deadlock_timeout_ms(conn: &mut sqlx::PgConnection) -> sqlx::Result<u64>
 }
 
 /// Runs a step statement that was not skipped. Every one but an `UPDATE`
-/// runs with [`run_exclusive`]'s bound: a lock the up-front set holds in
+/// runs with [`run_with_lock_timeout`]'s bound: a lock the up-front set holds in
 /// its mode or a stronger one is granted at once, and so is one on a table
 /// the run created (a 0013/0016 prerequisite, invisible to other sessions),
 /// so the bound only fires on a lock the set missed, and then the statement
@@ -2009,7 +2012,7 @@ async fn run_step_statement(
             .execute(&mut *conn)
             .await?;
     } else {
-        run_exclusive(conn, stmt).await?;
+        run_with_lock_timeout(conn, stmt, EXCLUSIVE_LOCK_TIMEOUT).await?;
     }
     if strict {
         let missed: Vec<_> = uncovered_locks(conn, set, made)
@@ -2644,7 +2647,7 @@ async fn view_unchanged(
 /// savepoint, the sessions holding a conflicting lock on `relations`, and
 /// those waiting for one, are logged, the others go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt
 /// starts. The statements after it wait with the session's own `lock_timeout`
-/// again, as after [`run_exclusive`].
+/// again, as after [`run_with_lock_timeout`].
 async fn run_bounded(
     conn: &mut sqlx::PgConnection,
     object: &str,
@@ -2953,10 +2956,16 @@ async fn migrate_in_one(
     //    A view that was there before waits for the end, or for the first new
     //    object that reads it, and then goes with those listed before it: it
     //    can read a column they gain.
+    // Install this empty child last. Its parent lock lasts until commit.
+    let mut grant_receipts = None;
     let mut views: Vec<(&str, &str)> = Vec::new();
     for p in &plan {
         match &p.step {
             Step::Create { object, .. } => {
+                if matches!(object, Object::Relation(name) if name == "credits.grant_receipts") {
+                    grant_receipts = Some((object, &p.sql));
+                    continue;
+                }
                 if let Object::Index(name) = object
                     && concurrent.contains(&name.as_str())
                     && index_table(&p.sql).is_some_and(|t| !made.contains(&Object::Relation(t)))
@@ -2999,6 +3008,20 @@ async fn migrate_in_one(
         update_view(&mut tx, view, sql, &mut done).await?;
     }
 
+    if let Some((object, sql)) = grant_receipts
+        && !exists(&mut tx, object).await?
+    {
+        // Give the default deadlock check time to interrupt ordinary
+        // autovacuum. A single wait also bounds how long later writers
+        // can queue behind a migration blocked by a wraparound vacuum.
+        run_with_lock_timeout(
+            &mut tx,
+            "LOCK TABLE ONLY credits.ledger IN SHARE ROW EXCLUSIVE MODE",
+            "2500ms",
+        )
+        .await?;
+        create_missing(&mut tx, object, sql, &mut made, &mut done).await?;
+    }
     tx.commit().await?;
     if let Some(since) = done.exclusive_lock_since {
         let held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -4377,6 +4400,76 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn grant_receipts_bound_the_ledger_wait_and_skip_it_on_replay() {
+        let Some(db) = crate::scratch::OwnedDatabase::new(
+            "grant-receipt-lock",
+            crate::scratch::Schema::Full,
+            4,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        sqlx::query("DROP TABLE credits.grant_receipts")
+            .execute(pool)
+            .await
+            .unwrap();
+        let writer = || async {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("LOCK TABLE credits.ledger IN ROW EXCLUSIVE MODE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx
+        };
+        let holder = writer().await;
+        let upgrade = || {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL),
+            )
+        };
+        let Err(MigrateError::Sqlx(sqlx::Error::Database(e))) = upgrade().await.unwrap() else {
+            panic!("a busy ledger should refuse the upgrade");
+        };
+        assert_eq!(e.code().as_deref(), Some("55P03"));
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT to_regclass('credits.grant_receipts') IS NOT NULL"
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
+        holder.rollback().await.unwrap();
+
+        // A short-lived holder can finish within the same upgrade attempt.
+        let holder = writer().await;
+        let (created, ()) = tokio::join!(upgrade(), async {
+            lock_waiter(
+                pool,
+                "LOCK TABLE ONLY credits.ledger IN SHARE ROW EXCLUSIVE MODE%",
+            )
+            .await;
+            holder.rollback().await.unwrap();
+        });
+        created.unwrap().unwrap();
+        let holder = writer().await;
+        upgrade().await.unwrap().unwrap();
+        let links: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_constraint
+            WHERE conrelid='credits.grant_receipts'::regclass
+              AND confrelid='credits.ledger'::regclass AND convalidated",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(links, 1);
+        holder.rollback().await.unwrap();
     }
 
     #[test]

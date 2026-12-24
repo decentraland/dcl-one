@@ -118,7 +118,7 @@ const CREDITS_GRANT_NS: uuid::Uuid =
 
 /// The credits-server USD `ON_DEMAND_CREDITS_GRANTED` event as the old
 /// parser stored it, keyed on the grant's audit row.
-struct GrantNotice<'a> {
+pub(super) struct GrantNotice<'a> {
     pub address: crate::shared::identity::Address,
     pub audit_id: i64,
     pub amount: &'a str,
@@ -127,7 +127,7 @@ struct GrantNotice<'a> {
     pub shop_base_url: &'a str,
 }
 
-fn credits_granted_notification(
+pub(super) fn credits_granted_notification(
     notice: GrantNotice<'_>,
 ) -> crate::shared::notifications::NewNotification {
     let GrantNotice {

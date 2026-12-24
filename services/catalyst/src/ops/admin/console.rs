@@ -3,7 +3,8 @@
 //! service's admin route, done here as a call into the module that owns the
 //! route, in this process (the old `catalyrst-live`).
 //!
-//! Every call runs the same four steps:
+//! Successful grants use the issuer audit. Grant refusals and other
+//! calls run the following four steps.
 //!
 //! 1. [`AdminSession`](super::auth::AdminSession) (the SIWE cookie, same
 //!    origin, the live allowlist): no session, the old 403.

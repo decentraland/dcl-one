@@ -251,26 +251,6 @@ impl FromRequestParts<SharedState> for RequireAdmin {
     }
 }
 
-pub fn validate_idempotency_key(raw: &Option<String>) -> Result<Option<String>, ApiError> {
-    match raw {
-        None => Ok(None),
-        Some(k) => {
-            let t = k.trim();
-            if t.is_empty() {
-                Ok(None)
-            } else if t.len() > 200 {
-                Err(ApiError::bad_request("idempotencyKey too long (max 200)"))
-            } else if !t.chars().all(|c| c.is_ascii_graphic()) {
-                Err(ApiError::bad_request(
-                    "idempotencyKey must be printable ASCII",
-                ))
-            } else {
-                Ok(Some(t.to_string()))
-            }
-        }
-    }
-}
-
 pub fn normalize_address(raw: &str) -> Result<String, ApiError> {
     crate::shared::identity::Address::parse(raw)
         .map(|a| a.into_string())
@@ -316,22 +296,6 @@ pub fn validated_reason(reason: &Option<String>) -> Result<Option<String>, ApiEr
                 Ok(Some(t.to_string()))
             }
         }
-    }
-}
-
-/// An admin grant is Decentraland's: a studio's gift is granted by one of its
-/// operators out of its budget (`POST /operator/studios/{studioId}/grants`),
-/// which names the studio from its own row. A body that still names a
-/// studio is refused rather than granted without one.
-pub fn refuse_studio_name(value: Option<&Value>) -> Result<(), ApiError> {
-    match value {
-        // Blank is none, as every other optional field of these routes reads it.
-        None | Some(Value::Null) => Ok(()),
-        Some(Value::String(name)) if name.trim().is_empty() => Ok(()),
-        Some(_) => Err(ApiError::bad_request(
-            "\"studioName\" is not accepted: a studio's gift is granted by one of its operators, \
-             with POST /operator/studios/{studioId}/grants",
-        )),
     }
 }
 
@@ -395,21 +359,6 @@ mod tests {
             admin.audit_actor_description(),
             "token:CATALYRST_CREDITS_ADMIN_TOKEN"
         );
-    }
-
-    #[test]
-    fn an_admin_grant_names_no_studio() {
-        assert!(refuse_studio_name(None).is_ok());
-        assert!(refuse_studio_name(Some(&json!(null))).is_ok());
-        assert!(refuse_studio_name(Some(&json!(""))).is_ok());
-        assert!(refuse_studio_name(Some(&json!("   "))).is_ok());
-        for named in [json!("Acme"), json!(" Acme "), json!(3)] {
-            let refused = refuse_studio_name(Some(&named)).unwrap_err();
-            assert!(
-                refused.to_string().contains("/operator/studios/"),
-                "{refused}"
-            );
-        }
     }
 
     #[tokio::test]
@@ -479,19 +428,6 @@ mod tests {
         assert!(validate_positive_amount("-5").is_err());
         assert!(validate_positive_amount("1e9").is_err());
         assert!(validate_positive_amount("").is_err());
-    }
-
-    #[test]
-    fn validates_idempotency_key() {
-        assert_eq!(validate_idempotency_key(&None).unwrap(), None);
-        assert_eq!(validate_idempotency_key(&Some("  ".into())).unwrap(), None);
-        assert_eq!(
-            validate_idempotency_key(&Some(" grant-2026-001 ".into())).unwrap(),
-            Some("grant-2026-001".to_string())
-        );
-        assert!(validate_idempotency_key(&Some("x".repeat(201))).is_err());
-        assert!(validate_idempotency_key(&Some("bad key".into())).is_err());
-        assert!(validate_idempotency_key(&Some("bad\nkey".into())).is_err());
     }
 
     #[test]

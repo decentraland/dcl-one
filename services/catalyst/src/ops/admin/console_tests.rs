@@ -147,64 +147,34 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
     }
 }
 
-#[tokio::test]
-async fn console_grant_treats_the_key_as_opaque() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
-        return;
-    };
-    let state = crate::shop::credits::State::new(
-        pool.clone(),
-        Outbound::for_tests(),
-        crate::shop::credits::Settings {
-            writes_enabled: true,
-            admin_token: Some("credits-tok".into()),
-            ..crate::shop::credits::Settings::for_tests()
-        },
-        crate::shop::credits::Sources {
-            market: None,
-            price: None,
-        },
-        None,
-    );
-    let (app, actor, cookie) = console(
-        &pool,
-        true,
-        Domains {
-            credits: Some(Arc::new(state)),
-            ..Default::default()
-        },
+async fn grant_database() -> Option<PgPool> {
+    let pool = crate::db::scratch::isolated_pool(4).await?;
+    sqlx::raw_sql(
+        "INSERT INTO credits.grant_days(utc_day,opening_cents,spent_cents,provenance)
+          VALUES ((now() AT TIME ZONE 'utc')::date,0,0,'fixture');
+          INSERT INTO credits.grant_policy(enabled,limit_cents,opening_day,current_day)
+          SELECT true,50,utc_day,utc_day FROM credits.grant_days",
     )
-    .await;
-    let user = random_address();
-    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let request =
-        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")});
-    for replayed in [false, true] {
-        let (status, body) = post(&app, &cookie, "/admin/api/credits/grant", request.clone()).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["body"]["replayed"], replayed);
-    }
-    let linked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
-         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
-    )
-    .bind(&user)
-    .bind(&actor)
-    .fetch_one(&pool)
+    .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(linked, 1);
-    cleanup(&pool, &actor).await;
+    Some(pool)
+}
+
+fn grant_request(user: &str) -> Value {
+    json!({"address":user, "amount":"5", "reason":"console test", "confirmed":true, "operationId":uuid::Uuid::new_v4()})
 }
 
 #[tokio::test]
 async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = grant_database().await else {
         return;
     };
-    let credits = |writes: bool| {
+    let credits = |writes: bool, admins: Vec<String>, limit: Option<i64>| {
         let settings = crate::shop::credits::Settings {
             writes_enabled: writes,
+            write_admin_addresses: admins,
+            daily_granter_limit_cents: limit,
             admin_token: Some("credits-tok".into()),
             ..crate::shop::credits::Settings::for_tests()
         };
@@ -278,7 +248,7 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         &pool,
         false,
         Domains {
-            credits: Some(credits(false)),
+            credits: Some(credits(false, vec![], None)),
             ..Default::default()
         },
     )
@@ -293,30 +263,92 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     assert_refused(status, &body, "OPS_WRITES_ENABLED");
     assert!(console_rows(&pool, &actor).await.is_empty());
 
-    let (app, actor, cookie) = console(
-        &pool,
-        true,
-        Domains {
-            credits: Some(credits(true)),
-            ..Default::default()
-        },
-    )
-    .await;
-    let (status, body) = post(
-        &app,
-        &cookie,
-        "/admin/api/credits/grant",
-        json!({ "address": user, "amount": "5", "reason": "console test" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
+    let path = "/admin/api/credits/grant";
+    let request = grant_request(&user);
+    let signer = PrivateKeySigner::random();
+    let actor = wallet(&signer);
+    let with_credits = |admins, limit| Domains {
+        credits: Some(credits(true, admins, limit)),
+        ..Default::default()
+    };
+    for (admins, limit, expected) in [
+        (vec![], Some(50), StatusCode::FORBIDDEN),
+        (vec![random_address()], Some(50), StatusCode::FORBIDDEN),
+        (vec![actor.clone()], None, StatusCode::SERVICE_UNAVAILABLE),
         (
-            body["body"]["address"].as_str(),
-            body["body"]["applied"].as_str()
+            vec![actor.clone()],
+            Some(51),
+            StatusCode::SERVICE_UNAVAILABLE,
         ),
-        (Some(user.as_str()), Some("5")),
-        "{body}"
+    ] {
+        let api = self::app(pool.clone(), true, with_credits(admins, limit), &actor).await;
+        let cookie = session_cookie(&api, &signer).await;
+        assert_eq!(post(&api, &cookie, path, request.clone()).await.0, expected);
+    }
+    let refused = audit_rows(&pool, &actor).await;
+    assert_eq!(refused.len(), 4);
+    assert!(
+        refused
+            .iter()
+            .all(|r| r.action == "credits.grant" && r.result == "error" && r.target.is_none())
+    );
+    let app = self::app(
+        pool.clone(),
+        true,
+        with_credits(vec![actor.clone()], Some(50)),
+        &actor,
+    )
+    .await;
+    let cookie = session_cookie(&app, &signer).await;
+    for (field, value) in [
+        ("confirmed", json!(false)),
+        ("actor", json!(&actor)),
+        ("idempotencyKey", json!("other")),
+        ("operationId", json!("bad")),
+        ("amount", json!("1.5")),
+        ("studioName", json!("other")),
+    ] {
+        let mut bad = request.clone();
+        bad[field] = value;
+        assert_eq!(
+            post(&app, &cookie, path, bad).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        post(&app, &cookie, path, grant_request(&actor)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(&app, "", path, request.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _, _) = send(
+        &app,
+        "POST",
+        path,
+        &[
+            ("cookie", &cookie),
+            ("origin", "https://other.invalid"),
+            ("host", "example.org"),
+        ],
+        Some(request.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let mut id = None;
+    for replayed in [false, true] {
+        let (status, body) = post(&app, &cookie, path, request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["applied"], "5");
+        assert_eq!(body["body"]["address"], user);
+        assert_eq!(body["body"]["replayed"], replayed);
+        let receipt = body["body"]["creditId"].as_str().unwrap().to_owned();
+        assert_eq!(id.get_or_insert(receipt.clone()), &receipt);
+    }
+    assert_eq!(
+        post(&app, &cookie, path, grant_request(&user)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
     );
     let (status, body) = post(
         &app,
@@ -344,6 +376,33 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     );
 
     let rows = console_rows(&pool, &actor).await;
+    let refused: Vec<_> = rows.iter().filter(|r| r.1 == "credits.grant").collect();
+    // Four configuration refusals, six malformed submissions, self and budget.
+    assert_eq!(refused.len(), 12);
+    assert!(refused.iter().all(|r| r.2.is_none() && r.3 == "error"));
+    let details: Vec<Value> = sqlx::query_scalar(
+        "SELECT detail FROM ops.admin_audit
+        WHERE actor=$1 AND action='credits.grant'",
+    )
+    .bind(&actor)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(details.len(), 12);
+    assert!(details.iter().all(|v| {
+        v.as_object()
+            .is_some_and(|o| o.len() == 1 && o["status"].is_number())
+    }));
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.1 == "grant" && r.3 == "ok")
+            .count(),
+        1
+    );
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|r| r.1 != "credits.grant")
+        .collect();
     let console_only: Vec<_> = rows
         .iter()
         .filter(|r| r.1.starts_with("credits."))
@@ -351,11 +410,7 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         .collect();
     assert_eq!(
         console_only,
-        vec![
-            ("credits.revoke", "error"),
-            ("credits.user.block", "ok"),
-            ("credits.grant", "ok")
-        ]
+        vec![("credits.revoke", "error"), ("credits.user.block", "ok")]
     );
     assert!(
         rows.iter()
@@ -370,8 +425,8 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(
-        linked >= 1,
+    assert_eq!(
+        linked, 1,
         "the grant's ledger row links an audit row naming the console wallet"
     );
     cleanup(&pool, &actor).await;

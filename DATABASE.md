@@ -7408,15 +7408,89 @@ A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
-## Credits grant keys and purchase history
+## On-demand Credits workload
 
-The operator console records a grant under the session wallet. The bearer
-admin routes can revoke Credits, block claims and manage wallet flags.
-They cannot issue discretionary grants. The console uses the supplied
-idempotency key after trimming, with no case folding or payment lookup.
-The unique grant key serializes retries. A matching wallet and amount
-return the original result without another balance change, ledger entry
-or audit row. A different wallet or amount conflicts.
+An operator submits one confirmed grant at a time, including each row of
+a batch. A lost response can bring the same operation to another replica.
+All enabled entry points on one database share one UTC allowance for
+positive USD grant principal. A reversal does not release room. Purchases,
+studio grants, scene rewards and earned Credits have separate accounting.
+
+Use a short READ COMMITTED transaction on the primary. Serialize the
+operation ID first, then lock the singleton issuer policy. After waiting,
+check issuer readiness and authorization. The console uses the locked
+issuer policy independently of the remote USD feature flag.
+Use one UTC instant for the decision, paid ledger movement and receipt.
+A matching authorized retry reads the original receipt before checking
+remaining room. Changing the actor, recipient, service, operation or
+request bytes invalidates reuse. For a new operation a multi-account flag
+visible at the decision refuses issuance. Later flags affect future
+decisions. A claim block alone leaves this check unchanged.
+
+Read the policy, day, operation and recipient by key.
+Charge integer USD cents with one guarded update against the stored
+ceiling. Allow an exact fit. Lock the wallet only after admission. The
+paid balance, grant ledger movement, operator audit, player notification,
+spend and complete receipt commit together. Preserve enrollment, earned
+balance and existing wallet restrictions. Keep network calls outside
+the transaction. Readers of grant history keep the ledger identifier.
+
+Keep the receipt for the lifetime of the ledger and restore both together.
+One successful grant adds a receipt, a ledger row, an audit row and a
+notification intent. Retries add none. Keep one daily counter per active
+UTC day, with the opening amount and its source. Refuse missing policy,
+missing opening evidence or movement to an earlier day. An audited
+handover establishes the initial day and opening amount, including prior
+spending above the limit. Subsequent days start at zero under the same
+policy lock. Never reset a day or infer its spend from the wallet balance.
+
+The primary keys on `credits.grant_policy`, `credits.grant_days` and
+`credits.grant_receipts` serve the admission checks. The receipt also
+enforces one credit ID, ledger entry and audit link per decision. The
+console requires a confirmed UUIDv4 and a session wallet with both
+console write access and Credits write administrator membership.
+Bearer routes have no discretionary issuance authority.
+
+Install the schema before switching writers. On an existing database the
+object pass creates the empty receipt table last, after view replacements.
+Acquire SHARE ROW EXCLUSIVE on `credits.ledger` once with a local 2.5 s
+lock timeout, then restore the session's previous timeout. This allows
+PostgreSQL's default one-second deadlock check to signal a conflicting
+ordinary autovacuum. A writer, a wraparound vacuum or a longer deadlock
+timeout can exhaust the wait. SQLSTATE 55P03 rolls back the migration.
+Retry the whole migration after the conflict clears. A later writer may
+queue during that wait and the remaining DDL and commit. An existing
+receipt table needs no such lock. The foreign key has no historical
+receipts to validate. Numbered steps run before new tables and commit
+with the object pass, so splitting validation across steps would keep
+the parent lock until the same commit.
+
+A successful grant has one transactional audit. A rejected console
+attempt after service admission uses a separate best-effort audit with
+the session actor and status only. Keep the reason, recipient and body
+out of rejection telemetry.
+
+An absent policy refuses all new
+grants. Before enabling the issuer, stop other writers, reconcile the
+UTC opening spend and insert its day and policy in one audited transaction.
+Take the initial limit from `DAILY_GRANTER_LIMIT_CENTS` in the approved
+environment. Require empty policy, day and receipt tables under lock.
+Use plain inserts so a retry cannot replace the opening. Each replica
+requires a positive integer limit equal to the locked policy, including
+on retries. Missing, invalid or mismatched configuration refuses grants.
+Startup never creates a policy. Verify both `ADMIN_ADDRESSES` and
+`CREDITS_WRITE_ADMIN_ADDRESSES` before switching the console.
+A QA deployment needs its own authorized opening and finite ceiling.
+Policy changes must record the approving actor, source and previous and
+new values in `ops.admin_audit` under the same policy lock. Preserve
+opening evidence and previous receipts during rollback.
+
+The release owner approves a pause. An authorized database operator
+disables the singleton policy and records the action in `ops.admin_audit`
+in one transaction on the primary. A grant already holding the lock
+can finish first. After commit, every replica refuses both new grants
+and retries until an audited resume. No deployment is required.
+Record evidence that clients display and spend USD Credits before opening.
 
 Keep historical purchases, their wallet balances, ledger entries, audit
 links and idempotency records, including records for payments in MANA.
@@ -14187,6 +14261,15 @@ table is missing. A conflicting writer aborts the migration with SQLSTATE
 writer commits. Avoid a tight retry loop under sustained write load.
 Once acquired, the lock can briefly queue new purchases while the final
 relay tables and their initial indexes are created and the transaction commits.
+
+Before upgrading a serving database that lacks `credits.grant_receipts`,
+verify that both `economy.relay_requests` and `economy.relay_recovery`
+already exist. If either is missing, install the relay schema in a separate
+committed upgrade first or drain purchases for the combined upgrade.
+Creating a relay table holds the reservation log lock during the subsequent
+ledger lock wait of up to 2.5 seconds and through commit or rollback.
+Each retry can queue purchases again. Existing relay tables require
+no such parent lock.
 
 On existing tables, the migration checks `transactions_user_created_idx`,
 `transactions_free_created_idx`, `relay_recovery_due_idx`,
