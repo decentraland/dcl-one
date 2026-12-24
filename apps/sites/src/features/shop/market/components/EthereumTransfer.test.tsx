@@ -487,6 +487,38 @@ describe("an email account's transfer on Ethereum", () => {
           expect(did.refresh).not.toHaveBeenCalled();
         });
 
+        it("should say that it waits for another send, with its link, once it is read again behind one", async () => {
+          show({ review: null, send: FEE_MOVED });
+          let release!: () => void;
+          estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+          const dialog = open({ category: "estate" });
+          await toReview();
+          release();
+          await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+          // Read again behind another token's transfer: the store keeps the held fee as its send.
+          show({ review: null, send: FEE_MOVED, funds: { mana: { needed: 0n, balance: null }, eth: null }, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false } });
+          dialog.rerender();
+          expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
+          expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+          expect(screen.queryByTestId("shop-transfer-confirm")).toBeNull();
+        });
+
+        it("should offer one Try again, which reads the parcels again, when they couldn't be read", async () => {
+          show({ review: null, send: FEE_MOVED, funds: { mana: { needed: 0n, balance: null }, eth: null } });
+          let reads = 0;
+          estateHook.fingerprint = async () => {
+            reads++;
+            return undefined;
+          };
+          open({ category: "estate" });
+          const review = await toReview();
+          expect(await within(review).findByTestId("shop-transfer-estate")).toHaveTextContent("We couldn't read this Estate's parcels.");
+          expect(within(review).getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+          fireEvent.click(within(review).getByRole("button", { name: "Try again" }));
+          await waitFor(() => expect(reads).toBe(2));
+          expect(did.refresh).not.toHaveBeenCalled();
+        });
+
         it("should show a new fee of this opening as it is", async () => {
           show();
           const dialog = open({ category: "estate" });

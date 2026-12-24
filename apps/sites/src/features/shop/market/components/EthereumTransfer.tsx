@@ -159,8 +159,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         </TokenDoneBody>
       </DialogShell>
     );
-  // Nothing of this try went: a step that did (a NAME's record) is the failed screen's, with what it leaves.
-  const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
+  // Nothing of this try went: a step that did (a NAME's record) is the failed screen's, with what it leaves. An Estate's
+  // held fee is nothing sent too: its screen isn't shown, and a wait for another send says so instead.
+  const nothingSent = view.send === null || feeHeld || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
   // The block holds a try whose fee moved before its first step went too, as it holds the review.
   const nothingWent = nothingSent || (view.send?.kind === "fee-moved" && view.send.steps.every((step) => step.state === "waiting"));
   if (block && nothingWent && !view.mustStayOpen)
@@ -269,7 +270,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
             {estateWhy}
           </DialogWarning>
         ) : null}
-        {fundsReady ? null : (
+        {/* Not for an Estate whose parcels aren't read yet: there is no fee to check until its transfer can be reviewed. */}
+        {fundsReady || (isEstate && !fingerprint) ? null : (
           <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
         )}
         {/* Short of ETH, its row says the fee already. */}
