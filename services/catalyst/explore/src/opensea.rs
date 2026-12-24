@@ -921,7 +921,8 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
     let started = Instant::now();
     // A leg that ran out of time took at least the shortest timeout.
     let ran_long = || started.elapsed() >= IPFS_TIMEOUT;
-    let mut unsure = false;
+    // Whether the legs may still have the token, and whether they had their time.
+    let (mut unsure, mut tried) = (own_failed, false);
     if !own_failed {
         let until = match state.settings.opensea.fallback {
             Some(_) => deadline - FALLBACK_SHARE,
@@ -929,8 +930,8 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
         };
         match timeout_at(until, remote(state, req)).await {
             Ok(Some(r)) => return Outside::Found(r.document, r.source),
-            Ok(None) => unsure = ran_long(),
-            Err(_) => unsure = true,
+            Ok(None) => (unsure, tried) = (ran_long(), true),
+            Err(_) => (unsure, tried) = (true, ran_long()),
         }
     }
     match timeout_at(deadline, fallback(state, req)).await {
@@ -941,7 +942,7 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
                 Err(_) => Bytes::from(json!({ "errors": ["NFT not found"] }).to_string()),
             })
         }
-        _ if ran_long() => Outside::Slow,
+        _ if tried && ran_long() => Outside::Slow,
         Ok(FallbackOutcome::Failed(status)) => {
             Outside::Failed(errors(status, "the OpenSea fallback failed"))
         }

@@ -1682,6 +1682,47 @@ async fn opensea_answers_while_the_database_does_not() {
     );
 }
 
+/// While the node can't read its own data, nothing outside says that a token
+/// does not exist, nor that it is slow: it is resolved once the data is back.
+#[tokio::test]
+async fn opensea_resolves_a_token_once_its_own_data_is_read_again() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.fallback_gate.lock() = Some(gate.clone());
+    let missing = (404, json!({"errors": ["not found upstream"]}));
+    stub.fallback.lock().insert("2".into(), missing);
+    for id in ["1", "2"] {
+        stub.token_uris.lock().insert(
+            opensea::id_hex(id).unwrap(),
+            format!("http://{addr}/meta/{id}.json"),
+        );
+        stub.metadata
+            .lock()
+            .insert(format!("{id}.json"), json!({"name": id}));
+    }
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let ask = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/matic/contract/{CONTRACT}/nfts/{id}");
+        call(&app, &path, &[]).await.0.as_u16()
+    };
+    let run = async |sql: &'static str| {
+        sqlx::query(sql).execute(&db.pool).await.unwrap();
+    };
+    run("ALTER TABLE shop.items RENAME TO items_away").await;
+    let unread = tokio::join!(ask("1"), ask("2"));
+    run("ALTER TABLE shop.items_away RENAME TO items").await;
+    let read = tokio::join!(ask("1"), ask("2"));
+    gate.close();
+    db.teardown().await;
+    assert_eq!((unread, read), ((503, 503), (200, 200)));
+}
+
 /// A token nobody has is asked for once: a request that waited for the first
 /// one takes its answer.
 #[tokio::test]
