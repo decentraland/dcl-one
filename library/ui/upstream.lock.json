@@ -4805,7 +4805,7 @@
         }
       },
       "modal-glow.module.css": {
-        "sha256": "2db8747b0fbc11fe6a99d21bfec870a211d4f9e8dece8d3ee81aea14adef9f1d",
+        "sha256": "e7f1291a18206118766306aa33df3530e55bb6a1453eb11b8f3934c3acd27201",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"

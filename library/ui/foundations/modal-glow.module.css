@@ -2,7 +2,8 @@
 
 /* Figma's "Modal Glow": the mythic pink off the top-right corner and under the bottom edge, sized to the box.
  * Compose this class and layer the variable over the surface's own colour. It is a class, not a :root token, so the
- * glow comes with the component in hosts that load only the generated token sheets. */
+ * glow comes with the component in hosts that load only the generated token sheets.
+ * ProfileOwnerActions.tsx derives a contrast colour from the lower glow: update it with these values. */
 @layer dcl.foundations {
   .modalGlow {
     --dcl-gradient-modal-glow:
