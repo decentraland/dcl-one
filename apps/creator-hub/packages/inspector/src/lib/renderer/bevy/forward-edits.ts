@@ -5,8 +5,9 @@ import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import type { EngineWindow } from './console';
 import { consoleCommand } from './console';
 import type { BevySceneContext } from './BevySceneContext';
-import { isStaged, lowerStage, PARKED } from '../../sdk/stage';
+import { isStaged, PARKED } from '../../sdk/stage';
 import type { EngineSceneState, EngineTransform } from './engine-scene-state';
+import { lowerStage } from './lower-stage';
 import {
   SCENE_LIGHTING_COMPONENTS,
   emptyEngineSceneState,

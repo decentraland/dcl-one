@@ -1,10 +1,10 @@
 import type { Emitter } from '../../utils/emitter';
 import type { Entity, TransformType } from '@dcl/ecs';
 
-import { lowerStage } from '../../sdk/stage';
 import type { RendererEvents } from '../types';
 import type { EngineWindow } from './console';
 import { consoleCommand } from './console';
+import { lowerStage } from './lower-stage';
 
 /**
  * Live gizmo-drag preview for the Bevy renderer.
