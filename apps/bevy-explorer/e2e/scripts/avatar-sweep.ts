@@ -31,9 +31,9 @@ import { parseArgs } from 'node:util'
 import { chromeArgs } from '../driver/chrome.ts'
 import { DEFAULT_WEB_APP } from '../driver/paths.ts'
 import { serveWebApp, type StaticServer } from '../driver/serve.ts'
+import { DEFAULT_POSITION, DEFAULT_REALM } from '../driver/target.ts'
 import { webDriverModule } from '../driver/web.ts'
 
-const DEFAULT_REALM = 'https://worlds-content-server.decentraland.zone/world/genesispng.dcl.eth'
 const SAMPLE_MS = 250
 const POLL_MS = 500
 const READY_TIMEOUT_MS = 180_000
@@ -59,7 +59,7 @@ const { values } = parseArgs({
     settle: { type: 'string', default: '3' },
     'load-timeout': { type: 'string', default: '180' },
     realm: { type: 'string', default: DEFAULT_REALM },
-    position: { type: 'string', default: '0,0' },
+    position: { type: 'string', default: DEFAULT_POSITION },
     'web-app': { type: 'string', default: process.env.DCL_E2E_WEB_APP || DEFAULT_WEB_APP },
     port: { type: 'string', default: '0' },
     profile: { type: 'string' },
