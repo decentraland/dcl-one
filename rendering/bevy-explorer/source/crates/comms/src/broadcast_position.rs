@@ -226,8 +226,8 @@ impl PositionSender {
         {
             last_anim.landing_until = f64::INFINITY;
         }
-        // A fall held again, as where a bump broke a slide off a steep face, has not landed.
-        if fall_held {
+        // A fall taken up again, as where a bump broke a slide off a steep face, has not landed.
+        if motion.may_land_hard() {
             last_anim.landing_until = 0.0;
         }
         last_anim.fall_held = fall_held;
@@ -838,23 +838,22 @@ pub(crate) mod tests {
         }
     }
 
-    /// A bump breaks the contact with a steep face for a few frames, and the slide goes on: the
-    /// landing begun in between is over, so no state is sent on the ground and sliding.
+    /// A bump breaks the contact with a steep face for a few frames, and the slide goes on, near
+    /// the ground or a little above it: the landing begun in between is over, so no state is sent
+    /// on the ground and sliding.
     #[test]
     fn a_slide_taken_up_again_ends_the_landing() {
-        for bump in 1..6 {
-            let sent = sent_over(60, "bafyscene", |frame| {
-                let clip = if (0..bump).contains(&frame) {
-                    "Jump_Fall_Loop"
-                } else {
-                    "Slide"
-                };
-                (0.17, -5.0, clip)
+        for (bump, height) in (1..6).flat_map(|bump| [(bump, 0.17), (bump, 0.25)]) {
+            let case = format!("{bump} frames, {height} m");
+            let sent = sent_over(60, "bafyscene", |frame| match frame {
+                ..0 => (0.17, -5.0, "Slide"),
+                _ if frame < bump => (0.17, -5.0, "Jump_Fall_Loop"),
+                _ => (height, -5.0, "Slide"),
             });
             let after: Vec<_> = sent.iter().filter(|(frame, _)| *frame >= bump).collect();
-            assert!(!after.is_empty(), "{bump}");
+            assert!(!after.is_empty(), "{case}");
             for (frame, sliding) in after {
-                assert!(!sliding.is_grounded, "{bump} at {frame}: {sliding:?}");
+                assert!(!sliding.is_grounded, "{case} at {frame}: {sliding:?}");
             }
         }
     }

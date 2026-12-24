@@ -2080,8 +2080,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   movement carries the slide blend and the long-fall, long-jump and stunned flags unity-explorer
   sends (`comms/src/movement_animation.rs`). A player who sends them without a clip is drawn in
   the long fall, slide and hard landing clips of the observer's own movement scene
-  (`avatar/src/animate/remote_stance.rs`), or in the engine's jump clip when no movement scene has
-  them. A player who sends a clip is drawn from the clip alone. Differences and limits:
+  (`avatar/src/animate/remote_stance.rs`), or in the engine's own clip when no movement scene has
+  them: the jump's, or that of the air jump the fall follows. A player who sends a clip is drawn
+  from the clip alone. Differences and limits:
   - The slide and the stun are read from the name of the clip the movement scene plays
     (`ClipMotion`), so a scene that moves the player with its own clips sends neither. A phase
     published by the movement scene (#2378) would replace that reading and leave the wire and

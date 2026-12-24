@@ -9,7 +9,7 @@ use common::{
 };
 use comms::global_crdt::scene_anim_urn;
 
-use super::{ActiveEmote, ActiveEmoteSource, EmotePlayback};
+use super::{ActiveEmote, ActiveEmoteSource, EmotePlayback, URN_GLIDE};
 use crate::remote_timeline::legacy_animation::Stance;
 
 /// The transition into each clip, seconds, as the movement scene plays it (`character-animator.ts`,
@@ -19,6 +19,8 @@ use crate::remote_timeline::legacy_animation::Stance;
 const LONG_FALL_TRANSITION: f32 = 0.2245;
 const SLIDE_TRANSITION: f32 = 1.0 / 7.0;
 const HARD_LANDING_TRANSITION: f32 = 0.0585;
+/// Out of the opening glider, the other fall a hard landing ends.
+const GLIDE_HARD_LANDING_TRANSITION: f32 = 0.1;
 const HARD_LANDING_LOOP_TRANSITION: f32 = 0.15;
 
 /// The movement scene's clips for the stances, on the scene's own entity. While no scene has them,
@@ -97,7 +99,11 @@ impl MovementSceneClips {
             Stance::Stunned => (
                 &self.hard_landing_enter,
                 false,
-                HARD_LANDING_TRANSITION,
+                if active.urn == *URN_GLIDE {
+                    GLIDE_HARD_LANDING_TRANSITION
+                } else {
+                    HARD_LANDING_TRANSITION
+                },
                 MoveKind::Idle,
             ),
         };
@@ -296,6 +302,31 @@ mod tests {
             app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = Some(stance);
             step(&mut app);
             assert_eq!(active(&app, avatar).transition_seconds, seconds);
+        }
+    }
+
+    #[test]
+    fn a_hard_landing_blends_in_from_a_fall_and_from_the_glide_as_in_the_movement_scene() {
+        for (fall, seconds) in [
+            (Some(Stance::LongFall), 0.0585),
+            (Some(Stance::Slide), 0.0585),
+            (None, 0.1),
+        ] {
+            let (mut app, avatar) = falling_app(Some(clips()));
+            if fall.is_none() {
+                app.world_mut()
+                    .get_mut::<AvatarDynamicState>(avatar)
+                    .unwrap()
+                    .move_kind = MoveKind::Glide;
+            }
+            app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = fall;
+            step(&mut app);
+            assert_eq!(fall.is_none(), active(&app, avatar).urn == *URN_GLIDE);
+            app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = Some(Stance::Stunned);
+            step(&mut app);
+            let shown = active(&app, avatar);
+            assert_eq!(shown.urn, clips().hard_landing_enter, "{fall:?}");
+            assert_eq!(shown.transition_seconds, seconds, "{fall:?}");
         }
     }
 
