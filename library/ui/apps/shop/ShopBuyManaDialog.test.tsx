@@ -38,7 +38,7 @@ const status = (over: Partial<Extract<ShopBuyManaStep, { kind: 'status' }>> = {}
 const illustration = () => screen.getByRole('dialog').querySelector('img')?.getAttribute('src')
 
 describe('ShopBuyManaDialog', () => {
-  // "View transaction details" and "Continue shopping" don't fit side by side on a phone.
+  // "View transaction details" and "Continue exploring" don't fit side by side on a phone.
   it.each([
     { ends: 'on its way', over: {}, pair: ['View transaction details', 'Continue exploring'] },
     { ends: 'complete', over: { outcome: 'completed', onViewBalance: vi.fn() }, pair: ['View balance', 'Continue shopping'] },
@@ -47,6 +47,16 @@ describe('ShopBuyManaDialog', () => {
     expect(actionsAt(false, status(over))).toEqual(pair)
     cleanup()
     expect(actionsAt(true, status(over))).toEqual([...pair].reverse())
+  })
+
+  it.each([
+    ['with its balance to see', { onViewBalance: vi.fn() }],
+    ['with no balance to see', {}]
+  ])('should keep the focus on the main action when the order completes, %s', (_what, over) => {
+    const { rerender } = render(<ShopBuyManaDialog step={status()} onClose={() => undefined} />)
+    screen.getByRole('button', { name: 'Continue exploring' }).focus()
+    rerender(<ShopBuyManaDialog step={status({ outcome: 'completed', ...over })} onClose={() => undefined} />)
+    expect(screen.getByRole('button', { name: 'Continue shopping' })).toHaveFocus()
   })
 
   describe('when it introduces buying MANA (buy-mana/introduction)', () => {

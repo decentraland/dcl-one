@@ -233,7 +233,10 @@ function statusBody(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency
   )
 }
 
-/** The dialog's one button, or its two, which stack on a phone: "View transaction details" doesn't fit beside another. */
+/**
+ * The dialog's one button, or its two, which stack on a phone: "View transaction details" doesn't fit beside another.
+ * The main one keeps its key and its place when an order on its way completes, and so the keyboard focus.
+ */
 function statusActions(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency: TransakCurrency, onClose: () => void) {
   const pair = (secondary: ReactNode, main: ReactNode) => ({ actions: [secondary, main], actionsLayout: 'stack-on-phone' }) as const
   if (step.outcome === 'pending') {
@@ -247,25 +250,25 @@ function statusActions(step: Extract<ShopBuyManaStep, { kind: 'status' }>, curre
           View transaction details
         </Button>
       ),
-      <Button key="back" size="lg" onClick={onClose}>
+      <Button key="main" size="lg" onClick={onClose}>
         {COPY[currency].back}
       </Button>
     )
   }
   if (step.outcome === 'completed') {
     const done = (
-      <Button key="done" size="lg" onClick={onClose}>
+      <Button key="main" size="lg" onClick={onClose}>
         {COPY[currency].done}
       </Button>
     )
-    return step.onViewBalance
-      ? pair(
-          <Button key="balance" size="lg" variant="secondary" onClick={step.onViewBalance}>
-            View balance
-          </Button>,
-          done
-        )
-      : { actions: done }
+    return pair(
+      step.onViewBalance ? (
+        <Button key="balance" size="lg" variant="secondary" onClick={step.onViewBalance}>
+          View balance
+        </Button>
+      ) : null,
+      done
+    )
   }
   // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
   return step.onRetry
