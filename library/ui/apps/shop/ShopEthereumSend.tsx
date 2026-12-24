@@ -329,7 +329,7 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'bidder-short': "The buyer can't pay this offer right now",
   reported: 'This item was reported as stolen',
   'already-rented': "You're already renting this LAND",
-  'too-large': 'This Estate has too many parcels to rent from here'
+  'too-large': 'This Estate has too many parcels to rent with this account'
 }
 
 /** A rent's refusals, whole sentences, in the rent page's words where it has them; then what was or wasn't sent (`RENT_UNSENT`). */
@@ -339,7 +339,7 @@ const FOR_RENT: Partial<Record<ShopEthereumRefusal, string>> = {
   'already-rented': "You're already renting this LAND.",
   'estate-empty': 'This Estate has no parcels, so there is no land to rent.',
   'estate-changed': "This Estate's parcels changed since you reviewed it.",
-  'too-large': 'This Estate has too many parcels to rent from here.'
+  'too-large': 'This Estate has too many parcels to rent with this account.'
 }
 
 /** `charged`: the MANA authorization went through, and stays for the next try. */

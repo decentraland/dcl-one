@@ -237,7 +237,7 @@ describe("an email account's rent on Ethereum", () => {
     });
 
     it.each([
-      [{ contract: true, onPolygon: false }, "shop-rent-operator-contract", "This address is a contract. It can deploy scenes to this LAND only if it can sign them."],
+      [{ contract: true, onPolygon: false }, "shop-rent-operator-contract", "This address is a contract, and some contracts can't deploy scenes. Make sure this one can before you rent."],
       [{ contract: false, onPolygon: true }, "shop-rent-operator-other-chain", "This address is a contract on Polygon, but not on Ethereum. It may not be able to deploy scenes to this LAND."],
       [{ contract: false, onPolygon: null }, "shop-rent-operator-other-chain-unread", "We couldn't check whether this address is a contract on Polygon. If it is, it may not be able to deploy scenes to this LAND."],
     ])("should warn in the review of what was read at the operator's address (%o), and still let it rent", async (read, testId, text) => {

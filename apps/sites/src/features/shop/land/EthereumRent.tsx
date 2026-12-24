@@ -145,7 +145,7 @@ function RentOperatorRead({ read, chainId }: { read: { operator: string; contrac
       <AddressCard label="Operator" address={read.operator} testId="shop-rent-operator-address" />
       {read.contract ? (
         <DialogWarning testId="shop-rent-operator-contract" alert>
-          This address is a contract. It can deploy scenes to this LAND only if it can sign them.
+          This address is a contract, and some contracts can&apos;t deploy scenes. Make sure this one can before you rent.
         </DialogWarning>
       ) : read.onPolygon ? (
         <DialogWarning testId="shop-rent-operator-other-chain" alert>

@@ -703,7 +703,7 @@ describe('ShopEthereumSend for a rent', () => {
     ['already-rented', "You're already renting this LAND."],
     ['estate-empty', 'This Estate has no parcels, so there is no land to rent.'],
     ['estate-changed', "This Estate's parcels changed since you reviewed it."],
-    ['too-large', 'This Estate has too many parcels to rent from here.']
+    ['too-large', 'This Estate has too many parcels to rent with this account.']
   ] as const)("should say in a rent's words why it stopped (%s), and that the rental wasn't sent", (cause, text) => {
     failed(cause, false)
     expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent.`)
