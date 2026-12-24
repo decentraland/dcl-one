@@ -1137,13 +1137,14 @@ impl Scenario {
     /// motion a frame after the scene asked for it with the clip. A walk that stops then sends its
     /// Idle clip on its last moving frame, at the velocity it had, and rests with the next send of
     /// the pace. Out of standing the scene still names Idle on that frame, but over the start's own
-    /// blend, so a start sends twice, a frame apart; the clips that follow end with that blend. In
-    /// the air, where the scene leaves a clip only as the player lands, and for the one-shots it
-    /// plays off the locomotion, the clip stays on its frame.
+    /// blend, so a start sends twice, a frame apart; the clips that follow end with that blend. The
+    /// clip of a fall, which the scene leaves only as the player lands, and the one-shots it plays
+    /// off the locomotion stay on their frames.
     fn clip_ahead(&self, frame: &mut SourceFrame, i: usize) {
         let last = self.frames.len() - 1;
         let next = &self.frames[(i + 1).min(last)];
-        let strides = |frame: &SourceFrame| frame.grounded && frame.motion == ClipMotion::None;
+        let strides =
+            |frame: &SourceFrame| frame.clip != Clip::Air && frame.motion == ClipMotion::None;
         let idle = |frame: &SourceFrame| frame.scene_clip.is_some_and(|(_, idle)| idle);
         if !strides(frame) || !strides(next) {
             return;
@@ -1158,7 +1159,7 @@ impl Scenario {
         if next.scene_clip.is_none() || idle(next) {
             return;
         }
-        // how long ago the scene left standing, on the ground all along
+        // how long ago the scene left standing, in its locomotion all along
         let since = self.frames[..=i]
             .iter()
             .rev()
