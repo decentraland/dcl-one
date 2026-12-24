@@ -686,22 +686,28 @@ function Body({
 /** Where a purchase on Ethereum stands once it was confirmed. */
 export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: ShopEthereumSendProps) {
   const { onMyItems } = body
-  // The purchase complete ends as the others do, its two buttons side by side under the rest.
+  // The purchase complete ends as the others do, its two buttons side by side under the rest, stacked on a phone.
+  const shopping = (
+    <Button key="shopping" size="lg" onClick={onClose}>
+      Continue shopping
+    </Button>
+  )
   const actions =
-    state.kind === 'complete' ? (
-      <>
-        {onMyItems ? (
-          <Button size="lg" variant="secondary" onClick={onMyItems}>
-            My items
-          </Button>
-        ) : null}
-        <Button size="lg" onClick={onClose}>
-          Continue shopping
-        </Button>
-      </>
-    ) : undefined
+    state.kind !== 'complete'
+      ? undefined
+      : onMyItems
+        ? ({
+            actions: [
+              <Button key="items" size="lg" variant="secondary" onClick={onMyItems}>
+                My items
+              </Button>,
+              shopping
+            ],
+            actionsLayout: 'stack-on-phone'
+          } as const)
+        : { actions: shopping }
   return (
-    <Modal layout="titled" title={TITLE[body.purpose ?? 'purchase'][state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
+    <Modal layout="titled" title={TITLE[body.purpose ?? 'purchase'][state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} {...actions}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
         <Body state={state} onClose={onClose} {...body} />
       </div>

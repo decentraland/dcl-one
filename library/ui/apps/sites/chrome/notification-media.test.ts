@@ -45,6 +45,7 @@ describe('notificationIcon', () => {
   it.each([
     ['credits_on_demand_granted', NotificationsReward],
     ['credits_reminder_usage', NotificationsReward],
+    ['item_published', NotificationsItemAirdropped],
     ['item_sold', NotificationsItemAirdropped],
     ['social_service_friendship_request', NotificationsFriend],
     ['worlds_permission_revoked', NotificationsWorldUnaccessible]

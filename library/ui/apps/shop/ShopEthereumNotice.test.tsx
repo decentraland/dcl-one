@@ -11,8 +11,9 @@ describe('ShopEthereumNotice', () => {
     ['not-in-mana', "isn't priced in MANA"],
     ['unsupported', "can't be bought with an email account"],
     ['off', "isn't available right now"],
-    ['offer-changed', 'This offer changed since this page loaded.'],
-    ['offer-closed', "This offer isn't open any more"]
+    ['offer-unread', "This offer couldn't be read. Try again in a moment."],
+    ['offer-changed', "We couldn't confirm that this is the offer you signed. Refresh to check it again."],
+    ['offer-closed', "This offer isn't open any more, so there's nothing left to cancel."]
   ] satisfies [ShopEthereumNoticeReason, string][])('should say why when the reason is %s', (reason, text) => {
     const onClose = vi.fn()
     render(<ShopEthereumNotice reason={reason} onClose={onClose} />)

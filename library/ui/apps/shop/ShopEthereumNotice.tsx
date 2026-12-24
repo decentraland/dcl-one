@@ -57,9 +57,9 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   'not-in-mana': "This listing isn't priced in MANA, so it can't be bought here.",
   unsupported: "This listing can't be bought with an email account.",
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
-  'offer-unread': "This offer couldn't be read. Nothing was sent.",
-  'offer-changed': 'This offer changed since this page loaded. Refresh to see it as it is now.',
-  'offer-closed': "This offer isn't open any more, so nothing was sent.",
+  'offer-unread': "This offer couldn't be read. Try again in a moment.",
+  'offer-changed': "We couldn't confirm that this is the offer you signed. Refresh to check it again.",
+  'offer-closed': "This offer isn't open any more, so there's nothing left to cancel.",
   waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.',
   'earlier-transfer':
     "You can't send it to someone else until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it. Nothing was sent for this one."
