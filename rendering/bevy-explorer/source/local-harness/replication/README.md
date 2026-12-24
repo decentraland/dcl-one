@@ -174,6 +174,8 @@ the server's next tick answers it 43 to 44 ms later. A native client stamps each
 reads it off the socket. It is on for the cases the live tools play and off for
 the models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it in the self
 replica, where `clean` names the rig's profile, so the live case is `clean --hosts on`.
+Under them a sender on a bottleneck (`rate-up`) also sends again what the queue holds up, as Chrome
+does; the self replica does not announce its profile there, as the rig does.
 A local Pulse server on the default Windows timer also sends each tick's messages when that
 timer wakes, up to 15.625 ms late; the live rig's server raises its timer resolution, so the
 models leave this out unless `--server-timer on` (`Net::with_server_timer`) puts it back to
@@ -278,6 +280,8 @@ narrow uplink (`rate-up`) the first steps of a jog or a run hold back the inputs
 the rig connects before the uplink narrows, as the live runner does, and sends two more things a live
 client does: its profile's version every 5 s, and the copy Chrome's QUIC makes of a registration that
 the queue holds longer than its probe timer waits. The copy fills the queue, which then drops inputs.
+The rig's `rate-up` start is still milder than a live one: 4 corrections of 25 cm and more a minute
+against 12.
 A jump, an air jump and a glide each go by one file, and their sounds are not played, so a script that
 jumps registers fewer files than a live client.
 A case with a hold is played twice over on one connection, its hold in each play, and the second play

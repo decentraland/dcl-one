@@ -7,9 +7,12 @@
 //! the path stood empty, and Chrome sends the oldest reliable data in flight once more, or a ping
 //! if there is none. The bottleneck carries that copy too, and the sends behind it wait for it or
 //! find the queue full.
+//!
+//! A packet counts as lost by the packets acknowledged past it alone. QUIC's time rule, 9/8 of a
+//! round trip after it was sent, is left out, so a lone lost packet draws more probes than Chrome's.
 
-/// The longest a server holds back an acknowledgement, which the timeout adds: QUIC's default.
-const ACK_DELAY_MS: f64 = 25.0;
+use super::PROBE_ACK_DELAY_MS;
+
 /// What the two hosts add to the round trip. On the live rig an acknowledgement came 1.7, 2.7 and
 /// 3.7 ms later than the relay's delay, its bottleneck and the acknowledgement delay explain at the
 /// 10th, 50th and 90th percentiles (929 packets of three sessions that found the bottleneck empty).
@@ -35,7 +38,7 @@ pub(super) struct Probe {
 }
 
 /// The probe timer of one connection's sender. The peer acknowledges every second packet at once
-/// and a single one after [`ACK_DELAY_MS`].
+/// and a single one after [`PROBE_ACK_DELAY_MS`].
 pub(super) struct BrowserProbes {
     smoothed_ms: f64,
     deviation_ms: f64,
@@ -92,7 +95,7 @@ impl BrowserProbes {
                     self.waits = Some((number, at_ms));
                 }
                 Event::Arrival(_) => self.acknowledge(at_ms, 0.0),
-                Event::Acknowledgement => self.acknowledge(at_ms, ACK_DELAY_MS),
+                Event::Acknowledgement => self.acknowledge(at_ms, PROBE_ACK_DELAY_MS),
                 Event::Probe => {
                     self.unanswered += 1;
                     let reliable = self
@@ -115,7 +118,7 @@ impl BrowserProbes {
             .filter_map(|sent| Some((sent.answer_ms?, Event::Arrival(sent.number))));
         let acknowledgement = self
             .waits
-            .map(|(_, at_ms)| (at_ms + ACK_DELAY_MS, Event::Acknowledgement));
+            .map(|(_, at_ms)| (at_ms + PROBE_ACK_DELAY_MS, Event::Acknowledgement));
         let probe = self
             .in_flight
             .first()
@@ -127,7 +130,7 @@ impl BrowserProbes {
     }
 
     fn probe_at(&self, oldest_ms: f64) -> f64 {
-        let timeout = self.smoothed_ms + (2.0 * self.deviation_ms).max(1.0) + ACK_DELAY_MS;
+        let timeout = self.smoothed_ms + (2.0 * self.deviation_ms).max(1.0) + PROBE_ACK_DELAY_MS;
         if self.unanswered == 0 {
             (oldest_ms + timeout).max(self.last_sent_ms + 1.5 * self.smoothed_ms)
         } else {

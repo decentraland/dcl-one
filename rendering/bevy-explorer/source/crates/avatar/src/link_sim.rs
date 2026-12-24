@@ -362,10 +362,10 @@ pub struct LinkStats {
     pub delivered: u64,
     /// Sends the sequenced channel dropped because a newer one arrived first.
     pub dropped_stale: u64,
-    /// Probes a WebTransport link sent after a lost transmission ([`LinkSpec::webtransport`]).
+    /// Probes a WebTransport link sent: after a lost transmission ([`LinkSpec::webtransport`]), or
+    /// a browser's into a bottleneck ([`HostPath::browser_probes`]).
     pub probes: u64,
-    /// Reliable sends a browser sent again while the bottleneck still held them
-    /// ([`HostPath::browser_probes`]).
+    /// The browser's probes among them that sent reliable data again.
     pub repeats: u64,
 }
 
@@ -499,7 +499,10 @@ impl<T> Link<T> {
     /// arrival they were given.
     pub fn set_spec(&mut self, spec: LinkSpec) {
         self.spec = spec;
-        if !self.browser_probes() {
+        // one of the two timers runs
+        if self.browser_probes() {
+            self.probe_at = None;
+        } else {
             self.browser_probes = None;
         }
     }
@@ -538,9 +541,10 @@ impl<T> Link<T> {
     }
 
     /// Whether the path loses the transmission made at `at_ms`. Over WebTransport the probes due
-    /// before it go first, and a lost one sets the next.
+    /// before it go first, and a lost one sets the next, unless the browser's own timer runs
+    /// ([`BrowserProbes`]).
     fn lose(&mut self, at_ms: f64) -> bool {
-        if !self.spec.webtransport {
+        if !self.spec.webtransport || self.browser_probes() {
             return self.step();
         }
         self.probe(at_ms);
@@ -613,7 +617,9 @@ impl<T> Link<T> {
     /// bottleneck and a stall take it from when it has crossed the path ahead
     /// ([`LinkSpec::path_ms`]). A send carried twice arrives with its first copy.
     fn arrival(&mut self, made_ms: f64, bytes: usize) -> Option<f64> {
-        let sent_ms = self.depart(made_ms) + self.spec.path_ms;
+        let departure = self.depart(made_ms);
+        self.send_browser_probes(departure);
+        let sent_ms = departure + self.spec.path_ms;
         let first = self.carry(sent_ms, bytes)? + self.spec.onward_ms;
         if self.spec.duplicate > 0.0 && self.draw() < self.spec.duplicate {
             self.stats.duplicated += 1;
@@ -680,6 +686,7 @@ impl<T> Link<T> {
                 )
                 .map(|at| at + self.spec.onward_ms)
             };
+            self.stats.probes += 1;
             self.stats.repeats += u64::from(probe.reliable.is_some());
             self.note_sent(probe.at_ms, arrival, probe.reliable);
         }
@@ -781,8 +788,8 @@ impl<T> Link<T> {
         }
     }
 
-    /// Make every reliable transmission due by `now_ms`, earliest first, and hand the reliable
-    /// sends that got through, and every one before them, to the path.
+    /// Make every reliable transmission and browser's probe due by `now_ms`, earliest first, and
+    /// hand the reliable sends that got through, and every one before them, to the path.
     fn advance(&mut self, now_ms: f64) {
         loop {
             // the earliest due transmission; on a tie, the older send's
@@ -793,6 +800,7 @@ impl<T> Link<T> {
                 .filter_map(|(i, sent)| sent.next_attempt.map(|attempt| (i, attempt)))
                 .filter(|(_, (at, _))| *at <= now_ms)
                 .min_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
+            self.send_browser_probes(due.map_or(now_ms, |(_, (at, _))| at));
             let Some((i, (at, timeout))) = due else {
                 break;
             };
@@ -837,7 +845,6 @@ impl<T> Link<T> {
     /// come in time order.
     pub fn send(&mut self, now_ms: f64, delivery: Delivery, payload: T) {
         // the probes and retries due by now go first
-        self.send_browser_probes(now_ms);
         self.advance(now_ms);
         self.stats.sent += 1;
         let index = self.next_index;
@@ -882,7 +889,9 @@ impl<T> Link<T> {
         self.stats.sent += 1;
         self.stats.lost += 1;
         self.next_index += 1;
-        if self.spec.webtransport {
+        if self.browser_probes() {
+            self.note_sent(self.host_floor_ms.max(now_ms), None, None);
+        } else if self.spec.webtransport {
             self.probe(now_ms);
             self.probe_at = Some(now_ms + self.spec.probe_timeout_ms());
         }
@@ -890,7 +899,6 @@ impl<T> Link<T> {
 
     /// Everything that has arrived by `now_ms`, with its arrival time, in arrival order.
     pub fn deliver(&mut self, now_ms: f64) -> Vec<(f64, T)> {
-        self.send_browser_probes(now_ms);
         self.advance(now_ms);
         let mut due = Vec::new();
         let mut remaining = Vec::with_capacity(self.in_flight.len());
@@ -1805,6 +1813,75 @@ mod tests {
         };
         assert_eq!(run(true), (1, vec![3.249, 3.333]));
         assert_eq!(run(false), (0, vec![3.333]));
+    }
+
+    /// A browser's uplink of `rate-up`, whose payloads are their own sizes, with `loss` on it.
+    fn narrow_browser(loss: f64, seed: u64) -> Link<usize> {
+        let spec = LinkSpec {
+            bottleneck: Some(Bottleneck {
+                rate_kbps: 12.0,
+                queue_ms: 300.0,
+            }),
+            host: Some(HostPath::BROWSER),
+            webtransport: true,
+            loss,
+            ..LinkSpec::delay(30.0)
+        };
+        Link::new(spec, seed).sized(|n| *n)
+    }
+
+    /// A packet lost on its way into a bottleneck is probed by the browser's timer alone: by the
+    /// time its first probe went, the link's own timer would have sent two more.
+    #[test]
+    fn a_loss_before_a_bottleneck_is_probed_by_one_timer() {
+        let mut link = narrow_browser(0.0, 1);
+        link.send(0.0, Delivery::UnreliableSequenced, 40);
+        link.deliver(1000.0);
+        // the narrow link holds even the first packet past the timeout
+        let before = link.stats().probes;
+        link.send_lost(1000.0);
+        let mut now = 1000.0;
+        while link.stats().probes == before {
+            now += 1.0;
+            assert!(now < 1500.0, "never probed");
+            link.deliver(now);
+        }
+        link.send(now, Delivery::UnreliableSequenced, 40);
+        assert_eq!(link.stats().probes, before + 1, "at {now} ms");
+    }
+
+    /// Probes and retries go in the order they are due, so a link does the same whether it is read
+    /// every millisecond or only when something is sent.
+    #[test]
+    fn a_browsers_probes_and_retries_go_in_time_order() {
+        let run = |seed: u64, polled: bool| {
+            let mut link = narrow_browser(0.05, seed);
+            let mut draws = SeededDraws::new(seed);
+            let (mut now, mut arrived) = (0.0, Vec::new());
+            for n in 0..200 {
+                let next = now + 20.0 + (draws.draw() * 200.0).floor();
+                while polled && now + 1.0 < next {
+                    now += 1.0;
+                    arrived.extend(link.deliver(now));
+                }
+                now = next;
+                let (delivery, bytes) = if draws.draw() < 0.3 {
+                    (Delivery::ReliableOrdered, 1000 + n)
+                } else {
+                    (Delivery::Unreliable, 40)
+                };
+                link.send(now, delivery, bytes / 8);
+            }
+            arrived.extend(link.deliver(now + 60_000.0));
+            (arrived, link.stats())
+        };
+        let mut both = 0;
+        for seed in 1..=50 {
+            let (polled, sent) = (run(seed, true), run(seed, false));
+            assert_eq!(polled, sent, "seed {seed}");
+            both += u64::from(sent.1.repeats > 0 && sent.1.retransmits > 0);
+        }
+        assert!(both > 25, "{both} seeds with probes and retries");
     }
 
     /// the tail delays its share of sends by an exponential of its mean, cut at its maximum
