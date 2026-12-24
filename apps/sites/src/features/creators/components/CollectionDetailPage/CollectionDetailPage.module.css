@@ -209,9 +209,7 @@
   }
   & > span {
     min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    hyphens: auto;
   }
 
   @media (max-width: 900px) {

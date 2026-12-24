@@ -189,8 +189,10 @@ CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref 
 -- for a key records its result inside the write's transaction, a replay
 -- returns that result without moving money -- so they are one relation
 -- keyed by (scope, key). `amount` is what was REQUESTED (the replay guard
--- compares against it), `applied` what actually moved (a clamped refund),
--- `available` the balance the original answer carried.
+-- compares against it), `applied` what actually moved (a clamped refund or
+-- operator revoke), `available` the balance the original answer carried,
+-- `uncovered` the signed credits a revoke left beyond that balance (NULL on
+-- every other scope).
 CREATE TABLE credits.idempotency (
     scope text NOT NULL,
     idempotency_key text NOT NULL,
@@ -201,8 +203,9 @@ CREATE TABLE credits.idempotency (
     tx_ref text,
     actor text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    uncovered numeric,
     CONSTRAINT idempotency_pkey PRIMARY KEY (scope, idempotency_key),
-    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund'))
+    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund', 'revoke'))
 );
 
 -- Studios (credits-server's studios, its migration 1786700000000_studios;
@@ -471,8 +474,8 @@ CREATE TABLE credits.stripe_events (
 
 -- One row per pack purchase or Credits order: a PaymentIntent (`method` =
 -- 'card', the intent flow), a Checkout Session (`order_id` +
--- `stripe_checkout_session`, the explorer's order flow) or a MANA top-up
--- (`method` = 'mana', no Stripe columns). `credits` and `amount_cents` are
+-- `stripe_checkout_session`, the explorer's order flow) or a historical
+-- payment in MANA (`method` = 'mana'). `credits` and `amount_cents` are
 -- captured at creation and the webhook grants from THIS row, never from the
 -- event's metadata. `refunded_cents` is the cumulative fiat clawed back
 -- (charge.refunded carries a cumulative figure; each event refunds the

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Button, Skeleton } from '@dcl/one-ui'
 import { AddIcon, ChevronRightIcon, RemoveIcon, StarIcon } from '../../../Icons'
-import { useTranslation } from '@/data/lib/creators/intl'
+import { useIntl, useTranslation } from '@/data/lib/creators/intl'
 import { useCreditPacks } from '../../../../hooks/useCreditPacks'
 import {
   MAX_PACK_QUANTITY,
@@ -36,6 +36,7 @@ type Props = {
  */
 export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) {
   const { t } = useTranslation()
+  const { locale } = useIntl()
   const { packs: catalogue } = useCreditPacks()
   const packs = useMemo(() => catalogue ?? [], [catalogue])
   const recommended = useMemo(() => recommendPack(packs, shortfall), [packs, shortfall])
@@ -83,7 +84,7 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
           <p className={styles.balance} data-testid="buy-credits-balance">
             {t('publish_collection_modal.buy_credits.balance')}
             <span>
-              <CurrencyAmount currency="credits">{formatCredits(balance)}</CurrencyAmount>
+              <CurrencyAmount currency="credits">{formatCredits(balance, locale)}</CurrencyAmount>
             </span>
           </p>
         </div>
@@ -113,8 +114,8 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
                 data-disabled={isBuying || undefined}
                 aria-pressed={quantity > 0}
                 aria-label={t('publish_collection_modal.buy_credits.pack_label', {
-                  credits: formatCredits(pack.credits),
-                  usd: formatUsd(pack.usd)
+                  credits: formatCredits(pack.credits, locale),
+                  usd: formatUsd(pack.usd, locale)
                 })}
                 onClick={() => quantity === 0 && setQuantity(pack.id, 1)}
                 onKeyDown={event => {
@@ -132,12 +133,12 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
                 )}
                 <span className={styles.credits}>
                   <span className={styles.creditsAmount}>
-                    <CurrencyAmount currency="credits">{formatCredits(pack.credits)}</CurrencyAmount>
+                    <CurrencyAmount currency="credits">{formatCredits(pack.credits, locale)}</CurrencyAmount>
                   </span>
                   <span className={styles.creditsLabel}>{t('publish_collection_modal.buy_credits.credits')}</span>
                 </span>
                 <img className={styles.art} src={artForPack(pack, index)} alt="" />
-                <span className={styles.price}>{formatUsd(pack.usd)}</span>
+                <span className={styles.price}>{formatUsd(pack.usd, locale)}</span>
                 {withQuantities && (
                   <div
                     className={styles.stepper}
@@ -149,7 +150,7 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
                       type="button"
                       disabled={quantity === 0 || isBuying}
                       aria-label={t('publish_collection_modal.buy_credits.decrease', {
-                        credits: formatCredits(pack.credits)
+                        credits: formatCredits(pack.credits, locale)
                       })}
                       data-testid={`credit-pack-${pack.id}-decrease`}
                       onClick={() => setQuantity(pack.id, quantity - 1)}
@@ -162,7 +163,7 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
                       type="button"
                       disabled={quantity >= MAX_PACK_QUANTITY || isBuying}
                       aria-label={t('publish_collection_modal.buy_credits.increase', {
-                        credits: formatCredits(pack.credits)
+                        credits: formatCredits(pack.credits, locale)
                       })}
                       data-testid={`credit-pack-${pack.id}-increase`}
                       onClick={() => setQuantity(pack.id, quantity + 1)}
@@ -179,9 +180,9 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
         <p className={styles.total} data-testid="buy-credits-total">
           {t('publish_collection_modal.buy_credits.total')}
           <span>
-            <CurrencyAmount currency="credits">{formatCredits(totals.credits)}</CurrencyAmount>
+            <CurrencyAmount currency="credits">{formatCredits(totals.credits, locale)}</CurrencyAmount>
           </span>
-          <span data-testid="buy-credits-total-usd">{formatUsd(totals.usd)}</span>
+          <span data-testid="buy-credits-total-usd">{formatUsd(totals.usd, locale)}</span>
         </p>
         {failed && (
           <p className={styles.errorText} data-testid="buy-credits-error">
@@ -209,7 +210,7 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
             data-testid="buy-credits-submit"
             onClick={() => void buy()}
           >
-            {t('publish_collection_modal.buy_credits.buy', { credits: formatCredits(totals.credits) })}
+            {t('publish_collection_modal.buy_credits.buy', { credits: formatCredits(totals.credits, locale) })}
           </Button>
         </ModalFooter>
       </div>

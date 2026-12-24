@@ -12,6 +12,7 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import { THUMBNAIL_PATH, hasFacialExpressions } from '@/data/lib/creators/itemFiles'
 import { ItemType } from '@/data/lib/creators/items'
 import { isThumbnailGenerating, type PreviewDraft } from '@/data/lib/creators/draftPreview'
+import { translateResult } from '@/data/lib/creators/validation'
 import styles from './ItemDraftModal.module.css'
 
 type Props = {
@@ -39,11 +40,14 @@ export function DraftPreviewPane({ draft, thumbnailLocked = false, onOpenThumbna
   const { data: thumbnailValidation } = useThumbnailValidation(thumbnailSource)
   const warnings = useMemo(
     () =>
-      [...draft.validationIssues, ...(thumbnailValidation?.issues ?? [])].map(issue => ({
+      [
+        ...translateResult({ issues: draft.validationIssues }, t).issues,
+        ...(thumbnailValidation?.issues ?? [])
+      ].map(issue => ({
         key: `${issue.code}-${issue.where ?? ''}-${issue.message}`,
         text: issue.message
       })),
-    [draft.validationIssues, thumbnailValidation]
+    [draft.validationIssues, thumbnailValidation, t]
   )
 
   const metrics = useMemo(() => {

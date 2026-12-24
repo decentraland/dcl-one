@@ -1,0 +1,2062 @@
+{
+  "error_boundary": {
+    "title": "Un problème est survenu",
+    "description": "Impossible de charger cette page. Il s’agit peut-être d’un souci de connexion ou d’une nouvelle version de l’application.",
+    "retry": "Recharger"
+  },
+  "thumbnail_mosaic": {
+    "no_items": "Vide"
+  },
+  "collections_page": {
+    "title": "Mes collections",
+    "search_placeholder": "Rechercher une collection",
+    "clear_search": "Effacer la recherche",
+    "new_collection": "Nouvelle collection",
+    "filter": {
+      "all": "Toutes ({count})",
+      "published": "Publiées ({count})",
+      "draft": "Brouillons ({count})",
+      "under_review": "En cours d’examen ({count})",
+      "rejected": "Corrections requises{count, plural, =0 { (0)} other {}}",
+      "disabled": "En pause ({count})",
+      "linked": "Liées ({count})",
+      "all_uncounted": "Toutes",
+      "linked_uncounted": "Liées"
+    },
+    "view_mode": "Mode d’affichage",
+    "view_grid": "Vue en grille",
+    "view_list": "Vue en liste",
+    "item_count": "{count, plural, one {# objet} other {# objets}}",
+    "updated_ago": "Mise à jour {timeAgo}",
+    "list": {
+      "collection": "Collection",
+      "items": "Objets",
+      "status": "Statut",
+      "last_updated": "Dernière mise à jour",
+      "created": "Création",
+      "actions": "Actions"
+    },
+    "row_actions": "Actions de la collection",
+    "showing": "Affichage de {range} sur {total} {total, plural, one {collection} other {collections}}",
+    "sign_in": {
+      "title": "Connectez-vous pour voir vos collections",
+      "description": "Vos collections, objets et brouillons s’afficheront ici.",
+      "action": "Se connecter"
+    },
+    "empty": {
+      "title": "Votre première collection commence ici",
+      "description": "Créez votre première collection et commencez à apporter vos wearables et vos emotes dans Decentraland.",
+      "description_mobile": "Créez et publiez vos collections depuis un ordinateur, puis consultez-les et gérez-les ici.",
+      "learn_more": "En savoir plus",
+      "create_first": "Créer ma première collection"
+    },
+    "no_results": {
+      "title": "Aucune collection trouvée",
+      "description": "Essayez une autre recherche ou un autre filtre."
+    },
+    "error": {
+      "title": "Un problème est survenu",
+      "description": "Impossible de charger vos collections. Veuillez réessayer.",
+      "retry": "Réessayer"
+    },
+    "new_linked_collection": "Nouvelle collection liée",
+    "linked_unavailable": {
+      "title": "Impossible de charger les collections liées pour le moment",
+      "description": "Veuillez réessayer dans quelques minutes."
+    },
+    "linked_empty": {
+      "title": "Liez votre première collection de NFT",
+      "description": "Les collections liées transforment les tokens d’un contrat NFT que vous gérez en wearables que leurs détenteurs peuvent utiliser dans Decentraland.",
+      "create_first": "Créer une collection liée"
+    }
+  },
+  "collection_role": {
+    "collaborator": "Collaborateur",
+    "minter": "Expéditeur"
+  },
+  "collection_status": {
+    "draft": "Brouillon",
+    "publishing": "Publication en cours",
+    "under_review": "En cours d’examen",
+    "under_review_hint": "Votre collection est en cours d’examen avant approbation. Nous vous préviendrons dès que l’examen sera terminé.",
+    "published": "Publiée",
+    "rejected": "Corrections requises",
+    "disabled": "En pause",
+    "disabled_hint": "Votre collection a été mise en pause par l’équipe de curation. Contactez le curateur qui en est chargé pour faire le point.",
+    "linked": "Liée"
+  },
+  "pagination": {
+    "label": "Pages",
+    "page_of": "Page {page} sur {count}",
+    "previous": "Page précédente",
+    "next": "Page suivante"
+  },
+  "modal": {
+    "close": "Fermer"
+  },
+  "step_indicator": {
+    "label": "Étape {step} sur {total}"
+  },
+  "collection_name_input": {
+    "label": "Nom de la collection",
+    "char_count": "{count}/{max}",
+    "unique_hint": "Le nom doit être unique parmi toutes les collections de Decentraland."
+  },
+  "collection_name_modal": {
+    "title": "{variant, select, create {Nouvelle collection} other {Renommer la collection}}",
+    "heading": "{variant, select, create {Nommez votre collection} other {Choisissez un nouveau nom}}",
+    "subtitle": "C’est le nom qui sera affiché dans la boutique.",
+    "name_placeholder": "p. ex. Halloween",
+    "cancel": "Annuler",
+    "submit": "{variant, select, create {Créer} other {Enregistrer}}",
+    "error_invalid_character": "Le caractère « : » n’est pas autorisé dans les noms de collection.",
+    "error_name_taken": "Ce nom est déjà utilisé. Essayez-en un autre.",
+    "error_generic": "{variant, select, create {Impossible de créer votre collection. Veuillez réessayer.} other {Impossible de renommer votre collection. Veuillez réessayer.}}"
+  },
+  "collection_detail_page": {
+    "back": "Retour aux collections",
+    "rename": "Renommer la collection",
+    "add_items": "Ajouter des objets",
+    "open_editor": "Ouvrir l’éditeur",
+    "open_preview": "Ouvrir l’aperçu",
+    "forum_post": "Sujet du forum",
+    "publish": "Publier la collection",
+    "publish_again": "Publier à nouveau",
+    "publish_again_hint": "La dernière publication de cette collection n’a peut-être pas abouti. Vous pouvez la publier à nouveau : vous ne serez débité qu’une seule fois.",
+    "more_actions": "Plus d’actions",
+    "actions": {
+      "preview_items": "Prévisualiser les objets",
+      "copy_urn": "Copier l’URN",
+      "copy_address": "Copier l’adresse du contrat",
+      "collaborators": "Collaborateurs",
+      "senders": "Expéditeurs",
+      "transfer_ownership": "Transférer la propriété",
+      "delete": "Supprimer la collection",
+      "copied_urn": "URN copié dans le presse-papiers",
+      "copied_address": "Adresse du contrat copiée dans le presse-papiers",
+      "copy_failed": "Impossible de copier cet élément. Veuillez réessayer.",
+      "deleted": "La collection « {name} » a été supprimée",
+      "delete_error": "Impossible de supprimer la collection. Veuillez réessayer.",
+      "delete_modal": {
+        "title": "Supprimer la collection ?",
+        "description": "« {name} » et tous ses objets seront définitivement supprimés. Cette action est irréversible.",
+        "cancel": "Annuler",
+        "confirm": "Supprimer"
+      },
+      "view_in_shop": "Voir dans la boutique",
+      "activity": "Activité"
+    },
+    "filter": {
+      "all": "Tous ({count})",
+      "wearable": "Wearables ({count})",
+      "emote": "Emotes ({count})"
+    },
+    "no_items": {
+      "all": "Aucun objet dans cette collection",
+      "wearable": "Aucun wearable dans cette collection",
+      "emote": "Aucune emote dans cette collection",
+      "description": "Il n’est plus possible d’ajouter des objets à cette collection."
+    },
+    "list": {
+      "item": "Objet",
+      "body_shape": "Morphologie",
+      "category": "Catégorie",
+      "play_mode": "Mode de lecture",
+      "rarity": "Rareté",
+      "status": "Statut",
+      "price": "Prix",
+      "sales": "Ventes",
+      "sale_status": "Statut de vente",
+      "actions": "Actions"
+    },
+    "item_status": {
+      "published": "Publié",
+      "modified": "Modifié",
+      "rejected": "Corrections requises",
+      "under_review": "En cours d’examen",
+      "missing": "Incomplet",
+      "modified_hint": "Modifications enregistrées, mais pas encore envoyées au comité de curation. Envoyez-les pour examen afin de les publier.",
+      "rejected_hint": "Le comité de curation a demandé des corrections sur les dernières modifications. Les acheteurs reçoivent la dernière version approuvée jusqu’à l’approbation des nouvelles modifications.",
+      "under_review_hint": "Modifications envoyées au comité de curation. Les acheteurs reçoivent la dernière version approuvée jusqu’à leur approbation.",
+      "missing_hint": "Les fichiers de cet objet ne sont pas en ligne : il risque de ne pas fonctionner en jeu. Envoyez la collection pour examen ou contactez un curateur pour qu’il soit redéployé."
+    },
+    "row_actions": "Actions de l’objet",
+    "sale_status": {
+      "put_on_sale": "Vendre",
+      "on_sale": "En vente",
+      "sold_out": "Épuisé",
+      "awaiting_approval": "Disponible une fois la collection approuvée"
+    },
+    "play_mode": {
+      "loop": "En boucle",
+      "simple": "Une fois"
+    },
+    "body_type": {
+      "male": "Masculin",
+      "female": "Féminin",
+      "both": "Unisexe"
+    },
+    "rarity": {
+      "unique": "Unique",
+      "mythic": "Mythique",
+      "exotic": "Exotique",
+      "legendary": "Légendaire",
+      "epic": "Épique",
+      "rare": "Rare",
+      "uncommon": "Peu commun",
+      "common": "Commun"
+    },
+    "category": {
+      "eyebrows": "Sourcils",
+      "eyes": "Yeux",
+      "facial_hair": "Pilosité faciale",
+      "hair": "Cheveux",
+      "body_shape": "Morphologie",
+      "mouth": "Bouche",
+      "upper_body": "Haut du corps",
+      "lower_body": "Bas du corps",
+      "feet": "Chaussures",
+      "earring": "Boucles d’oreilles",
+      "eyewear": "Lunettes",
+      "hat": "Chapeau",
+      "helmet": "Casque",
+      "mask": "Masque",
+      "tiara": "Tiare",
+      "top_head": "Dessus de la tête",
+      "skin": "Skin",
+      "hands_wear": "Gants",
+      "dance": "Danse",
+      "stunt": "Acrobatie",
+      "greetings": "Saluts",
+      "fun": "Humour",
+      "poses": "Poses",
+      "reactions": "Réactions",
+      "horror": "Horreur",
+      "miscellaneous": "Divers"
+    },
+    "empty": {
+      "toolbar": "Aucun objet pour l’instant",
+      "title": "Ajoutez des objets à votre collection",
+      "title_mobile": "Ajoutez des objets depuis un ordinateur",
+      "description": "Glissez-déposez vos fichiers ici ou <browse>parcourez votre appareil</browse> pour commencer.",
+      "description_mobile": "Pour ajouter des objets à votre collection, ouvrez le Builder sur un ordinateur.",
+      "formats": "(Formats acceptés : GLB, GLTF, PNG, ZIP · 3 MB max. par objet, 8 MB pour les skins)"
+    },
+    "not_found": {
+      "title": "Collection introuvable",
+      "description": "Elle a peut-être été supprimée, ou vous n’y avez pas accès.",
+      "back": "Retour aux collections"
+    },
+    "error": {
+      "title": "Un problème est survenu",
+      "description": "Impossible de charger cette collection. Veuillez réessayer.",
+      "retry": "Réessayer"
+    },
+    "sign_in": {
+      "title": "Connectez-vous pour voir cette collection",
+      "action": "Se connecter"
+    },
+    "showing": "Affichage de {range} sur {total} {total, plural, one {objet} other {objets}}",
+    "publish_blocker": {
+      "no_items": "Ajoutez au moins un objet pour publier votre collection.",
+      "too_many_items": "Une collection peut être publiée avec {max} objets au maximum.",
+      "missing_smart_wearable_video": "Chaque smart wearable doit avoir une vidéo d’aperçu avant la publication.",
+      "has_invalid_items": "Corrigez {count, plural, one {# objet signalé} other {# objets signalés}} en rouge pour publier."
+    },
+    "price": {
+      "credits": "{amount} crédits",
+      "mana": "{amount} MANA",
+      "free": "Gratuit",
+      "off": "-{pct} %",
+      "discounted": "{amount}, soit {pct} % de réduction sur {original} pendant la durée de la réduction de la collection",
+      "sale": "PROMO"
+    },
+    "delete_item": {
+      "title": "Supprimer cet objet ?",
+      "description": "« {name} » sera retiré de la collection. Cette action est irréversible.",
+      "error": "Impossible de supprimer l’objet. Veuillez réessayer.",
+      "cancel": "Conserver l’objet",
+      "confirm": "Supprimer l’objet"
+    },
+    "item_actions": {
+      "copy_urn": "Copier l’URN",
+      "copied_urn": "URN de l’objet copié dans le presse-papiers",
+      "preview": "Prévisualiser dans l’éditeur",
+      "move": "Déplacer vers une autre collection",
+      "edit_price": "Modifier le prix",
+      "remove_from_sale": "Retirer de la vente",
+      "reset": "Réinitialiser l’objet",
+      "delete": "Supprimer l’objet",
+      "deleted": "« {name} » a été supprimé",
+      "move_modal": {
+        "title": "Déplacer vers une autre collection",
+        "description": "Sélectionnez la collection en brouillon vers laquelle déplacer « {name} ».",
+        "collection": "Collection",
+        "placeholder": "Sélectionner une collection",
+        "loading": "Chargement de vos collections en brouillon…",
+        "empty": "Vous n’avez aucune autre collection en brouillon vers laquelle le déplacer.",
+        "error": "Impossible de déplacer l’objet. Veuillez réessayer.",
+        "cancel": "Annuler",
+        "confirm": "Déplacer l’objet",
+        "moved": "« {item} » a été déplacé vers « {collection} »"
+      },
+      "reset_modal": {
+        "title": "Réinitialiser les modifications ?",
+        "description": "Cette version de « {name} » diffère de celle approuvée par le comité et affichée dans Decentraland. La réinitialisation annule vos modifications et rétablit la version approuvée.",
+        "error": "Impossible de réinitialiser l’objet. Veuillez réessayer.",
+        "cancel": "Conserver les modifications",
+        "confirm": "Réinitialiser l’objet",
+        "done": "« {name} » a retrouvé sa version approuvée"
+      },
+      "open_in_editor": "Ouvrir dans l’éditeur"
+    },
+    "send_items": "Envoyer des objets",
+    "smart_wearable": "Smart wearable",
+    "item_row": {
+      "edit_name": "Modifier le nom",
+      "edit_thumbnail": "Modifier la miniature",
+      "name_placeholder": "Nom de l’objet",
+      "rename_error": "Impossible de renommer « {name} ». Veuillez réessayer.",
+      "cancel_edit": "Annuler",
+      "save": "Enregistrer le nom"
+    },
+    "push_changes": {
+      "action": "Publier les modifications",
+      "title": "Publier les modifications",
+      "description": "Vos modifications seront examinées par le comité de curation. Tant qu’elles ne sont pas approuvées, les acheteurs reçoivent la dernière version approuvée de vos objets.",
+      "confirm": "Envoyer pour examen",
+      "cancel": "Annuler",
+      "error": "Impossible d’envoyer vos modifications pour examen. Veuillez réessayer.",
+      "success": "Vos modifications ont été envoyées pour examen"
+    },
+    "request_review": {
+      "action": "Demander un nouvel examen",
+      "title": "Demander un nouvel examen",
+      "description": "Le comité de curation examinera à nouveau votre collection. Vérifiez d’abord que vous avez fait les corrections demandées.",
+      "confirm": "Demander l’examen",
+      "cancel": "Annuler",
+      "error": "Impossible de demander un nouvel examen. Veuillez réessayer.",
+      "success": "Votre collection a été envoyée pour examen"
+    },
+    "review_notice": {
+      "rejected": "Le comité de curation a demandé des corrections sur la dernière version de cette collection. Mettez à jour vos objets et envoyez-les à nouveau pour examen."
+    },
+    "push_blocker": {
+      "has_invalid_items": "Corrigez {count, plural, one {# objet signalé} other {# objets signalés}} en rouge avant l’envoi pour examen.",
+      "reviewing": "Votre collection est en cours d’examen automatique. Vous pourrez publier des modifications dès qu’il sera terminé (environ 5 minutes)."
+    },
+    "push_note": {
+      "label": "Qu’est-ce qui a changé ? (facultatif)",
+      "placeholder": "Dites au curateur ce que vous avez modifié, par exemple « ajout d’un tag uniquement »"
+    }
+  },
+  "publish_collection_modal": {
+    "title": "Publier la collection",
+    "cancel": "Annuler",
+    "back": "Retour",
+    "name_step": {
+      "title": "Confirmez les détails de votre collection",
+      "description": "Le nom de votre collection ne pourra plus être modifié après la publication. Vérifiez qu’il est correct et qu’il ne porte atteinte à aucun droit de propriété intellectuelle de tiers (p. ex. Star Wars, Sailor Moon, etc.).",
+      "description_2": "Vous devrez aussi indiquer une adresse e-mail pour recevoir les informations importantes sur l’examen et l’approbation de votre collection.",
+      "invalid_name": "Le nom peut comporter 32 caractères au maximum et ne peut pas contenir « : ».",
+      "name_taken": "Ce nom est déjà utilisé. Essayez-en un autre.",
+      "save_error": "Impossible d’enregistrer le nouveau nom. Veuillez réessayer.",
+      "email_label": "Votre e-mail",
+      "email_placeholder": "nom@example.com",
+      "invalid_email": "Saisissez une adresse e-mail valide, comme nom@example.com.",
+      "checkbox": "Je comprends qu’une fois la collection publiée, je ne pourrai plus en modifier le nom, et je confirme que « {name} » ne porte atteinte à aucun droit de propriété intellectuelle de tiers.",
+      "confirm": "Confirmer les détails"
+    },
+    "items_step": {
+      "title": "Confirmez vos objets avant la publication",
+      "subtitle": "Après la publication, il n’est plus possible d’ajouter ou de supprimer des objets, ni de modifier leur rareté.",
+      "description": "Après la publication, vous ne pourrez plus ajouter ou retirer des objets, ni modifier leur rareté. Les autres détails des objets resteront modifiables.",
+      "columns": {
+        "item": "Objet",
+        "body_shape": "Morphologie",
+        "category": "Catégorie",
+        "rarity": "Rareté",
+        "actions": "Actions"
+      },
+      "edit": "Modifier l’objet",
+      "edit_thumbnail": "Modifier la miniature",
+      "delete": "Supprimer l’objet",
+      "save": "Enregistrer les modifications",
+      "cancel_edit": "Annuler",
+      "name_placeholder": "Nom de l’objet",
+      "save_error": "Impossible d’enregistrer l’objet. Veuillez réessayer.",
+      "empty": "Cette collection n’a plus aucun objet à publier. Ajoutez des objets avant la publication.",
+      "checkbox": "Je comprends qu’une fois la collection publiée, je ne pourrai plus ajouter ou retirer des objets, ni modifier leur rareté.",
+      "confirm": "Confirmer les objets"
+    },
+    "payment_step": {
+      "title": "Confirmer et payer",
+      "description": "Vous êtes sur le point d’envoyer {count, plural, one {# objet} other {# objets}} de « {name} » pour examen. Choisissez un moyen de paiement pour régler les <fee>frais de publication</fee> et continuer.",
+      "fee_tooltip_title": "Que sont les frais de publication ?",
+      "fee_tooltip_body": "Des frais uniques à régler lors de l’envoi de vos objets pour examen.",
+      "columns": {
+        "collection": "Collection",
+        "items": "Objets",
+        "fee_per_item": "Vous payez par objet",
+        "total_fee": "Total des frais"
+      },
+      "items_count": "{count, plural, one {# objet} other {# objets}}",
+      "payment_method": "Moyen de paiement",
+      "credits": "Crédits",
+      "credits_balance": "Solde de crédits :",
+      "mana": "MANA",
+      "mana_balance": "Solde de MANA :",
+      "buy": "Acheter",
+      "buy_credits": "Acheter des crédits",
+      "buy_mana": "Acheter du MANA",
+      "rate": "1 crédit = {mana} MANA",
+      "fee_error": "Impossible de charger les frais de publication.",
+      "retry": "Réessayer",
+      "approve_error": "L’autorisation du MANA n’a pas abouti. Veuillez réessayer.",
+      "checkbox": "Je garantis que les objets envoyés sont mes créations originales et qu’ils respectent pleinement les <terms>Conditions d’utilisation</terms> et la <policy>Politique de contenu</policy>, dont j’ai pris connaissance et que j’accepte. Je reconnais que la DAO peut refuser de les approuver s’ils copient le travail d’autrui ou enfreignent l’un de ces textes, et que les frais de publication ne seront pas remboursés s’ils sont rejetés.",
+      "submit": "Publier et payer"
+    },
+    "buy_credits": {
+      "title": "Choisissez votre pack de crédits",
+      "balance": "Mon solde de crédits :",
+      "recommended": "Recommandé",
+      "credits": "Crédits",
+      "pack_label": "{credits} crédits pour {usd}",
+      "decrease": "Un pack de {credits} crédits en moins",
+      "increase": "Un pack de {credits} crédits en plus",
+      "total": "Total :",
+      "cancel": "Annuler",
+      "buy": "Acheter {credits} crédits",
+      "error": "Impossible de lancer le paiement. Veuillez réessayer."
+    },
+    "top_up": {
+      "confirming": "Confirmation de votre achat…",
+      "success_title": "Votre achat est confirmé !",
+      "success_description": "{credits} crédits ont été ajoutés à votre compte.",
+      "pending_title": "Vos crédits arrivent !",
+      "pending_description": "Votre paiement a bien été effectué, mais sa confirmation prend un peu plus de temps que d’habitude. Votre solde se mettra à jour automatiquement dès réception du paiement : inutile de payer à nouveau.",
+      "failed_title": "Impossible de finaliser votre achat",
+      "failed_description": "Un problème est survenu lors du paiement. Si vous avez été débité, vos crédits seront ajoutés sous peu ; sinon, choisissez un pack et réessayez.",
+      "done": "Terminé"
+    },
+    "success": {
+      "title": "Collection envoyée pour examen",
+      "description": "Votre collection est maintenant en cours d’examen. Le comité de curation partagera ses retours dans le sujet du forum de la collection.",
+      "done": "Terminé"
+    },
+    "error": {
+      "title": "Impossible de publier votre collection",
+      "description_generic": "Un problème est survenu lors de la publication de votre collection. Pas d’inquiétude : vos crédits sont en sécurité et reviendront automatiquement sur votre solde d’ici 5 à 10 minutes.",
+      "description_credits_unavailable": "Les crédits ne peuvent pas servir à payer les frais de publication pour le moment. Rien n’a été débité : réessayez en payant en MANA.",
+      "description_insufficient_credits": "Vous n’avez pas assez de crédits pour couvrir les frais de publication. Si vous venez d’essayer de publier, les crédits de cette tentative restent bloqués jusqu’à son expiration, dans quelques minutes : attendez et réessayez, achetez des crédits ou payez les frais en MANA.",
+      "description_credits_expired": "L’autorisation de cette publication a expiré avant l’envoi de la transaction : rien n’a été débité. Réessayez.",
+      "description_locked": "Cette collection est déjà en cours de publication. Patientez quelques minutes, puis actualisez la page.",
+      "description_unsynced": "Les objets de cette collection ont changé pendant la publication. Fermez cette fenêtre et recommencez.",
+      "description_fee_mismatch": "Les frais de publication ont changé pendant votre confirmation. Nous les avons actualisés : vérifiez le nouveau montant et réessayez.",
+      "description_tos_failed": "Impossible d’enregistrer votre acceptation des conditions : rien n’a été débité. Vérifiez votre adresse e-mail et réessayez.",
+      "cancel": "Annuler",
+      "try_again": "Réessayer"
+    },
+    "consolidation": {
+      "reverted": "La publication de « {name} » n’a pas abouti sur la blockchain : rien n’a été débité. Vous pouvez la publier à nouveau dès maintenant.",
+      "sync_failed": "« {name} » a été publiée, mais sa synchronisation avec la blockchain n’a pas pu se terminer. Actualisez la page dans quelques minutes ; si elle n’est toujours pas en cours d’examen, contactez l’assistance."
+    }
+  },
+  "sell_item_modal": {
+    "title": "Vendre l’objet",
+    "subtitle": "Définissez le prix et le bénéficiaire de l’objet",
+    "cancel": "Annuler",
+    "submit": "Mettre en vente",
+    "confirm_in_wallet": "Confirmez dans votre portefeuille…",
+    "selling": "Mise en vente…",
+    "smart_wearable": "Smart wearable",
+    "enable_sales": {
+      "title": "Activer les ventes pour cette collection ?",
+      "description": "Comme c’est le premier objet de cette collection que vous mettez en vente, vous devez d’abord activer les ventes. Vous pourrez ensuite vendre tous les objets de cette collection dans la boutique Decentraland.",
+      "upgrade_description": "Le Marketplace de Decentraland a évolué. Activez les ventes sur le nouveau Marketplace pour continuer à vendre les objets de cette collection dans la boutique Decentraland.",
+      "confirm": "Activer les ventes",
+      "pending": "Activation des ventes…"
+    },
+    "beneficiary": {
+      "label": "Bénéficiaire",
+      "self": "Je suis le bénéficiaire",
+      "placeholder": "Collez ou sélectionnez l’ID utilisateur du bénéficiaire",
+      "open": "Afficher les amis",
+      "clear": "Effacer le bénéficiaire",
+      "you": "Vous",
+      "friends_loading": "Chargement de vos amis…",
+      "no_matches": "Aucun ami ne correspond. Collez plutôt une adresse de portefeuille (0x…).",
+      "invalid": "Saisissez une adresse de portefeuille valide (0x…)."
+    },
+    "price": {
+      "label": "Prix",
+      "rate": "1 crédit = {usd}",
+      "giveaway": "Offrir gratuitement",
+      "too_high": "Le prix ne peut pas dépasser {max} crédits.",
+      "currency_label": "Devise",
+      "currency_credits": "Crédits",
+      "currency_mana": "MANA",
+      "mana_rate": "1 MANA ≈ {usd} (estimation)",
+      "mana_min": "Minimum {min} MANA",
+      "too_high_mana": "Le prix ne peut pas dépasser {max} MANA.",
+      "too_low_mana": "Le prix doit être d’au moins {min} MANA."
+    },
+    "expiration": {
+      "label": "Date d’expiration",
+      "date_format": "dd/MM/yyyy",
+      "date_placeholder": "JJ/MM/AAAA"
+    },
+    "note": "Votre objet sera mis en vente en crédits dans la boutique Decentraland. Lorsqu’il sera vendu, vous recevrez la <b>valeur équivalente en MANA.</b>",
+    "note_tooltip": "Les crédits sont indexés sur le dollar américain. Le MANA que vous recevez est calculé selon le taux de change au moment de chaque vente.",
+    "note_mana": "Votre objet sera mis en vente en MANA dans la boutique Decentraland. Lorsqu’il sera vendu, vous recevrez directement le MANA.",
+    "success": {
+      "title": "Votre objet est en vente !",
+      "description": "Il est maintenant disponible dans la boutique Decentraland."
+    },
+    "error": {
+      "title_enable": "Impossible d’activer les ventes",
+      "description_enable": "Un problème est survenu lors de l’activation des ventes pour cette collection. Veuillez réessayer.",
+      "title_sell": "Impossible de mettre votre objet en vente",
+      "description_sell": "Un problème est survenu lors de la mise en vente de votre objet. Veuillez réessayer.",
+      "title_remove": "Impossible de retirer votre objet de la vente",
+      "description_remove": "Un problème est survenu lors du retrait de votre objet de la vente. Veuillez réessayer.",
+      "title_update": "Impossible de mettre à jour le prix",
+      "description_update": "Un problème est survenu lors de la mise à jour du prix. Patientez un instant et réessayez.",
+      "description_sold_out": "Tous les exemplaires de cet objet ont déjà été mintés : il ne peut plus être mis en vente.",
+      "try_again": "Réessayer",
+      "close": "Fermer",
+      "description_not_listed": "Cet objet n’est plus en vente : il n’y a rien à modifier. Actualisez la page pour voir son statut actuel.",
+      "description_review_ended": "Votre objet n’est plus en vente : l’ancien prix a été retiré, mais le nouveau n’a pas été mis en ligne. Fermez cette fenêtre et remettez l’objet en vente.",
+      "title_send": "Impossible d’envoyer vos objets",
+      "description_send": "Un problème est survenu lors de l’envoi de vos objets. Veuillez réessayer.",
+      "title_senders": "Impossible de mettre à jour les expéditeurs",
+      "description_senders": "Un problème est survenu lors de l’enregistrement des expéditeurs de cette collection. Veuillez réessayer.",
+      "title_collaborators": "Impossible de mettre à jour les collaborateurs",
+      "description_collaborators": "Un problème est survenu lors de l’enregistrement des collaborateurs de cette collection. Veuillez réessayer.",
+      "title_transfer": "Impossible de transférer la propriété",
+      "description_transfer": "Un problème est survenu lors du transfert de cette collection. Vérifiez à qui elle appartient avant de réessayer."
+    },
+    "remove": {
+      "title": "Retirer de la vente ?",
+      "description": "« {name} » ne sera plus disponible dans la boutique Decentraland. Vous pourrez le remettre en vente à tout moment.",
+      "confirm": "Retirer de la vente",
+      "pending": "Retrait de la vente…",
+      "success_title": "Votre objet a été retiré de la vente",
+      "success_description": "Il n’est plus en vente dans la boutique Decentraland. Vous pouvez le remettre en vente quand vous le souhaitez."
+    },
+    "prepare": {
+      "checking": "Vérification de votre annonce…",
+      "unread_title": "Impossible de vérifier cette annonce",
+      "unread_description": "Veuillez réessayer dans un instant.",
+      "changed_title": "Cette annonce a changé",
+      "changed_description": "Elle a changé depuis le chargement de cette page. Actualisez pour voir sa version actuelle.",
+      "refresh": "Actualiser"
+    },
+    "update_price": {
+      "title": "Modifier le prix",
+      "price_label": "Définir un nouveau prix",
+      "available": "{available} / {total} disponibles",
+      "submit": "Mettre à jour le prix",
+      "pending": "Mise à jour du prix",
+      "two_signatures": "2 signatures requises",
+      "step_remove": "Retirer l’annonce actuelle",
+      "step_confirm": "Confirmer le nouveau prix",
+      "confirm_removal": "Confirmez d’abord le retrait de votre prix actuel dans votre portefeuille…",
+      "confirm_new": "C’est presque fini ! Confirmez votre nouveau prix dans votre portefeuille…",
+      "success_title": "Prix mis à jour !",
+      "success_description": "Votre objet est maintenant disponible dans la boutique à son nouveau prix."
+    },
+    "pending_changes": "Cet objet comporte des modifications qui n’ont pas encore été approuvées. Les acheteurs recevront la dernière version approuvée jusqu’à ce que le comité les approuve."
+  },
+  "rarity_select": {
+    "units": "{count, plural, one {# ex.} other {# ex.}}",
+    "with_supply": "{label} ({count, number})"
+  },
+  "add_items_modal": {
+    "title": "{count, plural, one {Détails de l’objet} other {Détails des objets}}",
+    "form_heading": "Détails de l’objet",
+    "processing": "Traitement…",
+    "type": {
+      "wearable": "Wearable",
+      "emote": "Emote",
+      "smart_wearable": "Smart wearable"
+    },
+    "delete": "Supprimer",
+    "item_name": "Nom de l’objet",
+    "char_count": "{count}/{max}",
+    "item_name_placeholder": "exemple",
+    "invalid_name": "Le nom peut comporter 32 caractères au maximum et ne peut pas contenir « : ».",
+    "body_shape": "Morphologie",
+    "body_shape_option": {
+      "both": "Les deux",
+      "female": "Féminin",
+      "male": "Masculin"
+    },
+    "body_shape_emote_hint": "Les emotes sont toujours disponibles pour toutes les morphologies.",
+    "body_shape_smart_hint": "Les smart wearables sont disponibles pour toutes les morphologies.",
+    "video": {
+      "label": "Vidéo d’aperçu",
+      "field_hint": "Importez une vidéo qui montre le fonctionnement du smart wearable.",
+      "edit": "Modifier la vidéo d’aperçu",
+      "duration": "{seconds} s",
+      "size": "{size} MB"
+    },
+    "variant_question": "S’agit-il d’une variante de morphologie d’un autre objet ?",
+    "yes": "Oui",
+    "no": "Non",
+    "select_item": "Sélectionner un objet",
+    "variant_target_label": "{name} - {bodyShape}",
+    "no_variant_targets": "Cette collection ne contient encore aucun objet de morphologie « {bodyShape} » à associer à celui-ci. Ajoutez d’abord la version « {bodyShape} » ou répondez Non.",
+    "category": "Catégorie",
+    "select_category": "Choisir",
+    "facial_expressions": "Ce wearable comprend des expressions faciales",
+    "suggested_category": "Suggérée d’après votre modèle. Vous pouvez la changer si elle ne convient pas.",
+    "rarity": "Rareté",
+    "rarity_tooltip": "La rareté détermine le nombre d’exemplaires d’un objet qui peuvent exister. Plus l’objet est rare, plus sa quantité maximale est faible.",
+    "play_mode": "Mode de lecture",
+    "play_mode_option": {
+      "simple": "Une fois",
+      "loop": "En boucle"
+    },
+    "play_mode_tooltip": {
+      "simple": "Une fois déclenchée, l’emote est jouée une seule fois, puis l’avatar reprend sa pose par défaut.",
+      "loop": "Une fois déclenchée, l’emote se répète jusqu’à ce que le joueur bouge ou déclenche une autre emote."
+    },
+    "edit_thumbnail": "Modifier la miniature",
+    "metrics": {
+      "triangles": "{count} triangles",
+      "materials": "{count, plural, one {# matériau} other {# matériaux}}",
+      "textures": "{count, plural, one {# texture} other {# textures}}",
+      "sequences": "{count, plural, one {# séquence} other {# séquences}}",
+      "duration": "{count, number} secondes",
+      "frames": "{count} images",
+      "fps": "{count, number} fps"
+    },
+    "cancel": "Annuler",
+    "save": "Enregistrer",
+    "previous": "Précédent",
+    "save_next": "Enregistrer et continuer",
+    "finish": "Terminer",
+    "success_toast": "{count, plural, one {# objet ajouté} other {# objets ajoutés}} à votre collection !",
+    "error": {
+      "title_generic": "Impossible d’importer vos objets",
+      "title_too_big": "Un objet dépasse la taille maximale",
+      "title_locked": "Cette collection est en cours d’examen",
+      "title_published": "Cette collection est déjà publiée",
+      "description_generic": "Un problème est survenu lors de l’importation de vos objets. Veuillez réessayer.",
+      "description_too_big": "L’un de vos objets dépasse sa taille maximale. Réduisez ses textures ou sa géométrie et réessayez.",
+      "description_locked": "Il n’est pas possible d’ajouter des objets pendant l’examen de la collection. Vos fichiers n’ont pas été enregistrés : vous pourrez les ajouter une fois l’examen terminé.",
+      "description_published": "Les collections publiées ne peuvent pas recevoir de nouveaux objets. Vos fichiers n’ont pas été enregistrés : créez une nouvelle collection pour les ajouter.",
+      "try_again": "Réessayer",
+      "got_it": "Compris",
+      "title_urn_taken": "L’URN d’un objet est déjà utilisé",
+      "description_urn_taken": "Un autre objet utilise déjà l’un de ces URN. Changez l’« id » dans wearable.json ou le nom de l’objet, ou utilisez « Modifier en lot » pour mettre à jour l’objet existant.",
+      "title_duplicate_urn": "Certains objets ont le même URN",
+      "description_duplicate_urn": "Au moins deux objets de cette importation ont le même URN, à cause de l’« id » dans wearable.json ou d’un nom identique. Rien n’a été importé : retirez ou renommez les doublons et réessayez."
+    },
+    "leave": {
+      "save_title": "Enregistrer avant de quitter ?",
+      "save_description": "Si vous quittez sans enregistrer, vous perdrez les objets importés et toutes vos modifications.",
+      "discard_title": "Abandonner vos objets ?",
+      "discard_description": "Si vous quittez maintenant, vous perdrez les objets importés et toutes vos modifications.",
+      "leave_without_saving": "Quitter sans enregistrer",
+      "save_changes": "Enregistrer les modifications",
+      "keep_editing": "Continuer les modifications",
+      "review_target_first": "Vérifiez « {target} » avant d’enregistrer : « {variant} » en est une variante de morphologie."
+    },
+    "file_error_label": "Fichier non valide",
+    "file_error": {
+      "wrong_extension": "Ce type de fichier n’est pas accepté. Utilisez {extensions}.",
+      "file_too_big": "Le fichier est trop volumineux : la taille maximale est de {size} MB.",
+      "thumbnail_too_big": "La miniature est trop volumineuse : la taille maximale est de {size} MB.",
+      "size_exceeded": "Cet objet pèse {size} MB et dépasse la limite de {limit} MB (miniature comprise). Réduisez ses textures ou sa géométrie.",
+      "missing_model_file": "Aucun modèle 3D ni aucune texture dans ce fichier.",
+      "invalid_zip": "Impossible de lire ce fichier ZIP.",
+      "too_many_files": "Ce ZIP contient trop de fichiers : le maximum est de {max}.",
+      "zip_too_big": "Ce ZIP est trop volumineux : son contenu ne peut pas dépasser {size} MB.",
+      "invalid_manifest": "La configuration {fileName} dans le ZIP n’est pas valide.",
+      "manifest_file_missing": "La configuration du ZIP fait référence à {fileName}, mais ce fichier n’est pas dans le ZIP.",
+      "orphaned_auxiliary_file": "{fileName} a besoin de son fichier associé {expected} dans le même ZIP.",
+      "unknown_required_permissions": "scene.json déclare des autorisations qui n’existent pas : {permissions}.",
+      "duplicated_required_permissions": "scene.json déclare plusieurs fois la même autorisation.",
+      "allowed_media_hostnames_empty": "scene.json demande ALLOW_MEDIA_HOSTNAMES, mais n’indique aucun nom d’hôte.",
+      "scene_manifest_missing": "Ce ZIP contient du code de scène, mais pas de scene.json. Les smart wearables ont besoin de leur scene.json.",
+      "scene_manifest_nested": "Avec un wearable.json, scene.json doit se trouver à côté de lui, à la racine du ZIP.",
+      "scene_code_mismatch": "Les dossiers male et female contiennent des versions différentes de {fileName}. Un smart wearable n’a qu’un seul bundle de code : les deux copies doivent être identiques.",
+      "scene_main_not_code": "Dans scene.json, main pointe vers {fileName}, mais il doit s’agir du bundle JavaScript.",
+      "emote_duration_too_long": "Les emotes peuvent durer {seconds} secondes au maximum.",
+      "emote_with_mesh": "Cette emote contient un mesh d’avatar. Exportez uniquement l’armature et l’animation.",
+      "emote_social_unsupported": "Les emotes sociales ne sont pas prises en charge pour le moment.",
+      "emote_animations_out_of_sync": "Les animations de l’avatar et de l’accessoire doivent avoir la même durée.",
+      "missing_external_resources": "Le modèle fait référence à des fichiers absents : {fileNames}.",
+      "invalid_model_file": "Impossible de charger ce modèle 3D. Vérifiez le fichier et réessayez.",
+      "preview_timeout": "L’aperçu de ce fichier a mis trop de temps à s’afficher. Vérifiez le modèle ou réessayez plus tard.",
+      "preview_unavailable": "L’aperçu ne fonctionne pas sur cet appareil ou ce navigateur : ce fichier n’a pas pu être traité ici. Essayez un autre appareil ou navigateur.",
+      "invalid_representation": "Ce fichier ne peut pas servir de variante de morphologie pour cet objet.",
+      "representation_category_mismatch": "Ce fichier ne correspond pas à la catégorie de l’objet. Utilisez le même type de fichier que pour l’autre morphologie : un modèle 3D, ou une texture pour les yeux, les sourcils ou la bouche.",
+      "multiple_videos": "Le ZIP contient plusieurs vidéos. Ne gardez que la vidéo d’aperçu.",
+      "video_too_big": "La vidéo est trop volumineuse : la taille maximale est de {size} MB.",
+      "video_wrong_format": "La vidéo doit être un fichier MP4.",
+      "invalid_video": "Votre vidéo semble non valide ou endommagée. Vérifiez le fichier et réessayez.",
+      "invalid_model_file_type": "Ce fichier correspond à un autre type d’objet. Un wearable ne peut être remplacé que par un wearable, et une emote par une emote.",
+      "linked_emote": "Les collections liées ne peuvent contenir que des wearables, pas des emotes.",
+      "linked_smart_wearable": "Les collections liées ne peuvent pas contenir de smart wearables.",
+      "linked_urn_mismatch": "L’URN de wearable.json n’appartient pas à cette collection.",
+      "linked_mapping_invalid": "L’association de wearable.json n’est pas valide. Vérifiez son type et ses ID de token.",
+      "bulk_edit_missing_urn": "Ajoutez l’URN de l’objet comme « id » dans wearable.json pour le mettre à jour.",
+      "bulk_edit_no_match": "Aucun objet de cette collection n’a l’URN indiqué dans ce wearable.json.",
+      "linked_urn_invalid": "L’identifiant de l’objet à la fin de l’URN de wearable.json n’est pas valide : il ne peut pas contenir d’espaces, ni « : » ou « | »."
+    },
+    "mapping_hint": "Les tokens du contrat lié qui débloquent ce wearable.",
+    "bulk_edit": {
+      "title": "{count, plural, one {Mettre à jour # objet} other {Mettre à jour # objets}}",
+      "form_heading": "Mise à jour de l’objet",
+      "success_toast": "{count, plural, one {# objet mis à jour} other {# objets mis à jour}}",
+      "target": "Met à jour {name} ({urn})"
+    },
+    "items_error": "Impossible de charger les objets de cette collection, nécessaires pour associer chaque fichier à son objet. Réessayez.",
+    "items_loading": "Les objets de cette collection sont encore en cours de chargement. Réessayez d’enregistrer dans un instant."
+  },
+  "video_modal": {
+    "title": "Vidéo d’aperçu",
+    "description": "Importez une vidéo qui montre le fonctionnement du smart wearable.",
+    "loading": "Chargement de la vidéo…",
+    "drop_cta": "Glissez-déposez votre vidéo ici, ou ",
+    "browse": "Parcourir les fichiers",
+    "hint": "{extensions} · {size} MB max.",
+    "replace": "Remplacer",
+    "done": "Terminé",
+    "cancel": "Annuler"
+  },
+  "thumbnail_modal": {
+    "title": "Miniature de l’objet",
+    "capture": "Enregistrer",
+    "upload_picture": "Importer une image",
+    "wrong_format": "La miniature doit être une image PNG.",
+    "too_big": "La miniature est trop volumineuse : la taille maximale est de {size} MB.",
+    "capture_failed": "Impossible de mettre à jour la miniature. Veuillez réessayer.",
+    "load_failed": "Impossible de charger l’objet. Veuillez réessayer.",
+    "check_failed": "Impossible de vérifier la miniature. Assurez-vous qu’il s’agit d’un PNG carré à fond transparent."
+  },
+  "item_editor": {
+    "pick_collection": "Choisissez une collection pour commencer à modifier ses objets.",
+    "mobile_hint": "La modification est disponible sur ordinateur. Ici, vous pouvez prévisualiser les objets.",
+    "read_only": "Cet objet est en lecture seule : seuls le propriétaire et les collaborateurs de la collection peuvent le modifier.",
+    "read_only_locked": "Cet objet est en lecture seule pendant la publication de la collection.",
+    "read_only_linked": "Cet objet est en lecture seule : seuls les gestionnaires de la collection liée peuvent le modifier.",
+    "save": "Enregistrer",
+    "revert": "Annuler",
+    "save_success": "« {name} » a été enregistré.",
+    "save_error": "Impossible d’enregistrer l’objet. Veuillez réessayer.",
+    "save_error_locked": "La collection est en cours de publication et ne peut pas être modifiée pour le moment.",
+    "image_refresh_skipped": "Votre changement de rareté a été enregistré, mais l’image de l’objet n’a pas pu être actualisée. Importez à nouveau la miniature pour la mettre à jour.",
+    "preview_error": "Impossible de charger les fichiers de cet objet pour l’aperçu. Rechargez la page pour réessayer.",
+    "preview_unsent": "Le créateur met à jour cet objet. Vous le verrez ici une fois qu’il aura été envoyé pour examen.",
+    "sidebar": {
+      "items": "Objets",
+      "back": "Retour à la collection",
+      "collapse": "Réduire la barre latérale",
+      "expand": "Développer la barre latérale",
+      "add_items": "Ajouter des objets",
+      "wearables": "Wearables",
+      "emotes": "Emotes",
+      "empty": "Cette collection ne contient encore aucun objet.",
+      "dress": "Afficher « {name} » sur l’avatar",
+      "undress": "Retirer « {name} » de l’avatar",
+      "no_representation": "Cet objet n’a pas de version pour la morphologie actuelle. Changez de morphologie pour le prévisualiser.",
+      "male_only": "Conçu uniquement pour la morphologie masculine",
+      "female_only": "Conçu uniquement pour la morphologie féminine",
+      "to_review": "À examiner ({count})",
+      "rest": "Autres objets ({count})",
+      "review_tag": {
+        "new": "Nouveau",
+        "changes": "Modifié"
+      },
+      "reviewed": "Examiné"
+    },
+    "picker": {
+      "title": "Collections",
+      "back": "Retour aux collections",
+      "search": "Rechercher des collections",
+      "create": "Nouvelle collection",
+      "empty": "Aucune collection trouvée.",
+      "error": "Impossible de charger vos collections. Veuillez réessayer."
+    },
+    "review": {
+      "title": "Mode examen",
+      "back": "Retour à la curation",
+      "unpublished": "Cette collection n’est pas encore publiée",
+      "curation_error": "Impossible de charger le statut d’examen de cette collection.",
+      "retry": "Réessayer",
+      "requested": "Examen demandé {time}",
+      "created": "Créée {time}",
+      "approved": "Approuvée {time}",
+      "rejected": "Corrections demandées {time}",
+      "change_assignee": "Changer le curateur attribué",
+      "assign_to_me": "Me l’attribuer",
+      "cancel": "Annuler",
+      "action": {
+        "approve": "Approuver",
+        "reject": "Demander des corrections",
+        "enable": "Activer",
+        "disable": "Désactiver",
+        "deploy_missing": "Déployer les objets manquants"
+      },
+      "verdict": {
+        "title": "Prévenez le créateur",
+        "body": "Expliquez votre décision dans le sujet du forum de « {collection} » pour que le créateur sache quoi modifier.",
+        "open_forum": "Ouvrir le sujet du forum",
+        "done": "Terminé"
+      },
+      "reject": {
+        "title": "Demander des corrections sur « {collection} » ?",
+        "first": "Les objets de la collection ne pourront pas être mintés. Le créateur verra que des corrections sont requises.",
+        "changes": "La collection garde sa version approuvée. Le créateur verra que les modifications nécessitent des corrections.",
+        "confirm": "Demander des corrections",
+        "error": "Impossible d’envoyer la demande. Veuillez réessayer.",
+        "success": "Corrections demandées sur « {collection} »"
+      },
+      "disable": {
+        "title": "Désactiver « {collection} » ?",
+        "description": "Il ne sera plus possible de minter ni de vendre de nouveaux exemplaires de ses objets ; ceux que les utilisateurs possèdent déjà ne sont pas concernés. Vous pourrez réactiver la collection plus tard.",
+        "confirm": "Désactiver",
+        "error": "Impossible de désactiver la collection. Veuillez réessayer.",
+        "success": "La collection « {collection} » a été désactivée",
+        "signing": "Confirmez dans votre portefeuille pour désactiver la collection.",
+        "pending": "Désactivation de la collection…"
+      },
+      "validation": {
+        "loading": "Vérification des objets de la collection…",
+        "pass": "Tous les objets passent toutes les vérifications.",
+        "warnings": "Certains objets ont des avertissements. Cliquez pour les voir.",
+        "errors": "Certains objets ont des erreurs. Cliquez pour les voir."
+      },
+      "activity": "Activité",
+      "creator_replied": "Le créateur a répondu"
+    },
+    "discard": {
+      "title": "Abandonner vos modifications ?",
+      "description": "Cet objet a des modifications non enregistrées. Si vous changez d’objet, elles seront perdues.",
+      "stay": "Continuer les modifications",
+      "confirm": "Abandonner"
+    },
+    "scene_boundaries": {
+      "show": "Afficher les limites de la scène",
+      "hide": "Masquer les limites de la scène"
+    },
+    "customizer": {
+      "title": "Avatar",
+      "body_shape": "Morphologie",
+      "shape": {
+        "male": "Masculin",
+        "female": "Féminin",
+        "both": "Les deux"
+      },
+      "skin": "Couleur de peau",
+      "eyes": "Couleur des yeux",
+      "hair": "Couleur des cheveux",
+      "none": "Aucun",
+      "randomize": "Aléatoire",
+      "hair_style": "Coiffure",
+      "drawer_title": "Personnaliser l’avatar"
+    },
+    "playback": {
+      "stop": "Arrêter",
+      "select": "Animation",
+      "from_collection": "De la collection",
+      "mute": "Couper le son",
+      "unmute": "Rétablir le son",
+      "emote": {
+        "walk": "Marche",
+        "run": "Course",
+        "jump": "Saut",
+        "clap": "Applaudissements",
+        "dab": "Dab",
+        "dance": "Danse",
+        "fashion": "Mode",
+        "fashion-2": "Mode 2",
+        "fashion-3": "Mode 3",
+        "fashion-4": "Mode 4",
+        "love": "Amour",
+        "money": "Argent",
+        "fist-pump": "Poing levé",
+        "head-explode": "Tête qui explose",
+        "wave": "Salut"
+      },
+      "placeholder": "Jouer une emote"
+    },
+    "validation": {
+      "loading": "Vérification de l’objet…",
+      "pass": "L’objet passe toutes les vérifications.",
+      "warnings": "L’objet a des avertissements. Cliquez pour les voir.",
+      "errors": "L’objet a des erreurs. Cliquez pour les voir.",
+      "idle": "",
+      "modal_title": "Résultats de la vérification",
+      "label": {
+        "loading": "Vérification",
+        "pass": "Valide",
+        "warnings": "{count, plural, one {# avertissement} other {# avertissements}}",
+        "errors": "{count, plural, one {# problème} other {# problèmes}}",
+        "idle": ""
+      },
+      "previewed_item": "Objet prévisualisé",
+      "check_failed": "Impossible de vérifier le modèle. Réessayez, ou enregistrez l’objet et rouvrez-le.",
+      "check_crashed": "Cette vérification n’a pas pu être effectuée sur l’objet. Réessayez plus tard."
+    },
+    "details": {
+      "title": "Détails",
+      "edit_thumbnail": "Modifier la miniature",
+      "download": "Télécharger l’objet",
+      "watch_video": "Regarder la vidéo d’aperçu",
+      "change_file": "Remplacer le modèle",
+      "add_representation": "Ajouter le modèle « {shape} »",
+      "download_error": "Impossible de télécharger l’objet. Veuillez réessayer.",
+      "video_required": "Une vidéo d’aperçu est requise pour publier un smart wearable.",
+      "video_hint": "Une courte vidéo qui montre ce que fait le smart wearable en jeu."
+    },
+    "basics": {
+      "title": "Informations de base",
+      "name": "Nom",
+      "description": "Description",
+      "invalid_description": "La description peut comporter 64 caractères au maximum et ne peut pas contenir « : ».",
+      "utility": "Utilité",
+      "utility_hint": "Une courte description de ce que fait cet objet en jeu, visible par les collectionneurs.",
+      "category": "Catégorie",
+      "rarity": "Rareté"
+    },
+    "overrides": {
+      "title": "Éléments masqués",
+      "body_parts": "Parties du corps de base masquées",
+      "body_parts_hint": "Les parties de l’avatar de base que ce wearable masque pour qu’elles ne traversent pas le modèle.",
+      "categories": "Catégories de wearables masquées",
+      "categories_hint": "Les autres catégories de wearables que cet objet masque lorsqu’ils sont portés ensemble, par exemple un casque qui masque les cheveux.",
+      "none_available": "Rien à masquer pour cet objet.",
+      "none_selected": "Aucune",
+      "none_hidden": "Rien de masqué"
+    },
+    "body_part": {
+      "head": "Tête",
+      "hands": "Mains"
+    },
+    "animation": {
+      "title": "Animation"
+    },
+    "spring_bones": {
+      "title": "Spring bones",
+      "body_shape": "Morphologie",
+      "counter": "{count} / {max} os",
+      "bones": "{count, plural, one {# os} other {# os}}",
+      "stiffness": "Rigidité",
+      "gravityPower": "Force de gravité",
+      "gravityDir": "Direction de la gravité",
+      "drag": "Résistance",
+      "add": "Ajouter une chaîne d’os",
+      "remove": "Retirer la chaîne d’os",
+      "center": "Os central",
+      "center_none": "Aucun",
+      "center_clear": "Effacer l’os central",
+      "actions": "Actions de la chaîne d’os",
+      "copy_params": "Copier les réglages",
+      "paste_params": "Coller les réglages",
+      "warning_title": "Il manque des réglages de spring bones à « {name} »",
+      "warning_description": "Aucun spring bone n’est configuré pour l’une des morphologies : sa physique sera absente en jeu. Enregistrer quand même ?",
+      "warning_back": "Retour",
+      "warning_save": "Enregistrer quand même"
+    },
+    "tags": {
+      "title": "Tags",
+      "placeholder": "Tag, puis Entrée",
+      "remove": "Retirer le tag {tag}",
+      "empty": "Cet objet n’a aucun tag.",
+      "campaign_hint": "Ajoutez le tag <hl>{tag}</hl> pour inscrire cet objet à {name}.",
+      "campaign_add": "Cliquez pour ajouter"
+    },
+    "options": {
+      "title": "Options",
+      "vrm_export": "Autoriser l’export VRM",
+      "vrm_export_hint": "Si cette option est activée, les collectionneurs peuvent exporter leur avatar avec ce wearable dans un fichier VRM pour d’autres plateformes.",
+      "outline": "Compatible avec le contour",
+      "outline_hint": "Si cette option est activée, l’effet de contour de l’avatar est dessiné autour de ce wearable.",
+      "vertex_colors": "Couleurs des sommets",
+      "vertex_colors_hint": "Si cette option est activée, les couleurs peintes sur les sommets du modèle teintent ses textures. Désactivez-la si le wearable paraît plus sombre ici que dans votre outil 3D."
+    },
+    "danger": {
+      "delete": "Supprimer l’objet"
+    },
+    "actions": {
+      "label": "Actions de l’objet"
+    },
+    "change_file": {
+      "heading": "Nouveau modèle",
+      "drop_description": "Glissez-déposez votre fichier ici ou <browse>parcourez votre appareil</browse>.",
+      "effect": {
+        "replace_all": "Remplace le modèle pour les deux morphologies.",
+        "replace_shape": "Remplace uniquement le modèle « {shape} ». L’autre morphologie garde son modèle actuel.",
+        "add_representation": "Ajoute un modèle « {shape} ». L’objet conviendra alors aux deux morphologies.",
+        "replace_only_shape": "Remplace le modèle « {shape} »."
+      },
+      "locked_hint": "La morphologie ne peut pas être changée pour cette modification.",
+      "use_thumbnail": "Mettre à jour la miniature",
+      "category_hint": "Le nouveau fichier ne correspond pas à la catégorie actuelle de l’objet. Choisissez-en une.",
+      "discard_title": "Abandonner le nouveau modèle ?",
+      "discard_description": "Le modèle que vous avez chargé ne sera pas appliqué à l’objet.",
+      "discard": "Abandonner"
+    },
+    "linked_review": {
+      "nothing_pending": "Aucun objet en attente d’examen",
+      "reviewed": "Objets examinés : {count}/{threshold}",
+      "review_next": "Examiner le suivant",
+      "approve_blocked": "Ouvrez au moins {threshold} des objets en attente avant d’approuver.",
+      "reject_description": "{count, plural, one {L’objet en attente sera marqué comme rejeté ; le créateur pourra le corriger et le publier à nouveau.} other {Les # objets en attente seront marqués comme rejetés ; le créateur pourra les corriger et les publier à nouveau.}} Expliquez-lui pourquoi dans le sujet du forum.",
+      "disable_third_party": "Désactiver le tiers",
+      "enable_third_party": "Activer le tiers",
+      "disable": {
+        "title": "Désactiver « {name} » ?",
+        "description": "Ce tiers et toutes ses collections ne seront plus disponibles dans Decentraland. Vous pourrez le réactiver plus tard.",
+        "confirm": "Désactiver",
+        "error": "Impossible de désactiver le tiers. Veuillez réessayer.",
+        "success": "« {name} » a été désactivé",
+        "signing": "Confirmez dans votre portefeuille pour désactiver le tiers.",
+        "pending": "Désactivation du tiers…"
+      },
+      "enable": {
+        "title": "Activer « {name} » ?",
+        "description": "Ce tiers et ses objets approuvés seront à nouveau disponibles dans Decentraland.",
+        "confirm": "Activer",
+        "error": "Impossible d’activer le tiers. Veuillez réessayer.",
+        "success": "« {name} » a été activé",
+        "signing": "Confirmez dans votre portefeuille pour activer le tiers.",
+        "pending": "Activation du tiers…"
+      }
+    },
+    "read_only_reviewing": "Cet objet est en lecture seule pendant l’examen automatique de la collection.",
+    "curator_request": {
+      "title": "Un curateur a demandé des corrections"
+    }
+  },
+  "zoom_controls": {
+    "in": "Zoom avant",
+    "out": "Zoom arrière"
+  },
+  "curation_page": {
+    "title": "Curation",
+    "sign_in": "Connectez-vous pour examiner des collections",
+    "search_placeholder": "Rechercher par nom",
+    "filter": {
+      "to_review": "À examiner",
+      "auto_reviewing": "En examen automatique",
+      "approved": "Approuvées",
+      "rejected": "Corrections requises",
+      "disabled": "Désactivées",
+      "all_assignees": "Tous les curateurs",
+      "you": "{name} (vous)",
+      "assignee": "Curateur attribué",
+      "sort": "Trier par",
+      "all_statuses": "Tous les statuts",
+      "status": "Statut",
+      "unassigned": "Non attribuées",
+      "review_type": {
+        "all": "Toutes",
+        "new": "Nouvelles",
+        "updates": "Mises à jour"
+      }
+    },
+    "sort": {
+      "REQUESTED_AT_DESC": "Plus récentes",
+      "REQUESTED_AT_ASC": "Plus anciennes",
+      "MOST_RELEVANT": "Les plus pertinentes",
+      "CREATED_AT_DESC": "Créées récemment",
+      "NAME_ASC": "Nom A-Z",
+      "NAME_DESC": "Nom Z-A"
+    },
+    "list": {
+      "collection": "Collection",
+      "owner": "Propriétaire",
+      "date": "Demande",
+      "type": "Type",
+      "status": "Statut",
+      "assignee": "Curateur attribué",
+      "requested": "Examen demandé",
+      "created": "Créée",
+      "unassigned": "Non attribuée",
+      "assign_to_me": "M’attribuer l’examen",
+      "edit_assignee": "Changer le curateur attribué",
+      "discussion": "Discussion",
+      "forum_post": "Sujet du forum",
+      "not_posted": "Aucun sujet",
+      "third_party": "Tiers",
+      "creator_replied": "Le créateur a répondu"
+    },
+    "error": {
+      "title": "Impossible de charger les collections",
+      "description": "Vérifiez votre connexion et réessayez.",
+      "retry": "Réessayer"
+    },
+    "empty": "Il n’y a encore aucune collection à examiner.",
+    "no_results": "Aucune collection ne correspond à ces filtres.",
+    "showing": "Affichage de {range} sur {total} {total, plural, one {collection} other {collections}}",
+    "type": {
+      "label": "Type",
+      "all": "Tous les types",
+      "standard": "Standard",
+      "linked": "Liée"
+    }
+  },
+  "maintenance_page": {
+    "title": "Nous revenons tout de suite",
+    "description": "Les outils de création de Decentraland sont en maintenance. Rien de ce que vous avez créé n’est perdu : réessayez dans un petit moment."
+  },
+  "send_items_modal": {
+    "discard": {
+      "title": "Abandonner cet envoi ?",
+      "description": "Si vous quittez maintenant, les destinataires et les exemplaires saisis ne seront pas conservés.",
+      "leave": "Abandonner",
+      "keep": "Continuer les modifications"
+    },
+    "title": "Envoyer des objets",
+    "step_select": "Sélectionner les objets",
+    "step_confirm": "Confirmer les objets",
+    "transfer": "Transfert {n}",
+    "remove_transfer": "Retirer le transfert",
+    "recipient_placeholder": "Sélectionnez ou collez des ID utilisateur",
+    "add_recipient": "Ajouter un autre destinataire",
+    "clear_recipients": "Tout effacer",
+    "duplicate_recipient": "Ce destinataire figure déjà dans ce transfert.",
+    "items_for_recipient": "Objets pour ce destinataire",
+    "available": "{available} / {total} disponibles",
+    "sold_out": "Épuisé",
+    "select_item": "Envoyer « {name} »",
+    "decrease": "Moins d’exemplaires de « {name} »",
+    "increase": "Plus d’exemplaires de « {name} »",
+    "copies_of": "Exemplaires de « {name} »",
+    "add_transfer": "Ajouter un autre transfert",
+    "total": "{count} / {max} objets",
+    "limit_reached": "Vous pouvez envoyer {max} objets au maximum à la fois. Retirez des exemplaires pour continuer.",
+    "paste_added": "{count, plural, one {# destinataire ajouté} other {# destinataires ajoutés}}.",
+    "paste_skipped": "{count, plural, one {# destinataire ajouté} other {# destinataires ajoutés}}. Entrées ignorées (non valides ou déjà ajoutées) : {skipped}.",
+    "paste_cut": "{count, plural, one {# destinataire ajouté} other {# destinataires ajoutés}}. Vous pouvez envoyer {max} objets au maximum à la fois.",
+    "continue": "Continuer",
+    "back": "Retour",
+    "submit": "Envoyer les objets",
+    "confirm_intro": "Vous êtes sur le point d’envoyer {count, plural, one {# objet} other {# objets}}. Vérifiez les destinataires et les quantités avant l’envoi.",
+    "summary": "{recipients, plural, one {# destinataire} other {# destinataires}} - {items, plural, one {# objet} other {# objets}} - {copies, plural, one {# exemplaire} other {# exemplaires}}",
+    "sending": "Envoi des objets…",
+    "success_title": "Objets envoyés !",
+    "success_description": "Vos objets sont en route vers les destinataires sélectionnés."
+  },
+  "manage_roles_modal": {
+    "senders": {
+      "title": "Expéditeurs",
+      "description": "Les expéditeurs peuvent envoyer des exemplaires des objets de cette collection à n’importe quel portefeuille et les mettre en vente. En tant que propriétaire, vous seul pouvez modifier cette liste.",
+      "placeholder": "Sélectionnez ou collez l’ID utilisateur de l’expéditeur",
+      "add": "Ajouter un expéditeur",
+      "remove": "Retirer l’expéditeur",
+      "success_title": "Expéditeurs mis à jour !",
+      "success_description": "Les changements concernant les personnes autorisées à envoyer les objets de cette collection sont en vigueur."
+    },
+    "collaborators": {
+      "title": "Collaborateurs",
+      "description": "Les collaborateurs peuvent modifier les objets de cette collection et les mettre en vente, mais pas envoyer d’exemplaires. En tant que propriétaire, vous seul pouvez modifier cette liste.",
+      "placeholder": "Sélectionnez ou collez l’ID utilisateur du collaborateur",
+      "add": "Ajouter un collaborateur",
+      "remove": "Retirer le collaborateur",
+      "success_title": "Collaborateurs mis à jour !",
+      "success_description": "Les changements concernant les personnes autorisées à modifier cette collection sont en vigueur."
+    },
+    "duplicate": "Cette adresse figure déjà dans la liste.",
+    "system": "Cette adresse appartient à la boutique Decentraland et ne peut pas être modifiée ici.",
+    "save": "Enregistrer les modifications",
+    "saving": "Enregistrement des modifications…",
+    "discard": {
+      "title": "Abandonner vos modifications ?",
+      "description": "Si vous quittez maintenant, les modifications apportées à cette liste ne seront pas enregistrées.",
+      "leave": "Abandonner les modifications",
+      "keep": "Continuer les modifications"
+    }
+  },
+  "transfer_ownership_modal": {
+    "title": "Transférer la propriété",
+    "description": "Le nouveau propriétaire prend le contrôle total de « {name} » : modification des objets, publication des modifications, ventes, et listes des expéditeurs et des collaborateurs. Si vous avez aussi l’un de ces rôles, vous le conservez.",
+    "step_details": "Détails",
+    "step_confirm": "Confirmer",
+    "confirm_intro": "Vous êtes sur le point de céder « {name} » à ce portefeuille. Vérifiez bien qu’il est correct, car cette action est irréversible.",
+    "warning": "Vous ne pourrez pas annuler cette action. Seul le nouveau propriétaire pourrait vous retransférer la collection.",
+    "new_owner": "Nouveau propriétaire",
+    "placeholder": "Sélectionnez ou collez l’ID utilisateur du nouveau propriétaire",
+    "clear": "Effacer le nouveau propriétaire",
+    "self": "C’est votre propre adresse : cette collection vous appartient déjà.",
+    "zero": "C’est l’adresse zéro : la collection serait perdue pour toujours.",
+    "system": "Cette adresse appartient à la boutique Decentraland : une collection qui y est envoyée ne peut pas être récupérée.",
+    "contract": "C’est le contrat de cette collection : une collection qui y est envoyée ne peut pas être récupérée.",
+    "confirm_label": "Saisissez « {name} » pour confirmer",
+    "submit": "Transférer la propriété",
+    "saving": "Transfert de la propriété…",
+    "success_title": "Propriété transférée !",
+    "success_description": "« {name} » appartient maintenant à {owner}. Elle ne reste dans vos collections que si vous êtes l’un de ses collaborateurs ou expéditeurs."
+  },
+  "required_permissions": {
+    "title": "Autorisations requises",
+    "learn_more": "En savoir plus",
+    "none": "Ce smart wearable ne demande aucune autorisation.",
+    "permission": {
+      "ALLOW_TO_MOVE_PLAYER_INSIDE_SCENE": "Déplacer le joueur dans la scène",
+      "ALLOW_TO_TRIGGER_AVATAR_EMOTE": "Déclencher des emotes de l’avatar",
+      "ALLOW_MEDIA_HOSTNAMES": "Charger des médias depuis les noms d’hôte autorisés",
+      "USE_WEB3_API": "Utiliser l’API Web3",
+      "USE_FETCH": "Utiliser fetch",
+      "USE_WEBSOCKET": "Utiliser des websockets",
+      "OPEN_EXTERNAL_LINK": "Ouvrir des liens externes"
+    }
+  },
+  "live_preview": {
+    "title": "Aperçu Blender",
+    "status": {
+      "connected": "Connecté",
+      "connecting": "Connexion…",
+      "disconnected": "Déconnecté",
+      "error": "Erreur"
+    },
+    "bridge_url": "URL de Blender",
+    "connect": "Connecter",
+    "disconnect": "Déconnecter",
+    "refresh": "Actualiser",
+    "updated": "Mis à jour {time_ago}",
+    "up_to_date": "À jour · mis à jour {time_ago}",
+    "updated_now": "à l’instant",
+    "waiting": "En attente d’un export depuis Blender.\n Cliquez sur Preview Wearable ou Preview Emote dans le panneau Decentraland Tools.",
+    "properties": "Propriétés",
+    "loop": "En boucle",
+    "add_to_collection": "Ajouter à une collection",
+    "mobile_hint": "Les réglages et l’ajout à une collection se font sur l’ordinateur où Blender est ouvert. Ici, vous pouvez prévisualiser le modèle.",
+    "errors": {
+      "unreachable": "Impossible de joindre Blender. Vérifiez que l’aperçu en direct est lancé et que l’URL est correcte.",
+      "permission_denied": "Votre navigateur a bloqué la connexion à Blender. Autorisez l’accès au réseau local pour ce site.",
+      "bridge_response": "Blender a renvoyé une erreur. Essayez d’envoyer à nouveau l’aperçu.",
+      "invalid_state": "Impossible de lire les données envoyées par Blender. Mettez à jour l’extension Decentraland Tools.",
+      "model_fetch": "Impossible de télécharger le modèle depuis Blender. Essayez d’envoyer à nouveau l’aperçu."
+    },
+    "local_network": {
+      "prompt": {
+        "title": "Autorisez l’accès au réseau local",
+        "description": "Votre navigateur demande l’autorisation de se connecter à votre réseau local. Cliquez sur Autoriser dans la fenêtre pour que cette page puisse joindre Blender."
+      },
+      "denied": {
+        "title": "Accès au réseau local bloqué",
+        "description": "Votre navigateur a empêché cette page d’accéder à votre réseau local. Pour vous connecter à Blender :",
+        "step_site_info": "Ouvrez les informations du site à côté de la barre d’adresse",
+        "step_allow": "Autorisez l’accès au réseau local",
+        "step_reload": "Rechargez cette page",
+        "reload": "Recharger la page",
+        "retry": "Réessayer la connexion"
+      }
+    },
+    "sign_in": {
+      "title": "Connectez-vous pour continuer",
+      "description": "Connectez-vous pour ajouter cet objet à l’une de vos collections."
+    },
+    "add": {
+      "title": "Ajouter à une collection",
+      "description": "Choisissez la collection en brouillon à laquelle l’objet sera ajouté.",
+      "empty": "Vous n’avez pas encore de collection en brouillon. Créez-en une pour continuer.",
+      "new_collection": "Nouvelle collection",
+      "continue": "Continuer"
+    }
+  },
+  "profile_badge": {
+    "you": "(vous)"
+  },
+  "curation_state": {
+    "to_review": "À examiner",
+    "auto_reviewing": "En examen automatique",
+    "approved": "Approuvée",
+    "rejected": "Corrections requises",
+    "disabled": "Désactivée"
+  },
+  "review_type": {
+    "new": "Nouvelle",
+    "updates": "Mise à jour"
+  },
+  "multi_select": {
+    "summary": "{first} +{count}"
+  },
+  "assign_curator_modal": {
+    "title_self": "Examiner « {collection} »",
+    "title_edit": "Curateur attribué à « {collection} »",
+    "self_body": "Vous serez responsable de l’examen de cette collection. Vous pourrez l’attribuer à un autre curateur plus tard.",
+    "curator": "Curateur",
+    "unassign": "Personne (retirer l’attribution)",
+    "assigned": "« {collection} » est maintenant attribuée à {name}",
+    "unassigned": "« {collection} » n’est plus attribuée",
+    "error": "Impossible d’enregistrer l’attribution. Veuillez réessayer.",
+    "cancel": "Annuler",
+    "submit_self": "M’attribuer l’examen",
+    "submit_edit": "Enregistrer",
+    "take_over_body": "Cette collection est attribuée à {assignee}. Vous pouvez quand même l’examiner, mais elle vous sera attribuée. Pensez à prévenir {assignee}.",
+    "submit_continue": "M’attribuer et continuer"
+  },
+  "approval_flow": {
+    "title": "Approuver la collection",
+    "cancel": "Annuler",
+    "loading": "Vérification des objets de la collection…",
+    "signature_title": "Signature requise",
+    "columns": {
+      "item": "Objet",
+      "body_shape": "Morphologie",
+      "category": "Catégorie",
+      "rarity": "Rareté",
+      "hash": "Hash",
+      "size": "Taille",
+      "collection": "Collection",
+      "items": "Objets"
+    },
+    "item_count": "{count, plural, one {# objet} other {# objets}}",
+    "size_kb": "{size} KB",
+    "size_mb": "{size} MB",
+    "size_measuring": "Calcul de la taille",
+    "size_unknown": "Inconnue",
+    "rescue": {
+      "title": "Approuver les objets",
+      "body": "{count, plural, one {# objet doit être approuvé} other {# objets doivent être approuvés}} sur le contrat de la collection. Vous devrez confirmer cette action dans votre portefeuille.",
+      "action": "Confirmer les objets",
+      "signing": "Confirmez la demande dans votre portefeuille pour continuer.",
+      "pending": "{txs, plural, one {Approbation des objets…} other {Approbation des objets… ({tx} sur {txs})}}"
+    },
+    "deploy": {
+      "title": "Mettre les fichiers en ligne",
+      "body": "{count, plural, one {# objet doit être mis en ligne} other {# objets doivent être mis en ligne}} pour apparaître dans Decentraland.",
+      "action": "Mettre les fichiers en ligne",
+      "uploading_title": "Mise en ligne des objets",
+      "uploading_body": "Gardez cette fenêtre ouverte pendant la mise en ligne des fichiers.",
+      "uploading": "Mise en ligne des fichiers…"
+    },
+    "approve": {
+      "title": "Activer la collection",
+      "body": "Activez la collection pour terminer son approbation et permettre de minter ses objets. Confirmez dans votre portefeuille.",
+      "action": "Activer la collection",
+      "signing": "Confirmez dans votre portefeuille pour activer la collection.",
+      "pending": "Activation de la collection…"
+    },
+    "success": {
+      "title_approve": "Collection approuvée !",
+      "title_deploy_missing": "Objets mis en ligne !",
+      "body_approve": "« {collection} » est approuvée. Merci de l’avoir examinée !",
+      "body_deploy_missing": "Tous les objets de « {collection} » sont en ligne.",
+      "title_enable": "Collection activée !",
+      "body_enable": "« {collection} » est de nouveau en ligne avec sa dernière version approuvée."
+    },
+    "error": {
+      "title_approve": "Impossible d’approuver la collection",
+      "title_deploy_missing": "Impossible de mettre les objets en ligne",
+      "prepare": "Un problème est survenu lors de la préparation de la collection pour son approbation. Veuillez réessayer plus tard.",
+      "rescue": "Un problème est survenu lors de l’approbation des objets sur le contrat de la collection. Veuillez réessayer plus tard.",
+      "deploy": "Un problème est survenu lors de la mise en ligne des objets. Veuillez réessayer plus tard.",
+      "approve": "Un problème est survenu lors de l’activation de la collection. Veuillez réessayer plus tard.",
+      "details": "Détails de l’erreur",
+      "copy": "Copier",
+      "copied": "Copié",
+      "retry": "Réessayer",
+      "title_enable": "Impossible d’activer la collection"
+    },
+    "changed": {
+      "title": "Certains objets ont changé",
+      "description": "Le créateur a modifié certains objets après que vous avez ouvert cette collection. Examinez la dernière version avant de l’approuver.",
+      "confirm": "Examiner les modifications"
+    },
+    "enable_body": "Activez la collection pour que ses objets puissent à nouveau être mintés, dans leur dernière version approuvée. Les modifications que le créateur n’a pas envoyées pour examen ne sont pas incluses. Confirmez dans votre portefeuille.",
+    "note": {
+      "label": "Note pour le créateur (facultatif)",
+      "placeholder": "Ce que le créateur devrait savoir ou corriger plus tard"
+    }
+  },
+  "item_size": {
+    "label": "Taille de l’objet",
+    "value": "{size} / {limit} MB",
+    "exceeded": "Taille maximale dépassée (miniature comprise). Réduisez ses textures ou sa géométrie.",
+    "unknown_warning": "Impossible de vérifier la taille de cet objet. S’il dépasse la limite, il ne pourra pas être approuvé."
+  },
+  "item_validation": {
+    "checking": "Vérification de vos objets…",
+    "rerun": "Vérifier à nouveau",
+    "rerun_label": "Vérifier à nouveau cet objet",
+    "rerunning": "Vérification…",
+    "body_shape": {
+      "male": "Masculin",
+      "female": "Féminin"
+    },
+    "row": {
+      "errors_blocking": "Cet objet nécessite des corrections avant la publication.\nCliquez pour voir les détails.",
+      "errors": "Cet objet présente des problèmes qu’il vaut mieux corriger avant la publication.\nCliquez pour voir les détails.",
+      "warnings": "Cet objet peut être amélioré.\nCliquez pour voir les détails."
+    },
+    "issues": {
+      "errors_blocking": {
+        "title": "Certains objets requièrent votre attention",
+        "intro": "Nous avons trouvé quelques problèmes à résoudre avant de pouvoir publier votre collection. Corrigez-les et réessayez de publier.",
+        "intro_push_changes": "Nous avons trouvé quelques problèmes à résoudre avant de pouvoir envoyer votre collection pour examen. Corrigez-les et réessayez."
+      },
+      "errors": {
+        "title": "Certains objets ont des problèmes",
+        "intro": "Nous avons trouvé quelques problèmes qui pourraient entraîner le rejet de vos objets lors de l’examen de curation. Nous vous recommandons de les corriger d’abord, mais vous pouvez quand même poursuivre la publication.",
+        "intro_push_changes": "Nous avons trouvé quelques problèmes qui pourraient entraîner le rejet de vos objets lors de l’examen de curation. Nous vous recommandons de les corriger d’abord, mais vous pouvez quand même les envoyer pour examen."
+      },
+      "warnings": {
+        "title": "Quelques points à vérifier",
+        "intro": "Nous avons quelques suggestions qui pourraient améliorer vos objets. Vous pouvez les consulter maintenant ou poursuivre la publication.",
+        "intro_push_changes": "Nous avons quelques suggestions qui pourraient améliorer vos objets. Vous pouvez les consulter maintenant ou envoyer vos objets pour examen."
+      },
+      "back": "Retour à la collection",
+      "continue": "Continuer quand même"
+    }
+  },
+  "linked_collection": {
+    "third_party": "Tiers",
+    "network": "Réseau",
+    "contract": "Contrat lié",
+    "copy_contract": "Copier l’adresse du contrat",
+    "contract_copied": "Adresse du contrat copiée",
+    "networks": {
+      "mainnet": "Ethereum",
+      "matic": "Polygon",
+      "sepolia": "Sepolia",
+      "amoy": "Amoy",
+      "base_mainnet": "Base",
+      "base_sepolia": "Base Sepolia",
+      "monad_mainnet": "Monad",
+      "monad_testnet": "Monad Testnet",
+      "ape_mainnet": "ApeChain",
+      "ape_caldera": "ApeChain Curtis"
+    },
+    "list": {
+      "status": "Statut",
+      "mapping": "Association de tokens"
+    },
+    "item_status": {
+      "ready_to_publish": "Prêt à publier",
+      "under_review": "En cours d’examen",
+      "rejected": "Rejeté",
+      "published": "Publié",
+      "ready_to_push": "Modifications à envoyer",
+      "pending_mapping": "Association en attente",
+      "pending_migration": "Migration en attente",
+      "retry": "Échec du chargement · Réessayer"
+    },
+    "mapping": {
+      "none": "Aucune association",
+      "any": "Tous les tokens",
+      "single": "Token #{id}",
+      "range": "Tokens #{from} à #{to}",
+      "multiple": "Tokens {ids}"
+    },
+    "kind_label": "Type de tiers",
+    "kind": {
+      "standard": "Standard",
+      "programmatic": "Programmatique"
+    },
+    "filter": {
+      "all": "Tous les objets",
+      "published": "Publiés",
+      "ready_to_push": "Modifications à envoyer",
+      "pending_mapping": "Association en attente",
+      "pending_migration": "Migration en attente",
+      "draft": "Brouillons",
+      "under_review": "En cours d’examen"
+    },
+    "migration_banner": "Un ou plusieurs objets de cette collection ont été publiés avant l’existence des associations de tokens. Ajoutez une association à chacun et publiez les modifications.",
+    "publish_action": {
+      "publish": "{count, plural, =0 {Publier} one {Publier (#)} other {Publier (#)}}",
+      "push": "{count, plural, =0 {Envoyer les modifications} one {Envoyer les modifications (#)} other {Envoyer les modifications (#)}}",
+      "publish_and_push": "{count, plural, =0 {Publier et envoyer les modifications} one {Publier et envoyer les modifications (#)} other {Publier et envoyer les modifications (#)}}"
+    },
+    "publish_blocker": {
+      "no_selection": "Sélectionnez les objets à publier ou à envoyer.",
+      "under_review": "Cette collection est encore en cours d’examen. Une fois l’examen terminé, vous pourrez publier d’autres objets.",
+      "saving_mappings": "Certaines modifications d’associations ne sont pas encore enregistrées. Corrigez-les ou terminez-les avant de publier."
+    },
+    "empty": {
+      "title": "Commencez à ajouter des objets à votre collection liée",
+      "description": "Déposez des wearables ici. Une fois publiés, les objets ne pourront plus être retirés."
+    },
+    "no_results": {
+      "title": "Aucun objet ne correspond à ce filtre",
+      "description": "Essayez un autre filtre pour trouver ce que vous cherchez."
+    },
+    "selected": "{count, plural, one {# objet sélectionné} other {# objets sélectionnés}}",
+    "selected_all": "{count, plural, one {Le seul objet publiable est sélectionné} other {Les # objets publiables sont sélectionnés}}",
+    "clear_selection": "Effacer la sélection",
+    "select_all": "Sélectionner tous les objets publiables de cette page",
+    "select_across": "Sélectionner les {total} objets",
+    "select_all_error": "Impossible de sélectionner tous les objets. Veuillez réessayer.",
+    "select_item": "Sélectionner « {name} »",
+    "urn_saved": "URN mis à jour",
+    "urn_error": "Impossible de mettre à jour l’URN. Il est peut-être déjà utilisé, ou l’objet est peut-être publié.",
+    "mapping_error": "Impossible d’enregistrer l’association de « {name} ». Veuillez réessayer.",
+    "actions": {
+      "edit_urn": "Modifier l’URN",
+      "edit_in_bulk": "Modifier en lot",
+      "edit_contract": "Changer le contrat lié"
+    },
+    "item_actions": {
+      "edit_urn": "Modifier l’URN"
+    },
+    "load_error": {
+      "title": "Impossible de charger les objets",
+      "description": "Vérifiez votre connexion et réessayez.",
+      "retry": "Réessayer"
+    },
+    "mapping_retry": "Non enregistrée · Réessayer",
+    "mapping_for": "Association de tokens de « {name} »",
+    "mapping_retry_for": "Réessayer d’enregistrer l’association de tokens de « {name} »"
+  },
+  "success_modal": {
+    "done": "Terminé"
+  },
+  "preview_collection_button": {
+    "label": "Prévisualiser dans un World"
+  },
+  "collection_discount": {
+    "create": "Créer des réductions",
+    "cancel": "Annuler",
+    "confirm_in_wallet": "Confirmez dans votre portefeuille…",
+    "saving": "Création de votre réduction…",
+    "success": {
+      "title": "Votre réduction est active",
+      "description": "Les acheteurs voient désormais le prix réduit dans la boutique. Vous pouvez y mettre fin à tout moment depuis cette page.",
+      "description_social": "Les acheteurs voient désormais le prix réduit dans la boutique jusqu’à la date que vous avez choisie."
+    },
+    "error": {
+      "title": "Impossible de créer votre réduction",
+      "description": "Un problème est survenu lors de l’enregistrement. Rien n’a été débité ; veuillez réessayer.",
+      "try_again": "Réessayer"
+    },
+    "list_label": "Réductions",
+    "chip": {
+      "ends": "Se termine le {date}",
+      "starts": "Commence le {date}",
+      "uses": "{used} sur {total} utilisés",
+      "others": "{count, plural, one {Aussi sur # autre collection} other {Aussi sur # autres collections}}",
+      "ending": "Arrêt en cours…"
+    },
+    "end": {
+      "action": "Arrêter",
+      "title": "Arrêter cette réduction ?",
+      "description": "Vos objets reviennent à leur prix normal. Mettre fin à la réduction de {pct} % est une transaction Polygon envoyée depuis votre portefeuille : il faut un peu de POL pour le gas.",
+      "confirm": "Arrêter la réduction",
+      "pending": "Arrêt de votre réduction…",
+      "success_title": "Réduction terminée",
+      "success_description": "Vos objets sont revenus à leur prix normal. L’affichage dans la boutique peut prendre une minute.",
+      "error_title": "Impossible d’arrêter votre réduction",
+      "error_description": "La transaction n’a pas abouti. Vérifiez que votre portefeuille contient du POL sur Polygon et réessayez.",
+      "description_multi": "Cette réduction de {pct} % s’applique aussi à {others, plural, one {# autre collection} other {# autres collections}} : si vous y mettez fin, elle s’arrête partout. Il s’agit d’une transaction Polygon envoyée depuis votre portefeuille : il faut un peu de POL pour le gas.",
+      "got_it": "Compris",
+      "slow_title": "Arrêt de votre réduction toujours en cours",
+      "slow_description": "Votre transaction a été envoyée, mais elle prend plus de temps que d’habitude. Elle peut encore aboutir : revenez dans quelques minutes. Ne la renvoyez pas, sinon vous paierez le gas deux fois.",
+      "error_description_wallet": "Votre portefeuille utilise un autre compte ou un autre réseau. Passez au compte avec lequel vous vous êtes connecté, sur Polygon, et réessayez.",
+      "in_flight": "Une demande précédente pour mettre fin à cette réduction est toujours en cours. Cette page se mettra à jour dès qu’elle sera terminée."
+    },
+    "unconfirmed": {
+      "title": "Impossible de confirmer l’enregistrement de votre réduction",
+      "description": "Elle est peut-être déjà active. Vérifiez à nouveau pour enregistrer la réduction que vous avez déjà signée : aucune nouvelle signature ne sera demandée et aucune deuxième réduction ne sera créée.",
+      "check": "Vérifier à nouveau",
+      "terms": "Signée : {pct} % de réduction jusqu’au {date}.",
+      "discard": "En signer une nouvelle quand même.",
+      "discard_hint": "Cela ne l’annule pas : si elle a été enregistrée, elle reste active et la nouvelle s’y superpose. Dans ce cas, elle apparaîtra dans les réductions de cette collection, où vous pourrez l’arrêter.",
+      "discard_hint_social": "Cela ne l’annule pas : si elle a été enregistrée, elle reste active jusqu’à sa date de fin et la nouvelle s’y superpose. Les comptes connectés via un réseau social ne peuvent pas mettre fin à une réduction avant son terme."
+    },
+    "close": "Fermer",
+    "in_flight": "Une demande précédente pour cette collection est toujours en cours. Cette page se mettra à jour dès qu’elle sera terminée."
+  },
+  "creator_sale": {
+    "request_open": "Votre demande est toujours ouverte dans votre portefeuille. Pour modifier les conditions, confirmez-la ou rejetez-la d’abord dans le portefeuille.",
+    "back": "Retour",
+    "blocked_title": "Les réductions nécessitent des prix en crédits",
+    "blocked_body": "Aucune annonce de cette collection ne peut encore bénéficier d’une réduction. Passez {count, plural, one {l’annonce} other {ces annonces}} à un prix en <c>crédits</c> et la réduction pourra être lancée.",
+    "blocked_dismiss": "Compris",
+    "cancel": "Annuler",
+    "cap_hint": "Facultatif. Laissez vide pour appliquer la réduction à {count, plural, one {votre # exemplaire en vente} other {vos # exemplaires en vente}}.",
+    "cap_label": "Exemplaires au prix réduit",
+    "cap_placeholder": "Aucune limite",
+    "collection_listed": "{count, plural, one {# objet en vente} other {# objets en vente}}",
+    "continue": "Continuer",
+    "custom_pct": "Personnalisé",
+    "discount": "Réduction",
+    "done": "Terminé",
+    "duration_days": "{count, plural, one {# jour} other {# jours}}",
+    "duration_hours": "{count, plural, one {# heure} other {# heures}}",
+    "error_collections": "Choisissez au moins une collection.",
+    "error_duration": "Une promotion peut durer {days} jours au maximum.",
+    "error_generic": "Impossible de lancer votre réduction. Veuillez réessayer.",
+    "error_pct": "Choisissez une réduction entre {min} % et {max} %.",
+    "error_start_passed": "La date de début est passée. Revenez en arrière et choisissez à nouveau les dates.",
+    "error_uses": "Saisissez un nombre entier d’exemplaires, au moins 1.",
+    "error_window": "La promotion doit se terminer après son début.",
+    "off_pct": "{pct} % de réduction",
+    "pct_label": "Pourcentage de réduction",
+    "pct_tag": "-{pct} %",
+    "preview_count": "{count, plural, one {# objet} other {# objets}}",
+    "preview_next": "Objets suivants",
+    "preview_prev": "Objets précédents",
+    "preview_rounding": "Les crédits étant des nombres entiers, les prix réduits sont arrondis et peuvent ne pas correspondre exactement au pourcentage de réduction.",
+    "preview_title": "Ce que voient les acheteurs",
+    "review_cap": "<b>{count, plural, one {# exemplaire} other {# exemplaires}}</b> au maximum au prix réduit.",
+    "review_classic": "{count, plural, one {# objet utilise encore la tarification classique} other {# objets utilisent encore la tarification classique}}",
+    "review_classic_hint": "Ces prix ne peuvent pas encore bénéficier d’une réduction. Passez-les en <c>crédits</c> et la prochaine réduction les inclura.",
+    "review_classic_tag": "Tarification classique",
+    "review_classic_why": "Ce prix ne peut pas encore bénéficier d’une réduction. Passez-le à un prix fixe en crédits depuis son prix dans la liste des objets de cette collection.",
+    "review_ends": "Fin",
+    "review_no_cap": "<b>{count, plural, one {# exemplaire} other {# exemplaires}}</b> au prix réduit.",
+    "review_not_listed": "Pas en vente",
+    "review_on_sale": "{count, plural, one {# objet bénéficie de la réduction} other {# objets bénéficient de la réduction}}",
+    "review_starts": "Début",
+    "review_starts_now": "Maintenant",
+    "step_setup": "Configurer la réduction",
+    "step_review": "Vérifier la réduction",
+    "review_untouched": "{count, plural, one {# objet n’est pas en vente et reste inchangé} other {# objets ne sont pas en vente et restent inchangés}}",
+    "starts_on": "Commence le {date}",
+    "submit": "Lancer la réduction",
+    "submit_scheduled": "Programmer la réduction",
+    "subtitle": "Choisissez une réduction et sa durée. Vos objets en vente affichent le prix réduit jusqu’à la fin, puis reviennent automatiquement à leur prix normal.",
+    "success_body": "{count, plural, one {# collection} other {# collections}} à -{pct} %",
+    "success_ends": "Se termine dans",
+    "success_scheduled_title": "Votre réduction est programmée",
+    "success_starts": "Commence le {date}",
+    "success_title": "Votre réduction est active !",
+    "title": "Créer une réduction",
+    "toast_live": "Votre réduction est active !",
+    "toast_scheduled": "Votre réduction est programmée.",
+    "view_store": "Voir votre boutique",
+    "when": "Période de la réduction",
+    "when_now": "{duration}, dès maintenant",
+    "when_range": "{from} – {to}",
+    "range_period": "Période",
+    "range_presets": "Périodes rapides",
+    "range_apply": "Appliquer",
+    "range_cancel": "Annuler",
+    "range_pick_end": "{from} – choisissez le dernier jour",
+    "range_pick_start": "Choisissez le premier jour",
+    "social_note": "Avec un compte connecté via un réseau social, vous ne pouvez pas mettre fin à cette réduction avant son terme : elle court jusqu’à sa date de fin.",
+    "unit_days": "j",
+    "unit_hours": "h",
+    "unit_minutes": "min",
+    "unit_seconds": "s",
+    "when_aria": "{label} : {value}"
+  },
+  "create_linked_collection_modal": {
+    "title": "Nouvelle collection liée",
+    "heading": "Liez une collection de NFT",
+    "subtitle": "Les wearables de cette collection sont débloqués par les tokens d’un contrat NFT externe.",
+    "learn_more": "En savoir plus",
+    "name_placeholder": "p. ex. Bored Hats",
+    "network": "Réseau",
+    "network_placeholder": "Choisissez le réseau du contrat NFT",
+    "contract": "Adresse du smart contract",
+    "contract_hint": "Le contrat ERC-721 ou ERC-1155 dont les tokens débloquent les wearables. Une collection par contrat.",
+    "error_not_nft": "Ce contrat n’est pas un token ERC-721 ou ERC-1155. Vérifiez le réseau et l’adresse.",
+    "error_contract_check": "Impossible de vérifier ce contrat. Vérifiez le réseau et l’adresse, puis réessayez.",
+    "error_contract_in_use": "Ce contrat est déjà lié à une autre collection. Une seule collection peut être liée à un contrat.",
+    "error_generic": "Impossible de créer votre collection liée. Veuillez réessayer.",
+    "submit": "Créer",
+    "contract_placeholder": "Adresse du contrat 0x…"
+  },
+  "edit_contract_modal": {
+    "title": "Changer le contrat lié",
+    "heading": "Liez un autre contrat NFT",
+    "subtitle": "À utiliser lorsque le contrat NFT a été redéployé. Les objets associés gardent leurs ID de token sous le nouveau contrat et repassent en examen.",
+    "submit": "Changer le contrat",
+    "running": {
+      "working": "Mise à jour du contrat lié…"
+    },
+    "success": {
+      "title": "Contrat changé",
+      "body": "{count, plural, =0 {La collection est maintenant liée au nouveau contrat. Aucun objet n’avait d’association à déplacer : il n’y a rien à envoyer.} one {# objet pointe maintenant vers le nouveau contrat et est prêt à être envoyé pour examen. Il sera disponible en jeu une fois approuvé.} other {# objets pointent maintenant vers le nouveau contrat et sont prêts à être envoyés pour examen. Ils seront disponibles en jeu une fois approuvés.}}"
+    },
+    "error": {
+      "title": "Impossible de changer le contrat",
+      "body": "Rien de ce qui a déjà abouti n’est perdu. Réessayez pour terminer le changement."
+    }
+  },
+  "edit_urn_modal": {
+    "title": {
+      "collection": "Modifier l’URN de la collection",
+      "item": "Modifier l’URN de l’objet"
+    },
+    "heading": {
+      "collection": "Choisissez l’identifiant de la collection",
+      "item": "Choisissez l’identifiant de l’objet"
+    },
+    "subtitle": {
+      "collection": "La dernière partie de l’URN de la collection. Elle ne peut plus être modifiée dès qu’un objet est publié.",
+      "item": "La dernière partie de l’URN de l’objet. Elle ne peut plus être modifiée une fois l’objet publié."
+    },
+    "label": "Identifiant",
+    "error_invalid": "L’identifiant ne peut pas contenir d’espaces, ni « : » ou « | ».",
+    "submit": "Enregistrer"
+  },
+  "mapping_editor": {
+    "label": "Lié à",
+    "type": {
+      "any": "Tous les NFT",
+      "single": "Unique",
+      "multiple": "Multiple",
+      "range": "Plage"
+    },
+    "single_placeholder": "ID de token, p. ex. 123456",
+    "multiple_placeholder": "ID de token séparés par des virgules, p. ex. 1, 2, 3",
+    "from": "De",
+    "to": "À",
+    "invalid": "Saisissez des ID de token valides : uniquement des chiffres, sans doublons, et une plage dans l’ordre croissant.",
+    "help": {
+      "title": "Liez des NFT à ce wearable",
+      "any": "tous les tokens de la collection de NFT.",
+      "single": "un ID de token précis, p. ex. 123456.",
+      "multiple": "plusieurs ID de token séparés par des virgules, p. ex. 123456, 123457.",
+      "range": "tous les ID de token compris entre deux nombres, p. ex. de 1 à 1000."
+    }
+  },
+  "publish_linked_modal": {
+    "title": "Publier les objets liés",
+    "items_step": {
+      "title": "Confirmez les objets à envoyer",
+      "description": "Une fois publiés, les objets ne peuvent plus être retirés de la collection. Le nom, la description, la catégorie et l’association restent modifiables : les modifications sont à nouveau examinées.",
+      "columns": {
+        "item": "{count, plural, one {# objet à publier} other {# objets à publier}}",
+        "changed": "{count, plural, one {# objet modifié} other {# objets modifiés}}",
+        "linked_to": "Lié à"
+      },
+      "checkbox": "Je comprends qu’une fois ces objets publiés, je ne pourrai plus les retirer de la collection.",
+      "sign": "Signer et continuer",
+      "sign_error": "Le portefeuille n’a pas signé la demande. Réessayez quand vous serez prêt."
+    },
+    "kind_step": {
+      "title": "Choisissez votre mode de publication",
+      "description": "Ce choix s’applique à toutes les collections de ce tiers et ne pourra pas être modifié.",
+      "standard_description": "Des wearables faits à la main. Vous payez des frais de publication pour chaque wearable publié.",
+      "programmatic_description": "Des wearables générés en masse. Vous payez des frais uniques pour toute la collection et publiez autant de wearables que nécessaire.",
+      "standard_price": "{price} par wearable",
+      "programmatic_price": "{price} une seule fois ({slots} emplacements inclus)",
+      "confirm": "Continuer"
+    },
+    "payment_step": {
+      "title": "Confirmer et payer",
+      "description": "Vous êtes sur le point d’envoyer pour examen {count, plural, =0 {0 nouvel objet} one {# objet} other {# objets}} de « {name} »{pushed, plural, =0 {} one { et # objet modifié} other { et # objets modifiés}}.",
+      "columns": {
+        "slots": "Emplacements à acheter"
+      },
+      "free": "Sans frais",
+      "standard_note": "Chaque nouvel objet nécessite un emplacement à {price}. Il vous reste {available, plural, one {# emplacement libre} other {# emplacements libres}}.",
+      "programmatic_first": "Les tiers programmatiques achètent {slots} emplacements en une fois, puis publient sans frais.",
+      "programmatic_published": "Votre tiers programmatique a déjà payé ses frais : la publication de ces objets est gratuite.",
+      "price_error": "Impossible de charger les frais de publication.",
+      "checkbox": "Je garantis que les objets envoyés respectent pleinement les <terms>Conditions d’utilisation</terms> et la <policy>Politique de contenu</policy>, que je détiens les droits de propriété intellectuelle nécessaires pour créer des wearables basés sur cette collection de NFT, et je reconnais que la DAO peut refuser de les approuver et que les frais ne seront pas remboursés s’ils sont rejetés.",
+      "submit": "Publier et payer",
+      "submit_free": "Publier",
+      "resuming": "Un paiement précédent a déjà été envoyé. Nous le confirmerons d’abord et ne facturerons que les emplacements encore manquants.",
+      "submit_resume": "Terminer la publication",
+      "fee_changed": "Les frais ont changé, car le nombre d’emplacements libres de votre tiers a changé. Vérifiez-les et relancez l’envoi."
+    },
+    "running": {
+      "title": "Publication de vos objets",
+      "tos": "Enregistrement de votre acceptation des conditions…",
+      "kind": "Enregistrement de votre mode de publication…",
+      "allowance": "Confirmez l’autorisation du MANA dans votre portefeuille…",
+      "register": "Confirmez l’enregistrement dans votre portefeuille…",
+      "buy_slots": "Confirmez l’achat des emplacements dans votre portefeuille…",
+      "wait_tx": "En attente de la confirmation de la transaction…",
+      "delete_virtual": "En attente de l’indexation de votre tiers par le réseau…",
+      "publish": "Envoi de vos objets pour examen…",
+      "push": "Envoi de vos modifications pour examen…",
+      "check": "Vérification de vos objets…",
+      "phase": {
+        "prepare": "Préparation",
+        "pay": "Paiement",
+        "submit": "Envoi"
+      }
+    },
+    "error": {
+      "title": "Impossible de publier vos objets",
+      "rejected": "La demande a été annulée dans votre portefeuille. Rien n’a été envoyé.",
+      "reverted": "La transaction a échoué ou a été annulée : rien n’a été débité. Veuillez réessayer.",
+      "insufficient_slots": "Votre tiers a moins d’emplacements que d’objets sélectionnés. Réessayez pour acheter ceux qui manquent.",
+      "pending_review": "Des objets de cette collection sont déjà en cours d’examen. Attendez la fin de cet examen avant d’en publier d’autres.",
+      "tos_failed": "Impossible d’enregistrer votre acceptation des conditions. Vérifiez votre adresse e-mail et réessayez.",
+      "generic": "Un problème est survenu lors de la publication de vos objets. Veuillez réessayer.",
+      "payment_pending": "Votre paiement n’a pas encore été confirmé. Réessayez dans quelques minutes : nous le reprendrons sans vous débiter à nouveau.",
+      "fee_changed": "Les frais ont augmenté depuis votre confirmation : rien n’a été débité. Réessayez pour vérifier les nouveaux frais.",
+      "push_failed": "Certaines modifications n’ont pas pu être envoyées pour examen. Tout ce que vous avez publié a bien abouti. Réessayez pour renvoyer le reste.",
+      "forget_payment": "Oublier ce paiement",
+      "forget_payment_note": "Uniquement si vous l’avez annulé dans votre portefeuille : s’il aboutit quand même, vous paierez ces emplacements deux fois."
+    }
+  },
+  "push_linked_modal": {
+    "title": "Envoyer les modifications",
+    "description": "{count, plural, one {# objet a changé depuis sa dernière approbation par le comité de curation. Pour que les modifications apparaissent en jeu, il doit être à nouveau examiné et approuvé. L’envoyer pour examen ?} other {# objets ont changé depuis leur dernière approbation par le comité de curation. Pour que les modifications apparaissent en jeu, ils doivent être à nouveau examinés et approuvés. Les envoyer pour examen ?}}",
+    "terms": {
+      "title": "Confirmez vos informations",
+      "description": "Nous vous tiendrons au courant par e-mail de l’examen de vos modifications.",
+      "checkbox": "Je garantis que les objets modifiés respectent pleinement les <terms>Conditions d’utilisation</terms> et la <policy>Politique de contenu</policy>, que je détiens les droits de propriété intellectuelle nécessaires pour créer des wearables basés sur cette collection de NFT, et je reconnais que la DAO peut refuser d’approuver les modifications."
+    },
+    "submit": "Envoyer pour examen",
+    "running": {
+      "heading": "Envoi de vos modifications",
+      "description": "Chaque objet ouvre une nouvelle demande d’examen.",
+      "label": "Objets envoyés…"
+    },
+    "success": "{count, plural, one {# objet envoyé} other {# objets envoyés}} pour examen",
+    "partial": "{count, plural, one {# objet n’a pas pu être envoyé pour examen. Réessayez pour celui-ci.} other {# objets n’ont pas pu être envoyés pour examen. Réessayez pour ceux-ci.}}",
+    "error": "Impossible d’envoyer vos modifications. Veuillez réessayer."
+  },
+  "linked_approval_flow": {
+    "root": {
+      "title": "Approuver les objets",
+      "body": "L’approbation inscrit l’empreinte de chaque objet examiné sur la blockchain et consomme {slots, plural, =0 {le chèque} one {# emplacement} other {# emplacements}} du créateur. {count, plural, one {# objet est} other {# objets sont}} en attente.",
+      "action": "Approuver sur la blockchain",
+      "signing": "Confirmez l’approbation dans votre portefeuille.",
+      "pending": "En attente de la confirmation de l’approbation…",
+      "reenables": "Ce tiers est désactivé. L’approbation de ces objets le réactivera, ainsi que toutes ses collections."
+    },
+    "deploy": {
+      "title": "Mettre les fichiers en ligne",
+      "body": "Mettez en ligne {count, plural, one {l’objet approuvé} other {les # objets approuvés}} sur les serveurs de contenu pour {count, plural, one {qu’il apparaisse} other {qu’ils apparaissent}} dans Decentraland.",
+      "action": "Mettre en ligne"
+    },
+    "columns": {
+      "urn": "Identifiant"
+    },
+    "more_items": "Et {count, plural, one {# autre objet} other {# autres objets}}",
+    "success": {
+      "title": "Objets approuvés !",
+      "body": "Les objets examinés de « {collection} » sont maintenant disponibles dans Decentraland."
+    },
+    "error": {
+      "prepare": "Impossible de préparer l’approbation. Vérifiez que la collection a des objets en attente d’examen et réessayez.",
+      "root": "L’approbation n’a pas pu être inscrite sur la blockchain. Rien n’a été mis en ligne ; réessayez.",
+      "deploy": "Certains objets n’ont pas pu être mis en ligne ou approuvés. Réessayez pour relancer ceux qui ont échoué."
+    },
+    "changed": "Les objets en attente ont changé depuis que vous les avez ouverts : des objets ont été ajoutés ou modifiés. Examinez-les à nouveau avant de les approuver.",
+    "failed_items": "Objets non finalisés",
+    "stage": {
+      "build": "son contenu a changé ou n’a pas pu être préparé",
+      "deploy": "la mise en ligne sur les serveurs de contenu a échoué",
+      "curation": "il a été mis en ligne, mais n’a pas pu être marqué comme approuvé",
+      "changed": "le créateur l’a modifié pendant l’approbation : il lui a été renvoyé pour un nouvel envoi"
+    },
+    "unsubmitted": "Le créateur a modifié des objets après les avoir envoyés et n’a pas envoyé ces modifications pour examen. Il doit les envoyer à nouveau avant que ces objets puissent être approuvés.",
+    "has_video": {
+      "title": "Ces objets ne peuvent pas encore être approuvés",
+      "description": "Ces objets contiennent une vidéo d’aperçu, que les serveurs de contenu n’acceptent pas pour les objets liés : {items}. Rien n’a été inscrit sur la blockchain. Le créateur doit les importer à nouveau sans la vidéo."
+    }
+  },
+  "review_flow": {
+    "notice": {
+      "automated_reviewing": "Un examen automatique de votre collection est en cours. Cela prend généralement quelques minutes.",
+      "awaiting_curator": "Examen automatique réussi. Votre collection attend maintenant l’examen d’un curateur.",
+      "human_review": "Un curateur examinera votre collection.",
+      "needs_curator": "L’examen automatique n’a pas pu être effectué sur votre collection. Elle attend maintenant l’examen d’un curateur.",
+      "appealed": "Vous avez demandé un examen humain. Un curateur étudiera votre collection.",
+      "rejected_by_validator": "L’examen automatique a trouvé des problèmes dans vos objets. Corrigez-les et relancez l’examen, ou demandez à un curateur d’examiner votre collection.",
+      "rejected_by_curator": "Un curateur a demandé des corrections sur votre collection. Mettez à jour vos objets, puis demandez un nouvel examen.",
+      "curator_comments": "{count, plural, one {Un curateur vous a laissé un commentaire} other {Un curateur vous a laissé # commentaires}}"
+    },
+    "reviewing": {
+      "title": "Examen de la collection",
+      "description": "Un examen automatique vérifie votre collection. Dans environ 5 minutes, vous saurez si elle est prête pour un curateur ou si des corrections sont requises."
+    },
+    "attempts": "Examens automatiques : {used} sur {max} utilisés aujourd’hui",
+    "attempts_tooltip": "Vous pouvez lancer {max} examens automatiques au maximum par jour. Une fois la limite atteinte, vous pouvez demander l’examen d’un curateur ou attendre le lendemain (00:00 UTC) pour réessayer.",
+    "attempts_info": "Fonctionnement de la limite quotidienne",
+    "issues": {
+      "title": "Certains objets requièrent votre attention",
+      "intro": "Nous avons trouvé quelques problèmes à résoudre avant que votre collection puisse être transmise à un curateur. Corrigez-les et relancez l’examen, ou demandez l’examen d’un curateur si vous pensez qu’ils ont été signalés par erreur.",
+      "request": "Demander l’examen d’un curateur",
+      "back": "Retour à la collection",
+      "see": "Voir les retours"
+    },
+    "request": {
+      "title": "Demander l’examen d’un curateur ?",
+      "description": "Si vous pensez que les problèmes détectés sont erronés, vous pouvez demander l’examen d’un curateur de Decentraland. Ces examens prennent plus de temps. Nous vous préviendrons dès que l’examen sera terminé.",
+      "cancel": "Annuler",
+      "confirm": "Demander l’examen",
+      "note": "Message pour le curateur (facultatif)",
+      "note_placeholder": "Dites pourquoi vous pensez que ces problèmes ne s’appliquent pas"
+    },
+    "sent": {
+      "title": "Collection envoyée pour examen !",
+      "description": "Votre collection a été envoyée à un curateur de Decentraland pour examen. Ces examens prennent plus de temps. Nous vous préviendrons dès que l’examen sera terminé, que votre collection soit approuvée ou que des modifications soient nécessaires."
+    },
+    "limit": {
+      "title": "Limite quotidienne d’examens automatiques atteinte",
+      "description": "Vous avez atteint la limite de {max} examens automatiques par jour. Vous pouvez demander l’examen manuel d’un curateur de Decentraland, qui peut prendre un peu plus de temps, ou réessayer dans {time}, lorsque votre quota sera réinitialisé.",
+      "description_wait": "Vous avez atteint la limite de {max} examens automatiques par jour. Réessayez dans {time}, lorsque votre quota sera réinitialisé.",
+      "reset_hours": "{count, plural, one {# heure} other {# heures}}",
+      "reset_minutes": "{count, plural, one {# minute} other {# minutes}}",
+      "not_now": "Pas maintenant",
+      "request": "Demander l’examen d’un curateur"
+    },
+    "additional": {
+      "title": "Votre collection nécessite un examen supplémentaire",
+      "description": "Une partie du contenu de votre collection demande une vérification plus approfondie. Nous l’avons envoyée à un curateur de Decentraland pour examen. Ces examens prennent plus de temps. Nous vous préviendrons dès qu’elle sera approuvée ou si des modifications sont nécessaires."
+    },
+    "validate_again": "Relancer l’examen",
+    "no_changes": "Rien n’a changé depuis le dernier examen automatique. Mettez à jour vos objets pour relancer l’examen.",
+    "request_review": "Demander l’examen d’un curateur",
+    "running": "Un examen est déjà en cours. Réessayez lorsqu’il sera terminé.",
+    "nothing_to_validate": "Il n’y a rien de nouveau pour l’examen automatique. Modifiez un objet et publiez vos modifications, ou demandez l’examen d’un curateur.",
+    "busy": "La collection est en cours de mise à jour : réessayez dans un instant.",
+    "appeal_open": "L’examen d’un curateur a déjà été demandé pour cette collection.",
+    "appeal_error": "Impossible d’envoyer votre demande. Veuillez réessayer.",
+    "validation_started": "Examen automatique lancé. Nous mettrons cette page à jour lorsqu’il sera terminé.",
+    "validation_error": "Impossible de lancer l’examen automatique. Veuillez réessayer.",
+    "view_comments": "{count, plural, one {Voir le commentaire} other {Voir les commentaires}}",
+    "curator_replied": "Commentaire du curateur"
+  },
+  "review_stage_hint": {
+    "rejected_by_validator": "Corrections demandées par l’examen automatique.",
+    "rejected_by_curator": "Corrections demandées par un curateur."
+  },
+  "reject_reason": {
+    "clipping": "Problèmes de clipping",
+    "thumbnail": "Problèmes de miniature",
+    "category_hides": "Catégorie ou réglages de masquage incorrects",
+    "rigging": "Problème de rigging ou de poids de skinning",
+    "triangle_count": "Limite de triangles dépassée",
+    "emote": "Problèmes d’emote",
+    "file_size": "Taille de fichier dépassée",
+    "textures_materials": "Limites de textures ou de matériaux dépassées",
+    "reversed_faces": "Problèmes de faces ou d’ordre d’affichage",
+    "smart_wearable_files": "Fichiers de smart wearable non valides",
+    "content_policy_ip": "Problèmes liés à la Politique de contenu",
+    "other": "Autre"
+  },
+  "findings": {
+    "measured": "Mesuré : {measured}",
+    "limit": "Limite : {limit}",
+    "fix": "Comment corriger",
+    "docs": "En savoir plus",
+    "severity": {
+      "error": "Erreur",
+      "warning": "Avertissement"
+    },
+    "item_passed": "Validé",
+    "item_failed": "Non validé",
+    "item_unchecked": "Non vérifié",
+    "unknown_item": "Objet {id}",
+    "visual_summary": "Examen visuel",
+    "item_unsupported": "Non couvert par l’examen automatique",
+    "item_error": "L’examen automatique n’a pas pu le vérifier : {error}",
+    "body_shape": {
+      "male": "Masculin",
+      "female": "Féminin"
+    }
+  },
+  "reject_curation_modal": {
+    "title": "Demander des corrections",
+    "heading": "Sélectionnez les motifs",
+    "reasons": "Motifs",
+    "reasons_placeholder": "Sélectionnez un ou plusieurs motifs",
+    "reasons_selected": "Sélection : {count}",
+    "remove_reason": "Retirer « {reason} »",
+    "message": "Détails (facultatif)",
+    "message_placeholder": "Dites au créateur ce qu’il doit corriger. Il verra ce message, alors soyez précis.",
+    "cancel": "Annuler",
+    "confirm": "Demander des corrections",
+    "error": "Impossible d’envoyer la demande. Veuillez réessayer.",
+    "success": "Corrections demandées sur « {collection} »"
+  },
+  "automated_verdict": {
+    "title": "Examen automatique",
+    "banner_passed": "Réussi",
+    "banner_issues": "Problèmes détectés : {failed} sur {total, plural, one {# objet} other {# objets}}",
+    "unchecked_group": "Non vérifiés ({count})",
+    "passed_group": "Validés ({count})",
+    "errors": "{count, plural, one {# erreur} other {# erreurs}}",
+    "warnings": "{count, plural, one {# avertissement} other {# avertissements}}",
+    "measured_of_limit": "{measured} / limite de {limit}",
+    "button_passed": "Examen automatique réussi. Cliquez pour voir les détails.",
+    "button": "Examen auto",
+    "status_passed": "Examen automatique réussi",
+    "status_rejected": "L’examen automatique a trouvé des problèmes",
+    "status_unsupported": "Certains objets ne peuvent pas être examinés automatiquement",
+    "reason_requested": "Le créateur a demandé l’examen d’un curateur",
+    "button_unsupported": "Certains objets ne peuvent pas être examinés automatiquement. Cliquez pour voir les détails.",
+    "button_running": "Examen automatique en cours…",
+    "button_rejected": "L’examen automatique a trouvé des problèmes. Cliquez pour voir les détails."
+  },
+  "activity_modal": {
+    "title": "Activité",
+    "empty": "Aucune activité enregistrée pour le moment.",
+    "unavailable": "Cette collection n’a pas encore d’historique d’activité.",
+    "error": "Impossible de charger l’activité de cette collection.",
+    "retry": "Réessayer",
+    "load_more": "Afficher plus",
+    "actor": {
+      "system": "Système"
+    },
+    "trigger": {
+      "publish": "à la publication",
+      "retry": "à la demande du créateur",
+      "changes": "après des modifications",
+      "sweep": "renvoi automatique"
+    },
+    "event": {
+      "collection.published": "a publié la collection",
+      "review.human_required": "Envoyée au comité de curation (collection de tiers)",
+      "review.human_required_unsupported": "Certains objets ne peuvent pas passer l’examen automatique : un curateur les examinera",
+      "review.automated_started": "Examen automatique lancé ({trigger})",
+      "review.automated_passed": "Examen automatique réussi",
+      "review.automated_rejected": "L’examen automatique a trouvé des problèmes dans {count, plural, one {# objet} other {# objets}}",
+      "review.automated_error": "Examen automatique relancé",
+      "review.automated_error_curator": "L’examen automatique a échoué et sera relancé",
+      "review.appeal_requested": "a demandé un examen humain",
+      "review.assigned": "a attribué l’examen à {assignee}",
+      "review.unassigned": "a retiré l’attribution de l’examen",
+      "review.approved": "a approuvé la collection",
+      "review.rejected": "a demandé des corrections",
+      "changes.submitted": "a envoyé des modifications sur {count, plural, one {# objet} other {# objets}}",
+      "collection.disabled": "a désactivé la collection",
+      "unknown": "{type}",
+      "review": {
+        "automated_error_final": "L’examen automatique n’a pas pu être effectué sur cette collection : un curateur l’examinera"
+      },
+      "review.comment": "a commenté"
+    },
+    "show_findings": "Afficher les résultats",
+    "hide_findings": "Masquer les résultats",
+    "comment": {
+      "label_creator": "Écrire aux curateurs",
+      "label_curator": "Écrire au créateur",
+      "placeholder_creator": "Posez une question, dites ce que vous avez modifié ou répondez au commentaire d’un curateur",
+      "placeholder_curator": "Posez une question ou dites au créateur ce qu’il doit regarder",
+      "send": "Envoyer",
+      "error": "Impossible d’envoyer votre message. Veuillez réessayer."
+    }
+  },
+  "wallet_error": {
+    "wrong_account": "Votre portefeuille est passé à un autre compte ou réseau. Revenez au compte avec lequel vous vous êtes connecté et réessayez."
+  },
+  "builder_refusal": {
+    "retry_in_seconds": "{reason}. Réessayez dans {count, plural, one {# seconde} other {# secondes}}.",
+    "retry_in_minutes": "{reason}. Réessayez dans {count, plural, one {# minute} other {# minutes}}."
+  },
+  "item_thumbnail": {
+    "generating": "Génération de la miniature…"
+  },
+  "preview_controls": {
+    "play": "Lecture",
+    "pause": "Pause",
+    "progress": "Position de lecture",
+    "frame": "Seconde",
+    "mute": "Couper le son",
+    "unmute": "Rétablir le son",
+    "move": "Déplacer la caméra vers le haut ou le bas"
+  },
+  "avatar_preview": {
+    "unavailable": "L’aperçu ne peut pas s’afficher sur cet appareil ou ce navigateur."
+  },
+  "calendar": {
+    "month_format": "LLLL yyyy",
+    "previous_month": "Mois précédent",
+    "next_month": "Mois suivant",
+    "month": "Mois",
+    "choose_day": "Choisir",
+    "unavailable_day": "Non disponible :"
+  }
+}

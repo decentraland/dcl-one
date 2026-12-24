@@ -2295,6 +2295,90 @@ async fn an_unverifiable_v3_bid_is_not_reported() {
     db.drop().await;
 }
 
+/// `/v1/bids` reads a stored bid only in the shape a bid is created with:
+/// one price asset in MANA (the chain's token, in any letter case, or
+/// USD-pegged MANA) for one asset.
+#[tokio::test]
+async fn bids_read_drops_non_mana_and_multi_asset_bids() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let mana = listings::mana_token(137).unwrap();
+    let item = "0x00000000000000000000000000000000000000c1";
+    let bid = |price: (i32, &'static str, &'static str), token: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            seed_trade(
+                &pool,
+                "bid",
+                ALICE,
+                "0x00000000000000000000000000000000000000aa",
+                1,
+                0,
+                price,
+                (3, item, token),
+            )
+            .await
+            .0
+        }
+    };
+    let kept = bid((1, mana, "1000"), "1").await;
+    let upper = bid(
+        (1, "0xA1C57F48F0DEB89F569DFBE6E2B7F46D33606FD4", "1000"),
+        "2",
+    )
+    .await;
+    let pegged = bid((2, listings::test_support::NOT_MANA, "1000"), "3").await;
+    let _foreign = bid((1, listings::test_support::NOT_MANA, "1000"), "4").await;
+    let _other_chain = bid((1, listings::mana_token(1).unwrap(), "1000"), "5").await;
+    let extra_asset = |trade: String, direction: &'static str, kind: i16| {
+        let pool = db.pool.clone();
+        async move {
+            let asset: String = sqlx::query_scalar(
+                "INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address, extra) \
+                 VALUES ($1::uuid, $2::shop.asset_direction_type, $3, $4, '0x') RETURNING id::text",
+            )
+            .bind(&trade)
+            .bind(direction)
+            .bind(kind)
+            .bind(if kind == 1 { mana } else { item })
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let insert = if kind == 1 {
+                "INSERT INTO shop.trade_assets_erc20 (asset_id, amount) VALUES ($1::uuid, 5)"
+            } else {
+                "INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) VALUES ($1::uuid, '99')"
+            };
+            sqlx::query(insert)
+                .bind(&asset)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    extra_asset(bid((1, mana, "1000"), "6").await, "received", 3).await;
+    extra_asset(bid((1, mana, "1000"), "7").await, "sent", 1).await;
+    extra_asset(bid((1, mana, "1000"), "8").await, "sent", 3).await;
+    trade_events::tests::publish_cursors(&db.pool).await;
+    let mut reported: Vec<String> = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(
+        super::bids::test_trades_bids_sql(),
+    ))
+    .bind(chrono::Utc::now().naive_utc())
+    .bind(None::<chrono::NaiveDateTime>)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|(id, _)| id)
+    .collect();
+    reported.sort();
+    let mut want = vec![kept, upper, pegged];
+    want.sort();
+    assert_eq!(reported, want);
+    db.drop().await;
+}
+
 fn transfer(
     contract: &str,
     from: &str,
@@ -14087,6 +14171,61 @@ mod supervisor {
                 ..Hooked::default()
             }) as Arc<dyn ChainIndex>
         })
+    }
+
+    /// The supervisor counts each walk once per projection: alone while
+    /// neither has a recorded position, then shared as often as walks ran.
+    #[test]
+    fn walks_are_counted_by_whether_they_had_a_companion() {
+        let registry = dcl_metrics::Registry::new(&[chain_walk::FAMILIES]).unwrap();
+        let recorder = registry
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let counted = |indexer: &str, outcome: &str| {
+            let series = format!(
+                "catalyst_index_walks_total{{indexer=\"{indexer}\",network=\"matic\",outcome=\"{outcome}\"}} "
+            );
+            handle
+                .render()
+                .lines()
+                .find_map(|l| l.strip_prefix(&series).map(|n| n.parse::<usize>().unwrap()))
+        };
+        dcl_metrics::with_local_recorder(&recorder, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let Some(db) = ScratchDb::create().await else {
+                        return;
+                    };
+                    let s = Deployments::mainnet(ChainNet::Matic).start;
+                    let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+                    chain.finalized_lag.store(2, Ordering::SeqCst);
+                    let url = serve(chain.clone()).await;
+                    let st =
+                        state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
+                    let jobs = Jobs::new().with_first_pass_now(true);
+                    let sup = network_config(&st, ChainNet::Matic, nft_and_sales(&url));
+                    let stats = sup.stats.clone();
+                    chain_jobs::spawn_with(&jobs, sup, None);
+                    eventually("nft and sales walk together", || async {
+                        stats.walks.load(Ordering::SeqCst) > 1
+                    })
+                    .await;
+                    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+                    let walks = stats.walks.load(Ordering::SeqCst);
+                    for indexer in [INDEXER_NFT, INDEXER_SALES] {
+                        let shared = counted(indexer, "shared").unwrap_or_default();
+                        // The stop can cut the last one short.
+                        assert!((walks..=walks + 1).contains(&shared), "{}", handle.render());
+                        assert_eq!(counted(indexer, "unplaced"), Some(1), "{}", handle.render());
+                    }
+                    db.drop().await;
+                });
+        });
     }
 
     /// A shared walk loses sales' lease alone while sales waits in its

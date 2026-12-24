@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { Button } from '@dcl/one-ui'
 import DatePicker from 'react-datepicker'
-import { enUS } from 'date-fns/locale'
 import 'react-datepicker/dist/react-datepicker.css'
+import { useCalendarText } from '../../../hooks/useCalendarText'
 import { useMorphFrom } from '../../../hooks/useMorphFrom'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { breakpoints } from '@/data/lib/creators/theme'
 import styles from './RangePicker.module.css'
-
-// The calendar's weekday and month names in the viewer's language.
 
 // One px past `sm`, so the two-month calendar and the phone's stacked presets never both apply.
 const WIDE = `(min-width: ${breakpoints.sm + 1}px)`
@@ -79,7 +77,8 @@ export function RangePicker({
   max?: number
 }) {
   const { t } = useTranslation()
-  const { locale } = useIntl()
+  const { locale, dateLocale } = useIntl()
+  const calendarText = useCalendarText()
   const label = labelProp ?? t('creator_sale.range_period')
   const [start, setStart] = useState<Date | null>(from != null ? new Date(from) : null)
   const [end, setEnd] = useState<Date | null>(to != null ? new Date(to) : null)
@@ -193,7 +192,8 @@ export function RangePicker({
           monthsShown={twoMonths ? 2 : 1}
           openToDate={openOn(end ?? start ?? new Date(max ?? Date.now()), twoMonths)}
           calendarStartDay={1}
-          locale={enUS}
+          locale={dateLocale}
+          {...calendarText}
         />
       </div>
       <div className={styles.foot}>

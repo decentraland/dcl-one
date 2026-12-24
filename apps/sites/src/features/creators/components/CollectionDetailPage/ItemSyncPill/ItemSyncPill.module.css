@@ -1,4 +1,9 @@
 .pill {
+  /* Its longest names, in some languages, outgrow the column. */
+  flex: 0 1 auto;
+  text-align: center;
+  white-space: normal;
+
   &[data-status="published"] {
     --outlined-tag-color: var(--dcl-feedback-success-subtle);
     --outlined-tag-border: var(--dcl-feedback-success);

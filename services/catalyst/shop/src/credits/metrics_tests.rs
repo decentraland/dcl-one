@@ -180,7 +180,7 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     // A dispute after the buyer spent most of the credits: a shortfall.
     state
         .credits
-        .admin_revoke_credits(&buyer, "70", Some("spent"), Some("test"), &json!({}))
+        .admin_revoke_credits(&buyer, "70", Some("spent"), Some("test"), None, &json!({}))
         .await
         .unwrap();
     assert_eq!(
@@ -574,7 +574,13 @@ async fn the_snapshot_reads_live_pledges_and_pending_revocations() {
 fn the_families_register_and_render() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
-    metrics::revocations(1, 2, 3);
+    metrics::revocations(&crate::credits::settlement::RevocationOutcome {
+        sent: 1,
+        confirmed: 2,
+        failed: 3,
+        ..Default::default()
+    });
+    metrics::revocations_expired(4);
     metrics::usage_index(true, Some(12.5));
     metrics::settlement("remainder", false);
     metrics::settlement(crate::credits::settlement::SPENT_ELSEWHERE, false);
@@ -583,6 +589,7 @@ fn the_families_register_and_render() {
         "credits_revocations_total{status=\"sent\"} 1",
         "credits_revocations_total{status=\"confirmed\"} 2",
         "credits_revocations_total{status=\"failed\"} 3",
+        "credits_revocations_total{status=\"expired\"} 4",
         "credits_usage_index_ready 1",
         "credits_usage_index_lag_seconds 12.5",
         "credits_settlements_total{kind=\"remainder\",recovered=\"false\"} 1",
@@ -736,7 +743,6 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         Outbound::for_tests(),
         settings,
         std::sync::Arc::new(super::tests::FakeMarket::default()),
-        std::sync::Arc::new(super::tests::MockPayments::default()),
         None,
     ));
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);

@@ -125,6 +125,7 @@ pub fn unavailable(source: Source, message: &str) -> Response {
     }
     (
         StatusCode::SERVICE_UNAVAILABLE,
+        axum::Extension(source),
         [
             (header::CONTENT_TYPE, "application/json"),
             (header::RETRY_AFTER, "60"),

@@ -1,5 +1,6 @@
 use std::f32::consts::TAU;
 
+use avatar::animate::remote_stance::MovementSceneClips;
 use bevy::{
     diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, FrameCount, RegisterDiagnostic},
     math::{DVec2, DVec3},
@@ -18,6 +19,7 @@ use common::{
         EMOTE_TRANSITION_SECONDS,
     },
 };
+use comms::global_crdt::scene_anim_urn;
 use dcl_component::{
     proto_components::{
         common::Vector3,
@@ -32,7 +34,7 @@ use dcl_types::interface::{ComponentPosition, CrdtType};
 use input_manager::{InputManager, InputPriority};
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
-    IpfsAssetServer,
+    IpfsAssetServer, IpfsContext,
 };
 
 use scene_runner::{
@@ -98,6 +100,7 @@ impl Plugin for AvatarMovementPlugin {
                     )
                     .before(avatar::animate::animate)
                     .before(avatar::animate::play_scene_driven_sounds),
+                find_movement_scene_clips,
                 start_movement_periods,
             )
                 .in_set(SceneSets::PostLoop),
@@ -171,6 +174,34 @@ fn update_priority_scene(
     }
 }
 
+/// The content hash of `file` in the scene `scene_hash`, by the scene's content map.
+fn scene_file_hash(scene_hash: &str, file: &str, ipfs: &IpfsContext) -> Option<String> {
+    let file = IpfsType::new_content_file(scene_hash.to_owned(), file.to_lowercase());
+    IpfsPath::new(file).hash(ipfs)
+}
+
+/// Gives the movement scene's fall, slide and hard landing clips to the remote avatars whose
+/// clients send those states and no clip.
+fn find_movement_scene_clips(
+    mut commands: Commands,
+    started: Query<(Entity, &RendererSceneContext), Added<RendererSceneContext>>,
+    portables: Res<PortableScenes>,
+    ipfas: IpfsAssetServer,
+) {
+    for (entity, scene) in &started {
+        if !is_startup_portable(scene, &portables) {
+            continue;
+        }
+        let ipfs_ctx = ipfas.ipfs().context.blocking_read();
+        let clips = MovementSceneClips::resolve(&scene.hash, |file| {
+            scene_file_hash(&scene.hash, file, &ipfs_ctx)
+        });
+        if let Some(clips) = clips {
+            commands.entity(entity).try_insert(clips);
+        }
+    }
+}
+
 // Resolves the active scene's `MovementAnimation.src` against the scene content map
 // (path -> content hash) and writes a ready-to-play request onto the primary player's
 // `SceneDrivenAnim` component for the avatar animation system to consume.
@@ -211,12 +242,8 @@ fn update_scene_driven_animation(
             return None;
         }
         let ctx = scenes.get(scene_ent).ok()?;
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-            ctx.hash.to_string(),
-            anim.src.to_lowercase(),
-        ));
         let ipfs_ctx = ipfas.ipfs().context.blocking_read();
-        let Some(content_hash) = ipfs_path.hash(&ipfs_ctx) else {
+        let Some(content_hash) = scene_file_hash(&ctx.hash, &anim.src, &ipfs_ctx) else {
             if logged_failures.insert(anim.src.clone()) {
                 warn!(
                     "scene-driven movement animation path not found in scene content map: {}",
@@ -232,11 +259,7 @@ fn update_scene_driven_animation(
             .sounds
             .iter()
             .filter_map(|sound_src| {
-                let sound_path = IpfsPath::new(IpfsType::new_content_file(
-                    ctx.hash.to_string(),
-                    sound_src.to_lowercase(),
-                ));
-                match sound_path.hash(&ipfs_ctx) {
+                match scene_file_hash(&ctx.hash, sound_src, &ipfs_ctx) {
                     Some(h) => Some(h),
                     None => {
                         if logged_failures.insert(sound_src.clone()) {
@@ -252,10 +275,7 @@ fn update_scene_driven_animation(
 
         // The `-false` suffix is a fixed part of the scene-emote URN format here;
         // loop behavior is carried separately in SceneDrivenAnimationRequest.r#loop.
-        let urn = format!(
-            "urn:decentraland:off-chain:scene-emote:{}-{}-false",
-            ctx.hash, content_hash
-        );
+        let urn = scene_anim_urn(&ctx.hash, &content_hash);
         Some(SceneDrivenAnimationRequest {
             src: anim.src.clone(),
             urn,
@@ -1320,12 +1340,23 @@ fn broadcast_movement_info(
     movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
+    mut movement_control: ResMut<EngineMovementControl>,
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
 
     info.0.active_avatar_locomotion_settings = maybe_locomotion.map(|l| l.component.0.clone());
-    info.0.active_input_modifier = maybe_modifier.and_then(|l| l.component.0.clone());
+    // a console walk that ignores input modifiers runs: the movement scene, which applies the
+    // modifier, is told there is none in the broadcasts that carry the walk's target. A walk that
+    // ended this frame sends no target, so the modifier goes out with it again
+    let ignore_modifier = std::mem::take(
+        &mut movement_control
+            .bypass_change_detection()
+            .ignore_input_modifier,
+    ) && info.0.walk_target.is_some();
+    info.0.active_input_modifier = maybe_modifier
+        .and_then(|l| l.component.0.clone())
+        .filter(|_| !ignore_modifier);
     info.0.active_animation_state = feedback.state.as_ref().map(|s| AvatarAnimationState {
         src: s.src.clone(),
         r#loop: s.r#loop,
@@ -1678,6 +1709,84 @@ mod tests {
         );
     }
 
+    /// `broadcast_movement_info` alone, with one scene and a player under an input modifier.
+    fn broadcast_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .init_resource::<AvatarMovementInfo>()
+            .init_resource::<SceneDrivenAnimationFeedback>()
+            .init_resource::<EngineMovementControl>()
+            .add_systems(Update, broadcast_movement_info);
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            dcl_types::SceneId(scene),
+            "scene".to_owned(),
+            String::new(),
+            true,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut()
+            .entity_mut(scene)
+            .insert((context, MovementPeriod::default()));
+        let mut modifier = ActivePlayerComponent::<InputModifier>::from_config(&default());
+        modifier.component = InputModifier(Some(default()));
+        app.world_mut().spawn((PrimaryUser::default(), modifier));
+        (app, scene)
+    }
+
+    /// Whether the scene is sent the input modifier by a broadcast with or without a walk target,
+    /// when a walk has or has not asked to ignore it.
+    fn modifier_is_sent(app: &mut App, scene: Entity, target: bool, ignore: bool) -> bool {
+        app.world_mut()
+            .resource_mut::<AvatarMovementInfo>()
+            .0
+            .walk_target = target.then(Vector3::default);
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .ignore_input_modifier = ignore;
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<EngineMovementControl>()
+                .ignore_input_modifier,
+            "the broadcast clears what the walk asked for"
+        );
+        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
+        let entry = &context.crdt_store.lww[&SceneComponentId::AVATAR_MOVEMENT_INFO].last_write
+            [&SceneEntityId::PLAYER];
+        let info = DclReader::new(&entry.data)
+            .read::<PbAvatarMovementInfo>()
+            .unwrap();
+        assert_eq!(info.walk_target.is_some(), target);
+        info.active_input_modifier.is_some()
+    }
+
+    #[test]
+    fn a_walk_hides_the_input_modifier_only_in_the_broadcasts_that_carry_its_target() {
+        let (mut app, scene) = broadcast_app();
+        assert!(modifier_is_sent(&mut app, scene, false, false));
+        // a scene's walk, or a console walk without the flag
+        assert!(modifier_is_sent(&mut app, scene, true, false));
+        // a console walk that ignores input modifiers, each frame it runs
+        assert!(!modifier_is_sent(&mut app, scene, true, true));
+        assert!(!modifier_is_sent(&mut app, scene, true, true));
+        // the frame it ends: it asked before it ended and cleared its target
+        assert!(modifier_is_sent(&mut app, scene, false, true));
+        assert!(modifier_is_sent(&mut app, scene, false, false));
+    }
+
     fn velocity_of(app: &App, player: Entity) -> Vec3 {
         app.world()
             .get::<AvatarDynamicState>(player)
@@ -1908,6 +2017,22 @@ mod tests {
             ContentMap::from_content([
                 ("Walk.glb".to_owned(), "bafywalk".to_owned()),
                 ("Run.glb".to_owned(), "bafyrun".to_owned()),
+                (
+                    "assets/animations/Long_Fall_Loop.glb".to_owned(),
+                    "bafylongfall".to_owned(),
+                ),
+                (
+                    "assets/animations/Slide.glb".to_owned(),
+                    "bafyslide".to_owned(),
+                ),
+                (
+                    "assets/animations/Hard_Landing_Enter.glb".to_owned(),
+                    "bafyenter".to_owned(),
+                ),
+                (
+                    "assets/animations/Hard_Landing_Loop.glb".to_owned(),
+                    "bafyloop".to_owned(),
+                ),
             ]),
             None,
             None,
@@ -1995,6 +2120,42 @@ mod tests {
             requested_animation(&app, player).as_deref(),
             Some("Walk.glb")
         );
+    }
+
+    /// the movement scene's clips are found when it starts, and no other scene's
+    #[test]
+    fn remote_avatars_get_the_movement_scenes_clips() {
+        use scene_runner::initialize_scene::{PortableKind, PortableSource};
+
+        for (kind, found) in [(PortableKind::Startup, true), (PortableKind::Scene, false)] {
+            let (mut app, player) = scene_animation_app("scene", default());
+            app.add_systems(Update, find_movement_scene_clips);
+            app.world_mut().resource_mut::<PortableScenes>().insert(
+                "scene".to_owned(),
+                PortableSource {
+                    pid: "movement".to_owned(),
+                    parent_scene: None,
+                    ens: None,
+                    super_user: false,
+                    kind,
+                    realm_name: None,
+                },
+            );
+            let scene = app
+                .world()
+                .get::<ActivePlayerComponent<AvatarMovement>>(player)
+                .unwrap()
+                .scene;
+            app.world_mut()
+                .get_mut::<RendererSceneContext>(scene)
+                .unwrap()
+                .is_portable = true;
+            app.update();
+            assert_eq!(
+                app.world().get::<MovementSceneClips>(scene).is_some(),
+                found
+            );
+        }
     }
 
     use common::structs::PermissionValue;

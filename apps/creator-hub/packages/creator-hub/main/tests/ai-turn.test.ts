@@ -57,6 +57,7 @@ import { hashTools, sha256 } from '../src/modules/ai-sharing/hashes';
 import { track } from '../src/modules/analytics';
 import { setConversationShared, setSignedInWallet } from '../src/modules/ai-sharing';
 import { aiBusy, aiSend, aiStop } from '../src/modules/ai';
+import { LIVE_TEXT_BATCH_MS } from '../src/modules/ai-live-text';
 
 type FakeChild = EventEmitter & {
   pid: number;
@@ -187,6 +188,127 @@ describe('when running AI turns', () => {
         expect(events).toContainEqual(expect.objectContaining({ kind: 'done', ok: true }));
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'error' }));
       });
+    });
+  });
+
+  describe('and Claude sends its reply in pieces', () => {
+    let events: AiEvent[];
+    const piece = (text: string, parent: string | null = null) => ({
+      type: 'stream_event',
+      parent_tool_use_id: parent,
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+    });
+    const start = {
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'message_start' },
+    };
+    const texts = () => events.filter(e => e.kind === 'text');
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      events = [];
+      await send(projectDir, e => events.push(e));
+      writeLines(child, start, piece('Hel'), piece('lo'));
+    });
+
+    afterEach(() => {
+      exitAndClose(child, 0);
+      vi.useRealTimers();
+    });
+
+    it('should show them in one batch before the block is complete', () => {
+      expect(texts()).toEqual([]);
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      expect(texts()).toMatchObject([{ text: 'Hello' }]);
+    });
+
+    it('should send the whole block under the same id when it completes', () => {
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      writeLines(child, assistantText('Hello there'));
+      expect(texts()).toMatchObject([
+        { block: 0, text: 'Hello' },
+        { block: 0, text: 'Hello there' },
+      ]);
+    });
+
+    it('should show the text before a tool that follows it', () => {
+      writeLines(child, assistantText('Hello'), {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Read', input: {} }] },
+      });
+      expect(events.map(e => e.kind)).toEqual(['started', 'text', 'tool']);
+    });
+
+    it('should replace the text of a reply that was started over', () => {
+      writeLines(child, start, piece('Hi'), assistantText('Hi'));
+      expect(texts()).toMatchObject([{ block: 0, text: 'Hi' }]);
+    });
+
+    it('should replace text already shown of a reply that was started over', () => {
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      writeLines(child, start, piece('Hi'), assistantText('Hi'));
+      expect(texts()).toMatchObject([
+        { block: 0, text: 'Hello' },
+        { block: 0, text: 'Hi' },
+      ]);
+    });
+
+    it('should leave out the pieces a subagent writes', () => {
+      writeLines(child, piece('inner', 'toolu_1'), assistantText('Hello'));
+      expect(texts()).toMatchObject([{ text: 'Hello' }]);
+    });
+
+    describe('and a subagent writes while a block is open', () => {
+      const fromSubagent = (...content: object[]) => ({
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_1',
+        message: { content },
+      });
+      const shown = () =>
+        events.flatMap(e =>
+          e.kind === 'text' ? [e.text] : e.kind === 'tool' ? [`[${e.tool}]`] : [],
+        );
+
+      beforeEach(() => {
+        vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+        writeLines(
+          child,
+          fromSubagent(
+            { type: 'tool_use', name: 'Read', input: {} },
+            { type: 'text', text: 'inner' },
+          ),
+          piece(' there'),
+        );
+      });
+
+      it('should show its output after the block, which stays whole', () => {
+        writeLines(child, assistantText('Hello there'));
+        expect(shown()).toEqual(['Hello', 'Hello there', '[Read]', 'inner']);
+      });
+
+      it('should still show its output when the turn ends before the block does', () => {
+        aiStop();
+        expect(shown()).toEqual(['Hello', 'Hello there', '[Read]', 'inner']);
+      });
+    });
+
+    it('should drop an unfinished block when a retry starts with a tool', () => {
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      writeLines(child, {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Read', input: {} }] },
+      });
+      expect(events.slice(1)).toMatchObject([
+        { kind: 'text', text: 'Hello' },
+        { kind: 'text', block: 0, text: '' },
+        { kind: 'tool', tool: 'Read' },
+      ]);
+    });
+
+    it('should show what was written so far when the user stops the turn', () => {
+      aiStop();
+      expect(events.map(e => e.kind)).toEqual(['started', 'text', 'done']);
     });
   });
 
@@ -609,6 +731,20 @@ describe('when running AI turns', () => {
       const done = events.filter(e => e.kind === 'done');
       expect(done).toHaveLength(1);
       expect(done[0]).not.toHaveProperty('recordId');
+    });
+
+    it('should record the unfinished text the user saw before stopping the turn', async () => {
+      await aiSend(shared, projectDir, () => {});
+      writeLines(child, assistantText('Looking.'), {
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'I will add' } },
+      });
+      aiStop();
+      await settle();
+
+      expect(queued()[0].response.text).toContain('Looking.');
+      expect(queued()[0].response.text).toContain('I will add');
     });
 
     it('should record a stopped turn as cancelled', async () => {

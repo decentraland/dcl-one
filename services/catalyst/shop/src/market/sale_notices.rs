@@ -34,6 +34,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::MarketplaceState;
@@ -745,15 +746,35 @@ pub struct Pass {
 
 /// One pass over every (source, network) whose index is published at `now`.
 pub async fn run_once(pool: &PgPool, links: &Links, now: DateTime<Utc>) -> anyhow::Result<Pass> {
+    run_sources(pool, links, now, &CancellationToken::new()).await
+}
+
+/// A failing source is logged and never starves the later ones; the first
+/// error fails the pass. A cancelled pass starts no further source.
+async fn run_sources(
+    pool: &PgPool,
+    links: &Links,
+    now: DateTime<Utc>,
+    cancel: &CancellationToken,
+) -> anyhow::Result<Pass> {
     let mut pass = Pass::default();
+    let mut failed = None;
     for source in Source::ALL {
         for net in source.networks() {
+            if cancel.is_cancelled() {
+                break;
+            }
             let chain = links.chain(source, *net);
             match chain_walk::ready_cursor_on(pool, source.indexer(), *net, chain, now).await {
                 Some(c) => {
                     let published = c.folded_block.unwrap_or(c.last_block);
-                    pass.emitted +=
-                        drain(pool, links, source, *net, published, now.timestamp()).await?;
+                    match drain(pool, links, source, *net, published, now.timestamp()).await {
+                        Ok(emitted) => pass.emitted += emitted,
+                        Err(e) => {
+                            tracing::warn!(producer = source.producer(*net), error = %e, "sale notices pass failed");
+                            failed.get_or_insert(e);
+                        }
+                    }
                 }
                 None => pass
                     .waiting
@@ -761,7 +782,7 @@ pub async fn run_once(pool: &PgPool, links: &Links, now: DateTime<Utc>) -> anyho
             }
         }
     }
-    Ok(pass)
+    failed.map_or(Ok(pass), Err)
 }
 
 pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
@@ -795,7 +816,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
         move |ctx| {
             let (pool, links) = (pool.clone(), links.clone());
             async move {
-                let pass = run_once(&pool, &links, Utc::now()).await?;
+                let pass = run_sources(&pool, &links, Utc::now(), &ctx.cancel).await?;
                 if pass.emitted > 0 {
                     tracing::info!(emitted = pass.emitted, "sale notifications emitted");
                 }
@@ -1017,6 +1038,66 @@ mod tests {
             .fetch_all(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_failing_source_never_starves_the_later_ones() {
+        let Some(db) = crate::market::transfer_notices::tests::PrivateDb::create("salestuck").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        seed_assets(pool).await;
+        let links = Links {
+            marketplace: "https://market.example".into(),
+            land_images: "https://api.example".into(),
+            items_mirror_enabled: true,
+            trade_chains: (1, 137),
+        };
+        publish(pool, INDEXER_TRADE_EVENTS, 100).await;
+        publish(pool, INDEXER_NFT, 100).await;
+        run_once(pool, &links, Utc::now()).await.unwrap();
+        let mana = listings::mana_token(137).unwrap();
+        let item = json!([asset(ASSET_TYPE_COLLECTION_ITEM, COLLECTION, "0")]);
+        let price = json!([asset(ASSET_TYPE_ERC20, mana, "1500000000000000000")]);
+        traded(pool, 101, 0, CREATOR, BUYER, item, price).await;
+        order_successful(pool, "matic", 101, "7").await;
+        publish(pool, INDEXER_TRADE_EVENTS, 120).await;
+        publish(pool, INDEXER_NFT, 120).await;
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let pass = run_sources(pool, &links, Utc::now(), &cancelled).await;
+        assert_eq!(pass.unwrap().emitted, 0, "a cancelled pass reads nothing");
+
+        sqlx::query("ALTER TABLE shop.notification_cursor ADD CONSTRAINT stuck CHECK (producer <> 'sales:traded:matic' OR block_number <= 100)")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(run_once(pool, &links, Utc::now()).await.is_err());
+        let sellers = || async {
+            stored(pool, KIND_ITEM_SOLD)
+                .await
+                .into_iter()
+                .map(|(a, _)| a)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sellers().await,
+            [SELLER],
+            "the order after the failing trade"
+        );
+
+        sqlx::query("ALTER TABLE shop.notification_cursor DROP CONSTRAINT stuck")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            run_once(pool, &links, Utc::now()).await.unwrap().emitted,
+            1,
+            "late, not lost"
+        );
+        db.drop().await;
     }
 
     /// On a database of its own (the chain cursors are global): nothing

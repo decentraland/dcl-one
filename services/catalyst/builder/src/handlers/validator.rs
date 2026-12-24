@@ -249,14 +249,17 @@ pub async fn claim(
         Err(_) => Err(invalid_body()),
         Ok(ClaimBody {}) => claims::claim(&mut tx, &state).await,
     };
-    let claimed = match answer {
-        Ok(claimed) => claimed,
+    let (claimed, superseded) = match answer {
+        Ok(answer) => answer,
         Err(refusal) => {
             let _ = tx.rollback().await;
             return Err(refusal);
         }
     };
     tx.commit().await?;
+    for collection in superseded {
+        state.notices.sync(&state.guarded, collection);
+    }
     Ok(match claimed {
         Some(claimed) => Json(ApiData::ok(claimed)).into_response(),
         None => StatusCode::NO_CONTENT.into_response(),

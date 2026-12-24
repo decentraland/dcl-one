@@ -7,13 +7,13 @@
   .columns {
     display: grid;
     grid-template-columns:
-      60px minmax(100px, 204px) minmax(84px, 1fr) minmax(104px, 1fr) var(--play-mode-column,)
-      minmax(152px, 1fr) var(--market-columns,) var(--status-column,) minmax(58px, 80px);
+      60px minmax(96px, 204px) minmax(96px, 1fr) minmax(104px, 1fr) var(--play-mode-column,)
+      minmax(162px, 1fr) var(--market-columns,) var(--status-column,) minmax(67px, 80px);
     align-items: center;
     gap: var(--dcl-space-16);
 
     @media (max-width: 1280px) {
-      column-gap: 10px;
+      column-gap: 8px;
     }
 
     &[data-with-play-mode] {

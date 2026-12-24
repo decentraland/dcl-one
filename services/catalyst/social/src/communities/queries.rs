@@ -588,7 +588,7 @@ pub async fn member_communities(
     let select_sql = format!(
         "SELECT c.id, c.name, c.owner_address, m.role, COUNT(*) OVER () AS total \
          FROM social.community_members m JOIN social.communities c ON c.id = m.community_id \
-         WHERE {where_sql} AND c.active \
+         WHERE {where_sql} AND c.active AND NOT c.suspended \
          ORDER BY CASE m.role WHEN 'owner' THEN 1 WHEN 'moderator' THEN 2 ELSE 3 END, c.name ASC, c.id \
          LIMIT ${limit_idx} OFFSET ${offset_idx}"
     );
@@ -603,7 +603,7 @@ pub async fn member_communities(
     let total = page_total(rows.first().map(|r| r.4), pagination.offset, async {
             let count_sql = format!(
                 "SELECT COUNT(*) FROM social.community_members m JOIN social.communities c ON c.id = m.community_id \
-                 WHERE {where_sql} AND c.active"
+                 WHERE {where_sql} AND c.active AND NOT c.suspended"
             );
             let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql)).bind(member);
             if let Some(rs) = roles {
@@ -1223,7 +1223,7 @@ pub async fn list_invites(
         "SELECT c.id, c.name FROM social.communities c \
          JOIN social.community_members m ON m.community_id = c.id AND m.member_address = $1 \
               AND m.role IN ('owner', 'moderator') \
-         WHERE c.active \
+         WHERE c.active AND NOT c.suspended \
            AND NOT EXISTS (SELECT 1 FROM social.community_members m2 WHERE m2.community_id = c.id AND m2.member_address = $2) \
          ORDER BY c.name ASC",
     )

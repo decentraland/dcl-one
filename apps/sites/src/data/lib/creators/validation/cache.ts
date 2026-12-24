@@ -5,7 +5,7 @@ import { clear, createStore, del, get, set, type UseStore } from 'idb-keyval'
 import type { ValidationResult } from './types'
 
 /** Bump when the mapping from rule book findings to issues changes, so old entries are never read again. */
-export const CACHE_REVISION = 2
+export const CACHE_REVISION = 3
 
 const STAMP_KEY = 'stamp'
 const STAMP = JSON.stringify([CACHE_REVISION, __VALIDATOR_VERSION__])

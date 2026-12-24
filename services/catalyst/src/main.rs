@@ -769,6 +769,12 @@ fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()>
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
     posture::unscored_votes(config)?;
+    // Before anything starts; the relay checks it again when it is built (`refuse_an_open_trial_relay`).
+    catalyst::shop::credits::trial::refuse_all_buyers_without_relay(
+        config.shop.credits_trial_mode,
+        config.shop.credits_trial_all_buyers,
+        config.shop.credits_trial_relay_all_wallets,
+    )?;
     config.validate_serve_messaging()
 }
 
@@ -851,6 +857,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if !done.created.is_empty() {
                     println!("schema migrate: created {} object(s):", done.created.len());
                     for o in &done.created {
+                        println!("  {o}");
+                    }
+                }
+                if !done.views.is_empty() {
+                    println!("schema migrate: replaced {} view(s):", done.views.len());
+                    for o in &done.views {
                         println!("  {o}");
                     }
                 }
