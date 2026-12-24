@@ -136,9 +136,15 @@ export class Feet {
   }
 }
 
+// The ticks whose frames a flight's frame is the median of: up to 3 long frames among them change no flight, and a new
+// frame rate counts after 4 ticks.
+const FLIGHT_FRAMES = 7;
+
 export class LocomotionVfx {
   private lastJumpDust = -Infinity;
   private lastLandingDust = -Infinity;
+  // s: the frames of the last FLIGHT_FRAMES ticks, oldest first
+  private frames: number[] = [];
 
   constructor(
     private readonly lumps: Pick<LumpPool, 'tick' | 'throw'>, private readonly feet: Pick<Feet, 'sole' | 'landing'>,
@@ -149,19 +155,28 @@ export class LocomotionVfx {
   update(now: number, events: MovementEvents, steps: readonly Puff[]) {
     this.lumps.tick();
     const player = this.player();
+    // a burst starts where this tick's frame moves the avatar, but its lumps fly on the frames after it, which are as
+    // long as the last ones were: this one alone may be a hitch
+    if (player.frame > 0) this.frames = [...this.frames, player.frame].slice(-FLIGHT_FRAMES);
+    const flightFrame = median(this.frames) ?? player.frame;
     // every step taken puffs, where its foot lands or, landed already, where it is: StepsAhead holds them apart
     for (const { src, foot, landsIn } of steps) {
       const ahead = landsIn - player.last;
       const at = ahead > 0 ? Vector3.add(feetAt(player, ahead), this.feet.landing(foot, src, player.rotation))
         : Vector3.add(player.position, this.feet.sole(foot));
-      this.lumps.throw(PUFF, at, player.rotation, player.frame);
+      this.lumps.throw(PUFF, at, player.rotation, flightFrame);
     }
     // the avatar jumps, lands and air jumps on the frame this tick's reply moves
-    const burst = (effect: Burst) => this.lumps.throw(effect, feetAt(player, player.frame), player.rotation, player.frame) > 0;
+    const burst = (effect: Burst) => this.lumps.throw(effect, feetAt(player, player.frame), player.rotation, flightFrame) > 0;
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && burst(PUFF)) this.lastJumpDust = now;
     if (events.landing && now - this.lastLandingDust >= DUST_INTERVAL && burst(PUFF)) this.lastLandingDust = now;
     if (events.airJump) burst(RING);
   }
+}
+
+// The median of `values`, the lower of the middle two; undefined for none.
+function median(values: readonly number[]): number | undefined {
+  return [...values].sort((a, b) => a - b)[(values.length - 1) >> 1];
 }
 
 // The footsteps the dust puffs for: the steps the sounds hear (sounds.ts), each taken sooner by the clip's playback of

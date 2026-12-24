@@ -119,7 +119,9 @@ scales it at once and a `TweenSequence` for the phases after it: it grows, holds
 shrink, and shrinks to nothing; it does not fade. Both are written once, as it is thrown. The engine
 does not play a `TweenSequence` itself: the SDK's tween system in the scene starts each phase when
 the engine reports the last one done, a frame later, and the tweens are shorter by the frames that
-costs, so a lump shows for the life it draws (`phaseTimes`). The lumps are all turned the same way and stay
+costs, so on even frames a lump shows for the life it draws (`phaseTimes`). They count on frames as
+long as the median of the last few ticks', so a long frame on the throw does not change the flight.
+The lumps are all turned the same way and stay
 in the world where they were thrown, so a burst starts where the avatar has moved to by the frame
 that shows it: a step's on the ground where its foot lands, at the reach its clip has on the mark
 (`Feet.landing`), a jump's, a landing's and a ring's at the feet.

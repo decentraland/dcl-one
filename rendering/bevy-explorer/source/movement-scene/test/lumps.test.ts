@@ -4,7 +4,7 @@ import { afterEach, test } from 'node:test'
 import { engine, Entity, GltfContainer, GltfNodeModifiers, Transform, Tween, TweenSequence } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AIR_JUMP_COOLDOWN } from '../src/constants'
-import { DUST_INTERVAL, POOL_SIZE, POOL_TICK, PUFF, RING } from '../src/locomotion-vfx'
+import { DUST_INTERVAL, LocomotionVfx, POOL_SIZE, POOL_TICK, PUFF, RING } from '../src/locomotion-vfx'
 import { Burst, burstsAtOnce, LUMP_LIFE, LUMP_MODEL, LUMP_SCALE, LUMP_SPEED, LumpPool, phaseTimes } from '../src/lumps'
 import { REFERENCE } from './fixtures/reference-vfx'
 import { LumpEngine } from './lump-engine'
@@ -194,6 +194,48 @@ test('a lump shows for as long as the life it draws, at 60 and at 30 fps', async
       }
       const average = over.reduce((a, b) => a + b, 0) / over.length
       assert.ok(Math.abs(average) < mean, `${fps} fps: ${average} s longer than the lives on average`)
+    }
+  }
+})
+
+// The frame a burst is thrown on may be a hitch, while the lumps fly on the frames after it. The burst still starts where
+// that frame moves the avatar.
+test('a long frame on the throw leaves the lumps their lives, and moves only where the burst starts', async () => {
+  const speed = 10
+  for (const [event, burst] of [['jump', PUFF], ['airJump', RING]] as const) {
+    for (const long of [1 / 30, 0.05, 0.1]) {
+      for (let share = 0.01; share < 1; share += 0.07) {
+        const lumps = pool(burst.lumps, () => share)
+        const engineSide = new LumpEngine(lumps.lumps)
+        const player = { position: AT, rotation: NORTH, velocity: Vector3.create(speed, 0, 0), frame: DT, last: DT }
+        const starts: Vector3[] = []
+        const vfx = new LocomotionVfx({
+          tick: () => lumps.tick(),
+          throw: (thrown, at, facing, frame) => {
+            starts.push(Vector3.clone(at))
+            return lumps.throw(thrown, at, facing, frame)
+          },
+        }, { sole: () => Vector3.Zero(), landing: () => Vector3.Zero() }, () => player)
+        const none = { jump: false, airJump: false, landing: false }
+        let now = 0
+        const frame = async (dt: number, events = none) => {
+          player.frame = dt
+          await engineSide.frame(dt, () => vfx.update(now, events, []))
+          now += dt
+        }
+        for (let i = 0; i < 10; i++) await frame(DT)
+        await frame(long, { ...none, [event]: true })
+        const at = `${event}, a ${(long * 1000).toFixed()} ms frame on the throw`
+        assert.equal(starts.length, 1, at)
+        assert.ok(Math.abs(starts[0].x - AT.x - speed * long) < 1e-6, `${at}: starts ${starts[0].x - AT.x} m on`)
+        let time = 0
+        do {
+          await frame(DT)
+          time += DT
+        } while (lumps.lumps.some((lump) => engineSide.drawn(lump).scale > 0))
+        const life = LUMP_LIFE.min + (LUMP_LIFE.max - LUMP_LIFE.min) * share
+        assert.ok(Math.abs(time - life) <= DT / 2 + 1e-9, `${at}: a life of ${life.toFixed(3)} s shows ${time.toFixed(3)} s`)
+      }
     }
   }
 })
