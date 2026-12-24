@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use alloy::signers::{Signer as _, local::PrivateKeySigner};
 use alloy_primitives::Address;
@@ -65,6 +65,8 @@ pub(crate) struct FakeMarket {
     pub mana_usd: Option<String>,
     /// The creator coupon every trade is priced with, when set.
     pub coupon: Option<crate::types::TradeCoupon>,
+    /// While set, the catalogue cannot be read.
+    pub items_down: Arc<AtomicBool>,
     pub item_reads: AtomicUsize,
     pub order_reads: AtomicUsize,
     pub oracle_reads: AtomicUsize,
@@ -136,6 +138,9 @@ impl Market for FakeMarket {
         pairs: &[(String, String)],
     ) -> Result<Vec<Result<ItemInfo, ApiError>>, ApiError> {
         self.item_reads.fetch_add(1, Ordering::SeqCst);
+        if self.items_down.load(Ordering::SeqCst) {
+            return Err(ApiError::Internal("items mirror read failed".into()));
+        }
         Ok(pairs
             .iter()
             .map(|(c, i)| {
@@ -5509,6 +5514,59 @@ async fn quotes_price_store_mints_only_and_memoise_the_misses() {
         StatusCode::SERVICE_UNAVAILABLE,
         "no MANA price is a 503, never a quote: {v}"
     );
+}
+
+/// A batch that could not be read says so and is not kept: the next quote reads
+/// it again. An item that has no price is still kept, and still served from
+/// the cache while a later batch fails.
+#[tokio::test]
+async fn a_batch_that_could_not_be_read_is_a_503_and_is_not_kept() {
+    let Some(pool) = pool().await else { return };
+    let items_down = Arc::new(AtomicBool::new(true));
+    let market = || FakeMarket {
+        items_down: items_down.clone(),
+        ..FakeMarket::default()
+            .with_item(COLLECTION, "4", "2500000000000000000", true)
+            .with_mana_usd("0.5")
+    };
+    let shop = app(state_with(pool.clone(), StateCfg::default(), market()));
+    let item = |id: &str| json!({ "itemId": id, "collection": COLLECTION });
+    let ask = async |app: &Router, items: Value| {
+        let (status, _, v) = send(
+            app,
+            "POST",
+            "/credits/prices/quote",
+            HeaderMap::new(),
+            Some(json!({ "items": items, "amounts": [] })),
+        )
+        .await;
+        (status, v)
+    };
+
+    let (status, v) = ask(&shop, json!([item("4"), item("9")])).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+
+    items_down.store(false, Ordering::SeqCst);
+    let (status, priced) = ask(&shop, json!([item("4"), item("9")])).await;
+    assert_eq!(status, StatusCode::OK, "{priced}");
+    assert_eq!(priced["items"][0]["credits"], "13", "{priced}");
+    assert_eq!(priced["items"][1]["credits"], Value::Null, "{priced}");
+
+    items_down.store(true, Ordering::SeqCst);
+    let (status, kept) = ask(&shop, json!([item("4"), item("9")])).await;
+    assert_eq!((status, kept), (StatusCode::OK, priced));
+    let (status, v) = ask(&shop, json!([item("4"), item("5")])).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+
+    // The conversion to Credits fails the same way.
+    items_down.store(false, Ordering::SeqCst);
+    let Some(closed) = super::tests::pool().await else {
+        return;
+    };
+    closed.close().await;
+    let unpriced = app(state_with(closed, StateCfg::default(), market()));
+    let (status, v) = ask(&unpriced, json!([item("4")])).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
 }
 
 /// A trade-book row as the trades read serializes it: an ERC-721 order (3)
