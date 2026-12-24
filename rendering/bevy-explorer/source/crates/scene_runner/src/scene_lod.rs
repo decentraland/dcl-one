@@ -165,9 +165,14 @@ const FIRST_CONTAINER_ID: u16 = 512;
 
 pub struct SceneLodPlugin;
 
+/// Optional partners held for first coverage in the last admission pass.
+#[derive(Resource, Default, PartialEq)]
+struct PartnerWait(usize);
+
 impl Plugin for SceneLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LodTint>()
+            .init_resource::<PartnerWait>()
             .init_resource::<SceneLodHysteresis>()
             .init_resource::<ImposterTiling>()
             .init_asset::<Descriptor>()
@@ -186,6 +191,7 @@ impl Plugin for SceneLodPlugin {
                     ("Far LOD ring", "rings.far"),
                     ("Near LOD colliders", "near.colliders"),
                     ("Near LODs ready to draw", "near.shown"),
+                    ("Near LODs selected", "near.selected"),
                     ("Near LODs loading", "near.loading"),
                     (
                         "Near LODs not drawn (behind, out of range or over the limit)",
@@ -194,6 +200,12 @@ impl Plugin for SceneLodPlugin {
                     ("Near LOD count (from the ring)", "near.max"),
                     ("Scenes without a near LOD", "near.none"),
                     ("Far LODs ready to draw", "far.shown"),
+                    ("Far LODs selected", "far.selected"),
+                    ("Pairs blending", "blending"),
+                    (
+                        "Far partners held for first coverage",
+                        "far.partners_waiting",
+                    ),
                     ("Far LODs loading", "far.loading"),
                     (
                         "Far LODs not drawn (behind, out of range or over the limit)",
@@ -350,6 +362,8 @@ fn lod_state(
     config: Res<AppConfig>,
     ipfs: Res<IpfsResource>,
     lods: Query<&SceneLod>,
+    pairs: Query<(&GroupState, &scene_material::lod::Selection), With<SceneLodPair>>,
+    waiting: Res<PartnerWait>,
 ) {
     let Some(Ok(command)) = input.take() else {
         return;
@@ -380,10 +394,24 @@ fn lod_state(
             counts[level][4] += 1;
         }
     }
+    // A shown single level is already selected. Paired levels count once, by destination.
+    let mut selected = [counts[0][2], counts[1][2]];
+    let mut blending = 0;
+    for (state, selection) in &pairs {
+        if matches!(state, GroupState::Inactive) {
+            continue;
+        }
+        let other = usize::from(selection.target() == 0);
+        selected[other] = selected[other].saturating_sub(1);
+        blending += usize::from(matches!(state, GroupState::Fading { .. }));
+    }
     let mut near = level_counts(counts[0]);
+    near["selected"] = json!(selected[0]);
     near["max"] = json!(config.near_lods_cap());
     near["colliders"] = json!(counts[0][4]);
     let mut far = level_counts(counts[1]);
+    far["selected"] = json!(selected[1]);
+    far["partners_waiting"] = json!(waiting.0);
     far["max"] = json!(config.far_lods_cap());
     let health = ipfs.far_lod_status();
     far["missing"] = json!(health.missing);
@@ -399,7 +427,7 @@ fn lod_state(
         "far": rings.far,
     });
     input.reply_ok(
-        json!({"tint": tint.0, "hysteresis": margin.0, "rings": rings, "near": near, "far": far})
+        json!({"tint": tint.0, "hysteresis": margin.0, "rings": rings, "near": near, "far": far, "blending": blending})
             .to_string(),
     );
 }
@@ -847,7 +875,7 @@ fn visual_changes(
     covered: &HashSet<&str>,
     rings: &Rings,
     max_starts: usize,
-) -> (Vec<Entity>, Vec<Entity>) {
+) -> (Vec<Entity>, Vec<Entity>, usize) {
     // Evict a redundant far level before sacrificing a scene's only coverage.
     let mut started = lods
         .iter()
@@ -902,6 +930,7 @@ fn visual_changes(
     // Both levels share the scene's download key. The queue would admit a
     // nearby partner ahead of a distant scene's only mesh, even with spare
     // visual slots. Wait for first coverage, including starts in this batch.
+    let mut waiting = 0;
     if let Some(first_partner) = candidates.iter().position(|(partner, ..)| *partner) {
         if first_partner != 0
             || lods.iter().any(|(_, lod, _)| {
@@ -910,6 +939,7 @@ fn visual_changes(
                     && !covered.contains(lod.hash.as_str())
             })
         {
+            waiting = candidates.len() - first_partner;
             candidates.truncate(first_partner);
         }
     }
@@ -948,7 +978,7 @@ fn visual_changes(
             None => break,
         }
     }
-    (start, stop)
+    (start, stop, waiting)
 }
 
 /// The visuals to start and to stop this frame: near LODs under the near LOD count, then far LODs
@@ -960,13 +990,13 @@ fn lod_visual_changes(
     rings: &Rings,
     (near_cap, far_cap): (usize, usize),
     far_max_starts: usize,
-) -> (Vec<Entity>, Vec<Entity>) {
+) -> (Vec<Entity>, Vec<Entity>, usize) {
     let far_shown = lods
         .iter()
         .filter(|(_, lod, _)| lod.level == LodLevel::Far && lod.shown())
         .map(|(_, lod, _)| lod.hash.as_str())
         .collect();
-    let (mut start, mut stop) = visual_changes(
+    let (mut start, mut stop, _) = visual_changes(
         lods,
         LodLevel::Near,
         near_cap,
@@ -1005,7 +1035,7 @@ fn lod_visual_changes(
         })
         .map(|(_, lod, _)| lod.hash.as_str())
         .collect();
-    let (far_start, far_stop) = visual_changes(
+    let (far_start, far_stop, waiting) = visual_changes(
         lods,
         LodLevel::Far,
         far_cap,
@@ -1016,7 +1046,7 @@ fn lod_visual_changes(
     );
     start.extend(far_start);
     stop.extend(far_stop);
-    (start, stop)
+    (start, stop, waiting)
 }
 
 /// Starts a stand-in once it may (`may_start`). A far LOD names the mesh the variants client
@@ -1319,6 +1349,7 @@ fn update_lod_visuals(
     config: Res<AppConfig>,
     ipfs: Res<IpfsResource>,
     mut seen_recoveries: Local<u32>,
+    mut held: ResMut<PartnerWait>,
 ) {
     let far_status = ipfs.far_lod_status();
     if far_status.recoveries != *seen_recoveries {
@@ -1336,7 +1367,7 @@ fn update_lod_visuals(
         Some(left) if left.is_zero() => 1,
         Some(_) => 0,
     };
-    let (start, stop) = lod_visual_changes(
+    let (start, stop, waiting) = lod_visual_changes(
         &lods
             .iter()
             .map(|(entity, lod, partition, ..)| (entity, lod, partition))
@@ -1345,6 +1376,7 @@ fn update_lod_visuals(
         (config.near_lods_cap(), config.far_lods_cap()),
         far_max_starts,
     );
+    held.set_if_neq(PartnerWait(waiting));
     for root in stop {
         let Ok((_, mut lod, _, children, mut lookup)) = lods.get_mut(root) else {
             continue;
@@ -1768,12 +1800,22 @@ mod tests {
             .collect()
     }
 
+    fn lod_visual_changes(
+        lods: &[LodRow<'_>],
+        rings: &Rings,
+        caps: (usize, usize),
+        max_starts: usize,
+    ) -> (Vec<Entity>, Vec<Entity>) {
+        let (start, stop, _) = super::lod_visual_changes(lods, rings, caps, max_starts);
+        (start, stop)
+    }
+
     fn near_changes(
         rows: &[(Entity, SceneLod, Partition)],
         max: usize,
     ) -> (Vec<Entity>, Vec<Entity>) {
         let rings = AppConfig::default().rings();
-        visual_changes(
+        let (start, stop, _) = visual_changes(
             &as_rows(rows),
             LodLevel::Near,
             max,
@@ -1781,7 +1823,8 @@ mod tests {
             &HashSet::new(),
             &rings,
             usize::MAX,
-        )
+        );
+        (start, stop)
     }
 
     /// A near LOD starts its colliders part whatever the facing, within the start ring only; a
@@ -2080,15 +2123,16 @@ mod tests {
         rows[2].1.level = LodLevel::Far;
         rows[2].1.hash = "distant".into();
         let rings = AppConfig::default().rings();
-        let changes = |rows: &[_]| lod_visual_changes(&as_rows(rows), &rings, (1, 2), usize::MAX);
+        let changes =
+            |rows: &[_]| super::lod_visual_changes(&as_rows(rows), &rings, (1, 2), usize::MAX);
 
         // Two free slots. Enqueuing both would let the closer partner download first.
-        assert_eq!(changes(&rows), (vec![rows[2].0], vec![]));
+        assert_eq!(changes(&rows), (vec![rows[2].0], vec![], 1));
         rows[2].1.visuals = Visuals::Loading;
-        assert_eq!(changes(&rows), (vec![], vec![]));
+        assert_eq!(changes(&rows), (vec![], vec![], 1));
         for finished in [Visuals::Shown, Visuals::Nothing] {
             rows[2].1.visuals = finished;
-            assert_eq!(changes(&rows), (vec![rows[1].0], vec![]));
+            assert_eq!(changes(&rows), (vec![rows[1].0], vec![], 0));
         }
     }
 
@@ -2217,7 +2261,7 @@ mod tests {
             lod.level = LodLevel::Far;
         }
         let rings = AppConfig::default().rings();
-        visual_changes(
+        let (start, stop, _) = visual_changes(
             &as_rows(rows),
             LodLevel::Far,
             max,
@@ -2225,7 +2269,8 @@ mod tests {
             &HashSet::new(),
             &rings,
             usize::MAX,
-        )
+        );
+        (start, stop)
     }
 
     /// With every place taken by far LODs in view (those of a place the player left), one in a

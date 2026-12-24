@@ -32,8 +32,12 @@ pub type SceneMaterial = ExtendedMaterial<SceneBound>;
 const LOD_FADE_SHIFT: u32 = 8;
 const LOD_FADE_MASK: u32 = 0xffff << LOD_FADE_SHIFT;
 const LOD_COARSE: u32 = 1 << 30;
-#[cfg(not(feature = "webgl2"))]
 const LOD_NOISE: Handle<ShaderStorageBuffer> = weak_handle!("44de4ab1-21d0-4a3b-8820-2484bec100d6");
+
+/// Shared by scene and landscape material extensions that import lod_dither.wgsl.
+pub fn lod_noise_buffer() -> Handle<ShaderStorageBuffer> {
+    LOD_NOISE
+}
 
 pub const SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG: u32 = 0x01000000;
 pub const SCENE_MATERIAL_NO_DITHERING_MESH_TAG: u32 = 0x02000000;
@@ -657,28 +661,35 @@ impl Plugin for SceneBoundPlugin {
     }
 }
 
+/// Multiple material plugins can install the same tile, including in isolated GPU tests.
+pub fn init_lod_buffer(world: &mut World) {
+    let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderStorageBuffer>>() else {
+        return;
+    };
+    if buffers.contains(LOD_NOISE.id()) {
+        return;
+    }
+    // Four ranks per word keep the fragment stage within WebGPU's texture budget.
+    // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
+    // https://github.com/Calinou/free-blue-noise-textures
+    const TILE: &[u8; 4096] = include_bytes!("lod_noise.r8");
+    let mut buffer = ShaderStorageBuffer::new(TILE, RenderAssetUsages::RENDER_WORLD);
+    // One threshold per active transition, updated without rebuilding bind groups.
+    buffer
+        .data
+        .as_mut()
+        .unwrap()
+        .resize(TILE.len() + lod::fades::SLOT_COUNT * 4, 0);
+    buffer.buffer_description.usage |= bevy::render::render_resource::BufferUsages::COPY_DST;
+    buffers.insert(LOD_NOISE.id(), buffer);
+}
+
 impl SceneBoundPlugin {
     /// Also used by isolated render tests that install just the material plugin.
     pub fn init_buffers(world: &mut World) {
+        #[cfg(not(feature = "webgl2"))]
+        init_lod_buffer(world);
         if let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderStorageBuffer>>() {
-            // Four ranks per word keep the fragment stage within WebGPU's texture budget.
-            // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
-            // https://github.com/Calinou/free-blue-noise-textures
-            #[cfg(not(feature = "webgl2"))]
-            {
-                const TILE: &[u8; 4096] = include_bytes!("lod_noise.r8");
-                let mut buffer = ShaderStorageBuffer::new(TILE, RenderAssetUsages::RENDER_WORLD);
-                // Append a threshold per active transition. One write updates
-                // all draws without rebuilding the material or its bind group.
-                buffer
-                    .data
-                    .as_mut()
-                    .unwrap()
-                    .resize(TILE.len() + lod::fades::SLOT_COUNT * 4, 0);
-                buffer.buffer_description.usage |=
-                    bevy::render::render_resource::BufferUsages::COPY_DST;
-                buffers.insert(LOD_NOISE.id(), buffer);
-            }
             // header + one (unused) cell word: a runtime-sized array binding can't be empty
             buffers.insert(
                 EMPTY_SCENE_CELLS.id(),
