@@ -3054,8 +3054,10 @@ one row is active: the newest.
 - The rule needs the newer row to exist when the drain resolves the older
   one. The history prune keeps a superseded row for
   `CONTENT_HISTORY_PRUNE_GRACE_HOURS` (24 h by default) after it was
-  superseded. The queue alerts when its oldest entry is 10 minutes old
-  (METRICS.md, "Deleter queue drain").
+  superseded, and on a parcel with no active scene the newest superseded one:
+  its row is the only sign that older scenes were replaced there. The queue
+  alerts when its oldest entry is 10 minutes old (METRICS.md, "Deleter queue
+  drain").
 
 What could break it:
 - No writer in this tree. The sync flush (`lock_deployment_pointers`) and the
@@ -8627,7 +8629,7 @@ A creator pays a standard collection's publication fee with credits through
 (`shop/src/credits/publication.rs`). The authorization is one row of
 `credits.authorizations` with one row of `credits.authorization_lines`, written
 by the reservation the purchase authorizations use (`authorize.rs`
-`reserve_group`): the wallet row locked, then one statement that reads the
+`reserve_credit_group`): the wallet row locked, then one statement that reads the
 request's key, the wallet's live pledges and their count and inserts only when
 the charge fits the balance and fewer than 10 credits are live, then the line,
 in the same transaction. A wallet authorizes a publication a few times in its
@@ -14396,7 +14398,10 @@ reported while it holds a reported parcel, which only the LAND index knows.
 - **Invariants:** an index that can't answer (a stale or missing
   publication, another registry, a failed read) is unknown and refuses the
   Estate with a 503, never a pass. A database without a LAND cursor (a node
-  that doesn't run the index) has no parcels to read: only the list applies. A parcel that joined an Estate past the published block is
+  that never ran the index) has no parcels to read: only the list applies.
+  One whose index ran and was then turned off keeps its cursor, so once that
+  publication goes stale it refuses every Ethereum Estate until the index
+  publishes again. A parcel that joined an Estate past the published block is
   not seen until the next fold.
 
 ## Estate data documents workload
@@ -16663,6 +16668,13 @@ Each pair looks up its right by primary key. The same token number in
 another registry is a different asset. Membership probes stop at the
 requested size bounds. Only the selected page loads full token metadata
 and exact estate sizes. Other combinations use the general NFT reader.
+
+The listing lookup applies `tenant` and `rentalDays` before its limit of
+1,000. `rentalDays` probes `signatures.rental_periods` by listing. For
+`executed` listings a `tenant` also reads the wallet's current rentals from
+the published Rentals index, as `GET /v1/rentals/{address}` does, because a
+listing stays `executed` after its period ends. While that index has no
+current publication the page returns the `rentals-index` 503.
 
 An owner filter that includes LAND also reads the Rentals publication for its
 Ethereum chain. On Sepolia the raw history uses the `rentals_sepolia` cursor

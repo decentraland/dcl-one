@@ -13059,6 +13059,277 @@ async fn sepolia_owner_pages_require_the_matching_publications_and_keep_the_wire
     db.drop().await;
 }
 
+/// `tenant` narrows a rented LAND page to what the wallet rents now, and
+/// `rentalDays` an `isOnRent` page to listings with a period that takes them.
+#[tokio::test]
+async fn rented_land_pages_apply_the_tenant_and_the_rental_days() {
+    use crate::land_authz::LAND_MAINNET;
+    use crate::rentals::index::{RENTALS_MAINNET as VENUE, tests::seed_listing};
+    const DAY: i64 = 86_400;
+
+    let Some(db) = super::tests::support::OwnDb::create("tenant_land_pages").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let mut settings = Settings::for_tests();
+    settings.eth_network = "mainnet".into();
+    settings.market.indexes.nft_enabled = true;
+    let app = market_router(Arc::new(super::MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    )));
+    let land = LAND_MAINNET.land_registry;
+    let estate = LAND_MAINNET.estate_registry;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.index_cursor(network,land_registry,estate_registry,last_block,folded_block,folded_at,full_replay_started)
+         VALUES ('ethereum-mainnet','{land}','{estate}',40,40,timezone('UTC',now()),true);
+         INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id)
+         VALUES ('nft','ethereum',0,40,40,timezone('UTC',now()),true,1),
+                ('rentals','ethereum',0,40,40,timezone('UTC',now()),true,1);
+         INSERT INTO land_authz.token_right(token_address,token_id,owner,x,y,updated_block,updated_log)
+         SELECT '{land}',id,'{VENUE}',0,id,1,0 FROM generate_series(1,7) id;"
+    ))).execute(pool).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let mut listings = Vec::new();
+    // Token, tenant, days since the rent, its days, whether it extends one.
+    for (block, (token, tenant, ago, days, extension)) in [
+        ("1", WALLET_A, 1, 7, false),
+        // Over, and not claimed by its lessor yet.
+        ("2", WALLET_A, 9, 7, false),
+        ("3", WALLET_B, 1, 7, false),
+        // The extension's own days are over; the whole period is not.
+        ("4", WALLET_A, 9, 9, false),
+        ("4", WALLET_A, 2, 1, true),
+        // Rented again by another wallet, with no claim in between.
+        ("5", WALLET_A, 9, 7, false),
+        ("5", WALLET_B, 1, 7, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let signature = format!("0xa{block}");
+        let started = now - ago * DAY;
+        sqlx::query(
+            "INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,signer,tenant,rental_days,price_per_day,is_extension,signature,tx_hash)
+             VALUES ('ethereum',$1,'rented',$2,$3::numeric,$4,0,$5,$6,$7,$8,1,$9,$10,'0x02')",
+        )
+        .bind(VENUE).bind(land).bind(token).bind(block as i64 + 1).bind(started).bind(CREATOR)
+        .bind(tenant).bind(days).bind(extension).bind(&signature)
+        .execute(pool).await.unwrap();
+        let id = seed_listing(pool, land, token, ["0"; 3], &signature, CREATOR, VENUE).await;
+        sqlx::query(
+            "WITH l AS (UPDATE signatures.rental_listings SET tenant=$2 WHERE id=$1)
+             UPDATE signatures.rentals SET status='executed',rented_days=$3,
+               started_at=timezone('UTC',to_timestamp($4)),created_at=timezone('UTC',to_timestamp($4)) WHERE id=$1",
+        )
+        .bind(id).bind(tenant).bind(days).bind(started)
+        .execute(pool).await.unwrap();
+        listings.push(id.to_string());
+    }
+    // Two open listings: 1 to 30 days, and 60 to 90.
+    seed_listing(pool, land, "6", ["0"; 3], "0xb6", CREATOR, VENUE).await;
+    let long = seed_listing(pool, land, "7", ["0"; 3], "0xb7", CREATOR, VENUE).await;
+    sqlx::query("UPDATE signatures.rental_periods SET min_days=60,max_days=90 WHERE rental_id=$1")
+        .bind(long)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let page = |query: String| {
+        let app = app.clone();
+        async move {
+            let (code, body) =
+                get(app, &format!("/v1/nfts?isLand=true&isOnRent=true&{query}")).await;
+            assert_eq!(code, StatusCode::OK, "{query}: {body}");
+            let mut rows: Vec<(String, String)> = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                    (text(&r["nft"]["tokenId"]), text(&r["rental"]["id"]))
+                })
+                .collect();
+            assert_eq!(body["total"], rows.len(), "{query}: {body}");
+            rows.sort();
+            rows
+        }
+    };
+    let row = |token: &str, listing: usize| (token.to_owned(), listings[listing].clone());
+    let rented = |tenant: &str| format!("tenant={tenant}&rentalStatus=executed");
+    assert_eq!(page(rented(WALLET_A)).await, [row("1", 0), row("4", 4)]);
+    assert_eq!(page(rented(WALLET_B)).await, [row("3", 2), row("5", 6)]);
+    assert_eq!(page(rented(CREATOR)).await, []);
+    assert_eq!(page("rentalStatus=executed".into()).await.len(), 5);
+    let tokens = |rows: Vec<(String, String)>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(tokens(page("rentalDays=7".into()).await), ["6"]);
+    assert_eq!(tokens(page("rentalDays=75".into()).await), ["7"]);
+    assert_eq!(
+        tokens(page("rentalDays=7&rentalDays=75".into()).await),
+        ["6", "7"]
+    );
+    assert_eq!(
+        tokens(page("rentalDays=45".into()).await),
+        Vec::<String>::new()
+    );
+    // A repeated day counts once; more than fifty different ones are refused.
+    let days = |n: i64| (0..n).map(|d| format!("&rentalDays={}", d % 60 + 1));
+    assert_eq!(tokens(page("rentalDays=7&".repeat(60)).await), ["6"]);
+    assert_eq!(tokens(page(days(50).collect()).await), ["6"]);
+    let query: String = days(60).collect();
+    let uri = format!("/v1/nfts?isLand=true&isOnRent=true{query}");
+    let (code, body) = get(app.clone(), &uri).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        "The value of the rentalDays parameter is invalid: 60 days (max 50)"
+    );
+
+    // What a wallet rents now comes from the published rentals index.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_block=NULL WHERE indexer='rentals'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let uri = format!("/v1/nfts?isLand=true&isOnRent=true&{}", rented(WALLET_A));
+    let (code, body) = get(app.clone(), &uri).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "rentals-index");
+    assert_eq!(page("rentalStatus=executed".into()).await.len(), 5);
+    db.drop().await;
+}
+
+/// The emote gender narrows the catalogue, and a category the catalogue does
+/// not hold has no rows.
+#[tokio::test]
+async fn the_catalogue_applies_the_emote_gender_and_the_category() {
+    let graph = FakeGraph::new();
+    let url = serve_graph(graph).await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &own.pool;
+    let contract = contract_of(&tag(), 1);
+    for (id, kind, shapes) in [
+        ("1", "emote_v1", vec!["BaseMale"]),
+        ("2", "emote_v1", vec!["BaseMale", "BaseFemale"]),
+        ("3", "wearable_v2", vec!["BaseMale", "BaseFemale"]),
+    ] {
+        seed_item_row(pool, &contract, id, CREATOR).await;
+        sqlx::query(
+            "UPDATE shop.items SET item_type=$3, body_shapes=$4, price=item_id, search_is_collection_approved=true,
+             search_is_store_minter=true WHERE contract_address=$1 AND item_id=$2::numeric",
+        )
+        .bind(&contract)
+        .bind(id)
+        .bind(kind)
+        .bind(shapes)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT m, n, 'test', timezone('UTC', now())
+         FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        pool,
+        &super::chain_walk::ChainNet::ALL,
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let app = || market_router(state.clone());
+    for version in [1, 2] {
+        for (query, expected) in [
+            ("", vec!["1", "2", "3"]),
+            ("&emoteGender=male", vec!["1", "2"]),
+            ("&emoteGender=female", vec!["2"]),
+            ("&emoteGender=unisex", vec!["2"]),
+            ("&category=wearable", vec!["3"]),
+            ("&category=ens", vec![]),
+            ("&category=parcel", vec![]),
+            ("&category=estate", vec![]),
+        ] {
+            let uri = format!("/v{version}/catalog?isOnSale=true{query}");
+            let (code, page) = get(app(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {page}");
+            let ids: Vec<&str> = page["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["itemId"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, expected, "{uri}");
+            assert_eq!(page["total"], expected.len(), "{uri}");
+        }
+    }
+    own.drop().await;
+}
+
+/// The favorites hold item ids in lower case. A caller may send the contract
+/// with its checksum, in the path it signed or in the query.
+#[tokio::test]
+async fn favorites_take_an_item_id_in_any_case() {
+    let Some((state, own)) = state_over_own("http://127.0.0.1", true).await else {
+        return;
+    };
+    let pool = &own.pool;
+    let lower = "0x00000000000000000000000000000000000000ab-0";
+    let sent = "0x00000000000000000000000000000000000000AB-0";
+    seed_item_row(pool, lower.trim_end_matches("-0"), "0", CREATOR).await;
+    let path = format!("/v1/picks/{sent}");
+    let write = async |method: &str| {
+        let headers = signed_headers(&method.to_lowercase(), &path, "{}", true).await;
+        call(market_router(state.clone()), method, &path, headers, None).await
+    };
+    let count = async |id: &str| {
+        let uri = format!("/v1/picks/stats?itemId={id}");
+        let (status, body) = get(market_router(state.clone()), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["itemId"], id);
+        body["data"][0]["count"].as_i64().unwrap()
+    };
+    let (status, body) = write("POST").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["pickedByUser"], true);
+    assert_eq!((count(sent).await, count(lower).await), (1, 1));
+    let (status, body) = write("DELETE").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((count(sent).await, count(lower).await), (0, 0));
+
+    // The routes of a list, as the picks routes above.
+    state.set_marketplace_features(true);
+    let picks = format!("/v1/lists/{}/picks", lists::DEFAULT_LIST_ID);
+    let listed = async |id: &str| {
+        let headers = signed_headers("get", "/v1/lists", "{}", true).await;
+        let uri = format!("/v1/lists?itemId={id}");
+        let (status, body) = call(market_router(state.clone()), "GET", &uri, headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"]["results"][0]["isItemInList"].as_bool()
+    };
+    let headers = signed_headers("post", &picks, "{}", true).await;
+    let pick = Some(json!({ "itemId": sent }));
+    let (status, body) = call(market_router(state.clone()), "POST", &picks, headers, pick).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["itemId"], lower);
+    assert_eq!(
+        (listed(sent).await, listed(lower).await),
+        (Some(true), Some(true))
+    );
+    let path = format!("{picks}/{sent}");
+    let headers = signed_headers("delete", &path, "{}", true).await;
+    let (status, body) = call(market_router(state.clone()), "DELETE", &path, headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed(sent).await, Some(false));
+    own.drop().await;
+}
+
 /// Cancelling an optional V3 statement leaves the parcel page's required
 /// rental read usable on the same snapshot.
 #[tokio::test]

@@ -10,6 +10,7 @@
 use alloy_primitives::{Address, address};
 use alloy_sol_types::{SolCall, sol};
 
+use super::abi::DecodeCall;
 use crate::credits::publication::createCollectionCall;
 use crate::policy_entry::manager_routes;
 use crate::types::ChainId;
@@ -54,16 +55,16 @@ pub(super) fn setup_call(chain_id: u64, contract: Address, inner: &[u8]) -> Opti
     let routes = manager_routes(chain_id)?;
     let selector: [u8; 4] = inner.get(..4)?.try_into().ok()?;
     if contract == routes.collection_manager && selector == createCollectionCall::SELECTOR {
-        let call = createCollectionCall::abi_decode_validate(inner).ok()?;
+        let call = createCollectionCall::decode_call_exact(inner).ok()?;
         return (Some(call.factory) == collection_factory_v3(chain_id))
             .then_some(CreatorSetup::CreateCollection);
     }
     if contract == routes.mana && selector == approveCall::SELECTOR {
-        let call = approveCall::abi_decode_validate(inner).ok()?;
+        let call = approveCall::decode_call_exact(inner).ok()?;
         return (call.spender == routes.collection_manager).then_some(CreatorSetup::ApproveManager);
     }
     if selector == setMintersCall::SELECTOR {
-        let call = setMintersCall::abi_decode_validate(inner).ok()?;
+        let call = setMintersCall::decode_call_exact(inner).ok()?;
         return (call._minters == [routes.collection_store] && call._values.len() == 1)
             .then_some(CreatorSetup::StoreMinter);
     }
