@@ -212,8 +212,23 @@ struct Build {
     arm: Arm,
     /// The web build's server; a headless binary needs none.
     site: Option<Site>,
-    /// The web build's own word, or what the command line says of a binary.
+    /// The web build's own word, or what the command line says of a binary, with its digest: two
+    /// builds made outside CI say the same of themselves.
     revision: String,
+    /// The digest of its files ([`build_digest`]).
+    digest: String,
+}
+
+impl Build {
+    /// Refuses a build whose files are not those the run started with.
+    async fn ensure_unchanged(&self) -> Result<()> {
+        ensure!(
+            build_digest(&self.arm.path).await? == self.digest,
+            "the build of arm {} changed during the run",
+            self.arm.name
+        );
+        Ok(())
+    }
 }
 
 /// Everything the loads of a run share.
@@ -325,7 +340,12 @@ pub async fn run(options: Options) -> Result<()> {
         rig.options.attempts,
         async |load, directory| {
             rig.stand.ensure_running()?;
-            rig.measure(load, directory).await
+            let refusals = rig.measure(load, directory).await?;
+            // after the load, so that one a build changed under does not count either
+            for build in &rig.builds {
+                build.ensure_unchanged().await?;
+            }
+            Ok(refusals)
         },
     )
     .await
@@ -378,9 +398,11 @@ async fn prepare(arm: &Arm, web: bool) -> Result<Build> {
         let site = Site::serve(&arm.path, arm.revision.as_deref())
             .await
             .with_context(|| format!("arm {}", arm.name))?;
+        let digest = build_digest(&arm.path).await?;
         return Ok(Build {
             arm: arm.clone(),
-            revision: site.revision.clone(),
+            revision: format!("{} sha256:{}", site.revision, &digest[..16]),
+            digest,
             site: Some(site),
         });
     }
@@ -392,20 +414,49 @@ async fn prepare(arm: &Arm, web: bool) -> Result<Build> {
     );
     // a client started in a directory of its own must still find it
     let path = std::path::absolute(&arm.path)?;
-    // the binary does not say what it was built from, so its content names it
-    let digest = hex::encode(Sha256::digest(std::fs::read(&path)?));
+    let digest = build_digest(&path).await?;
     Ok(Build {
         revision: format!(
             "{} sha256:{}",
             arm.revision.as_deref().unwrap_or("unstated"),
             &digest[..16]
         ),
+        digest,
         arm: Arm {
             path,
             ..arm.clone()
         },
         site: None,
     })
+}
+
+/// A digest of the build at `path`: of a binary, or of every file under a directory with its path.
+async fn build_digest(path: &Path) -> Result<String> {
+    let root = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        let mut unread = vec![root.clone()];
+        while let Some(path) = unread.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path)? {
+                    unread.push(entry?.path());
+                }
+            } else {
+                files.push(path);
+            }
+        }
+        files.sort();
+        let mut digest = Sha256::new();
+        for file in files {
+            let content =
+                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let name = file.strip_prefix(&root)?.to_string_lossy().into_owned();
+            digest.update(serde_json::to_vec(&(name, content.len()))?);
+            digest.update(content);
+        }
+        Ok(hex::encode(digest.finalize()))
+    })
+    .await?
 }
 
 /// SHA-256 of this executable. The Pulse server runs in it, and the repository's revision does not
@@ -459,6 +510,31 @@ mod tests {
         for bad in ["A", "=x", "a/b=x", "A=", "A=x@"] {
             assert!(arm(bad).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn two_web_builds_of_one_revision_are_told_apart() {
+        let root = std::env::temp_dir().join(format!("replication-build-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("engine")).unwrap();
+        let write = |file: &str, content: &str| std::fs::write(root.join(file), content).unwrap();
+        write("index.html", "");
+        write("build-info.json", r#"{"revision":"local"}"#);
+        write("engine/page.wasm", "one");
+        let arm = Arm {
+            name: "B".into(),
+            path: root.clone(),
+            revision: Some("local".into()),
+        };
+        let first = prepare(&arm, true).await.unwrap();
+        assert!(first.revision.starts_with("local sha256:"));
+        first.ensure_unchanged().await.unwrap();
+        assert_eq!(prepare(&arm, true).await.unwrap().revision, first.revision);
+
+        write("engine/page.wasm", "two");
+        let error = first.ensure_unchanged().await.unwrap_err().to_string();
+        assert!(error.contains("arm B changed"), "{error}");
+        assert_ne!(prepare(&arm, true).await.unwrap().revision, first.revision);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     const CASES: &str = r#"{

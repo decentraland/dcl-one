@@ -44,8 +44,9 @@ A case with a `start` begins there, and its `observer` stands where the case say
 `until_clock` waits for the machine's clock, which a scene's platforms run on: such a case takes up to
 one of its periods longer.
 
-A tapped key stays down for the case file's `tap_ms`. Its `settle`, the start of a window that the measures of
-position leave out, changes nothing here: every play is recorded whole.
+A tapped key stays down for the case file's `tap_ms`, which come out of the steps after it. The file's
+`settle`, the start of a window that the measures of position leave out, changes nothing here: every
+play is recorded whole.
 
 The observer stands `distance_m` from the sender's start, in the far tier too: there a web client is
 first taken to the parcel of that point, and a load whose observer ends up 2 m or more from it does
@@ -64,7 +65,7 @@ more before the case's mark. The pages stay open. A headless client has no comma
 The arms of one repeat share the seed of their networks, so they draw the same losses and jitter; every
 repeat has another, and so has every case that is a load of its own. Run again with
 the same `--out`, the command goes on after the last valid load; it refuses a directory measured
-with other builds, cases or conditions, or by another build of this tool, which holds the server.
+with other builds (by the content of their files), cases or conditions, or by another build of this tool, which holds the server.
 
 ## What counts
 

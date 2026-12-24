@@ -55,6 +55,30 @@ struct Key {
     at: Instant,
 }
 
+/// Where the script is.
+struct Timeline {
+    /// What its steps have taken so far. A tap takes nothing: the time its key is down comes out of
+    /// the steps after it, as in the other layers that play the case file.
+    at: Instant,
+    /// When the last tapped key comes up.
+    released: Instant,
+}
+
+impl Timeline {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            at: now,
+            released: now,
+        }
+    }
+
+    /// When the next key is due: a step after a tap waits for its key to come up.
+    fn due(&self) -> Instant {
+        self.at.max(self.released)
+    }
+}
+
 struct Lanes {
     keys: mpsc::UnboundedSender<Key>,
     moves: mpsc::UnboundedSender<(String, Duration)>,
@@ -99,7 +123,7 @@ impl<C: Console> Player<'_, C> {
         let script = async {
             // the lanes end when the script has: they own nothing else that sends
             let lanes = Lanes { keys, moves };
-            let mut clock = Instant::now();
+            let mut clock = Timeline::new();
             self.steps(steps, &lanes, &mut clock).await
         };
         let ((), lateness, ()) =
@@ -107,7 +131,7 @@ impl<C: Console> Player<'_, C> {
         Ok(lateness)
     }
 
-    async fn steps(&self, steps: &[Step], lanes: &Lanes, clock: &mut Instant) -> Result<()> {
+    async fn steps(&self, steps: &[Step], lanes: &Lanes, clock: &mut Timeline) -> Result<()> {
         for step in steps {
             if let Some(mark) = &step.mark {
                 (self.mark)(mark);
@@ -116,14 +140,14 @@ impl<C: Console> Player<'_, C> {
                 (self.hold)()?;
             }
             if let Some(until) = step.until_clock {
-                *clock = Instant::now() + millis(until.wait_ms((self.wall)()));
-                tokio::time::sleep_until(*clock).await;
+                clock.at = Instant::now() + millis(until.wait_ms((self.wall)()));
+                tokio::time::sleep_until(clock.at).await;
             }
             if let Some(code) = &step.tap {
                 lanes.tap(code, self.tap, clock).await?;
             }
             for code in &step.keys {
-                lanes.key(code, true, *clock)?;
+                lanes.key(code, true, clock.due())?;
             }
             if let Some(to) = step.move_to {
                 let [x, y, z] = self.start;
@@ -137,20 +161,20 @@ impl<C: Console> Player<'_, C> {
                     .moves
                     .send((line, lasts + ANSWER))
                     .map_err(|_| anyhow!("the moves stopped"))?;
-                *clock += lasts;
-                tokio::time::sleep_until(*clock).await;
+                clock.at += lasts;
+                tokio::time::sleep_until(clock.at).await;
             }
             if !step.during.is_empty() {
                 Box::pin(self.steps(&step.during, lanes, clock)).await?;
             }
             if step.until_farther_m.is_some() || step.until_closer_m.is_some() {
                 self.until(step, lanes).await?;
-                *clock = Instant::now();
+                clock.at = Instant::now();
             }
-            *clock += millis(step.ms.unwrap_or_default());
-            tokio::time::sleep_until(*clock).await;
+            clock.at += millis(step.ms.unwrap_or_default());
+            tokio::time::sleep_until(clock.at).await;
             for code in step.keys.iter().rev() {
-                lanes.key(code, false, *clock)?;
+                lanes.key(code, false, clock.due())?;
             }
         }
         Ok(())
@@ -171,7 +195,7 @@ impl<C: Console> Player<'_, C> {
             if moved.0.is_nan() || (distance - moved.0).abs() > 1.0 {
                 moved = (distance, Instant::now());
             } else if moved.1.elapsed() > STUCK {
-                lanes.tap("Space", self.tap, &mut Instant::now()).await?;
+                lanes.tap("Space", self.tap, &mut Timeline::new()).await?;
                 moved.1 = Instant::now();
             }
             tokio::time::sleep(DISTANCE_POLL).await;
@@ -245,11 +269,12 @@ impl Lanes {
             .map_err(|_| anyhow!("the keys stopped"))
     }
 
-    async fn tap(&self, code: &str, lasts: Duration, clock: &mut Instant) -> Result<()> {
-        self.key(code, true, *clock)?;
-        *clock += lasts;
-        tokio::time::sleep_until(*clock).await;
-        self.key(code, false, *clock)
+    async fn tap(&self, code: &str, lasts: Duration, clock: &mut Timeline) -> Result<()> {
+        let down = clock.due();
+        self.key(code, true, down)?;
+        clock.released = down + lasts;
+        tokio::time::sleep_until(clock.released).await;
+        self.key(code, false, clock.released)
     }
 }
 
@@ -380,6 +405,22 @@ mod tests {
         assert_eq!(at(&fake, "mark end"), [920]);
         assert_eq!(at(&fake, "press_key KeyA --state up"), [800]);
         assert_eq!(at(&fake, "press_key Space --state up"), [920]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_a_tapped_key_is_down_comes_out_of_the_next_step() {
+        let fake = Fake::new(0);
+        let script = r#"[{"tap":"Space"},{"ms":350},{"mark":"air","tap":"Space"},{"ms":600},
+            {"mark":"walk-on","tap":"ControlLeft"},{"mark":"walk","keys":["KeyW"],"ms":5000},
+            {"mark":"stop"}]"#;
+        let lateness = play(&fake, script).await.unwrap();
+        assert_eq!(at(&fake, "press_key Space --state up"), [120, 470]);
+        assert_eq!(at(&fake, "mark air"), [350]);
+        assert_eq!(at(&fake, "mark walk-on"), [950]);
+        assert_eq!(at(&fake, "press_key KeyW --state down"), [1070]);
+        assert_eq!(at(&fake, "press_key KeyW --state up"), [5950]);
+        assert_eq!(at(&fake, "mark stop"), [5950]);
+        assert_eq!(lateness.max_ms, 0.0, "the tap is not the console's delay");
     }
 
     #[tokio::test(start_paused = true)]
