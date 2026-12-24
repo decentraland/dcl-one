@@ -46,8 +46,9 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  grid points, over the same points, to 0.2 ms: a change of the lag under one frame shows. A
                  window with a hold (below) fits it outside the hold. A fit that ends on the first (two
                  clocks that disagree) or the last step is no measurement: the lag and every metric read at it are NaN then
-  pos_p50_cm, pos_p95_cm   that distance at the whole-step shift k: it carries the drift of B's delay around it.
-                 Below, "at the lag" reads A at that shift k too. A window of 30 s or more leaves out its first
+  pos_p50_cm, pos_p95_cm   that distance at the lag, between grid steps too: it carries the drift of B's delay
+                 around it, and not the lag's distance to a grid step, which is up to half a step, 6.7 cm at 8 m/s.
+                 Below, "at the lag" reads A at the whole-step shift k. A window of 30 s or more leaves out its first
                  8 s here: B still draws at the delay the case before left it with (40-70 ms more after a
                  jittery link, 100 ms less where A enters the far band), which tells of the order of the cases
   dv_p50_steady, dv_p95_steady, dv_p99_steady   B's velocity change over 0.1 s less A's own at the shift k,
@@ -563,6 +564,13 @@ def undrawn(B):
     return {i for i in range(1, len(t)) if t[i] - t[i - 1] > max(GAP, 1.5 * dt[i - 1], 1.5 * dt[i])}
 
 
+def behind(path, i, shift):
+    """`path` `shift` grid steps before its point `i`, straight between its points; `shift` need not be whole."""
+    m = i - math.floor(shift)
+    part = shift - math.floor(shift)
+    return path[m] - part * (path[m] - path[m - 1]) if part else path[m]
+
+
 def fine_lag(ax, az, bx, bz, moving, k, held):
     """The shift, in grid steps, between k - 1 and k + 1 (within the search) with the smallest mean distance of
     B's drawing to A's path, linear between grid points, over the points where A moves at the shift k and
@@ -572,15 +580,7 @@ def fine_lag(ax, az, bx, bz, moving, k, held):
     pts = [i for i in range(hi, n) if moving[i - k] and not held[i]]
 
     def mean_d(s):
-        f = math.floor(s)
-        a = s - f
-        d = 0.0
-        for i in pts:
-            m = i - f
-            x = ax[m] - a * (ax[m] - ax[m - 1]) if a else ax[m]
-            z = az[m] - a * (az[m] - az[m - 1]) if a else az[m]
-            d += math.hypot(bx[i] - x, bz[i] - z)
-        return d / len(pts)
+        return sum(math.hypot(bx[i] - behind(ax, i, s), bz[i] - behind(az, i, s)) for i in pts) / len(pts)
 
     if len(pts) < 30:
         return float(k)
@@ -783,13 +783,13 @@ def window_raw(A, B, t0, t1):
     fine = fine_lag(ax, az, bx, bz, moving, k, held)
     # at either end the best shift may lie past the search: no lag, and nothing that reads A at it
     measured = best is not None and LAG_TOL < fine < LAG_STEPS - 1 - LAG_TOL
-    lag = k * STEP  # every metric but the lag itself reads A at the whole-step shift
+    lag = k * STEP  # every metric but the lag itself and the position reads A at the whole-step shift
     run_k = k if measured else min(n, round(percentile(delays, 50) / 1000 / STEP)) if delays else n
     if not measured:
         moving = [False] * n
     settled = round(SETTLE / STEP) if t1 - t0 >= SETTLE_WINDOW else 0
-    errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(max(k, settled), n)
-            if moving[i - k] and not gone[i]]
+    errs = [math.hypot(bx[i] - behind(ax, i, fine), bz[i] - behind(az, i, fine))
+            for i in range(max(k, math.ceil(fine), settled), n) if moving[i - k] and not gone[i]]
 
     # A's steady motion at the lag, B's velocity change less A's, B's hitches
     span = int(round(0.3 / STEP))

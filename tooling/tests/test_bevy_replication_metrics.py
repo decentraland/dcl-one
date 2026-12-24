@@ -144,12 +144,12 @@ class ReplicationMetricsTest(unittest.TestCase):
         # live analysis of a headless pair 15.6 cm at one lag and 0.43 m/s on steady motion. One definition (the
         # lag fitted finer than the 1/60 s grid, where it read 267 and 217 ms):
         want = {
-            'live-clean': {'lag_ms': 260, 'pos_p95_cm': 15.6, 'dv_p99_steady': 0.43, 'jumps04_pm': 50.35,
+            'live-clean': {'lag_ms': 260, 'pos_p95_cm': 10.6, 'dv_p99_steady': 0.43, 'jumps04_pm': 50.35,
                            'back_pm': 10.89, 'stop_over_max_cm': 0.0, 'hole300_pm': 0.0, 'extrap_moving': 0.0,
                            'delay_p50_ms': 219, 'stops': 2, 'dv_p50_steady': 0.032, 'dv_p95_steady': 0.33,
                            'dv_after_stop_s': 5.9, 'dv_straight_s': 1.3, 'dv_after_turn_s': 0.0},
             # the reverse scenario's tail lies after its reversals
-            'clean__reverse.jsonl.gz': {'lag_ms': 213, 'pos_p95_cm': 7.0, 'dv_p99_steady': 0.37,
+            'clean__reverse.jsonl.gz': {'lag_ms': 213, 'pos_p95_cm': 5.5, 'dv_p99_steady': 0.37,
                                         'jumps04_pm': 0.0, 'back_pm': 25.27, 'stop_over_max_cm': 2.6,
                                         'hole300_pm': 0.0, 'extrap_moving': 0.016, 'delay_p50_ms': 214,
                                         'stops': 2, 'dv_p50_steady': 0.027, 'dv_p95_steady': 0.27,
@@ -209,6 +209,9 @@ class ReplicationMetricsTest(unittest.TestCase):
                 write_recording(self.dir / 'custom__run.jsonl', frames)
                 (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
                 self.assertAlmostEqual(m['lag_ms'], 1000 * delay, delta=1.0)
+                # and it draws A on its path but where A starts, stops or turns within a frame: read at the grid
+                # step beside the lag, the position was up to 5 cm off at the median
+                self.assertLess(m['pos_p50_cm'], 0.7)
 
     def test_velocity_change_p50_and_p95_stand_beside_p99(self):
         write_recording(self.dir / 'custom__run.jsonl', trajectory(hitch=(0, 0)))
