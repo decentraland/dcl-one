@@ -9,7 +9,7 @@ import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { checkNameEvidence, readNameOwnership, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
-import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
+import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, registeredName, type NameRecord } from './nameManaJournal'
 import type { DialogSlot, ShellPurchaseItem } from './purchase'
 
 type Evidence = Awaited<ReturnType<typeof checkNameEvidence>>
@@ -395,7 +395,8 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check here after it saves the result.' : pendingMessage(saved, checked)
           // The ordinary wait, a bound transaction Ethereum hasn't finalized yet: the dialog's own words and spinner.
           const waiting = !unboundAnswer && !anotherSender && !saved.released && last.hash !== null && (checked === undefined || checked === 'unfinalized')
-          const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) ? undefined : allowWeb
+          // Buy on web only while the NAME may still be bought: never once a finalized read found it registered.
+          const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) || registeredName(saved) ? undefined : allowWeb
           ctx.slot.show(op, {
             step: 'namePending', ...(waiting ? {} : { message }),
             nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer, ...(last.step === 'approve' || saved.handoffs.length === 2 ? { total: 2 as const } : {}) },

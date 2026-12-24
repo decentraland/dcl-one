@@ -319,7 +319,7 @@ export function ShopPurchaseDialog({
       const etherscan = txLink(t.hash, 'View on Etherscan')
       // What each choice does, where both are offered: checking again only asks, and ending stops nothing already sent.
       const choices = onCheckAgain && onEndCheckout
-        ? view.ended ? 'You can check again, or buy this NAME on the web instead.' : 'You can check again, or end this checkout. Ending it doesn’t cancel a request your wallet already sent.'
+        ? view.ended ? 'You can check again, or buy this NAME on the web instead.' : 'You can check again, or end this checkout. Ending it doesn’t cancel a request that is open in your wallet or already sent.'
         : null
       return (
         <ShopModal label={title} busy={view.message == null} actions={<>
