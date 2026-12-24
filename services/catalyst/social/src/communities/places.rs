@@ -41,15 +41,8 @@ pub(super) fn canonical_place_id(id: &str) -> String {
 }
 
 /// [`canonical_place_id`] of each id, first spelling kept, case variants dropped.
-pub(super) fn canonical_place_ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for id in ids {
-        let id = canonical_place_id(id);
-        if !out.contains(&id) {
-            out.push(id);
-        }
-    }
-    out
+pub(super) fn canonical_place_ids(ids: &[String]) -> Vec<String> {
+    super::profiles::first_seen(ids.iter().map(|id| canonical_place_id(id)))
 }
 
 macro_rules! try_resp {
@@ -340,4 +333,18 @@ pub async fn remove_place(
         );
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_form_keeps_each_place_once_in_its_first_order() {
+        let mut ids: Vec<String> = (0..100_000).map(|n| format!("Place{n}.dcl.eth")).collect();
+        ids.push("PLACE0.dcl.eth".into());
+        let unique = canonical_place_ids(&ids);
+        assert_eq!(unique.len(), 100_000);
+        assert_eq!(unique[..2], ["place0.dcl.eth", "place1.dcl.eth"]);
+    }
 }

@@ -4,13 +4,15 @@
 // a signature, never the other way round.
 
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
+import { REMOTE_FLAG, useRemoteFlag, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 
 import { friendlyError } from "@shop/checkout/lib/errors";
 import { emailTradingAccess, emailTradingToken, marketplaceSession, type MarketplaceAccess } from "@shop/market/access-rule";
 
 import { managedSignIn } from "@/data/lib/auth/typed-data";
+import { soldCollections } from "@shop/market/lib/sendable";
+import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
 
 /**
  * For the signed-in account, per render: "on" only for an email account signed in here with its in-app signer, while the
@@ -26,6 +28,17 @@ export function useEmailTrading(token: { chainId: number; category: string } | n
   const signsHere = wallet.host?.walletKind === "managed" && session.kind === "web2" && managedSignIn(session.account) !== null;
   const access = emailTradingAccess(marketplace, flag, session, signsHere);
   return access !== "off" && token !== null && !emailTradingToken(token) ? "off" : access;
+}
+
+/**
+ * Whether the signed-in email account sells `token`, one on Ethereum, from its own address: it can send there, the token's
+ * collection is one it sells from, and the email trading switch is on. The sender holds the switch too (`market/ethereum/defaultSender.ts`).
+ */
+export function useTradesOnEthereum(token: { chainId: number; contractAddress: string } | null): boolean {
+  const sends = useSendsOnEthereum(token);
+  const on = useRemoteFlag(REMOTE_FLAG.emailTrading);
+  const marketplace = useMarketplaceAccess("everyone");
+  return sends && on && marketplace === "on" && !!token && soldCollections(token.chainId).includes(token.contractAddress.toLowerCase());
 }
 
 /**

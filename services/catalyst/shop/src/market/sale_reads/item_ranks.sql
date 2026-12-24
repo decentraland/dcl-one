@@ -4,6 +4,7 @@
     WHERE d.network=ANY($1) AND d.day >= $7 AND d.currency=CASE WHEN d.network='ethereum' THEN $2 ELSE $3 END
       AND (i.item_type='emote_v1')=$8
       AND ($9::text IS NULL OR i.rarity=$9)
+      AND ($12::text IS NULL OR i.category=$12)
     GROUP BY d.contract_address,d.item_id HAVING sum(d.sales)>0
 )
 SELECT id,sales,volume::text FROM ranked

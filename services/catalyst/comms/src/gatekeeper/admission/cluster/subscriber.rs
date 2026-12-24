@@ -1512,7 +1512,7 @@ impl ClusterSubscriber {
         if !self.selected_transport_is_current(initial) {
             return true;
         }
-        let lease = match authority.lock_selected(initial).await {
+        let mut lease = match authority.lock_selected(initial).await {
             Ok(lease) => lease,
             Err(crate::gatekeeper::admission::cluster::fence::FenceError::Unowned) => return false,
             Err(error) => {
@@ -1551,6 +1551,7 @@ impl ClusterSubscriber {
                         IslandOccupant::Absent | IslandOccupant::Session(_)
                     )))
         {
+            lease.confirm().await;
             crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_suppressed();
             return true;
         }

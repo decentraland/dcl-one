@@ -39,11 +39,11 @@ mod queries;
 mod settings;
 
 pub use access::{
-    add_parcels_to_permission, addresses_for_parcel_permission,
-    grant_addresses_world_wide_permission, mirror_keeps_local, modify_allow_list_access,
-    parcels_for_permission, permission_records, remove_addresses_permission,
-    remove_parcels_from_permission, replace_mirrored_access, replace_world_wide_permission,
-    store_access_for_owner,
+    add_parcels_to_permission, addresses_for_parcel_permission, adopt_owner,
+    drop_previous_owner_grants, grant_addresses_world_wide_permission, mirror_keeps_local,
+    modify_allow_list_access, parcels_for_permission, permission_records,
+    remove_addresses_permission, remove_parcels_from_permission, replace_mirrored_access,
+    replace_world_wide_permission, store_access_for_owner,
 };
 #[cfg(test)]
 pub(crate) use publication::publish_lock_key;
@@ -59,7 +59,7 @@ pub use queries::{
     active_content_keys, admin_block_wallet, admin_list_blocked, admin_list_worlds_page,
     admin_query_access_log, admin_scenes, admin_set_world_blocked, admin_unblock_wallet,
     entities_for_worlds, get_world, insert_access_log, is_world_disabled, list_scenes,
-    list_worlds_public, raw_records_exclude, scene_base_parcel, world_is_valid,
+    list_worlds_public, raw_records_exclude, recorded_owner, scene_base_parcel, world_is_valid,
 };
 pub use settings::{
     get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,

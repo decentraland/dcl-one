@@ -539,6 +539,7 @@ export function Sidebar({
           triggered={session.permissions.triggered}
           inForce={session.permissions.inForce}
           rules={session.permissions.rules}
+          portables={session.permissions.portables}
           sceneName={session.minimap.sceneTitle}
           setRule={session.permissions.setRule}
           clearRule={session.permissions.clearRule}

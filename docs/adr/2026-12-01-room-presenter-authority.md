@@ -5,7 +5,8 @@ Status: accepted
 ## Decision
 
 Comms stores presenter authority in PostgreSQL, scoped to the LiveKit room name
-and SID. Presenter order and identity spelling are retained. Existing scene ban and
+and SID. Presenter order and identity spelling are retained; a demotion ends a
+wallet's role in every spelling. Existing scene ban and
 admin relations remain authoritative for scene policy. Logical World lobby
 moderation records the authorized per-address operation described below. Room metadata is a
 projection of those facts, with unrelated fields preserved from a successful

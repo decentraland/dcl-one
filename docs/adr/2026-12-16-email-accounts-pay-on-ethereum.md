@@ -11,8 +11,9 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on Ethereum offers it, and only there: its purchase when
-it is on sale, and an offer on it. The cart, rentals, selling and the in-world
-Shop keep asking for a web3 wallet.
+it is on sale, and an offer on it. What an owner does with a token there is
+under its own headings below. The cart, renting a LAND from its owner and the
+in-world Shop keep asking for a web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -109,17 +110,138 @@ Nobody can undo that, so who it is for is part of what is confirmed.
   sent. Addresses where a token is known to be lost are refused, and so are
   Decentraland's contracts on every chain: one that is only on Polygon has no
   code on Ethereum, and nobody could move what is sent there. The review tells
-  when any other address is a contract on Polygon alone.
+  when any other address is a contract on Polygon alone, and when Polygon
+  couldn't be read to tell.
 - An Estate goes only with the parcels its page showed. Its registry would give
   away whatever it holds by then.
 - Signing can take a while. What a transfer relies on (whose the token is, an
   Estate's parcels, a NAME's record) is read again once the wallet has signed,
   and the signature is dropped unsent when it changed.
-- A transfer the network lost can still arrive. One to somebody else takes its
-  nonce, so only one of the two can be mined, and offers at least an eighth more
-  per gas. The review names both recipients, and the end says which one got it.
-  A new try that stops before it is sent says that the earlier one can still go
-  through.
+- A transfer the network lost can still arrive. One to somebody else waits
+  while an earlier one of the same token may still go through. It goes only
+  where the network lost the earlier one at the nonce it takes, so only one of
+  the two can be mined, and offers at least an eighth more per gas. The wait
+  lasts while the browser keeps the earlier one, which is seven days from when
+  it was sent. The review names both recipients, and the end says which one got
+  it. A new try that stops before it is sent says that the earlier one can still
+  go through.
+
+## Other actions
+
+What else the account sends there is listed in one closed table
+([`ethereumActions.ts`](../../library/shop/market/lib/ethereumActions.ts)), an
+entry per action: the contract of the book its one call goes to, what it
+refuses, the call, and the most gas it may take. The sender compares each
+transaction with its entry's call byte for byte, with no ETH and no
+authorization of MANA. An action outside the table can't be sent, and none
+carries an address or calldata of its own. It has six:
+
+- taking down a listing the account signed;
+- withdrawing the rental listings of a LAND or an Estate it owns;
+- claiming one back from the Rentals contract once its rental ended;
+- allowing the Rentals contract to move its LAND, or its Estates, when they are
+  rented;
+- allowing a marketplace to move a collection's tokens when they sell;
+- accepting a signed offer on a token it holds.
+
+### Taking a listing down
+
+Its dialog reads the listing and matches it to the account's list before it can
+be confirmed: who signed it, the token, the price and the date. It sends that
+one, whatever a later read says. The dialog shows the fee, and the day the
+listing ends by itself at no cost. A legacy order is still taken down from a web3
+wallet.
+
+A removal under way is kept in the purchase records, as every send from the
+account's address is. The [removal record](2026-12-23-shop-listing-removal-recovery.md)
+that wallets and the relay use doesn't cover it.
+
+### Accepting an offer
+
+The last two sell, so they also need `dapps-shop-email-trading`. The sender
+reads that switch again before each signature. The dialog opens from the
+token's offers page.
+
+- The offer is read first and matched to its row: the token, the price, the
+  date and the bidder's own signature. The chain then says whether it is still
+  open, whether the bidder can pay and whether the account holds the token. An
+  offer that can't be accepted, the account's own included, is refused there,
+  before any permission is asked for. So is one whose signature the marketplace
+  can't read, even when it recovers the bidder off chain: the marketplace takes
+  65 bytes that end in 27 or 28, with `s` in the lower half. The offer is read
+  once more when the seller presses Allow.
+- The permission is a transaction of its own, with its own review and fee. It
+  covers every token the account has in that collection until it is taken back,
+  and the review says so. It is asked for only when the chain says that it is
+  missing and nothing else stands in the way. It goes to the newest marketplace
+  only, and it is never given on a NAME.
+- The acceptance has a second review, where the seller types the amount. It
+  sends that signed offer and no other. Only its own receipt says that the
+  token was sold.
+- A token leaves the account once: while an accepted offer or a transfer of it
+  may still go through, this browser accepts no other offer on it and sends it
+  to nobody else, after a reload and from another tab too. The sender reads it
+  again under the account's lock, right before it signs. The offer on its way
+  can be opened again to see how it ends. Once it failed, the page takes other
+  offers again, even when that one is no longer listed.
+- An acceptance may take the nonce of another send of the token that the network
+  lost. It then offers at least an eighth more per gas, up to a transfer's
+  highest tip, and the review says that the earlier one can still go through. A
+  transfer offers more than a lost acceptance too.
+- An offer with conditions of its own, one signed by a contract wallet and one
+  of the older kind still need a web3 wallet.
+
+### Listing for sale
+
+A listing is signed, not sent, so it costs nothing. It needs
+`dapps-shop-email-trading` too, read again before the wallet signs. The dialog
+opens from the token's page.
+
+- The permission is the same one, asked for only when it is missing, before the
+  review of the listing.
+- The in-app wallet signs a listing on Ethereum only through the signer that
+  signs its offers there, with a check of its own: one token of a collection
+  the account sells from, for MANA paid to the account, for one use, until
+  exactly the date confirmed, on the newest marketplace. An Estate carries the
+  fingerprint of the parcels its page shows.
+- On the press, the token is read again: still the account's, not on sale, and
+  the marketplace still allowed. Otherwise nothing is signed. The date and the
+  switch hold until the listing is handed to the node.
+- When the node's answer to a signed listing is lost, the dialog says that it
+  may be on sale and signs no other.
+- A new price takes two steps: the listing is taken down, which is a
+  transaction, and the token is listed again. An account that stops after the
+  first keeps the token with no listing, and the dialog says that nobody can
+  buy it in between.
+
+### Managing a rented LAND
+
+The two on a rental are on the LAND's manage page. Their dialog reads the
+Rentals contract as it opens, and that answer is what is confirmed.
+
+- A withdrawal names the index the open listing was signed at. When the contract
+  is past it, the listing isn't open any more and there is nothing to send. The
+  call also ends any other rental listing the account signed for that LAND.
+- A claim names when the rental ended, by the time of the chain's block.
+- A LAND rented since the dialog read it is told so, and nothing is sent.
+
+### Listing for rent
+
+An account lists its LAND or Estate for rent from its manage page, behind
+`dapps-shop-email-trading` too.
+
+- The Rentals contract is allowed first, when it isn't: a transaction of its
+  own, confirmed apart, over every LAND or every Estate the account has. A LAND
+  the contract still holds from an ended rental needs none.
+- The listing is signed, not sent. The signer checks every field of it: the
+  LAND, one price a day, the periods among the ones the Shop offers, exactly the
+  date confirmed, no chosen tenant, and the three indexes read on the press. An
+  index ahead of the contract's would let the listing outlive its removal.
+- On the press, the chain is read again: still the account's, not rented, and
+  the contract still allowed. The date and the switch hold until the listing is
+  handed to the node, once. After a lost answer the dialog offers no
+  second one; a page opened again reads the listing from the node.
+- An open listing is removed before another is signed; its price isn't edited.
 
 ## Where its state lives
 
