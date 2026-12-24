@@ -1,6 +1,6 @@
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Place } from '/@/lib/places';
@@ -94,6 +94,7 @@ function renderPage(path: string, places: Place[] = [GATE], { flagsLoaded = true
       </MemoryRouter>
     </Provider>,
   );
+  return store;
 }
 
 const ALL_SERVICES = { analytics: false, gatekeeper: true, insights: true };
@@ -187,6 +188,29 @@ describe('PlacePage', () => {
       expect(screen.queryByRole('heading', { name: 'Place not found' })).toBeNull();
       expect(await screen.findByRole('heading', { name: 'Place not found' })).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Back to Places' })).toBeTruthy();
+    });
+  });
+
+  describe('when the place was published after the list loaded', () => {
+    it('should read the list again and open the place instead of saying it was not found', async () => {
+      const fresh: Place = {
+        ...GATE,
+        key: 'world:fresh.dcl.eth@0,0',
+        placeId: 'uuid-fresh',
+        name: 'Fresh',
+        world: 'fresh.dcl.eth',
+      };
+      const store = renderPage('/places/uuid-fresh');
+
+      expect(store.getState().places.requestId).not.toBe('seed');
+      expect(screen.queryByRole('heading', { name: 'Place not found' })).toBeNull();
+      act(() => {
+        store.dispatch(fetchPlaces.pending('newer'));
+        store.dispatch(fetchPlaces.fulfilled([GATE, fresh], 'newer'));
+      });
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Fresh' })).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: 'Place not found' })).toBeNull();
     });
   });
 

@@ -117,4 +117,18 @@ describe('fetchSceneScreens', () => {
       '503',
     );
   });
+
+  it('should cancel the body of a refused answer, so its connection is not held', async () => {
+    const response = new Response('down', { status: 503 });
+    const cancel = vi.spyOn(response.body!, 'cancel');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => response),
+    );
+
+    await expect(fetchSceneScreens({ kind: 'land', entityId: 'bafkreiscene' })).rejects.toThrow(
+      '503',
+    );
+    expect(cancel).toHaveBeenCalled();
+  });
 });
