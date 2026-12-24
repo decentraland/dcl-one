@@ -63,7 +63,7 @@ repeat starts at another case.
 Every case, and every time of a case with a hold, begins cold, as in the simulated layers. The
 server keeps the fastest path a session has had, and the observer the delay it measured for the
 player it draws, so both clients leave Pulse, the observer leaves its LiveKit rooms too until it has
-let go of the sender, and both connect again on the case's own delay and jitter, three seconds or
+let go of the sender, and both connect again on the case's own delay and jitter, eight seconds or
 more before the case's mark. The pages stay open. A headless client has no command to connect again: there each case is a load of its own.
 
 The arms of one repeat share the seed of their networks, so they draw the same losses and jitter; every
@@ -76,11 +76,13 @@ with other builds (by the content of their files), cases or conditions, or by an
 Before a load the processor is at most 35 % and the graphics card at most 20 % busy (without
 `nvidia-smi` the second is only a warning). Afterwards:
 
-- both clients drew at least 58 frames a second, except the sender while a case slows it down;
+- both clients averaged at least 58 frames a second. The calculation omits idle samples for
+  both clients and scripted slowdowns for the sender;
 - the recorders dropped nothing, and every frame a client recorded arrived;
 - each link saw one client flow at the start and one in each case, or more in a case that stops the
   traffic for a second or longer;
-- packets went both ways on each link in every case;
+- packets went both ways on both links during idle and again during the script. Both sessions
+  were authenticated at each end of the idle interval and neither link saw a new flow during it;
 - both Pulse sessions were up as each case ended, and the observer never went without drawing the
   sender for more than a second longer than the case stops a hop, unless the script takes the
   sender out of the server's area of interest;
@@ -118,6 +120,10 @@ Each case measures five seconds at rest after placement and the three-second set
 Both intervals must see packets in both directions on both clients. In each interval
 `a` is the sender and `b` the observer. Read `uplink.kbit_s` and `downlink.kbit_s` per client.
 `total_kbit_s` sums both directions across both clients. Compare idle and script rates separately.
+
+A five-second sample can include one extra keepalive. Pool repeats of the same case within
+each arm. For each client and direction, divide the sum of `ip_bytes` times eight by the sum
+of that client's `duration_seconds` times 1,000. Add the four rates for the combined kbit/s.
 
 The traffic counts are of UDP datagrams between the client and its link: received from the client
 before a fault, sent to it after one. The IP bytes add the UDP and base IP headers (28 or 48 bytes

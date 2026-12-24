@@ -113,6 +113,9 @@ struct CaseRecord {
     keys: Keys,
     /// Five seconds at rest on the steady path, before the script and its faults.
     idle_wire: Traffic,
+    /// Frame intervals in the inserted rest must not raise the measured script frame rate.
+    #[serde(skip)]
+    idle_span: (f64, f64),
     wire: Traffic,
     /// Client flows each link saw begin from the connection made for this case to its end.
     flows: Pair<u64>,
@@ -514,6 +517,7 @@ impl Rig {
 
     /// Notes what the recordings and links say of the load, and why it does not count.
     fn judge(&self, meta: &mut Meta, played: &[&Played], recordings: &Pair<Recording>) {
+        let idle: Vec<_> = meta.cases.iter().map(|one| one.idle_span).collect();
         let slowed: Vec<(f64, f64)> = meta.cases.iter().filter_map(|one| one.slowed).collect();
         let wire = |of: fn(&Traffic) -> WireBandwidth| {
             let cases = meta.cases.iter();
@@ -553,7 +557,9 @@ impl Rig {
                 name: "sender",
                 frames: recordings.a.frames.len() as u64,
                 recorded: recordings.a.recorded,
-                fps: recordings.a.fps(|frame| in_none(frame, &slowed)),
+                fps: recordings
+                    .a
+                    .fps(|frame| in_none(frame, &idle) && in_none(frame, &slowed)),
                 slowed: !slowed.is_empty(),
                 dropped: recordings.a.dropped,
                 flows: flows(|pair| pair.a, Direction::Uplink),
@@ -563,7 +569,7 @@ impl Rig {
                 name: "observer",
                 frames: recordings.b.frames.len() as u64,
                 recorded: recordings.b.recorded,
-                fps: recordings.b.fps(|_| true),
+                fps: recordings.b.fps(|frame| in_none(frame, &idle)),
                 slowed: false,
                 dropped: recordings.b.dropped,
                 flows: flows(|pair| pair.b, Direction::Downlink),
@@ -948,9 +954,18 @@ async fn play_case(
     tokio::time::sleep(Duration::from_secs(3)).await;
     // Leave the script marks and the start of timed faults at the first input.
     check_sessions(clients).await?;
+    let before_idle = flows(links);
+    let resting = wall_ms();
     let idle_start = snapshots(links)?;
     tokio::time::sleep(Duration::from_secs(5)).await;
     let idle_wire = snapshots(links)?.bandwidth_since(idle_start)?;
+    let idle_span = (resting, wall_ms());
+    // A long scripted hold can allow a reconnect, but the idle path never has a hold.
+    let after_idle = flows(links);
+    ensure!(
+        before_idle.a == after_idle.a && before_idle.b == after_idle.b,
+        "idle: client flows changed from {before_idle:?} to {after_idle:?}"
+    );
     check_sessions(clients).await?;
     let (start, observer) = tokio::try_join!(position(a), position(b))?;
     let off = (start[0] - track.start[0]).hypot(start[2] - track.start[2]);
@@ -1006,6 +1021,7 @@ async fn play_case(
         distance_m: (start[0] - observer[0]).hypot(start[2] - observer[2]),
         keys,
         idle_wire,
+        idle_span,
         wire: after.bandwidth_since(before)?,
         flows: Pair {
             a: flows_after.a - flows_before.a,
@@ -1411,6 +1427,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!((record.flows.a, record.flows.b), (1, 1), "{name}");
+            assert!(record.idle_span.1 > record.idle_span.0);
             for idle in [record.idle_wire.a, record.idle_wire.b] {
                 assert!(idle.duration_seconds >= 5.0);
                 assert_eq!(idle.uplink.packets, 0, "the handshake preceded idle");
