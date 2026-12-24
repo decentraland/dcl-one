@@ -370,7 +370,7 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 518,
+          "line": 522,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -893,7 +893,7 @@
         },
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 519,
+          "line": 523,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": [

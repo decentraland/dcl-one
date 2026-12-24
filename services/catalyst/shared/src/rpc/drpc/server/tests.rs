@@ -391,8 +391,16 @@ impl Gated {
 async fn connect_loaded(
     events: &super::ServerEventsSender<dyn Transport>,
 ) -> (RpcClient<MemoryTransport>, Arc<Loaded>) {
+    connect_as(events, "account").await
+}
+
+async fn connect_as(
+    events: &super::ServerEventsSender<dyn Transport>,
+    account: &'static str,
+) -> (RpcClient<MemoryTransport>, Arc<Loaded>) {
     let (client, transport) = MemoryTransport::create();
-    events.send_attach_transport(Arc::new(transport)).unwrap();
+    let transport = Arc::new(transport.with_account(account));
+    events.send_attach_transport(transport).unwrap();
     let mut client = RpcClient::new(client).await.unwrap();
     let port = client.create_port("port").await.unwrap();
     let module = Arc::new(port.load_module::<Loaded>("Module").await.unwrap());
@@ -454,6 +462,52 @@ async fn a_running_call_finishes_after_its_connection_closes() {
     wait_for(&state.closed, 1).await;
     state.gate.add_permits(1);
     wait_for(&state.finished, 1).await;
+}
+
+#[tokio::test]
+async fn an_account_shares_its_calls_over_its_connections_until_they_finish() {
+    let state = Gated::new();
+    let events = state.serve();
+    let call = |module: &Arc<Loaded>| {
+        let module = module.clone();
+        tokio::spawn(async move { module.0.call_unary_procedure::<(), ()>("wait", ()).await })
+    };
+    let refused = async |module| {
+        let answer = tokio::time::timeout(Duration::from_secs(5), call(module)).await;
+        matches!(
+            answer.expect("the call past the limit is answered").unwrap(),
+            Err(ClientResultError::Remote(error)) if error.error_code == 6
+        )
+    };
+    let (client, module) = connect_as(&events, "first").await;
+    let running: Vec<_> = (0..32).map(|_| call(&module)).collect();
+    wait_for(&state.started, 32).await;
+    let (_second, second) = connect_as(&events, "first").await;
+    assert!(refused(&second).await);
+
+    drop((client, module));
+    running.iter().for_each(tokio::task::JoinHandle::abort);
+    wait_for(&state.closed, 1).await;
+    assert!(refused(&second).await);
+    let (_other, other) = connect_as(&events, "second").await;
+    let other = call(&other);
+    wait_for(&state.started, 33).await;
+
+    state.gate.add_permits(34);
+    wait_for(&state.finished, 33).await;
+    other.await.unwrap().unwrap();
+    call(&second).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_call_count_of_an_account_that_left_is_dropped() {
+    let mut server = server();
+    for (id, account) in (1..).zip(["first", "second", "third", "fourth"]) {
+        let (_, transport) = MemoryTransport::create();
+        server.register_transport(id, Arc::new(transport.with_account(account)));
+        server.transports.remove(&id);
+    }
+    assert_eq!(server.account_calls.len(), 1);
 }
 
 /// A client that writes its own frames and acknowledges only what a test tells it to.

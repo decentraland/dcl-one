@@ -279,6 +279,10 @@ impl AxumWsTransport {
 
 #[async_trait::async_trait]
 impl Transport for AxumWsTransport {
+    fn account(&self) -> Option<&str> {
+        Some(&self.address)
+    }
+
     async fn wait_closed(&self) {
         self.close.ended().await;
     }

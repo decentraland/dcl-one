@@ -33,9 +33,9 @@ struct InputFrame {
     payload: Option<Vec<u8>>,
 }
 
-/// Unary calls one connection runs at once. A stream is not a call: it stays open for the
-/// life of the connection.
-const MAX_CALLS: usize = 32;
+/// Unary calls one account runs at once over all its connections, those it has closed
+/// included. A stream is not a call: it stays open for the life of the connection.
+pub(super) const MAX_CALLS: usize = 32;
 /// Streams of every kind one connection holds open at once; a client uses six.
 const MAX_STREAMS: usize = 32;
 
@@ -85,6 +85,14 @@ impl Default for ServerMessagesHandler {
 impl ServerMessagesHandler {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A handler whose calls take their places from `calls`.
+    pub(super) fn with_calls(calls: Arc<Semaphore>) -> Self {
+        Self {
+            calls,
+            ..Self::default()
+        }
     }
 
     pub(super) fn disconnect(&self) {

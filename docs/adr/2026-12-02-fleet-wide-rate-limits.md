@@ -107,8 +107,8 @@ node's budget.
   each other: over a bus that may drop a message, a lost release would close a
   live socket. A divided socket cap would refuse a person's own devices, and a
   divided subscription burst would refuse a reconnecting client's streams.
-- The ports, streams, unary calls and unhandled frames of one `/social-rpc`
-  socket are bounded in the process that holds the socket
+- The ports, streams and unhandled frames of one `/social-rpc` socket, and the
+  unary calls of one account, are bounded in the process that holds the socket
   ([comms-crate.md](../../services/catalyst/docs/comms/comms-crate.md)).
 - These budgets per client also stay whole in each process, so a client that
   reaches N processes can spend up to N times each: the Builder's budgets other

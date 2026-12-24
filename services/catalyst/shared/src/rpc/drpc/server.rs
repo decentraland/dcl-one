@@ -1,5 +1,5 @@
 use super::{
-    messages_handlers::ServerMessagesHandler,
+    messages_handlers::{MAX_CALLS, ServerMessagesHandler},
     rpc_protocol::{
         CreatePort, CreatePortResponse, DestroyPort, ModuleProcedure, RemoteError,
         RemoteErrorResponse, Request, RequestModule, RequestModuleResponse, RpcMessageTypes,
@@ -12,7 +12,10 @@ use super::{
 };
 use dcl_metrics::{CounterFamily, Descriptor, Unit};
 use prost::{Message, alloc::vec::Vec};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 use tokio::sync::{
     OwnedSemaphorePermit, Semaphore,
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -26,7 +29,7 @@ const MAX_WAITING_FRAMES: usize = 32;
 
 const LIMIT_REFUSALS: CounterFamily<1> = CounterFamily::new(
     "social_rpc_limit_refusals_total",
-    "Social RPC requests refused because their connection was at a limit, by limit.",
+    "Social RPC requests refused because their connection or account was at a limit, by limit.",
     Some(Unit::Count),
     &["limit"],
 );
@@ -60,8 +63,8 @@ pub enum ServerError {
     ProcedureNotFound(u32),
     /// A [`Transport::send`] failed; the send is worth retrying.
     UnexpectedErrorOnTransport,
-    /// The connection already holds as many of these as it may. The name goes to the client
-    /// and is the metric's label.
+    /// The connection (for calls, the account) has as many of these as it may. The name goes
+    /// to the client and is the metric's label.
     ConnectionLimit(&'static str),
 }
 
@@ -86,7 +89,7 @@ impl RemoteErrorResponse for ServerError {
             Self::ModuleNotFound(module_name) => format!("Module wasn't found on the server, check the name: {module_name}"),
             Self::ProcedureNotFound(id) => format!("Procedure's ID: {id} wasn't found on the server"),
             Self::UnexpectedErrorOnTransport => "Error on the transport while sending the original procedure response".to_string(),
-            Self::ConnectionLimit(what) => format!("This connection has too many {what}"),
+            Self::ConnectionLimit(what) => format!("Too many {what} at once"),
         }
     }
 }
@@ -164,6 +167,8 @@ pub struct RpcServer<Context, T: Transport + ?Sized> {
     on_transport_connected_handler: Option<Box<OnTransportConnected<T>>>,
     /// Each transport's own ports: a client addresses only the ones it created.
     ports: HashMap<TransportID, HashMap<PortID, RpcServerPort<Context>>>,
+    /// The places for each account's unary calls, held by its connections and running calls.
+    account_calls: HashMap<String, Weak<Semaphore>>,
     context: Arc<Context>,
     server_events_sender: ServerEventsSender<T>,
     /// An `Option` so it can be taken and moved into the background task.
@@ -180,6 +185,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             on_transport_connected_handler: None,
             on_transport_closes_handler: None,
             ports: HashMap::new(),
+            account_calls: HashMap::new(),
             context: Arc::new(ctx),
             next_transport_id: 1,
             next_port_id: 1,
@@ -228,8 +234,26 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         if let Some(handler) = &self.on_transport_connected_handler {
             handler(transport.clone(), id);
         }
-        self.transports
-            .insert(id, (transport, Arc::new(ServerMessagesHandler::new())));
+        let messages = match transport.account() {
+            Some(account) => ServerMessagesHandler::with_calls(self.calls_of(account)),
+            None => ServerMessagesHandler::new(),
+        };
+        self.transports.insert(id, (transport, Arc::new(messages)));
+    }
+
+    fn calls_of(&mut self, account: &str) -> Arc<Semaphore> {
+        if let Some(calls) = self.account_calls.get(account).and_then(Weak::upgrade) {
+            return calls;
+        }
+        // Accounts that left are dropped once they outnumber the connections.
+        if self.account_calls.len() > 2 * self.transports.len() {
+            self.account_calls
+                .retain(|_, calls| calls.strong_count() > 0);
+        }
+        let calls = Arc::new(Semaphore::new(MAX_CALLS));
+        self.account_calls
+            .insert(account.to_string(), Arc::downgrade(&calls));
+        calls
     }
 
     /// The server loop never awaits a send: one client whose socket stops admitting bytes
