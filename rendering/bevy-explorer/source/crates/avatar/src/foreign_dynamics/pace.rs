@@ -9,7 +9,6 @@ use bevy::prelude::*;
 use comms::pulse::REST_SPEED;
 
 use super::RemoteTimeline;
-use crate::remote_timeline::buffer::Point;
 
 /// The most a clip is hurried. A catch-up is drawn below that, but a state sent as its sender sped
 /// up can read any share of the speed drawn.
@@ -27,36 +26,31 @@ impl Default for RemotePace {
     }
 }
 
-/// The velocity sent for server time `t`: between the two points around it, as the gait blend is
-/// read, and the last one's past it. `None` where the points carry none.
-fn sent_velocity(points: &[Point], t: f64) -> Option<Vec3> {
-    let next = points.partition_point(|point| point.s <= t);
-    let Some(a) = next.checked_sub(1).map(|i| &points[i]) else {
-        return points.first()?.velocity;
-    };
-    let from = a.velocity?;
-    match points.get(next) {
-        Some(b) if !b.snap => {
-            let share = ((t - a.s) / (b.s - a.s)) as f32;
-            Some(from.lerp(b.velocity.unwrap_or(from), share))
+impl RemotePace {
+    /// Of an avatar drawn at `drawn` m/s across the ground whose sender moved at `sent`.
+    fn of(drawn: f32, sent: f32) -> Self {
+        if sent < REST_SPEED {
+            return Self::default();
         }
-        _ => Some(from),
+        Self((drawn / sent).min(PACE_MAX))
     }
 }
 
 impl RemoteTimeline {
-    /// This frame's [`RemotePace`].
+    /// This frame's [`RemotePace`], by the velocity of the state being played: the last one the
+    /// playhead reached, which brought the clip too.
     pub(super) fn pace(&self) -> RemotePace {
         let grounded = self.locomotion.is_some_and(|state| state.grounded);
         let (Some(pose), Some(step), true) = (self.pose, self.step, grounded) else {
             return RemotePace::default();
         };
-        let sent = sent_velocity(self.buffer.points(), step.t_play)
+        let points = self.buffer.points();
+        let reached = points.partition_point(|point| point.s <= step.t_play);
+        let sent = points
+            .get(reached.saturating_sub(1))
+            .and_then(|state| state.velocity)
             .map_or(0.0, |velocity| velocity.with_y(0.0).length());
-        if sent < REST_SPEED {
-            return RemotePace::default();
-        }
-        RemotePace((pose.drawn_velocity.length() / sent).min(PACE_MAX))
+        RemotePace::of(pose.drawn_velocity.length(), sent)
     }
 }
 
@@ -433,27 +427,28 @@ mod tests {
                 } else {
                     assert_eq!(Some(d.gait), d.sent, "{d:?}");
                 }
-                if clips.is_some() && !(3.0..3.6).contains(&d.t) {
-                    assert!((d.clip_speed - 1.0).abs() < 0.02, "{d:?}");
+                // up to the stop and through it, the engine's run at the speed drawn
+                if clips.is_some() || d.t < 3.0 {
+                    let own = clips.map_or(RUN_CLIP_SPEED / SPEED, |_| 1.0);
+                    assert!((d.clip_speed * own - 1.0).abs() < 0.02, "{clips:?}: {d:?}");
                 }
             }
         }
     }
 
-    /// A clip is hurried to twice its pace at most: the sender slowed to its stop while the avatar
-    /// still catches up at full speed.
+    /// A clip is hurried to twice its pace at most, and a sender at rest gives no share.
     #[test]
     fn a_clip_is_hurried_to_twice_its_pace_at_most() {
-        let drawn = play(
-            Sender {
-                stop: 3.2,
-                clips: Some(SceneClips::Seat),
-                ..Default::default()
-            },
-            7.0,
-        );
-        let fastest = drawn.iter().map(|d| d.clip_speed).fold(0.0, f32::max);
-        assert_eq!(fastest, PACE_MAX);
+        for (drawn, sent, pace) in [
+            (0.0, 6.0, 0.0),
+            (3.0, 6.0, 0.5),
+            (9.0, 6.0, 1.5),
+            (12.5, 6.0, PACE_MAX),
+            (6.0, 0.0, 1.0),
+            (6.0, 0.9 * REST_SPEED, 1.0),
+        ] {
+            assert_eq!(RemotePace::of(drawn, sent), RemotePace(pace));
+        }
     }
 
     /// In the air the clip plays as sent, and the animation reads the path's own velocity.
