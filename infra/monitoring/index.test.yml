@@ -18,6 +18,10 @@ tests:
         values: '400x7 NaN 400x8 NaN 400 64 64'
       - series: 'catalyst_index_last_block{job="catalyst-index",instance="worker",source="nft",network="matic"}'
         values: '100x18 900 901'
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",instance="worker",source="nft",network="matic"}'
+        values: '1x20'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",instance="worker",source="nft",network="matic"}'
+        values: '99x18 900 901'
       - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",instance="worker",source="nft",network="matic"}'
         values: '7200+60x18 0 60'
       - series: 'catalyst_index_quarantined{job="catalyst-index",instance="worker",source="rentals",network="ethereum"}'
@@ -129,7 +133,7 @@ tests:
       - expr: 'sum by (alertname,source) (ALERTS{alertstate="firing"})'
         eval_time: 37m
         exp_samples:
-          - {labels: '{alertname="CatalystIndexUnpublished",source="nft"}', value: 1}
+          - {labels: '{alertname="CatalystIndexPublicationLost",source="nft"}', value: 1}
           - {labels: '{alertname="CatalystIndexSourceMetricsMissing",source="sales"}', value: 1}
       - expr: 'sum by (source) (ALERTS{alertname="CatalystIndexUnpublished",alertstate="firing"})'
         eval_time: 42m
@@ -568,3 +572,195 @@ tests:
         eval_time: 35m
         exp_samples:
           - {labels: '{source="land_authz"}', value: 1}
+
+  - name: a moving NFT cursor and stationary sales cursor both age out without a usable head
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="nft",network="matic"}'
+        values: '1x35'
+      - series: 'catalyst_index_last_block{job="catalyst-index",source="nft",network="matic"}'
+        values: '100+10x35'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="nft",network="matic"}'
+        values: '2x26 NaN+0x8'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="nft",network="matic"}'
+        values: '100x31 420+10x3'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="nft",network="matic"}'
+        values: '0+60x31 0+60x3'
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '1x35'
+      - series: 'catalyst_index_last_block{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '100x35'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '100x35'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '0+60x31 0+60x3'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationStale"}'
+        eval_time: 24m
+        exp_samples: []
+      - expr: 'count(ALERTS{alertname="CatalystIndexPublicationStale",alertstate="firing"})'
+        eval_time: 25m
+        exp_samples: [{labels: '{}', value: 2}]
+      - expr: 'count(ALERTS{alertname="CatalystIndexPublicationStale",alertstate="firing"})'
+        eval_time: 31m
+        exp_samples: [{labels: '{}', value: 2}]
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationStale"}'
+        eval_time: 32m
+        exp_samples: []
+
+  - name: one LAND warning covers the role, public read and rights windows until renewal
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="land_authz",network="ethereum-mainnet"}'
+        values: '1x8'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="land_authz",network="ethereum-mainnet"}'
+        values: '42x8'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="land_authz",network="ethereum-mainnet"}'
+        values: '330 331 600 601 1800 1801 0 329 1'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationStale"}'
+        eval_time: 0m
+        exp_samples: []
+      - expr: 'sum(count_over_time(ALERTS{alertname="CatalystIndexPublicationStale",alertstate="firing"}[5m]))'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 5}]
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationStale"}'
+        eval_time: 6m
+        exp_samples: []
+
+  - name: first load, stopped, quarantined and unknown publications do not warn on age
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="nft",network="matic"}'
+        values: '0x3 1x5'
+      - series: 'catalyst_index_held_at_stop{job="catalyst-index",source="nft",network="matic"}'
+        values: '0x1 1x1 0x5'
+      - series: 'catalyst_index_quarantined{job="catalyst-index",source="nft",network="matic"}'
+        values: '0x3 1x3 0x1'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="nft",network="matic"}'
+        values: 'NaN 8 8 8 8 NaN NaN NaN 8 8'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="nft",network="matic"}'
+        values: 'NaN 7200 7200 7200 7200 NaN NaN NaN NaN 0'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname=~"CatalystIndexPublication.*|CatalystIndexUnpublished"}'
+        eval_time: 7m
+        exp_samples: []
+      - expr: 'count_over_time(ALERTS{alertname=~"CatalystIndexPublication.*|CatalystIndexUnpublished"}[10m])'
+        eval_time: 9m
+        exp_samples: []
+
+  - name: distinguish a sustained withdrawal from a first load and a one-minute rewind
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="nft",network="matic"}'
+        values: '1x43'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="nft",network="matic"}'
+        values: 'NaN+0x4 100 NaN 100 100 NaN+0x32 200 200'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="nft",network="matic"}'
+        values: 'NaN+0x4 0 NaN 0 1800 NaN+0x32 0 60'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="nft",network="matic"}'
+        values: '214x43'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="nft",network="matic"}'
+        values: '5x36 215 5x5'
+    promql_expr_test:
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"}[11m])'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'sum(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"})'
+        eval_time: 11m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'sum by (alertname) (ALERTS{alertname=~"CatalystIndexPublication.*|CatalystIndexUnpublished",alertstate="firing"})'
+        eval_time: 39m
+        exp_samples: [{labels: '{alertname="CatalystIndexPublicationLost"}', value: 1}]
+      - expr: 'sum(count_over_time(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"}[31m]))'
+        eval_time: 41m
+        exp_samples: [{labels: '{}', value: 31}]
+      - expr: 'ALERTS{alertname=~"CatalystIndexPublication.*|CatalystIndexUnpublished"}'
+        eval_time: 42m
+        exp_samples: []
+
+  - name: a lag spike cannot reset the warning during a long loss of publication
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '1x70 0 1x4'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '100 NaN+0x68 200 NaN+0x5'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '0 NaN+0x68 0 NaN+0x5'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '35x76'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '2x28 36 2x46'
+    promql_expr_test:
+      - expr: 'sum(count_over_time(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"}[67m]))'
+        eval_time: 69m
+        exp_samples: [{labels: '{}', value: 67}]
+      - expr: 'ALERTS{alertname=~"CatalystIndexPublication.*|CatalystIndexUnpublished"}'
+        eval_time: 70m
+        exp_samples: []
+      - expr: 'catalyst_index:publication_seen or ALERTS{alertname="CatalystIndexPublicationLost"}'
+        eval_time: 76m
+        exp_samples: []
+
+  - name: losing the age alone invalidates a publication until quarantine or renewal
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="matic"}'
+        values: '1x9'
+      - series: 'catalyst_index_quarantined{job="catalyst-index",source="sales",network="matic"}'
+        values: '0x3 1 0x4'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="sales",network="matic"}'
+        values: '9x9'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="matic"}'
+        values: '0 NaN+0x8'
+    promql_expr_test:
+      - expr: 'sum(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"})'
+        eval_time: 3m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'catalyst_index:publication_seen or ALERTS{alertname="CatalystIndexPublicationLost"}'
+        eval_time: 9m
+        exp_samples: []
+
+  - name: a missed scrape during a withdrawal does not restart first load
+    interval: 1m
+    input_series:
+      - series: 'up{job="catalyst-index",instance="index"}'
+        values: '1x30 0 1x30'
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '1x30 stale 1x30'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '100 NaN+0x29 stale NaN+0x30'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '0 NaN+0x29 stale NaN+0x30'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '35x30 stale 35x30'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '2x28 36 2 stale 2x30'
+    promql_expr_test:
+      - expr: 'sum(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"})'
+        eval_time: 30m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationLost"}'
+        eval_time: 31m
+        exp_samples: []
+      - expr: 'sum(count_over_time(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"}[29m]))'
+        eval_time: 62m
+        exp_samples: [{labels: '{}', value: 29}]
+      - expr: 'ALERTS{alertname="CatalystIndexUnpublished"}'
+        eval_time: 62m
+        exp_samples: []
+
+  - name: forget a removed target without sending a publication warning
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '1 stale'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '100 stale'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '0 stale'
+    promql_expr_test:
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPublicationLost"}[6m]) or catalyst_index:publication_seen'
+        eval_time: 6m
+        exp_samples: []

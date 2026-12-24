@@ -26,6 +26,7 @@ import { recoverTypedDataAddress, type Hex } from "viem";
 import type { EmailTradeOp } from "@shop/market/access-rule";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
+import { ASSET_TYPE } from "@shop/market/lib/intentParts";
 import { signedTradeTypedData, type IntentClass, type ResaleStep } from "@shop/market/lib/resaleIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
 import { isPolygon, type ChainId } from "@shop/model/chain";
@@ -38,8 +39,9 @@ import { WalletError } from "@/data/lib/auth/wallet";
 export type ReviewedListing = {
   /** The marketplace it was signed on, lowercase: any deployed one. */
   venue: string;
-  /** In MANA; in dollars, for a listing read as `usdPegged` (`emailResale.ts`), which is only ever taken down. */
+  /** In wei: of MANA, or of dollars when `usdPegged`. A listing that replaces it is in MANA either way. */
   priceWei: bigint;
+  usdPegged: boolean;
   /** Its expiry as signed, in seconds. */
   expiration: bigint;
   /** The marketplace call that cancels it, encoded: the whole signed trade, salt and signature included. */
@@ -194,9 +196,9 @@ function checkStep(held: Held, intent: SigningIntent, typed: unknown, step: Extr
       const current = review.current;
       const { trade } = intent;
       const [take] = trade.received;
-      // The listing as read and matched: on its own venue, its signer's, at its price to the seller, to its expiry.
+      // The listing as read and matched: on its own venue, its signer's, at its price and currency to the seller, to its expiry.
       if (!current || !same(intent.venue, current.venue) || !same(trade.signer, review.account)) refuse();
-      if (!take || take.value !== current!.priceWei || !same(take.beneficiary, review.account) || trade.checks.expiration !== current!.expiration) refuse();
+      if (!take || take.value !== current!.priceWei || BigInt(take.assetType) !== (current!.usdPegged ? ASSET_TYPE.USD_PEGGED_MANA : ASSET_TYPE.ERC20) || !same(take.beneficiary, review.account) || trade.checks.expiration !== current!.expiration) refuse();
       // And that listing alone: the call to sign is the reviewed one, its salt and signature included.
       const call = (typed as { message?: { functionData?: unknown } }).message?.functionData;
       if (typeof call !== "string" || call.toLowerCase() !== current!.cancellation.toLowerCase()) refuse();

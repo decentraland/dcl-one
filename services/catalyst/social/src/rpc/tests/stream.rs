@@ -605,6 +605,38 @@ async fn a_full_subscription_queue_closes_subscription_overflow() {
     server.jobs.shutdown(Duration::from_secs(2)).await;
 }
 
+/// The operator's disconnect ends the wallet's sockets of both protocols.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_disconnect_ends_the_sockets_of_both_protocols() {
+    let server = spawn_server(None, 5).await;
+    let me = PrivateKeySigner::random();
+    let address = format!("{:#x}", me.address());
+    let mut stream = ready(&server, &me).await;
+    let mut other = ready(&server, &PrivateKeySigner::random()).await;
+    let mut rpc = connect(&server, "/social-rpc").await;
+    let (_, frame) = crate::rpc::handshake::test_support::frame_for(
+        &me,
+        "/",
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await;
+    rpc.send(WsMessage::Text(frame.into())).await.unwrap();
+    assert!(matches!(next_message(&mut rpc).await, WsMessage::Binary(_)));
+    let admission = server.state.ctx.admission();
+    assert!(crate::shared::test_wait::until(async || admission.sockets_of(&address) == 2).await);
+
+    assert_eq!(server.state.ctx.disconnect_address(&address), 2);
+    for socket in [&mut stream, &mut rpc] {
+        let close = closing_frame(socket).await;
+        assert_eq!(
+            (u16::from(close.code), close.reason.as_str()),
+            (1000, "Disconnected by the operator")
+        );
+    }
+    assert!(silent(&mut other).await, "another wallet's socket stays");
+    server.jobs.shutdown(Duration::from_secs(2)).await;
+}
+
 /// The first list can show a friend as online before the replica announced it;
 /// the subscriber still hears when that friend leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

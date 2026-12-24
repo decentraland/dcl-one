@@ -374,8 +374,8 @@ pub async fn sync_listing(
             return Ok(SyncOutcome::RentalsUnavailable);
         };
         // The fold commits before the independent LAND checks below, which
-        // can return early. Only mainnet listings feed the map.
-        if written > 0 && chain == index::RentalsChain::Mainnet {
+        // can return early. Only the served chain's listings feed the map.
+        if written > 0 && chain.id() == crate::market::catalog::served_chains().0 {
             crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
         }
     }

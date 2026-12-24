@@ -228,5 +228,8 @@ export function emailConfirmationFailure(
   if (server.startsWith("Email address invalid")) {
     return { message: "This email address can't be used. Set a different one from your account settings.", retry: false };
   }
+  if (server.startsWith("Email already registered")) {
+    return { message: "This email address belongs to another account. Set a different one from your account settings.", retry: false };
+  }
   return { message: "We couldn't confirm your email right now. Try again in a moment.", retry: true };
 }

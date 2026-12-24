@@ -45,8 +45,8 @@ type Phase =
   /** `step`: what the wallet was last asked for, or null while the offer is read again. `sent`: the network has it. */
   | { kind: "working"; step: AcceptStep | null; sent: boolean }
   | { kind: "pending"; step: AcceptStep; txHash: string }
-  /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown"; wait?: string; step: AcceptStep }
+  /** The wallet or the relay was asked and its answer was lost. `relayed`: the relay had the step, so no wallet's activity shows it. */
+  | { kind: "unknown"; wait?: string; step: AcceptStep; relayed?: boolean }
   /** `retry`: the same offer can be accepted again. */
   | { kind: "error"; message: ReactNode; retry: boolean }
   /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
@@ -118,7 +118,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
 /** How accepting it ended when it threw at `step`. */
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
   if (error instanceof OfferClosedError)
     return {
       kind: "gone",
@@ -380,11 +380,13 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
           : managed
             ? "Accepting the offer…"
             : "Confirm the sale in your wallet…";
+  // The step whose answer was lost was the relay's: no wallet's activity shows it.
+  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
   const title: Record<Phase["kind"], string> = {
     review: "Accept offer",
     working: "Accept offer",
     pending: "Still confirming",
-    unknown: !relaysOnly ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? "Permission not confirmed" : "Check My items",
+    unknown: !viaRelay ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? "Permission not confirmed" : "Check My items",
     error: "Oops! Something went wrong",
     gone: phase.kind === "gone" ? phase.title : "",
     done: "Offer accepted!",
@@ -476,7 +478,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
           wait={phase.wait}
           testId="shop-accept-unknown"
           text={
-            relaysOnly ? (
+            viaRelay ? (
               phase.step === "accept" ? (
                 <>We couldn&apos;t tell whether the offer for {named} was accepted. Wait a few minutes and check whether it&apos;s still in My items before you try again.</>
               ) : (

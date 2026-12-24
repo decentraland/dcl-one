@@ -63,7 +63,6 @@ pub struct ContextInner {
     connectivity_operations: tokio::sync::Semaphore,
     // Membership mutations use their own delivery slots to keep topology fan-out moving.
     membership_delivery_operations: tokio::sync::Semaphore,
-    kill_handles: DashMap<u32, Arc<SocketClose>>,
     /// Every open socket of both protocols, from the moment it opens
     /// (upstream's `ws-pool`): the pool cap counts them and shutdown ends them.
     sockets: parking_lot::Mutex<HashMap<u64, (Protocol, Arc<SocketClose>)>>,
@@ -185,7 +184,6 @@ impl Context {
             communities: std::sync::OnceLock::new(),
             connectivity_operations: tokio::sync::Semaphore::new(4),
             membership_delivery_operations: tokio::sync::Semaphore::new(2),
-            kill_handles: DashMap::new(),
             sockets: parking_lot::Mutex::new(HashMap::new()),
             socket_counts: [AtomicUsize::new(0), AtomicUsize::new(0)],
             next_socket: AtomicU64::new(0),
@@ -286,13 +284,8 @@ impl Context {
         }
     }
 
-    pub fn register_kill_handle(&self, transport_id: u32, kill: Arc<SocketClose>) {
-        self.0.kill_handles.insert(transport_id, kill);
-    }
-
     pub fn forget_identity(&self, transport_id: u32) {
         self.0.identities.remove(&transport_id);
-        self.0.kill_handles.remove(&transport_id);
         self.0.subscriptions.retain(|(id, _), token| {
             if *id == transport_id {
                 token.cancel();
@@ -361,24 +354,10 @@ impl Context {
         self.topology().snapshot().wallets.len()
     }
 
-    /// Kills every socket of `address`; returns how many were told.
+    /// Ends every socket of `address`, of both protocols; returns how many.
     pub fn disconnect_address(&self, address: &str) -> usize {
-        let addr = address.to_lowercase();
-        let ids: Vec<u32> = self
-            .0
-            .identities
-            .iter()
-            .filter(|e| *e.value() == addr)
-            .map(|e| *e.key())
-            .collect();
-        let mut kicked = 0;
-        for id in ids {
-            if let Some(handle) = self.0.kill_handles.get(&id) {
-                handle.end(1000, "Disconnected by the operator");
-                kicked += 1;
-            }
-        }
-        kicked
+        self.admission()
+            .end_all(address, 1000, "Disconnected by the operator")
     }
 
     /// True when this socket took the address from offline to online.
@@ -965,11 +944,13 @@ mod tests {
         ctx.register_identity(7, "0xAbC".into());
         assert_eq!(ctx.identity(7).as_deref(), Some("0xabc"));
         let kill = Arc::new(SocketClose::default());
-        ctx.register_kill_handle(7, kill.clone());
+        ctx.admission()
+            .claim("0xAbC", kill.clone(), Protocol::Stream);
         assert_eq!(ctx.disconnect_address("0xABC"), 1);
         assert_eq!(kill.frame(), Some((1000, "Disconnected by the operator")));
-        ctx.forget_identity(7);
+        ctx.admission().release("0xabc", &kill);
         assert_eq!(ctx.disconnect_address("0xabc"), 0);
+        ctx.forget_identity(7);
         assert!(ctx.identity(7).is_none());
     }
     #[tokio::test]
