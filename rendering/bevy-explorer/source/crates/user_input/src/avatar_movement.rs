@@ -46,7 +46,7 @@ use scene_runner::{
         mesh_collider::{slide_avatar, ColliderId, PreviousColliderTransform, SceneColliderData},
         AddCrdtInterfaceExt,
     },
-    ContainerEntity, ContainingScene, SceneEntity, SceneUpdates,
+    ContainerEntity, ContainingScene, OutOfWorld, SceneEntity, SceneUpdates,
 };
 
 pub struct AvatarMovementPlugin;
@@ -1329,10 +1329,12 @@ fn resolve_collisions(
 
 fn broadcast_movement_info(
     mut info: ResMut<AvatarMovementInfo>,
-    active_components: Query<
+    player: Query<
         (
             Option<&ActivePlayerComponent<AvatarLocomotionSettings>>,
             Option<&ActivePlayerComponent<InputModifier>>,
+            Has<OutOfWorld>,
+            Option<&PlayerModifiers>,
         ),
         With<PrimaryUser>,
     >,
@@ -1343,8 +1345,10 @@ fn broadcast_movement_info(
     mut movement_control: ResMut<EngineMovementControl>,
     mut buf: Local<Vec<u8>>,
 ) {
-    let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
+    let (maybe_locomotion, maybe_modifier, out_of_world, player_modifiers) =
+        player.single().unwrap_or_default();
 
+    info.0.hidden = crate::player_avatar_hidden(out_of_world, player_modifiers);
     info.0.active_avatar_locomotion_settings = maybe_locomotion.map(|l| l.component.0.clone());
     // a console walk that ignores input modifiers runs: the movement scene, which applies the
     // modifier, is told there is none in the broadcasts that carry the walk's target. A walk that
@@ -1432,6 +1436,7 @@ fn broadcast_movement_info(
         physics_force: None,
         collider_velocity: None,
         controlled: false,
+        hidden: false,
     }
 }
 
@@ -2332,6 +2337,9 @@ mod tests {
 
 #[cfg(test)]
 mod scene_reach_tests;
+
+#[cfg(test)]
+mod hidden_tests;
 
 #[cfg(test)]
 mod jump_tests {
