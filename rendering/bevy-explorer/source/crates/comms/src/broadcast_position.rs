@@ -2,7 +2,6 @@ use alloy_core::primitives::Address;
 use bevy::prelude::*;
 
 use common::{
-    dynamics::landed,
     movement_clip::ClipMotion,
     sets::PostUpdateSets,
     structs::{
@@ -20,7 +19,7 @@ use crate::{
     anim_announce::{Announcement, ClipAnnouncer},
     broadcast, broadcast_to,
     global_crdt::PulseCarriesSceneAnimation,
-    movement_animation::{wire_animation, JumpCount},
+    movement_animation::MovementAnimation,
     pulse::movement_pacing::{Change, MovementPacer, REST_SPEED},
     BroadcastTarget,
 };
@@ -84,25 +83,7 @@ struct LastAnim {
     last_seen_sounds: Vec<String>,
     // The playback the last send carried for the active clip: speed, transition, loop, idle.
     sent_playback: Option<(f32, f32, bool, bool)>,
-    // The motion the last send was made in.
-    sent_motion: ClipMotion,
-    jump_count: JumpCount,
-    // The player's own vertical speed, as the animation fields read it: a fall held past the
-    // touchdown keeps the speed it had in the air, or falls faster.
-    vertical_speed: f32,
-    // Whether the previous frame held a fall past the touchdown.
-    fall_held: bool,
-    // The landing that ends a held fall is sent until this time: infinite until it has gone out.
-    landing_until: f64,
-    // The jump count of the last send.
-    sent_jump_count: u32,
 }
-
-/// How long the landing at the end of a held fall is sent, in seconds, when a jump follows at once.
-/// The Pulse server passes on a player's latest state every 50 ms at its fastest
-/// (`PULSE_SIMULATION_STEPS_MS`), so a shorter one could be gone before any player gets it. The
-/// half tick more is for a landing that takes longer to arrive than the jump after it.
-const LANDING_SECONDS: f64 = 0.075;
 
 /// What the local player's client has on one frame, for [`PositionSender::frame`].
 pub struct PlayerFrame<'a> {
@@ -148,6 +129,7 @@ pub struct PositionSender {
     last_point_at: PointAtSync,
     pacer: MovementPacer,
     last_anim: LastAnim,
+    movement_animation: MovementAnimation,
 }
 
 impl PositionSender {
@@ -199,44 +181,12 @@ impl PositionSender {
             last_anim.last_seen_sounds = current_sounds.to_vec();
         }
 
-        // the jump count updates every frame, before the send pacing, so that a jump clip shorter
-        // than the broadcast interval still counts
         let motion = match played_anim {
             Some(anim) if anim.movement_scene => ClipMotion::of_clip(&anim.src),
             Some(anim) => ClipMotion::of_other_scene_clip(&anim.src),
             None => ClipMotion::of_move_kind(dynamics.move_kind),
         };
-        // The movement scene plays the landing a tick or two after the engine's touchdown. Until
-        // then the player is sent still in its fall: receivers end a fall at the first state on
-        // the ground, so a stun sent after it would not start the hard landing.
-        let touched_down = landed(dynamics.ground_height);
-        let fall_held = touched_down && motion.may_land_hard();
-        last_anim.vertical_speed = if fall_held {
-            last_anim.vertical_speed.min(dynamics.velocity.y)
-        } else {
-            dynamics.velocity.y
-        };
-        // A held fall can end in a jump, with no landing clip and the feet already off the ground.
-        // Receivers start a jump when the count rises, so the landing goes out first, at 0. An air
-        // jump and a glider need none: they raise the count to 2 from the air.
-        if last_anim.fall_held
-            && !fall_held
-            && motion.jumps() < 2
-            && (touched_down || motion.jumps() == 1)
-        {
-            last_anim.landing_until = f64::INFINITY;
-        }
-        // A fall taken up again, as where a bump broke a slide off a steep face, has not landed.
-        if motion.may_land_hard() {
-            last_anim.landing_until = 0.0;
-        }
-        last_anim.fall_held = fall_held;
-        let landing = time < last_anim.landing_until;
-        let grounded = landing || (touched_down && !fall_held);
-        let jump_count = last_anim
-            .jump_count
-            .update(grounded, motion, dynamics.jump_time > 0.0);
-        let jump_count = if landing { 0 } else { jump_count };
+        let motion_changed = self.movement_animation.update(time, motion, dynamics);
 
         // An anim change (e.g. jump → idle on landing) must go out promptly: when the
         // player comes to rest, velocity/position stop changing, and without this
@@ -249,12 +199,6 @@ impl PositionSender {
             last_anim.sent_clip = None;
         }
         let anim_changed = current_hashes != last_anim.sent_clip;
-        // The end of a held fall, either end of a stun and a jump: a withheld clip does not tell
-        // them, and a jump sent as a landing first starts when its clip already plays.
-        let stunned = |motion| motion == ClipMotion::Stunned;
-        let motion_changed = stunned(motion) != stunned(last_anim.sent_motion)
-            || (grounded && last_anim.sent_motion.may_land_hard())
-            || jump_count > last_anim.sent_jump_count;
         // Toggling either enabled flag, or a yaw/pitch delta past the threshold, breaks the
         // keepalive and goes out at the next regular slot. Sub-threshold drift just rides the
         // 1Hz keepalive.
@@ -355,11 +299,6 @@ impl PositionSender {
         };
 
         last_anim.sent_playback = playback;
-        last_anim.sent_motion = motion;
-        last_anim.sent_jump_count = jump_count;
-        if landing {
-            last_anim.landing_until = last_anim.landing_until.min(time + LANDING_SECONDS);
-        }
         let rider = rfc4::SceneDrivenAnimation {
             scene_hash,
             content_hash,
@@ -408,9 +347,6 @@ impl PositionSender {
             (None, standalone)
         };
 
-        let own_velocity = dynamics.velocity.with_y(self.last_anim.vertical_speed);
-        let animation = wire_animation(own_velocity, &speeds, grounded, motion, jump_count);
-
         let movement = rfc4::Movement {
             timestamp: time as f32,
             position_x: dcl_position.0[0],
@@ -443,9 +379,10 @@ impl PositionSender {
             // Receive-side only (the Pulse decoder stamps it); never set on the send path, so it
             // stays out of the serialized packet.
             position_precision: None,
-            ..animation
+            ..self.movement_animation.wire(&speeds)
         };
 
+        self.movement_animation.record_send(time);
         self.last_position = (translation, rotation, sent_velocity);
         self.last_head_sync = head_sync;
         self.last_point_at = point_at;

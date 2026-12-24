@@ -2,10 +2,14 @@
 //! from the file name of the clip that the movement scene plays. Under any other scene, `double` or
 //! `glide` in its clip's path marks the air jump or the glide. Under every scene, a jump the engine
 //! has in flight from the player's take-off counts too. The slide and the stun come from the
-//! movement scene's clips alone.
+//! movement scene's clips alone. [`MovementAnimation`] works them out from frame to frame.
 
 use bevy::prelude::*;
-use common::{movement_clip::ClipMotion, structs::LocomotionSpeeds};
+use common::{
+    dynamics::landed,
+    movement_clip::ClipMotion,
+    structs::{AvatarDynamicState, LocomotionSpeeds},
+};
 use dcl_component::proto_components::kernel::comms::rfc4::{self, movement::GlideState};
 
 use crate::gait;
@@ -14,6 +18,116 @@ use crate::gait;
 const LONG_FALLING_SPEED: f32 = -8.0;
 /// m/s, up positive. A jump that rises faster is a long jump.
 const LONG_JUMP_SPEED: f32 = 9.0;
+/// How long the landing at the end of a held fall is sent, in seconds, when a jump follows at once.
+/// The Pulse server passes on a player's latest state every 50 ms at its fastest
+/// (`PULSE_SIMULATION_STEPS_MS`), so a shorter one could be gone before any player gets it. The
+/// half tick more is for a landing that takes longer to arrive than the jump after it.
+const LANDING_SECONDS: f64 = 0.075;
+
+/// The animation fields of the local player from frame to frame: what they are on each frame, and
+/// when a change of them has to go out at once.
+#[derive(Default)]
+pub struct MovementAnimation {
+    jump_count: JumpCount,
+    // The player's own vertical speed, as the animation fields read it: a fall held past the
+    // touchdown keeps the speed it had in the air, or falls faster.
+    vertical_speed: f32,
+    // Whether the previous frame held a fall past the touchdown.
+    fall_held: bool,
+    // The landing that ends a held fall is sent until this time: infinite until it has gone out.
+    landing_until: f64,
+    // The motion the last send was made in.
+    sent_motion: ClipMotion,
+    // The jump count of the last send.
+    sent_jump_count: u32,
+    // What a send of the latest frame carries.
+    current: Current,
+}
+
+/// What the animation fields of one frame are made from.
+#[derive(Default)]
+struct Current {
+    motion: ClipMotion,
+    velocity: Vec3,
+    grounded: bool,
+    jump_count: u32,
+    // Whether the frame is sent as the landing that ends a held fall.
+    landing: bool,
+}
+
+impl MovementAnimation {
+    /// Takes in a frame on which the player's clip shows `motion`, and returns whether the fields
+    /// have to go out on it. Call it on every frame, before the send pacing, so that a jump clip
+    /// shorter than the broadcast interval still counts.
+    pub fn update(&mut self, time: f64, motion: ClipMotion, dynamics: &AvatarDynamicState) -> bool {
+        // The movement scene plays the landing a tick or two after the engine's touchdown. Until
+        // then the player is sent still in its fall: receivers end a fall at the first state on
+        // the ground, so a stun sent after it would not start the hard landing.
+        let touched_down = landed(dynamics.ground_height);
+        let fall_held = touched_down && motion.may_land_hard();
+        self.vertical_speed = if fall_held {
+            self.vertical_speed.min(dynamics.velocity.y)
+        } else {
+            dynamics.velocity.y
+        };
+        // A held fall can end in a jump, with no landing clip and the feet already off the ground.
+        // Receivers start a jump when the count rises, so the landing goes out first, at 0. An air
+        // jump and a glider need none: they raise the count to 2 from the air.
+        if self.fall_held
+            && !fall_held
+            && motion.jumps() < 2
+            && (touched_down || motion.jumps() == 1)
+        {
+            self.landing_until = f64::INFINITY;
+        }
+        // A fall taken up again, as where a bump broke a slide off a steep face, has not landed.
+        if motion.may_land_hard() {
+            self.landing_until = 0.0;
+        }
+        self.fall_held = fall_held;
+        let landing = time < self.landing_until;
+        let grounded = landing || (touched_down && !fall_held);
+        let jump_count = self
+            .jump_count
+            .update(grounded, motion, dynamics.jump_time > 0.0);
+        let jump_count = if landing { 0 } else { jump_count };
+        self.current = Current {
+            motion,
+            velocity: dynamics.velocity.with_y(self.vertical_speed),
+            grounded,
+            jump_count,
+            landing,
+        };
+
+        // The end of a held fall, either end of a stun and a jump: a withheld clip does not tell
+        // them, and a jump sent as a landing first starts when its clip already plays.
+        let stunned = |motion| motion == ClipMotion::Stunned;
+        stunned(motion) != stunned(self.sent_motion)
+            || (grounded && self.sent_motion.may_land_hard())
+            || jump_count > self.sent_jump_count
+    }
+
+    /// The latest frame's animation fields, in an rfc4 `Movement` with only those set.
+    pub fn wire(&self, speeds: &LocomotionSpeeds) -> rfc4::Movement {
+        let Current {
+            motion,
+            velocity,
+            grounded,
+            jump_count,
+            ..
+        } = self.current;
+        wire_animation(velocity, speeds, grounded, motion, jump_count)
+    }
+
+    /// The latest frame went out at `time`.
+    pub fn record_send(&mut self, time: f64) {
+        self.sent_motion = self.current.motion;
+        self.sent_jump_count = self.current.jump_count;
+        if self.current.landing {
+            self.landing_until = self.landing_until.min(time + LANDING_SECONDS);
+        }
+    }
+}
 
 /// The prop state of the glider that the clip shows.
 fn glide_state(motion: ClipMotion) -> GlideState {
@@ -27,7 +141,7 @@ fn glide_state(motion: ClipMotion) -> GlideState {
 
 /// Whether the avatar has jumped since it last stood on the ground.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct JumpCount {
+struct JumpCount {
     jumped: bool,
 }
 
@@ -35,7 +149,7 @@ impl JumpCount {
     /// The `jump_count` to send: 2 while the clip shows the air jump or the glide, else 1 after a
     /// jump until the ground. Receivers play a double jump for as long as the count stays at 2, so
     /// the fall after it, or a glider closed in the air, counts 1.
-    pub fn update(&mut self, grounded: bool, motion: ClipMotion, jump_in_flight: bool) -> u32 {
+    fn update(&mut self, grounded: bool, motion: ClipMotion, jump_in_flight: bool) -> u32 {
         if grounded {
             self.jumped = false;
         }
@@ -45,7 +159,7 @@ impl JumpCount {
 }
 
 /// An rfc4 `Movement` with only the animation fields set. The sender fills the rest.
-pub fn wire_animation(
+fn wire_animation(
     velocity: Vec3,
     speeds: &LocomotionSpeeds,
     grounded: bool,
