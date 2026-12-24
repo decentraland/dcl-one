@@ -109,8 +109,8 @@ those two files.
   between marks. A step the sound hears matches the one the dust took for that foot landing within
   half the gait's least time, even when the clip changed in between, so it puffs once; a step the
   sound hears that the dust did not take (a clip that changes under the step) puffs with its sound. A
-  step puffs at the foot its mark names, at the sole under the pose the engine writes back to an
-  entity attached to that foot's bone (`AvatarAttach`).
+  step puffs at the foot its mark names, where that foot lands; a foot down already puffs at its sole,
+  under the pose the engine writes back to an entity attached to its bone (`AvatarAttach`).
 
 A lump is an entity that draws a lit mesh, `assets/models/dust-lump.glb`, so the sun, the ambient
 light, a scene's own light and the fog light it as they light the rest of the world. It casts no
@@ -121,7 +121,8 @@ does not play a `TweenSequence` itself: the SDK's tween system in the scene star
 the engine reports the last one done, a frame later, and the tweens are shorter by the frames that
 costs, so a lump shows for the life it draws (`phaseTimes`). The lumps are all turned the same way and stay
 in the world where they were thrown, so a burst starts where the avatar has moved to by the frame
-that shows it: a step's where its foot lands, a jump's, a landing's and a ring's at the feet.
+that shows it: a step's on the ground where its foot lands, at the reach its clip has on the mark
+(`Feet.landing`), a jump's, a landing's and a ring's at the feet.
 
 The pool is made as the scene starts and used again and again; a waiting lump has a scale of 0.
 `POOL_SIZE` holds every lump of every effect at the shortest interval its events allow, for the

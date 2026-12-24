@@ -136,7 +136,7 @@ const lumps = new LumpPool(POOL_SIZE);
 const feet = new Feet();
 const vfx = new LocomotionVfx(lumps, feet, () => ({
   position: playerPosition, rotation: playerRotation, velocity: engineMoveVelocity ?? velocity,
-  frame: Math.min(stepTime, LEAD_FRAME),
+  frame: Math.min(stepTime, LEAD_FRAME), last: tickTime,
 }));
 // the steps the footstep dust takes before the sounds hear them, by up to STEP_LEAD frames of at most LEAD_FRAME each
 const dustSteps = new StepsAhead();

@@ -5,6 +5,7 @@
 import { AvatarAnchorPointType, AvatarAttach, engine, Entity, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AIR_JUMP_COOLDOWN } from './constants'
+import { LOCOMOTION } from './character-animator'
 import { Burst, burstsAtOnce, LumpPool } from './lumps'
 import {
   type AvatarSounds, ClipTracker, type Foot, type Footstep, MARK_FEET, markTime, STEP_MARKS, stepAllowed, STEPS,
@@ -22,7 +23,7 @@ export type MovementEvents = {
   landing: boolean; // the avatar lands: the landing sound plays
 };
 
-// A step whose dust puffs on a tick, and how long (s) after the engine's last report its foot lands.
+// A step whose dust puffs on a tick, and how long (s) after the engine's last report of its clip its foot lands.
 export type Puff = Footstep & { landsIn: number };
 
 // ---------------------------------------------------------------- the effects
@@ -84,9 +85,11 @@ export const POOL_SIZE =
 // ---------------------------------------------------------------- where they play
 
 // The player as the engine last reported it, and how it moves: its feet, its facing, its velocity (m/s) and the frame
-// (s) this tick's reply moves it for.
+// (s) this tick's reply moves it for. `last`: the frame (s) before the tick, by which this report is later than the
+// report of the clip that plays (SoundTick.time).
 export type PlayerMotion = {
-  position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion; velocity: Vector3.ReadonlyVector3; frame: number;
+  position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion; velocity: Vector3.ReadonlyVector3;
+  frame: number; last: number;
 };
 
 // Where the player's feet stand `ahead` s after the report. The lumps stay in the world where they are thrown, and the
@@ -97,6 +100,9 @@ function feetAt({ position, velocity }: PlayerMotion, ahead: number): Vector3 {
 
 // m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
 export const ANKLE_HEIGHT = 0.1;
+
+// m: how far ahead of the player's feet, along its facing, each gait's clip has a foot's bone on the foot's mark.
+const LANDING_REACH: Record<string, number> = { [LOCOMOTION.walk]: 0.275, [LOCOMOTION.jog]: 0.228, [LOCOMOTION.run]: 0.213 };
 
 // The feet: an entity attached to each foot's bone. The engine writes its pose back from the player's last frame, its
 // position from the player's and not turned into the player's facing.
@@ -118,6 +124,16 @@ export class Feet {
     const bone = Transform.getOrNull(this.feet[foot === 'right' ? 1 : 0])?.position ?? Vector3.Zero();
     return Vector3.create(bone.x, bone.y - Math.min(Math.max(bone.y, 0), ANKLE_HEIGHT), bone.z);
   }
+
+  // Where a foot still in its swing will land on its mark of the clip `src`, from the player's feet then: at the clip's
+  // reach along `facing`, as far to its side as the foot is now, on the ground the player stands on. The swing's last
+  // frames bring the foot down and back under the avatar, up to 0.15 m a frame on the run, so its pose now is ahead of
+  // that place and above it.
+  landing(foot: Foot, src: string, facing: Quaternion.ReadonlyQuaternion): Vector3 {
+    const right = Vector3.rotate(Vector3.Right(), facing);
+    const side = Vector3.scale(right, Vector3.dot(this.sole(foot), right));
+    return Vector3.add(side, Vector3.scale(Vector3.rotate(Vector3.Forward(), facing), LANDING_REACH[src] ?? 0));
+  }
 }
 
 export class LocomotionVfx {
@@ -125,7 +141,7 @@ export class LocomotionVfx {
   private lastLandingDust = -Infinity;
 
   constructor(
-    private readonly lumps: Pick<LumpPool, 'tick' | 'throw'>, private readonly feet: Pick<Feet, 'sole'>,
+    private readonly lumps: Pick<LumpPool, 'tick' | 'throw'>, private readonly feet: Pick<Feet, 'sole' | 'landing'>,
     private readonly player: () => PlayerMotion,
   ) {}
 
@@ -133,9 +149,12 @@ export class LocomotionVfx {
   update(now: number, events: MovementEvents, steps: readonly Puff[]) {
     this.lumps.tick();
     const player = this.player();
-    // every step taken puffs, where its foot lands: StepsAhead holds them apart
-    for (const { foot, landsIn } of steps) {
-      this.lumps.throw(PUFF, Vector3.add(feetAt(player, landsIn), this.feet.sole(foot)), player.rotation, player.frame);
+    // every step taken puffs, where its foot lands or, landed already, where it is: StepsAhead holds them apart
+    for (const { src, foot, landsIn } of steps) {
+      const ahead = landsIn - player.last;
+      const at = ahead > 0 ? Vector3.add(feetAt(player, ahead), this.feet.landing(foot, src, player.rotation))
+        : Vector3.add(player.position, this.feet.sole(foot));
+      this.lumps.throw(PUFF, at, player.rotation, player.frame);
     }
     // the avatar jumps, lands and air jumps on the frame this tick's reply moves
     const burst = (effect: Burst) => this.lumps.throw(effect, feetAt(player, player.frame), player.rotation, player.frame) > 0;

@@ -240,14 +240,14 @@ class Steps {
 }
 
 // A pool that records what is thrown, and throws while `accepting`; the player it is thrown for, and its feet.
-const STILL: PlayerMotion = { position: Vector3.create(8, 1, 8), rotation: Quaternion.Identity(), velocity: Vector3.Zero(), frame: DT }
+const STILL: PlayerMotion = { position: Vector3.create(8, 1, 8), rotation: Quaternion.Identity(), velocity: Vector3.Zero(), frame: DT, last: DT }
 const SOLES = { left: Vector3.create(-0.1, 0, 0.3), right: Vector3.create(0.1, 0, -0.3) }
 class Recorder {
   thrown: { burst: Burst; at: Vector3; facing: Quaternion.ReadonlyQuaternion }[] = []
   ticks = 0
   accepting = true
   player = STILL
-  readonly vfx = new LocomotionVfx(this, { sole: (foot) => SOLES[foot] }, () => this.player)
+  readonly vfx = new LocomotionVfx(this, { sole: (foot) => SOLES[foot], landing: (foot) => SOLES[foot] }, () => this.player)
   tick() { this.ticks += 1 }
   throw(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion) {
     if (!this.accepting) return 0
@@ -299,11 +299,11 @@ test('a burst starts where the avatar is on the frame that shows it: a step wher
   const r = new Recorder()
   const facing = Quaternion.fromEulerDegrees(0, 90, 0)
   // running east, up at 3 m/s
-  r.player = { position: Vector3.create(8, 1, 8), rotation: facing, velocity: Vector3.create(10, 3, 0), frame: DT }
+  r.player = { position: Vector3.create(8, 1, 8), rotation: facing, velocity: Vector3.create(10, 3, 0), frame: DT, last: 0.01 }
   r.update(1, { jump: true, airJump: true }, [puff(LOCOMOTION.run, 'left', 0.03), puff(LOCOMOTION.run, 'right')])
   const at = (i: number, x: number, y: number, z: number) =>
     assert.ok(Vector3.distance(r.thrown[i].at, Vector3.create(x, y, z)) < 1e-6, `${i}: ${JSON.stringify(r.thrown[i].at)}`)
-  at(0, 8 + 0.3 - 0.1, 1, 8.3) // the left foot, 0.03 s from landing
+  at(0, 8 + 0.2 - 0.1, 1, 8.3) // the left foot, 0.03 s from landing after a report of its clip 0.01 s older than the player's
   at(1, 8.1, 1, 7.7) // the right foot, down already
   at(2, 8 + 10 * DT, 1, 8) // the jump, a frame on, at the ground it leaves
   at(3, 8 + 10 * DT, 1, 8) // the ring
@@ -347,6 +347,63 @@ test("a foot's sole: under its bone as the engine writes it back, whatever its t
   // up a stair: the left foot stands a step above the player's feet
   writeBack(left, Vector3.create(0, 0.3, 0.3))
   at('left', Vector3.create(0, 0.3 - ANKLE_HEIGHT, 0.3))
+})
+
+// The left foot's bone in each gait's clip, from 6 frames at 60 fps before the foot's mark to 3 after it: its height over
+// the player's feet and its reach ahead of them, m.
+const SWING = {
+  walk: {
+    height: [0.149, 0.137, 0.126, 0.118, 0.111, 0.105, 0.098, 0.093, 0.089, 0.085],
+    reach: [0.203, 0.233, 0.256, 0.279, 0.288, 0.297, 0.274, 0.252, 0.232, 0.213],
+  },
+  jog: {
+    height: [0.268, 0.236, 0.204, 0.176, 0.152, 0.13, 0.102, 0.081, 0.081, 0.089],
+    reach: [0.317, 0.33, 0.331, 0.33, 0.313, 0.296, 0.228, 0.159, 0.085, 0.012],
+  },
+  run: {
+    height: [0.426, 0.404, 0.326, 0.266, 0.194, 0.129, 0.068, 0.082, 0.073, 0.081],
+    reach: [0.35, 0.468, 0.481, 0.473, 0.421, 0.364, 0.212, 0.055, -0.053, -0.16],
+  },
+};
+// `values` of a swing at `time` s from the foot's mark
+function swung(values: number[], time: number): number {
+  const at = 6 + time * 60;
+  const i = Math.max(0, Math.min(values.length - 2, Math.floor(at)));
+  return values[i] + (values[i + 1] - values[i]) * (at - i);
+}
+
+// The player and its foot are reported as the last frame drew them, a frame after the clip's report, and the foot comes
+// down and back under the avatar as it lands. The frame after shows the puff.
+test("a step's puff starts on the ground where the foot lands, not ahead of the foot on the frame that shows it", () => {
+  const feet = new Feet()
+  feet.init()
+  const facing = Quaternion.fromEulerDegrees(0, 90, 0) // east
+  for (const [gait, speed] of [['walk', 1.5], ['jog', 8], ['run', 10]] as const) {
+    const src = LOCOMOTION[gait]
+    const mark = STEP_MARKS[src][1]
+    for (const frame of [1 / 60, 1 / 30]) {
+      // the clip's report: how many frames before the mark it stands when the step is taken
+      for (const before of [1.05, 1.25, 1.5, 1.75, 1.95]) {
+        const recorder = new Recorder()
+        const player = { ...STILL, rotation: facing, velocity: Vector3.create(speed, 0, 0), frame, last: frame }
+        const vfx = new LocomotionVfx(recorder, feet, () => player)
+        const reported = (1 - before) * frame
+        writeBack(feet.feet[0], Vector3.create(swung(SWING[gait].reach, reported), swung(SWING[gait].height, reported), 0.08))
+        const steps = new StepsAhead()
+        steps.update(soundTick(0, src, src, mark - (before + 1) * frame), undefined)
+        vfx.update(frame, NONE, steps.update(soundTick(frame, src, src, mark - before * frame), undefined))
+        const at = `${gait}, frames of ${frame.toFixed(3)} s, ${before} before the mark`
+        assert.equal(recorder.thrown.length, 1, at)
+        const [{ at: puff }] = recorder.thrown
+        const lands = STILL.position.x - speed * reported + swung(SWING[gait].reach, 0)
+        assert.ok(Math.abs(puff.x - lands) < 0.005, `${at}: ${(puff.x - lands).toFixed(3)} m ahead of where the foot lands`)
+        assert.ok(Math.abs(puff.z - STILL.position.z - 0.08) < 1e-6, `${at}: at the foot's side`)
+        assert.ok(Math.abs(puff.y - STILL.position.y) < 1e-6, `${at}: ${(puff.y - STILL.position.y).toFixed(3)} m above the ground`)
+        const drawn = STILL.position.x + speed * frame + swung(SWING[gait].reach, reported + frame)
+        assert.ok(puff.x - drawn < 0.03, `${at}: ${(puff.x - drawn).toFixed(3)} m ahead of the foot on the frame that shows it`)
+      }
+    }
+  }
 })
 
 // Ticks of 1/30 s that vary by up to 33 ms either way.
