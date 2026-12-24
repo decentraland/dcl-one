@@ -466,8 +466,10 @@ debug section and `/scene_lod_state` report the active rings.
 - A scene stalled in loading holds a wave slot for at least 20 s, then the wave moves on with it still
   loading.
 - A loading scene shows its stand-in instead of animated walls.
-- Within three rings, a loading scene shows its own models as soon as they arrive, and the live
-  scene reuses those models when it comes up.
+- A loading scene can keep its reduced mesh on screen after its original models arrive.
+  The camera selects between the ready sets. Approaching in drone view, the eye can trail
+  the player by 12 m and the orbit margin can delay the switch by another 12 m. The live
+  scene can reuse the original models even while the reduced mesh is selected.
 - A scene the asset pipeline has not processed has no descriptor and no LOD: its imposter tile
   stands in where one is baked, and nothing shows on its parcels where none is.
 - A stand-in's collisions are the defaults only: a container's collision masks, `MeshCollider`

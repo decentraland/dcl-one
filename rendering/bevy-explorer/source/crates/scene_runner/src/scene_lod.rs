@@ -38,7 +38,7 @@ use bevy_console::ConsoleCommand;
 use common::{
     bounds_calc::scene_regions,
     lod::{
-        projected_size, screen_height, Lod, LodGroup, LodHysteresis, LodSettings,
+        self, projected_size, screen_height, Lod, LodGroup, LodHysteresis, LodSettings,
         LodState as GroupState, DEFAULT_LOD_BIAS,
     },
     partition::{LoadPriority, Tier},
@@ -477,7 +477,8 @@ pub enum Visuals {
     /// done
     Loading,
     Shown,
-    /// no model loaded. Not tried again while the scene stays within the keep ring
+    /// No drawable mesh, including completed containers without a scene material.
+    /// Not tried again while the scene stays within the keep ring.
     Nothing,
 }
 
@@ -1574,7 +1575,7 @@ fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
     // rising linearly to 50% for eleven or more.
     let cull = (projected / edge).clamp(0.02, 0.999);
     let fraction = 0.25 + 0.25 * (parcels.saturating_sub(1).min(10) as f32 / 10.);
-    let distance = projected / (cull + (1. - cull) * fraction);
+    let distance = lod::switch_distance(projected, cull + (1. - cull) * fraction);
     let outer = f32::from(rings.near_start) * PARCEL_SIZE;
     let inner = (f32::from(rings.live) + 0.5) * PARCEL_SIZE;
     distance.clamp(inner.min(outer), outer)
@@ -1652,8 +1653,10 @@ fn position_scene_lod_groups(
         let mut fraction = margin.0 / 100.;
         if fraction > 0. && orbit > 0. {
             if let Projection::Perspective(p) = projection {
-                let switch = projected_size(group.size, p.fov, settings.bias)
-                    / group.levels[0].screen_relative_transition_height;
+                let switch = lod::switch_distance(
+                    projected_size(group.size, p.fov, settings.bias),
+                    group.levels[0].screen_relative_transition_height,
+                );
                 // On short rings leave at least one metre inside the orbit floor.
                 fraction = fraction.max(orbit.min(switch - 1.) / switch);
             }
@@ -2867,6 +2870,74 @@ mod tests {
         // Disabling the margin re-evaluates even if the camera stays put.
         app.world_mut().resource_mut::<SceneLodHysteresis>().0 = 0.;
         assert!(matches!(move_to(&mut app, 1.06), GroupState::Fading { .. }));
+    }
+
+    #[test]
+    fn losing_the_far_root_mid_fade_restores_the_original_draw_that_frame() {
+        use bevy::render::mesh::MeshTag;
+
+        let (mut app, view) = orbit_scene(PLAYER_CAMERA_FOV);
+        app.world_mut()
+            .entity_mut(view)
+            .insert(Transform::from_xyz(170., 0., -8.));
+        app.update();
+        app.world_mut()
+            .entity_mut(view)
+            .insert(Transform::from_xyz(214., 0., -8.));
+        app.update();
+        app.update();
+        assert!(matches!(group_state(&mut app), GroupState::Fading { .. }));
+        let world = app.world_mut();
+        let (pair, group) = world
+            .query::<(&SceneLodPair, &LodGroup)>()
+            .single(world)
+            .unwrap();
+        let fine = group.levels[0].renderers[0];
+        let far = pair.far;
+        assert_ne!(world.get::<MeshTag>(fine).unwrap().0, 7);
+        world.entity_mut(far).despawn();
+        app.update();
+        let world = app.world_mut();
+        assert!(world.query::<&LodGroup>().iter(world).next().is_none());
+        assert_eq!(world.get::<Visibility>(fine), Some(&Visibility::Inherited));
+        assert_eq!(world.get::<MeshTag>(fine).unwrap().0, 7);
+    }
+
+    #[test]
+    fn widening_the_near_ring_mid_fade_reverses_from_the_current_weight() {
+        let (mut app, view) = orbit_scene(PLAYER_CAMERA_FOV);
+        app.world_mut()
+            .entity_mut(view)
+            .insert(Transform::from_xyz(170., 0., -8.));
+        app.update();
+        // At 54 m the far side wins with a 48 m switch. A 64 m switch
+        // brings back the originals without a camera move.
+        app.world_mut()
+            .entity_mut(view)
+            .insert(Transform::from_xyz(214., 0., -8.));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            group_state(&mut app),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 0.5
+            }
+        );
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .set_scene_ring(common::structs::SceneRing::Near, 4);
+        app.update();
+        assert_eq!(
+            group_state(&mut app),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 0.75
+            }
+        );
+        app.update();
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
     }
 
     #[test]
