@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
+import { useProfileCopy } from "@dcl/one-ui";
+
 import type { StoryId } from "@/core/lib/telemetry/story-id";
 import { track } from "@/core/lib/telemetry/track";
 import { useAuth } from "@/data/lib/auth/index";
@@ -117,7 +119,8 @@ function ProfileContent({
   sid: string;
 }) {
   const address = profile.address;
-  const tabs = profileTabs(own, { referral }).map(({ id, label, menuLabel }) => ({
+  const copy = useProfileCopy();
+  const tabs = profileTabs(own, { referral }, copy.tabs).map(({ id, label, menuLabel }) => ({
     id,
     label,
     menuLabel,

@@ -5,6 +5,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -19,7 +21,7 @@ import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListM
 import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
 import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
-import { hashV1 } from "@/features/shop/seller/lib/entity";
+import { hashV1 } from "@/data/lib/catalyst/deployment";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { PublishableItem } from "@shop/market/collections";
@@ -98,6 +100,11 @@ const ITEMS = [
   { id: "i8", collection_id: "col-1", blockchain_item_id: "8", name: "Cyber Boots", rarity: "epic", total_supply: 10, is_published: true, is_approved: true },
 ];
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   deployed = [];
   builderCalls = [];
@@ -888,6 +895,40 @@ describe("My store", () => {
     view.unmount();
     mountShop({ path: "/shop/my-store?order=o-99", who: "web3", wallet, routes: [{ method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order], total: 1 } }) }, { method: "GET", path: /./, reply: PENDING }] });
     expect(await screen.findByTestId("shop-order-from-link")).toHaveTextContent("The listing from your link is no longer open");
+  });
+
+  it("an old cancel link asks again when the server is too busy, and for nothing more once the page is left", async () => {
+    const wallet = fakeWallet();
+    const { PENDING } = await import("@/features/shop/market/testing");
+    let busy = true;
+    const other = { id: "o-1", marketplaceAddress: MARKET, contractAddress: BOOK.collection, tokenId: "1", owner: wallet.address, buyer: null, price: MANA(3), status: "open", expiresAt: 0, createdAt: 0, updatedAt: 0, network: "MATIC", chainId: 137, issuedId: null, tradeId: "t-1" };
+    const skips: (string | null)[] = [];
+    let answer = () => {};
+    const view = mountShop({
+      path: "/shop/my-store?order=o-250",
+      who: "web3",
+      wallet,
+      routes: [
+        {
+          method: "GET",
+          path: /^\/v1\/orders$/,
+          reply: async ({ url }) => {
+            if (!url.searchParams.has("skip")) return { body: { data: [], total: 0 } };
+            skips.push(url.searchParams.get("skip"));
+            if (busy) return (busy = false), { status: 503, body: { error: "busy" } };
+            await new Promise<void>((resolve) => (answer = resolve));
+            return { body: { data: Array.from({ length: 100 }, () => other), total: 300 } };
+          },
+        },
+        { method: "GET", path: /./, reply: PENDING },
+      ],
+    });
+    await waitFor(() => expect(skips).toEqual(["0", "0"]), { timeout: 3000 });
+    expect(screen.getByTestId("shop-order-from-link")).toHaveTextContent("Opening the listing from your link…");
+    view.unmount();
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(skips).toEqual(["0", "0"]);
   });
 
   it("without the Marketplace an old cancel link opens nothing and says why, and the public store is not linked", async () => {

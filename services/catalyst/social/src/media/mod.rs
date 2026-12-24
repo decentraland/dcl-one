@@ -2,8 +2,10 @@
 //! `catalyrst-media`): a LibreTranslate-compatible `POST /translate` for the
 //! explorer's chat and community text, single or batch, over an external
 //! translation engine reached on the network ([`backend`]) with the answers
-//! cached per `(backend, target_lang, sha256(text))` in
-//! `social.translation_cache` ([`cache`]).
+//! cached per `(backend, target_lang, sha256(source, format, text))` in
+//! `social.translation_cache` ([`cache`]). A request names its languages as
+//! language tags and its format as `text` or `html` (400 otherwise), and
+//! spends the budgets of [`translate::Limits`] (429 past them).
 //!
 //! The engine is an external runtime: LibreTranslate (`TRANSLATE_BACKEND=http`)
 //! or an OpenAI-compatible chat endpoint (`llm`). Without one the route
@@ -204,6 +206,7 @@ pub struct MediaState {
     pub pool: PgPool,
     pub settings: Settings,
     pub backend: Backend,
+    pub translate_limits: translate::Limits,
     /// The guarded client `/convert` fetches user-named URLs through.
     pub http: Outbound,
     pub convert_cache: crate::shared::cache::TtlMap<String, convert::Converted>,
@@ -263,6 +266,7 @@ impl MediaState {
         let backend = Backend::build(&settings, http.raw().clone());
         Self {
             pool,
+            translate_limits: translate::Limits::new(&settings),
             settings,
             backend,
             http,
@@ -276,6 +280,7 @@ impl MediaState {
     pub fn with_backend(pool: PgPool, settings: Settings, backend: Backend) -> Self {
         Self {
             pool,
+            translate_limits: translate::Limits::new(&settings),
             settings,
             backend,
             http: Outbound::for_tests(),
@@ -283,6 +288,12 @@ impl MediaState {
             convert_slots: convert::slots(),
             convert_sources: ConvertSources::default(),
         }
+    }
+
+    /// Tests: `/translate` under budgets of their own.
+    pub fn with_translate_limits(mut self, limits: translate::Limits) -> Self {
+        self.translate_limits = limits;
+        self
     }
 
     pub fn with_convert_sources(mut self, sources: ConvertSources) -> Self {

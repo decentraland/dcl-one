@@ -1002,7 +1002,7 @@ describe('lobby layout editor', () => {
 
 describe('lobby profile menu and visit', () => {
   it('signs out from the menu once confirmed, and offers Exit', async () => {
-    const session = fakeSession()
+    const session: EngineSession = { ...fakeSession(), phase: 'lobby' }
     render(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
     const menu = screen.getByRole('menu', { name: 'Profile menu' })

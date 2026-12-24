@@ -41,7 +41,7 @@ import emptySearchArt from '@hud/assets/backpack/empty-search.webp'
 import cartIcon from './assets/cart.svg'
 import namesIcon from './assets/names/names-tab.svg'
 import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
-import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
+import { CATALOGUE_SORTS, categoriesFor, defaultFilters, networkOf, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
 import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
@@ -463,6 +463,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       min_price_credits: filters.minCredits,
       max_price_credits: filters.maxCredits,
       status: statusOf(filters),
+      network: networkOf(filters),
       smart: filters.smart,
       deals: filters.deals,
       sort: filters.sort
@@ -471,7 +472,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const previous = reportedFilters.current
     reportedFilters.current = { kind: filters.kind, criteria }
     const changed = filters.category !== 'all' || fields.rarities.length > 0 || fields.min_price_credits != null ||
-      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest' ||
+      fields.max_price_credits != null || filters.status != null || fields.network !== 'all' || fields.smart || fields.deals || fields.sort !== 'newest' ||
       'campaign' in scope
     if (previous?.criteria !== criteria && (changed || previous?.kind === filters.kind)) {
       trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total, ...scope })
@@ -1195,7 +1196,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // Only a narrowed feed has somewhere wider to go. The status counts as it reads: "On sale" picked by hand
   // is the default, not a narrowing (exploring would land on the same page).
   const narrowed =
-    JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
+    JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters), network: networkOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
   const categories = categoriesFor(kind)
   // The selected item's panel, in whichever section listed it. Its heart waits for the saved ids, so it never turns the
   // wrong way.
@@ -1288,7 +1289,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     <ChevronDown size={18} className={styles.toolChevron} />
                   </Button>
                   {menu === 'filters' && (
-                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} />
+                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters), network: networkOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} showNetwork={filters.contracts.length === 0} />
                   )}
                 </div>
                 <div className={`${styles.menuWrap} ${styles.sortWrap}`}>

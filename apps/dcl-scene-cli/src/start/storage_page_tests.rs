@@ -21,7 +21,21 @@ const REMOTE: SocketAddr = SocketAddr::new(
     41000,
 );
 
+/// The token of every state [`st`] makes, so a header set needs no state.
+const TOKEN: &str = "storage-tests-token";
+
+/// A caller that holds the run's token, as every reader and writer must.
 fn headers(source: &str) -> HeaderMap {
+    let mut h = tokenless(source);
+    h.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {TOKEN}")).unwrap(),
+    );
+    h
+}
+
+/// A program on this machine that sends no browser header and no token.
+fn tokenless(source: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8000"));
     h.insert(SOURCE_HEADER, HeaderValue::from_str(source).unwrap());
@@ -43,7 +57,9 @@ fn enc(s: &str) -> String {
 }
 
 fn st(tmp: &Tmp) -> Arc<AppState> {
-    Arc::new(state(vec![scene(&tmp.0, "shop", &["1,2"], "")]))
+    let mut st = state(vec![scene(&tmp.0, "shop", &["1,2"], "")]);
+    st.token = TOKEN.to_string();
+    Arc::new(st)
 }
 
 fn root(st: &AppState) -> std::path::PathBuf {
@@ -505,7 +521,7 @@ async fn env_reads_overlay_dotenv_and_writes_must_be_strings() {
 }
 
 #[tokio::test]
-async fn writes_are_refused_off_machine_and_cross_origin_while_reads_stay_open() {
+async fn writes_and_reads_are_refused_off_machine_and_cross_origin() {
     let tmp = Tmp::new("sto-gate");
     let st = st(&tmp);
     let remote = sp::scene_put(
@@ -544,8 +560,8 @@ async fn writes_are_refused_off_machine_and_cross_origin_while_reads_stay_open()
     put_scene(&st, "k", r#"{"value":1}"#, "scene").await;
     assert_eq!(
         get_scene(&st, "k", REMOTE).await.status(),
-        StatusCode::OK,
-        "local reads are open"
+        StatusCode::FORBIDDEN,
+        "the values are the developer's, whichever store holds them"
     );
     storage::open(&root(&st))
         .unwrap()
@@ -554,22 +570,223 @@ async fn writes_are_refused_off_machine_and_cross_origin_while_reads_stay_open()
     assert_eq!(
         get_scene(&st, "k", REMOTE).await.status(),
         StatusCode::FORBIDDEN,
-        "a service target signs as the developer, so even reads stay on the machine"
+        "a service target signs as the developer, so reads stay on the machine there too"
     );
 }
 
-/// A browser's request — `Sec-Fetch-Site` or `Origin` present — must hold
-/// the run's token to write, even from this origin: the embedded player
-/// makes a scene same-origin with `/values`, and the origin gate alone let
-/// it wipe the store. The host isolate and the `storage` CLI send neither
-/// header and keep writing as the local processes they are.
+/// The read routes of a local target answer the holder of the run's token
+/// on this machine and nobody else: what they return is what the scene's
+/// server keeps to itself in production, the environment variables first.
+/// The page, the host isolate and the `storage` CLI send the token with
+/// their reads as with their writes.
 #[tokio::test]
-async fn a_page_needs_the_token_to_write_and_a_local_process_does_not() {
+async fn every_reader_of_local_storage_needs_the_token_on_this_machine() {
+    let tmp = Tmp::new("sto-read-gate");
+    let st = st(&tmp);
+    std::fs::write(root(&st).join(".env"), "SHOP_KEY_7F3=from-dotenv\n").unwrap();
+    put_scene(&st, "k", r#"{"value":"kept-7f3"}"#, "scene").await;
+    let address = "0x00000000000000000000000000000000000000aa";
+    let put = sp::player_put(
+        State(st.clone()),
+        ConnectInfo(LOCAL),
+        headers("scene"),
+        uri(&format!("/players/{address}/values/coins-7f3")),
+        Path((address.to_string(), "coins-7f3".to_string())),
+        Bytes::from(r#"{"value":3}"#),
+    )
+    .await;
+    assert_eq!(put.status(), StatusCode::OK);
+
+    let through_tunnel = {
+        let mut h = headers("test");
+        h.insert(
+            crate::tunnel::FORWARDED_HEADER,
+            HeaderValue::from_static("1"),
+        );
+        h
+    };
+    let through_proxy = {
+        let mut h = headers("test");
+        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.2"));
+        h
+    };
+    let other_origin = {
+        let mut h = headers("test");
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://evil.example"),
+        );
+        h
+    };
+    let rebound = {
+        let mut h = tokenless("test");
+        h.insert(header::HOST, HeaderValue::from_static("evil.example:8000"));
+        h
+    };
+    let embedded_scene = {
+        let mut h = tokenless("test");
+        h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        h
+    };
+    let callers = [
+        ("the token holder", LOCAL, headers("test"), 200),
+        ("another machine", REMOTE, headers("test"), 403),
+        ("the tunnel", LOCAL, through_tunnel, 403),
+        ("a proxy", LOCAL, through_proxy, 403),
+        ("a page of another origin", LOCAL, other_origin, 403),
+        (
+            "a local program without the token",
+            LOCAL,
+            tokenless("test"),
+            401,
+        ),
+        ("a page under another name", LOCAL, rebound, 401),
+        ("a scene in the embedded player", LOCAL, embedded_scene, 401),
+    ];
+    for (who, peer, h, expected) in callers {
+        let s = || State(st.clone());
+        let p = || ConnectInfo(peer);
+        let replies = [
+            (
+                "/env",
+                sp::env_list(s(), p(), h.clone(), uri("/env"), Query(list_query(""))).await,
+            ),
+            (
+                "/env/{key}",
+                sp::env_get(
+                    s(),
+                    p(),
+                    h.clone(),
+                    uri("/env/SHOP_KEY_7F3"),
+                    Path("SHOP_KEY_7F3".into()),
+                )
+                .await,
+            ),
+            (
+                "/values",
+                sp::scene_list(s(), p(), h.clone(), uri("/values"), Query(list_query(""))).await,
+            ),
+            (
+                "/values/{key}",
+                sp::scene_get(s(), p(), h.clone(), uri("/values/k"), Path("k".into())).await,
+            ),
+            (
+                "/players",
+                sp::players(s(), p(), h.clone(), uri("/players"), Query(list_query(""))).await,
+            ),
+            (
+                "/players/{address}/values",
+                sp::player_list(
+                    s(),
+                    p(),
+                    h.clone(),
+                    uri(&format!("/players/{address}/values")),
+                    Path(address.to_string()),
+                    Query(list_query("")),
+                )
+                .await,
+            ),
+            (
+                "/players/{address}/values/{key}",
+                sp::player_get(
+                    s(),
+                    p(),
+                    h.clone(),
+                    uri(&format!("/players/{address}/values/coins-7f3")),
+                    Path((address.to_string(), "coins-7f3".to_string())),
+                )
+                .await,
+            ),
+            (
+                "/usage/world",
+                sp::usage_world(s(), p(), h.clone(), uri("/usage/world")).await,
+            ),
+            (
+                "/usage/env",
+                sp::usage_env(s(), p(), h.clone(), uri("/usage/env")).await,
+            ),
+            ("/storage/export", sp::export(s(), p(), h.clone()).await),
+            (
+                "/storage",
+                sp::page(s(), p(), h.clone(), Query(page_query("tab=env"))).await,
+            ),
+        ];
+        for (route, reply) in replies {
+            let status = reply.status().as_u16();
+            let body = body_text(reply).await;
+            // the page still opens for everyone, as a frame without values
+            let wanted = if route == "/storage" { 200 } else { expected };
+            assert_eq!(status, wanted, "{who} reading {route}: {body}");
+            if expected == 200 {
+                assert!(body.contains("from-dotenv") || route != "/storage");
+            } else {
+                for kept in [
+                    "from-dotenv",
+                    "SHOP_KEY_7F3",
+                    "kept-7f3",
+                    "coins-7f3",
+                    address,
+                ] {
+                    assert!(!body.contains(kept), "{who} reading {route}: {body}");
+                }
+            }
+        }
+    }
+}
+
+/// The page itself, for a local target: a navigation of the browser that
+/// opened the edit link draws the values, one that did not gets the frame.
+#[tokio::test]
+async fn the_local_page_draws_values_only_for_the_browser_that_opened_the_edit_link() {
+    let tmp = Tmp::new("sto-page-read-gate");
+    let st = st(&tmp);
+    std::fs::write(root(&st).join(".env"), "API_KEY=from-dotenv\n").unwrap();
+    let mut browser = tokenless("test");
+    browser.insert("sec-fetch-site", HeaderValue::from_static("none"));
+    browser.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+    browser.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+    let open = |h: HeaderMap| {
+        let st = st.clone();
+        async move {
+            let reply = sp::page(
+                State(st),
+                ConnectInfo(LOCAL),
+                h,
+                Query(page_query("tab=env")),
+            )
+            .await;
+            (reply.status(), body_text(reply).await)
+        }
+    };
+    let (status, body) = open(browser.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !body.contains("from-dotenv") && !body.contains("API_KEY"),
+        "{body}"
+    );
+    assert!(body.contains("open the edit link"), "{body}");
+    browser.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("{}={}", st.page_key_cookie(), st.page_key)).unwrap(),
+    );
+    let (status, body) = open(browser).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("from-dotenv"), "{body}");
+}
+
+/// Every writer must hold the run's token, whatever headers it sends. A
+/// request with a browser's headers may be a scene in the embedded player,
+/// same-origin with `/values`; one with none may be a port forward, a scene
+/// in a native client or another account's program, and a proxy's headers
+/// make it remote outright. The `storage` CLI and the host isolate send the
+/// token they read from the project's work folder.
+#[tokio::test]
+async fn every_writer_needs_the_token_with_or_without_browser_headers() {
     let tmp = Tmp::new("sto-token");
     let st = st(&tmp);
     put_scene(&st, "k", r#"{"value":1}"#, "scene").await;
     let scene_in_player = || {
-        let mut h = confirm(headers("scene"));
+        let mut h = confirm(tokenless("scene"));
         h.insert(
             header::ORIGIN,
             HeaderValue::from_static("http://127.0.0.1:8000"),
@@ -601,26 +818,73 @@ async fn a_page_needs_the_token_to_write_and_a_local_process_does_not() {
     );
     let wipe = sp::scene_clear(State(st.clone()), ConnectInfo(LOCAL), wrong, uri("/values")).await;
     assert_eq!(wipe.status(), StatusCode::UNAUTHORIZED);
-    let mut marked_only = headers("scene");
-    marked_only.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-    let put = sp::scene_put(
+
+    let put = |h: HeaderMap| {
+        sp::scene_put(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            h,
+            uri("/values/k"),
+            Path("k".to_string()),
+            Bytes::from(r#"{"value":2}"#),
+        )
+    };
+    assert_eq!(
+        put(tokenless("scene")).await.status(),
+        StatusCode::UNAUTHORIZED,
+        "no browser headers and no token is not a trusted local program"
+    );
+    let wipe = sp::scene_clear(
         State(st.clone()),
         ConnectInfo(LOCAL),
-        marked_only,
-        uri("/values/k"),
-        Path("k".to_string()),
-        Bytes::from(r#"{"value":2}"#),
+        confirm(tokenless("cli")),
+        uri("/values"),
     )
     .await;
-    assert_eq!(
-        put.status(),
-        StatusCode::UNAUTHORIZED,
-        "Sec-Fetch-Site alone marks a browser"
-    );
-    assert_eq!(
-        get_scene(&st, "k", LOCAL).await.status(),
-        StatusCode::OK,
-        "the value survived both"
+    assert_eq!(wipe.status(), StatusCode::UNAUTHORIZED);
+    let env_put = sp::env_put(
+        State(st.clone()),
+        ConnectInfo(LOCAL),
+        tokenless("cli"),
+        uri("/env/API_KEY"),
+        Path("API_KEY".to_string()),
+        Bytes::from("v"),
+    )
+    .await;
+    assert_eq!(env_put.status(), StatusCode::UNAUTHORIZED);
+    let env_delete = sp::env_delete(
+        State(st.clone()),
+        ConnectInfo(LOCAL),
+        tokenless("cli"),
+        uri("/env/API_KEY"),
+        Path("API_KEY".to_string()),
+    )
+    .await;
+    assert_eq!(env_delete.status(), StatusCode::UNAUTHORIZED);
+    let import = sp::import(
+        State(st.clone()),
+        ConnectInfo(LOCAL),
+        tokenless("cli"),
+        Query(sp::ImportQuery::default()),
+        Bytes::from("{}"),
+    )
+    .await;
+    assert_eq!(import.status(), StatusCode::UNAUTHORIZED);
+    for proxy_header in ["x-forwarded-proto", "x-forwarded-for", "forwarded", "via"] {
+        let mut relayed = headers("cli");
+        relayed.insert(proxy_header, HeaderValue::from_static("https"));
+        assert_eq!(
+            put(relayed).await.status(),
+            StatusCode::FORBIDDEN,
+            "{proxy_header}: a relayed request is remote even with the token"
+        );
+    }
+    let (_, body) = json_of(get_scene(&st, "k", LOCAL).await).await;
+    assert_eq!(body, json!({ "value": 1 }), "the value survived them all");
+
+    assert!(
+        put(headers("cli")).await.status().is_success(),
+        "the storage CLI and the host isolate, with the token"
     );
     let mut page = scene_in_player();
     page.insert(
@@ -636,12 +900,6 @@ async fn a_page_needs_the_token_to_write_and_a_local_process_does_not() {
     assert_eq!(
         get_scene(&st, "k", LOCAL).await.status(),
         StatusCode::NOT_FOUND
-    );
-    put_scene(&st, "k", r#"{"value":3}"#, "scene").await;
-    assert_eq!(
-        get_scene(&st, "k", LOCAL).await.status(),
-        StatusCode::OK,
-        "the host isolate (no browser headers, no token) still writes"
     );
 }
 
@@ -1032,7 +1290,8 @@ async fn a_service_target_forwards_signed_requests_and_relays_the_answer() {
             .contains("could not reach the storage service"),
         "{body}"
     );
-    let (status, body) = json_of(sp::export(State(st.clone())).await).await;
+    let (status, body) =
+        json_of(sp::export(State(st.clone()), ConnectInfo(LOCAL), headers("test")).await).await;
     assert_eq!(status, 409, "{body}");
 }
 
@@ -1079,7 +1338,7 @@ async fn snapshots_export_and_import_through_the_routes() {
     let tmp = Tmp::new("sto-snapshot");
     let st = st(&tmp);
     put_scene(&st, "w", r#"{"value":1}"#, "scene").await;
-    let resp = sp::export(State(st.clone())).await;
+    let resp = sp::export(State(st.clone()), ConnectInfo(LOCAL), headers("test")).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers()[header::CONTENT_DISPOSITION],
@@ -1190,7 +1449,7 @@ async fn upstream_html_reads_keep_the_route_capability_gate() {
         .unwrap()
         .set_target(&Target::Custom(base))
         .unwrap();
-    let mut browser = headers("test");
+    let mut browser = tokenless("test");
     browser.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
     let mut foreign = browser.clone();
     foreign.insert(
@@ -1221,6 +1480,23 @@ async fn upstream_html_reads_keep_the_route_capability_gate() {
     );
     browser.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
     browser.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+    assert_eq!(
+        sp::page(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            browser.clone(),
+            Query(sp::PageQuery::default())
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED,
+        "the headers of a navigation are not the browser that opened the edit link"
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    browser.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("{}={}", st.page_key_cookie(), st.page_key)).unwrap(),
+    );
     assert_eq!(
         sp::page(
             State(st),

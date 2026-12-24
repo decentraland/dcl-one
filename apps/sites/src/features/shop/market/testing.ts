@@ -115,7 +115,14 @@ export function fakeChain(opts: {
   nonces?: Map<string, number>;
   sender?: string;
   mined?: (block: number) => number;
+  /** The code at each address, lowercase; without it nobody answers what is at one. `elsewhere`: on the other chain. */
+  code?: Record<string, Hex>;
+  elsewhere?: Record<string, Hex>;
+  /** How many transactions an account has mined (`latest`) and sent (`pending`), read as they are when asked. */
+  counts?: { latest: number; pending: number };
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
+  /** The token's chain, when `code` is only that chain's. */
+  chainId?: ChainId;
 }): () => void {
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
@@ -131,6 +138,14 @@ export function fakeChain(opts: {
       if (result === STALL) return new Promise(() => {});
       return encodeFunctionResult({ abi: stub.abi, functionName: decoded.functionName, result } as never);
     }
+    if (method === "eth_getCode" && (opts.code || opts.elsewhere)) {
+      const asked = (params[0] as string).toLowerCase();
+      const here = opts.chainId === undefined || chainId === opts.chainId;
+      // A chain with no map of its own doesn't answer what is at an address.
+      const map = here ? opts.code : opts.elsewhere;
+      if (!map) throw new Error(`unsupported ${method}`);
+      return map[asked] ?? "0x";
+    }
     if (method === "eth_getTransactionReceipt") {
       const [hash] = params as [string];
       if (opts.stalled?.has(hash)) return new Promise(() => {});
@@ -143,6 +158,8 @@ export function fakeChain(opts: {
       return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
     }
     if (method === "eth_blockNumber") return "0x64";
+    const tag = (params as [string, string])[1];
+    if (method === "eth_getTransactionCount" && opts.counts && (tag === "latest" || tag === "pending")) return `0x${opts.counts[tag].toString(16)}`;
     if (method === "eth_getTransactionCount" && opts.mined) return `0x${opts.mined(Number((params as [string, string])[1])).toString(16)}`;
     throw new Error(`unsupported ${method}`);
   });

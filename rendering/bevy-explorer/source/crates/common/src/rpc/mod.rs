@@ -235,6 +235,10 @@ pub enum RpcCall {
         to: Vec3,
         stop_threshold: f32,
         timeout: Option<f32>,
+        /// Walk as though no scene `InputModifier` were set. Honoured only from the engine (the
+        /// console's `/walk_player_to --ignore-input-modifiers`); a scene's walk never sets it,
+        /// and one from a scene is walked with the modifier whatever it says.
+        ignore_input_modifiers: bool,
         response: RpcResultSender<bool>,
     },
     TeleportPlayer {

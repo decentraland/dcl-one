@@ -41,19 +41,34 @@ profile-images service; each full-profile avatar carries exactly the `face256` a
 does not use Lambdas' profile response cache, so a subsequent read sees changes in
 the local entity view.
 
-The Explore Registry gateway serves these reads from the backend named by
-`EXPLORER_REGISTRY_SOURCE_URL`:
+The Explore Registry gateway selects two independent base URLs at startup.
 
-| Method | Paths |
+| Base URL | Reads |
 | --- | --- |
-| POST | `/entities/active`, `/entities/versions` |
-| GET | `/entities/status`, `/entities/status/{id}` |
-| GET | `/worlds/{world_name}/manifest` (a world this node holds is answered locally) |
-| GET | `/denylist`, `/queues/status` |
+| `EXPLORER_REGISTRY_METADATA_SOURCE_URL` | `POST /entities/active`, `POST /entities/versions`, `GET /entities/status`, `GET /entities/status/{id}`, `GET /queues/status` and forwarded world layouts |
+| `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` | `GET /denylist` and `HEAD /denylist` |
 
-The variable is the only selector; `ABGEN_ADMIN_URL` does not enable the gateway,
+Each omitted setting inherits `EXPLORER_REGISTRY_SOURCE_URL`. Each explicit
+blank disables forwarding for that group alone. Each base must name the
+Registry root. The gateway appends `/denylist` and the other routes, and
+startup refuses a base that already ends in `/denylist`. This selection is
+independent of the Content reader's `DENYLIST_URLS` and the wallet policy.
+Under `island` and `journey`, `serve`, `index` and `profile-images` check
+explicit command-line settings against the same host rules as environment
+variables. This includes both Registry overrides and their shared fallback.
+
+Keep the shared setting during a rolling upgrade. After every replica supports
+the split, select the metadata backend independently and verify entity versions,
+signed status reads, queue status and world layouts. Keep the moderation source
+unless the node owns the entire published list. An empty moderation source
+publishes local rows alone and can lift external denials for downstream readers.
+When metadata forwarding is enabled and moderation has no source, startup
+logs a warning naming the empty setting. A fully local Registry stays quiet.
+Restore the original selectors before rolling back the binary.
+
+`ABGEN_ADMIN_URL` does not enable the gateway
 because an abgen build without native Registry state answers these routes
-differently. The source is an `http(s)` base URL without credentials, query or
+differently. Each effective source is an `http(s)` base URL without credentials, query or
 fragment, and startup refuses any other value, naming the variable.
 
 - A loopback host (`127.0.0.0/8`, `::1`, `localhost`, the `ABGEN_ADMIN_URL` rule)
@@ -102,10 +117,31 @@ with an overflow detected by reading at most 100,001. Database failures are cach
 for the same five seconds and return 500; expired successful data is not served
 on a failed refresh. Operator changes become visible after expiry on the next
 read, and restart rebuilds the cache. No table, index or pool is added. The cache
-bounds table reads; merging and JSON serialization still run per request.
+bounds table reads.
 
-The source is fetched and validated on every request, independently of that
-cache. A non-200 source answer preserves its status and body; malformed JSON or
+With a source configured, each poll starts a fresh GET unless it joins an
+identical anonymous poll that started within the last second on this replica
+and is still pending. The joining caller receives the first poll's source
+data, even if the gateway is already validating the response, reading local
+rows or merging the lists. A later poll starts its own GET, which replaces
+the pending one for the polls after it. A stalled source therefore holds
+only the polls of its first second, for up to 2 seconds of slot wait and
+30 seconds of fetch plus local work. Overlapping reads can finish out of
+order, as independent polls can. Under continuous polling a source that
+stalls until its timeout can hold about 30 reads of one key. Moderation reads
+hold at most 32 of the 64 backend requests the gateway allows at once, so a
+stalled moderation source leaves the rest to metadata reads.
+
+The router distinguishes the two paths, GET and HEAD, and three Accept choices
+(absent, application/json and */*). These twelve keys bound the number of
+weak references. Requests with a query, body, content type, credentials,
+identity headers, cookies or other Accept choices run independently. The
+router applies CORS and HEAD handling to each response separately.
+
+Each waiter can drive the shared request. The last cancellation drops it.
+A completed response cannot satisfy a later poll, even when an earlier
+waiter has yet to consume it. A non-200 source answer preserves its status
+and body. Malformed JSON or
 a 200 body that is not an array returns 502, and a refused source configuration
 returns 503. The gateway never serves just the local half after a source failure:
 a content server polling the list keeps its last good copy on an error, and would
@@ -131,8 +167,8 @@ POST/DELETE, `/queues/retry|pause|resume`, `/registry`, `/flush-cache`) are not
 routed: the abgen admin bearer stays on the host and those operations remain with
 the ops console, behind its sign-in, write switch and audit log.
 
-Source responses are uncached, so every configured-source read, including each
-explorer boot read, is a backend call. At most 64 backend requests run at once, bounding buffered
+Each forwarded metadata read makes a backend call. Only identical anonymous
+moderation polls can share a pending read. Up to 64 backend requests run at once, bounding buffered
 responses at 512 MiB; a read waits up to 2 seconds for a free slot and is then
 refused with 503 and `Retry-After: 1`. A request times out after 30 seconds, does
 not follow redirects and buffers at most 8 MiB; a failed request or a larger

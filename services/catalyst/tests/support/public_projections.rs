@@ -137,6 +137,8 @@ impl Projection {
             denylist: String::new(),
             feature_flags: String::new(),
             registry: String::new(),
+            registry_metadata: None,
+            registry_denylist: None,
             ab_cdn: String::new(),
             satellite_maps: String::new(),
         };

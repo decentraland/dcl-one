@@ -2,10 +2,11 @@
 //! the name authority (the upstream's 12-hourly update-owner job), so the
 //! listings, wallet stats and limits that read the column follow a NAME
 //! transfer. Admission never trusts the column while an authority is
-//! configured; this keeps the copy current and re-decides the previous
-//! holder's place in the world's live rooms. Only worlds with a local scene
-//! are asked about, in batches and outside the admission memos. A name the
-//! authority cannot answer for, or says nobody holds, keeps its stored owner.
+//! configured; this keeps the copy current, drops the grants the previous
+//! holder issued and re-decides that holder's place in the world's live
+//! rooms. Only worlds with a local scene are asked about, in batches and
+//! outside the admission memos. A name the authority cannot answer for, or
+//! says nobody holds, keeps its stored owner.
 
 use crate::comms::world_identity::WorldName;
 use crate::shared::identity::Address;
@@ -14,9 +15,33 @@ use super::CoreState;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileReport {
-    pub checked: usize,
     pub updated: usize,
+    pub ens: Lookups,
+    pub dcl: Lookups,
+}
+
+/// The worlds asked about at one name authority.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Lookups {
+    pub checked: usize,
     pub unresolved: usize,
+}
+
+impl ReconcileReport {
+    /// A few unanswered names are normal. When most of an authority's go unanswered it is down.
+    pub(super) fn check_outcome(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            [self.ens, self.dcl]
+                .iter()
+                .all(|names| names.unresolved * 2 <= names.checked),
+            "world owners unresolved for {} of {} ENS and {} of {} DCL NAME worlds",
+            self.ens.unresolved,
+            self.ens.checked,
+            self.dcl.unresolved,
+            self.dcl.checked
+        );
+        Ok(())
+    }
 }
 
 use crate::policy::ReconciledHolder;
@@ -42,6 +67,50 @@ impl Drop for Batch<'_> {
 }
 
 pub(super) type Candidate = (WorldName, Option<Address>);
+
+/// The names of a page whose holder could not be read, for one log line per authority: one that
+/// is down fails every name. Logged when dropped, so a pass that stops early logs them too.
+pub(super) struct Unresolved {
+    pass: &'static str,
+    ens: Failures,
+    dcl: Failures,
+}
+
+#[derive(Default)]
+struct Failures {
+    names: usize,
+    first: Option<(String, String)>,
+}
+
+impl Unresolved {
+    pub(super) fn of(pass: &'static str) -> Self {
+        Self {
+            pass,
+            ens: Failures::default(),
+            dcl: Failures::default(),
+        }
+    }
+
+    pub(super) fn add(&mut self, world: &WorldName, error: String) {
+        let failures = if world.is_ens_world() {
+            &mut self.ens
+        } else {
+            &mut self.dcl
+        };
+        failures.names += 1;
+        (failures.first).get_or_insert_with(|| (world.key().to_owned(), error));
+    }
+}
+
+impl Drop for Unresolved {
+    fn drop(&mut self) {
+        for (authority, failures) in [("ens", &self.ens), ("dcl", &self.dcl)] {
+            if let Some((world, error)) = &failures.first {
+                tracing::warn!(pass = self.pass, authority, unresolved = failures.names, %world, %error, "world owners unresolved; stored owners used");
+            }
+        }
+    }
+}
 
 pub(super) async fn resolve(
     state: &CoreState,
@@ -163,17 +232,23 @@ async fn reconcile_page(
     report: &mut ReconcileReport,
 ) -> Result<(), sqlx::Error> {
     let mut holders = resolve(state, &worlds).await;
+    let mut unresolved = Unresolved::of("owner reconcile");
     for (world, stored) in worlds {
         let Some(holder) = holders.remove(world.key()) else {
             continue;
         };
-        report.checked += 1;
+        let names = if world.is_ens_world() {
+            &mut report.ens
+        } else {
+            &mut report.dcl
+        };
+        names.checked += 1;
         let holder = match holder {
             Ok(Some(holder)) => holder,
             Ok(None) => continue,
             Err(error) => {
-                tracing::warn!(%world, %error, "world owner unresolved; stored owner kept");
-                report.unresolved += 1;
+                unresolved.add(&world, error);
+                names.unresolved += 1;
                 continue;
             }
         };
@@ -193,6 +268,9 @@ async fn reconcile_page(
         .await?
         .rows_affected();
         if changed > 0 {
+            if stored.is_some() {
+                super::store::drop_previous_owner_grants(&mut tx, &world).await?;
+            }
             crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
         }
         tx.commit().await?;
@@ -207,4 +285,77 @@ async fn reconcile_page(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+    use std::sync::{Arc, Mutex};
+    use tracing::span;
+
+    /// The fields of each event, as one line.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Lines {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = String::new();
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    write!(line, "{field}={value:?} ").unwrap();
+                },
+            );
+            self.0.lock().unwrap().push(line);
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    /// One authority's error does not hide the other's, and a pass that stops early logs both.
+    #[test]
+    fn each_failing_authority_is_logged_also_when_the_pass_stops() {
+        let world = |name: &str| WorldName::parse(name).unwrap();
+        let lines = Lines::default();
+        tracing::subscriber::with_default(lines.clone(), || {
+            let stopped: Result<(), &str> = (|| {
+                let mut unresolved = Unresolved::of("quota");
+                unresolved.add(&world("one.eth"), "ens is down".into());
+                unresolved.add(&world("two.eth"), "ens is still down".into());
+                unresolved.add(&world("three.dcl.eth"), "the index is behind".into());
+                Err("the database went away")?;
+                Ok(())
+            })();
+            assert!(stopped.is_err());
+            drop(Unresolved::of("nothing failed"));
+        });
+        let lines = lines.0.lock().unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, fields) in lines.iter().zip([
+            [
+                "authority=\"ens\"",
+                "unresolved=2",
+                "world=one.eth",
+                "error=ens is down",
+            ],
+            [
+                "authority=\"dcl\"",
+                "unresolved=1",
+                "world=three.dcl.eth",
+                "error=the index is behind",
+            ],
+        ]) {
+            for field in fields {
+                assert!(line.contains(field), "{field} in {line}");
+            }
+        }
+    }
 }

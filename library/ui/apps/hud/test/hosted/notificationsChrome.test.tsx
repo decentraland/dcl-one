@@ -4,6 +4,7 @@ import { resetPopups } from '../../design'
 import type { PhotoModeSnapshot } from '@explorer-core/engine/protocol'
 import { enterAsGuest, type Harness } from '../harness'
 import { forgetSession, renderHud } from '../hudApp'
+import { queueNotificationToasts, clearNotificationToasts } from '../../features/notifications/NotificationToast'
 
 // the desktop client: the HUD takes the bridge's driver and boots no engine of its own
 vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<object>()), isNativeHud: () => true }))
@@ -36,7 +37,10 @@ const lastUiFocus = (h: Harness): boolean | undefined => {
 const closeButton = (): HTMLElement | null => screen.queryByRole('button', { name: 'Close notifications' })
 
 afterEach(() => {
-  act(() => resetPopups())
+  act(() => {
+    resetPopups()
+    clearNotificationToasts()
+  })
   forgetSession()
 })
 
@@ -89,6 +93,35 @@ describe('notifications with the HUD chrome', () => {
     act(() => h.session().notifications.toggle())
     expect(h.session().notifications.open).toBe(false)
     expect(closeButton()).toBeNull()
+  })
+
+  it("an event's toast travels nowhere over photo mode or the scene editor, and travels once they are left", async () => {
+    const h = renderHud()
+    await enterAsGuest(h)
+    const link = 'https://x.example/jump/events?id=e&position=7%2C8'
+    const clickToast = (id: string): void => {
+      act(() => queueNotificationToasts([{ id, type: 'events_started', timestamp: new Date().toISOString(), read: false, metadata: { title: `Party ${id}`, link } }]))
+      act(() => screen.getByRole('button', { name: new RegExp(`^Party ${id}`) }).click())
+    }
+    const travels = (): number => h.driver.sent.filter((m) => m.kind === 'teleport' || m.kind === 'changeRealm').length
+    const before = travels()
+
+    h.driver.emit({ kind: 'photoMode', state: photoModeOn })
+    await waitFor(() => expect(h.session().photoMode.active).toBe(true))
+    clickToast('photo')
+    expect(travels()).toBe(before)
+
+    h.driver.emit({ kind: 'photoMode', state: { ...photoModeOn, active: false } })
+    await waitFor(() => expect(h.session().photoMode.active).toBe(false))
+    act(() => h.session().editor.setMode('edit'))
+    await waitFor(() => expect(h.session().editor.mode).toBe('edit'))
+    clickToast('editor')
+    expect(travels()).toBe(before)
+
+    act(() => h.session().editor.setMode('off'))
+    await waitFor(() => expect(h.session().editor.mode).toBe('off'))
+    clickToast('world')
+    expect(travels()).toBe(before + 1)
   })
 
   it('stay open under the lobby with the HUD hidden, and close when the lobby leaves for the world', async () => {
