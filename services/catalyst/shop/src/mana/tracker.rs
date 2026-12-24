@@ -586,7 +586,7 @@ pub async fn step(
         .await?;
         return Ok("unknown-chain");
     };
-    let (reader, why) = match state.reader(chain_id).await {
+    let (reader, why) = match state.reader(chain_id, None).await {
         Ok(Some(reader)) => (Some(reader), String::new()),
         Ok(None) => (None, "no JSON-RPC endpoint for the chain".to_string()),
         Err(refusal) => (None, refusal.to_string()),
