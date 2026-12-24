@@ -1005,6 +1005,36 @@ describe('refreshing a collection', () => {
     await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], failed: 'no-access' }))
   })
 
+  it('ends a collection only on refusals at least an interval apart', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(401))
+    s.builder.nudgeBuilderCollection(C1)
+    s.builder.nudgeBuilderCollection(C1)
+    await vi.waitFor(() => expect(http.signedBody.mock.calls.length).toBeGreaterThanOrEqual(3))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(registered.some((r) => r.failed != null)).toBe(false)
+    await s.poll()
+    await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], failed: 'no-access' }))
+  })
+
+  it('runs the next refresh as a nudge whose own listing failed', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(503), listing(wearable(ITEM_A, 'Hat')))
+    s.builder.nudgeBuilderCollection(C1)
+    await vi.waitFor(() => expect(http.signedBody.mock.calls.length).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await s.poll()
+    await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ reread: [ITEM_A] }))
+  })
+
+  it('keeps polling after the device clock is set back', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    const calls = http.signedBody.mock.calls.length
+    now -= 3_600_000
+    for (const system of s.page.systems) system(0)
+    await vi.waitFor(() => expect(http.signedBody.mock.calls.length).toBe(calls + 1))
+  })
+
   it('keeps the not-updating notice up when an unreachable collection then fails', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(err(503))

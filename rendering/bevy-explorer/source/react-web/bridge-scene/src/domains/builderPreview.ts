@@ -89,9 +89,9 @@ type Watch = {
   backoffMs: number
   /** A nudge that came during a 429 backoff: the refresh after it runs as that nudge. */
   nudged: boolean
-  /** Refusals in a row: a 401 can also come from a clock step or a node outage, so the first one
-   *  is listed again before the preview ends. */
-  refusals: number
+  /** When the first of a run of refusals came: a 401 can also come from a clock step or a node
+   *  outage, so the preview ends only on another one at least an interval later. */
+  refusedAt: number | null
   /** This collection's listing deadline. */
   deadlineMs: number
   /** Items whose listing names a file the engine was not handed yet, by the listing seen: a poll
@@ -362,7 +362,7 @@ function newWatch(now: number, c: Loaded): Watch {
     unreachable: false,
     backoffMs: 0,
     nudged: false,
-    refusals: 0,
+    refusedAt: null,
     deadlineMs: refreshTiming.listingTimeoutMs,
     held: new Map(),
     unconfirmed: new Map(),
@@ -370,6 +370,11 @@ function newWatch(now: number, c: Loaded): Watch {
   }
   watch.next = now + intervalOf(watch, c)
   return watch
+}
+
+/** Whether `watch` may list now; a `next` further off than its interval means the clock was set back. */
+function mayList(watch: Watch, now: number): boolean {
+  return now >= watch.next || watch.next - now > intervalOf(watch, loaded.find((c) => watches.get(c.id) === watch))
 }
 
 function intervalOf(watch: Watch, c: Loaded | undefined): number {
@@ -385,7 +390,7 @@ export function pollBuilderCollections(): void {
   const now = Date.now()
   const due = loaded.find((c) => {
     const watch = watches.get(c.id)
-    return watch != null && !watch.running && now >= watch.next
+    return watch != null && !watch.running && mayList(watch, now)
   })
   if (due != null) void refresh(due.id, watches.get(due.id)?.nudged === true ? 'nudge' : 'poll')
 }
@@ -395,7 +400,7 @@ export function nudgeBuilderCollection(id: string): void {
   const watch = watches.get(id)
   if (!settled || getPlayer()?.userId == null || watch == null) return
   // a builder that asked to slow down is asked again only when the backoff runs out
-  if (watch.backoffMs === 0 || Date.now() >= watch.next) void refresh(id, 'nudge')
+  if (watch.backoffMs === 0 || mayList(watch, Date.now())) void refresh(id, 'nudge')
   else watch.nudged = true
 }
 
@@ -412,7 +417,6 @@ async function refresh(id: string, why: 'poll' | 'nudge'): Promise<void> {
     return
   }
   watch.running = true
-  if (why === 'nudge') watch.nudged = false
   const started = generation
   const run = queue.then(async () => await refreshOnce(id, why, watch, started, true))
   queue = run.catch(() => {})
@@ -446,22 +450,26 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
     const answer = await Promise.race([listItems(builder, id), waitMs(watch.deadlineMs).then((): typeof TIMED_OUT => TIMED_OUT)])
     if (answer === TIMED_OUT) {
       if (started !== generation) return
+      if (why === 'nudge') watch.nudged = true
       // a builder that always answers late is given longer, so its answers apply again
       watch.deadlineMs = Math.min(refreshTiming.maxListingTimeoutMs, watch.deadlineMs * 2)
       return missed(watch)
     }
     listed = answer
-    watch.refusals = 0
+    watch.refusedAt = null
+    if (why === 'nudge') watch.nudged = false
   } catch (e) {
     if (started !== generation) return
     const status = statusOf(e)
     const reason = listingFailure(status, e instanceof HttpError ? e.body : '')
     if (reason !== 'unavailable') {
-      watch.refusals += 1
-      if (watch.refusals >= 2) return await lose(id, reason)
+      const now = Date.now()
+      if (watch.refusedAt == null) watch.refusedAt = now
+      else if (now - watch.refusedAt >= intervalOf(watch, loaded.find((c) => c.id === id))) return await lose(id, reason)
       return
     }
-    watch.refusals = 0
+    watch.refusedAt = null
+    if (why === 'nudge') watch.nudged = true
     // the builder answered: slower, but not unreachable
     if (status === 429) {
       const base = intervalOf(watch, loaded.find((c) => c.id === id))
@@ -581,7 +589,7 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
  *  collection is unreachable. */
 function reached(watch: Watch): void {
   watch.failures = 0
-  watch.refusals = 0
+  watch.refusedAt = null
   watch.backoffMs = 0
   if (!watch.unreachable) return
   watch.unreachable = false

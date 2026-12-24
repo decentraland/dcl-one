@@ -31,12 +31,19 @@ let latestClose = 0
 let committedClose = 0
 let latestSubmission = 0
 let draftAccount: (() => boolean) | undefined
+// The equip last sent to the engine and its account: the player keeps showing the look before it for
+// a few ticks after setAvatar resolves, and a removal read from that would be undone. Kept until the
+// player shows it, for at most SENT_HOLD_MS, so an equip another path sends is not hidden for long.
+let sent: { account: string; look: Equip; at: number } | null = null
+const SENT_HOLD_MS = 5_000
+type Equip = Pick<AvatarLook, 'wearables' | 'emotes' | 'forceRender'>
 function clearAccountLook(): void {
   draft = null
   deployed = null
   standIn = null
   submitted.clear()
   takenOff.length = 0
+  sent = null
   draftAccount = undefined
 }
 identity.onChange(clearAccountLook)
@@ -48,7 +55,7 @@ function checkDraftAccount(): void {
 function playerLook(): AvatarLook | null {
   const p = getPlayer()
   if (p == null) return null
-  return {
+  const live: AvatarLook = {
     bodyShape: p.avatar?.bodyShapeUrn ?? '',
     eyes: p.avatar?.eyesColor ?? null,
     hair: p.avatar?.hairColor ?? null,
@@ -56,6 +63,29 @@ function playerLook(): AvatarLook | null {
     wearables: (p.wearables ?? []).map(String),
     emotes: (p.emotes ?? []).map(String),
     forceRender: (p.forceRender ?? []).map(String)
+  }
+  if (sent != null && (sent.account !== p.userId || sameEquip(live, sent.look) || Date.now() - sent.at > SENT_HOLD_MS)) sent = null
+  return sent == null ? live : { ...live, ...sent.look }
+}
+
+// the profile stores base emotes by short name, so items compare by their last urn segment
+const itemKey = (urn: string): string => (urn.split(':').pop() ?? '').toLowerCase()
+function sameEquip(a: Equip, b: Equip): boolean {
+  const sorted = (urns: string[]): string => JSON.stringify(urns.map(itemKey).sort())
+  return sorted(a.wearables) === sorted(b.wearables) && sorted(a.forceRender) === sorted(b.forceRender) &&
+    JSON.stringify(a.emotes.map(itemKey)) === JSON.stringify(b.emotes.map(itemKey))
+}
+
+async function sendEquip(look: Equip, data: Parameters<typeof BevyApi.setAvatar>[0]): Promise<void> {
+  const account = getPlayer()?.userId
+  const before = sent
+  if (account != null) sent = { account, look, at: Date.now() }
+  try {
+    await BevyApi.setAvatar(data)
+    if (sent?.look === look) sent.at = Date.now()
+  } catch (e) {
+    if (sent?.look === look) sent = before
+    throw e
   }
 }
 
@@ -119,6 +149,8 @@ async function takeOff(urns: string[]): Promise<void> {
   const timedOut = waitMs(LOOKUP_TIMEOUT_MS).then(() => from.forceRender)
   const worn = await Promise.race([forceRenderStillWorn(from.forceRender, from.wearables.filter(kept)), timedOut]).catch(() => from.forceRender)
   if (getPlayer()?.userId !== account) return
+  // a close that started during the lookup may deploy a look read before it
+  takenOff.push(urns)
   const unforced = from.forceRender.filter((c) => !worn.includes(c))
   // applied to the looks as they are now: an equip may have come during the lookup
   const strip = (look: AvatarLook): Pick<AvatarLook, 'wearables' | 'emotes' | 'forceRender'> => ({
@@ -133,8 +165,8 @@ async function takeOff(urns: string[]): Promise<void> {
   }
   const player = playerLook()
   if (!wears(player)) return
-  const { wearables, emotes, forceRender } = strip(player)
-  await BevyApi.setAvatar({ equip: { wearableUrns: wearables, emoteUrns: emotes, forceRender } })
+  const look = strip(player)
+  await sendEquip(look, { equip: { wearableUrns: look.wearables, emoteUrns: look.emotes, forceRender: look.forceRender } })
 }
 
 /** Whether the look has unsaved edits. */
@@ -201,7 +233,7 @@ export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>)
       if (patch.base || patch.equip) {
         latestSubmission = close
         submitted.set(close, look)
-        await BevyApi.setAvatar(patch)
+        await sendEquip({ wearables: look.wearables, emotes: look.emotes, forceRender: look.forceRender }, patch)
         if (!isCurrent() || close < committedClose) return
         committedClose = close
         deployed = look

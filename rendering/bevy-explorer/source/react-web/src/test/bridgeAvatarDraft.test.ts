@@ -508,6 +508,36 @@ describe('taking drafts off the look', () => {
     expect(draft.hasDraft()).toBe(false)
   })
 
+  it('keeps a removal while the player still shows the look before it', async () => {
+    player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat', 'urn:cap'] }
+    setAvatar.mockResolvedValue(1)
+    const { draft } = await bridge()
+    await draft.unequip(['urn:hat'])
+    expect(draft.currentLook()?.wearables).toEqual(['urn:shirt', 'urn:cap'])
+    await draft.unequip(['urn:cap'])
+    expect(setAvatar.mock.calls.at(-1)?.[0]).toEqual({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: [] } })
+  })
+
+  it('takes a draft off a close that started during the removal\'s lookup', async () => {
+    player = { ...account('0xabc'), forceRender: ['upper_body'] as never[] }
+    const lookup = deferred<Map<string, unknown>>()
+    resolveDefs.mockReturnValueOnce(lookup.promise)
+    const deploy = deferred()
+    setAvatar.mockReturnValueOnce(deploy.promise).mockResolvedValue(2)
+    const { draft, request } = await bridge()
+    draft.editLook({ wearables: ['urn:shirt', 'urn:hat'] })
+    const taking = draft.unequip(['urn:hat'])
+    await vi.waitFor(() => expect(resolveDefs).toHaveBeenCalledTimes(1))
+    const close = request({ kind: 'commitAvatar' })
+    await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(1))
+    lookup.resolve(new Map([['urn:shirt', { data: { category: 'upper_body' } }]]))
+    await taking
+    deploy.resolve(1)
+    await close
+    await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(2))
+    expect(setAvatar.mock.calls[1][0].equip?.wearableUrns).toEqual(['urn:shirt'])
+  })
+
   it('takes a draft off again when a close in progress deployed it', async () => {
     player = account('0xabc')
     const deploy = deferred()
@@ -518,10 +548,9 @@ describe('taking drafts off the look', () => {
     const close = request({ kind: 'commitAvatar' })
     await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(1))
     await draft.unequip(['urn:hat'])
-    expect(setAvatar).toHaveBeenCalledTimes(1)
-    player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat'] }
     deploy.resolve(1)
     await close
+    player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat'] }
     await vi.waitFor(() => expect(setAvatar).toHaveBeenCalledTimes(2))
     expect(setAvatar.mock.calls[1][0]).toEqual({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: [] } })
   })

@@ -94,7 +94,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   from any other builder a 404 means the collection is not found.
 - **Draft changes are applied while the session runs.** The bridge lists each loaded collection
   again every 10 seconds (30 above 100 items; a 429 doubles that, up to 60, and holds back a nudge
-  until it runs out, then lists as that nudge), on the wall clock, so the first frame of a tab shown again lists at once.
+  until it runs out, then lists as that nudge, as it does after a nudge whose own listing failed), on
+  the wall clock, so the first frame of a tab shown again lists at once, and a clock set back lists
+  at once too.
   Refreshes run one at a time across collections. When /create refetches a collection's items
   after a write it posts the collection id on the `dcl-builder-preview` `BroadcastChannel`; the
   `/play` shell, a top-level page of the same origin, relays it to the app, which asks the bridge
@@ -117,10 +119,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   and off the player, so Revert or a save in progress does not put them back. A deleted item, or one the engine no
   longer keeps, is unregistered, unless another collection holds it, then taken off the look. A
   refresh that drops an item first lists the other collections, so an item moved between two
-  previewed collections stays registered and worn. A listing answered 401, 403 or 404 twice in a
-  row is handed to the engine as the collection's failure, and no access and not found take the
-  drafts out; a single one is listed again on the next refresh, since a clock step or a node
-  outage also answers 401. A listing that has not answered within 10 seconds counts as a failed
+  previewed collections stays registered and worn. A listing answered 401, 403 or 404 again at least
+  one refresh interval after a first such answer, with no other answer between them, is handed to the
+  engine as the collection's failure, and no access and not found take the drafts out; a clock step
+  or a node outage also answers 401, so a single one is listed again. A listing that has not answered within 10 seconds counts as a failed
   one, and that collection's deadline then doubles, up to 60 seconds, so a slow builder's answers
   still apply. A listing outage keeps refreshing; a collection the engine fails as unavailable keeps its drafts
   and is no longer refreshed in that session. Each applied change shows a 5-second HUD toast
