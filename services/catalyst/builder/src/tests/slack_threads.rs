@@ -210,6 +210,15 @@ async fn a_reply_whose_root_is_gone_starts_a_new_thread() {
     node.state.notices.settled().await;
     let first = threads(&node.pool, id).await;
     assert_eq!(first.len(), 1);
+    sqlx::query(
+        "INSERT INTO builder.collection_slack_threads (id, collection_id, channel_id, ts, reactions, created_at) \
+         SELECT gen_random_uuid(), collection_id, channel_id, '1767000000.000001', '{white_check_mark}', \
+           created_at - interval '1 day' FROM builder.collection_slack_threads WHERE collection_id = $1",
+    )
+    .bind(id)
+    .execute(&node.pool)
+    .await
+    .unwrap();
 
     *node.slack.refuse_replies.lock().unwrap() = Some("thread_not_found");
     let (_, claimed) = claim(&node).await;
@@ -220,8 +229,13 @@ async fn a_reply_whose_root_is_gone_starts_a_new_thread() {
     node.state.notices.settled().await;
 
     let now = threads(&node.pool, id).await;
-    assert_eq!(now.len(), 1, "the gone thread's row is dropped: {now:?}");
+    assert_eq!(
+        now.len(),
+        1,
+        "the gone thread's row and the previous review's are dropped: {now:?}"
+    );
     assert_ne!(now[0].1, first[0].1);
+    assert_ne!(now[0].1, "1767000000.000001");
     let posts = node.slack.calls("chat.postMessage");
     let root = posts
         .iter()
@@ -240,6 +254,39 @@ async fn a_reply_whose_root_is_gone_starts_a_new_thread() {
         last["thread_ts"],
         json!(now[0].1),
         "the report goes to the new thread"
+    );
+}
+
+#[tokio::test]
+async fn a_request_superseded_at_its_claim_returns_the_collection_to_the_curators() {
+    let Some(node) = node().await else {
+        return;
+    };
+    review_flow(&node).await;
+    let (id, items) = published(&node, "Superseded", 1).await;
+    copy_lists(&node.pool, id).await;
+    node.state.notices.sync(&node.state.guarded, id);
+    node.state.notices.settled().await;
+    assert_eq!(
+        threads(&node.pool, id).await[0].2,
+        ["hourglass_flowing_sand"]
+    );
+
+    sqlx::query("UPDATE builder.items SET sent_files = '{}' WHERE id = $1")
+        .bind(items[0])
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        claim(&node).await.0,
+        204,
+        "its only item has unsent changes"
+    );
+    node.state.notices.settled().await;
+    assert_eq!(
+        threads(&node.pool, id).await[0].2,
+        ["review-pls"],
+        "nothing reviews the collection any more, so it waits for a curator"
     );
 }
 

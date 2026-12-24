@@ -11,8 +11,9 @@
 //! reactions are set to the review's state ([`reactions`]) as it stands then
 //! and diffed against the ones the bot set before, which the row keeps and
 //! replicas store under a compare-and-set. The root shows
-//! `review-pls` exactly while the committee's queue lists the collection to
-//! review, so the two never disagree.
+//! `review-pls` when the committee's queue listed the collection to review
+//! at the last notice, report or sync; a change of the chain copy alone
+//! triggers none.
 //!
 //! Every root is posted under a claim, a row with no `ts` that a partial
 //! unique index keeps to one per collection, so replicas never open two
@@ -82,6 +83,7 @@ type CollectionRow = (
     Option<Vec<String>>,
     Option<String>,
     Option<NaiveDateTime>,
+    bool,
     Option<NaiveDateTime>,
 );
 
@@ -102,6 +104,8 @@ pub(crate) struct ReviewState<'a> {
     /// ([`crate::collections::listing::to_review`]).
     pub awaiting: bool,
     pub started_at: Option<NaiveDateTime>,
+    /// The newest start's request is not settled.
+    pub running: bool,
     /// The newest start's verdict: its event type and payload.
     pub verdict: Option<(String, Map<String, Value>)>,
     pub approved_at: Option<NaiveDateTime>,
@@ -157,7 +161,8 @@ fn automated(state: &ReviewState<'_>) -> Option<&'static str> {
         return None;
     }
     let Some((kind, payload)) = &state.verdict else {
-        return Some(AUTOMATED_RUNNING);
+        // A request settled with no verdict was superseded: nothing reviews it.
+        return state.running.then_some(AUTOMATED_RUNNING);
     };
     Some(match kind.as_str() {
         "review.automated_passed" if warned(payload) => AUTOMATED_WARNINGS,
@@ -260,7 +265,7 @@ impl Bot {
         let flow = crate::review::enabled_with(&mut conn, self.validator)
             .await
             .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
-        // The condition is NULL while the catalogue holds no row of the collection yet.
+        // The condition is NULL for a collection with no curation that the chain already approved or reviewed.
         let awaiting = sqlx::query_scalar::<_, Option<bool>>(sqlx::AssertSqlSafe(
             crate::collections::listing::to_review(flow),
         ))
@@ -278,6 +283,8 @@ impl Bot {
                   WHERE i.collection_id = c.id AND c.third_party_id IS NOT NULL \
                   ORDER BY ic.item_id, ic.created_at DESC) n), \
                s.payload->>'validationId', s.created_at, \
+               EXISTS (SELECT 1 FROM builder.validation_requests r WHERE r.collection_id = c.id \
+                 AND r.id::text = s.payload->>'validationId' AND r.settled_at IS NULL), \
                (SELECT max(a.created_at) FROM builder.collection_events a \
                   WHERE a.collection_id = c.id AND a.type = 'review.approved') \
              FROM builder.collections c \
@@ -301,6 +308,7 @@ impl Bot {
             item_statuses,
             validation,
             started_at,
+            running,
             approved_at,
         )) = row
         else {
@@ -332,6 +340,7 @@ impl Bot {
                 assigned: assignee.is_some(),
                 by_validator: !third_party && reviewed_by.as_deref() == Some(VALIDATOR),
                 started_at,
+                running,
                 verdict,
                 approved_at,
             },
@@ -496,7 +505,8 @@ impl Bot {
         }
     }
 
-    /// The next notice starts a new thread.
+    /// Forgets the thread and the collection's older ones, so the next
+    /// notice starts a new thread instead of joining a previous review's.
     async fn drop_thread(
         &self,
         collection: &Collection,
@@ -504,10 +514,14 @@ impl Bot {
         error: &str,
     ) -> sqlx::Result<()> {
         tracing::info!(collection = %collection.id, ts = %thread.ts, %error, "a curation thread's root is gone: dropping it");
-        sqlx::query("DELETE FROM builder.collection_slack_threads WHERE id = $1")
-            .bind(thread.id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "DELETE FROM builder.collection_slack_threads t USING builder.collection_slack_threads gone \
+             WHERE gone.id = $1 AND t.collection_id = gone.collection_id AND t.ts IS NOT NULL \
+               AND (t.created_at, t.id) <= (gone.created_at, gone.id)",
+        )
+        .bind(thread.id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -566,7 +580,7 @@ impl Bot {
     /// Replicas sync the same root at once, and a caller may have waited on
     /// a claim or on uploads: each round reads the state and the stored
     /// reactions again, stores under a compare-and-set, and a round that
-    /// changed anything is followed by another. A round whose store lost
+    /// changed anything, on the row or on Slack, is followed by another. A round whose store lost
     /// hands what it did on Slack to the next one ([`on_slack`]).
     pub(crate) async fn sync_thread(
         &self,
@@ -589,6 +603,7 @@ impl Bot {
             };
             let current = on_slack(&stored, unstored.as_ref());
             let mut removed = Vec::new();
+            let mut added = false;
             let wanted = reactions(&state.borrowed());
             let mut kept: Vec<String> = current
                 .iter()
@@ -627,7 +642,10 @@ impl Bot {
                     )
                     .await
                 {
-                    Ok(_) => kept.push((*name).to_string()),
+                    Ok(_) => {
+                        added = true;
+                        kept.push((*name).to_string());
+                    }
                     Err(error) if missing_message(&error) => {
                         return self.drop_thread(collection, &thread, &error).await;
                     }
@@ -636,7 +654,8 @@ impl Bot {
             }
             let changed =
                 kept.len() != stored.len() || kept.iter().any(|name| !stored.contains(name));
-            if !changed {
+            // A round that only touched Slack still stores, so the compare-and-set tells it of another replica's write.
+            if !changed && removed.is_empty() && !added {
                 return Ok(());
             }
             let won = sqlx::query(
@@ -687,6 +706,7 @@ pub(crate) struct OwnedState {
     assigned: bool,
     by_validator: bool,
     started_at: Option<NaiveDateTime>,
+    running: bool,
     verdict: Option<(String, Map<String, Value>)>,
     approved_at: Option<NaiveDateTime>,
 }
@@ -701,6 +721,7 @@ impl OwnedState {
             }),
             awaiting: self.awaiting,
             started_at: self.started_at,
+            running: self.running,
             verdict: self.verdict.clone(),
             approved_at: self.approved_at,
         }
@@ -745,10 +766,21 @@ mod tests {
             reactions(&ReviewState {
                 curation: curation("pending"),
                 started_at: at(1),
+                running: true,
                 ..Default::default()
             }),
             [AUTOMATED_RUNNING],
             "a running review is not in the curators' queue yet"
+        );
+        assert_eq!(
+            reactions(&ReviewState {
+                curation: curation("pending"),
+                awaiting: true,
+                started_at: at(1),
+                ..Default::default()
+            }),
+            [AWAITING_CURATOR],
+            "a request settled with no verdict is not running"
         );
         assert_eq!(
             reactions(&ReviewState {
@@ -844,6 +876,7 @@ mod tests {
             curation: curation("pending"),
             awaiting: true,
             started_at: at(1),
+            running: false,
             verdict: verdict("review.automated_passed", json!({})),
             approved_at: at(2),
         };

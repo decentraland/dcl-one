@@ -36,12 +36,15 @@ pub struct Claimed {
 type ClaimableRow = (Uuid, Uuid, Vec<Uuid>, Option<String>);
 
 /// Claims the oldest claimable request on the caller's transaction, which
-/// the caller commits; `None` when there is none.
+/// the caller commits; `None` when there is none. Beside it, the collections
+/// whose request it settled `superseded` on the way, for the caller to sync
+/// their review threads after the commit.
 pub async fn claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &State,
-) -> Result<Option<Claimed>, ApiError> {
+) -> Result<(Option<Claimed>, Vec<Uuid>), ApiError> {
     let now = state.now();
+    let mut superseded = Vec::new();
     loop {
         let claimable: Option<ClaimableRow> = sqlx::query_as(
             "SELECT r.id, r.collection_id, r.item_ids, c.contract_address \
@@ -56,7 +59,7 @@ pub async fn claim(
         .fetch_optional(&mut **tx)
         .await?;
         let Some((validation_id, collection_id, item_ids, contract)) = claimable else {
-            return Ok(None);
+            return Ok((None, superseded));
         };
         let mut items = match &contract {
             Some(_) => saved_items(tx, collection_id, Some(&item_ids)).await?,
@@ -72,6 +75,7 @@ pub async fn claim(
             .execute(&mut **tx)
             .await?;
             tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone or changed and not sent");
+            superseded.push(collection_id);
             continue;
         };
         let mut hashes = Map::new();
@@ -107,13 +111,14 @@ pub async fn claim(
         .execute(&mut **tx)
         .await?;
         tracing::info!(validation = %validation_id, collection = %collection_id, claim = %claim_id, items = manifest.len(), "builder validation claimed");
-        return Ok(Some(Claimed {
+        let claimed = Claimed {
             validation_id,
             claim_id,
             collection_id,
             lease_until: iso(&lease_until),
             items: manifest,
-        }));
+        };
+        return Ok((Some(claimed), superseded));
     }
 }
 
@@ -558,35 +563,39 @@ pub async fn settle(
         stale = %stale.join(" "),
         "builder validation verdict"
     );
-    let names: std::collections::HashMap<Uuid, String> =
-        sqlx::query_as("SELECT id, name FROM builder.items WHERE id = ANY($1)")
-            .bind(&item_ids)
-            .fetch_all(&mut **tx)
-            .await?
-            .into_iter()
-            .collect();
-    let report = super::report::Report {
-        validation,
-        outcome: verdict.verdict,
-        reason: verdict.reason,
-        rules_version: verdict.rules_version,
-        items: verdict
-            .items
-            .into_iter()
-            .map(|item| {
-                let name = Uuid::parse_str(&item.item_id)
-                    .ok()
-                    .and_then(|id| names.get(&id).cloned())
-                    .unwrap_or_else(|| item.item_id.clone());
-                (name, item)
-            })
-            .collect(),
+    // A retryable error hands the request out again; its next verdict reports.
+    let report = if flow && !retry {
+        let names: std::collections::HashMap<Uuid, String> =
+            sqlx::query_as("SELECT id, name FROM builder.items WHERE id = ANY($1)")
+                .bind(&item_ids)
+                .fetch_all(&mut **tx)
+                .await?
+                .into_iter()
+                .collect();
+        Some(super::report::Report {
+            validation,
+            outcome: verdict.verdict,
+            reason: verdict.reason,
+            rules_version: verdict.rules_version,
+            items: verdict
+                .items
+                .into_iter()
+                .map(|item| {
+                    let name = Uuid::parse_str(&item.item_id)
+                        .ok()
+                        .and_then(|id| names.get(&id).cloned())
+                        .unwrap_or_else(|| item.item_id.clone());
+                    (name, item)
+                })
+                .collect(),
+        })
+    } else {
+        None
     };
     Ok(Told {
         collection: Some(collection),
         name,
-        // A retryable error hands the request out again; its next verdict reports.
-        report: (flow && !retry).then_some(report),
+        report,
         notices,
     })
 }
