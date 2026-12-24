@@ -166,11 +166,24 @@ fn a_relayed_sale_or_offer_is_refused_only_for_a_listed_token() {
                     .abi_encode(),
                 ),
             ),
+            (
+                "a legacy bid's acceptance by a batch transfer",
+                COLLECTION,
+                wrap_combined(
+                    abi::safeBatchTransferFromCall {
+                        from: user,
+                        to: BID_V2,
+                        tokenIds: vec![CLEAN_ID, id],
+                        data: vec![1; 32].into(),
+                    }
+                    .abi_encode(),
+                ),
+            ),
         ];
         for (what, target, data) in calls {
             assert_eq!(
                 relays_a_reported_sale(POLYGON, target, &data),
-                reported,
+                Ok(reported),
                 "{what} of {id}"
             );
         }
@@ -188,7 +201,10 @@ fn transferring_or_cancelling_a_listed_token_stays_open() {
         }
         .abi_encode(),
     );
-    assert!(!relays_a_reported_sale(POLYGON, COLLECTION, &transfer));
+    assert_eq!(
+        relays_a_reported_sale(POLYGON, COLLECTION, &transfer),
+        Ok(false)
+    );
     let cancel = wrap_combined(
         offchain::cancelSignatureCall {
             _trades: vec![trade_of(
@@ -198,7 +214,10 @@ fn transferring_or_cancelling_a_listed_token_stays_open() {
         }
         .abi_encode(),
     );
-    assert!(!relays_a_reported_sale(POLYGON, MARKETPLACE, &cancel));
+    assert_eq!(
+        relays_a_reported_sale(POLYGON, MARKETPLACE, &cancel),
+        Ok(false)
+    );
 }
 
 #[test]
@@ -241,7 +260,7 @@ fn use_credits_is_read_through_to_the_call_it_wraps() {
             for manager in credits_managers(ChainId(POLYGON)) {
                 assert_eq!(
                     relays_a_reported_sale(POLYGON, *manager, &wrap_combined(used.clone())),
-                    reported
+                    Ok(reported)
                 );
             }
         }
@@ -318,4 +337,41 @@ async fn an_estate_counts_while_it_holds_a_reported_parcel() {
         .unwrap();
     assert_eq!(refuse(pool, [estate_token(23)]).await, Ok(()), "it left");
     db.drop().await;
+}
+
+#[test]
+fn a_sale_call_that_does_not_decode_names_no_tokens() {
+    use crate::policy_entry::{credits_managers, encode_use_credits};
+    let order = abi::executeOrderCall {
+        nftAddress: COLLECTION,
+        assetId: LISTED_ID,
+        price: U256::from(5),
+    }
+    .abi_encode();
+    let cut = &order[..order.len() - 1];
+    assert_eq!(sold_tokens(POLYGON, MARKETPLACE_V2, cut), Err(Undecodable));
+    let manager = credits_managers(ChainId(POLYGON))[0];
+    let wrapped = |data: &[u8]| {
+        encode_use_credits(
+            MARKETPLACE_V2,
+            order[..4].try_into().unwrap(),
+            data.to_vec(),
+            U256::from(5),
+            U256::ZERO,
+            U256::from(5),
+        )
+    };
+    let cut_inner = wrapped(&order[4..order.len() - 1]);
+    assert_eq!(sold_tokens(POLYGON, manager, &cut_inner), Err(Undecodable));
+    assert_eq!(
+        sold_tokens(POLYGON, manager, &USE_CREDITS_SELECTOR),
+        Err(Undecodable)
+    );
+    assert_eq!(
+        sold_tokens(POLYGON, manager, &wrapped(&order[4..])).map(|tokens| tokens.len()),
+        Ok(1)
+    );
+    for other in [&[][..], &[0xde, 0xad], &[0xde, 0xad, 0xbe, 0xef]] {
+        assert_eq!(sold_tokens(POLYGON, manager, other), Ok(Vec::new()));
+    }
 }

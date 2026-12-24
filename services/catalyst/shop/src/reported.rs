@@ -19,7 +19,7 @@ use sqlx::PgPool;
 
 use crate::evm::abi::{self, SaleKind, estate, offchain};
 use crate::land_authz::LAND_MAINNET;
-use crate::policy_entry::{decode_use_credits, is_credits_manager};
+use crate::policy_entry::{USE_CREDITS_SELECTOR, decode_use_credits, is_credits_manager};
 use crate::types::{ASSET_TYPE_ERC721, ChainId, parse_decimal};
 
 const TOKENS_JSON: &str = include_str!("reported/tokens.json");
@@ -139,7 +139,9 @@ pub async fn refuse(pool: &PgPool, tokens: impl IntoIterator<Item = Token>) -> R
 
 /// `None` while the LAND index may not answer. A database no LAND index ever
 /// ran on (`LAND_AUTHZ_INDEX_ENABLED` off, the rentals read from the graph)
-/// has no parcels to ask: the list alone answers there.
+/// has no parcels to ask: the list alone answers there. One whose index ran
+/// and was turned off keeps its cursor, so it stays `None`: its parcels are
+/// out of date, not absent.
 async fn any_holds_a_listed_parcel(
     pool: &PgPool,
     estates: &[String],
@@ -171,32 +173,38 @@ async fn any_holds_a_listed_parcel(
 
 /// Whether a relayed meta-transaction sells, buys or offers on a listed
 /// token. The relay's chain has no Estate, so the list alone answers.
-pub fn relays_a_reported_sale(chain_id: u64, target: Address, full_data: &[u8]) -> bool {
-    abi::decode_meta_tx_full(full_data).is_some_and(|call| {
-        sold_tokens(chain_id, target, &call.function_signature)
-            .iter()
-            .any(Token::is_listed)
-    })
+pub fn relays_a_reported_sale(
+    chain_id: u64,
+    target: Address,
+    full_data: &[u8],
+) -> Result<bool, Undecodable> {
+    let Some(call) = abi::decode_meta_tx_full(full_data) else {
+        return Ok(false);
+    };
+    sold_tokens(chain_id, target, &call.function_signature)
+        .map(|tokens| tokens.iter().any(Token::is_listed))
 }
+
+/// A sale call whose arguments do not decode, so nothing says which tokens it
+/// names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the sale call does not decode")]
+pub struct Undecodable;
 
 /// The existing tokens a contract call sells, buys or offers on, a
 /// `useCredits` read through to the call it wraps. The method alone decides,
-/// whichever sale contract of the chain the call names; empty for any other
-/// call and for calldata that does not decode, which the relay's price rule
-/// and the credits guard refuse.
-pub fn sold_tokens(chain_id: u64, target: Address, call: &[u8]) -> Vec<Token> {
-    if is_credits_manager(ChainId(chain_id), target) {
-        return decode_use_credits(call, ChainId(chain_id))
-            .map(|used| {
-                let inner = [&used.sent.selector[..], &used.sent.data].concat();
-                sale_tokens(chain_id, used.sent.target, &inner)
-            })
-            .unwrap_or_default();
+/// whichever sale contract of the chain the call names; empty for a call that
+/// is none of those.
+pub fn sold_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>, Undecodable> {
+    if is_credits_manager(ChainId(chain_id), target) && call.starts_with(&USE_CREDITS_SELECTOR) {
+        let used = decode_use_credits(call, ChainId(chain_id)).map_err(|_| Undecodable)?;
+        let inner = [&used.sent.selector[..], &used.sent.data].concat();
+        return sale_tokens(chain_id, used.sent.target, &inner);
     }
     sale_tokens(chain_id, target, call)
 }
 
-fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Vec<Token> {
+fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>, Undecodable> {
     let token = |contract, token_id| {
         vec![Token {
             chain_id,
@@ -212,10 +220,19 @@ fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Vec<Token> {
             .flat_map(|asset| token(asset.contractAddress, asset.value))
             .collect()
     };
-    let Some(selector) = call.first_chunk::<4>() else {
-        return Vec::new();
+    // The legacy Bid contract settles a bid when it receives the token with
+    // the bid's id: a transfer to it is a sale, any other is not.
+    let transferred = |to, ids: Vec<U256>| {
+        if abi::sale_target(chain_id, to) == Some(SaleKind::BidV2) {
+            ids.into_iter().flat_map(|id| token(target, id)).collect()
+        } else {
+            Vec::new()
+        }
     };
-    let tokens = match *selector {
+    let Some(selector) = call.first_chunk::<4>() else {
+        return Ok(Vec::new());
+    };
+    match *selector {
         offchain::acceptCall::SELECTOR => {
             offchain::acceptCall::abi_decode(call).map(|c| of_trades(c._trades))
         }
@@ -234,20 +251,15 @@ fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Vec<Token> {
         estate::placeBidCall::SELECTOR => {
             estate::placeBidCall::abi_decode(call).map(|c| token(c._tokenAddress, c._tokenId))
         }
-        // The legacy Bid contract settles a bid when it receives the token
-        // with the bid's id: a transfer to it is a sale, any other is not.
         abi::safeTransferFromCall::SELECTOR => {
-            abi::safeTransferFromCall::abi_decode(call).map(|c| {
-                if abi::sale_target(chain_id, c.to) == Some(SaleKind::BidV2) {
-                    token(target, c.tokenId)
-                } else {
-                    Vec::new()
-                }
-            })
+            abi::safeTransferFromCall::abi_decode(call).map(|c| transferred(c.to, vec![c.tokenId]))
         }
-        _ => return Vec::new(),
-    };
-    tokens.unwrap_or_default()
+        abi::safeBatchTransferFromCall::SELECTOR => {
+            abi::safeBatchTransferFromCall::abi_decode(call).map(|c| transferred(c.to, c.tokenIds))
+        }
+        _ => return Ok(Vec::new()),
+    }
+    .map_err(|_| Undecodable)
 }
 
 /// A parcel of the list, for the tests of the routes.

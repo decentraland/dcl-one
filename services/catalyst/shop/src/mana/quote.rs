@@ -440,15 +440,19 @@ pub async fn quote_line(
             Err(e) => return OfferAnswer::Error(line_error(index, e)),
         };
     if let Err(refusal) = crate::reported::refuse(&state.pool, sold_tokens(&resolved)).await {
+        let (error, source) = match refusal {
+            crate::reported::Refusal::Reported => ("Forbidden", None),
+            crate::reported::Refusal::Unchecked => (
+                "Service Unavailable",
+                Some(crate::market::Source::LandAuthzIndex.name()),
+            ),
+        };
         return OfferAnswer::Error(LineError {
             index,
-            error: match refusal {
-                crate::reported::Refusal::Reported => "Forbidden",
-                crate::reported::Refusal::Unchecked => "Service Unavailable",
-            },
+            error,
             message: refusal.to_string(),
             refusal: None,
-            source: None,
+            source,
         });
     }
     let reader = match state.reader(resolved.chain.chain_id).await {

@@ -47,6 +47,13 @@ sol! {
 
     function safeTransferFrom(address from, address to, uint256 tokenId, bytes data) external;
 
+    function safeBatchTransferFrom(
+        address from,
+        address to,
+        uint256[] tokenIds,
+        bytes data
+    ) external;
+
     function register(string _name, address _beneficiary) external;
 
     function approve(address spender, uint256 amount) external returns (bool);

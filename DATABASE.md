@@ -14350,7 +14350,10 @@ reported while it holds a reported parcel, which only the LAND index knows.
 - **Invariants:** an index that can't answer (a stale or missing
   publication, another registry, a failed read) is unknown and refuses the
   Estate with a 503, never a pass. A database without a LAND cursor (a node
-  that doesn't run the index) has no parcels to read: only the list applies. A parcel that joined an Estate past the published block is
+  that never ran the index) has no parcels to read: only the list applies.
+  One whose index ran and was then turned off keeps its cursor, so once that
+  publication goes stale it refuses every Ethereum Estate until the index
+  publishes again. A parcel that joined an Estate past the published block is
   not seen until the next fold.
 
 ## Estate data documents workload

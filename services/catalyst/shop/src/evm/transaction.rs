@@ -1175,13 +1175,17 @@ fn check_reported_tokens(settings: &Settings, tx: &TransactionData) -> Result<()
         return Ok(());
     };
     let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
-    if crate::reported::relays_a_reported_sale(settings.collections_chain_id, contract, &full_data)
-    {
-        return Err(ApiError::Forbidden(
+    match crate::reported::relays_a_reported_sale(
+        settings.collections_chain_id,
+        contract,
+        &full_data,
+    ) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(ApiError::Forbidden(
             crate::reported::Refusal::Reported.to_string(),
-        ));
+        )),
+        Err(undecodable) => Err(ApiError::InvalidTransaction(undecodable.to_string())),
     }
-    Ok(())
 }
 
 /// The minimum sale price, on every registered sale target of the relay's
