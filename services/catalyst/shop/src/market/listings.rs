@@ -1514,7 +1514,8 @@ pub(crate) async fn insert_trade<'e>(
                 "direction": direction,
                 "asset_type": asset.asset_type,
                 "contract_address": asset.contract_address.to_lowercase(),
-                "beneficiary": asset.beneficiary.as_ref().map(|b| b.to_lowercase()),
+                // Only a received asset has a beneficiary.
+                "beneficiary": asset.beneficiary.as_ref().filter(|_| direction == "received").map(|b| b.to_lowercase()),
                 "extra": asset.extra.as_deref().filter(|e| !e.is_empty() && *e != "0x").unwrap_or(""),
                 "value": value,
             }));

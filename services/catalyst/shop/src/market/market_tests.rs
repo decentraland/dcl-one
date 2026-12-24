@@ -3770,6 +3770,77 @@ fn item_order_json(signer: &str, contract: &str) -> String {
     )
 }
 
+/// Only a received asset keeps a beneficiary, and a wallet's activity lists a
+/// trade by it.
+#[tokio::test]
+async fn only_what_the_signer_receives_has_a_beneficiary() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let contract = contract_of(&tag(), 9);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let signer = listings::test_support::signer().address().to_checksum(None);
+    let too_long = format!("0x{}", "b".repeat(60));
+    for sent in [WALLET_B, too_long.as_str()] {
+        let mut trade = listings::test_support::parse(&item_order_json(&signer, &contract));
+        trade.sent[0].beneficiary = Some(sent.into());
+        listings::test_support::sign(&mut trade, &marketplace);
+        let id = listings::insert_trade(&pool, &trade, "MATIC", marketplace.address)
+            .await
+            .unwrap();
+        let kept: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT direction::text, beneficiary FROM shop.trade_assets WHERE trade_id = $1::uuid ORDER BY 1",
+        )
+        .bind(&id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept,
+            [
+                ("received".into(), Some(signer.to_lowercase())),
+                ("sent".into(), None)
+            ]
+        );
+        delete_trade(&pool, &id).await;
+    }
+
+    // A row stored with one on both sides.
+    let (id, _) = insert_trade(
+        &pool,
+        "public_nft_order",
+        WALLET_A,
+        Asset {
+            asset_type: 3,
+            contract,
+            value: "1".into(),
+        },
+        Asset {
+            asset_type: 1,
+            contract: listings::mana_token(137).unwrap().into(),
+            value: "1".into(),
+        },
+    )
+    .await;
+    for (direction, wallet) in [("sent", WALLET_B), ("received", CREATOR)] {
+        sqlx::query(
+            "UPDATE shop.trade_assets SET beneficiary = $3 WHERE trade_id = $1::uuid AND direction::text = $2",
+        )
+        .bind(&id)
+        .bind(direction)
+        .bind(wallet)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (wallet, listed) in [(WALLET_A, 1), (CREATOR, 1), (WALLET_B, 0)] {
+        let trades = super::trades::trades_of_address(&pool, wallet, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(trades.len(), listed, "{wallet}");
+    }
+}
+
 /// On a network the collections index owns, a public item order's signer
 /// is checked against the item's creator under the index's authorizing
 /// publication, read in the statement that reads the creator.
