@@ -114,7 +114,7 @@ describe("ProfilePlacesScreen", () => {
     expect(router.state.location).toBe(initial);
     expect(card.isConnected).toBe(true);
     expect(within(dialog).getByText("Welcome")).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: "Back to Profile" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Back to Profile" }).textContent).toBe("");
     await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(router.state.location).toBe(initial);

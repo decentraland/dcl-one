@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type { IconProps } from './icons/types'
 
 // The general/paste glyph as the design system draws it now. The pinned capture's GeneralPaste
@@ -233,4 +234,91 @@ export const GeneralStream = ({ size, ...props }: IconProps) => (
     />
     <circle cx="12" cy="13" r="2" fill="currentColor" />
   </svg>
+)
+
+// The general/polygon-mana-color glyph: Polygon's MANA in the design's orange to red. The pinned capture predates it, so
+// there is no generated icon of this name; GeneralPolygonMana2 is the same shape in another gradient.
+export const GeneralPolygonManaColor = ({ size, ...props }: IconProps) => {
+  const svgId = `GeneralPolygonManaColor-${useId().replace(/[^\w-]/g, '')}`
+  return (
+    <svg
+      width={size ?? 24}
+      height={size ?? 24}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      {...props}
+    >
+      <g filter={`url(#${svgId}-a)`}>
+        <path
+          fill={`url(#${svgId}-b)`}
+          d="M12.0001 8.81064C13.7609 8.81064 15.1895 10.2392 15.1895 12C15.1895 13.7608 13.7609 15.1894 12.0001 15.1894C10.2394 15.1894 8.81078 13.7608 8.81078 12C8.81078 10.2392 10.2394 8.81064 12.0001 8.81064Z"
+        />
+      </g>
+      <g filter={`url(#${svgId}-c)`}>
+        <path
+          fill={`url(#${svgId}-d)`}
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M13.133 4.36939C12.5073 3.74372 11.4929 3.74372 10.8672 4.36939L4.36946 10.8671C3.74379 11.4928 3.74379 12.5072 4.36946 13.1329L10.8672 19.6306C11.4929 20.2563 12.5073 20.2563 13.133 19.6306L19.6307 13.1329C20.2564 12.5072 20.2564 11.4928 19.6307 10.8671L13.133 4.36939ZM1.95316 10.8671C1.32748 11.4928 1.32748 12.5072 1.95315 13.1329L10.8672 22.0469C11.4929 22.6726 12.5073 22.6726 13.133 22.0469L22.047 13.1329C22.6727 12.5072 22.6727 11.4928 22.047 10.8671L13.133 1.95308C12.5073 1.32741 11.4929 1.32741 10.8672 1.95308L1.95316 10.8671Z"
+        />
+      </g>
+      <defs>
+        <InnerLight id={`${svgId}-a`} x="8.31531" y="8.81064" side="6.87419" />
+        <InnerLight id={`${svgId}-c`} x="0.988431" y="1.48383" side="21.5278" />
+        <linearGradient
+          id={`${svgId}-b`}
+          x1="12.0001"
+          y1="8.81064"
+          x2="12.0001"
+          y2="15.1894"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#FF7439" />
+          <stop offset="1" stopColor="#FF2D55" />
+        </linearGradient>
+        <linearGradient
+          id={`${svgId}-d`}
+          x1="6.41017"
+          y1="6.4101"
+          x2="17.59"
+          y2="17.5899"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#FF7439" />
+          <stop offset="1" stopColor="#FF2D55" />
+        </linearGradient>
+      </defs>
+    </svg>
+  )
+}
+
+/** The warm light inside the edges of a coloured MANA mark, over a square of `side`. */
+const InnerLight = ({ id, x, y, side }: { id: string; x: string; y: string; side: string }) => (
+  <filter
+    id={id}
+    x={x}
+    y={y}
+    width={side}
+    height={side}
+    filterUnits="userSpaceOnUse"
+    colorInterpolationFilters="sRGB"
+  >
+    <feFlood floodOpacity="0" result="BackgroundImageFix" />
+    <feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape" />
+    <feColorMatrix
+      in="SourceAlpha"
+      type="matrix"
+      values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"
+      result="hardAlpha"
+    />
+    <feOffset dx="-0.495467" dy="0.495467" />
+    <feGaussianBlur stdDeviation="0.400536" />
+    <feComposite in2="hardAlpha" operator="arithmetic" k2="-1" k3="1" />
+    <feColorMatrix
+      type="matrix"
+      values="0 0 0 0 1 0 0 0 0 0.892667 0 0 0 0 0.616667 0 0 0 1 0"
+    />
+    <feBlend in2="shape" result="effect1_innerShadow" />
+  </filter>
 )

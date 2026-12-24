@@ -79,6 +79,16 @@ async fn lookup_masked(
     values: &[String],
     fields: &[EntityField],
 ) -> AppResult<Vec<MaskedEntity>> {
+    let masked = |docs: &[EntityDoc]| {
+        docs.iter()
+            .filter_map(EntityDoc::to_value)
+            .map(|e| mask_entity(&e, Some(fields)))
+            .collect()
+    };
+    // Read-through fills in whole entities.
+    if state.read_through().is_some() {
+        return Ok(masked(&lookup(state, use_ids, values).await?));
+    }
     let columns = MaskedColumns {
         content: fields.contains(&EntityField::Content),
         metadata: fields.contains(&EntityField::Metadata),
@@ -89,11 +99,7 @@ async fn lookup_masked(
         queries::masked_entity_docs_by_pointers(&state.pool, values, columns).await?
     };
     retain_non_denylisted(&mut docs, &state.denylist);
-    Ok(docs
-        .iter()
-        .filter_map(EntityDoc::to_value)
-        .map(|e| mask_entity(&e, Some(fields)))
-        .collect())
+    Ok(masked(&docs))
 }
 
 /// POST /entities/active[?fields=content,pointers,metadata]: missing entities are silently
@@ -174,7 +180,7 @@ async fn active_scenes_response(state: &SharedState, headers: &HeaderMap) -> App
     }
     let memo = state
         .deployments_cache
-        .get_or_fetch(state.cache_epoch.key("active-scenes"), || async {
+        .get_or_fetch_shared(state.cache_epoch.key("active-scenes"), || async {
             let mut scenes = tokio::time::timeout(
                 state.settings.deployments_query_timeout,
                 queries::active_scenes(&state.pool),

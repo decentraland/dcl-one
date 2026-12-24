@@ -43,6 +43,15 @@ CREATE TABLE ops.process_jobs (
 );
 CREATE INDEX process_jobs_sampled_at_idx ON ops.process_jobs (sampled_at);
 
+-- The methods the EVM relay forwards (`ops::rpc`). NULL: the build's own list.
+CREATE TABLE ops.rpc_methods (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    methods text[] CHECK (cardinality(methods) <= 256),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO ops.rpc_methods (singleton) VALUES (true);
+
 -- The fencing generation of each fleet job lease (`catalyst-jobs`, `Leases`).
 -- The process that takes a lease raises `generation` on the session holding
 -- the lease's advisory lock; a transaction of a pass run under that lease
@@ -171,8 +180,7 @@ CREATE TABLE credits.ledger (
 -- The wallet's ledger page (/admin/credits/ledger?address= ORDER BY id DESC
 -- LIMIT/OFFSET) and the reconciler's per-wallet signed sums.
 CREATE INDEX ledger_address_id_idx ON credits.ledger (address, id DESC);
--- The refund window: SUM(spend) - SUM(refund) of one tx_ref for one wallet
--- (refund_in_tx clamps a refund to what that cause actually debited).
+-- The rows of one cause (tx_ref) for one wallet, which the TS import reads.
 CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref IS NOT NULL;
 
 -- Idempotent money writes: the three old tables (grant / spend / refund
@@ -180,8 +188,10 @@ CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref 
 -- for a key records its result inside the write's transaction, a replay
 -- returns that result without moving money -- so they are one relation
 -- keyed by (scope, key). `amount` is what was REQUESTED (the replay guard
--- compares against it), `applied` what actually moved (a clamped refund),
--- `available` the balance the original answer carried.
+-- compares against it), `applied` what actually moved (a clamped refund or
+-- operator revoke), `available` the balance the original answer carried,
+-- `uncovered` the signed credits a revoke left beyond that balance (NULL on
+-- every other scope).
 CREATE TABLE credits.idempotency (
     scope text NOT NULL,
     idempotency_key text NOT NULL,
@@ -192,8 +202,9 @@ CREATE TABLE credits.idempotency (
     tx_ref text,
     actor text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    uncovered numeric,
     CONSTRAINT idempotency_pkey PRIMARY KEY (scope, idempotency_key),
-    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund'))
+    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund', 'revoke'))
 );
 
 -- Studios (credits-server's studios, its migration 1786700000000_studios;
@@ -462,8 +473,8 @@ CREATE TABLE credits.stripe_events (
 
 -- One row per pack purchase or Credits order: a PaymentIntent (`method` =
 -- 'card', the intent flow), a Checkout Session (`order_id` +
--- `stripe_checkout_session`, the explorer's order flow) or a MANA top-up
--- (`method` = 'mana', no Stripe columns). `credits` and `amount_cents` are
+-- `stripe_checkout_session`, the explorer's order flow) or a historical
+-- payment in MANA (`method` = 'mana'). `credits` and `amount_cents` are
 -- captured at creation and the webhook grants from THIS row, never from the
 -- event's metadata. `refunded_cents` is the cumulative fiat clawed back
 -- (charge.refunded carries a cumulative figure; each event refunds the

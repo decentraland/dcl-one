@@ -32,6 +32,7 @@ pub(in crate::market) async fn item_rankings(
                 .bind(&filters.rarity)
                 .bind(filters.sort_by == Some(RankingsSortBy::MostSales))
                 .bind(ranking_limit(filters))
+                .bind(&filters.category)
                 .fetch_all(&mut *snap.transaction)
                 .await
                 .map_err(db_error)

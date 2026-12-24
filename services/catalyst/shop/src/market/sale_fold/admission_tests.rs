@@ -690,13 +690,48 @@ async fn an_intake_above_the_marker_is_told_from_one_at_or_below_it() {
              backfilled_to_block = EXCLUDED.backfilled_to_block"
         )
     };
-    // A backfill estimate at or below the marker withholds, whatever the
-    // factory log says.
+    // A creation beyond the cursor cannot justify the estimate.
     run(&pool, &watch(&x, m - 5, "NULL")).await;
+    let blocked = (None, Some(1), Some(m - 5), 1, true, false);
+    assert_eq!(at(pool.clone()).await, blocked);
+    run(&pool, "UPDATE shop.chain_cursor SET last_block = 100, folded_block = 100, last_block_hash = '0x' || repeat('a', 64), folded_at = timezone('UTC', now()) WHERE network = 'matic' AND indexer = 'collections'").await;
+    let proven = (None, Some(1), Some(m + 1), 1, false, false);
+    assert_eq!(at(pool.clone()).await, proven);
+    run(&pool, "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '1 hour' WHERE network = 'matic' AND indexer = 'collections'").await;
+    assert_eq!(at(pool.clone()).await, blocked);
+    for (ahead, admitted) in [(1, proven), (11, blocked)] {
+        run(&pool, &format!("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) + interval '{ahead} minutes' WHERE network = 'matic' AND indexer = 'collections'")).await;
+        assert_eq!(at(pool.clone()).await, admitted, "{ahead} minutes ahead");
+    }
+    run(&pool, "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) WHERE network = 'matic' AND indexer = 'collections'").await;
+    run(&pool, "UPDATE shop.chain_cursor SET diverged_at = now() WHERE network = 'matic' AND indexer = 'collections'").await;
+    assert_eq!(at(pool.clone()).await, blocked);
+    run(&pool, "UPDATE shop.chain_cursor SET diverged_at = NULL WHERE network = 'matic' AND indexer = 'collections'").await;
+    run(
+        &pool,
+        &format!("DELETE FROM shop.collection_event WHERE contract_address = '{x}'"),
+    )
+    .await;
+    assert_eq!(at(pool.clone()).await, blocked);
+    run(&pool, &creation(m + 1, 0)).await;
+    // A correction to previously covered history must use both original bounds.
+    run(
+        &pool,
+        &format!(
+            "INSERT INTO shop.sale_covered_collection VALUES ('matic', '{x}', {})",
+            m + 2
+        ),
+    )
+    .await;
     assert_eq!(
         at(pool.clone()).await,
-        (None, Some(1), Some(m - 5), 1, true, false)
+        (None, Some(1), Some(m - 5), 0, true, false)
     );
+    run(
+        &pool,
+        &format!("DELETE FROM shop.sale_covered_collection WHERE contract_address = '{x}'"),
+    )
+    .await;
     run(&pool, &watch(&x, m + 1, "NULL")).await;
     assert_eq!(
         at(pool.clone()).await,

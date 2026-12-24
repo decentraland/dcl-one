@@ -23,8 +23,16 @@ function requestId(): string {
   return `${crypto.randomUUID()}-${extra}`;
 }
 
+function requestSecret(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 type ShellSignIn = {
   identity: Promise<AuthIdentity | null>;
+  /** The digits the approval page asks for, or null when the request ended before it had any. */
+  code: Promise<string | null>;
   cancel: () => void;
 };
 
@@ -42,6 +50,10 @@ function waitForNextPoll(signal: AbortSignal): Promise<void> {
 
 export function beginShellBrowserSignIn(): ShellSignIn {
   const id = requestId();
+  // Never leaves this app except as the header of its own relay reads: the relay answers only its holder.
+  const secret = requestSecret();
+  let showCode: (code: string | null) => void = () => {};
+  const code = new Promise<string | null>((resolve) => { showCode = resolve; });
   const controller = new AbortController();
   const { signal } = controller;
   const timeout = setTimeout(() => controller.abort(), POLL_TIMEOUT_MS);
@@ -49,6 +61,7 @@ export function beginShellBrowserSignIn(): ShellSignIn {
   const identity = (async (): Promise<AuthIdentity | null> => {
     const { buildEphemeralMessage, DEFAULT_EXPIRATION_MS, generateEphemeralKey } =
       await import("./identity");
+    const { NATIVE_SECRET_HEADER, nativeConfirmationCode, nativeReaderHash } = await import("./native-request");
     if (signal.aborted) return null;
     const ephemeral = generateEphemeralKey();
     const expiration = new Date(Date.now() + DEFAULT_EXPIRATION_MS);
@@ -58,7 +71,14 @@ export function beginShellBrowserSignIn(): ShellSignIn {
       id,
       ephemeral: ephemeral.address,
       expiration: expirationIso,
+      reader: nativeReaderHash(secret),
     });
+    showCode(nativeConfirmationCode({
+      id,
+      ephemeral: ephemeral.address,
+      expiration: expirationIso,
+      reader: nativeReaderHash(secret),
+    }));
     const approveUrl = `${window.location.origin}${APPROVE_PATH}?${params.toString()}`;
 
     const w = window as unknown as {
@@ -77,6 +97,7 @@ export function beginShellBrowserSignIn(): ShellSignIn {
       try {
         const res = await fetch(`${RELAY_PATH}?id=${encodeURIComponent(id)}`, {
           cache: "no-store",
+          headers: { [NATIVE_SECRET_HEADER]: secret },
           signal,
         });
         if (res.status !== 200) {
@@ -122,12 +143,14 @@ export function beginShellBrowserSignIn(): ShellSignIn {
     return null;
   })().finally(() => {
     clearTimeout(timeout);
+    showCode(null);
     // Settled either way: nothing else may start or stay pending on this request.
     controller.abort();
   });
 
   return {
     identity,
+    code,
     cancel: () => controller.abort(),
   };
 }

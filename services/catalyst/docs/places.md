@@ -32,7 +32,8 @@ listed without a copied parent row.
 
 When isolating an existing deployment, set `PLACES_MIRROR_UPSTREAM=false` and
 `WORLDS_MIRROR_UPSTREAM=false`, and remove any overrides of the two catalogue
-URLs and `WORLD_MANIFEST_UPSTREAM_URL`. Use the
+URLs. Follow the [manifest handoff](#switching-manifest-writers) for nodes
+configured to copy the Genesis City manifest. Use the
 [manual Places import](../../../tooling/migration/sources/places/MAPPING.md)
 for wanted catalogue rows, interactions and curation. Worlds content and
 permissions use their own [migration](../../../tooling/migration/sources/worlds-content-server/MAPPING.md).
@@ -48,6 +49,8 @@ Places removed the `/should-index` check in
 ## Places derived from scene deployments
 
 A Genesis City place this node derives from scene deployments serves the `owner` and `creator_address` its scene names, as the scene writes them: `owner` is the scene's `metadata.owner`, and `creator_address` is the creator the scene's `scene.json` names, else the entity metadata's `creator`. Where the scene names none (a missing, empty or blank value, or one longer than 256 bytes), the place serves the address that signed the deployment, lowercased; a deployment with no signer on record serves null. The 256-byte cap is a margin, not the limit: both values reach btree indexes whose entries cannot exceed about 2.7 KB, and one row over that fails its whole page and with it the derive pass. An address is 42 bytes and a name far shorter than 256, and the margin leaves room for lowercasing to grow a multibyte value. What a scene names is unauthenticated: any deployer can name any wallet. The derive pass recomputes both for every derived place on each pass, reading a `scene.json` again only when the deployment or its hash changed ([decision](../../../docs/adr/2026-12-04-place-served-and-signed-identities.md)).
+
+A listing this node derives, of a Genesis City place, a world or a world's scene, keeps the first 512 characters of its title and the first 4,096 of its description.
 
 The derived document also records the address that signed the deployment, lowercased, as `deployer`, and what the scene names as `metadata_owner` and `metadata_creator`, null where it names none (an overlong value is not kept), so a reader can tell a named value from the signer standing in for it. No route serves the `deployer` key and no filter reads it. It is the only identity with authority over a derived place: a new place inherits the curation (highlight, ranking, ranking exclusion) of the one curated place it overlaps only when the same deployer deployed both, whatever creator either scene names, and the removal feed records the deployer of a removed derived place, never the owner its scene names. A Genesis City removal notice goes to the base parcel's LAND owner and permission holders and to the place's admins, not to either value. The derive pass is the only writer of `deployer`: the places mirror drops the key from an upstream document.
 
@@ -164,7 +167,7 @@ Every answer of the explore router that reads the population also says how curre
 
 ## Like rates
 
-A place or world carries `likes`, `dislikes`, `like_rate` and `like_score` (the Wilson lower bound over the voters whose activity reaches 100). The mirror brings the old places service's aggregates, not its voters. A vote on this node is a fact in `explore.user_likes` with the wallet's voting power at vote time (asked of the Snapshot score API `SNAPSHOT_SCORE_URL` names: `NODE_POSTURE=mirror` sets `https://score.snapshot.org/`, island, journey and a node with no posture leave it empty; empty, every vote carries 0 and none qualifies: with user writes on, `catalyst serve` on a mirror refuses to start and any other node logs a startup warning), and the served rate is computed over the old service's qualified votes reconstructed from the mirrored aggregates plus this node's; it is stored on `explore.place_interaction_counts` once a local vote qualifies. In that reconstruction a wallet that voted there and here counts twice.
+A place or world carries `likes`, `dislikes`, `like_rate` and `like_score` (the Wilson lower bound over the voters whose activity reaches 100). The mirror brings the old places service's aggregates, not its voters. A vote on this node is a fact in `explore.user_likes` with the wallet's voting power at vote time (asked of the Snapshot score API `SNAPSHOT_SCORE_URL` names: `NODE_POSTURE=mirror` sets `https://score.snapshot.org/`, island, journey and a node with no posture leave it empty; empty, every vote carries 0 and none qualifies: with user writes on, `catalyst serve` on a mirror refuses to start and any other node logs a startup warning), and the served rate is computed over the old service's qualified votes reconstructed from the mirrored aggregates plus this node's; it is stored on `explore.place_interaction_counts` once a local vote qualifies. In that reconstruction a wallet that voted there and here counts twice. A vote is stored first and its voting power asked for after, only for a new or changed vote; the power is stored only while that vote stands, so a wallet's requests apply in the order they arrive. Until then its `user_activity` is -1, which weighs nothing, and the same vote sent again asks for the power again: that scores a vote whose power could not be stored. A favorite asks for no voting power.
 
 Only a node with `DATA_WRITES_ENABLED` records local votes: without it every favorite and like write answers the writes-disabled error before Snapshot is asked. The mirror posture leaves `DATA_WRITES_ENABLED` off by default, so a stock mirror serves the held aggregates and asks Snapshot for nothing; its `SNAPSHOT_SCORE_URL` default takes effect once the operator turns user writes on. A mirror started with `DATA_WRITES_ENABLED=true` and `SNAPSHOT_SCORE_URL` set empty is refused at startup, since every local vote would be stored unweighted: unset the variable to ask the default, or name another score API that answers. A placeholder URL passes the check, but a score request that fails stores the vote with 0 voting power, so it brings back unweighted votes. Turning `DATA_WRITES_ENABLED` off also starts the node, at a cost: it is the node's whole data-plane write switch, so besides favorites and likes it closes RSVPs, signed trades and rentals, among others. `catalyst serve --help` lists everything it gates under `DATA_WRITES_ENABLED` (its source is the switch's comment in [`config/src/node.rs`](../config/src/node.rs)). `catalyst index` records no vote and starts either way.
 
@@ -275,57 +278,84 @@ Both catalogue legs (`explore.place`, `explore.place_world_local`) store the gua
 
 ## Genesis City world manifest
 
-`GET /world-manifest.json` is the document the old places service uploads as `WorldManifest.json`: three lists of `"x,y"` parcels. `roads` is the road list, `occupied` every parcel an active Genesis scene covers, and `empty` the rest of the city's 92,598 parcels. Explorers read `occupied` as the whole city: it drives the terrain and which parcels wait for a scene.
+Every posture serves `GET /world-manifest.json` from the node's blob store.
+The leased `explorer-world-manifest` job computes the document from active
+Genesis scene pointers and roads, independent of `EXPLORER_MIRRORS_ENABLED`.
+A deployment, overwrite, unpublish or pointer repair is visible on the next
+15-second check, subject to the publication limits below. Unchanged inputs
+allow the job to reuse its last settled result for up to five minutes.
 
-Which document a node serves follows `WORLD_MANIFEST_UPSTREAM_URL` ([decision](../../../docs/adr/2026-12-04-world-manifest-computed-natively.md), which also records who reads the manifest from somewhere other than a node):
+The document contains three lists of `"x,y"` parcels, each sorted by `x`,
+then `y`, so equal sets produce the same bytes and ETag.
 
-- **Unset** (the default in every posture): the node computes the manifest from its own active scenes and its road list (`explorer-world-manifest`, a leased job that passes every 15 seconds). A deployment, an overwrite or an unpublish reaches the route at the next pass, or a minute after the previous change when that is later. A pass whose scene pointers, road list and held manifest are unchanged since the last one that had nothing to do repeats that result without composing the document again; it composes it at least every 5 minutes.
-- **Set** (an explicit copy source): the node keeps copying the upstream document once a day and serves the copy. It also computes its own and compares the two without serving it. The copy is fetched with the explorer mirrors: with `EXPLORER_MIRRORS_ENABLED=false` the route serves a copy an earlier pass stored, or answers 503 without one, and `serve` warns about that combination at startup.
+- `roads` contains the seeded road positions.
+- `occupied` includes every active Genesis scene parcel, including roads
+  and parcels outside the city. World scenes are separate. Denying a scene
+  does not remove its occupied parcels or grant access to its content.
+- `empty` contains the rest of the city's 92,598 parcels.
 
-The computed document follows the old places service (`decentraland/places@2269acb`, `calculateGenesisCityManifestPositions`) with one difference:
-
-- A road scene's parcels are in both `roads` and `occupied`.
-- An occupied parcel outside the city's coordinate list is still listed.
-- No denylist is read: a denied scene's parcels stay occupied.
-- Only Genesis scenes count. A world's scenes are not in the city.
-- The difference: each list is sorted by `x`, then `y`. The old service writes them in no stated order. Sorting makes two computations of the same sets the same bytes, so the ETag changes only when a parcel does.
+The [desktop client](../../../docs/adr/2026-12-04-world-manifest-computed-natively.md)
+still reads the separate Places upload in its two Decentraland environments.
 
 ### What a computing node will not publish
 
 A list that is too short hides scenes from every explorer that reads it, so the job holds back in three cases:
 
-- **Content is not all here.** A node with `SYNC_ENABLED` computes nothing until its sync reports scenes ready. A node with no sync worker is not waited for, since nothing more is coming: it publishes what it holds. A node with `READ_THROUGH_ENABLED` and no sync holds only the scenes someone read, so it computes nothing and the route stays unavailable; name `WORLD_MANIFEST_UPSTREAM_URL` there, with the explorer mirrors on, to serve the copy.
-- **The city shrank drastically.** A manifest with under half the held one's occupied parcels is kept back for one hour of unbroken computation, then accepted. The job logs an error when it starts holding (`the computed world manifest has under half the held one's occupied parcels`) and a warning when it accepts. The hour is counted by the process that holds the job's lease, so a restart starts it again. So does any pass that did not compute the smaller manifest: one that waited for content, one that failed, or one whose manifest was no longer under half.
+- **Content is incomplete.** A syncing node waits for scene readiness.
+  With `READ_THROUGH_ENABLED=true` and `SYNC_ENABLED=false`, the node
+  never computes a manifest from its partial set. In both cases readers
+  keep the last stored document, potentially indefinitely, or receive 503
+  with `Retry-After: 60` without one. With both switches off, the job
+  publishes the scenes the node holds.
+- **The city shrank drastically.** A manifest with under half the held one's occupied parcels is kept back for one hour of unbroken computation, then accepted. The job logs an error when it starts holding (`the computed world manifest has under half the held one's occupied parcels`) and a warning when it accepts. `worldManifestNative.heldSince` tells when the hour began. A restart or a change of the job's holder goes on with it unless more than five minutes passed without a computation. Any pass that did not compute the smaller manifest starts it again: one that waited for content, one that failed, or one whose manifest was no longer under half. On a node that syncs content, a pass waits for content after every takeover of the sync lease, by any process, so a release that restarts the syncing process starts the hour again.
 - **No Genesis scene is active.** There is no manifest without an occupied parcel. Nothing is written, a held one is removed after the same hour, and the route answers 503 (`source: world-manifest`).
 
 A change is also published at most once a minute.
 
-### Comparing before retiring the copy
+### Checking publication
 
-On a node that keeps the copy, `GET /mirrors` reports the comparison as `worldManifestNative`, read from the `world-manifest-native` pass marker so every process answers the same:
+`GET /mirrors` reports the document this replica holds in `worldManifest`.
+The shared `world-manifest-native` marker provides `worldManifestNative`.
+New reports have `mode` set to `serve`. Check `state` for `published`,
+`current`, `heldBack` (the one-minute minimum), `shrinkHeld`, `withdrawn`,
+`empty`, `waiting` or `overtaken` (another process wrote the row first).
+On failure the marker's `lastError` records the error and the last
+successful publisher report remains visible. The public and admin reports
+omit the retired `world-manifest` copy job. Its pass row stays in the database
+for rollback. If the native marker still holds a comparison from before
+the upgrade, `worldManifestNative` is null until a publisher records a pass.
 
-```json
-{
-  "mode": "compare",
-  "state": "compared",
-  "native": { "blob": "bafk-example-computed", "occupied": 3, "roads": 9434, "empty": 83161 },
-  "copy": {
-    "blob": "bafk-example-copy",
-    "onlyNative": { "occupied": 1, "roads": 0, "empty": 0 },
-    "onlyCopy": { "occupied": 0, "roads": 0, "empty": 1 },
-    "unparsed": 0
-  }
-}
-```
+Each committed change wakes the replicas, which also check the row every
+five seconds. `Cache-Control: no-cache` asks the client to revalidate on
+every use. The blob id is the `ETag`. A matching `If-None-Match`, including
+a weak tag, returns 304.
 
-`onlyNative` counts the parcels only the computed document lists and `onlyCopy` those only the copy lists, per list; the two agree when all six are 0. The job logs the counts when they change (`computed world manifest compared with the copy`). `state` is `waiting`, with the reason in `detail`, while the node's scenes are not all here: no comparison is made then. A difference of a few parcels is expected between an upstream copy and local scene changes.
+### Switching manifest writers
 
-The copy mirror checks the upstream daily by default. When it commits a new copy, `explorer-manifest-reload` wakes the comparer. The comparer also checks for local scene changes and missed hints every five minutes, or at the configured copy interval if shorter. With mirroring disabled, the standalone watcher checks every 15 seconds.
+A fleet already using native publication can roll between versions under
+the same `explorer-world-manifest` lease. Keep sync and read-through settings
+consistent across all eligible publishers.
 
-If the comparer cannot read the copy, the `world-manifest-native` entry in `mirrors` reports the failure in `lastError`. The `worldManifestNative` field keeps the last successful report.
+For a fleet configured to copy a manifest, use the following sequence.
+The old downloader and the native publisher have independent leases and
+can overwrite each other's work.
 
-On a computing node `mode` is `serve` and `state` says what the last pass did: `published`, `current`, `heldBack` (the one-minute floor), `shrinkHeld`, `withdrawn`, `empty`, `waiting`, or `overtaken` (another process wrote the row first).
+1. Check which Genesis scenes the node holds. Publish wanted scenes through
+   the normal signed deployment path. Importing Places catalogue rows alone
+   does not populate active scene pointers.
+2. Stop and drain all old downloader instances, including standbys, before
+   starting a native writer. Remove `WORLD_MANIFEST_UPSTREAM_URL`,
+   `WORLD_MANIFEST_MIRROR_INTERVAL_SECS`, their `_FILE` variants and the
+   corresponding CLI flags. `serve` rejects nonblank values even with the
+   mirrors disabled. Empty environment entries are harmless. The retired
+   CLI flags fail argument parsing on every subcommand.
+3. Start the native publishers. Keep the stored row and blob. The same
+   readiness and shrink checks apply to a previous copy. Clients may keep
+   an earlier `max-age=86400` response for a day. Check `GET /mirrors` and
+   verify the expected occupied parcels on `GET /world-manifest.json`.
 
-### Caching
-
-A copy is served `Cache-Control: max-age=86400`, as it changes once a day. A computed manifest is served `Cache-Control: no-cache` with the blob id as its `ETag`: a client asks before each use and an unchanged manifest costs a 304 with no body. The `If-None-Match` comparison is weak, so a tag a CDN weakened (`W/"…"`) still gets the 304. A `max-age` would hide a newly occupied parcel from a client for as long as it lasted.
+To roll back to a copy, first stop and drain all native publishers and
+standbys. Restore the previous binary and settings together, then verify
+the next successful download. The nullable `etag` and `last_modified`
+columns remain available to the previous writer. Native publication
+clears those validators. No schema changes are needed.

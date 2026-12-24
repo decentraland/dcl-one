@@ -18,7 +18,7 @@ use super::disposable::{Source, TOPIC};
 use super::errors::ApiError;
 use super::{signing, templates};
 use crate::explore::api::feature_flags::Snapshot;
-use crate::http::Outbound;
+use crate::http::{Outbound, SendError};
 use futures::FutureExt;
 use tokio::sync::Notify;
 
@@ -529,7 +529,18 @@ impl EmailSender {
             .json(&body)
             .send()
             .await
-            .map_err(|e| SendFailure::Transient(format!("sendgrid request failed: {e}")))?;
+            .map_err(|e| {
+                let text = format!("sendgrid request failed: {e}");
+                let never_left = match &e {
+                    SendError::Refused(_) | SendError::Unresolved(_) => true,
+                    SendError::Http(e) => e.is_connect() || e.is_builder(),
+                };
+                if never_left {
+                    SendFailure::Transient(text)
+                } else {
+                    SendFailure::Unanswered(text)
+                }
+            })?;
         let status = resp.status();
         if status.is_success() {
             let message_id = resp
@@ -541,12 +552,12 @@ impl EmailSender {
         }
         let detail = refusal_fields(&resp.text().await.unwrap_or_default());
         tracing::error!(status = %status, fields = %detail, "SendGrid send failed");
-        if status.as_u16() == 429 || status.is_server_error() {
-            Err(SendFailure::Transient(format!("sendgrid {status}")))
-        } else {
-            Err(SendFailure::Permanent(format!(
+        match status.as_u16() {
+            401 | 403 => Err(SendFailure::KeyRefused),
+            429 | 500.. => Err(SendFailure::Transient(format!("sendgrid {status}"))),
+            _ => Err(SendFailure::Permanent(format!(
                 "sendgrid {status}: {detail}"
-            )))
+            ))),
         }
     }
 
@@ -607,8 +618,10 @@ impl EmailSender {
                 );
                 Ok(message_id)
             }
-            Err(SendFailure::Transient(e)) => Err(ApiError::Internal(e)),
-            Err(SendFailure::Permanent(_)) => Err(ApiError::Internal(
+            Err(SendFailure::Transient(e) | SendFailure::Unanswered(e)) => {
+                Err(ApiError::Internal(e))
+            }
+            Err(SendFailure::Permanent(_) | SendFailure::KeyRefused) => Err(ApiError::Internal(
                 "failed to send confirmation email".into(),
             )),
             Err(SendFailure::NotConfigured | SendFailure::NoSigningKey) => {
@@ -1170,6 +1183,40 @@ mod tests {
             SendFailure::Permanent(
                 "sendgrid 400 Bad Request: fields personalizations.0.to.0.email".into()
             )
+        );
+    }
+
+    /// Only a request that may have gone out counts toward the limit on mail sent twice.
+    #[tokio::test]
+    async fn a_send_is_unanswered_only_once_it_reached_the_provider() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_url = format!("http://{}", listener.local_addr().unwrap());
+        let sender = EmailSender::new(
+            EmailConfig {
+                sendgrid_api_key: Some("SG.example".into()),
+                from_email: Some("noreply@example.org".into()),
+                api_url,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        );
+        let data = json!({});
+        let send = || sender.send_html("buyer@example.org", "s", "<p>h</p>", "t", &data);
+        let accepted_then_closed = async {
+            use tokio::io::AsyncReadExt;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0; 16]).await.unwrap();
+        };
+        let (closed, ()) = tokio::join!(send(), accepted_then_closed);
+        assert!(
+            matches!(closed, Err(SendFailure::Unanswered(_))),
+            "{closed:?}"
+        );
+        drop(listener);
+        let refused = send().await;
+        assert!(
+            matches!(refused, Err(SendFailure::Transient(_))),
+            "{refused:?}"
         );
     }
 

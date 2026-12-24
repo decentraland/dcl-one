@@ -85,6 +85,7 @@ describe("/places/:id", () => {
     expect(props.creator).toMatchObject({ name: "Studio", address: GENESIS_PLACE.owner });
     expect(props.livePlayers).toBe(3);
     expect(props.mobile).toBe(false);
+    expect(props.showMobileBackLabel).toBe(true);
     expect(props.place?.live).toBe(false);
     expect(vi.mocked(useSceneChat).mock.calls).toEqual([[null]]);
   });

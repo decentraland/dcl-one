@@ -570,6 +570,56 @@ async fn hot_scenes_fetches_ordered_tiles_on_each_request_and_returns_empty_500_
     assert!(!r.1.contains_key("access-control-allow-origin"));
 }
 #[tokio::test]
+async fn realm_provider_hot_scenes_matches_root_without_mounting_the_rest_of_stats() {
+    let (state, docs, _, bus, _sub) = setup();
+    let app = http::mount_services(
+        Router::new().nest("/realm-provider-ea", http::hot_scenes_router(state.clone())),
+        state.clone(),
+        http::standalone(state),
+        Router::new(),
+    );
+    let compare = |method: &'static str| {
+        let app = app.clone();
+        async move {
+            let headers = &[("Origin", "https://caller")];
+            let root = request(app.clone(), method, "/hot-scenes", headers).await;
+            let alias = request(app, method, "/realm-provider-ea/hot-scenes", headers).await;
+            assert_eq!(alias, root, "{method}");
+            alias
+        }
+    };
+    assert_eq!(compare("GET").await.0, 503);
+    publish(
+        &bus,
+        Snapshot {
+            members: vec![
+                native(1, "main", [0.; 3]),
+                native(2, "other.dcl.eth", [0.; 3]),
+            ],
+            ..Default::default()
+        },
+    );
+    *docs.values.lock() = vec![
+        json!({"id":"s","metadata":{"scene":{"base":"0,0","parcels":["0,0"]},"display":{"title":"scene"}}}),
+    ];
+    let (status, _, body) = compare("GET").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()[0]["usersTotalCount"],
+        1
+    );
+    for (method, expected) in [("HEAD", 200), ("OPTIONS", 204), ("POST", 405)] {
+        assert_eq!(compare(method).await.0, expected);
+    }
+    docs.values.lock()[0]["metadata"]["scene"]["base"] = json!(true);
+    assert_eq!(compare("GET").await.0, 500);
+    for path in ["/peers", "/core-status", "/metrics"] {
+        let path = format!("/realm-provider-ea{path}");
+        assert_eq!(request(app.clone(), "GET", &path, &[]).await.0, 404);
+    }
+}
+
+#[tokio::test]
 async fn root_projection_preserves_other_service_routes_and_fallback() {
     let (state, _, _, bus, _sub) = setup();
     // The routes answer 503 until the population view has a snapshot.

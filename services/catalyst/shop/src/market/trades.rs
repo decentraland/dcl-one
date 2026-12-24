@@ -208,10 +208,11 @@ fn parse_asset(v: &Value, direction: &'static str) -> Result<UpstreamTradeAsset,
         },
         other => return Err(format!("unsupported assetType {other}")),
     };
+    // Only what the signer receives has one, as in `listings::insert_trade`.
     let beneficiary = v
         .get("beneficiary")
         .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| direction == "received" && !s.is_empty())
         .map(|s| s.to_lowercase());
     Ok(UpstreamTradeAsset {
         direction,
@@ -239,6 +240,33 @@ pub fn parse_detail_assets(detail: &Value) -> Result<Vec<UpstreamTradeAsset>, St
         return Err("trade detail carries no assets".into());
     }
     Ok(out)
+}
+
+/// Whether the mirror stores a trade of this type and chain with these
+/// assets: the price side is one asset in MANA (`listings::is_mana_price`),
+/// what a bid sends and an order receives, and a bid asks for one asset. An
+/// order may send several (a bundle).
+fn storable(head: &UpstreamTradeHead, assets: &[UpstreamTradeAsset]) -> Result<(), String> {
+    let side = |direction: &'static str| assets.iter().filter(move |a| a.direction == direction);
+    let is_bid = head.trade_type == "bid";
+    let mut price = side(if is_bid { "sent" } else { "received" });
+    let (Some(price), None) = (price.next(), price.next()) else {
+        return Err("the price is not one asset".into());
+    };
+    if !super::listings::is_mana_price(
+        price.asset_type.into(),
+        &price.contract_address,
+        head.chain_id.into(),
+    ) {
+        return Err(format!(
+            "the price asset {} is not the chain's MANA",
+            price.contract_address
+        ));
+    }
+    if is_bid && side("received").count() != 1 {
+        return Err("a bid receives exactly one asset".into());
+    }
+    Ok(())
 }
 
 pub async fn known_signatures_among(
@@ -986,7 +1014,8 @@ pub struct PageStats {
 }
 
 /// One upstream page: parse, drop the signatures we hold, fetch each new
-/// trade's assets (at most `budget`, `None` unbounded) and insert.
+/// trade's assets (at most `budget`, `None` unbounded) and insert those the
+/// node can serve ([`storable`]); the rest count as failed.
 async fn mirror_page(
     state: &MarketplaceState,
     upstream: &str,
@@ -1048,6 +1077,11 @@ async fn mirror_page(
                 continue;
             }
         };
+        if let Err(e) = storable(&head, &assets) {
+            stats.failed += 1;
+            tracing::warn!(trade_id = %head.id, error = %e, "trades mirror: trade not stored");
+            continue;
+        }
         match insert_trade(pool, &head, &assets, mirrored_from).await {
             Ok(true) => stats.new += 1,
             Ok(false) => stats.skipped += 1,
@@ -1438,7 +1472,7 @@ pub async fn trades_of_address(
             (SELECT s.id FROM shop.trades s WHERE s.signer = $1 AND {signer_counted} AND {signer_served} ORDER BY s.created_at DESC LIMIT $2) \
             UNION \
             (SELECT ta.trade_id FROM shop.trade_assets ta JOIN shop.trades t ON t.id = ta.trade_id \
-             WHERE ta.beneficiary = $1 AND {beneficiary_counted} AND {beneficiary_served} ORDER BY ta.created_at DESC LIMIT $2)) \
+             WHERE ta.beneficiary = $1 AND ta.direction = 'received' AND {beneficiary_counted} AND {beneficiary_served} ORDER BY ta.created_at DESC LIMIT $2)) \
          ORDER BY created_at DESC LIMIT $2",
         signer_counted = counted_sql("s.", "$3"),
         beneficiary_counted = counted_sql("t.", "$3"),
@@ -2084,6 +2118,9 @@ mod tests {
             "received beneficiary is stored lowercase"
         );
         assert_eq!(received.extra, "", "a bare '0x' extra normalizes to ''");
+        let mut both = fixture_detail();
+        both["sent"][0]["beneficiary"] = both["received"][0]["beneficiary"].clone();
+        assert_eq!(parse_detail_assets(&both).unwrap(), assets);
         assert_eq!(
             received.value,
             AssetValue::Erc20 {
@@ -2128,6 +2165,62 @@ mod tests {
         assert!(parse_detail_assets(&detail).is_err());
         let detail = json!({ "sent": [], "received": [{"contractAddress": "0xaaa", "assetType": 1, "extra": ""}] });
         assert!(parse_detail_assets(&detail).is_err());
+    }
+
+    #[test]
+    fn mirror_drops_a_trade_priced_in_another_erc20() {
+        let head = parse_list_row(&fixture_list_row()).unwrap();
+        let assets = parse_detail_assets(&fixture_detail()).unwrap();
+        assert_eq!(storable(&head, &assets), Ok(()));
+        let mut foreign = assets.clone();
+        foreign[1].contract_address = super::super::listings::test_support::NOT_MANA.into();
+        assert!(storable(&head, &foreign).is_err());
+        let mut pegged = foreign.clone();
+        pegged[1].asset_type = 2;
+        assert_eq!(storable(&head, &pegged), Ok(()), "USD-pegged MANA");
+        let mut elsewhere = head.clone();
+        elsewhere.chain_id = 1;
+        assert!(
+            storable(&elsewhere, &assets).is_err(),
+            "another chain's MANA"
+        );
+        let mut twice = assets.clone();
+        twice.push(assets[1].clone());
+        assert!(storable(&head, &twice).is_err(), "two price assets");
+        assert!(storable(&head, &assets[..1]).is_err(), "no price asset");
+        let mut bundle = assets.clone();
+        let mut second = assets[0].clone();
+        second.value = AssetValue::Erc721 {
+            token_id: "451".into(),
+        };
+        bundle.insert(1, second);
+        assert_eq!(
+            storable(&head, &bundle),
+            Ok(()),
+            "an order that sends several assets"
+        );
+    }
+
+    #[test]
+    fn mirror_drops_multi_asset_bid() {
+        let mut head = parse_list_row(&fixture_list_row()).unwrap();
+        head.trade_type = "bid".into();
+        let order = parse_detail_assets(&fixture_detail()).unwrap();
+        let (mut price, mut token) = (order[1].clone(), order[0].clone());
+        price.direction = "sent";
+        token.direction = "received";
+        let bid = vec![price.clone(), token.clone()];
+        assert_eq!(storable(&head, &bid), Ok(()));
+        let mut second = token.clone();
+        second.value = AssetValue::Erc721 {
+            token_id: "451".into(),
+        };
+        assert!(storable(&head, &[price.clone(), token.clone(), second]).is_err());
+        assert!(storable(&head, &[price.clone(), price.clone(), token.clone()]).is_err());
+        assert!(storable(&head, std::slice::from_ref(&price)).is_err());
+        let mut foreign = price;
+        foreign.contract_address = super::super::listings::test_support::NOT_MANA.into();
+        assert!(storable(&head, &[foreign, token]).is_err());
     }
 
     #[test]

@@ -130,8 +130,8 @@ pub(super) fn build_routes(
     // prefix nginx used to strip; the same routes also at the paths their own
     // vhost served, so a per-vhost proxy needs no rewrite. Anything else falls
     // through to the content 404. The canonical Shop tree (`shop::router`:
-    // the market surface, the credits resources, the rentals store, the
-    // MANA top-up reads, the operator routes) is under /shop-api; the
+    // the market surface, the credits resources, the rentals store,
+    // and the operator routes) is under /shop-api; the
     // market surface alone answers again under /marketplace-api, its legacy
     // alias: its /v1/items and /v1/collections collide with the builder's at
     // the root, and the lambdas stay at the root. The economy routes answer at the root
@@ -361,6 +361,34 @@ pub(super) fn build_routes(
             "shared",
         ))
         .merge(component(abgen_status, "ops"));
+    client_facing(
+        app,
+        statistics,
+        archipelago.stats,
+        archipelago.connector,
+        max_deploy_body,
+        config,
+    )
+}
+
+/// The router the listener serves: the archipelago socket's stats and
+/// connector hosts beside the shared app (`mount_services`), and every request
+/// on any of them, those hosts' socket aliases included, inside its client
+/// source, which the shared EIP-1654 validator charges its contract-wallet
+/// checks to (`shared::eip1654_budget`).
+fn client_facing(
+    app: axum::Router,
+    statistics: comms::stats::http::State,
+    stats: axum::Router,
+    connector: axum::Router,
+    max_deploy_body: usize,
+    config: &Config,
+) -> axum::Router {
+    // Use Stats' own CORS and method handling inside the shared upload drain.
+    let app = app.nest(
+        &format!("/{}", explore::api::realm_provider::PREFIX),
+        comms::stats::http::hot_scenes_router(statistics.clone()),
+    );
     // A request a gate, an auth check or a handler answers before reading
     // its body is drained, not reset: nginx is still writing the upload
     // after the answer, and a reset fails that write, answers 502 and counts
@@ -380,27 +408,6 @@ pub(super) fn build_routes(
     // their case, and its `Allow` list on a 405 (also under
     // /worlds-content-server/). Other paths pass untouched.
     let app = content::routing::upstream_routing(app);
-    client_facing(
-        app,
-        statistics,
-        archipelago.stats,
-        archipelago.connector,
-        config,
-    )
-}
-
-/// The router the listener serves: the archipelago socket's stats and
-/// connector hosts beside the shared app (`mount_services`), and every request
-/// on any of them, those hosts' socket aliases included, inside its client
-/// source, which the shared EIP-1654 validator charges its contract-wallet
-/// checks to (`shared::eip1654_budget`).
-fn client_facing(
-    app: axum::Router,
-    statistics: comms::stats::http::State,
-    stats: axum::Router,
-    connector: axum::Router,
-    config: &Config,
-) -> axum::Router {
     let app = comms::stats::http::mount_services(app, statistics, stats, connector);
     shared::eip1654_budget::scope_client_source(app, config.node.http_trusted_proxy_cidrs.clone())
 }
@@ -475,6 +482,72 @@ mod client_source_tests {
         )
     }
 
+    fn statistics() -> stats::http::State {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
+            .unwrap();
+        stats::http::State::new(
+            Arc::new(stats::Reader::default()),
+            Arc::new(stats::content::Content {
+                pool,
+                denylist: Arc::new(crate::content::Denylist::default()),
+            }),
+            Arc::new(Hooks),
+            Default::default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn realm_provider_hot_scenes_uses_the_serving_population_and_keeps_the_provider_fallback()
+    {
+        let statistics = statistics();
+        let population = statistics.reader.population();
+        let config =
+            crate::config::Config::parse_env_for_tests([("DATABASE_URL", "postgres:///catalyst")])
+                .unwrap();
+        let shared = axum::Router::new().nest(
+            "/realm-provider-ea",
+            probe().fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "Not found") }),
+        );
+        let app = super::client_facing(shared, statistics, probe(), probe(), 1024, &config);
+        let fetch = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = Request::get(path).body(Body::empty()).unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+        let alias = "/realm-provider-ea/hot-scenes";
+        assert_eq!(fetch(alias).await.0, 503);
+        population.replace_members_for_test(Vec::new(), 1);
+        assert_eq!(fetch(alias).await, (200, "[]".into()));
+        assert_eq!(fetch(alias).await, fetch("/hot-scenes").await);
+        assert_eq!(fetch("/realm-provider-ea/probe").await.0, 200);
+        assert_eq!(
+            fetch("/realm-provider-ea/metrics").await,
+            (404, "Not found".into())
+        );
+
+        // A method rejection must still poll the unread upload so the gateway can finish writing.
+        let (sent, drained) = tokio::sync::oneshot::channel();
+        let upload = Body::from_stream(futures::stream::once(async move {
+            sent.send(()).unwrap();
+            Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"payload"))
+        }));
+        let request = Request::post(alias).body(upload).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::METHOD_NOT_ALLOWED
+        );
+        drained.await.expect("rejected upload was dropped unread");
+    }
+
     /// Every mount the listener serves (`client_facing`, the router
     /// `build_routes` returns) names the request's client source: the shared
     /// app and the archipelago socket's stats and connector hosts, which sit
@@ -485,18 +558,7 @@ mod client_source_tests {
     /// one still gets its check.
     #[tokio::test]
     async fn every_mount_runs_inside_the_client_source() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
-            .unwrap();
-        let statistics = stats::http::State::new(
-            Arc::new(stats::Reader::default()),
-            Arc::new(stats::content::Content {
-                pool,
-                denylist: Arc::new(crate::content::Denylist::default()),
-            }),
-            Arc::new(Hooks),
-            Default::default(),
-        );
+        let statistics = statistics();
         let config = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "postgres:///catalyst"),
             ("HTTP_TRUSTED_PROXY_CIDRS", "10.40.0.0/18"),
@@ -506,8 +568,14 @@ mod client_source_tests {
         let validator = Arc::new(crate::shared::eip1654_budget::SourceBudgeted::new(
             contract.clone(),
         ));
-        let app =
-            super::client_facing(shared_app(validator), statistics, probe(), probe(), &config);
+        let app = super::client_facing(
+            shared_app(validator),
+            statistics,
+            probe(),
+            probe(),
+            1024,
+            &config,
+        );
         let source = |path: &'static str, peer: &'static str, real_ip: Option<&'static str>| {
             let app = app.clone();
             async move {

@@ -9,6 +9,7 @@
 
 mod relay_policy;
 mod takeover;
+mod wallet_kind;
 
 use std::sync::{Arc, Mutex};
 
@@ -730,6 +731,69 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
             assert_eq!(body["error"], later, "{contract}: {body}");
         }
     }
+}
+
+/// The relay does not pay for a sale of a token reported as stolen; the same
+/// order of another token of the collection reaches a later check.
+#[tokio::test]
+async fn a_sale_of_a_reported_token_is_not_relayed() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let app = router(state(
+        pool,
+        Settings {
+            collections_chain_id: 137,
+            ..Settings::for_tests()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let refusal = crate::reported::Refusal::Reported.to_string();
+    for (token_id, reported) in [(359, true), (358, false)] {
+        let order = super::abi::executeOrderCall {
+            nftAddress: "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd"
+                .parse()
+                .unwrap(),
+            assetId: U256::from(token_id),
+            price: U256::ZERO,
+        }
+        .abi_encode();
+        for calldata in [
+            signed_split_calldata(&key, &order),
+            signed_combined_calldata(&key, &order),
+        ] {
+            let (status, body) = post_transaction(
+                &app,
+                &user,
+                "0x480a0f4e360e8964e68858dd231c2922f1df45ef",
+                &calldata,
+            )
+            .await;
+            assert_eq!(status == 403, reported, "{token_id}: {body}");
+            assert_eq!(body["message"] == refusal.as_str(), reported, "{body}");
+        }
+    }
+    let acceptance = super::abi::safeBatchTransferFromCall {
+        from: key.address(),
+        to: "0xb96697fa4a3361ba35b774a42c58daccaad1b8e1"
+            .parse()
+            .unwrap(),
+        tokenIds: vec![U256::from(359)],
+        data: vec![1; 32].into(),
+    }
+    .abi_encode();
+    let cut = &acceptance[..acceptance.len() - 1];
+    let calldata = signed_split_calldata(&key, cut);
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd",
+        &calldata,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["message"], "the sale call does not decode", "{body}");
 }
 
 /// A trial relay answers a wallet outside the trial 403 before refusing its `createOrder`.
@@ -4567,6 +4631,53 @@ async fn a_trial_never_reuses_the_relayer_key_on_the_names_chain() {
     assert_eq!(open.eth_signer.as_ref().unwrap().max_fee_per_gas(), None);
 }
 
+#[tokio::test]
+async fn overlapping_whitelist_reads_share_failure_then_check_each_address() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = axum::Router::new().route(
+        "/addresses.json",
+        axum::routing::get(move || {
+            let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(Json(
+                    json!({"matic": {"Market": "0x1111111111111111111111111111111111111111"}}),
+                ))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = state(
+        lazy_pool(),
+        Settings {
+            contract_addresses_url: Some(format!("http://{addr}/addresses.json")),
+            contract_addresses_chain_key: "matic".into(),
+            ..Settings::for_tests()
+        },
+    );
+    let allowed = "0x1111111111111111111111111111111111111111";
+    let other = "0x2222222222222222222222222222222222222222";
+    let contracts = &state.contracts;
+    let (a, b) = tokio::join!(
+        contracts.is_whitelisted(allowed),
+        contracts.is_whitelisted(other)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for result in [a, b] {
+        assert!(matches!(result, Err(ApiError::Internal(message)) if message.contains("503")));
+    }
+    assert!(contracts.is_whitelisted(allowed).await.unwrap());
+    assert!(!contracts.is_whitelisted(other).await.unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 /// A contract map served at a URL, as `CONTRACT_ADDRESSES_URL` points at one.
 async fn spawn_contract_map(map: Value) -> String {
     let app = axum::Router::new().route(
@@ -4767,8 +4878,7 @@ async fn a_name_route_without_the_ethereum_signer_says_why() {
     }
 }
 
-/// Under a trial the MANA payment routes refuse before any work: `config` would hand a client the
-/// relay's own signer as the pay-to address of a top-up the credits lane then refuses.
+/// A trial refuses payment requests before reading the chain or returning the relayer address.
 #[tokio::test]
 async fn a_trial_refuses_the_mana_payment_routes() {
     let (chain_url, _raws) = spawn_fake_chain().await;
@@ -4926,6 +5036,26 @@ fn a_trial_for_every_wallet_drops_only_the_relays_buyer_gate() {
         "a trial still needs its buyers for the credits"
     );
     assert!(Settings::for_tests().relay_only_for().is_none());
+    // A trial whose credits go to every wallet needs the relay open to every wallet too.
+    let all_buyers = Settings {
+        trial_all_buyers: true,
+        ..gated.clone()
+    };
+    let refusal = all_buyers.refuse_an_open_trial_relay().unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("CREDITS_TRIAL_RELAY_ALL_WALLETS"),
+        "{refusal}"
+    );
+    assert!(
+        Settings {
+            trial_relay_all_wallets: true,
+            ..all_buyers
+        }
+        .refuse_an_open_trial_relay()
+        .is_ok()
+    );
 }
 
 /// With `CREDITS_TRIAL_RELAY_ALL_WALLETS` a trial's relayer pays gas for a wallet that is not

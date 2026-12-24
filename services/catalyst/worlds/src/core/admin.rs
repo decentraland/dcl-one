@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::SecondsFormat;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::comms::world_identity::{Parcel, SceneId};
 use crate::policy::Ban;
@@ -150,7 +151,9 @@ pub async fn garbage_collect(
             .await;
             // Its deferral or failures do not undo the sweep: reported beside it, retried by its job.
             let expired = match (&result, options.dry_run) {
-                (Ok(_), false) => Some(super::partial::delete_expired_uploads(&state).await),
+                (Ok(_), false) => Some(
+                    super::partial::delete_expired_uploads(&state, CancellationToken::new()).await,
+                ),
                 _ => None,
             };
             if let Err(e) = run_lock.commit().await {

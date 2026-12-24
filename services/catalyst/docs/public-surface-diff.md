@@ -35,12 +35,19 @@ follow each to its public output:
 |---|---|---|
 | Statistics routes at the root, under `/comms`, `/stats` and `/archipelago-ea-stats` (also `/archipelago-ea-stats/comms`): `parcels`, `peers`, `islands` (and by id), `hot-scenes`, `core-status`, `status`, `ping`, `stats/health` | yes: GET, HEAD, an `Origin` request, a CORS preflight | `comms/src/stats/http.rs` (`structural_route`, `dispatch`) |
 | `/ws` without an upgrade; an upgrade's response headers and the server's answer to a challenge request for a fixture wallet (the challenge, decoded) | yes | `comms/src/stats/http.rs` (`socket_alias`), `comms/src/archipelago/ws.rs` |
-| `/about`, `/lambdas/explore/realms`, `/realm-provider-ea/*`: `usersCount`, `userCount`, parcels | yes | `content/src/about_comms.rs`, `explore/src/api/realm_provider.rs`, `comms/src/stats/mod.rs` (`CommsCore`) |
+| `/about`, `/lambdas/explore/realms` and the provider's `/about`, `/main`, `/main/about` and `/realms` | yes | `content/src/about_comms.rs`, `explore/src/api/realm_provider.rs`, `comms/src/stats/mod.rs` (`CommsCore`) |
+| `/realm-provider-ea/hot-scenes` | GET with and without `Origin` | `src/serve_routes.rs`, `comms/src/stats/http.rs` (`hot_scenes_router`) |
+| `/realm-provider-ea/health/live`, `/realm-provider-ea/health/ready`, `/realm-provider-ea/health/startup` | GET | `explore/src/api/realm_provider.rs`, `shared/src/health.rs` |
 | `/presence/current*`, `/presence/scenes/history` and `/presence/worlds/history` (the latest pass), the presence archive tables | yes: the collector runs every 2 s | `src/presence/collector.rs`, `src/presence/sources.rs` |
 | `/health`, `/live-data`, `/wallet/{wallet}/connected-world` (at the root and under `/worlds-content-server`) | yes | `src/serve_routes.rs`, `comms/src/presence/mod.rs` |
 | Subjects `serve` publishes on the bus | yes: the set of subjects after startup and seeding (the watcher subscribes then), payloads not compared | `comms/src/gatekeeper/bus.rs` |
 | Metric series | the `/metrics` scrape (Linux mode, or a native Linux run); on a native Windows run, the families declared in the sources of the crates `catalyst` links | `registry()` in `src/serve_lifecycle.rs` |
 | Pulse server and client protocol, `/ws` messages after the challenge, gatekeeper and social RPC | no | needs its own proof |
+
+The realm provider adds an alias for the root `/hot-scenes` route described in the
+[Pulse ADR](../../../docs/adr/2026-12-10-pulse-is-the-online-authority.md).
+Both return Genesis activity and answer 503 when the population view is unavailable.
+The provider's service probes remain independent of that view.
 
 ## Command
 

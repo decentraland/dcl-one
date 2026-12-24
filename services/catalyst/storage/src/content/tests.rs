@@ -1775,6 +1775,74 @@ async fn deployment_sizes_batches_authority_and_preserves_misses_and_faults() {
 }
 
 #[tokio::test]
+async fn stored_sizes_report_every_miss_and_can_use_a_held_session() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("stored-sizes").await;
+    let _root = BatchTestRoot(tmp);
+    // The sole connection is held below, so a second checkout could not succeed.
+    storage.denylist().bind_authority(pool.clone());
+    let bodies: Vec<Bytes> = (1..=70).map(|length| vec![1; length].into()).collect();
+    let hashes: Vec<String> = bodies
+        .iter()
+        .map(|bytes| crate::auth::hash::hash_bytes_v1(bytes))
+        .collect();
+    let absent = [2, 40, 69];
+    let mut expected = Vec::new();
+    for (i, (hash, bytes)) in hashes.iter().zip(&bodies).enumerate() {
+        let stored = !absent.contains(&i);
+        if stored {
+            storage.store(hash, bytes.clone()).await.unwrap();
+        }
+        expected.push(stored.then_some(bytes.len() as u64));
+    }
+    let ids: Vec<_> = hashes.iter().map(String::as_str).collect();
+    let reads = || storage.denylist().authority_statement_count();
+
+    assert_eq!(
+        storage.stored_sizes_using(None, &ids).await.unwrap(),
+        expected
+    );
+    assert_eq!(reads(), 3);
+
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        storage
+            .stored_sizes_using(Some(&mut conn), &ids)
+            .await
+            .unwrap(),
+        expected
+    );
+    assert_eq!(reads(), 6);
+
+    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
+        .bind(ids[1])
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let mut listed = ids.clone();
+    listed[0] = "../";
+    expected[0] = None;
+    expected[1] = None;
+    assert_eq!(
+        storage
+            .stored_sizes_using(Some(&mut conn), &listed)
+            .await
+            .unwrap(),
+        expected,
+        "an invalid id and a withheld file are misses"
+    );
+
+    drop(conn);
+    pool.close().await;
+    assert!(matches!(
+        storage.stored_sizes_using(None, &ids).await,
+        Err(StorageError::Authority(_))
+    ));
+}
+
+#[tokio::test]
 async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
         return;
@@ -2875,6 +2943,12 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
         Err(StorageError::Unavailable)
     ));
     assert!(storage.exist(OTHER).await.unwrap());
+    // An error counts toward giving the sweep's lease to another process.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    assert!(matches!(
+        storage.sweep_due_staging(cancel).await,
+        Err(StorageError::Unavailable)
+    ));
     assert!(storage.set_aside(HASH).await.is_err());
     assert!(matches!(
         batch.set_aside(HASH).await,

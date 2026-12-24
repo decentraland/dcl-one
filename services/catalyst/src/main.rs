@@ -25,6 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sign authorized LAND scene deployments in a separate process.
+    Linker(Box<catalyst::linker::Options>),
     /// Verify the schema, attach the workers and serve HTTP.
     Serve(Box<Config>),
     /// Run chain indexes and marketplace mirrors with a private metrics listener.
@@ -705,6 +707,14 @@ fn schema_layout() -> String {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A renderer consumes only its private pipe. It must install limits
+    // before reading the deck, loading server settings or starting V8.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--cast-render")
+    {
+        return catalyst::comms::cast_presenter::render_once().map_err(Into::into);
+    }
     // The posture writes the environment clap reads, so it expands first.
     // SAFETY: no other thread has started yet.
     #[allow(unsafe_code, reason = "the posture writes the process environment")]
@@ -750,14 +760,21 @@ fn main() -> anyhow::Result<()> {
 }
 
 /// Checks Serve's configuration before initializing V8 or starting the runtime:
-/// the retired satellite settings, the shared posture checks, the DCL NAME
+/// the retired download settings, the shared posture checks, the DCL NAME
 /// reader that world writes need, the score API a mirror's user writes need
 /// (`index` takes neither write), then the messaging configuration.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
     posture::refuse_satellite_mirror(env)?;
+    posture::refuse_manifest_copy(env)?;
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
     posture::unscored_votes(config)?;
+    // Before anything starts; the relay checks it again when it is built (`refuse_an_open_trial_relay`).
+    catalyst::shop::credits::trial::refuse_all_buyers_without_relay(
+        config.shop.credits_trial_mode,
+        config.shop.credits_trial_all_buyers,
+        config.shop.credits_trial_relay_all_wallets,
+    )?;
     config.validate_serve_messaging()
 }
 
@@ -767,6 +784,7 @@ fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()>
 )]
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::Linker(options) => catalyst::linker::run(*options).await,
         Command::Serve(config) => catalyst::serve::serve(*config).await,
         Command::Index(config) => catalyst::index::run(*config).await,
         Command::ProfileImages(config) => catalyst::profile_images::run(*config).await,
@@ -839,6 +857,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if !done.created.is_empty() {
                     println!("schema migrate: created {} object(s):", done.created.len());
                     for o in &done.created {
+                        println!("  {o}");
+                    }
+                }
+                if !done.views.is_empty() {
+                    println!("schema migrate: replaced {} view(s):", done.views.len());
+                    for o in &done.views {
                         println!("  {o}");
                     }
                 }

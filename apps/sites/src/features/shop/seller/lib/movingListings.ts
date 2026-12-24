@@ -2,6 +2,9 @@
 // they are listed. An import can stop halfway (another account, a closed tab, a lost answer, a failed signature), and then
 // nothing the Shop reads says the item is no longer for sale: these records do. Each attempt writes a key of its own and a
 // listing seen to come down one more, so no tab or attempt erases what another one left.
+// An attempt whose cancellation may have gone out also holds that old listing: an email account's in-app signer sends
+// nothing more for it (`cancellationPending`) until it is seen to come down, or the attempt is known not to have sent it.
+// Telling its creator, or listing the item again, settles the message and keeps that hold.
 
 import { useSyncExternalStore } from "react";
 
@@ -13,7 +16,7 @@ export type OldListing = { id: string; name: string; contractAddress: string; it
 type Stored = OldListing & {
   /** Seen to come down, and when. Without it, an attempt whose cancellation may have gone out. */
   downAt?: number;
-  /** Its item was listed again, or its creator was told: nothing more to say, and still nothing to import. */
+  /** Its item was listed again, or its creator was told: nothing more to say. One that came down is still nothing to import. */
   told?: boolean;
 };
 
@@ -65,9 +68,15 @@ export function movingListings(account: string): readonly MovingListing[] {
   const byId = new Map<string, MovingListing>();
   for (const [, t] of texts) {
     const r = parse(t);
-    if (!r || (byId.has(r.id) && r.downAt === undefined)) continue;
+    if (!r) continue;
+    const before = byId.get(r.id);
+    if (before && r.downAt === undefined) {
+      // Every attempt it may have gone out with has to be told: one that was says nothing of the next.
+      if (before.state === "sent" && !r.told) byId.set(r.id, { ...before, told: false });
+      continue;
+    }
     const { id, name, contractAddress, itemId, downAt, told } = r;
-    byId.set(id, { id, name, contractAddress, itemId, state: downAt === undefined ? "sent" : "removed", downAt: downAt ?? 0, told: downAt !== undefined && told === true });
+    byId.set(id, { id, name, contractAddress, itemId, state: downAt === undefined ? "sent" : "removed", downAt: downAt ?? 0, told: told === true });
   }
   const rows = byId.size > 0 ? [...byId.values()].sort((a, b) => a.name.localeCompare(b.name)) : NONE;
   seen.set(prefix, { text, rows });
@@ -119,17 +128,38 @@ export function oldListingDown(account: string, { id, name, contractAddress, ite
   tell();
 }
 
-/** Their items are for sale again, or their creator read about them. One seen to come down is still not there to import. */
+/**
+ * Their items are for sale again, or their creator read about them. One seen to come down is still not there to import,
+ * and one whose cancellation may have gone out is still held (`cancellationPending`): only what is said of it ends.
+ */
 export function settleMoving(account: string, which: (listing: MovingListing) => boolean): void {
   const rows = movingListings(account).filter(which);
   for (const { id, name, contractAddress, itemId, downAt } of rows.filter((m) => m.state === "removed")) write(downKey(account, id), { id, name, contractAddress, itemId, downAt, told: true });
-  drop(account, new Set(rows.filter((m) => m.state === "sent").map((m) => m.id)));
+  const sent = new Set(rows.filter((m) => m.state === "sent").map((m) => m.id));
+  for (const [key, text] of kept(account)) {
+    const r = parse(text);
+    if (r && r.downAt === undefined && sent.has(r.id)) write(key, { ...r, told: true });
+  }
   if (rows.length > 0) tell();
 }
 
-/** The settled ones the server's list no longer holds: `ids`, as read at `readAt`. */
+/**
+ * Whether an attempt's cancellation of this old listing may have gone out with no word of how it ended: until it is seen to
+ * come down, or that attempt is known not to have sent it, nothing more is sent for it. What the list or a read of the old
+ * listing says doesn't end it: either may lag behind the chain.
+ */
+export function cancellationPending(account: string, id: string): boolean {
+  return movingListings(account).some((m) => m.id === id && m.state === "sent");
+}
+
+/** Whether this old listing was seen to come down, here or in another tab: nothing is ever sent to take it down again. */
+export function seenDown(account: string, id: string): boolean {
+  return movingListings(account).some((m) => m.id === id && m.state === "removed");
+}
+
+/** The settled ones seen to come down that the server's list no longer holds: `ids`, as read at `readAt`. */
 export function forgetSettled(account: string, ids: readonly string[], readAt: number): void {
-  const gone = movingListings(account).filter((m) => m.told && m.downAt < readAt && !ids.includes(m.id));
+  const gone = movingListings(account).filter((m) => m.state === "removed" && m.told && m.downAt < readAt && !ids.includes(m.id));
   if (gone.length === 0) return;
   drop(account, new Set(gone.map((m) => m.id)));
   tell();
@@ -141,6 +171,38 @@ function subscribe(l: () => void): () => void {
   return () => {
     listeners.delete(l);
     window.removeEventListener("storage", l);
+  };
+}
+
+/** The account's old listing whose coming down another tab wrote or cleaned up, as the event itself tells it. */
+function downTold(account: string, e: StorageEvent): string[] {
+  try {
+    if (e.storageArea !== localStorage) return [];
+  } catch {
+    return [];
+  }
+  const told = [e.oldValue, e.newValue].map((text) => (text === null ? null : parse(text)));
+  return told.flatMap((r) => (r?.downAt !== undefined && e.key === downKey(account, r.id) ? [r.id] : []));
+}
+
+/**
+ * Calls `onDown` with the old listings seen to come down, now and on every change this page or another tab makes, until
+ * the returned function is called: a dialog remembers what it saw, so a later cleanup of those records doesn't make one
+ * actionable again. Another tab's change is read from its event too: a page in the background can get it once that tab
+ * already cleaned the record up.
+ */
+export function watchDown(account: string, onDown: (ids: readonly string[]) => void): () => void {
+  const read = () => onDown(movingListings(account).filter((m) => m.state === "removed").map((m) => m.id));
+  const hear = (e: StorageEvent) => {
+    const ids = downTold(account, e);
+    if (ids.length > 0) onDown(ids);
+  };
+  read();
+  const unsubscribe = subscribe(read);
+  window.addEventListener("storage", hear);
+  return () => {
+    unsubscribe();
+    window.removeEventListener("storage", hear);
   };
 }
 

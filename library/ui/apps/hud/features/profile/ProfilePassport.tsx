@@ -54,6 +54,7 @@ import { isCompatible } from '@explorer-core/engine/bodyShape'
 import type { Badge, BadgeTextures3d, Emote, PassportBackground, Profile, ProfileEdit, Wearable } from '@explorer-core/engine/protocol'
 import { PROFILE_FIELDS, fieldText, isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
 import { pressedWith, type PressedWith } from '../../lib/pressedWith'
+import { promptedLink } from '../../lib/promptedLink'
 import { BadgeModel } from './BadgeModel'
 import { ProfileInfoEditor, ProfileLinksEditor } from './ProfileEditForm'
 import { FIELD_ICONS } from './profileFieldIcons'
@@ -704,6 +705,7 @@ export function ProfilePassport({
   onUnblock,
   onBlock,
   onReport,
+  onOpenLink,
   onJump,
   onGift,
   inviteItems = [],
@@ -713,6 +715,7 @@ export function ProfilePassport({
   onDirtyChange,
   photoActions,
   initialTab = 'overview',
+  initialBadge,
   avatar,
   avatarPending = false,
   onPlayEmote,
@@ -745,6 +748,8 @@ export function ProfilePassport({
   onUnblock?: (address: string) => void
   onBlock?: (address: string) => void
   onReport?: (address: string) => void
+  /** Asks the player, then opens a link of the profile. The links open only through it: without it they open nothing. */
+  onOpenLink?: (url: string) => void
   /** Travel to where this friend is; set only for a friend who is not offline (the header's Jump to Location). */
   onJump?: (address: string) => void
   /** Open the gift picker for this user; absent where this session can't gift. */
@@ -761,6 +766,8 @@ export function ProfilePassport({
   photoActions?: PassportPhotoActions
   /** The tab the passport opens on. */
   initialTab?: PassportTab
+  /** The badge the Badges tab opens on (a badge notification's); the first card when it is not listed. */
+  initialBadge?: string
   /** The engine's live avatar for the left column, on every tab but Badges. Without it the column shows the
    *  profile's picture. */
   avatar?: (slot: PassportAvatarSlot) => React.ReactNode
@@ -792,7 +799,7 @@ export function ProfilePassport({
   }
   // The Badges tab's selection: a badge id and, for tiered badges, a tier id. Both fall back —
   // to the first card on screen, and to the badge's latest reached tier — so the panel is never empty.
-  const [picked, setPicked] = useState<{ badge?: string; tier?: string }>({})
+  const [picked, setPicked] = useState<{ badge?: string; tier?: string }>({ badge: initialBadge })
   const badges = profile.badges ?? []
   const badgeGroups = groupBadges(badges)
   // The category shown alone; none is the All filter, every category under its heading.
@@ -1202,7 +1209,7 @@ export function ProfilePassport({
                       ) : links.length > 0 ? (
                         <div className={styles.links}>
                           {links.map((l) => (
-                            <Button key={l.url} variant="tertiary" size="md" labelStyle="plain" className={styles.link} href={l.url} target="_blank" rel="noreferrer" startIcon={<GeneralLink />} endIcon={<GeneralExternalLink />}>
+                            <Button key={l.url} variant="tertiary" size="md" labelStyle="plain" className={styles.link} {...promptedLink(l.url, (url) => onOpenLink?.(url))} startIcon={<GeneralLink />} endIcon={<GeneralExternalLink />}>
                               {l.title}
                             </Button>
                           ))}

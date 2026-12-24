@@ -119,6 +119,8 @@ pub struct ChainComponent {
     rpc: Rpc,
     domain_separators: TtlMap<Address, Option<B256>>,
     chain_id: TtlMap<(), u64>,
+    // A failed decimals lookup belongs only to callers using this RPC.
+    pub(super) feed_decimals: TtlMap<(u64, Address), u8>,
 }
 
 impl ChainComponent {
@@ -127,6 +129,7 @@ impl ChainComponent {
             rpc: Rpc::new(http, rpc_url, timeout),
             domain_separators: TtlMap::bounded(IMMUTABLE_TTL, DOMAIN_SEPARATOR_CACHE_CAP),
             chain_id: TtlMap::new(IMMUTABLE_TTL),
+            feed_decimals: TtlMap::new(Duration::from_secs(u64::MAX / 4)),
         }
     }
 
@@ -295,7 +298,13 @@ mod tests {
                         Some("eth_chainId") => json!("0x89"),
                         Some("eth_call") => {
                             let data = req["params"][0]["data"].as_str().unwrap_or("");
-                            if data.starts_with(&format!(
+                            if data == "0x313ce567" {
+                                if fail_first && attempt == 0 {
+                                    json!("0x")
+                                } else {
+                                    json!(format!("0x{:064x}", 8))
+                                }
+                            } else if data.starts_with(&format!(
                                 "0x{}",
                                 hex::encode(domainSeparatorCall::SELECTOR)
                             )) {
@@ -493,6 +502,28 @@ mod tests {
             None,
             "no code"
         );
+    }
+
+    #[tokio::test]
+    async fn overlapping_decimals_reads_share_a_decode_failure_then_retry() {
+        use super::super::oracle::read_decimals;
+
+        let (url, calls) = spawn_counting_rpc(true).await;
+        let chain = ChainComponent::new(Outbound::for_tests(), &url, Duration::from_secs(5));
+        let read = || read_decimals(&chain, 137, Address::ZERO);
+        let (a, b) = tokio::join!(read(), read());
+        for result in [a, b] {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("could not decode decimals")
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(read().await.unwrap(), 8);
+        assert_eq!(read().await.unwrap(), 8);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

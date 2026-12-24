@@ -27,6 +27,16 @@ impl Transport {
         }
     }
 
+    /// The transport a peer id belongs to, from the id alone: WebTransport slots start at the
+    /// ENet capacity. For a peer the server has no record of (a refused or never-admitted one).
+    pub fn from_peer_id(peer: u32) -> Transport {
+        if peer >= crate::pulse::server::ENET_CAPACITY_U32 {
+            Transport::WebTransport
+        } else {
+            Transport::Enet
+        }
+    }
+
     /// The transport that owns `peer`.
     pub fn of(transports: &Transports, peer: u32) -> Transport {
         if transports.owns_wt(peer) {

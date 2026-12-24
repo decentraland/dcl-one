@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 
@@ -43,6 +43,44 @@ describe("profileCard", () => {
 });
 
 describe("profileMeta", () => {
+  const inLocale = (locale: string) => [{ id: "root", loaderData: { locale, publicPageBase: "https://dcl.test" } }];
+
+  it("ignores a cookie another tab saved, following the root loader's language", () => {
+    vi.stubGlobal("document", { cookie: "lang=fr" });
+    try {
+      const tags = profileMeta({ params: { address: A }, matches: inLocale("es") });
+      expect(tags[0]).toEqual({ title: "Perfil de Decentraland" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("localizes the document and social previews without translating a member's name or bio", () => {
+    const tags = profileMeta({
+      loaderData: loaded({ name: "Alice", description: "Builder." }),
+      params: { address: A },
+      matches: inLocale("es"),
+    });
+    const title = "Alice - Perfil de Decentraland";
+    expect(tags[0]).toEqual({ title });
+    for (const key of ["og:title", "twitter:title"]) expect(content(tags, key)).toEqual([title]);
+    for (const key of ["description", "og:description", "twitter:description"]) expect(content(tags, key)).toEqual(["Builder."]);
+  });
+
+  it.each([
+    ["es", "Perfil de Decentraland", "Conoce"],
+    ["fr", "Profil Decentraland", "Découvrez"],
+    ["unknown", "Decentraland Profile", "Meet"],
+  ])("uses the %s fallback for navigation and failed reads", (locale, title, start) => {
+    for (const error of [undefined, errorResponse(503, "unavailable")]) {
+      const tags = profileMeta({ loaderData: null, params: { address: A }, matches: inLocale(locale), error });
+      expect(tags[0]).toEqual({ title });
+      for (const key of ["description", "og:description", "twitter:description"]) {
+        expect(content(tags, key)).toEqual([expect.stringMatching(new RegExp("^" + start))]);
+      }
+    }
+  });
+
   it("a found profile is a small profile card with its name, description and face", () => {
     const tags = profileMeta({
       loaderData: loaded({ name: "Alice", description: "Builder.", image: "/profile-images/entities/bafy1/face.png" }),

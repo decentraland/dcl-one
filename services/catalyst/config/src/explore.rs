@@ -119,8 +119,8 @@ pub struct ExploreConfig {
     )]
     pub places_base_url: String,
 
-    /// The Snapshot score API the favorite and like writes ask for the
-    /// signer's voting power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
+    /// The Snapshot score API the like writes ask for the signer's voting
+    /// power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
     /// a vote under 100 VP does not weigh in `like_rate`/`like_score`.
     /// Only a node with `DATA_WRITES_ENABLED` records local votes and asks
     /// this API; the mirror posture leaves those writes off by default.
@@ -157,10 +157,9 @@ pub struct ExploreConfig {
 
     // explore/api: the explorer boot surface (realm provider,
     // local Registry gateway, dcl-lists, denylist, feature flags, atlas map).
-    /// Run the four explorer mirrors (lists, denylist, feature flags, tile
-    /// grid) against the `EXPLORER_*_SOURCE_URL` sources; off, the routes
-    /// serve what the database holds. The local Registry gateway remains available
-    /// independently when its backend is configured.
+    /// Refresh banned names, the denylist and Explorer feature flags from
+    /// configured sources. When off, routes serve the last stored values.
+    /// The local map grid and Genesis City manifest publish independently.
     #[arg(long, env = "EXPLORER_MIRRORS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub explorer_mirrors_enabled: bool,
 
@@ -254,20 +253,6 @@ pub struct ExploreConfig {
     #[arg(long, env = "SATELLITE_OUTPUT_ENTRIES", default_value_t = 4096)]
     pub satellite_output_entries: usize,
 
-    /// Explicit copy source for `/world-manifest.json`, fetched with the
-    /// explorer mirrors. An empty URL selects the manifest computed from this
-    /// node's active scenes. Read through
-    /// [`ExploreConfig::world_manifest_upstream`].
-    #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
-    pub world_manifest_upstream_url: String,
-
-    #[arg(
-        long,
-        env = "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
-        default_value_t = 86_400
-    )]
-    pub world_manifest_mirror_interval_secs: u64,
-
     /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
     pub events_poster_upstream_url: String,
@@ -294,26 +279,14 @@ pub struct ExploreConfig {
     #[arg(long, env = "COMMS_ADAPTER", default_value = "offline:offline")]
     pub comms_adapter: String,
 
-    /// The adapter both `comms` blocks advertise: the realm document's
-    /// (`offline:offline` when unset) and `/about`'s (`content::about_comms`,
-    /// left out when unset). The deploy tree sets `archipelago:<ws>://<domain>/ws`.
+    /// The realm document's optional `fixedAdapter`. Also enables the content
+    /// server's `/about` comms block. Blank values count as unset.
     #[arg(long, env = "COMMS_FIXED_ADAPTER")]
     pub comms_fixed_adapter: Option<String>,
 
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
     pub bff_url: String,
-}
-
-impl ExploreConfig {
-    /// `WORLD_MANIFEST_UPSTREAM_URL` trimmed and without trailing slashes,
-    /// so a blank or a bare `/` names no copy. The route's copy mode and the
-    /// startup warning both read this one value, so they cannot disagree.
-    pub fn world_manifest_upstream(&self) -> &str {
-        self.world_manifest_upstream_url
-            .trim()
-            .trim_end_matches('/')
-    }
 }
 
 /// The imposter store and its bakes.

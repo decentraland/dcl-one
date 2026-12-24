@@ -2,7 +2,8 @@
 //! routes (`worlds::core::auth` re-exports it) and the world comms mints:
 //! [`require_verified`] runs the 60-second window, a per-route list of
 //! metadata keys that switches the folded-payload fallback on (empty = the
-//! 6.x payload only), the same scene-signer gate, and refuses with a
+//! 6.x payload only), the same scene-signer gate, a comms handshake refused
+//! everywhere but on the comms mints ([`require_verified_handshake`]), and refuses with a
 //! [`SignedFetchRefusal`]: the shared cause, which decides the status, and
 //! the `@dcl/crypto-middleware` 6.3.0 message, which the routes answer as
 //! upstream's `onError` does ([`map_auth_error_api`]). The steps it runs (the
@@ -13,7 +14,9 @@ use axum::http::HeaderMap;
 use serde_json::{Map, Value};
 
 use crate::auth::eip1654::Eip1654Validator;
-use crate::auth::signed_fetch::{ChainShapeError, UnsignedLinks};
+use crate::auth::signed_fetch::{
+    ChainShapeError, HandshakeIntent, UnsignedLinks, carries_handshake_intent,
+};
 use crate::auth::{AuthChain, AuthError, MAX_AUTH_CHAIN_LINKS};
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::{
@@ -310,11 +313,52 @@ async fn validate_over_paths(
 /// empty one), metadata parse, the scene gate, then the signature.
 /// `signed_path` names the route as mounted, so a nested request verifies a
 /// signature over its gateway-forwarded bare path (`SignedPath::from_uris`).
+/// A request signed as a comms handshake is refused with the scene signer:
+/// the explorer signs one for the endpoint a realm names, never for these routes.
 pub async fn require_verified(
     headers: &HeaderMap,
     method: &str,
     signed_path: &SignedPath,
     canonical_metadata_keys: &[&str],
+    validator: Option<&dyn Eip1654Validator>,
+) -> Result<VerifiedAuth, SignedFetchRefusal> {
+    verify(
+        headers,
+        method,
+        signed_path,
+        canonical_metadata_keys,
+        HandshakeIntent::Refused,
+        validator,
+    )
+    .await
+}
+
+/// [`require_verified`] for the world comms mints, the routes an explorer's
+/// comms handshake is signed for.
+pub async fn require_verified_handshake(
+    headers: &HeaderMap,
+    method: &str,
+    signed_path: &SignedPath,
+    canonical_metadata_keys: &[&str],
+    validator: Option<&dyn Eip1654Validator>,
+) -> Result<VerifiedAuth, SignedFetchRefusal> {
+    verify(
+        headers,
+        method,
+        signed_path,
+        canonical_metadata_keys,
+        HandshakeIntent::Accepted,
+        validator,
+    )
+    .await
+}
+
+async fn verify(
+    headers: &HeaderMap,
+    method: &str,
+    signed_path: &SignedPath,
+    canonical_metadata_keys: &[&str],
+    handshake: HandshakeIntent,
     validator: Option<&dyn Eip1654Validator>,
 ) -> Result<VerifiedAuth, SignedFetchRefusal> {
     let chain = crate::auth::signed_fetch::extract_auth_chain(headers, UnsignedLinks::Malformed)
@@ -348,7 +392,9 @@ pub async fn require_verified(
             format!("Invalid chain metadata: \"{}\"", safe(&raw_metadata)),
         )
     })?;
-    if is_refused_signer(&metadata) {
+    if is_refused_signer(&metadata)
+        || (handshake == HandshakeIntent::Refused && carries_handshake_intent(&raw_metadata))
+    {
         let content = safe(&compact_json(&raw_metadata));
         return Err(SignedFetchRefusal::new(
             SignedFetchError::MalformedChain {

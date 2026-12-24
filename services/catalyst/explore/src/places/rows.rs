@@ -388,8 +388,8 @@ pub struct PlaceListFilters {
 /// Viewer interaction columns; `idx` is the placeholder bound to the lowercased address.
 pub(super) fn viewer_columns(idx: usize) -> String {
     format!(
-        r#", EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = place_indexed.id AND lower(uf."user") = ${idx}) AS viewer_favorite,
-    (SELECT ul."like" FROM explore.user_likes ul WHERE ul.entity_id = place_indexed.id AND lower(ul."user") = ${idx} LIMIT 1) AS viewer_like"#
+        r#", EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = place_indexed.id AND uf."user" = ${idx}) AS viewer_favorite,
+    (SELECT ul."like" FROM explore.user_likes ul WHERE ul.entity_id = place_indexed.id AND ul."user" = ${idx} LIMIT 1) AS viewer_like"#
     )
 }
 

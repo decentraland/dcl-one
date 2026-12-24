@@ -30,7 +30,8 @@ const B = "0x00000000000000000000000000000000000000bb";
 
 describe("one cart per account", () => {
   it("a mint line counts units up to its stock; a token line stays one", () => {
-    const store = createCartStore({ storage: memory, now: () => 5 });
+    const storage = memory();
+    const store = createCartStore({ storage: () => storage, now: () => 5 });
     store.add({ ...mint, available: 2 });
     store.add({ ...mint, available: 2 });
     store.add({ ...mint, available: 2 });

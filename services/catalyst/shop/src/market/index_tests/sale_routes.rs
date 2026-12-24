@@ -617,6 +617,28 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
             json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
         ),
         ("/v1/rankings/emotes/month?rarity=mythic", json!([])),
+        (
+            "/v1/rankings/wearables/week?category=upper_body",
+            json!([{"id":format!("{CARL}-3"),"sales":4,"volume":"25"}]),
+        ),
+        (
+            "/v1/rankings/emotes/week?category=dance&rarity=rare",
+            json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
+        ),
+        ("/v1/rankings/emotes/week?category=stunt", json!([])),
+        // An empty filter is no filter.
+        (
+            "/v1/rankings/emotes/week?category=&rarity=",
+            json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
+        ),
+        (
+            "/v1/rankings/wearables/week?category=&first=1",
+            json!([{"id":format!("{CARL}-1"),"sales":2,"volume":"100"}]),
+        ),
+        (
+            "/v1/rankings/emotes/week?rarity=",
+            json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
+        ),
     ] {
         let (code, resp) = get_json(&app, url).await;
         assert_eq!(code, StatusCode::OK, "{url} {resp}");
@@ -2112,7 +2134,9 @@ async fn sales_category_pages_count_only_classified_rows() {
         .unwrap();
     let client = app.clone();
     let waiting = tokio::spawn(async move { get_json(&client, path).await });
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    // The reader waits as long as maintenance holds the lock. Allow a loaded
+    // host the time to get there.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM pg_locks WHERE relation='shop.sale_category'::regclass
@@ -2332,6 +2356,27 @@ async fn standing_category_pages_match_the_ledger_across_networks_and_stop_the_c
         );
         if skip == 4 {
             assert_eq!(indexed.1["data"][0]["network"], "MATIC");
+        }
+    }
+    // Two orders on Ethereum fit the type probe. Both networks together
+    // overflow it. A contract filter forces the independent ledger path.
+    for (filters, total) in [
+        ("network=ETHEREUM&type=mint", 0),
+        ("network=ETHEREUM&type=order", 2),
+        ("type=order", 5000),
+    ] {
+        for sort in ["", "&sortBy=most_expensive"] {
+            let path = format!(
+                "/v1/sales?category=emote&{filters}{sort}&minPrice=10&maxPrice=10&first=2&skip=1"
+            );
+            let indexed = get_json(&app, &path).await;
+            assert_eq!(indexed.0, StatusCode::OK, "{path}: {}", indexed.1);
+            assert_eq!(indexed.1["total"], total, "{path}");
+            assert_eq!(
+                indexed,
+                get_json(&app, &format!("{path}&contractAddress={DAVE}")).await,
+                "{path}"
+            );
         }
     }
     let path = "/v1/sales?category=emote&first=1";

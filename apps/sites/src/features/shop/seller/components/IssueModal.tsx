@@ -10,6 +10,7 @@ import type { ChainId } from "@shop/model/chain";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
+import { MetaTransactionError } from "../../market/lib/metaTx";
 import { issueTokens } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
@@ -38,7 +39,8 @@ export function IssueModal({
   const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
   const write = useWrite(false, { flow: "issue_copies", chainId });
   const total = totalToIssue(rows);
-  const valid = isIssueValid(rows, item.remainingSupply);
+  const uncertain = write.state.kind === "failed" && write.state.error instanceof MetaTransactionError && !write.state.error.notSent;
+  const valid = !uncertain && isIssueValid(rows, item.remainingSupply);
   const subtitle = `“${item.name}” · ${item.remainingSupply.toLocaleString("en-US")} left to issue`;
 
   // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.

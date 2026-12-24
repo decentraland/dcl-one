@@ -41,7 +41,7 @@ import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
 import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { CurrencyTips } from "@dcl/one-ui";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
-import { shopChainEnvironment } from "@web-core/shop-chain-env";
+import { deploymentShopConfig, runtimeShopConfig, shopChainEnvironment } from "@web-core/shop-chain-env";
 import { isShopPath } from "./shop/native-contract";
 import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
@@ -57,6 +57,7 @@ import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { documentScrollbarClass } from "./lib/document-scrollbar";
+import { notePickedLocale } from "./lib/meta-locale";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
 import { HolidayDecorationsServerContext, holidayDecorationsOffIn } from "./shop/frames/holidayDecorations";
@@ -107,6 +108,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     docsBase,
     commitHash,
     pulseServer,
+    ...runtimeShopConfig(process.env.SHOP_CHAIN_ID, process.env.SHOP_CREDITS_MANAGER),
     abgenCdn,
     /** The Intercom workspace of the Create pages' help chat; empty when the deployment turned it off. */
     intercomAppId: intercomAppId(),
@@ -226,7 +228,7 @@ export function RouteHeadScripts() {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; abgenCdn?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale; holidayDecorationsOff?: boolean }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; shopChainId?: string; shopCreditsManager?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; abgenCdn?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale; holidayDecorationsOff?: boolean }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
@@ -236,6 +238,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const path = matches.at(-1)?.pathname ?? "/";
   const mobileDialogMotion = !isShopPath(path) && !/^\/play(?:\/|$)/.test(path);
   const localized = matches.some(({ handle }) => (handle as SitesLocaleHandle | undefined)?.sitesLocalized === true);
+  // Unmatched paths skip the root loader. The first document must still publish the pair,
+  // since client navigation from the error page will not run this inline script again.
+  const settlement = data ?? deploymentShopConfig();
   const publicEnv = JSON.stringify({
     thirdwebClientId: data?.thirdwebClientId ?? "",
     walletConnectProjectId: data?.walletConnectProjectId ?? "",
@@ -247,6 +252,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     docsBase: data?.docsBase ?? "",
     commitHash: data?.commitHash ?? "",
     pulseServer: data?.pulseServer ?? "",
+    shopChainId: settlement?.shopChainId,
+    shopCreditsManager: settlement?.shopCreditsManager,
     abgenCdn: data?.abgenCdn ?? "",
     nodeNetworkId: data?.nodeNetworkId,
     nodeLambdasUrl: data?.nodeLambdasUrl,
@@ -294,7 +301,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Links />
       </head>
       <body data-mobile-dialog-motion={mobileDialogMotion || undefined}>
-        <SitesLocaleContext.Provider value={{ locale, onSelect: setLocale }}>
+        <SitesLocaleContext.Provider
+          value={{
+            locale,
+            onSelect: (picked) => {
+              notePickedLocale(picked);
+              setLocale(picked);
+            },
+          }}
+        >
           <ThumbnailPublicBase.Provider value={data?.publicPageBase ?? ""}>
             <HolidayDecorationsServerContext.Provider value={!data?.holidayDecorationsOff}>{children}</HolidayDecorationsServerContext.Provider>
           </ThumbnailPublicBase.Provider>

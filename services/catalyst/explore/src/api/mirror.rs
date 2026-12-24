@@ -102,80 +102,6 @@ async fn finish(
     }
 }
 
-/// What a conditional GET of one upstream object answered.
-pub enum Conditional {
-    /// 304 to the validators sent.
-    NotModified,
-    /// 404, 403 or 410: the upstream does not hold the object (an S3 bucket
-    /// answers 403 for a missing key it may not list).
-    Missing(reqwest::StatusCode),
-    Fetched {
-        body: Vec<u8>,
-        etag: Option<String>,
-        last_modified: Option<String>,
-        content_type: Option<String>,
-    },
-}
-
-/// A guarded GET with a body cap and optional validators for a held copy.
-/// Any status other than 2xx, 304 and the missing ones is an error naming
-/// the host and path only.
-pub async fn fetch_conditional(
-    client: &crate::http::Outbound,
-    settings: &Settings,
-    url: &str,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
-    cap: usize,
-    timeout: std::time::Duration,
-) -> anyhow::Result<Conditional> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(e) = etag.and_then(|e| reqwest::header::HeaderValue::from_str(e).ok()) {
-        headers.insert(reqwest::header::IF_NONE_MATCH, e);
-    }
-    if let Some(m) = last_modified.and_then(|m| reqwest::header::HeaderValue::from_str(m).ok()) {
-        headers.insert(reqwest::header::IF_MODIFIED_SINCE, m);
-    }
-    let target = settings.guarded_url(url)?;
-    let resp = client
-        .get(target)
-        .timeout(timeout)
-        .headers(headers)
-        .send()
-        .await
-        .with_context(|| format!("{}: request failed", shown(url)))?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_MODIFIED {
-        return Ok(Conditional::NotModified);
-    }
-    if matches!(status.as_u16(), 403 | 404 | 410) {
-        return Ok(Conditional::Missing(status));
-    }
-    if !status.is_success() {
-        anyhow::bail!("{} answered {status}", shown(url));
-    }
-    let header = |name: reqwest::header::HeaderName| {
-        resp.headers()
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-    };
-    let (etag, last_modified, content_type) = (
-        header(ETAG),
-        header(reqwest::header::LAST_MODIFIED),
-        header(reqwest::header::CONTENT_TYPE),
-    );
-    let body = crate::http::read_body_capped(resp, cap)
-        .await
-        .with_context(|| format!("{}: reading the body", shown(url)))?;
-    Ok(Conditional::Fetched {
-        body,
-        etag,
-        last_modified,
-        content_type,
-    })
-}
-
 pub struct Fetched {
     pub status: reqwest::StatusCode,
     pub etag: Option<String>,
@@ -264,7 +190,7 @@ pub struct PassReport {
 
 // Keep pass history for rollback without exposing a retired job's last
 // failure or growing age on either status endpoint.
-const RETIRED: &[&str] = &["satellite"];
+const RETIRED: &[&str] = &["satellite", "world-manifest"];
 
 /// The admin console expects whole rows with their original column names.
 pub async fn admin_rows(pool: &PgPool) -> sqlx::Result<Vec<Value>> {
@@ -306,8 +232,7 @@ pub async fn report(pool: &PgPool) -> sqlx::Result<Vec<PassReport>> {
 /// `GET /mirrors`: the pass markers, plus the in-memory grid stamp the map
 /// routes serve from, the world manifest this process holds (`worldManifest`)
 /// and the last pass of the job that computes one (`worldManifestNative`,
-/// read from its marker: on a node that keeps the upstream copy it carries
-/// how the computed sets differ from the copy's).
+/// read from its marker).
 pub async fn status(State(state): State<Shared>) -> Response {
     match report(&state.pool).await {
         Ok(mirrors) => {
