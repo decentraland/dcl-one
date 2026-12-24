@@ -1514,7 +1514,8 @@ impl PulseServer {
             Action::Application(message) => {
                 self.apply_application(transports, peer, message).await?;
             }
-            Action::Applied | Action::Ignore => {}
+            // Nothing was queued, and a flush visits every ENet slot.
+            Action::Applied | Action::Ignore => return Ok(()),
         }
         transports.flush();
         Ok(())
