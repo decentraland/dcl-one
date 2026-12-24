@@ -8,7 +8,7 @@
 // (decentraland-dapps BuyManaWithFiatModal, then Transak's widget) is its model. Buy ETH has no frames of its own: it is
 // the same dialog with its own words, mark and amount.
 
-import type { Ref, RefObject } from 'react'
+import type { ReactNode, Ref, RefObject } from 'react'
 
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
@@ -233,54 +233,57 @@ function statusBody(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency
   )
 }
 
+/** The dialog's one button, or its two, which stack on a phone: "View transaction details" doesn't fit beside another. */
 function statusActions(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency: TransakCurrency, onClose: () => void) {
+  const pair = (secondary: ReactNode, main: ReactNode) => ({ actions: [secondary, main], actionsLayout: 'stack-on-phone' }) as const
   if (step.outcome === 'pending') {
-    return (
-      <>
-        {step.txHref ? (
-          <Button size="lg" variant="secondary" href={step.txHref} target="_blank" rel="noreferrer">
-            View transaction details
-          </Button>
-        ) : (
-          <Button size="lg" variant="secondary" disabled>
-            View transaction details
-          </Button>
-        )}
-        <Button size="lg" onClick={onClose}>
-          {COPY[currency].back}
+    return pair(
+      step.txHref ? (
+        <Button key="transaction" size="lg" variant="secondary" href={step.txHref} target="_blank" rel="noreferrer">
+          View transaction details
         </Button>
-      </>
+      ) : (
+        <Button key="transaction" size="lg" variant="secondary" disabled>
+          View transaction details
+        </Button>
+      ),
+      <Button key="back" size="lg" onClick={onClose}>
+        {COPY[currency].back}
+      </Button>
     )
   }
   if (step.outcome === 'completed') {
-    return (
-      <>
-        {step.onViewBalance ? (
-          <Button size="lg" variant="secondary" onClick={step.onViewBalance}>
-            View balance
-          </Button>
-        ) : null}
-        <Button size="lg" onClick={onClose}>
-          {COPY[currency].done}
-        </Button>
-      </>
+    const done = (
+      <Button key="done" size="lg" onClick={onClose}>
+        {COPY[currency].done}
+      </Button>
     )
+    return step.onViewBalance
+      ? pair(
+          <Button key="balance" size="lg" variant="secondary" onClick={step.onViewBalance}>
+            View balance
+          </Button>,
+          done
+        )
+      : { actions: done }
   }
   // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
-  return step.onRetry ? (
-    <>
-      <Button size="lg" variant="secondary" onClick={onClose}>
-        Done
-      </Button>
-      <Button size="lg" onClick={step.onRetry}>
-        Try again
-      </Button>
-    </>
-  ) : (
-    <Button size="lg" onClick={onClose}>
-      Done
-    </Button>
-  )
+  return step.onRetry
+    ? pair(
+        <Button key="done" size="lg" variant="secondary" onClick={onClose}>
+          Done
+        </Button>,
+        <Button key="retry" size="lg" onClick={step.onRetry}>
+          Try again
+        </Button>
+      )
+    : {
+        actions: (
+          <Button size="lg" onClick={onClose}>
+            Done
+          </Button>
+        )
+      }
 }
 
 /**
@@ -297,7 +300,7 @@ export function ShopBuyManaDialog({ currency = 'MANA', step, onClose, returnFocu
       onClose={onClose}
       returnFocusRef={returnFocusRef}
       returnFocusFallbackRef={returnFocusFallbackRef}
-      actions={step.kind === 'status' ? statusActions(step, currency, onClose) : undefined}
+      {...(step.kind === 'status' ? statusActions(step, currency, onClose) : undefined)}
     >
       {step.kind === 'intro' ? (
         <Intro step={step} currency={currency} />

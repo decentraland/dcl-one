@@ -203,7 +203,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   if (done)
     return (
       <DialogShell title="Offer accepted!" titleIcon={<GeneralVerified size={32} />} subject={name} testId="shop-accept" busy={false} onClose={onClose} phase="done" status={`Offer accepted. ${name} is on its way to its new owner.`}>
-        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name}${price === null ? "" : ` for ${formatMana(price, { group: true })} MANA`}. Any fees and royalties came out of that amount before it reached your wallet.`}>
+        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name}${price === null ? "" : ` for ${formatMana(price, { group: true })} MANA`}. Any fees and royalties came out of that amount before it reached your account.`}>
           <DialogCtas stack>
             {view.txUrl ? (
               <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
