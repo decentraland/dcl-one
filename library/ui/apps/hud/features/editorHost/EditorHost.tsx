@@ -9,7 +9,7 @@ import type { EngineSession } from '../session/useEngineSession'
 import { CreatePage } from './CreatePage'
 import { confirmDeployment, confirmUndeploy } from './DeployConfirm'
 import { bridgeScene, bridgeTravel } from '@explorer-core/features/editorHost/host/bridge'
-import { guardUrlSync, loadEditor, type EditorPackage } from '@explorer-core/features/editorHost/host/host'
+import { editorSignedOut, guardUrlSync, loadEditor, type EditorPackage } from '@explorer-core/features/editorHost/host/host'
 import { editorFeatures } from '@explorer-core/features/editorHost/config'
 import { editorEntry, editorSource, hasEditor, type EditorSource } from '@explorer-core/features/editorHost/source'
 
@@ -101,6 +101,11 @@ export function useEditorHost(entrySearch: string, session: EngineSession): Edit
     auto.current = false
     latest.current.create.show(true)
   }, [offered, ready])
+
+  const signedOut = session.phase === 'login'
+  useEffect(() => {
+    if (signedOut) editorSignedOut()
+  }, [signedOut])
 
   return useMemo(() => (offered ? { load, loading } : null), [offered, load, loading])
 }

@@ -58,16 +58,13 @@ pub(crate) fn test_app() -> (App, Entity) {
 fn app_from(mut app: App) -> (App, Entity) {
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin))
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<SceneMaterial>()
         .init_asset::<Gltf>()
-        .init_asset::<GltfMesh>()
-        .init_asset::<GltfNode>()
         .init_resource::<crate::update_world::gltf_container::SharedMeshes>()
         .init_resource::<AppConfig>()
-        .init_resource::<InstantiationCharges>()
         .init_resource::<ProcessingDeadline>()
         .init_resource::<Charged>()
-        .insert_resource(scene_updates(Some(SIXTY_FPS)))
         .insert_resource(IpfsResource {
             inner: Arc::new(IpfsIo::new(
                 false,
@@ -85,7 +82,20 @@ fn app_from(mut app: App) -> (App, Entity) {
             SpawnScene,
             slice_scene_spawning.before(scene_spawner_system),
         );
+    init_renderer_resources(&mut app);
 
+    app.world_mut().spawn(PrimaryUser::default());
+    let root = app.world_mut().spawn_empty().id();
+    give_context(&mut app, root);
+    (app, root)
+}
+
+/// What `update_mesh` needs besides what drawing a glTF needs.
+pub(crate) fn init_renderer_resources(app: &mut App) {
+    app.init_asset::<GltfMesh>()
+        .init_asset::<GltfNode>()
+        .init_resource::<InstantiationCharges>()
+        .insert_resource(scene_updates(Some(SIXTY_FPS)));
     let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
     let defaults = MeshPrimitiveDefaults {
         boxx: meshes.add(Cuboid::default()),
@@ -94,11 +104,6 @@ fn app_from(mut app: App) -> (App, Entity) {
         sphere: meshes.add(Sphere::default()),
     };
     app.insert_resource(defaults);
-
-    app.world_mut().spawn(PrimaryUser::default());
-    let root = app.world_mut().spawn_empty().id();
-    give_context(&mut app, root);
-    (app, root)
 }
 
 pub(crate) fn give_context(app: &mut App, root: Entity) {
@@ -313,6 +318,31 @@ fn a_changed_primitive_is_neither_charged_nor_deferred() {
         assert_eq!(app.world().get::<Mesh3d>(*entity).unwrap().0, sphere);
     }
     assert_eq!(charged(&app), Duration::from_millis(10));
+}
+
+/// As a `GltfNode` link leaves an entity, whose mesh a `MeshRenderer` then replaces or removes.
+#[test]
+fn a_changed_or_removed_primitive_drops_the_skin_and_morph_weights() {
+    let (mut app, root) = test_app();
+    let boxes = spawn_boxes(&mut app, root, 2);
+    app.update();
+    for entity in &boxes {
+        app.world_mut()
+            .entity_mut(*entity)
+            .insert((SkinnedMesh::default(), MeshMorphWeights::default()));
+    }
+
+    app.world_mut()
+        .entity_mut(boxes[0])
+        .insert(MeshDefinition::Sphere);
+    app.world_mut()
+        .entity_mut(boxes[1])
+        .remove::<MeshDefinition>();
+    app.update();
+
+    assert_eq!(attached(&app, &boxes), 1);
+    assert_eq!(marked::<SkinnedMesh>(&app, &boxes), 0);
+    assert_eq!(marked::<MeshMorphWeights>(&app, &boxes), 0);
 }
 
 #[test]
@@ -538,4 +568,63 @@ fn a_gltf_mesh_missing_from_its_gltf_warns_its_name() {
         *warnings.0.lock_ignore_poison(),
         [format!("mesh \"missing\" not found in gltf {MODEL}")]
     );
+}
+
+#[test]
+fn a_gltf_mesh_with_morph_targets_is_not_drawn() {
+    let files = Dir::default();
+    files.insert_asset(&model_path(), Vec::new());
+    let mut app = App::new();
+    serve(&mut app, &files);
+    let (mut app, root) = app_from(app);
+    let mut loader = BoxGltfLoader::default();
+    loader.morph_targets = true;
+    app.register_asset_loader(loader)
+        .edit_schedule(Update, |schedule| {
+            schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+        });
+    let morphed = || MeshDefinition::Gltf {
+        src: MODEL.to_owned(),
+        name: "box".to_owned(),
+    };
+    // it draws a box until its mesh changes
+    let renderer = spawn_boxes(&mut app, root, 1)[0];
+    app.update();
+    assert!(app.world().get::<Mesh3d>(renderer).is_some());
+    app.world_mut().entity_mut(renderer).insert(morphed());
+    let warnings = WarningMessages::default();
+
+    with_default(registry().with(warnings.clone()), || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while warnings.0.lock_ignore_poison().is_empty() {
+            assert!(Instant::now() < deadline, "the mesh was never refused");
+            app.update();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    assert_eq!(
+        *warnings.0.lock_ignore_poison(),
+        [format!(
+            "mesh box of {MODEL} has morph targets; a MeshRenderer does not draw it"
+        )]
+    );
+    assert!(app.world().get::<Mesh3d>(renderer).is_none());
+
+    // an entity that draws the mesh after its link to the mesh's node was removed keeps it, also
+    // once the scene writes the mesh back
+    let gltf_meshes = app.world().resource::<Assets<GltfMesh>>();
+    let kept = Mesh3d(
+        gltf_meshes.iter().next().unwrap().1.primitives[0]
+            .mesh
+            .clone(),
+    );
+    app.world_mut().entity_mut(renderer).insert((
+        kept.clone(),
+        MeshMorphWeights::default(),
+        morphed(),
+    ));
+    app.update();
+    assert_eq!(app.world().get::<Mesh3d>(renderer), Some(&kept));
+    assert!(app.world().get::<MeshMorphWeights>(renderer).is_some());
 }

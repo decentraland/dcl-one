@@ -21,7 +21,8 @@ from the web Shop's pages.
 Only for a wearable or emote on Polygon (`emailTradingToken` in
 [`access-rule.ts`](../../library/shop/market/access-rule.ts)), of a collection a
 Decentraland factory deployed, and only over a listing the account signed on an
-off-chain Marketplace, in MANA. An offer is one signed on the chain's current
+off-chain Marketplace, in MANA. A listing priced in dollars can also be removed,
+but its price can't be changed. An offer is one signed on the chain's current
 Marketplace, for one use and with no conditions; an offer made on an older
 contract, or by a wallet whose signature can't be recovered (a contract wallet),
 stays with web3 wallets. A step the relay doesn't take is a failure,
@@ -29,7 +30,8 @@ never a fee to pay.
 
 Everything else stays with web3 wallets: an older kind of listing (an
 on-chain order), Ethereum, LAND, Estates, NAMEs, rentals and the cart. So do the in-world Shop, the desktop app and `/play`, which don't
-show these pages.
+show these pages. What an email account does on Ethereum, behind a switch of its
+own, is in [its own decision](2026-12-16-email-accounts-pay-on-ethereum.md).
 
 ## Where the switch holds
 

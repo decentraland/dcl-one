@@ -12,6 +12,7 @@ import type { ShopTransport, TransportRequest } from "@shop/api/signer";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK, ITEM, TOKEN } from "@shop/payment/fixtures";
 import { AGGREGATOR_ABI, ERC20_ABI, ERC721_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
+import type { ManaEvidence, ManaExecution } from "./chain/manaEvidence";
 import type { ChainReader, TxReceipt } from "./chain/rpc";
 import { encodeExecuteMetaTransaction } from "./chain/metatx";
 import { ASSET_TYPE, encodeUseCredits, idToSalt, type SignedTrade } from "./purchase/encoding";
@@ -223,6 +224,35 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
     },
     code: async () => "0x",
     transaction: async (_chainId, txHash) => transactions.get(txHash.toLowerCase()) ?? null,
+  };
+}
+
+export type FakeEvidence = ManaEvidence & {
+  /** Runs `call` as `user`'s meta-transaction at `venue`, in a new finalized block: it spends the nonce the chain holds. */
+  execute(venue: string, user: string, call: Hex, txHash: Hex): void;
+};
+
+/** What `chain` says of the meta-transactions `execute` ran on it, all final. */
+export function createFakeEvidence(chain: FakeChain): FakeEvidence {
+  let head = 100n;
+  const ran: (ManaExecution & { venue: string })[] = [];
+  const nonceKey = (venue: string, user: string) => `${venue.toLowerCase()}:${user.toLowerCase()}`;
+  return {
+    execute(venue, user, call, txHash) {
+      head += 1n;
+      const key = nonceKey(venue, user);
+      chain.nonces.set(key, (chain.nonces.get(key) ?? 0n) + 1n);
+      ran.push({ venue: venue.toLowerCase(), user: user.toLowerCase(), call, txHash, blockNumber: head, logIndex: 0 });
+    },
+    finalized: async () => head,
+    finalizedTime: async (chainId) => chain.finalizedTime!(chainId as never),
+    nonceAt: async (_chainId, venue, user, block) => {
+      const later = ran.filter((e) => nonceKey(e.venue, e.user) === nonceKey(venue.address, user) && e.blockNumber > block).length;
+      return (chain.nonces.get(nonceKey(venue.address, user)) ?? 0n) - BigInt(later);
+    },
+    executions: async (_chainId, venue, from, to) => ran.filter((e) => e.venue === venue.toLowerCase() && e.blockNumber >= from && e.blockNumber <= to),
+    transaction: async (chainId, hash) => (await chain.transaction?.(chainId as never, hash)) ?? null,
+    receipt: (chainId, hash) => chain.receipt(chainId as never, hash),
   };
 }
 

@@ -12,12 +12,12 @@ import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { createBidTrade, createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
+import { acceptTrade, createBidTrade, createManaListing, createUsdPeggedListing, ListingMismatchError, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptBid, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
+import { acceptablePrice, acceptBid, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { resetSentForTests } from "@shop/market/lib/sent";
@@ -338,6 +338,24 @@ describe("bids are MANA only", () => {
       expect(await open()).toBe(manaFromWhole(7));
     } finally {
       resetCancelledOffersForTests();
+      setShopClient(null);
+    }
+  });
+
+  it("reads a stored bid's dollars as dollars, never as MANA to accept", () => {
+    const bid = { price: (5n * 10n ** 18n).toString() };
+    expect([bidPrice(bid), bidUsd(bid), acceptablePrice(bid)]).toEqual([manaFromWhole(5), null, manaFromWhole(5)]);
+    expect([bidPrice, bidUsd, acceptablePrice].map((read) => read({ ...bid, priceInUsd: true }))).toEqual([null, 5n * 10n ** 18n, null]);
+  });
+
+  it("leaves out a stored one priced in dollars, which this Shop doesn't accept", async () => {
+    const wallet = fakeWallet().address.toLowerCase();
+    const bids = [mine("a", 5, { priceInUsd: true })(wallet), mine("b", 7)(wallet)];
+    const { setShopClient } = await import("@play/shop/api");
+    setShopClient({ market: { bids: async () => ({ ok: true, data: { results: bids, total: 2 } }) } } as never);
+    try {
+      expect(await readOpenOffers({ account: wallet, chainId: CHAIN.POLYGON, spender: MARKET })).toBe(manaFromWhole(7));
+    } finally {
       setShopClient(null);
     }
   });
@@ -968,16 +986,16 @@ describe("what is at the address a token goes to", () => {
     throw new RpcError("execution reverted: ERC721: transfer to non ERC721Receiver implementer", 3);
   };
   /** A collection that answers each transfer as told, with `code` at the recipient. */
-  /** `code`: what is at the recipient; null for a chain that doesn't answer it. */
-  const collection = (answers: { safe?: () => unknown; plain?: () => unknown; code?: Hex | null; elsewhere?: Hex }) =>
+  /** `code`: what is at the recipient; null for a chain that doesn't answer it. `elsewhere`: the same on the other chain. */
+  const collection = (answers: { safe?: () => unknown; plain?: () => unknown; code?: Hex | null; elsewhere?: Hex | null }) =>
     (restore = fakeChain({
       chainId: CHAIN.POLYGON,
       ...(answers.code === null ? {} : { code: answers.code ? { [TO.toLowerCase()]: answers.code } : {} }),
-      elsewhere: answers.elsewhere ? { [TO.toLowerCase()]: answers.elsewhere } : {},
+      ...(answers.elsewhere === null ? {} : { elsewhere: answers.elsewhere ? { [TO.toLowerCase()]: answers.elsewhere } : {} }),
       contracts: { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "safeTransferFrom" ? answers.safe?.() : fn === "transferFrom" ? answers.plain?.() : 0n) } },
     }));
 
-  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean }]>([
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean | null }]>([
     ["an account", {}, { contract: false, refuses: false, onOtherChain: false }],
     ["a contract that takes it", { code: "0x6001" }, { contract: true, refuses: false, onOtherChain: false }],
     ["a contract that can't", { code: "0x6001", safe: reverts }, { contract: true, refuses: true, onOtherChain: false }],
@@ -998,13 +1016,16 @@ describe("what is at the address a token goes to", () => {
   const down = () => {
     throw new RpcError("RPC eth_call answered 502", 502);
   };
-  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean }]>([
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean | null }]>([
     ["the code, and still tells a refusal", { code: null, safe: reverts }, { contract: null, refuses: true, onOtherChain: false }],
     ["the code, and still tells it takes it", { code: null }, { contract: null, refuses: false, onOtherChain: false }],
     ["the calls, and still tells a contract", { code: "0x6001", safe: down, plain: down }, { contract: true, refuses: null, onOtherChain: false }],
     ["the safe call alone", { code: "0x6001", safe: down }, { contract: true, refuses: null, onOtherChain: false }],
     ["the plain call, after the safe one reverted", { code: "0x6001", safe: reverts, plain: down }, { contract: true, refuses: null, onOtherChain: false }],
     ["anything", { code: null, safe: down, plain: down }, { contract: null, refuses: null, onOtherChain: false }],
+    // Nothing is here, so a contract there may be the only one: that it is unknown is told.
+    ["the other chain, with nothing here", { elsewhere: null }, { contract: false, refuses: false, onOtherChain: null }],
+    ["the other chain, with a contract here", { code: "0x6001", elsewhere: null }, { contract: true, refuses: false, onOtherChain: false }],
   ])("tells what it read when the chain doesn't answer %s", async (_, answers, expected) => {
     collection(answers);
     expect(await readRecipient(terms)).toEqual(expected);
@@ -1140,6 +1161,46 @@ describe("buying a listed token is MANA only", () => {
     const trade: Trade = { ...creation, id: "t", contract: MARKET };
     expect(() => manaAllowanceFor(trade, null)).toThrow(/unavailable/);
     expect(manaAllowanceFor(trade, manaFromWhole(2))).toBe(BigInt(MANA("2.1")));
+  });
+
+  it("asks the wallet for nothing on a listing that isn't the token shown for one price in that network's MANA", async () => {
+    const OTHER_TOKEN = `0x${"5e".repeat(20)}`;
+    const seller = fakeWallet({ key: `0x${"7".repeat(64)}` });
+    const buyer = fakeWallet();
+    restore = fakeChain({
+      contracts: {
+        [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+        [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? manaFromWhole(1) : 0n) },
+      },
+    });
+    const shown = { contractAddress: BOOK.collection, tokenId: "42" };
+    const creation = await createManaListing({ review: reviewAttempt(), provider: seller, nft: { ...shown, chainId: CHAIN.POLYGON }, priceWei: manaFromWhole(1), expiresAtMs: Date.now() + 1000 });
+    const trade: Trade = { ...creation, id: "t", contract: MARKET };
+    const sold = { assetType: 3, ...shown, extra: "" } as const;
+    const [price] = trade.received;
+    expect(trade.sent).toEqual([sold]);
+    const others: [string, Trade][] = [
+      ["a second price", { ...trade, received: [price!, price!] }],
+      ["a price in another token", { ...trade, received: [{ ...price!, contractAddress: OTHER_TOKEN }] }],
+      ["a second token", { ...trade, sent: [sold, { ...sold, tokenId: "43" }] }],
+      ["no token", { ...trade, sent: [] }],
+      ["a bid", { ...trade, type: "bid" }],
+    ];
+    for (const [what, other] of others) {
+      await expect(buyTradeWithMana({ review: reviewAttempt(), provider: buyer, trade: other, wait: noWait }), what).rejects.toBeInstanceOf(ListingMismatchError);
+      if (other.type !== "bid") {
+        await expect(acceptTrade({ review: reviewAttempt(), provider: buyer, trade: other, wait: noWait }), what).rejects.toBeInstanceOf(ListingMismatchError);
+        if (other.received !== trade.received) expect(() => manaAllowanceFor(other, null), what).toThrow(/no MANA price/);
+      }
+    }
+    // The listing itself, on the page of another token.
+    await expect(buyTradeWithMana({ review: reviewAttempt(), provider: buyer, trade, token: { ...shown, tokenId: "43" }, wait: noWait })).rejects.toBeInstanceOf(ListingMismatchError);
+    expect(buyer.sent).toHaveLength(0);
+    expect(purchaseFailure(new ListingMismatchError(), null)).toEqual({ kind: "error", message: expect.stringContaining("nothing was sent") });
+    // On its own page it is bought.
+    await buyTradeWithMana({ review: reviewAttempt(), provider: buyer, trade, token: shown, wait: noWait });
+    expect(buyer.sent).toHaveLength(1);
+    expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: buyer.sent[0]!.data }).functionName).toBe("accept");
   });
 });
 

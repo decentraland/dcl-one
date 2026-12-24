@@ -167,6 +167,15 @@ type Answered = { status?: number; body: unknown };
 /** A route's answer: never ("pending"), a fixed one, or one computed (and possibly awaited) from the request. */
 export type Answer = "pending" | Answered | ((req: TransportRequest, url: URL) => Answered | Promise<Answered>);
 
+/** As the node answers: a rental only in the statuses asked for, `open` when none is. */
+function withRentalsAsked(body: unknown, url: URL): unknown {
+  const asked = url.searchParams.getAll("rentalStatus");
+  const statuses = asked.length > 0 ? asked : ["open"];
+  const rows = (body as { data?: unknown } | null)?.data;
+  if (!Array.isArray(rows)) return body;
+  return { ...(body as object), data: rows.map((row: { rental?: RentalListing | null }) => (row.rental && !statuses.includes(row.rental.status) ? { ...row, rental: null } : row)) };
+}
+
 export function stubClient(
   routes: Record<string, Answer>,
   /** `sign` replaces the stub signer's (one that waits, to hold a request while it is signed). */
@@ -184,7 +193,8 @@ export function stubClient(
       if (!answer) return { status: 501, body: JSON.stringify({ error: "unscripted" }) };
       if (answer === "pending") return new Promise(() => {});
       const out = typeof answer === "function" ? await answer(req, url) : answer;
-      return { status: out.status ?? 200, body: JSON.stringify(out.body) };
+      const body = url.pathname === "/shop-api/v1/nfts" ? withRentalsAsked(out.body, url) : out.body;
+      return { status: out.status ?? 200, body: JSON.stringify(body) };
     },
   });
   return Object.assign(client, { requests });
