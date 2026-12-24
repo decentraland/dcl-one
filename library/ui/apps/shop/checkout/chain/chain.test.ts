@@ -322,6 +322,26 @@ describe("relaying a meta-transaction", () => {
     expect((decoded.args[2] as Hex).slice(-2)).toBe("1c");
   });
 
+  it.each(["15", "Wed, 01 Jan 2025 00:00:15 GMT"])("honors Retry-After %s before another signature or POST", async (value) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2025-01-01T00:00:00Z"));
+      const provider = { request: vi.fn(async () => `0x${"22".repeat(65)}`) };
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited" }), { status: 429, headers: { "Retry-After": value } }));
+      const relay = () => relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", relayerUrl: "https://limited.example/" + encodeURIComponent(value), fetchImpl });
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable", refusal: { error: "rate_limited", retryAt: 1735689615 } });
+      vi.advanceTimersByTime(14999);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-rejected" });
+      expect(provider.request).toHaveBeenCalledTimes(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable" });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends an execution already signed as the relay request it was, and tells a refusal from a lost answer", async () => {
     const posts: unknown[] = [];
     const answer = { body: { ok: true, txHash: `0x${"ab".repeat(32)}` } as unknown, status: 200 };

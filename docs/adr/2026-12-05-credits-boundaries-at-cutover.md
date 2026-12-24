@@ -19,6 +19,13 @@ integration and money that still needs an owner. This record separates them.
 
 ## Decision
 
+### Buying Credits
+
+Apart from the existing in-app purchase flow, Credits are bought only with
+Stripe. Paying MANA does not buy Credits. Studio grants, scene rewards and
+on-demand grants are separate from purchases. A buyer can still pay for an
+item with MANA or cover a remainder in MANA where checkout allows it.
+
 ### Apple consumables use one USD ledger
 
 Shop owns the App Store quote, account registration and receipt verification

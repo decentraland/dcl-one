@@ -25,8 +25,8 @@ use sqlx::PgPool;
 use super::errors::ApiError;
 use super::store::Credits;
 use super::tests::{
-    MockPayments, OwnDatabase, app, assert_reconciles, available, call, scratch_wallet,
-    seed_wallet, send, signed_headers,
+    OwnDatabase, app, assert_reconciles, available, call, scratch_wallet, seed_wallet, send,
+    signed_headers,
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::http::Outbound;
@@ -499,7 +499,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
@@ -1402,7 +1401,6 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
                 Outbound::for_tests(),
                 settings,
                 Arc::new(super::tests::FakeMarket::default()),
-                Arc::new(MockPayments::default()),
                 None,
             ));
             let jobs = crate::jobs::Jobs::new();
@@ -2356,4 +2354,13 @@ async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
         0,
         "purged once the index read a day past its expiry"
     );
+}
+
+/// However long an RPC outage lasts, the authorize lane reopens within a minute of its end.
+#[test]
+fn a_failing_index_is_retried_within_a_minute() {
+    let cfg = super::usage::job_cfg(super::usage::Settings::default().interval);
+    for failures in 1..=20 {
+        assert!(cfg.wait_after_failure(failures) <= std::time::Duration::from_secs(60));
+    }
 }

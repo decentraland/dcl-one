@@ -40,7 +40,7 @@ import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDia
 import { PopupHost, ToastHost, hasOpenPopup, showDialog, subscribePopups } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
-import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
+import { bootMode, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
 import { ShellPurchasePreview } from './features/shop/ShellPurchasePreview'
@@ -75,26 +75,23 @@ import { isLaunchValueAllowed } from '@explorer-core/lib/launchAllowed'
 import { loadingScreenShown } from '@explorer-core/features/session/loadingFailure'
 import { DIALOG_TITLE, isDialogSource } from '@explorer-core/features/error/fatalError'
 import { openEntryParamsDialog } from './features/gate/EntryParamsDialog'
-import { EDITOR_BUILD, editorOffered, FEATURES_PARAM } from '@explorer-core/features/editorHost/config'
+import { EDITOR_BUILD, FEATURES_PARAM } from '@explorer-core/features/editorHost/config'
 import { EditorOffered } from './features/editorHost/EditorOffered'
 import { useTipEmote } from './features/donate/useDonate'
 import { useGiftTransfers } from './features/gifting/giftTracking'
 import { UiSoundRoot } from './features/sound/UiSoundRoot'
 import { usePanelSounds } from './features/sound/usePanelSounds'
 import { openWebShop, shopInWorld } from './features/shop/whereShopOpens'
+import { signOutFor } from './features/gate/signOutFor'
 import { menuPageRoute } from './features/menu/menuPageRoute'
+import { editorOnPage, pageMode } from './lib/pageMode'
 // The scene editor's host and Create page: loaded once Create is first opened. lazy() keeps a
 // failed load, so a crash swaps in a fresh one for the next open.
 const loadEditorHost = () => lazy(() => import('./features/editorHost/EditorHost'))
 let EditorHost = /* @__PURE__ */ loadEditorHost()
 
 const params = new URLSearchParams(location.search)
-// MOCK (?mock=1): UI only, no engine, fake bridge (?previousLogin=1 → returning user).
-// ENGINE (default): real engine in a same-document canvas (EngineHost — no iframe) + super-user bridge scene.
-// NATIVE (?native=1): HUD in a CEF offscreen webview over the native bevy engine — a JS shim
-// bridges this app's BroadcastChannel to the engine's native relay (no iframe, no mock).
-const MODE: 'mock' | 'engine' | 'native' =
-  params.get('mock') === '1' ? 'mock' : isNativeHud() ? 'native' : 'engine'
+const MODE = pageMode(location.search)
 const SHOWCASE = params.get('showcase') === '1'
 // Embedded/debug mode (?hud=0 or ?systemScene= — see lib/bootMode.ts): render ONLY the
 // engine — no React HUD at all (no sidebar, chat, pointer, panels, or the sign-in /
@@ -137,7 +134,7 @@ function useLaunchRealmTrust(): RealmTrust {
   }, [])
   return trust
 }
-const EDITOR = EDITOR_BUILD && MODE === 'engine' && editorOffered(location.hostname, location.search)
+const EDITOR = EDITOR_BUILD && editorOnPage(location.search)
 // the ENTRY url: the engine's url sync rewrites it
 const ENTRY_SEARCH = location.search
 // Entry-url params nothing reads (lib/entryParams.ts) — told to the user once the HUD is up.
@@ -381,7 +378,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   }, [travelError])
 
   // The platform ban: blocking before the world, dismissible after a refused travel.
-  usePlatformBanNotices({ phase: session.phase, ...session.platformBan, signOut: session.logout, openExternalUrl: session.openExternalUrl })
+  usePlatformBanNotices({ phase: session.phase, ...session.platformBan, signOut: signOutFor(session), openExternalUrl: session.openExternalUrl })
 
   // Deploying the Backpack's look failed: try it again, or go back to the last look that deployed.
   // A deliberate choice only: Escape reverts, a stray click outside does nothing.
@@ -548,7 +545,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       {(session.phase === 'login' || session.phase === 'welcome') && <StartupFlow flow={session.login} music={loginMusic} />}
       {session.phase === 'picking' && <PlacesPicker account={discoveryAccount} onPick={session.pickDestination} />}
       {session.phase === 'lobby' && (
-        <>
+        <EditorOffered.Provider value={EDITOR}>
           <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
           <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
             <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} anchor="lobby" />
@@ -558,7 +555,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           </SurfaceBoundary>
           {discoveryPages}
           {shopPage(true)}
-        </>
+        </EditorOffered.Provider>
       )}
       {loadingShown && (
         <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} tips={session.loadingTips} />

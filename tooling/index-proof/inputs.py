@@ -17,7 +17,7 @@ LAND_SCHEMA = "schemas/33_land_authz.sql"
 PROOF = "tooling/index-proof/"
 WORKFLOW = ".github/workflows/index-verification.yml"
 SWITCHES = {CATALYST + "config/src/shop.rs", CATALYST + "src/settings.rs"}
-SWITCH_FIELDS = (b"adaptive_windows", b"share_timestamps")
+SWITCH_FIELDS = (b"idle_backoff", b"adaptive_windows", b"share_timestamps")
 FILES = {
     *SWITCHES,
     SHOP_SCHEMA, LAND_SCHEMA, WORKFLOW,

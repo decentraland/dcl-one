@@ -1,3 +1,4 @@
+use dashmap::DashMap;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -161,7 +162,7 @@ struct ApplicationPeer {
 
 struct ApplicationSenders {
     global: ApplicationGlobal,
-    peers: Mutex<HashMap<u32, ApplicationPeer>>,
+    peers: DashMap<u32, ApplicationPeer>,
 }
 
 pub struct WtHost {
@@ -225,7 +226,7 @@ impl WtHost {
         let thread_rtt = rtt.clone();
         let application = Arc::new(ApplicationSenders {
             global: ApplicationBudget::global(),
-            peers: Mutex::new(HashMap::new()),
+            peers: DashMap::new(),
         });
         let thread_application = application.clone();
         let max_message_bytes = config.max_message_bytes;
@@ -311,9 +312,8 @@ impl WtHost {
         let destination = self
             .application
             .peers
-            .lock()
             .get(&peer)
-            .cloned()
+            .map(|entry| entry.value().clone())
             .ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::NotConnected,
@@ -368,9 +368,11 @@ struct WtSession {
     deduper: DatagramDeduper,
 }
 
-/// Closes the queue, then takes the commands left in it off the outbound depth, so the gauge does
-/// not keep reporting commands that will never run. The receiver goes first: a send after that
-/// fails and `enqueue` rolls its count back, so nothing is queued for good after the count.
+/// Takes the commands left in the queue off the outbound depth and closes the queue, so the gauge
+/// does not keep reporting commands that will never run. A send after the close fails and
+/// `enqueue` rolls its count back. This narrows the race rather than removing it: a send that lands
+/// between the count and the close is discarded without being subtracted, so the gauge can stay
+/// high by the number of such sends after the thread stops.
 fn discard_queued(outbound_rx: StdReceiver<Outbound>, metrics: &WtMetrics) {
     let left = outbound_rx.try_iter().count();
     drop(outbound_rx);
@@ -617,7 +619,7 @@ fn handle_connect(
     if let Some(micros) = quic.rtt_us(peer_id) {
         rtt.set(slot, micros);
     }
-    application.peers.lock().insert(
+    application.peers.insert(
         slot,
         ApplicationPeer {
             connection: peer_id,
@@ -735,7 +737,7 @@ fn handle_disconnect(
     };
     quic_by_peer.remove(&session.our_peer);
     rtt.remove(session.our_peer);
-    application.peers.lock().remove(&session.our_peer);
+    application.peers.remove(&session.our_peer);
     free_slots.push(session.our_peer);
     tracing::debug!(peer = session.our_peer, "webtransport peer disconnected");
     send_event(
@@ -768,7 +770,7 @@ mod tests {
             rtt: Arc::new(RttBoard::default()),
             application: Arc::new(ApplicationSenders {
                 global: ApplicationBudget::global(),
-                peers: Mutex::new(HashMap::new()),
+                peers: DashMap::new(),
             }),
             max_message_bytes: 4096,
             max_datagram_bytes: 1200,
@@ -778,6 +780,43 @@ mod tests {
 
     fn depth(host: &WtHost) -> i64 {
         host.counters().outbound_depth.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn queued_application_packets_keep_their_connection_across_slot_reuse() {
+        let (host, commands) = undrained();
+        let connect = |connection| {
+            host.application.peers.insert(
+                1,
+                ApplicationPeer {
+                    connection,
+                    budget: ApplicationBudget::new(host.application.global.clone()),
+                },
+            );
+        };
+        let send = || {
+            host.send_application(
+                1,
+                Packet {
+                    channel: CHANNEL_RELIABLE,
+                    flags: PacketFlags(0),
+                    data: bytes::Bytes::from_static(b"x"),
+                },
+            )
+        };
+        connect(10);
+        send().unwrap();
+        host.application.peers.remove(&1);
+        assert_eq!(send().unwrap_err().kind(), std::io::ErrorKind::NotConnected);
+        connect(11);
+        send().unwrap();
+
+        for expected in [10, 11] {
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Outbound::Application { peer: 1, connection, .. }) if connection == expected
+            ));
+        }
     }
 
     #[test]

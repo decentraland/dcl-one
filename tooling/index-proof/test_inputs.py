@@ -60,6 +60,61 @@ class Review(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, "Unterminated"):
                 guards.uncommented(source)
 
+    def test_rejects_uncapped_renewal_and_unconfirmed_reduction(self):
+        for name, before, after, check in [
+            ("admission.rs", "(now + previous.idle).min(previous.stop)", "now + previous.idle", staged.scheduling),
+            ("range.rs", "if self.previous_short {", "if true {", staged.adaptive),
+        ]:
+            check()
+            original = Path.read_text
+            def mutated(path):
+                source = original(path)
+                return source.replace(before, after) if path == staged.RUNTIME / name else source
+            with patch.object(Path, "read_text", mutated), self.assertRaises(ValueError):
+                check()
+
+    def test_idle_guard_rejects_a_changed_undo_threshold(self):
+        path = staged.MARKET / "collections_index.rs"
+        original = Path.read_text
+        def mutated(file):
+            source = original(file)
+            return source.replace("undone == 0", "undone <= 1") if file == path else source
+        staged.idle()
+        with patch.object(Path, "read_text", mutated), self.assertRaises((ValueError, KeyError)):
+            staged.idle()
+
+    def test_group_width_resets_are_required(self):
+        path = staged.MARKET / "chain_group.rs"
+        original = Path.read_text
+        source = original(path)
+        renew = "width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);"
+        before_read = source[source.index("        if readers != initial_members {"):
+                             source.index("        walking.sort_by_key(|w| w.member.slot);")]
+        after_commit = source[source.index("        if survivors.len() != readers {"):
+                              source.index("        walking = survivors;")]
+        for reset in [before_read, after_commit]:
+            self.assertEqual(source.count(reset), 1)
+            self.assertEqual(reset.count(renew), 1)
+            for edited in [source.replace(reset, ""), source.replace(reset, reset.replace(renew, "")),
+                           source.replace(reset, reset.replace(renew, "// " + renew)),
+                           source.replace(reset, reset.replace("!=", "=="))]:
+                staged.adaptive()
+                with patch.object(Path, "read_text", lambda at: edited if at == path else original(at)), \
+                        self.assertRaisesRegex(ValueError, "guard"):
+                    staged.adaptive()
+        late = source.replace(before_read, "").replace("        let walker::VerifiedWindow {", before_read + "        let walker::VerifiedWindow {")
+        with patch.object(Path, "read_text", lambda at: late if at == path else original(at)), \
+                self.assertRaisesRegex(ValueError, "guard"):
+            staged.adaptive()
+
+    def test_generation_guard_rejects_unmodeled_inputs(self):
+        source = (staged.FOLD / "mod.rs").read_text()
+        staged.generation(source)
+        for before, after in [("|| corrected_buyers", "|| extra || corrected_buyers"),
+                              (".bind(replace_generation)", ".bind(false)")]:
+            with self.assertRaises(ValueError):
+                staged.generation(source.replace(before, after))
+
     def test_rust_prose(self):
         path = inputs.CHAIN + "lib.rs"
         def normalized(text):
@@ -94,10 +149,11 @@ if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
 echo "test result: ok. $count passed; 0 failed"
 """)
             cargo.chmod(0o755)
-            for suite in ["absent", "collections_index::tests", "chain_walk::tests", "index_tests", "nft_index::tests",
-                          "committee_index::tests", "sale_fold::settlements::tests", "dispatch::tests::leased_group_",
-                          "cancelling_an_acquisition", "cancelling_release_before",
-                          "shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off"]:
+            for suite in ["absent", "collections_index::tests", "chain_walk::tests", "index_tests",
+                          "nft_index::tests", "committee_index::tests", "sale_fold::settlements::tests",
+                          "dispatch::tests::leased_group_", "cancelling_an_acquisition", "cancelling_release_before",
+                          "shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off",
+                          "chain_jobs", "event_index::tests"]:
                 with self.subTest(suite=suite):
                     env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
                     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)

@@ -6,7 +6,7 @@
 
 import { preloadEngineBytes } from '@explorer-core/lib/enginePreload'
 import { useEffect } from 'react'
-import type { EngineRpc } from '@explorer-core/engine/engineRpc'
+import type { EngineGlobals, EngineRpc } from '@explorer-core/engine/engineRpc'
 import { bridgeChannelName } from '@explorer-core/engine/protocol'
 import { engineLaunch, PAGE_DIR, seedBridgeSession } from '@hud-host'
 import { inShell, shellRequest } from '@explorer-core/lib/shell'
@@ -75,11 +75,23 @@ function injectEngine(): void {
   const boot = document.createElement('script')
   boot.type = 'module'
   boot.src = new URL('engine/boot.js', PAGE_DIR).href
+  // Nothing of the engine's runs to report these, and its crash watchdog lives in this very module:
+  // record them for the session's start-up watch (@explorer-core/engine/startupWatch), which shows
+  // the start-up error. A module whose download failed, or one it imports, fires `error`; a module
+  // that downloaded and threw as it ran fires `load` with its __bevyBootRan still false, or not set at
+  // all. A cached older boot.js never sets it, but publishes its progress: no failure to report there.
+  boot.addEventListener('error', () => {
+    window.__bevyBootFailure ??= { message: "The engine's files could not be downloaded (engine/boot.js or a module it imports)." }
+  })
+  boot.addEventListener('load', () => {
+    const threw = window.__bevyBootRan === false || window.__bevyLoadProgress === undefined
+    if (threw) window.__bevyBootFailure ??= { message: "The engine's files were downloaded but did not run." }
+  })
   document.head.appendChild(boot)
 }
 
 declare global {
-  interface Window {
+  interface Window extends Pick<EngineGlobals, '__bevyBootFailure' | '__bevyLoadProgress' | '__bevyBootRan'> {
     PUBLIC_URL?: string
     // Forwarded verbatim to the engine's launch options (src/web_options.rs, keyed by the web
     // param table) — an unknown key fails the launch.

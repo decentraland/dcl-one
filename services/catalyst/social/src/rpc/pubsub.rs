@@ -128,23 +128,27 @@ impl PubSub {
         }
     }
 
-    pub(crate) async fn forward_mutation(&self, event: super::fanout::Event) {
+    /// Whether the event was queued for the other replicas. The bus delivers
+    /// it at most once, so that is not a delivery.
+    pub(crate) async fn forward_mutation(&self, event: super::fanout::Event) -> bool {
         let Some(outbound) = self.outbound.get() else {
-            return;
+            return false;
         };
         if !event.fits_queue() {
             dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound")
                 .increment(1);
-            return;
+            return false;
         }
-        if !matches!(
+        let queued = matches!(
             tokio::time::timeout(std::time::Duration::from_secs(5), outbound.send(event)).await,
             Ok(Ok(()))
-        ) {
+        );
+        if !queued {
             tracing::warn!("social mutation publish queue admission failed");
             dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "outbound_queue")
                 .increment(1);
         }
+        queued
     }
 
     pub(crate) fn attach_outbound(
@@ -200,7 +204,7 @@ impl PubSub {
         {
             Ok(event_id) => {
                 self.forward_mutation(super::fanout::Event::Reference { event_id })
-                    .await
+                    .await;
             }
             Err(error) => {
                 tracing::warn!(%error, "social event overflow storage failed");

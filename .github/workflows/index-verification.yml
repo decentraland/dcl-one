@@ -124,7 +124,7 @@ jobs:
           done
           cargo test --locked -p catalyst-config --lib -- shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off | tee "$RUNNER_TEMP/config-tests.log"
           grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/config-tests.log" || { echo "::error::No config tests ran"; exit 1; }
-          for suite in chain_walk::tests index_tests collections_index::tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
+          for suite in event_index::tests chain_jobs chain_walk::tests index_tests collections_index::tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
             log="$RUNNER_TEMP/shop-tests.log"
             cargo test --locked -p catalyst-shop --lib -- --test-threads 3 "market::${suite}::" | tee "$log"
             grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$log" || { echo "::error::No passing tests in $suite"; exit 1; }

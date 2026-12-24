@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -22,7 +21,8 @@ const COMMUNITY = {
   id: 'c1',
   picture: '',
   href: '/social/communities/c1',
-  copyHref: 'https://example.org/social/communities/c1',
+  ownerName: 'Ada',
+  privacy: 'public' as const,
   name: 'Builders',
   joined: true
 }
@@ -30,7 +30,7 @@ const COMMUNITY = {
 const NO_OP = () => {}
 
 describe('ProfileCommunities language', () => {
-  it("writes the count, the card's open action and its copy button in the site's language", async () => {
+  it("writes the count, the card's open action and owner in the site's language", () => {
     inLocale(
       'es',
       <ProfileCommunities
@@ -42,13 +42,11 @@ describe('ProfileCommunities language', () => {
         exploreHref="/communities"
       />
     )
-    // Each card's copy button has its own status region, so find the count by its text.
     expect(screen.getByText('Mostrando 1 de 3 comunidades')).toHaveAttribute('role', 'status')
     expect(screen.getByRole('link', { name: 'Te uniste a Builders' })).toBeTruthy()
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Copiar el enlace de Builders' }))
-    expect(await screen.findByText('¡Copiado!')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByText('Por Ada')).toBeTruthy()
+    expect(screen.getByText('Pública')).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
   })
 
   it("writes the owner's empty state and its action in the site's language", () => {

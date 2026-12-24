@@ -15,14 +15,21 @@ import PriceTag from "../../discovery/components/PriceTag";
 import { ManaAmount, manaNetworkOf } from "./kit";
 import kind from "../../names/NameKind.module.css";
 
+/** A price in dollars, paid in MANA at the rate when it sells, as its seller sees it: exact, with two decimals at least. */
+export function usdPrice(usdWei: bigint): string {
+  const one = 10n ** 18n;
+  const rest = (usdWei % one).toString().padStart(18, "0").replace(/0+$/, "");
+  return `$${usdWei / one}.${rest.padEnd(2, "0")}`;
+}
+export const USD_PRICE_TEXT = "This price is set in dollars. The buyer pays that value in MANA.";
+
 export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): ReactNode {
   const price = asset.listing?.price;
   if (!price) return "On sale";
   if (price.kind === "mana") return <ManaAmount wei={price.wei} network={manaNetworkOf(asset.chainId)} />;
-  const cents = price.usdWei / 10n ** 16n;
   return (
-    <span className="mk-usd" title="Paid in MANA at the rate when it sells">
-      ${(Number(cents) / 100).toFixed(2)} in MANA
+    <span className="mk-usd" title={USD_PRICE_TEXT}>
+      {usdPrice(price.usdWei)}
     </span>
   );
 }

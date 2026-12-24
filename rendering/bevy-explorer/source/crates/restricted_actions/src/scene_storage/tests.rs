@@ -602,15 +602,15 @@ use std::{
 
 /// What a listener received: the request line, lowercased headers and the body.
 #[derive(Debug, Default, Clone)]
-struct Received {
-    line: String,
+pub(crate) struct Received {
+    pub(crate) line: String,
     headers: std::collections::HashMap<String, String>,
     body: Vec<u8>,
 }
 
 /// A one-request-per-connection HTTP listener on loopback that answers every request with
 /// `reply` and records what it received.
-fn listener(reply: Vec<u8>) -> (String, Arc<Mutex<Vec<Received>>>) {
+pub(crate) fn listener(reply: Vec<u8>) -> (String, Arc<Mutex<Vec<Received>>>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -661,7 +661,7 @@ fn listener(reply: Vec<u8>) -> (String, Arc<Mutex<Vec<Received>>>) {
     (base, seen)
 }
 
-fn http_reply(status: &str, extra: &str, body: &str) -> Vec<u8> {
+pub(crate) fn http_reply(status: &str, extra: &str, body: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 {status}\r\n{extra}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()

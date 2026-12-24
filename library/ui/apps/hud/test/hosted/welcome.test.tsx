@@ -8,12 +8,14 @@ import { FakeDriver, renderSession, type Harness } from '../harness'
 // The web engine: launched by the page, which reads the terms state before it does.
 class LaunchRecordingDriver extends FakeDriver {
   hosts: Array<LaunchHostOptions | undefined> = []
+  positions: Array<string | undefined> = []
   constructor(private readonly terms: boolean | null) {
     super()
     this.welcome = null
   }
-  launch(_realm?: string, _position?: string, host?: LaunchHostOptions): void {
+  launch(_realm?: string, position?: string, host?: LaunchHostOptions): void {
     this.hosts.push(host)
+    this.positions.push(position)
   }
   termsAccepted(): boolean | null {
     return this.terms
@@ -255,6 +257,22 @@ describe('welcome page', () => {
     })
   })
 
+  it('leaves a new account on the place its web link names, not at its home', async () => {
+    await withUrl('/?position=10,20', async () => {
+      const driver = new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: true })
+      act(() => h.session().welcome.accept('Newcomer'))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 }))
+      // a launch for its home would be asked a moment later
+      await act(() => new Promise((resolve) => setTimeout(resolve, 150)))
+      expect(driver.positions).toEqual(['10,20'])
+      expect(h.driver.sentOf('teleport')).toHaveLength(1)
+    })
+  })
+
   it('releases a held web link straight away when there is nothing to show', async () => {
     await withUrl('/?position=10,20', async () => {
       const driver = new LaunchRecordingDriver(false)
@@ -274,6 +292,24 @@ describe('welcome page', () => {
       h.driver.emit({ kind: 'welcome', terms: false, newProfile: false })
       await waitFor(() => expect(h.session().welcome.terms).toBe(false))
       expect(h.driver.sentOf('teleport')).toHaveLength(0)
+    })
+  })
+
+  it('keeps an already launched World when a new profile needs a name but no terms', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=3,4&editor-features=experimental', async () => {
+      const driver = new LaunchRecordingDriver(true)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      expect(driver.hosts).toEqual([undefined])
+      driver.emit({ kind: 'welcome', terms: false, newProfile: true })
+      act(() => h.session().welcome.accept('NovaRiver'))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(h.session().login.busy).toBe(false))
+      expect(h.session().create.open).toBe(false)
+      expect(driver.positions).toEqual(['3,4'])
+      expect(driver.sentOf('changeRealm')).toHaveLength(0)
+      expect(driver.sentOf('teleport')).toHaveLength(0)
     })
   })
 

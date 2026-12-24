@@ -2,7 +2,9 @@
 
 Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
 `127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
-Every family on this page except `pulse_enet_socket_errors_total` (below) renders from start-up,
+The port opens once Pulse holds its deployment lease, so a target that is down can be a Pulse that
+is [waiting to start](../comms/comms-crate.md#deployment-generation-ownership).
+Every family on this page except `pulse_enet_socket_errors_total` (below) renders once it opens,
 before its first event. The largest is `pulse_peer_rtt_seconds`: 14 transport and region pairs of
 13 series each (182 series). The shared `process_*` families are extra.
 This page does not list every family Pulse registers. These have no section here:
@@ -15,7 +17,7 @@ denominator for `pulse_cluster_lookups_refused_total`, which covers all four loo
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
-says otherwise. Every series renders from process start, a counter or gauge at 0 and a histogram or
+says otherwise. Every series renders as soon as the port opens, a counter or gauge at 0 and a histogram or
 summary with a count of 0, so a rate or a ratio reads `0`, not `no data`, before its first event.
 A gauge reads 0 until its first pass or event sets it, which is also its value while the feature it
 measures (clustering, NATS, scene listeners) is off. The exception is
@@ -79,6 +81,9 @@ not a new acceptance.
 server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
 (the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
 `wrong_channel`, `scene_content_rate`, `avatar_not_admitted`, `empty_message` or `input_rate`.
+`not_pending_auth` is defensive and is expected to stay at 0: a handshake from a peer that is
+missing or being ended counts as `unauthenticated` or `pending_disconnect`, and a new one from an
+authenticated player counts as `already_authenticated`.
 An input burst over budget counts as `input_rate` for each dropped packet. Sustained overflow
 ends the connection and counts once under `pulse_disconnects_total{reason="input_rate_exceeded"}`.
 
@@ -182,7 +187,7 @@ of the tier's steady-state deltas in the last tick that sent it any, divided by 
 So its buckets and quantiles describe staleness, but its `_count` is the number of samples, not of
 deltas: `pulse_deltas_sent_total` counts every delta. Staleness is measured on the simulation
 clock that stamps snapshots, in whole milliseconds. A snapshot stamped after the simulation's
-current time records 0. A subject that leaves interest keeps its view for 3 to 4 s. If it comes
+current time records 0. A subject that leaves interest keeps its view for 3 to 4 s at the default 50 ms base tick. If it comes
 back in that time, its delta counts as steady-state and can be a few seconds old, past the top
 bucket. Such deltas are included. Buckets run from 1 millisecond to 1.024 seconds.
 

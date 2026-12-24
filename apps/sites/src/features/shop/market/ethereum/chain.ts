@@ -87,6 +87,13 @@ export async function estimateGasAt(chainId: EthereumChainId, tx: { from: string
   return quantity(await rpc(chainId, "eth_estimateGas", [{ from: tx.from, to: tx.to, data: tx.data, value: "0x0" }, blockTag(block)]), "eth_estimateGas");
 }
 
+/** The code at `address`: "0x" for an account of its own key. */
+export async function codeAt(chainId: EthereumChainId, address: string, block: bigint): Promise<string> {
+  const code = await rpc(chainId, "eth_getCode", [address, blockTag(block)]);
+  if (typeof code !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(code)) throw new RpcError("RPC eth_getCode answered no code", null);
+  return code.toLowerCase();
+}
+
 export async function balanceAt(chainId: EthereumChainId, account: string, block: bigint): Promise<bigint> {
   return quantity(await rpc(chainId, "eth_getBalance", [account, blockTag(block)]), "eth_getBalance");
 }

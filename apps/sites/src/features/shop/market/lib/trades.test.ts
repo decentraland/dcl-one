@@ -42,6 +42,7 @@ import {
   isResaleTrade,
   onChainTrade,
   OFFCHAIN_MARKETPLACE_TYPES,
+  plainListing,
   primaryListingUses,
   tradePrice,
   tradeTypedData,
@@ -257,22 +258,25 @@ describe("signing listings and bids", () => {
     const friend = "0x00000000000000000000000000000000000000f1";
     const signed: unknown[] = [];
     // The page-wide contract check is managed-typed-data's own test; here, only the intents decide.
-    const managed = managedShopProvider(
-      account,
-      async (typed) => {
-        signed.push(typed);
-        return `0x${"1".repeat(130)}`;
-      },
-      async () => undefined,
-    );
+    const sign = async (typed: unknown) => {
+      signed.push(typed);
+      return `0x${"1".repeat(130)}`;
+    };
+    const managed = managedShopProvider(account, sign, async () => undefined);
     const bound = (intent: SigningIntent) => intentProvider(managed, confirmIntent(intent), () => true);
+    // The web Shop's wallet, which hands it its word on a resale step (resaleAuthority.ts has its own test).
+    const resale = vi.fn(async () => () => true);
+    const webShop = managedShopProvider(account, sign, async () => undefined, undefined, undefined, resale);
+    const onWebShop = (intent: SigningIntent) => intentProvider(webShop, confirmIntent(intent), () => true);
     const expiresAtMs = NOW + 1000;
     const listing = { kind: "listing", account, chainId: CHAIN.POLYGON, beneficiary: account, expiresAtMs } as const;
-    // TokenSell: one token for MANA.
+    // TokenSell: one token for MANA, a resale, signed only on the web Shop's word for the operation it belongs to.
     const nft = { contractAddress: COLLECTION, tokenId: "1", chainId: CHAIN.POLYGON };
     const onToken = { ...listing, asset: { kind: "token", contract: COLLECTION, tokenId: 1n }, price: { kind: "mana", wei: 5n * 10n ** 18n }, uses: 1 } as const;
-    await createManaListing({ review: reviewAttempt(), provider: bound(onToken), nft, priceWei: 5n * 10n ** 18n, expiresAtMs }, deps);
-    await expect(createManaListing({ review: reviewAttempt(), provider: bound(onToken), nft, priceWei: 4n * 10n ** 18n, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
+    await expect(createManaListing({ review: reviewAttempt(), provider: bound(onToken), nft, priceWei: 5n * 10n ** 18n, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
+    await createManaListing({ review: reviewAttempt(), provider: onWebShop(onToken), nft, priceWei: 5n * 10n ** 18n, expiresAtMs }, deps);
+    expect(resale).toHaveBeenCalledWith(account, expect.objectContaining({ kind: "listing" }), expect.anything(), expect.objectContaining({ kind: "resale", step: "list" }));
+    await expect(createManaListing({ review: reviewAttempt(), provider: onWebShop(onToken), nft, priceWei: 4n * 10n ** 18n, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
     // PrimaryListModal and the bulk import: every unit left of an item, priced in USD.
     const item = { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON };
     const onItem = { ...listing, asset: { kind: "item", contract: COLLECTION, itemId: 7n }, price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(150)) }, uses: 25 } as const;
@@ -324,6 +328,65 @@ async function storedTrade(): Promise<Trade> {
   return { ...creation, id: "t-1", contract: latestOffChainMarketplace(CHAIN.POLYGON).address };
 }
 
+describe("a listing as the Shop shows and buys it", () => {
+  const OTHER_TOKEN = `0x${"5e".repeat(20)}`;
+  const TOKEN = { contractAddress: COLLECTION, tokenId: "42" };
+  const listed = () => createManaListing({ review: reviewAttempt(), provider: fakeWallet(), nft: { ...TOKEN, chainId: CHAIN.POLYGON }, priceWei: 5n * 10n ** 18n, expiresAtMs: NOW + 86_400_000 }, deps);
+
+  it("is one token or item for one price in its network's MANA, or in USD paid in it", async () => {
+    const mana = await listed();
+    expect(plainListing(mana)).toEqual({ sold: mana.sent[0], price: mana.received[0] });
+    const usd = await createUsdPeggedListing({ review: reviewAttempt(), provider: fakeWallet(), nft: { ...TOKEN, chainId: CHAIN.POLYGON }, usdCents: 250, expiresAtMs: NOW + 1000 }, deps);
+    expect(plainListing(usd)?.price).toBe(usd.received[0]);
+    expect(tradePrice(usd)).toEqual({ kind: "usdPegged", usdWei: 25n * 10n ** 17n });
+    const primary = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: fakeWallet(), item: { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 250, expiresAtMs: NOW + 1000 }, deps);
+    expect(plainListing(primary)?.sold).toBe(primary.sent[0]);
+  });
+
+  it("is the token its page shows, by address in any case and by number", async () => {
+    const trade = await listed();
+    expect(plainListing(trade, { contractAddress: COLLECTION.toUpperCase().replace("0X", "0x"), tokenId: "042" })).not.toBeNull();
+    expect(plainListing(trade, { ...TOKEN, tokenId: "43" })).toBeNull();
+    expect(plainListing(trade, { ...TOKEN, contractAddress: OTHER_TOKEN })).toBeNull();
+    // An item of the collection is not one of its tokens.
+    expect(plainListing({ ...trade, sent: [{ assetType: TRADE_ASSET.COLLECTION_ITEM, contractAddress: COLLECTION, itemId: "42", extra: "" }] }, TOKEN)).toBeNull();
+  });
+
+  it("has no price, and is no listing, with another token, a second leg on either side, or none", async () => {
+    const trade = await listed();
+    const sold = { assetType: TRADE_ASSET.ERC721, ...TOKEN, extra: "" } as const;
+    const price = { assetType: TRADE_ASSET.ERC20, contractAddress: trade.received[0]!.contractAddress, amount: (5n * 10n ** 18n).toString(), extra: "", beneficiary: trade.signer } as const;
+    expect([trade.sent, trade.received]).toEqual([[sold], [price]]);
+    const others: Pick<Trade, "type" | "chainId" | "sent" | "received">[] = [
+      { ...trade, received: [{ ...price, contractAddress: OTHER_TOKEN }] },
+      { ...trade, received: [{ ...price, assetType: TRADE_ASSET.USD_PEGGED_MANA, contractAddress: OTHER_TOKEN }] },
+      // Polygon's MANA on a trade for Ethereum.
+      { ...trade, chainId: CHAIN.ETHEREUM },
+      { ...trade, received: [price, price] },
+      { ...trade, received: [price, { ...price, contractAddress: OTHER_TOKEN }] },
+      { ...trade, received: [] },
+      { ...trade, received: [{ ...price, extra: "0x01" }] },
+      { ...trade, received: [{ ...sold, beneficiary: trade.signer }] },
+      { ...trade, sent: [sold, { ...sold, tokenId: "43" }] },
+      { ...trade, sent: [] },
+      { ...trade, sent: [price] },
+      { ...trade, type: "bid" },
+    ];
+    for (const other of others) {
+      expect(plainListing(other)).toBeNull();
+      if (other.type !== "bid") expect(tradePrice(other)).toBeNull();
+    }
+  });
+
+  it("a bid's price is its one MANA leg, and no other token's", async () => {
+    const bid = await createBidTrade({ review: reviewAttempt(), provider: fakeWallet(), asset: { ...TOKEN, chainId: CHAIN.POLYGON }, priceWei: 10n ** 18n, expiresAtMs: NOW + 1000 }, deps);
+    const [paid] = bid.sent;
+    expect(tradePrice(bid)).toEqual({ kind: "mana", wei: 10n ** 18n });
+    expect(tradePrice({ ...bid, sent: [{ ...paid!, contractAddress: OTHER_TOKEN }] })).toBeNull();
+    expect(tradePrice({ ...bid, sent: [paid!, paid!] })).toBeNull();
+  });
+});
+
 describe("the on-chain trade", () => {
   it("encodes accept([trade]) with the caller as the beneficiary of the sent assets", async () => {
     const trade = await storedTrade();
@@ -368,6 +431,27 @@ describe("cancelling a listing", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("blocks a new seller write until Retry-After without treating the first send as refused", async () => {
+    const contract = latestOffChainMarketplace(CHAIN.POLYGON)!;
+    restore = fakeChain({ contracts: { [contract.address]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
+    const provider = fakeWallet();
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "rate_limited" }), { status: 429, headers: { "Retry-After": "5" } }));
+    const send = () => sendMetaTransaction({ review: reviewAttempt(), provider, contract, kind: "offchain", functionData: "0x12", fetchImpl });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_700_000_000_000);
+      await expect(send()).rejects.toMatchObject({ notSent: false, refusal: { error: "rate_limited", retryAt: 1_700_000_005 } });
+      vi.advanceTimersByTime(4999);
+      await expect(send()).rejects.toMatchObject({ notSent: true, code: "rate_limited" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      await expect(send()).rejects.toMatchObject({ notSent: false });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the relay's own word for a refusal: its error code, and when a spent quota frees up", async () => {
     const marketplace = latestOffChainMarketplace(CHAIN.POLYGON)!;
     restore = fakeChain({ contracts: { [marketplace.address]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
@@ -383,7 +467,9 @@ describe("cancelling a listing", () => {
     }
   });
 
-  it.each<[string, object, number]>([
+  it.each<[string, { error: string; not_sent?: boolean }, number]>([
+    ["is throttled", { error: "rate_limited" }, 0],
+    ["is explicitly throttled before broadcast", { error: "rate_limited", not_sent: true }, 0],
     ["sent nothing", { not_sent: true, error: "relay_disabled" }, 1],
     ["can't tell", { error: "relay_unknown" }, 0],
   ])("goes on to the wallet only when the relay says that it sent nothing: one that %s", async (_what, body, sends) => {
@@ -391,7 +477,7 @@ describe("cancelling a listing", () => {
     const wallet = fakeWallet();
     restore = fakeChain({ contracts: { [trade.contract]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
     const original = globalThis.fetch;
-    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "no", ...body }), { status: 503 })) as typeof fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "no", ...body }), { status: body.error === "rate_limited" ? 429 : 503 })) as typeof fetch;
     try {
       const cancelled = await cancelTrade({ review: reviewAttempt(), provider: wallet, trade, wait: noWait }).then(() => true, () => false);
       expect([cancelled, wallet.sent.length]).toEqual([sends === 1, sends]);

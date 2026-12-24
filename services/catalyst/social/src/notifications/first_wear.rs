@@ -261,6 +261,8 @@ const OUTBOX_PAGE_SIZE: i64 = 16;
 const DRAIN_BUDGET: Duration = Duration::from_secs(60);
 const NETWORK_FAILURE_LIMIT: u8 = 2;
 const ITEM_LOOKUP_BUDGET: Duration = Duration::from_secs(20);
+/// Transient lookup failures after which a wear completes without a notice.
+const MAX_ATTEMPTS: i32 = 5;
 const RECIPIENT_LOCK: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended('social.first_wear_recipient_gate', 0))";
 
@@ -541,7 +543,7 @@ async fn notify(
         }
         Err(ItemLookupError::Transient(error)) => {
             let attempts = wear.attempts + 1;
-            if attempts >= super::delivery::MAX_ATTEMPTS {
+            if attempts >= MAX_ATTEMPTS {
                 tracing::warn!(urn, attempts, %error, "first wear lookup retries exhausted");
                 return Ok((complete_wear(pool, wear, &[]).await?, true));
             }
@@ -1122,7 +1124,7 @@ mod pg_tests {
         sqlx::query(
             "UPDATE social.first_wear_outbox SET attempts = $1, retry_at = timezone('UTC', now())",
         )
-        .bind(super::super::delivery::MAX_ATTEMPTS - 1)
+        .bind(super::MAX_ATTEMPTS - 1)
         .execute(&pool)
         .await
         .unwrap();
