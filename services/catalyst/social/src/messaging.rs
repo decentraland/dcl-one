@@ -152,7 +152,7 @@ pub fn router(state: SharedState) -> Router {
 const MAX_OPAQUE_BYTES: usize = 256 * 1024;
 const MAX_KEY_PACKAGES: usize = 100;
 const MAX_COMMITS_PAGE: i64 = 500;
-/// The blob bytes that end a commits page; the client asks again from the epoch after its last.
+/// The blob bytes that end a commits page ([`fetch_commits`]).
 const MAX_COMMITS_PAGE_BYTES: usize = 8 * 1024 * 1024;
 /// Blob bytes (in KiB) a signer may store through group creates, commits and
 /// messages: 16 MiB per hour, one budget for the node.
@@ -1200,6 +1200,9 @@ pub struct CommitsQuery {
     pub from: i64,
 }
 
+/// A group's commits from epoch `from` on, in order. A page ends after [`MAX_COMMITS_PAGE`]
+/// commits or once it holds [`MAX_COMMITS_PAGE_BYTES`], so a short page is not the last one: a
+/// client asks again, from the epoch after the last commit it got, until a page is empty.
 pub async fn fetch_commits(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
@@ -2749,11 +2752,12 @@ mod tests {
             .store(&large, Bytes::from(vec![7; MAX_OPAQUE_BYTES]))
             .await
             .unwrap();
-        // 20 small commits, then 100 of 256 KiB: 25 MiB.
+        // 20 small commits, then 100 of 256 KiB, the first of them with a welcome as large.
         sqlx::query(
             "INSERT INTO social.mls_commits \
-                 (group_id, epoch, commit_cid, committer, commit_hash, signed_at) \
-             SELECT $1, n, CASE WHEN n <= 20 THEN $3 ELSE $4 END, $2, 'hash', 0 \
+                 (group_id, epoch, commit_cid, welcome_cid, committer, commit_hash, signed_at) \
+             SELECT $1, n, CASE WHEN n <= 20 THEN $3 ELSE $4 END, \
+                 CASE WHEN n = 21 THEN $4 END, $2, 'hash', 0 \
              FROM generate_series(1, 120) n",
         )
         .bind(&group_id)
@@ -2785,7 +2789,7 @@ mod tests {
             epochs.extend(page.iter().map(|commit| commit["epoch"].as_i64().unwrap()));
         }
         assert_eq!(epochs, (1..=120).collect::<Vec<_>>());
-        assert_eq!(pages, [52, 32, 32, 4], "8 MiB of blobs a page");
+        assert_eq!(pages, [51, 32, 32, 5], "8 MiB of blobs a page");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
