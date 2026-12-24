@@ -17,7 +17,7 @@
 
   /* Without an actions column: the name and the item count over the status, beside the items. */
   @media (max-width: 900px) {
-    grid-template-columns: 60px fit-content(50%) auto minmax(0, 1fr);
+    grid-template-columns: 60px fit-content(50%) auto minmax(0, 1fr) auto;
     gap: var(--dcl-space-4) var(--dcl-space-12);
     padding: var(--dcl-space-12);
 
@@ -26,10 +26,13 @@
       color: var(--dcl-text-secondary);
       font-weight: 400;
     }
-    & [data-testid="collection-row-updated"],
     & [data-testid="collection-row-created"] {
       display: none;
     }
+  }
+
+  @media (max-width: 768px) {
+    grid-template-columns: 60px fit-content(50%) auto minmax(0, 1fr);
   }
 }
 
@@ -107,7 +110,7 @@
   min-width: 0;
 
   @media (max-width: 900px) {
-    grid-area: 2 / 2 / 3 / -1;
+    grid-area: 2 / 2 / 3 / 5;
   }
 }
 
@@ -116,6 +119,15 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+
+  @media (max-width: 900px) {
+    grid-area: 1 / 5 / 3 / 6;
+    text-align: end;
+  }
+
+  @media (max-width: 768px) {
+    display: none;
+  }
 }
 
 .date {
