@@ -29,10 +29,12 @@
 //! deleted by the expiry handler on acquisition and hourly thereafter.
 //! A token this node's own data rules out (a LAND id that is no parcel's, an
 //! item issue past its supply) is a 404 that asks nothing further. A document
-//! over `STORED_CAP` or past the day's `STORED_KIB_PER_DAY` is served, not
-//! stored, and at most `REMOTE_IN_FLIGHT` requests of a process ask the remote
-//! legs at once, of them `PER_NETWORK` for one client network and
-//! `PER_CONTRACT` for one contract. One that gets no slot within `SLOT_WAIT`,
+//! over `STORED_CAP` or past the day's `STORED_KIB_PER_DAY`, of which a client
+//! network has `STORED_KIB_PER_NETWORK`, is served, not stored, and at most
+//! `REMOTE_IN_FLIGHT` requests of a process ask the remote legs at once, of
+//! them `PER_NETWORK` for one client network, `PER_BLOCK` for the networks of
+//! an IPv6 /48 and `PER_CONTRACT` for one contract; a network's bounds apply
+//! when the client's address is known. One that gets no slot within `SLOT_WAIT`,
 //! or no answer within `ANSWER_WITHIN`, the reads of the database included,
 //! answers its stored copy, or 503. So does, for `SLOW_TTL`, a token whose
 //! remote legs or fallback ran out of time.
@@ -51,7 +53,7 @@
 //! answers from this node's data alone.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -72,11 +74,12 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::api::Shared;
+use crate::api::auth_api::network_key;
 use crate::api::map::meta;
 use crate::api::registry::slots;
 use crate::http::jsonrpc::{Rpc, RpcError};
 use crate::shared::cache::TtlMap;
-use crate::shared::client_ip::{distinct_client_ip, source_key};
+use crate::shared::client_ip::{distinct_client_ip, is_internal, source_key};
 use crate::shared::fleet_limit::FleetLimiter;
 
 pub const DEFAULT_FALLBACK: &str = "https://opensea.decentraland.org";
@@ -113,8 +116,13 @@ const ISSUED_ID_BITS: usize = 216;
 const STORED_CAP: usize = 256 * 1024;
 /// What the node stores of the remote legs' documents, in KiB a day.
 const STORED_KIB_PER_DAY: u32 = 64 * 1024;
+/// Of it, what one IPv4 address or IPv6 /48 asked for.
+const STORED_KIB_PER_NETWORK: u32 = 8 * 1024;
 const REMOTE_IN_FLIGHT: usize = 32;
+/// For an IPv4 address or an IPv6 /64.
 const PER_NETWORK: usize = 8;
+/// For every /64 of an IPv6 /48 together.
+const PER_BLOCK: usize = 16;
 const PER_CONTRACT: usize = 16;
 /// Under the 30 s the Explorer waits; it does not ask again after a 503.
 const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 25 });
@@ -136,6 +144,13 @@ static STORED: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
     FleetLimiter::new(
         "explore.opensea_kib",
         STORED_KIB_PER_DAY,
+        Duration::from_secs(86_400),
+    )
+});
+static STORED_BY_NETWORK: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(
+        "explore.opensea_network_kib",
+        STORED_KIB_PER_NETWORK,
         Duration::from_secs(86_400),
     )
 });
@@ -218,6 +233,7 @@ pub struct Runtime {
     locks: crate::keyed_locks::KeyedLocks<String>,
     remote: Semaphore,
     networks: Shares,
+    blocks: Shares,
     contracts: Shares,
 }
 
@@ -229,6 +245,7 @@ impl Default for Runtime {
             locks: crate::keyed_locks::KeyedLocks::default(),
             remote: Semaphore::new(REMOTE_IN_FLIGHT),
             networks: Shares::new(PER_NETWORK),
+            blocks: Shares::new(PER_BLOCK),
             contracts: Shares::new(PER_CONTRACT),
         }
     }
@@ -802,17 +819,40 @@ async fn write_cache(
     Ok(())
 }
 
+/// Whether the day's budget of the network and that of the node take a remote
+/// document. The network's spend comes first and is given back when the node's
+/// is refused.
+async fn within_budget(pool: &PgPool, network: Option<&str>, document: &str) -> bool {
+    let kib = u32::try_from(document.len().div_ceil(1024)).unwrap_or(u32::MAX);
+    let mut share = None;
+    if let Some(network) = network {
+        let key = network_key(network);
+        match STORED_BY_NETWORK.reserve(pool, &key, kib).await {
+            Ok(spent) => share = Some(spent),
+            Err(_) => return false,
+        }
+    }
+    let admitted = STORED.reserve(pool, "node", kib).await.is_ok();
+    if let Some(share) = share.filter(|_| !admitted) {
+        share.refund(pool).await;
+    }
+    admitted
+}
+
 /// Stores an answer: this node's own (one row per existing token), or a remote
-/// one within `STORED_CAP` and the day's budget. Gives up after `STORE_WITHIN`.
-async fn store(state: &Shared, req: &NftRequest, document: &str, source: Source) {
+/// one within `STORED_CAP` and the day's budgets. Gives up after `STORE_WITHIN`.
+async fn store(
+    state: &Shared,
+    req: &NftRequest,
+    network: Option<&str>,
+    document: &str,
+    source: Source,
+) {
     let written = timeout(STORE_WITHIN, async {
-        if source != Source::Local {
-            let kib = u32::try_from(document.len().div_ceil(1024)).unwrap_or(u32::MAX);
-            if document.len() > STORED_CAP
-                || STORED.reserve(&state.pool, "node", kib).await.is_err()
-            {
-                return Ok(());
-            }
+        if source != Source::Local
+            && (document.len() > STORED_CAP || !within_budget(&state.pool, network, document).await)
+        {
+            return Ok(());
         }
         write_cache(&state.pool, req, document, source).await
     });
@@ -999,8 +1039,8 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
 
 /// The cache, this node's own data, then what is outside it, one request per
 /// key at a time; the stale copy when that fails or takes past
-/// `ANSWER_WITHIN`. `network` names the client's when it is known; `now` is the
-/// request clock.
+/// `ANSWER_WITHIN`. `network` is the `source_key` of the client when its address
+/// is known; `now` is the request clock.
 pub async fn answer(
     state: &Shared,
     req: &NftRequest,
@@ -1045,7 +1085,7 @@ pub async fn answer(
                 )
                     .into_response();
             }
-            store(state, req, &own.document, own.source).await;
+            store(state, req, network, &own.document, own.source).await;
             return json_response(StatusCode::OK, own.document);
         }
         Ok(Local::Absent) => return errors(StatusCode::NOT_FOUND, "NFT not found"),
@@ -1062,9 +1102,12 @@ pub async fn answer(
         return stored_or(slow());
     }
     // Before the key, which requests of other networks may wait for.
-    let share = network.map(|network| state.opensea.networks.of(network));
-    let share: Vec<&Semaphore> = share.as_deref().into_iter().collect();
-    let Some(_share) = slots(&share, slot_wait(entered)).await else {
+    let shares: Vec<Arc<Semaphore>> = network.map_or_else(Vec::new, |network| {
+        let block = state.opensea.blocks.of(&network_key(network));
+        vec![state.opensea.networks.of(network), block]
+    });
+    let shares: Vec<&Semaphore> = shares.iter().map(|share| &**share).collect();
+    let Some(_shares) = slots(&shares, slot_wait(entered)).await else {
         return stored_or(busy());
     };
     let lock = state.opensea.locks.claim(&key);
@@ -1087,7 +1130,7 @@ pub async fn answer(
     }
     match outside(state, req, own_failed, entered).await {
         Outside::Found(document, source) => {
-            store(state, req, &document, source).await;
+            store(state, req, network, &document, source).await;
             json_response(StatusCode::OK, document)
         }
         Outside::NotFound(body) => {
@@ -1112,7 +1155,9 @@ async fn get_nft(
         return errors(StatusCode::NOT_FOUND, "unknown route");
     };
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    // A private address that a proxy forwards names no one client.
     let network = distinct_client_ip(&headers, peer, &state.settings.trusted_proxy_cidrs)
+        .filter(|ip| !ip.parse::<IpAddr>().is_ok_and(is_internal))
         .map(|ip| source_key(&ip));
     answer(
         &state,

@@ -42,6 +42,7 @@ mod validation;
 
 pub(crate) use accounts::MagicDeletion;
 pub use contract_checks::ContractChecks;
+pub(crate) use contract_checks::network_key;
 use contract_checks::{Budgeted, Offline, Spent};
 
 use identities::{create_identity, get_identity};

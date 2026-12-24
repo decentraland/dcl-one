@@ -1395,6 +1395,81 @@ async fn opensea_serves_the_remote_documents_it_does_not_store() {
     db.teardown().await;
 }
 
+/// A client network past its share of what the node stores in a day gets its
+/// documents all the same. The share is that of an IPv4 address or an IPv6
+/// /48, and a client whose address is not known has none.
+#[tokio::test]
+async fn opensea_stores_within_the_share_of_a_network() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    for id in 1..=6 {
+        let document = (200, json!({"nft": {"name": id}}));
+        stub.fallback.lock().insert(id.to_string(), document);
+    }
+    let mut settings = settings_at(addr);
+    settings.trusted_proxy_cidrs = vec!["10.0.0.0/8".parse().unwrap()];
+    let dir = tmp_dir();
+    let app = router(node_at(settings, db.pool.clone(), &dir.0).await);
+    let spend = async |scope: &str, key: &str| {
+        sqlx::query(
+            "INSERT INTO ops.rate_limit_buckets (scope, key, full_at)
+             VALUES ($1, $2, timezone('UTC', now()) + interval '1 day')
+             ON CONFLICT (scope, key) DO UPDATE SET full_at = EXCLUDED.full_at",
+        )
+        .bind(scope)
+        .bind(key)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    };
+    for spent in ["2001:db8:7::/48", "203.0.113.77", "10.9.9.9"] {
+        spend("explore.opensea_network_kib", spent).await;
+    }
+    let ask = async |id: u32, peer: Option<&str>, real_ip: Option<&str>| {
+        let mut request = axum::http::Request::builder().uri(format!(
+            "/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}"
+        ));
+        if let Some(real_ip) = real_ip {
+            request = request.header("x-real-ip", real_ip);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            let peer = SocketAddr::new(peer.parse().unwrap(), 1);
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+        }
+        app.clone().oneshot(request).await.unwrap().status()
+    };
+    let mut statuses = vec![
+        ask(1, Some("2001:db8:7:1::1"), None).await,
+        ask(2, Some("203.0.113.77"), None).await,
+        ask(3, Some("2001:db8:8:1::1"), None).await,
+        ask(4, None, None).await,
+        ask(5, Some("10.0.0.2"), Some("10.9.9.9")).await,
+    ];
+    let stored = stored_opensea_ids(&db.pool).await;
+
+    // What the node's own budget refuses costs the network nothing.
+    spend("explore.opensea_kib", "node").await;
+    statuses.push(ask(6, Some("2001:db8:9:1::1"), None).await);
+    let stored_past_it = stored_opensea_ids(&db.pool).await;
+    let owed: Option<bool> = sqlx::query_scalar(
+        "SELECT full_at > timezone('UTC', clock_timestamp()) FROM ops.rate_limit_buckets
+         WHERE scope = 'explore.opensea_network_kib' AND key = '2001:db8:9::/48'",
+    )
+    .fetch_optional(&db.pool)
+    .await
+    .unwrap();
+    db.teardown().await;
+    assert_eq!(statuses, [StatusCode::OK; 6]);
+    assert_eq!(stored, ["3", "4", "5"]);
+    assert_eq!((stored_past_it, owed), (stored, Some(false)));
+}
+
 /// At most 32 remote resolutions run at once; the next request answers 503
 /// after its wait, and the stored and local answers wait for none.
 #[tokio::test]
@@ -1444,7 +1519,8 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
     db.teardown().await;
 }
 
-/// Of the 32 slots a client network takes at most 8 and a contract at most 16.
+/// Of the 32 slots a client network takes at most 8, the networks of an IPv6
+/// /48 at most 16 together, and a contract at most 16.
 /// A client that leaves gives its slot back, and a request that waits for its
 /// network's share holds up no other network's request of the same token.
 #[tokio::test]
@@ -1459,19 +1535,19 @@ async fn opensea_shares_its_slots_between_networks_and_contracts() {
     let dir = tmp_dir();
     let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
     let app = router(node);
-    let ask = |network: u8, contract: u32, id: u32| {
+    let ask_from = |peer: std::net::IpAddr, contract: u32, id: u32| {
         let mut request = axum::http::Request::builder()
             .uri(format!(
                 "/opensea/api/v2/chain/ethereum/contract/0x{contract:040x}/nfts/{id}"
             ))
             .body(Body::empty())
             .unwrap();
-        let peer = SocketAddr::from(([203, 0, 113, network], 1));
         request
             .extensions_mut()
-            .insert(axum::extract::ConnectInfo(peer));
+            .insert(axum::extract::ConnectInfo(SocketAddr::new(peer, 1)));
         tokio::spawn(app.clone().oneshot(request))
     };
+    let ask = |network: u8, contract, id| ask_from([203, 0, 113, network].into(), contract, id);
     // The requests outside once `expected` are, and none follows.
     let outside = async |expected: usize| {
         let reached = async {
@@ -1499,8 +1575,27 @@ async fn opensea_shares_its_slots_between_networks_and_contracts() {
     for request in asked {
         let _ = request.await.unwrap();
     }
-    db.teardown().await;
     assert_eq!(seen, [8, 8, 16, 17, 33]);
+
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    stub.hits.lock().clear();
+    // Four requests of each of five /64s, then one of another /48.
+    let ask = |block: u16, id: u32| {
+        let network = u16::try_from(id % 5).unwrap();
+        let peer = [0x2001, 0xdb8, block, network, 0, 0, 0, 1];
+        ask_from(peer.into(), id % 4 + 20, 200 + id)
+    };
+    let mut asked: Vec<_> = (0..20).map(|id| ask(1, id)).collect();
+    let mut seen = vec![outside(16).await];
+    asked.push(ask(2, 19));
+    seen.push(outside(17).await);
+    gate.close();
+    for request in asked {
+        let _ = request.await.unwrap();
+    }
+    db.teardown().await;
+    assert_eq!(seen, [16, 17]);
 }
 
 /// With nothing answering outside, a request ends by its deadline, also one
