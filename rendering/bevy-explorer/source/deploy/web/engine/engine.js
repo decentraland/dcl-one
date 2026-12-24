@@ -1,7 +1,7 @@
 // Engine logic - ES module
 // Handles WASM/WebGPU initialization and game execution
 
-import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_fps_cap, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
+import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_fps_cap, engine_set_page_focus, engine_set_hud_main_thread_cost, report_async_worker_lost } from "./pkg/webgpu_build.js";
 import { createSandboxHost } from "./sandbox_host.js";
 import { installViewport } from "./render_frames.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";
@@ -41,6 +41,16 @@ function workerMessageHandler(name) {
     if (data.__bevy_ready !== undefined) console.log(`[Main JS] ${name} worker ${data.error === undefined ? "ready" : "failed"}`);
     else if (data.type) console.log(`[Main JS] ${name} worker: ${data.type}`);
   };
+}
+
+/**
+ * Why a worker was lost: the panic it logged just before, else its error. An older panic is not its reason.
+ * @param {Error} error - what `workerReady` rejected with
+ * @returns {string}
+ */
+function workerLostReason(error) {
+  const panic = window.__bevyPanic;
+  return panic && performance.now() - panic.at < 2000 ? panic.message : error.message;
 }
 
 /**
@@ -471,8 +481,8 @@ export function start(options = {}, onFailed) {
   asyncComputeWorkers.forEach((worker, i) => {
     worker.onerror = workerCrashHandler(`async ${i}`);
     worker.addEventListener("message", workerMessageHandler(`async ${i}`));
-    // its entry never returns: an error is a trap that ended it
-    workerReady(worker).catch((e) => window.__engineWorkerLost?.(e));
+    // its entry never returns, so an error means that it trapped or never started: the engine stops
+    workerReady(worker).catch((e) => report_async_worker_lost(workerLostReason(e)));
   });
   engineWorker.onerror = workerCrashHandler("engine");
   engineWorker.addEventListener("message", workerMessageHandler("engine"));

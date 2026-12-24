@@ -40,7 +40,6 @@ type PageWindow = Window & {
   __engineHeartbeat?: () => void
   reportEngineError?: (err: unknown, source?: string) => void
   __rearmCrashWatchdog?: () => void
-  __engineWorkerLost?: (err: unknown) => void
   __onEngineCrash?: (message: string, source: string) => void
 }
 const page = window as PageWindow
@@ -296,111 +295,23 @@ describe('when a panic is logged and the frames go on', () => {
   })
 })
 
-describe('when the async worker is lost', () => {
+describe('when the engine stops over a worker that panicked', () => {
   let host: Mock<(message: string, source: string) => void>
-  let crash: Mock<(source: string) => void>
-  let error: Error
+  let stopped: string
 
   beforeEach(() => {
     host = vi.fn()
-    crash = vi.fn()
-    error = new Error('RuntimeError: unreachable')
     page.__onEngineCrash = host
-    page.__perfStream = { crash }
-    page.__engineHeartbeat?.()
+    stopped = 'panicked at src/web.rs:1:1:\nthe async worker was lost: panicked at trimesh.rs:1:1:\nseeded panic'
+    console.error('panicked at trimesh.rs:1:1:\nseeded panic')
+    framesFor(1)
+    console.error(stopped)
+    page.reportEngineError?.('RuntimeError: unreachable', 'engine worker')
+    for (let i = 0; i < 4; i++) tick()
   })
 
-  describe('and the frames go on', () => {
-    beforeEach(() => {
-      page.__engineWorkerLost?.(error)
-      framesFor(20)
-    })
-
-    it('should report it to the host once', () => {
-      expect(host).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable', 'worker')
-    })
-
-    it('should end the benchmark run as a failure', () => {
-      expect(crash).toHaveBeenCalledExactlyOnceWith('worker')
-    })
-  })
-
-  describe('and it panicked just before', () => {
-    beforeEach(() => {
-      console.error('panicked at parry3d/src/shape/trimesh.rs:1:1:\nseeded panic')
-      page.__engineWorkerLost?.(error)
-      framesFor(1)
-    })
-
-    it('should give the panic as the reason', () => {
-      expect(host).toHaveBeenCalledExactlyOnceWith('panicked at parry3d/src/shape/trimesh.rs:1:1:\nseeded panic', 'worker')
-    })
-  })
-
-  describe('and another worker panicked long before', () => {
-    beforeEach(() => {
-      console.error('panicked at bevy_mesh/src/mesh.rs:559:9:\nindex out of bounds')
-      framesFor(5)
-      page.__engineWorkerLost?.(error)
-      framesFor(1)
-    })
-
-    it("should give the worker's own error as the reason", () => {
-      expect(host).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable', 'worker')
-    })
-  })
-
-  describe('and the player dismisses the report', () => {
-    beforeEach(() => {
-      page.__engineWorkerLost?.(error)
-      framesFor(1)
-      page.__rearmCrashWatchdog?.()
-      framesFor(20)
-    })
-
-    it('should not report it again', () => {
-      expect(host).toHaveBeenCalledTimes(1)
-    })
-  })
-
-  describe('and a stall is being shown', () => {
-    beforeEach(() => {
-      page.reportEngineError?.('a HUD request was rejected', 'unhandledrejection')
-      ticksUntil(() => host.mock.calls.length > 0)
-      page.__engineWorkerLost?.(error)
-    })
-
-    describe('and the frames have not come back', () => {
-      beforeEach(() => {
-        tick()
-      })
-
-      it('should leave the stall as the only report', () => {
-        expect(host).toHaveBeenCalledExactlyOnceWith('a HUD request was rejected', 'unhandledrejection')
-      })
-    })
-
-    describe('and the frames come back', () => {
-      beforeEach(() => {
-        framesFor(5)
-      })
-
-      it('should report the lost worker after the stall', () => {
-        expect(host).toHaveBeenLastCalledWith('RuntimeError: unreachable', 'worker')
-      })
-    })
-  })
-
-  describe('and the engine had ended its own run', () => {
-    beforeEach(() => {
-      page.__engineExit?.()
-      page.__engineWorkerLost?.(error)
-      framesFor(1)
-    })
-
-    it('should not report a crash', () => {
-      expect(host).not.toHaveBeenCalled()
-    })
+  it("should report the engine's panic, which names the worker's, once", () => {
+    expect(host).toHaveBeenCalledExactlyOnceWith(`${stopped}\n\nthen (engine worker): RuntimeError: unreachable`, 'panic')
   })
 })
 

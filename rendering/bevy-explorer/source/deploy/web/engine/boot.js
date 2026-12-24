@@ -112,19 +112,16 @@ publish()
 
 // ---- crash watchdog + panic capture (ported from the old page, UI-less) -------------------------
 // Uncaught errors are only recorded as context; the real "is it dead" signal is the heartbeat the
-// Rust loop drives every frame. On a confirmed stall, or when the async worker is lost
-// (__engineWorkerLost), the watchdog calls the HOST's callback (window.__onEngineCrash) — React shows
-// the error modal; there is no overlay here.
+// Rust loop drives every frame. On a confirmed stall the watchdog calls the HOST's callback
+// (window.__onEngineCrash) — React shows the error modal; there is no overlay here.
 ;(function () {
   let shown = false
-  // Set when the crash came from the FLOOD detector (or is a lost worker): there the heartbeat never
-  // stopped, so "frames resumed" is not evidence of recovery — only a host dismiss (__rearmCrashWatchdog)
+  // Set when the crash came from the FLOOD detector: there the heartbeat never stopped, so
+  // "frames resumed" is not evidence of recovery — only a host dismiss (__rearmCrashWatchdog)
   // clears this latch. Without it the stall watchdog's auto-rearm would clear `shown` ~4s in,
   // the still-running flood would re-trip, and the crash cycle would repeat forever.
   let floodLatched = false
   let lastError = null
-  // why the async worker was lost, until the next tick with no crash showing reports it
-  let lostWorker = null
   let lastBeat = 0
   let beatsSeen = false
   let beatCount = 0
@@ -216,15 +213,6 @@ publish()
   }
   window.reportEngineError = recordError
 
-  // CALLED BY engine.js: the async worker died, and its jobs with it (collision shapes, glyphs, NFT
-  // animations). Frames go on, so nothing else would show it, and models waiting for a shape stay
-  // hidden. A panic alone is no crash: a loader's costs one asset, and play goes on.
-  window.__engineWorkerLost = (err) => {
-    // the worker's own panic line arrives just before; an older panic is not its reason
-    const panic = window.__bevyPanic
-    lostWorker = panic && nowMs() - panic.at < WATCHDOG_MS ? panic.message : errMessage(err)
-  }
-
   // Collapse whitespace only (keep numbers/urls) so "the same error" groups but distinct ones don't.
   const signature = (msg) => String(msg).replace(/\s+/g, ' ').trim().slice(0, 300)
 
@@ -310,11 +298,6 @@ publish()
     const advanced = beatCount !== lastBeatCount
     lastBeatCount = beatCount
 
-    if (lostWorker && !shown) {
-      crash(lostWorker, 'worker', true, 'worker')
-      lostWorker = null
-      return
-    }
     if (shown) {
       // Frames back for two consecutive ticks → transient stall, re-arm. Never for a flood crash:
       // there the frames never stopped (that's the whole point), so this would clear the latch and

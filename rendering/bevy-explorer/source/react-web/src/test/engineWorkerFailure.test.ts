@@ -1,15 +1,21 @@
-// DOMAIN: the engine's workers when one does not start (deploy/web/engine/engine.js). Bevy's worker
-// script catches the error and posts `{ __bevy_ready, error }`, and nothing throws on the page: engine.js
-// hands it to boot.js, which tells the host at once. Over a stand-in for the wasm-bindgen glue, whose
+// DOMAIN: the engine's workers when one does not start, or the async one ends (deploy/web/engine/engine.js).
+// Bevy's worker script catches the error and posts `{ __bevy_ready, error }`, and nothing throws on the page:
+// engine.js hands it to boot.js, which tells the host at once, or the async one's to the engine, which stops. Over a stand-in for the wasm-bindgen glue, whose
 // render worker is the one engine_prepare_render returns.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
-const glue = vi.hoisted(() => ({ render: null as unknown as EventTarget, engine: null as unknown as EventTarget }))
+const glue = vi.hoisted(() => ({
+  render: null as unknown as EventTarget,
+  engine: null as unknown as EventTarget,
+  asyncCompute: null as unknown as EventTarget,
+  reportLost: null as unknown as (reason: string) => void
+}))
 vi.mock('./pkg/webgpu_build.js', () => ({
   default: vi.fn(),
   engine_prepare_render: () => glue.render,
-  engine_start: () => ({ engine: glue.engine, render: glue.render, compute: [], asyncCompute: [] }),
+  engine_start: () => ({ engine: glue.engine, render: glue.render, compute: [], asyncCompute: [glue.asyncCompute] }),
+  report_async_worker_lost: (reason: string) => glue.reportLost(reason),
   ...Object.fromEntries(
     ['engine_init', 'engine_spawn_worker', 'engine_console_command', 'engine_home_scene', 'engine_terms_accepted', 'engine_crash_event',
       'engine_set_pulse_certificate_hash', 'engine_set_perf_stream', 'engine_perf_take', 'engine_set_scene_loop_mode', 'gpu_cache_hash',
@@ -22,7 +28,7 @@ vi.mock('../../../deploy/web/engine/sandbox_host.js', () => ({ createSandboxHost
 
 type OnFailed = (e: Error) => void
 type EngineModule = { prepareRender: (onFailed: OnFailed) => Promise<void>; start: (options: object, onFailed: OnFailed) => void }
-type PageWindow = Window & { __gpuCacheReady?: () => void; __bevyStarted?: boolean; engine_console_command?: unknown; hideHeader?: () => void; showCanvas?: () => void }
+type PageWindow = Window & { __gpuCacheReady?: () => void; __bevyStarted?: boolean; __bevyPanic?: { message: string; at: number }; engine_console_command?: unknown; hideHeader?: () => void; showCanvas?: () => void }
 const page = window as PageWindow
 
 async function engineModule(): Promise<EngineModule> {
@@ -35,6 +41,8 @@ const post = (worker: EventTarget, data: object): boolean => worker.dispatchEven
 beforeEach(() => {
   glue.render = new EventTarget()
   glue.engine = new EventTarget()
+  glue.asyncCompute = new EventTarget()
+  glue.reportLost = vi.fn()
   delete page.__bevyStarted
   delete page.engine_console_command
   // boot.js's part of the page
@@ -105,5 +113,81 @@ describe('a worker of the engine that does not start', () => {
     post(glue.engine, { __bevy_ready: 'engine' })
     await vi.waitFor(() => expect(page.engine_console_command).toBeDefined())
     expect(onFailed).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the engine has started', () => {
+  let reportLost: Mock<(reason: string) => void>
+  let log: Mock<(...args: unknown[]) => void>
+
+  beforeEach(async () => {
+    reportLost = vi.fn()
+    log = vi.fn()
+    glue.reportLost = reportLost
+    vi.spyOn(console, 'log').mockImplementation(log)
+    ;(await engineModule()).start({}, vi.fn())
+  })
+
+  afterEach(() => {
+    delete page.__bevyPanic
+  })
+
+  describe('and the async worker traps without a panic', () => {
+    beforeEach(() => {
+      post(glue.asyncCompute, { __bevy_ready: 'async', error: 'RuntimeError: unreachable' })
+    })
+
+    it("should give the engine the worker's error", async () => {
+      await vi.waitFor(() => expect(reportLost).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable'))
+    })
+
+    it('should not log the worker as ready', () => {
+      expect(log).toHaveBeenCalledWith('[Main JS] async 0 worker failed')
+    })
+  })
+
+  describe('and the async worker panics', () => {
+    beforeEach(() => {
+      page.__bevyPanic = { message: 'panicked at trimesh.rs:1:1:\nseeded panic', at: performance.now() }
+      post(glue.asyncCompute, { __bevy_ready: 'async', error: 'RuntimeError: unreachable' })
+    })
+
+    it('should give the engine the panic', async () => {
+      await vi.waitFor(() => expect(reportLost).toHaveBeenCalledExactlyOnceWith('panicked at trimesh.rs:1:1:\nseeded panic'))
+    })
+  })
+
+  describe('and the async worker traps long after another worker panicked', () => {
+    beforeEach(() => {
+      page.__bevyPanic = { message: 'panicked at mesh.rs:559:9:\nindex out of bounds', at: performance.now() - 5000 }
+      post(glue.asyncCompute, { __bevy_ready: 'async', error: 'RuntimeError: unreachable' })
+    })
+
+    it("should give the engine the worker's own error", async () => {
+      await vi.waitFor(() => expect(reportLost).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable'))
+    })
+  })
+
+  describe("and the async worker's script does not load", () => {
+    beforeEach(() => {
+      glue.asyncCompute.dispatchEvent(new Event('error'))
+    })
+
+    it('should give the engine that error', async () => {
+      await vi.waitFor(() =>
+        expect(reportLost).toHaveBeenCalledExactlyOnceWith("The script of one of the engine's workers could not be loaded.")
+      )
+    })
+  })
+
+  describe('and the async worker sends another message', () => {
+    beforeEach(async () => {
+      post(glue.asyncCompute, { __bevy_log: 'info', args: ['x'] })
+      await new Promise((resolve) => setTimeout(resolve))
+    })
+
+    it('should not report it lost', () => {
+      expect(reportLost).not.toHaveBeenCalled()
+    })
   })
 })

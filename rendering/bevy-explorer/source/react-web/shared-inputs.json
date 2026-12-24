@@ -14042,7 +14042,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "7a51e4f33c98fd0befbfbd133fa6ea273dc7582bf799b144968dfd74f8087a3c"
+      "sha256": "272db034f43135a35a7c0b0df14b7dbbc4634b2e10a26dc3537568f7125372df"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14050,11 +14050,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "734f459e2a6a9605d4f8f1b44335436ef3bdf68903ddbfea89526ac9656053ca"
+      "sha256": "dbedac5008c67bae6118e921825c03caf32b08a6cb79f7093e38becb169701a1"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
-      "sha256": "d6097df44ff34a7a0a95d8d0c016c925673152d54284bf61f82aac2fd4b3c904"
+      "sha256": "6ff9e3f7d97e76c71bc67d8ef85cd0e9daf6b2fbab816df6e0b92fb4760b45af"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/render_frames.js",
@@ -14417,10 +14417,6 @@
       "sha256": "8e0cfad37b090e9cd69c3e84b7ae3be65daa8c2e7690c10b1f6cc32835ba5dae"
     },
     {
-      "path": "rendering/bevy-explorer/source/react-web/src/test/asyncWorkerLost.test.ts",
-      "sha256": "b3c9b7a5afdca27d52a7fae5675731fc0cbf20f0329c5af7316330acb74aaff9"
-    },
-    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/autopilotDrivers.test.ts",
       "sha256": "8168f024b4c98a6a13219b6f748a0aa267a1598f625e9b3eff5cce828d718143"
     },
@@ -14458,7 +14454,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "499168c8a31f1d0a143dd11be4952a265bddadddf12aba36c945089e5ddd986f"
+      "sha256": "5b4745f8aec4486f96c40d8b80a74a358e59aa186823f7ad79adb3c5a461565b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
@@ -14686,7 +14682,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
-      "sha256": "b198dec71647e7639b54046da0c9543ed76369bfd38edf3cc0c94b557c580211"
+      "sha256": "55c9cac55912c539db6173adb92bac9cfbaa94cebd1acef5eaed860262620e52"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
@@ -14856,7 +14852,6 @@
     "rendering/bevy-explorer/source/react-web/src/shell/login.ts",
     "rendering/bevy-explorer/source/react-web/src/shell/main.ts",
     "rendering/bevy-explorer/source/react-web/src/styles/global.css",
-    "rendering/bevy-explorer/source/react-web/src/test/asyncWorkerLost.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/autopilotDrivers.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/avatarSaveApi.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/baseDomain.test.ts",

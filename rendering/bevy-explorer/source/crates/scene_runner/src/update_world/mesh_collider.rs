@@ -279,7 +279,7 @@ fn start_build((positions, indices): ColliderShapeInput<'_>) -> ShapeBuild {
         // Web workers detach queued tasks. Skip builds abandoned before the worker starts.
         complete_build(built, || {
             // a build that panicked would leave its model hidden for good. Native only: on web the
-            // worker aborts, and the page's crash watchdog reports it lost
+            // worker aborts, and the engine stops with it (`report_async_worker_lost`)
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 build_collider_shape((&positions, indices))
             }))
