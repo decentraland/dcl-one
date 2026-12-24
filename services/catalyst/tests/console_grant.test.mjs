@@ -21,10 +21,10 @@ function load(storage, post, actor = 'operator', confirm = () => true) {
   const form = {
     elements, matches: () => true, closest: () => form,
     getAttribute: name => name === 'data-admin-action' ? '/admin/api/credits/grant' : null,
+    querySelectorAll(name) { return name === 'button[data-admin-action]' ? [revoke] : [] },
     querySelector(name) {
       if (name === '[data-new-grant-id]') return button
       if (name === '[data-discard-grant]') return discard
-      if (name === '[data-admin-action="/admin/api/credits/revoke"]') return revoke
       return output
     },
     addEventListener(_, fn) { this.submit = () => fn({ preventDefault() {} }) }

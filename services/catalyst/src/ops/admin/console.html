@@ -279,7 +279,10 @@
   }
   function setPending(button,saved){
     button.disabled=!!saved;
-    button.form.querySelector('[data-admin-action="/admin/api/credits/revoke"]').disabled=!!saved;
+    // Secondary actions share the pending form's read-only fields.
+    button.form.querySelectorAll('button[data-admin-action]').forEach(function(action){
+      action.disabled=!!saved;
+    });
     var discard=button.form.querySelector('[data-discard-grant]');
     discard.hidden=!saved;
     discard.disabled=grantBusy;
