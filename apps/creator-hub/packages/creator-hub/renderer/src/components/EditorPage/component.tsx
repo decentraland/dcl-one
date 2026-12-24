@@ -718,7 +718,7 @@ export function EditorPage() {
     [settings, updateAppSettings],
   );
 
-  // Play shows the scene as it is saved, so a blueprint that is being edited comes first.
+  // Play and Publish use what is saved, so a blueprint that is being edited comes first.
   const settleBlueprint = useCallback(
     async () =>
       !settings.experimentalBlueprints ||
@@ -766,12 +766,13 @@ export function EditorPage() {
   }, [saveAndGetThumbnail]);
 
   const handlePublishScene = useCallback(async () => {
+    if (!(await settleBlueprint())) return;
     saveThumbnailIfSupported();
     await handleOpenPublishModal();
-  }, [saveThumbnailIfSupported, handleOpenPublishModal]);
+  }, [settleBlueprint, saveThumbnailIfSupported, handleOpenPublishModal]);
 
   const handleDeployWorld = useCallback(async () => {
-    if (!project) return;
+    if (!project || !(await settleBlueprint())) return;
     saveThumbnailIfSupported();
     try {
       const worldName = getProjectWorldName(project);
@@ -786,10 +787,17 @@ export function EditorPage() {
     } catch {
       openModal('publish', 'deploy');
     }
-  }, [project, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
+  }, [
+    project,
+    settleBlueprint,
+    saveThumbnailIfSupported,
+    publishScene,
+    executeDeployment,
+    openModal,
+  ]);
 
   const handleDeployLand = useCallback(async () => {
-    if (!project) return;
+    if (!project || !(await settleBlueprint())) return;
     saveThumbnailIfSupported();
     try {
       await publishScene({ target: config.get('PEER_URL') });
@@ -797,7 +805,14 @@ export function EditorPage() {
     } catch {
       openModal('publish', 'deploy');
     }
-  }, [project, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
+  }, [
+    project,
+    settleBlueprint,
+    saveThumbnailIfSupported,
+    publishScene,
+    executeDeployment,
+    openModal,
+  ]);
 
   const publishOptions = useMemo(
     () =>

@@ -91,6 +91,12 @@ describe('SceneRpcClient settleBlueprint', () => {
     expect(await settled).toBe(true);
   });
 
+  it('should know whether the viewport shows a blueprint, not in an older inspector', async () => {
+    expect(await client.isBlueprintShown()).toBe(false);
+    inspector.handle('is_blueprint_shown', async () => true);
+    expect(await client.isBlueprintShown()).toBe(true);
+  });
+
   it('should ask nothing while everything is saved', async () => {
     const ask = vi.fn(async () => false);
     inspector.handle('has_unsaved_blueprint', async () => false);

@@ -64,6 +64,7 @@ export enum Method {
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
   UPDATE_SMART_ITEMS = 'update_smart_items',
+  IS_BLUEPRINT_SHOWN = 'is_blueprint_shown',
   HAS_UNSAVED_BLUEPRINT = 'has_unsaved_blueprint',
   ASK_TO_SAVE_BLUEPRINT = 'ask_to_save_blueprint',
   SET_RECORDING = 'set_recording',
@@ -140,6 +141,7 @@ export type Params = {
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
   [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
+  [Method.IS_BLUEPRINT_SHOWN]: Record<string, never>;
   [Method.HAS_UNSAVED_BLUEPRINT]: Record<string, never>;
   [Method.ASK_TO_SAVE_BLUEPRINT]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
@@ -188,6 +190,7 @@ export type Result = {
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
   [Method.UPDATE_SMART_ITEMS]: void;
+  [Method.IS_BLUEPRINT_SHOWN]: boolean;
   [Method.HAS_UNSAVED_BLUEPRINT]: boolean;
   [Method.ASK_TO_SAVE_BLUEPRINT]: boolean;
   [Method.SET_RECORDING]: { ok: true };
@@ -301,6 +304,10 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
     }
     return this.request('ask_to_save_blueprint', {});
   };
+
+  /** Whether the viewport shows an open blueprint in place of the scene. */
+  isBlueprintShown = (): Promise<boolean> =>
+    this.request('is_blueprint_shown', {}).catch(() => false);
 
   setTarget = (x: number, y: number, z: number) => {
     return this.request('set_camera_target', { x, y, z });

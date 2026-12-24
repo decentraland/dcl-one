@@ -347,7 +347,13 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
 
   it('should relay the question about an unsaved blueprint, and its answer', async () => {
     expect(await host.request('has_unsaved_blueprint', {})).toBe(false);
-    const off = setUnsavedBlueprint({ isUnsaved: () => true, ask: async () => false });
+    expect(await host.request('is_blueprint_shown', {})).toBe(false);
+    const off = setUnsavedBlueprint({
+      isShown: () => true,
+      isUnsaved: () => true,
+      ask: async () => false,
+    });
+    expect(await host.request('is_blueprint_shown', {})).toBe(true);
     expect(await host.request('has_unsaved_blueprint', {})).toBe(true);
     expect(await host.request('ask_to_save_blueprint', {})).toBe(false);
     off();

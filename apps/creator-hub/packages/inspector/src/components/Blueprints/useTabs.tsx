@@ -84,6 +84,7 @@ export function useTabs({ documents, isLoaded, run }: Options) {
       return tabs.find(tab => tab.id === active && tab.isDirty);
     };
     return setUnsavedBlueprint({
+      isShown: () => documents.getState().active !== null,
       isUnsaved: () => !!getUnsaved(),
       ask: () =>
         new Promise(resolve => {
