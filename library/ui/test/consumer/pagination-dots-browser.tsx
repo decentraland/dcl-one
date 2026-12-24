@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { PaginationDots, type PaginationDotsProps } from '@dcl/one-ui'
+import { CatchTheVibe } from '../../apps/sites/home/CatchTheVibe'
+import { WhatsOn } from '../../apps/sites/home/WhatsOn'
 import { WeeklyRituals } from '../../apps/sites/home/WeeklyRituals'
 import '@dcl/one-ui/foundations.css'
 
@@ -54,6 +56,35 @@ createRoot(document.getElementById('root')!).render(
     </div>
     <div id="single-ritual">
       <WeeklyRituals title="Single ritual" cards={cards.slice(0, 1)} labels={labels} />
+    </div>
+    <div id="catch-the-vibe">
+      <CatchTheVibe
+        title="Catch the Vibe"
+        items={cards.map(({ id, image }) => ({
+          id,
+          image,
+          video: '/clip.mp4',
+          creator: { name: id }
+        }))}
+        labels={{
+          play: 'Play',
+          pause: 'Pause',
+          mute: 'Mute',
+          unmute: 'Unmute',
+          seek: 'Seek video',
+          loading: 'Loading video'
+        }}
+        carouselLabels={labels}
+      />
+    </div>
+    <div id="jump-into">
+      <WhatsOn
+        title="Jump Into What’s Happening"
+        cards={cards}
+        labels={{ live: 'Live', by: 'By', jumpIn: 'Jump In' }}
+        carouselLabels={labels}
+        viewAll={{ label: 'View all', href: '/events' }}
+      />
     </div>
   </main>
 )

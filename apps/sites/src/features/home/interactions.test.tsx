@@ -469,10 +469,7 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
-  describe.each([
-    ["narrower than 991px", false],
-    ["991px or wider", true],
-  ])("when the screen is %s", (_, isWide) => {
+  describe("when navigating a carousel", () => {
     const sideArrow = (name: string) => {
       const arrow = screen.getByRole("button", { name });
       expect(arrow.getAttribute("data-appearance")).toBe("filled");
@@ -481,10 +478,6 @@ describe("carousel pointer lifecycle", () => {
     };
     const slideHref = (name: string) =>
       screen.getByRole("group", { name }).querySelector("a")?.getAttribute("href");
-
-    beforeEach(() => {
-      wide = isWide;
-    });
 
     function renderThree() {
       return render(
@@ -535,6 +528,7 @@ describe("carousel pointer lifecycle", () => {
     });
 
     it("should page Catch the Vibe with dots separate from the side arrows", () => {
+      wide = false;
       clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
       renderVibe();
       expect(sideArrow("Next").parentElement?.contains(screen.getByRole("button", { name: "Slide 2" }))).toBe(false);

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('test/consumer/pagination-dots-browser.tsx')
@@ -44,6 +44,12 @@ beforeEach(async () => {
   await browser.session.navigate(browser.origin)
 })
 
+afterEach(async () => {
+  await browser.session.send('Emulation.clearDeviceMetricsOverride')
+  await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  expect(browser.session.runtimeErrors).toEqual([])
+})
+
 describe('when the default dots render', () => {
   it('should draw 14px dots 8px apart and a 40px ruby pill for the current page', async () => {
     const row = await dots('default')
@@ -74,8 +80,8 @@ describe('when Weekly Rituals clips its slides', () => {
     expect(Math.abs(gap)).toBeLessThan(1)
   })
 
-  it.each([767, 768, 1440])(
-    'should put arrows beside the slides only from tablet width at %ipx',
+  it.each([767, 768, 990, 991, 1440])(
+    'should put arrows beside the slides only from desktop width at %ipx',
     async (width) => {
       await browser.session.send('Emulation.setDeviceMetricsOverride', {
         width,
@@ -104,7 +110,7 @@ describe('when Weekly Rituals clips its slides', () => {
         })
       }
     })()`)
-      expect(controls).toEqual({ arrows: width < 768 ? 0 : 2, dots: 3, beside: true })
+      expect(controls).toEqual({ arrows: width < 991 ? 0 : 2, dots: 3, beside: true })
     }
   )
 
@@ -282,4 +288,57 @@ describe('when colours are forced', () => {
     expect(colours.hovered).toBe(colours.resting)
     expect(colours.outline).toBe(colours.highlight)
   })
+})
+
+async function swipe(x: number, y: number, dx: number, dy: number) {
+  for (let step = 0; step <= 6; step++) {
+    await browser.session.send('Input.dispatchTouchEvent', {
+      type: step === 0 ? 'touchStart' : 'touchMove',
+      touchPoints: [{ x: x + (dx * step) / 6, y: y + (dy * step) / 6 }]
+    })
+  }
+  await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+
+describe.each(['catch-the-vibe', 'jump-into', 'weekly-rituals'])('when swiping %s', (id) => {
+  it.each([768, 990])(
+    'should page horizontally and allow vertical scrolling at %ipx',
+    async (width) => {
+      await browser.session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await dots('default')
+      const root = `document.querySelector('#${id} [aria-roledescription="carousel"]')`
+      const page = () =>
+        browser.evaluate<string>(
+          `${root}.querySelector('[aria-roledescription="slide"]').getAttribute('aria-label')`
+        )
+      const { x, y, arrows } = await browser.evaluate<{
+        x: number
+        y: number
+        arrows: number
+      }>(`(() => {
+      const rail = ${root}
+      const slide = rail.querySelector('[aria-roledescription="slide"]')
+      slide.scrollIntoView({ block: 'center' })
+      const box = slide.getBoundingClientRect()
+      return { x: box.left + box.width * 0.65, y: box.top + box.height * 0.4,
+        arrows: [...rail.querySelectorAll('button[data-appearance]')].filter(b => b.offsetWidth).length }
+    })()`)
+      expect(arrows).toBe(0)
+      expect(await page()).toBe('Slide 1 of 3')
+      await swipe(x, y, -150, 0)
+      await vi.waitFor(async () => expect(await page()).toBe('Slide 2 of 3'))
+      const before = await browser.evaluate<number>('scrollY')
+      await swipe(x, y, 0, 150)
+      await vi.waitFor(async () =>
+        expect(await browser.evaluate<number>('scrollY')).toBeLessThan(before)
+      )
+      expect(await page()).toBe('Slide 2 of 3')
+    }
+  )
 })

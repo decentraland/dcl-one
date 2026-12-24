@@ -84,13 +84,6 @@
   right: var(--dcl-space-8);
 }
 
-@media (min-width: 768px) {
-  .previous,
-  .next {
-    display: inline-flex;
-  }
-}
-
 /* Pagination centred under the slide. */
 .dots {
   position: relative;
@@ -149,6 +142,11 @@
 
 /* Source's desktop (useDesktopMediaQuery, 991px): the 750px slide. */
 @media (min-width: 991px) {
+  .previous,
+  .next {
+    display: inline-flex;
+  }
+
   .carousel {
     --carousel-slide-width: 750px;
     --carousel-gap: var(--dcl-space-24);
