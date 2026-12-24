@@ -140,7 +140,18 @@ pub(crate) fn wind_padding(wind: Option<&material::Wind>) -> f32 {
     wind.map_or(0.0, |wind| wind_reach(wind) / smallest)
 }
 
+// Keep both sides on the same path. The experimental prepass costs extra work in
+// dense fades, so the default and web pipelines still use Bevy's original pattern.
+const RANKED_LANDSCAPE: bool = cfg!(all(
+    feature = "ranked-landscape",
+    not(target_arch = "wasm32")
+));
+
 fn embed_shaders(app: &mut App) {
+    if RANKED_LANDSCAPE {
+        scene_material::init_lod_buffer(app.world_mut());
+    }
+    embedded_asset!(app, "landscape_dither.wgsl");
     embedded_asset!(app, "landscape_tree.wgsl");
     embedded_asset!(app, "soft_shadows.wgsl");
     embedded_asset!(app, "landscape_tree_bake.wgsl");
@@ -379,7 +390,7 @@ fn scale_impostors(
                 handle.id(),
                 TreeImpostor {
                     base: scaled,
-                    extension: ImpostorLight {},
+                    extension: ImpostorLight::default(),
                 },
             );
         }
@@ -732,6 +743,8 @@ fn update_trees(
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(test, feature = "ranked-landscape", not(target_arch = "wasm32")))]
+mod depth_tests;
 #[cfg(test)]
 mod spawn_tests;
 

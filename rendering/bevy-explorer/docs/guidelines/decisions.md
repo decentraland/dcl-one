@@ -1906,10 +1906,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     shadows at the baked surface, as the models do. An impostor's size lives in its material, so
     each prototype has 16 materials over its scale range and an instance draws the nearest, at most
     a thirtieth of the range off its own scale.
-  - Over the last tenth of its model's range a model dithers out while its impostor dithers in,
-    pixel for pixel, with bevy's visibility ranges, both measured from the instance's origin rather
-    than the group's reference point, so the two fades agree wherever the camera is. A model's
-    range is taken at its impostor's scale step, so the renderer's table of ranges, which keeps
+  - Over the last tenth of its range a model dithers out. Its impostor starts and ends its fade
+    two percent of the model's range earlier so rounding can draw both at a pixel without a gap.
+    Bevy gives both draws a signed fade level in sixteenths, measured from the instance's origin
+    in each view. By default both draws use Bevy's ordered pattern. The native
+    `visuals/ranked-landscape` feature switches both to the scene materials' blue noise and
+    applies the same test in the model's depth and normal prepasses. It stays off by default
+    because matching depth-only coverage increases the cost of dense overlapping fades.
+    A model's range uses its impostor's scale step, so the renderer's table of ranges, which keeps
     every range it has seen (bevy patch 0136), holds about two hundred. Each child is spawned a
     little past its range, by the reference point's offset and how late its class may be worked
     out. The model casts its full shadow until its range ends, and the impostor none.

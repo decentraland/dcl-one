@@ -6,6 +6,10 @@ edition = "2021"
 [lints]
 workspace = true
 
+[features]
+# Native experiment. Matching the depth-only mask can increase overdraw during a fade.
+ranked-landscape = []
+
 [lib]
 
 [dependencies]

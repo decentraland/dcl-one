@@ -179,6 +179,9 @@ fn ground_refresh_follows_density_without_placing_blades() {
 /// Reach is the Landscape Distance up to the distance grass is drawn at.
 #[test]
 fn reach_capped_at_the_draw_distance() {
+    let defs: Vec<_> = grass_shader_defs().collect();
+    assert!(defs.contains(&ShaderDefVal::UInt("GRASS_FADE_START".into(), 50)));
+    assert!(defs.contains(&ShaderDefVal::UInt("GRASS_FADE_END".into(), 100)));
     assert_eq!(grass_reach(7000.0), MAX_REACH);
     assert_eq!(grass_reach(500.0), MAX_REACH);
     assert_eq!(grass_reach(100.0), 100.0);

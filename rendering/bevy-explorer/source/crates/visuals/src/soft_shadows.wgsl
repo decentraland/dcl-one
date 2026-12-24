@@ -1,3 +1,55 @@
+#ifdef RANKED_LANDSCAPE
+#import "embedded://visuals/landscape_dither.wgsl"::landscape_dither
+#else
+#import bevy_pbr::pbr_functions
+#endif
+
+#ifdef PREPASS_PIPELINE
+// Keep depth, normals and motion in step with the landscape colour pass. In
+// particular, depth-only draws still have to discard pixels in the fade.
+#import bevy_pbr::{pbr_prepass_functions, prepass_io::VertexOutput}
+
+#ifdef NORMAL_PREPASS
+#ifdef STANDARD_MATERIAL_NORMAL_MAP
+#import bevy_pbr::pbr_fragment::pbr_input_from_standard_material
+#endif
+#endif
+#ifdef PREPASS_FRAGMENT
+#import bevy_pbr::prepass_io::FragmentOutput
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+#else
+@fragment
+fn fragment(in: VertexOutput) {
+#endif
+#ifdef VISIBILITY_RANGE_DITHER
+    landscape_dither(in.position.xy, in.visibility_range_dither);
+#endif
+    pbr_prepass_functions::prepass_alpha_discard(in);
+
+#ifdef PREPASS_FRAGMENT
+    var out: FragmentOutput;
+#ifdef UNCLIPPED_DEPTH_ORTHO_EMULATION
+    out.frag_depth = in.unclipped_depth;
+#endif
+#ifdef NORMAL_PREPASS
+#ifdef STANDARD_MATERIAL_NORMAL_MAP
+    let normal = pbr_input_from_standard_material(in, is_front).N;
+#else
+    // Leaf cards keep the interpolated normal on both faces, as in bevy's prepass.
+    let normal = in.world_normal;
+#endif
+    out.normal = vec4(normal * 0.5 + vec3(0.5), 1.0);
+#endif
+#ifdef MOTION_VECTOR_PREPASS
+    out.motion_vector = pbr_prepass_functions::calculate_motion_vector(in.world_position, in.previous_world_position);
+#endif
+    return out;
+#endif
+}
+
+#else
 // Standard lighting with the softened sun shadows of the ground, grass and scene materials. With
 // LANDSCAPE_STONE, the base colour first takes the ground's colour near the ground and moss on the
 // faces turned up.
@@ -5,7 +57,6 @@
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{lights, view},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     shadows,
 }
@@ -79,7 +130,11 @@ fn stone_color(rock: vec3<f32>, ground: vec3<f32>, world_y: f32, up: f32) -> vec
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // over the end of its visibility range a mesh dithers out
 #ifdef VISIBILITY_RANGE_DITHER
+#ifdef RANKED_LANDSCAPE
+    landscape_dither(in.position.xy, in.visibility_range_dither);
+#else
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+#endif
 #endif
 #ifdef LANDSCAPE_STONE
     // sampled before any branch, for its implicit derivatives
@@ -99,3 +154,4 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     out.color = main_pass_post_lighting_processing(pbr_input, apply_pbr_lighting(pbr_input));
     return out;
 }
+#endif // PREPASS_PIPELINE

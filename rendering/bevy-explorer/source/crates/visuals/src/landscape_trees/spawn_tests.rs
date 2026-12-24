@@ -888,18 +888,16 @@ fn every_surface_is_used() {
 #[test]
 #[ignore = "needs a GPU; run with --ignored"]
 fn landscape_tree_shader_compiles() {
-    use bevy::{
-        core_pipeline::prepass::{DepthPrepass, NormalPrepass},
-        render::{
-            camera::RenderTarget,
-            render_resource::{
-                CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal,
-            },
-            RenderApp,
+    use bevy::render::{
+        render_resource::{
+            AsBindGroup, CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal,
         },
+        renderer::RenderDevice,
+        view::VisibilityRange,
+        RenderApp,
     };
     use pipeline_test::{
-        assert_web_binding_budget, compile_pipelines, headless_app, render_target,
+        assert_web_binding_budget, compile_pipelines, spawn_prepass_cameras, web_limited_app,
     };
 
     use super::{
@@ -908,7 +906,7 @@ fn landscape_tree_shader_compiles() {
         TreeMaterial,
     };
 
-    let mut app = headless_app();
+    let mut app = web_limited_app();
     app.add_plugins((
         MaterialPlugin::<TreeMaterial>::default(),
         MaterialPlugin::<StoneMaterial>::default(),
@@ -918,7 +916,7 @@ fn landscape_tree_shader_compiles() {
     app.cleanup();
 
     let server = app.world().resource::<AssetServer>().clone();
-    let target = render_target(&mut app);
+    spawn_prepass_cameras(&mut app, Vec3::new(0.0, 1.0, 4.0), Vec3::Y);
     let mut textures = Vec::new();
     let world = app.world_mut();
     let mut materials = Vec::new();
@@ -936,33 +934,23 @@ fn landscape_tree_shader_compiles() {
             .with_generated_tangents()
             .unwrap(),
     );
-    world.spawn((
-        Camera3d::default(),
-        Camera {
-            target: RenderTarget::Image(target.into()),
-            ..default()
-        },
-        DepthPrepass,
-        NormalPrepass,
-        Transform::from_xyz(0.0, 1.0, 4.0).looking_at(Vec3::Y, Vec3::Y),
-    ));
-    world.spawn((
-        DirectionalLight {
-            shadows_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(1.0, 3.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    let range = VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: 3.0..6.0,
+        use_aabb: false,
+    };
     for (x, material) in [-1.0, 1.0].into_iter().zip(materials) {
         world.spawn((
             Mesh3d(cube.clone()),
             MeshMaterial3d(material),
+            range.clone(),
             Transform::from_xyz(x, 0.5, 0.0),
         ));
     }
     world.spawn((
         Mesh3d(cube.clone()),
         MeshMaterial3d(stone),
+        range,
         Transform::from_xyz(0.0, 0.5, -1.0),
     ));
 
@@ -982,6 +970,17 @@ fn landscape_tree_shader_compiles() {
     let ok = compile_pipelines(&mut app);
     assert_web_binding_budget::<TreeMaterial>(&app);
     assert_web_binding_budget::<StoneMaterial>(&app);
+    let device = app.world().resource::<RenderDevice>();
+    for layout in [
+        TreeMaterial::bind_group_layout_entries(device, true),
+        StoneMaterial::bind_group_layout_entries(device, true),
+        super::material::TreeImpostor::bind_group_layout_entries(device, true),
+    ] {
+        assert_eq!(
+            layout.iter().any(|entry| entry.binding == 104),
+            super::RANKED_LANDSCAPE
+        );
+    }
     // whether a pipeline's fragment shader is the stones' variant
     let is_stone = |descriptor: &PipelineDescriptor| {
         let PipelineDescriptor::RenderPipelineDescriptor(descriptor) = descriptor else {
@@ -993,10 +992,46 @@ fn landscape_tree_shader_compiles() {
             )
         })
     };
-    let stone_ok = app
-        .sub_app(RenderApp)
-        .world()
-        .resource::<PipelineCache>()
+    let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+    // Exercise the depth-only path where Bevy would omit the fragment stage for
+    // trunks and stones. Leaves also need to apply their alpha cutoff in each prepass.
+    for normal in [false, true] {
+        for masked in [false, true] {
+            let compiled = cache.pipelines().any(|pipeline| {
+                let PipelineDescriptor::RenderPipelineDescriptor(descriptor) = &pipeline.descriptor
+                else {
+                    return false;
+                };
+                let has = |name: &str| {
+                    descriptor
+                        .vertex
+                        .shader_defs
+                        .contains(&ShaderDefVal::from(name))
+                };
+                let valid_fragment = match &descriptor.fragment {
+                    None => !super::RANKED_LANDSCAPE && !normal && !masked,
+                    Some(fragment) => {
+                        (super::RANKED_LANDSCAPE || normal || masked)
+                            && fragment
+                                .shader_defs
+                                .contains(&ShaderDefVal::from("RANKED_LANDSCAPE"))
+                                == super::RANKED_LANDSCAPE
+                    }
+                };
+                matches!(pipeline.state, CachedPipelineState::Ok(_))
+                    && has("PREPASS_PIPELINE")
+                    && has("VISIBILITY_RANGE_DITHER")
+                    && has("NORMAL_PREPASS") == normal
+                    && has("MAY_DISCARD") == masked
+                    && valid_fragment
+            });
+            assert!(
+                compiled,
+                "missing range prepass (normal={normal}, masked={masked})"
+            );
+        }
+    }
+    let stone_ok = cache
         .pipelines()
         .filter(|pipeline| {
             matches!(pipeline.state, CachedPipelineState::Ok(_)) && is_stone(&pipeline.descriptor)
