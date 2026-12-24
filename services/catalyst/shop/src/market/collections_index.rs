@@ -67,6 +67,9 @@ pub const START_BLOCK: u64 = FACTORIES[0].1;
 pub struct Factories {
     pub(super) chain: i64,
     contracts: &'static [(&'static str, u64)],
+    /// The CollectionStore: what it may mint is on sale there, and its mints
+    /// are primary sales.
+    pub(super) store: &'static str,
     /// The network segment of its collection and item URNs.
     urn_protocol: &'static str,
     /// The base of its items' thumbnails.
@@ -77,6 +80,7 @@ pub struct Factories {
 pub const POLYGON: Factories = Factories {
     chain: 137,
     contracts: &FACTORIES,
+    store: super::sales_index::STORE_MATIC,
     urn_protocol: "matic",
     image_base: IMAGE_BASE,
 };
@@ -87,6 +91,7 @@ pub const POLYGON: Factories = Factories {
 pub const AMOY: Factories = Factories {
     chain: 80_002,
     contracts: &[("0x802de0c509add2ee29de24de7225daaff4741c43", 5_763_249)],
+    store: super::sales_index::STORE_AMOY,
     urn_protocol: "amoy",
     image_base: "https://peer.decentraland.zone/lambdas/collections/contents",
 };
