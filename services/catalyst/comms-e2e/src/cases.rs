@@ -4,7 +4,8 @@
 //! own.
 //!
 //! The fields are closed: one this module does not know fails the parse, so a case cannot ask for
-//! conditions the tool would silently leave out.
+//! conditions the tool would silently leave out. A field that only the simulated layers act on is
+//! declared too, as [`Simulated`]: it is read past knowingly, and a case it changes is not played.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -124,6 +125,12 @@ pub enum Layer {
     OnRequest,
 }
 
+/// The value of a field that only the layers simulating a case act on, the replication rig and
+/// the self replica. Nothing here acts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct Simulated<T>(pub T);
+
 /// Where a client stands before the script, and the point it faces: world metres.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,9 +167,12 @@ pub struct Case {
     #[serde(default)]
     pub real_realm: bool,
     /// What the simulated layers cannot model of the case.
-    pub model_gap: Option<String>,
+    pub model_gap: Option<Simulated<String>>,
     /// Whether the simulated layers also model the live clients' own send timing.
-    pub hosts: Option<bool>,
+    pub hosts: Option<Simulated<bool>>,
+    /// The share of its scene's replies that the simulated sender takes in a frame late, percent.
+    /// A live client has no command for it.
+    pub late_replies_pct: Option<Simulated<f64>>,
 }
 
 /// One hop held for `ms` from the script's `hold` step ([`crate::fault::FaultLink::hold`]).

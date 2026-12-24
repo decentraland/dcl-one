@@ -3,6 +3,7 @@
 //! The steps run on this process's clock: a step lasts as long as the script says however long
 //! the client's console takes to answer, so a slow answer never stretches the movement.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -41,12 +42,27 @@ pub struct Player<'a, C> {
     pub hold: &'a (dyn Fn() -> Result<()> + Sync),
 }
 
-/// How late the client took the keys, milliseconds after the script's time for each.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
-pub struct Lateness {
+/// The keys that move a player.
+const DIRECTIONS: [&str; 4] = ["KeyW", "KeyA", "KeyS", "KeyD"];
+
+/// A direction key held down, from when the client took it to when it let it go: the wall clock,
+/// unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Held {
+    pub code: String,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// What became of the script's keys.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Keys {
+    /// How many times a key went down or up.
     pub keys: usize,
+    /// How late the client took them, after the script's time for each.
     pub mean_ms: f64,
     pub max_ms: f64,
+    pub held: Vec<Held>,
 }
 
 struct Key {
@@ -117,7 +133,7 @@ pub fn longest(steps: &[Step], tap: Duration) -> Duration {
 impl<C: Console> Player<'_, C> {
     /// Plays `steps` to their end. Fails when the client refuses a key or a move; a key may then
     /// still be down.
-    pub async fn play(&self, steps: &[Step]) -> Result<Lateness> {
+    pub async fn play(&self, steps: &[Step]) -> Result<Keys> {
         let (keys, key_lane) = mpsc::unbounded_channel();
         let (moves, move_lane) = mpsc::unbounded_channel();
         let script = async {
@@ -126,9 +142,9 @@ impl<C: Console> Player<'_, C> {
             let mut clock = Timeline::new();
             self.steps(steps, &lanes, &mut clock).await
         };
-        let ((), lateness, ()) =
+        let ((), pressed, ()) =
             tokio::try_join!(script, self.press(key_lane), self.travel(move_lane))?;
-        Ok(lateness)
+        Ok(pressed)
     }
 
     async fn steps(&self, steps: &[Step], lanes: &Lanes, clock: &mut Timeline) -> Result<()> {
@@ -204,8 +220,10 @@ impl<C: Console> Player<'_, C> {
     }
 
     /// Hands the client its keys one at a time, in the script's order.
-    async fn press(&self, mut keys: mpsc::UnboundedReceiver<Key>) -> Result<Lateness> {
+    async fn press(&self, mut keys: mpsc::UnboundedReceiver<Key>) -> Result<Keys> {
         let mut late = Vec::new();
+        let mut down_since = BTreeMap::new();
+        let mut held = Vec::new();
         while let Some(Key { code, down, at }) = keys.recv().await {
             let state = if down { "down" } else { "up" };
             let line = format!("/press_key {code} --state {state}");
@@ -216,14 +234,28 @@ impl<C: Console> Player<'_, C> {
                 "`{line}` was not a real key press: {answer}"
             );
             late.push(at.elapsed().as_secs_f64() * 1000.0);
+            if !DIRECTIONS.contains(&code.as_str()) {
+                continue;
+            }
+            let now = (self.wall)();
+            if down {
+                down_since.insert(code, now);
+            } else if let Some(from) = down_since.remove(&code) {
+                held.push(Held {
+                    code,
+                    from,
+                    to: now,
+                });
+            }
         }
         if late.is_empty() {
-            return Ok(Lateness::default());
+            return Ok(Keys::default());
         }
-        Ok(Lateness {
+        Ok(Keys {
             keys: late.len(),
             mean_ms: late.iter().sum::<f64>() / crate::casts::usize_f64(late.len()),
             max_ms: late.iter().copied().fold(0.0, f64::max),
+            held,
         })
     }
 
@@ -346,7 +378,7 @@ mod tests {
         }
     }
 
-    async fn play(fake: &Fake, script: &str) -> Result<Lateness> {
+    async fn play(fake: &Fake, script: &str) -> Result<Keys> {
         let steps: Vec<Step> = serde_json::from_str(script).unwrap();
         Player {
             console: fake,
@@ -413,14 +445,14 @@ mod tests {
         let script = r#"[{"tap":"Space"},{"ms":350},{"mark":"air","tap":"Space"},{"ms":600},
             {"mark":"walk-on","tap":"ControlLeft"},{"mark":"walk","keys":["KeyW"],"ms":5000},
             {"mark":"stop"}]"#;
-        let lateness = play(&fake, script).await.unwrap();
+        let keys = play(&fake, script).await.unwrap();
         assert_eq!(at(&fake, "press_key Space --state up"), [120, 470]);
         assert_eq!(at(&fake, "mark air"), [350]);
         assert_eq!(at(&fake, "mark walk-on"), [950]);
         assert_eq!(at(&fake, "press_key KeyW --state down"), [1070]);
         assert_eq!(at(&fake, "press_key KeyW --state up"), [5950]);
         assert_eq!(at(&fake, "mark stop"), [5950]);
-        assert_eq!(lateness.max_ms, 0.0, "the tap is not the console's delay");
+        assert_eq!(keys.max_ms, 0.0, "the tap is not the console's delay");
     }
 
     #[tokio::test(start_paused = true)]
@@ -431,14 +463,38 @@ mod tests {
             {"mark":"b","keys":["KeyS"],"ms":1000},
             {"mark":"c","ms":1000},
             {"mark":"d"}]"#;
-        let lateness = play(&fake, script).await.unwrap();
+        let keys = play(&fake, script).await.unwrap();
         for (mark, starts) in [("a", 0), ("b", 1000), ("c", 2000), ("d", 3000)] {
             assert_eq!(at(&fake, &format!("mark {mark}")), [starts], "{mark}");
         }
         // up and down go out at the same moment, so the second waits for the first's answer
         assert_eq!(at(&fake, "press_key KeyS --state down"), [1070]);
-        assert_eq!(lateness.keys, 4);
-        assert!((lateness.max_ms - 140.0).abs() < 1e-6);
+        assert_eq!(keys.keys, 4);
+        assert!((keys.max_ms - 140.0).abs() < 1e-6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_direction_keys_are_noted_as_held_from_when_the_client_took_them() {
+        let fake = Fake::new(50);
+        let script = r#"[{"ms":1000},{"keys":["ShiftLeft","KeyW"],"during":[
+            {"ms":400},{"keys":["KeyA"],"ms":600},{"tap":"Space"}]},{"ms":100}]"#;
+        let keys = play(&fake, script).await.unwrap();
+        let began = 22_000.0 * 7.0 + 21_000.0;
+        let held: Vec<_> = keys
+            .held
+            .iter()
+            .map(|held| (held.code.as_str(), held.from - began, held.to - began))
+            .collect();
+        assert_eq!(held.len(), 2, "{held:?}");
+        for (held, wanted) in held.iter().zip([
+            ("KeyA", 1450.0, 2050.0),
+            // the tap's own press and release are answered first
+            ("KeyW", 1100.0, 2220.0),
+        ]) {
+            assert_eq!(held.0, wanted.0);
+            assert!((held.1 - wanted.1).abs() < 2.0, "{held:?}");
+            assert!((held.2 - wanted.2).abs() < 2.0, "{held:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -13,6 +13,8 @@ use super::Console;
 const ANSWER: Duration = Duration::from_secs(20);
 /// Lines asked for at once: a few seconds of frames.
 const LINES: usize = 500;
+/// Faster than any player runs, metres a second.
+const TELEPORT: f64 = 30.0;
 
 pub struct Recorder {
     path: PathBuf,
@@ -136,6 +138,18 @@ impl Recording {
         longest.max(to_ms - last)
     }
 
+    /// How far the client's player went between two wall clock times, metres along its way on the
+    /// ground. A frame that moves it faster than any player runs is a teleport and does not count.
+    pub fn travelled(&self, from_ms: f64, to_ms: f64) -> f64 {
+        self.frames
+            .windows(2)
+            .filter(|pair| from_ms < pair[1].wall_ms && pair[0].wall_ms < to_ms)
+            .map(|pair| (stepped(pair), pair[1].took))
+            .filter(|(metres, took)| *metres <= TELEPORT * took)
+            .map(|(metres, _)| metres)
+            .sum()
+    }
+
     /// The median horizontal speed of the client's player between two wall clock times, metres a
     /// second, and the number of frames it is of; frames it stands in do not count.
     pub fn speed(&self, from_ms: f64, to_ms: f64) -> (f64, usize) {
@@ -144,16 +158,19 @@ impl Recording {
             .windows(2)
             .filter(|pair| from_ms <= pair[0].wall_ms && pair[1].wall_ms <= to_ms)
             .filter(|pair| pair[1].took > 0.0)
-            .map(|pair| {
-                let (a, b) = (pair[0].player, pair[1].player);
-                (b[0] - a[0]).hypot(b[2] - a[2]) / pair[1].took
-            })
+            .map(|pair| stepped(pair) / pair[1].took)
             .filter(|speed| *speed > 0.5)
             .collect();
         speeds.sort_by(f64::total_cmp);
         let median = speeds.get(speeds.len() / 2).copied().unwrap_or_default();
         (median, speeds.len())
     }
+}
+
+/// How far the player moved on the ground from the first frame of `pair` to the second, metres.
+fn stepped(pair: &[Frame]) -> f64 {
+    let (a, b) = (pair[0].player, pair[1].player);
+    (b[0] - a[0]).hypot(b[2] - a[2])
 }
 
 fn frame(line: &Value) -> Option<Frame> {
@@ -275,6 +292,18 @@ mod tests {
         assert!((speed - 6.0).abs() < 1e-6, "{speed}");
         assert!((55..=60).contains(&frames), "{frames}");
         assert_eq!(walk(6.0).speed(0.0, 900.0), (0.0, 0));
+    }
+
+    #[test]
+    fn the_way_a_player_went_leaves_out_its_teleports() {
+        let mut recording = walk(6.0);
+        let went = |recording: &Recording, from, to| recording.travelled(from, to);
+        assert!((went(&recording, 1000.0, 1500.0) - 3.0).abs() < 0.11);
+        assert_eq!(went(&recording, 0.0, 900.0), 0.0);
+        for frame in &mut recording.frames[90..] {
+            frame.player[2] += 20.0;
+        }
+        assert!((went(&recording, 1000.0, 2000.0) - 5.9).abs() < 0.11);
     }
 
     #[test]

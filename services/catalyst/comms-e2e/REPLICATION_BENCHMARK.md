@@ -48,6 +48,10 @@ A tapped key stays down for the case file's `tap_ms`, which come out of the step
 `settle`, the start of a window that the measures of position leave out, changes nothing here: every
 play is recorded whole.
 
+The tool knows every field of the case file and refuses a file with another one. Fields that belong to the
+simulated layers alone (`model_gap`, `hosts`, `late_replies_pct`) it reads past; a case with
+`late_replies_pct` above 0 it does not play, since a live client cannot be told to be late.
+
 The observer stands `distance_m` from the sender's start, in the far tier too: there a web client is
 first taken to the parcel of that point, and a load whose observer ends up 2 m or more from it does
 not count.
@@ -80,6 +84,9 @@ Before a load the processor is at most 35 % and the graphics card at most 20 % b
 - both Pulse sessions were up as each case ended, and the observer never went without drawing the
   sender for more than a second longer than the case stops a hop, unless the script takes the
   sender out of the server's area of interest;
+- while each direction key was down, the sender went at least 0.25 m for every second of it: a key that
+  the page's chat took leaves it standing. On a moving platform, which carries it anyway, this does not
+  tell;
 - in a script of timed moves at one speed, the sender moved within 10 % of it, and at least half of
   the expected frames show it moving.
 
@@ -95,8 +102,8 @@ A load that fails is kept in `attempts/` and repeated, three times unless `--att
 - `a.jsonl` and `b.jsonl`: each client's recording. `player` in `a.jsonl` against `ghost` in
   `b.jsonl` is what the observer saw of the sender.
 - `meta.json`: the revisions of both clients and the server, the seed, every mark with its wall
-  clock time, and for each case its networks, distance, how late the keys arrived (`keys`), the
-  traffic on each link (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
+  clock time, and for each case its networks, distance, how late the keys arrived and when each
+  direction key was down (`keys`), the traffic on each link (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
   60 s). A case runs from the mark `k=<case>` to `k=<case>:done`, repeats of a hold are
   `k=<case>#0` to `#2`, and `done` ends a whole load.
 - `clients-0/`: the logs of the clients.

@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::plan::{DONE, Load};
-use super::play::{Lateness, Player, longest};
+use super::play::{Keys, Player, longest};
 use super::recording::{Frame, Recorder, Recording};
 use super::web::{Destination, Web, default_driver, driver_command};
 use super::{ArmOn, Build, Console, Mark, Played, Rig, gates, position, query, transport_name};
@@ -103,7 +103,7 @@ struct CaseRecord {
     slowed: Option<(f64, f64)>,
     /// Between the two players as the script started.
     distance_m: f64,
-    keys: Lateness,
+    keys: Keys,
     wire: Pair<WireBandwidth>,
     /// Client flows each link saw begin from the connection made for this case to its end.
     flows: Pair<u64>,
@@ -576,6 +576,9 @@ impl Rig {
             refusals.extend(
                 [
                     single_speed(&one.steps, rate, &recordings.a, from, to),
+                    gates::keys_moved(&record.keys.held, |held| {
+                        recordings.a.travelled(held.from, held.to)
+                    }),
                     gates::session("sender", &record.pulse.a),
                     gates::session("observer", &record.pulse.b),
                     unseen,
@@ -689,7 +692,7 @@ fn window(marks: &[Mark], label: &str) -> Option<(f64, f64)> {
 
 /// Why the sender's movement is not what a script of timed moves asked for: another speed, or
 /// too few frames of it for `rate` frames a second. A script with keys, or with moves of several
-/// speeds, is not judged.
+/// speeds, is not judged here ([`gates::keys_moved`] judges the keys).
 fn single_speed(
     steps: &[Step],
     rate: f64,
@@ -1423,6 +1426,37 @@ mod tests {
         let keys: Vec<Step> = serde_json::from_str(r#"[{"keys":["KeyW"],"ms":1}]"#).unwrap();
         let still = single_speed(&keys, FULL_RATE, &walk(0.0, 1), 0.0, 1.0);
         assert_eq!(still, None);
+    }
+
+    #[test]
+    fn a_sender_that_its_keys_did_not_move_is_refused() {
+        let held = |code: &str, from: f64, to: f64| super::super::play::Held {
+            code: code.to_owned(),
+            from,
+            to,
+        };
+        let keys = [held("KeyW", 1000.0, 5000.0), held("KeyS", 7000.0, 7520.0)];
+        let judge = |sender: &Recording| {
+            gates::keys_moved(&keys, |held| sender.travelled(held.from, held.to))
+        };
+        for speed in [0.5, 1.5, 10.0] {
+            assert_eq!(judge(&walk(speed, 1)), None, "{speed} m/s");
+        }
+        // a sender slowed to 10 frames a second
+        assert_eq!(judge(&walk(1.5, 6)), None);
+        let still = judge(&walk(0.0, 1)).unwrap();
+        assert!(still.contains("2 of 2") && still.contains("KeyW held for 4.0 s"));
+
+        // the focus went between the two
+        let mut stopped = walk(8.0, 1);
+        let at = stopped.frames[360].player;
+        for frame in &mut stopped.frames[360..] {
+            frame.player = at;
+        }
+        let late = judge(&stopped).unwrap();
+        assert!(late.contains("1 of 2") && late.contains("KeyS"), "{late}");
+        // a script without keys
+        assert_eq!(gates::keys_moved(&[], |_| 0.0), None);
     }
 
     #[test]

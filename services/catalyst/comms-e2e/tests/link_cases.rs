@@ -7,7 +7,7 @@ mod support;
 use std::path::Path;
 use std::time::Duration;
 
-use catalyst_comms_e2e::cases::{Cases, Hop, Layer, Tier};
+use catalyst_comms_e2e::cases::{Cases, Hop, Layer, Simulated, Tier};
 use catalyst_comms_e2e::casts::f32_from_i32;
 use catalyst_comms_e2e::engine::{Transport, expect_or};
 use catalyst_comms_e2e::fault::{Direction, Fault, FaultLink, Jitter};
@@ -49,6 +49,7 @@ fn every_field_of_the_file_is_read() {
     assert_eq!(all.up.stall.unwrap().at_ms, Some(2000.0));
     assert_eq!(all.up.tail.unwrap().max_ms, 1000.0);
     assert!(all.real_realm);
+    assert_eq!(all.late_replies_pct, Some(Simulated(23.0)));
     assert_eq!(all.start.unwrap().look_at, [356.0, 4.7, 668.0]);
 
     let mobile = cases.case("Mobile-4G-both").unwrap();
@@ -75,6 +76,8 @@ fn an_unknown_case_is_named_with_those_there_are() {
 fn a_file_that_asks_for_what_the_tool_cannot_play_is_refused() {
     let error = refusal(|file| file["cases"][0]["up"]["los_pct"] = json!(3));
     assert!(error.contains("los_pct"), "{error}");
+    let error = refusal(|file| file["cases"][0]["late_replies"] = json!(3));
+    assert!(error.contains("unknown field `late_replies`"), "{error}");
     let error = refusal(|file| file["cases"][0]["path"] = json!(3));
     assert!(error.contains("path"), "{error}");
     let error = refusal(|file| file["scripts"]["out-and-back"][0]["key"] = json!("KeyW"));

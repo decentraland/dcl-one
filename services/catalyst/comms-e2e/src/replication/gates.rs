@@ -4,6 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use super::play::Held;
 use crate::fault::WireBandwidth;
 
 pub const PROCESSOR_MAX: f64 = 35.0;
@@ -11,6 +12,9 @@ pub const GRAPHICS_MAX: f64 = 20.0;
 pub const FPS_MIN: f64 = 58.0;
 /// The longest the observer may go without drawing the sender, past what the case stops.
 pub const UNSEEN_MAX_MS: f64 = 1000.0;
+/// The least a held direction key must move the sender, metres a second. A sender that the key did
+/// not reach stands still; one that walks against a moving platform makes half a metre a second.
+pub const HELD_MIN: f64 = 0.25;
 
 /// How busy the machine is before a load, percent.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -148,6 +152,23 @@ pub fn drawn(unseen_ms: f64, stopped_ms: f64) -> Option<String> {
         let unseen = unseen_ms / 1000.0;
         format!("the observer did not draw the sender for {unseen:.1} s")
     })
+}
+
+/// Why the metres the sender went while each direction key was held refuse a case: a key that
+/// something else on the page took, or that never came, leaves it standing.
+pub fn keys_moved(held: &[Held], travelled: impl Fn(&Held) -> f64) -> Option<String> {
+    let seconds = |held: &Held| (held.to - held.from) / 1000.0;
+    let mut still = held
+        .iter()
+        .filter(|held| travelled(held) < HELD_MIN * seconds(held));
+    let first = still.next()?;
+    Some(format!(
+        "{} of {} direction keys did not move the sender, first {} held for {:.1} s",
+        still.count() + 1,
+        held.len(),
+        first.code,
+        seconds(first)
+    ))
 }
 
 #[cfg(test)]

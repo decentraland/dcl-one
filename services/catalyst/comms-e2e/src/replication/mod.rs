@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::cases::{Case, Cases, SCENARIOS, Step, any_hold};
+use crate::cases::{Case, Cases, SCENARIOS, Simulated, Step, any_hold};
 use crate::engine::Transport;
 use crate::fault::LinkProfile;
 use crate::machine;
@@ -171,6 +171,11 @@ impl Played {
             case.livekit
                 .is_none_or(|profile| profile == LinkProfile::default()),
             "{asked}: it disturbs LiveKit, which this run does not relay"
+        );
+        ensure!(
+            case.late_replies_pct
+                .is_none_or(|Simulated(pct)| pct == 0.0),
+            "{asked}: it sets `late_replies_pct`, which only the simulated layers can"
         );
         ensure!(
             case.hold.is_none() || any_hold(&steps),
@@ -552,6 +557,8 @@ mod tests {
             {"name":"pause","about":"","layers":[],"up":{},"down":{},"hold":{"hop":"up","ms":500},"tier":"near","script":"j4p"},
             {"name":"weak","about":"","layers":[],"up":{},"down":{},"sender_fps":[10,20],"tier":"near","script":"shuttle-6"},
             {"name":"voice","about":"","layers":[],"up":{},"down":{},"livekit":{"delay_ms":50},"tier":"near","script":"s62"},
+            {"name":"late","about":"","layers":["ci"],"up":{},"down":{},"late_replies_pct":23,"tier":"near","script":"s62"},
+            {"name":"on-time","about":"","layers":["ci"],"up":{},"down":{},"late_replies_pct":0,"tier":"near","script":"s62"},
             {"name":"deployed","about":"","layers":[],"up":{},"down":{},"real_realm":true,"tier":"near","script":"s62"}
         ]}"#;
 
@@ -575,6 +582,8 @@ mod tests {
         assert!(refused("pause/s62").contains("no step"));
         assert!(refused("voice").contains("LiveKit"));
         assert!(refused("deployed").contains("deployed realm"));
+        assert!(refused("late").contains("late_replies_pct"));
+        assert!(find("on-time").is_ok());
         assert!(refused("clean/none").contains("no script"));
     }
 
