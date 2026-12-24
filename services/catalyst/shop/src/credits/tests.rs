@@ -1519,6 +1519,22 @@ async fn authorized_count(pool: &PgPool, addr: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM credits.authorizations WHERE address = $1 AND status IN ('authorized', 'retired')").bind(addr).fetch_one(pool).await.unwrap()
 }
 
+/// An address without a wallet row has no balance to pledge.
+#[tokio::test]
+async fn a_reservation_without_a_wallet_is_refused() {
+    let Some(pool) = pool().await else { return };
+    let addr = scratch_wallet().address;
+    let refused = Credits::new(pool.clone())
+        .reserve_authorization(&na(&format!("{addr}-a"), &addr, 1, future()), &unique("k"))
+        .await
+        .expect_err("no wallet");
+    assert!(
+        matches!(refused, ApiError::PaymentRequired(_)),
+        "{refused:?}"
+    );
+    assert_eq!(authorized_count(&pool, &addr).await, 0);
+}
+
 #[tokio::test]
 async fn sequential_reservations_never_over_pledge_the_balance() {
     let Some(pool) = pool().await else { return };
