@@ -12,7 +12,7 @@ use bevy::{
     text::{FontSmoothing, LineHeight},
     window::PrimaryWindow,
 };
-use common::structs::PrimaryCamera;
+use common::{structs::PrimaryCamera, util::InsertOrWarnExt};
 use dcl_component::proto_components::sdk::components::pb_tween::Mode;
 
 use crate::Tween;
@@ -140,7 +140,7 @@ fn update_plate_position(
             node.top = Val::Px(viewport_position.y - computed_node.content_size.y / 2.);
             commands
                 .entity(tween_debug_plate_entity)
-                .insert(GlobalZIndex(-viewport_position.z as i32));
+                .insert_or_warn(GlobalZIndex(-viewport_position.z as i32));
         } else {
             node.display = Display::None;
         }
