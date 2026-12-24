@@ -3,6 +3,7 @@ use bevy::math::{DVec3, Vec3};
 use super::{
     buffer::{Point, SampleBuffer, REST_POSITION, REST_SPEED},
     delay::PlayheadStep,
+    flight::Flight,
     wrap_angle,
 };
 
@@ -30,11 +31,11 @@ const CARRY_SPAN_SECS: f64 = 0.3;
 /// Drained no faster than 1.7 times the pace, a pair's chord reads no more than 1.7 times the
 /// sender's speed. A drained queue the server thins to its tier's tick, every other state, keeps
 /// its pairs 100 ms apart and still reads as a carry.
-const CARRY_PAIR_MIN_SECS: f64 = 0.1 / (1.0 + CLOSING_SHARE);
+pub(super) const CARRY_PAIR_MIN_SECS: f64 = 0.1 / (1.0 + CLOSING_SHARE);
 /// Past the newest sample the avatar keeps its velocity for half this, then slows to a halt over
 /// the other half as a time constant: it never goes further than `v·0.2 s`, 200 ms of travel.
 /// Braking and a rise only shorten that, and so does what the avatar's capsule runs into on the
-/// way ([`RunOn`]).
+/// way ([`RunOn`]). An avatar in the air whose acceleration is known flies on instead ([`Flight`]).
 const EXTRAPOLATE_REACH_SECS: f64 = 0.2;
 /// Rate of the critically damped spring a correction offset settles on, 1/s. From rest an offset
 /// falls to 53% of itself in 0.1 s and to 5% in 0.3 s, and moves at most 5.8 times its size a
@@ -183,7 +184,7 @@ pub(crate) enum EdgeMode {
 }
 
 /// The velocities that are sent as `v` on `axis`, m/s: the wire's quantization cell.
-fn velocity_cell(axis: usize, v: f32) -> (f32, f32) {
+pub(super) fn velocity_cell(axis: usize, v: f32) -> (f32, f32) {
     use dcl_component::proto_components::pulse::PlayerStateDeltaTier0 as Wire;
     [
         Wire::velocity_x_cell,
@@ -647,12 +648,20 @@ fn regular_last_pair(points: &[Point]) -> Option<(Vec3, Vec3, f32)> {
     let (a, b) = last_regular(points)?;
     let (previous, current) = (a.velocity?, b.velocity?);
     let mean = 0.5 * (previous + current);
-    let sent = if mean.length_squared() > 0.0 {
+    Some((
+        previous,
+        current,
+        ((b.s - a.s) as f32).max(sent_secs(a, b, mean)),
+    ))
+}
+
+/// How long the pair `a`–`b` took by how far it went at `mean`, the mean of its two velocities.
+pub(super) fn sent_secs(a: &Point, b: &Point, mean: Vec3) -> f32 {
+    if mean.length_squared() > 0.0 {
         (b.position - a.position).dot(mean) / mean.length_squared()
     } else {
         0.0
-    };
-    Some((previous, current, ((b.s - a.s) as f32).max(sent)))
+    }
 }
 
 /// The newest pair, when it is the regular stream (no pause, no snap) with no take-off, landing,
@@ -663,7 +672,7 @@ fn last_regular(points: &[Point]) -> Option<(&Point, &Point)> {
 
 /// The newest pair, across a pause or not, when no snap, take-off, landing, jump impulse or
 /// announced move (a glide opening or closing) lies between its points.
-fn last_unbroken(points: &[Point]) -> Option<(&Point, &Point)> {
+pub(super) fn last_unbroken(points: &[Point]) -> Option<(&Point, &Point)> {
     let [.., a, b] = points else {
         return None;
     };
@@ -740,6 +749,11 @@ pub(crate) struct RunOn {
     pub(crate) so_far: Vec3,
     /// How far from there it runs before it halts.
     pub(crate) whole: Vec3,
+    /// How long past the newest point the playhead is, seconds.
+    pub(crate) ahead: f64,
+    /// A flight's acceleration ([`Flight`]): its way is an arc, and a collider can hold it.
+    /// `None` for a run-on along a straight line.
+    pub(crate) acceleration: Option<Vec3>,
 }
 
 #[cfg(test)]
@@ -793,15 +807,20 @@ pub(crate) struct RenderedPose {
 /// offset together are drawn no faster across the ground than [`drawn_cap`]: what a frame would
 /// move past it, a path run faster than its sender went, stays behind as an offset.
 ///
-/// Past the newest point the path's run-on is drawn where its caller says the avatar's capsule
-/// gets to along it, through the scenes' colliders ([`RunOn`]). When samples come again the
-/// path's change is a correction like any other, closed at the cap, not snapped.
+/// Past the newest point an avatar in the air flies on as its states showed it to move
+/// ([`Flight`]), and any other path runs on a little ([`extrapolate`]). Either is drawn where its
+/// caller says the avatar's capsule gets to along it, through the scenes' colliders ([`RunOn`]).
+/// When samples come again the path's change is a correction like any other, closed at the cap,
+/// not snapped.
 pub(crate) struct PoseSampler {
     /// How the path is drawn and its corrections close, from the remote playback settings.
     shaping: Shaping,
     /// How the last frame drew the path: a change of the segments or of what is drawn past the
     /// newest point is a correction like any other.
     drawn_shaping: Shaping,
+    /// How the avatar flies on past the newest point, and how the last frame drew it to.
+    flight: Flight,
+    drawn_flight: Flight,
     /// Corrections snapped rather than settled, since the sampler was made.
     snaps: u64,
     /// The position's offset across the ground, x and z.
@@ -831,6 +850,8 @@ impl PoseSampler {
         Self {
             shaping,
             drawn_shaping: shaping,
+            flight: Flight::default(),
+            drawn_flight: Flight::default(),
             snaps: 0,
             across: Settling::default(),
             height: Settling::default(),
@@ -851,14 +872,48 @@ impl PoseSampler {
             .last()
             .filter(|last| self.shaping.extrapolate && t > last.s)?;
         let reach = self.shaping.reach;
-        let run = |t| extrapolate(points, t, reach).position - last.position;
+        let run = |t: f64| match self.flight.run(last, t - last.s) {
+            Some((travel, _)) => travel,
+            None => extrapolate(points, t, reach).position - last.position,
+        };
         // 100 times its reach on, a run-on has halted.
         let whole = run(last.s + 100.0 * reach);
         (whole != Vec3::ZERO).then(|| RunOn {
             from: last.position,
             so_far: run(t),
             whole,
+            ahead: t - last.s,
+            acceleration: self.flight.acceleration,
         })
+    }
+
+    /// Flies on past the buffer's newest point as `flight` says from the next frame drawn on, or
+    /// with no acceleration runs on as any other path. Set with each change of the buffer's points;
+    /// whether a collider holds it is [`Self::hold`]'s to say.
+    pub(crate) fn fly(&mut self, flight: Flight) {
+        self.flight = Flight {
+            held: self.flight.held,
+            ..flight
+        };
+    }
+
+    /// How far past `buffer`'s newest point the avatar has flown `ahead` seconds on; `None` when
+    /// it does not fly.
+    pub(crate) fn flown(&self, buffer: &SampleBuffer, ahead: f64) -> Option<Vec3> {
+        let (travel, _) = self.flight.run(buffer.points().last()?, ahead)?;
+        Some(travel)
+    }
+
+    /// Whether a collider holds the flight where the next frame draws it.
+    pub(crate) fn hold(&mut self, held: bool) {
+        self.flight.held = held;
+    }
+
+    /// Where the path through `points` is at `t` as this sampler draws it, before any correction,
+    /// `blocked` off its run-on past the newest point.
+    pub(crate) fn path_at(&self, points: &[Point], t: f64, blocked: Vec3) -> Option<Vec3> {
+        self.evaluate(&self.shaping, &self.flight, points, t, blocked)
+            .map(|pose| pose.position)
     }
 
     /// Draws and corrects the path as `shaping` says from the next frame drawn on. A change of
@@ -887,6 +942,7 @@ impl PoseSampler {
     fn evaluate(
         &self,
         shaping: &Shaping,
+        flight: &Flight,
         points: &[Point],
         t: f64,
         blocked: Vec3,
@@ -901,6 +957,13 @@ impl PoseSampler {
         }
         let mut pose = evaluate(points, t, shaping.edge, shaping.reach)?;
         if pose.extrapolating {
+            if let Some((last, (travel, velocity))) = points
+                .last()
+                .and_then(|last| Some((last, flight.run(last, t - last.s)?)))
+            {
+                pose.position = last.position + travel;
+                pose.velocity = if flight.held { Vec3::ZERO } else { velocity };
+            }
             pose.position += blocked;
         }
         Some(pose)
@@ -935,7 +998,9 @@ impl PoseSampler {
         let old_blocked_at = self.blocked_at.take();
         let shaping = self.shaping;
         let drawn_shaping = std::mem::replace(&mut self.drawn_shaping, shaping);
-        let now = self.evaluate(&shaping, points, step.t_play, blocked)?;
+        let flight = self.flight;
+        let drawn_flight = std::mem::replace(&mut self.drawn_flight, flight);
+        let now = self.evaluate(&shaping, &flight, points, step.t_play, blocked)?;
         if blocked != Vec3::ZERO {
             self.blocked_at = Some(now.position);
         }
@@ -964,7 +1029,7 @@ impl PoseSampler {
                         step.t_play
                     };
                     if let Some(mut old) =
-                        self.evaluate(&drawn_shaping, &self.path, t_old, Vec3::ZERO)
+                        self.evaluate(&drawn_shaping, &drawn_flight, &self.path, t_old, Vec3::ZERO)
                     {
                         // A run-on with something in its way stays where the last frame drew
                         // it: what was in its way a frame ago is not known for this frame.
@@ -3033,8 +3098,8 @@ mod tests {
 
     #[test]
     fn an_avatar_left_in_the_air_stays_where_it_hangs() {
-        // The same jump, its buffer pruned as the receiver prunes
-        // it, 0.6 s behind the playhead: the avatar rises on to its apex and holds its height
+        // The same jump, with no acceleration to fly on with, its buffer pruned as the receiver
+        // prunes it, 0.6 s behind the playhead: the avatar rises on to its apex and holds its height
         // there, whatever becomes of the points it stood on.
         let mut buffer = SampleBuffer::new();
         for arrival in jump_cut_off(10.0) {

@@ -84,11 +84,10 @@ impl Locomotion {
         let lifts_off = self.grounded
             && !point.grounded
             && point.velocity.is_some_and(|v| v.y > LIFT_OFF_SPEED);
-        let jumps = point.jump_count > self.jump_count
-            || (self.announced == Announced::None && point.announced != Announced::None)
-            || lifts_off;
+        let announces = announces_jump(self.announced, self.jump_count, point);
+        let jumps = announces || lifts_off;
         let take_off = if point.grounded {
-            (jumps && point.announced == Announced::Jump).then_some(at)
+            (announces && point.announced == Announced::Jump).then_some(at)
         } else if self.take_off.is_none() && jumps {
             Some(at)
         } else {
@@ -103,6 +102,27 @@ impl Locomotion {
         }
     }
 
+    /// The state of an avatar that landed past its newest state, before its sender says so: it
+    /// stands on the ground.
+    pub(crate) fn landed(self) -> Self {
+        Self {
+            grounded: true,
+            announced: Announced::None,
+            take_off: None,
+            movement_blend: self.movement_blend.map(|_| 0.0),
+            ..self
+        }
+    }
+
+    /// The state of an avatar that flies on past a state its sender took off in, before its sender
+    /// says that it left the ground.
+    pub(crate) fn airborne(self) -> Self {
+        Self {
+            grounded: false,
+            ..self
+        }
+    }
+
     /// Whether `next` ends a jump or an air move this state shows.
     fn ended_by(&self, next: &Self) -> bool {
         (self.take_off.is_some() && next.take_off.is_none())
@@ -114,6 +134,21 @@ impl Locomotion {
         (self.take_off.is_none() && next.take_off.is_some())
             || (!self.announced.air_move() && next.announced.air_move())
     }
+}
+
+/// Whether `point` announces a jump that a state of `announced` and `jump_count` before it did not.
+fn announces_jump(announced: Announced, jump_count: u32, point: &Point) -> bool {
+    point.jump_count > jump_count
+        || (announced == Announced::None && point.announced != Announced::None)
+}
+
+/// Whether the sender jumps off the ground in `point`, the state after `before`: a jump's first
+/// state is sent before the avatar counts as off the ground. A count that a sender keeps after it
+/// landed starts nothing.
+pub(super) fn takes_off(before: &Point, point: &Point) -> bool {
+    point.grounded
+        && point.announced == Announced::Jump
+        && announces_jump(before.announced, before.jump_count, point)
 }
 
 /// The sender's `movement_blend` at server time `t`: linear between the two points around it,
@@ -152,6 +187,11 @@ impl StateSampler {
     /// A new clock: its points are applied from its first, onto the state shown.
     pub(crate) fn restart(&mut self) {
         self.applied = None;
+    }
+
+    /// Server time of the newest point the state is from.
+    pub(crate) fn reached(&self) -> Option<f64> {
+        self.applied
     }
 
     /// The state for a frame ending at local time `now` that moved the playhead by `step`;

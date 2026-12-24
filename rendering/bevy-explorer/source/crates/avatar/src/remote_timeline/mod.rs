@@ -13,6 +13,8 @@
 //!   server-time order and resolves them into the points of its path.
 //! - [`PoseSampler`](curve::PoseSampler) (one per avatar) reads that path at the playhead and
 //!   hides corrections of the path under an offset that decays.
+//! - [`Accelerations`](flight::Accelerations) (one per avatar) reads how the avatar accelerates in
+//!   the air, for its [`Flight`](flight::Flight) past the newest state.
 //! - [`StateSampler`](legacy_animation::StateSampler) (one per avatar) steps the movement state
 //!   (grounded, the announced jump, air jump or glide, the take-off) as the playhead passes the
 //!   points, and reads the sender's gait blend at the playhead.
@@ -26,6 +28,7 @@ pub(crate) mod buffer;
 pub(crate) mod clock;
 pub(crate) mod curve;
 pub(crate) mod delay;
+pub(crate) mod flight;
 pub(crate) mod legacy_animation;
 
 /// Why a sample was sent. Only a regular delta is stamped close to its send time; every other

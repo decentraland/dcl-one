@@ -131,7 +131,7 @@ impl CurrentReceiver {
             .add_systems(PostUpdate, (animate, end_landing).chain());
         add_playback_systems(&mut app);
         // the ground the source stands on, where the Explorer finds its scenes' colliders
-        add_flat_ground(&mut app, START.y);
+        add_flat_ground(&mut app, START);
         app.world_mut()
             .resource_mut::<Time<Virtual>>()
             .set_max_delta(Duration::from_secs(10));

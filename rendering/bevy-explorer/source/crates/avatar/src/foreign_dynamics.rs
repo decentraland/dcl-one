@@ -7,7 +7,8 @@
 //! 2. [`advance_remote_playheads`] moves each playhead toward `now − offset − delay` on real time,
 //!    as the remote playback settings ([`RemotePlayback`]) of this frame say.
 //! 3. [`slide_remote_run_ons`] moves each run past the newest state through the scenes'
-//!    colliders.
+//!    colliders, and [`flight_sweep::sweep_remote_flights`] each one that goes on in the air,
+//!    until something holds it.
 //! 4. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
 //! 5. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
@@ -25,7 +26,7 @@
 use std::collections::VecDeque;
 
 use bevy::{
-    ecs::entity::EntityHashMap,
+    ecs::{entity::EntityHashMap, system::SystemParam},
     math::DVec3,
     platform::collections::HashSet,
     prelude::*,
@@ -48,6 +49,7 @@ use crate::{
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
         curve::{EdgeMode, PoseSampler, RenderedPose, RunOn},
         delay::{DelayController, PlayheadStep},
+        flight::{Accelerations, Flight},
         legacy_animation::{Announced, Locomotion, StateSampler},
         Pose, Sample, SampleKind,
     },
@@ -60,7 +62,15 @@ use comms::{
     pulse::{plugin::SilenceProbe, PulseSampleKind},
 };
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
-use scene_runner::update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData};
+use scene_runner::{
+    initialize_scene::{LiveScenes, NoParcelScene, PortableScenes, ScenePointers},
+    load_timing::scene_has_loaded,
+    renderer_context::RendererSceneContext,
+    update_world::mesh_collider::{
+        slide_avatar, ColliderId, GlobalGroundCollider, SceneColliderData,
+    },
+    vec3_to_parcel, ContainingScene,
+};
 
 use bevy_console::ConsoleCommand;
 use common::util::AsH160;
@@ -98,6 +108,7 @@ const BLEND_IDLE: f32 = 0.05;
 /// interval, so a new lean blends in instead of snapping.
 const TILT_BLEND_SECS: f32 = 0.1;
 
+mod flight_sweep;
 pub(crate) mod playback_probe;
 pub(crate) use playback_probe::PlaybackProbe;
 pub(crate) mod remote_playback;
@@ -157,13 +168,45 @@ impl Plugin for PlayerMovementPlugin {
         add_playback_systems(app);
         // The scenes' colliders are only in the Explorer. Without them a run-on past the newest
         // state goes through whatever is in its way.
-        app.add_systems(
-            Update,
-            slide_remote_run_ons
-                .after(advance_remote_playheads)
-                .before(sample_remote_poses),
-        );
+        add_collider_sweeps(app);
     }
+}
+
+/// Where this client has the colliders of what it draws.
+#[derive(SystemParam)]
+struct ParcelScenes<'w, 's> {
+    scenes: ContainingScene<'w, 's>,
+    contexts: Query<'w, 's, &'static RendererSceneContext, With<SceneColliderData>>,
+    terrain: Query<'w, 's, &'static GlobalGroundCollider>,
+}
+
+impl ParcelScenes<'_, '_> {
+    /// Whether what is seen at `position` has its colliders here. A scene drawn from afar or still
+    /// loading has not, and neither has the raised ground of the empty parcels away from the local
+    /// player. A parcel nothing is known of yet is drawn flat, at the world's floor.
+    fn solid_at(&self, position: Vec3) -> bool {
+        match self.scenes.parcel_scene(vec3_to_parcel(position)) {
+            Ok(scene) => self.contexts.get(scene).is_ok_and(scene_has_loaded),
+            Err(NoParcelScene::Unresolved) => true,
+            Err(NoParcelScene::Empty) => self.terrain.iter().all(|ground| {
+                ground.extent.is_some_and(|(least, greatest)| {
+                    let at = position.xz();
+                    at.cmpge(least).all() && at.cmple(greatest).all()
+                })
+            }),
+            Err(NoParcelScene::NotSpawned | NoParcelScene::Refused) => false,
+        }
+    }
+}
+
+fn add_collider_sweeps(app: &mut App) {
+    app.add_systems(
+        Update,
+        (slide_remote_run_ons, flight_sweep::sweep_remote_flights)
+            .chain()
+            .after(advance_remote_playheads)
+            .before(sample_remote_poses),
+    );
 }
 
 pub(crate) fn add_playback_systems(app: &mut App) {
@@ -171,6 +214,9 @@ pub(crate) fn add_playback_systems(app: &mut App) {
     app.init_resource::<PulseClock>()
         .init_resource::<RemotePlayback>()
         .init_resource::<PulseCarriesSceneAnimation>()
+        .init_resource::<ScenePointers>()
+        .init_resource::<LiveScenes>()
+        .init_resource::<PortableScenes>()
         .add_systems(
             Update,
             (
@@ -190,23 +236,63 @@ pub(crate) fn add_playback_systems(app: &mut App) {
         );
 }
 
-/// A flat ground at `height` under every remote avatar, which stops a run-on from above it,
-/// where the Explorer moves each run-on through its scenes' colliders
-/// ([`slide_remote_run_ons`]): for tests that have none.
+/// A scene with `colliders` that has run past its start.
 #[cfg(test)]
-pub(crate) fn add_flat_ground(app: &mut App, height: f32) {
-    app.add_systems(
-        Update,
-        (move |mut timelines: Query<&mut RemoteTimeline>| {
-            for mut timeline in timelines.iter_mut() {
-                timeline.blocked = timeline
-                    .run_on()
-                    .map_or(Vec3::ZERO, |run_on| run_on.over_flat_ground(height));
-            }
-        })
-        .after(advance_remote_playheads)
-        .before(sample_remote_poses),
+fn spawn_started_scene(app: &mut App, colliders: SceneColliderData) -> Entity {
+    let scene = app.world_mut().spawn(colliders).id();
+    let mut context = RendererSceneContext::new(
+        dcl_types::SceneId(scene),
+        "scene".to_owned(),
+        String::new(),
+        false,
+        0,
+        String::new(),
+        IVec2::ZERO,
+        default(),
+        Vec::new(),
+        default(),
+        Vec::new(),
+        scene,
+        0.0,
+        false,
+        "",
+        false,
+        false,
     );
+    context.tick_number = 100;
+    context.blocked.clear();
+    app.world_mut().entity_mut(scene).insert(context);
+    scene
+}
+
+/// A scene of flat ground, its top at `centre`, that every remote avatar's run-on and flight is
+/// moved through as the Explorer moves them: for tests that have no scenes.
+#[cfg(test)]
+pub(crate) fn add_flat_ground(app: &mut App, centre: Vec3) {
+    use scene_runner::initialize_scene::PointerResult;
+
+    /// Half the ground's side, m, and as many parcels each way.
+    const REACH: f32 = 160.0;
+    add_collider_sweeps(app);
+    let mut colliders = SceneColliderData::default();
+    colliders.set_wall(
+        &ColliderId::new(SceneEntityId::ROOT, None, 0),
+        centre - Vec3::Y,
+        Vec3::new(REACH, 1.0, REACH),
+        Quat::IDENTITY,
+    );
+    let ground = spawn_started_scene(app, colliders);
+    let hash = "flat ground".to_owned();
+    let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+    for parcel in scene_runner::ring_parcels(vec3_to_parcel(centre), 9) {
+        let scene = PointerResult::Exists {
+            hash: hash.clone(),
+            urn: None,
+        };
+        pointers.insert(parcel, scene);
+    }
+    let mut live = app.world_mut().resource_mut::<LiveScenes>();
+    live.scenes.insert(hash, ground);
 }
 
 #[derive(Resource, Default)]
@@ -427,6 +513,17 @@ pub(crate) struct RemoteTimeline {
     blocked: Vec3,
     /// The last sweep of the run-on, which later frames of the same run-on go by.
     swept: Option<SweptRunOn>,
+    /// The sweep of the avatar's flight past the newest state.
+    flight: flight_sweep::FlightSweep,
+    /// Whether this frame's flight is over, held where it is drawn, and whether by the ground:
+    /// from [`flight_sweep::sweep_remote_flights`].
+    held: bool,
+    landed: bool,
+    /// Server time of the state the avatar landed past: it stands until the playhead reaches
+    /// another.
+    landed_past: Option<f64>,
+    /// What the avatar's states showed of how it moves in the air.
+    accelerations: Accelerations,
 }
 
 /// What [`slide_remote_run_ons`] found when it swept an avatar's run-on.
@@ -482,7 +579,32 @@ impl RemoteTimeline {
             locomotion: None,
             blocked: Vec3::ZERO,
             swept: None,
+            flight: flight_sweep::FlightSweep::default(),
+            held: false,
+            landed: false,
+            landed_past: None,
+            accelerations: Accelerations::default(),
         }
+    }
+
+    /// Reads how the avatar flies on past its newest state, once the path changed.
+    ///
+    /// `moved_by` is the scene that moves the avatar ([`PendingSceneAnim::moved_by`]), and what
+    /// its states show of the air is kept for that scene alone, wherever the avatar goes. While it
+    /// is not known nothing is kept.
+    ///
+    /// Over a scene whose colliders are not here, one drawn from afar or still loading, nothing
+    /// would stop a flight at what is seen: the ordinary run-on is drawn there.
+    fn measure_flight(&mut self, moved_by: Option<&str>, scenes: &ParcelScenes) {
+        let points = self.buffer.points();
+        let Some(last) = points.last() else { return };
+        let acceleration = self.accelerations.observe(points, moved_by);
+        self.sampler.fly(Flight {
+            acceleration: acceleration.filter(|_| scenes.solid_at(last.position)),
+            turned: self.accelerations.turned(last.announced),
+            pull: self.accelerations.pull(),
+            held: false,
+        });
     }
 
     /// This frame's run-on past the newest state, while the avatar is drawn on one
@@ -605,15 +727,36 @@ impl RemoteTimeline {
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
     /// local virtual time and `dt` its virtual length, then drops the samples it no longer needs.
     /// `in_view` tells whether an avatar standing at a position is in the camera's view.
+    ///
+    /// An avatar whose flight starts in a jump's first state, which its sender sent from the
+    /// ground, is in the air, and one whose flight landed stands.
     fn sample(&mut self, dt_real: f64, dt: f64, now: f64, in_view: impl Fn(Vec3) -> bool) {
         let Some(step) = self.step else { return };
+        let flies = self
+            .run_on()
+            .is_some_and(|run_on| run_on.acceleration.is_some());
+        self.sampler.hold(self.held);
         self.pose = self
             .sampler
             .sample_on(&self.buffer, &step, dt_real, in_view, self.blocked);
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
+        if self.landed {
+            self.landed_past = self.states.reached();
+        }
+        if self.stands() {
+            self.locomotion = self.locomotion.map(Locomotion::landed);
+        } else if flies {
+            self.locomotion = self.locomotion.map(Locomotion::airborne);
+        }
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
+    }
+
+    /// Whether the avatar landed past the newest state the playhead reached, and stands there.
+    fn stands(&self) -> bool {
+        let reached = self.states.reached();
+        reached.is_some() && self.landed_past == reached
     }
 }
 
@@ -807,9 +950,28 @@ struct PendingSceneAnim {
     /// The player has sent a movement animation: from then on its velocity is read as how the
     /// body moves (see `Pose::full_velocity`).
     animated: bool,
+    /// The scene that moves the player: the one whose clip its newest update plays. A sender's
+    /// movement clip comes with the movement of the scene in control of its avatar, most often a
+    /// portable experience and not the scene on its parcel, and names that scene. `None` while it
+    /// plays none.
+    moved_by: Option<String>,
+    /// The clip put away when the avatar landed past its newest state ([`Self::clip_change`]): what its
+    /// sender last said it plays, of the air it is no longer in.
+    put_away: Option<SceneDrivenAnimationRequest>,
+    /// The avatar stood there last frame.
+    stood: bool,
 }
 
 impl PendingSceneAnim {
+    /// Takes in what an update, on either carrier, says of the player's movement animation.
+    fn note(&mut self, anim: Option<&SceneDrivenAnimationRequest>) {
+        self.animated |= anim.is_some();
+        let scene = anim.map(|anim| anim.scene_hash.as_str());
+        if self.moved_by.as_deref() != scene {
+            self.moved_by = scene.map(str::to_owned);
+        }
+    }
+
     /// Queues the update a Pulse state brought, to play at that state's server time `stamp`.
     /// Updates play in arrival order.
     fn queue(&mut self, stamp: f64, anim: &ForeignSceneAnim) {
@@ -818,7 +980,7 @@ impl PendingSceneAnim {
             .back()
             .map_or(stamp, |(last, _)| stamp.max(*last));
         self.timed.push_back((stamp, anim.clone()));
-        self.animated |= anim.anim.is_some();
+        self.note(anim.anim.as_ref());
     }
 
     /// A state started a new clock, which the times of the updates still queued mean nothing on:
@@ -850,6 +1012,44 @@ impl PendingSceneAnim {
         }
         due
     }
+
+    /// The clip to change to this frame, if any: `Some(None)` plays none. `due` is what the updates
+    /// the playhead reached say, `playing` what plays, and `stands` whether the avatar landed past
+    /// its newest state ([`RemoteTimeline::stands`]).
+    ///
+    /// While it stands there the clip is put away, and the avatar's own clip choice shows it on the
+    /// ground, as it shows a sender that plays none. It comes back with the next state, unless
+    /// that brings another: its sender says a clip once. Its sounds and its seek were played.
+    fn clip_change(
+        &mut self,
+        due: Option<Option<SceneDrivenAnimationRequest>>,
+        playing: Option<&SceneDrivenAnimationRequest>,
+        stands: bool,
+    ) -> Option<Option<SceneDrivenAnimationRequest>> {
+        let stood = std::mem::replace(&mut self.stood, stands);
+        if !stands {
+            let put_away = self.put_away.take();
+            return due.or(put_away.map(Some));
+        }
+        if due.is_none() && stood {
+            return None;
+        }
+        self.put_away =
+            due.unwrap_or_else(|| playing.cloned())
+                .map(|clip| SceneDrivenAnimationRequest {
+                    seek: None,
+                    sounds: Vec::new(),
+                    ..clip
+                });
+        Some(None)
+    }
+
+    /// The standalone packet's animation, to play now. It is newer than a clip put away.
+    fn fire(&mut self) -> Option<SceneDrivenAnim> {
+        let active = self.pending.take()?;
+        self.put_away = None;
+        Some(SceneDrivenAnim { active })
+    }
 }
 
 fn ingest_remote_samples(
@@ -862,13 +1062,19 @@ fn ingest_remote_samples(
     mut pulse_clock: ResMut<PulseClock>,
     playback: Res<RemotePlayback>,
     over_pulse: Res<PulseCarriesSceneAnimation>,
+    scenes: ParcelScenes,
     real: Res<Time<Real>>,
 ) {
     let frame_dt_real = real.delta_secs_f64();
+    // A state without a receipt comes with the numbers its sender wrote, whatever they are.
+    let is_number = |ev: &&PlayerPositionEvent| {
+        let at = ev.translation.to_bevy_translation();
+        at.is_finite() && ev.velocity.is_finite() && ev.timestamp.is_finite()
+    };
     // Avatars first seen this frame: their timeline is inserted at the end, so every state of the
     // frame reaches it.
     let mut first_seen = EntityHashMap::<(RemoteTimeline, PendingSceneAnim)>::default();
-    for ev in move_events.read() {
+    for ev in move_events.read().filter(is_number) {
         let Ok((timeline, mut pending)) = players.get_mut(ev.player) else {
             continue;
         };
@@ -893,6 +1099,7 @@ fn ingest_remote_samples(
                 pending.queue(ev.timestamp, clip);
             }
             timeline.ingest(received, frame_dt_real, &mut pulse_clock);
+            timeline.measure_flight(pending.moved_by.as_deref(), &scenes);
             continue;
         };
         let received = Received::from_event(ev, &real, animated);
@@ -906,7 +1113,10 @@ fn ingest_remote_samples(
                 pending.queue(ev.timestamp, clip);
             }
         }
-        if !timeline.ingest(received, frame_dt_real, &mut pulse_clock) {
+        let newest = timeline.ingest(received, frame_dt_real, &mut pulse_clock);
+        let moved_by = pending.as_deref().and_then(|slot| slot.moved_by.as_deref());
+        timeline.measure_flight(moved_by, &scenes);
+        if !newest {
             continue;
         }
         // Movement trigger: the first packet after an anim arrives arms it; the next one
@@ -914,10 +1124,9 @@ fn ingest_remote_samples(
         if let Some(mut pending) = pending {
             if pending.pending.is_some() {
                 if pending.fire_on_next_movement {
-                    let anim = pending.pending.take().unwrap();
-                    commands
-                        .entity(ev.player)
-                        .try_insert(SceneDrivenAnim { active: anim });
+                    if let Some(anim) = pending.fire() {
+                        commands.entity(ev.player).try_insert(anim);
+                    }
                 } else {
                     pending.fire_on_next_movement = true;
                 }
@@ -950,26 +1159,23 @@ fn update_foreign_scene_anim(
         // The next movement packet arms the clip and the one after fires it (see `PendingSceneAnim`),
         // delaying the anim by ~one packet interval so it lands in sync with the delayed body.
         if let Ok(mut slot) = players.get_mut(ev.player) {
-            if let Some(anim) = slot.pending.take() {
-                commands
-                    .entity(ev.player)
-                    .try_insert(SceneDrivenAnim { active: anim });
+            if let Some(anim) = slot.fire() {
+                commands.entity(ev.player).try_insert(anim);
             }
             slot.pending = Some(ev.anim.clone());
             slot.received_at = now;
             slot.fire_on_next_movement = false;
             slot.tilt = tilt;
-            slot.animated |= ev.anim.is_some();
+            slot.note(ev.anim.as_ref());
         } else {
-            commands.entity(ev.player).try_insert(PendingSceneAnim {
+            let mut slot = PendingSceneAnim {
                 pending: Some(ev.anim.clone()),
                 received_at: now,
-                fire_on_next_movement: false,
                 tilt,
-                shown_tilt: Quat::IDENTITY,
-                animated: ev.anim.is_some(),
-                timed: VecDeque::new(),
-            });
+                ..default()
+            };
+            slot.note(ev.anim.as_ref());
+            commands.entity(ev.player).try_insert(slot);
         }
     }
 }
@@ -990,15 +1196,15 @@ fn advance_remote_playheads(
 /// The most sweeps [`slide_remote_run_ons`] makes in a frame, over every avatar.
 const SWEEPS_PER_FRAME: usize = 5;
 
-/// Moves each remote avatar's run-on past its newest state through the scenes' colliders, by
-/// the rules the local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule
-/// gets to. A run-on is first swept whole. One that meets nothing is not swept again, so an
-/// avatar costs one sweep for each state it runs past. One that meets something is moved frame
-/// by frame as the local player is: from where its capsule got to, by what the run-on has run
-/// since, once in each frame it has run [`RESWEEP_DISTANCE`] further, so not once it has halted.
-/// What it meets turns that frame's move and not the rest of the run-on. A collider the capsule
-/// starts in is not in its way: a position off the wire can be inside the floor its sender
-/// stands on.
+/// Moves each remote avatar's run-on past its newest state, but for a flight
+/// ([`flight_sweep::sweep_remote_flights`]), through the scenes' colliders, by the rules the
+/// local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule gets to. A
+/// run-on is first swept whole. One that meets nothing is not swept again, so an avatar costs one
+/// sweep for each state it runs past. One that meets something is moved frame by frame as the
+/// local player is: from where its capsule got to, by what the run-on has run since, once in each
+/// frame it has run [`RESWEEP_DISTANCE`] further, so not once it has halted. What it meets turns
+/// that frame's move and not the rest of the run-on. A collider the capsule starts in is not in
+/// its way: a position off the wire can be inside the floor its sender stands on.
 ///
 /// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most, for the run-ons that have run furthest
 /// since their last sweep: all it has run, for one not swept whole yet. A run-on that waits to
@@ -1026,7 +1232,8 @@ fn slide_remote_run_ons(
     for (avatar, timeline) in timelines.iter_mut() {
         let timeline = timeline.into_inner();
         timeline.blocked = Vec3::ZERO;
-        let Some(run_on) = timeline.run_on() else {
+        let run_on = timeline.run_on();
+        let Some(run_on) = run_on.filter(|run_on| run_on.acceleration.is_none()) else {
             continue;
         };
         let Some(swept) = timeline.swept.as_ref().filter(|swept| swept.is_of(&run_on)) else {
@@ -1164,12 +1371,20 @@ fn write_remote_poses(
         &mut AvatarDynamicState,
         &mut RemoteGait,
         Option<&mut PendingSceneAnim>,
+        Option<&SceneDrivenAnim>,
     )>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (foreign_ent, timeline, mut actual, mut dynamic_state, mut gait, mut maybe_pending) in
-        avatars.iter_mut()
+    for (
+        foreign_ent,
+        timeline,
+        mut actual,
+        mut dynamic_state,
+        mut gait,
+        mut maybe_pending,
+        scene_anim,
+    ) in avatars.iter_mut()
     {
         let (Some(pose), Some(locomotion)) = (timeline.pose, timeline.locomotion) else {
             continue;
@@ -1185,11 +1400,15 @@ fn write_remote_poses(
 
         // The animation updates the playhead has reached land now, the lean with them.
         if let (Some(pending), Some(step)) = (maybe_pending.as_deref_mut(), timeline.step) {
-            if let Some(due) = pending.take_due(step.t_play) {
+            let due = pending.take_due(step.t_play).map(|due| {
                 pending.tilt = avatar_tilt_quat(due.tilt.0, due.tilt.1);
+                due.anim
+            });
+            let playing = scene_anim.and_then(|anim| anim.active.as_ref());
+            if let Some(active) = pending.clip_change(due, playing, timeline.stands()) {
                 commands
                     .entity(foreign_ent)
-                    .try_insert(SceneDrivenAnim { active: due.anim });
+                    .try_insert(SceneDrivenAnim { active });
             }
         }
 
@@ -1210,11 +1429,10 @@ fn write_remote_poses(
         // with no trigger, apply it anyway rather than strand it.
         if let Some(mut pending) = maybe_pending {
             let delay = timeline.target_delay();
-            if pending.pending.is_some() && now >= pending.received_at + delay {
-                let anim = pending.pending.take().unwrap();
-                commands
-                    .entity(foreign_ent)
-                    .try_insert(SceneDrivenAnim { active: anim });
+            if now >= pending.received_at + delay {
+                if let Some(anim) = pending.fire() {
+                    commands.entity(foreign_ent).try_insert(anim);
+                }
             }
         }
     }
@@ -1230,6 +1448,7 @@ mod tests {
         proto_components::{kernel::comms::rfc4::movement::GlideState, pulse},
         transform_and_parent::{DclQuat, DclTranslation},
     };
+    use scene_runner::update_world::mesh_collider::SharedShape;
 
     use super::*;
 
@@ -1678,16 +1897,739 @@ mod tests {
         );
     }
 
+    /// A jump from height 0 at `launch`, under `pull`, on the walker's clock: the ground it leaves,
+    /// then `count` states in the air, 100 ms apart.
+    fn jumper(
+        app: &App,
+        avatar: Entity,
+        (from, launch, pull): (f64, Vec3, Vec3),
+        count: usize,
+    ) -> Vec<(f64, PlayerPositionEvent)> {
+        (0..=count)
+            .map(|k| {
+                let t = 0.1 * k as f32;
+                let s = from + 0.1 * k as f64;
+                let at = launch * t + 0.5 * pull * t * t;
+                let mut ev = event(avatar, s, 0.0, 0.0);
+                ev.translation = DclTranslation::from_bevy_translation(at);
+                if k > 0 {
+                    ev.velocity = launch + pull * t;
+                    ev.grounded = Some(false);
+                    announce(&mut ev, Some(MoveKind::Jump));
+                }
+                let received = s - SERVER_AHEAD + 0.020;
+                pulse(app, ev, PulseSampleKind::Delta, 0, received)
+            })
+            .collect()
+    }
+
+    /// Plays `states` until `until` on the real clock: where the avatar is drawn each frame past
+    /// `since`.
+    fn drawn_through(
+        app: &mut App,
+        avatar: Entity,
+        states: Vec<(f64, PlayerPositionEvent)>,
+        since: f64,
+        until: f64,
+    ) -> Vec<Vec3> {
+        let mut feed = feed(states);
+        until_first_state(app, avatar, &mut feed);
+        let mut drawn = Vec::new();
+        while real_now(app) < until {
+            frame(app, &mut feed);
+            if real_now(app) >= since {
+                drawn.push(app.world().get::<Transform>(avatar).unwrap().translation);
+            }
+        }
+        drawn
+    }
+
+    const LAUNCH: Vec3 = Vec3::new(3.0, 8.9, 0.0);
+    const PULL: Vec3 = Vec3::new(0.0, -20.0, 0.0);
+    /// A floor whose top is at height 0, thick and wide.
+    const FLOOR: (Vec3, Vec3) = (Vec3::new(0.0, -1.0, 0.0), Vec3::new(40.0, 1.0, 40.0));
+
+    /// A jump whose states stop while it rises comes down in the time a jump takes, lands on the
+    /// floor and stands there: no frame moves it further than its fall does. The sender's states,
+    /// when they come again from further on, move it there without a jump.
+    #[test]
+    fn a_jump_cut_in_the_air_lands_on_the_floor() {
+        let (mut app, avatar) = app_among(&[FLOOR]);
+        let mut states = jumper(&app, avatar, (WALKER_FROM, LAUNCH, PULL), 3);
+        for k in 0..20 {
+            let s = WALKER_FROM + 2.0 + 0.1 * f64::from(k);
+            let ev = event(avatar, s, 5.0, 0.0);
+            let received = s - SERVER_AHEAD + 0.020;
+            states.push(pulse(&app, ev, PulseSampleKind::Delta, 0, received));
+        }
+        // the last state in the air is read at 1.32, and the jump would last until 1.89
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        let place = |app: &App| app.world().get::<Transform>(avatar).unwrap().translation;
+        let mut before = place(&app);
+        let (mut top, mut landed_at) = (0.0f32, None);
+        while real_now(&app) < 4.8 {
+            frame(&mut app, &mut feed);
+            let at = place(&app);
+            assert!(at.y > -0.01, "under the floor: {at}");
+            // the fall ends at 9.4 m/s, across and down together, played at up to 1.25 times
+            let step = at.distance(before);
+            assert!(
+                step < 12.0 / 60.0,
+                "{step} m in a frame at {}",
+                real_now(&app)
+            );
+            top = top.max(at.y);
+            if landed_at.is_some() {
+                let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+                assert!(
+                    state.ground_height == 0.0 || real_now(&app) < 2.6,
+                    "off it again"
+                );
+            }
+            if at.y < 0.01 && top > 1.0 && landed_at.is_none() {
+                landed_at = Some(real_now(&app));
+            }
+            if (2.6..2.9).contains(&real_now(&app)) {
+                assert!(at.distance(before) < 1e-4, "it slides on: {at}");
+                let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+                assert_eq!((state.ground_height, state.jump_time), (0.0, -1.0));
+                assert_eq!(state.velocity, Vec3::ZERO);
+            }
+            before = at;
+        }
+        assert!((1.7..2.1).contains(&top), "its top was {top} m");
+        let landed_at = landed_at.expect("it lands");
+        assert!(landed_at < 2.5, "it landed at {landed_at}");
+        assert!(before.distance(Vec3::X * 5.0) < 0.02, "ends at {before}");
+    }
+
+    /// Nothing says which way is down: a jump toward a ceiling the scene pulls to ends on it.
+    #[test]
+    fn a_flight_ends_on_the_side_it_accelerates_to() {
+        let ceiling = (Vec3::new(0.0, 8.0, 0.0), Vec3::new(40.0, 1.0, 40.0));
+        let (mut app, avatar) = app_among(&[ceiling]);
+        let up = (WALKER_FROM, Vec3::new(3.0, 1.0, 0.0), -PULL);
+        let states = jumper(&app, avatar, up, 3);
+        let drawn = drawn_through(&mut app, avatar, states, 3.0, 3.2);
+        // its underside at 7 m, the avatar 2 m tall
+        assert!((drawn[0].y - 5.0).abs() < 0.01, "{}", drawn[0]);
+        assert!(drawn.iter().all(|at| at.distance(drawn[0]) < 1e-4));
+    }
+
+    /// A jump into a wall comes down along it: a wall does not hold what falls past it.
+    #[test]
+    fn a_jump_cut_at_a_wall_lands_beside_it() {
+        let wall = (Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.5, 10.0, 10.0));
+        let (mut app, avatar) = app_among(&[FLOOR, wall]);
+        let states = jumper(&app, avatar, (WALKER_FROM, LAUNCH, PULL), 3);
+        let drawn = drawn_through(&mut app, avatar, states, 3.0, 3.2);
+        let beside = 1.5 - common::dynamics::PLAYER_COLLIDER_RADIUS;
+        assert!(drawn[0].distance(Vec3::X * beside) < 0.01, "{}", drawn[0]);
+    }
+
+    /// A flight at an even speed goes on as it went: to a collider in its way, or for its time.
+    #[test]
+    fn an_even_flight_goes_on_to_a_collider_or_for_its_time() {
+        let far = |boxes: &[(Vec3, Vec3)]| {
+            let (mut app, avatar) = app_among(boxes);
+            let mut states = jumper(&app, avatar, (WALKER_FROM, Vec3::X * 4.0, Vec3::ZERO), 3);
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() + Vec3::Y * 20.0;
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            *drawn_through(&mut app, avatar, states, 4.5, 4.6)
+                .last()
+                .unwrap()
+        };
+        let free = far(&[]);
+        assert!((free.x - (1.2 + 4.0 * 1.6)).abs() < 0.05, "{free}");
+        assert!((free.y - 20.0).abs() < 1e-3, "{free}");
+        let stopped = far(&[(Vec3::new(5.0, 20.0, 0.0), Vec3::new(0.5, 5.0, 5.0))]);
+        let reach = 4.5 - common::dynamics::PLAYER_COLLIDER_RADIUS;
+        assert!((stopped.x - reach).abs() < 0.01, "{stopped}");
+    }
+
+    /// Has the first of `states` say that the player's movement clip is one of `scene`'s, or that
+    /// it plays none, as the Pulse server carries it.
+    fn moved_by(app: &mut App, states: &mut [(f64, PlayerPositionEvent)], scene: Option<&str>) {
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        states[0].1.scene_anim = Some(ForeignSceneAnim {
+            anim: scene.map(|hash| SceneDrivenAnimationRequest {
+                scene_hash: hash.to_owned(),
+                ..Default::default()
+            }),
+            tilt: (0.0, 0.0),
+        });
+    }
+
+    /// Puts every state's parcel in the scene `hash`, whose colliders are `solid` here, or not.
+    fn put_in_scene(app: &mut App, hash: &str, solid: bool) {
+        let mut scenes = app
+            .world_mut()
+            .query_filtered::<Entity, With<SceneColliderData>>();
+        let scene = scenes.iter(app.world()).next().expect("a scene");
+        let mut pointers = ScenePointers::default();
+        let mut live = LiveScenes::default();
+        for parcel in scene_runner::ring_parcels(IVec2::ZERO, 2) {
+            let on_parcel = scene_runner::initialize_scene::PointerResult::Exists {
+                hash: hash.to_owned(),
+                urn: None,
+            };
+            pointers.insert(parcel, on_parcel);
+        }
+        if solid {
+            live.scenes.insert(hash.to_owned(), scene);
+        }
+        app.insert_resource(pointers);
+        app.insert_resource(live);
+    }
+
+    /// A jump cut right after its take-off, before a pair of states shows how it accelerates,
+    /// lands as this avatar's jump before it showed, while one scene moves it through both,
+    /// whatever scene is on the parcel. Moved by another scene, or by one that is not known, it
+    /// runs on a little and waits.
+    #[test]
+    fn a_jump_cut_at_its_take_off_lands_as_the_avatar_s_earlier_one_under_that_movement() {
+        let ends_at = |first: Option<&str>, second: Option<&str>| {
+            let (mut app, avatar) = app_among(&[FLOOR]);
+            let up = Vec3::Y * 8.9;
+            put_in_scene(&mut app, "a parcel", true);
+            let mut whole = jumper(&app, avatar, (WALKER_FROM, up, PULL), 8);
+            moved_by(&mut app, &mut whole, first);
+            drawn_through(&mut app, avatar, whole, 0.0, 2.0);
+            put_in_scene(&mut app, "another parcel", true);
+            let mut cut = jumper(&app, avatar, (WALKER_FROM + 1.0, up, PULL), 1);
+            moved_by(&mut app, &mut cut, second);
+            drawn_through(&mut app, avatar, cut, 4.0, 4.1)[0].y
+        };
+        let movement = Some("a movement scene");
+        assert!(ends_at(movement, movement).abs() < 0.01);
+        assert!(ends_at(movement, Some("another movement scene")) > 0.5);
+        assert!(ends_at(movement, None) > 0.5);
+        assert!(ends_at(None, None) > 0.5);
+    }
+
+    /// A jump as the client sends it, on the run at `across` m/s from x `from_x` at server time
+    /// `from`: 0.1 s of ground, then its first state, 0.14 m up at 8.6 m/s and still on the ground,
+    /// then the states in the air, and last the landing, where it stops. It rises at 20 m/s² and
+    /// falls at 10. The clip of `scene` changes with the states, and is said once for each change.
+    fn sent_jump(
+        app: &App,
+        avatar: Entity,
+        (from, from_x): (f64, f32),
+        across: f32,
+        scene: &str,
+    ) -> Vec<(f64, PlayerPositionEvent)> {
+        let (rise, top) = (0.43, 0.14 + 0.5 * 8.6 * 0.43);
+        (0..=12)
+            .map(|k| {
+                let s = from + 0.1 * f64::from(k);
+                let mut ev = event(avatar, s, from_x + across * 0.1 * k as f32, across);
+                let t = 0.1 * (k as f32 - 1.0);
+                let (height, speed) = if t < rise {
+                    (0.14 + 8.6 * t - 10.0 * t * t, 8.6 - 20.0 * t)
+                } else {
+                    let fallen = t - rise;
+                    (top - 5.0 * fallen * fallen, -10.0 * fallen)
+                };
+                if (1..12).contains(&k) {
+                    ev.translation.0[1] = height;
+                    ev.velocity.y = speed;
+                    ev.grounded = Some(k == 1);
+                    announce(&mut ev, Some(MoveKind::Jump));
+                } else if k == 12 {
+                    ev.velocity = Vec3::ZERO;
+                }
+                let clip = match k {
+                    0 => Some("run"),
+                    1 => Some("jump start"),
+                    12 => Some("jump end"),
+                    _ => None,
+                };
+                ev.scene_anim = clip.map(|urn| ForeignSceneAnim {
+                    anim: Some(SceneDrivenAnimationRequest {
+                        urn: urn.to_owned(),
+                        scene_hash: scene.to_owned(),
+                        ..Default::default()
+                    }),
+                    tilt: (0.0, 0.0),
+                });
+                let received = s - SERVER_AHEAD + 0.020;
+                pulse(app, ev, PulseSampleKind::Delta, 0, received)
+            })
+            .collect()
+    }
+
+    /// A jump of which only the first state arrives, the one its sender sends from the ground at
+    /// the speed it leaves at, rises to its top, comes down and stands: in the air on its way, and
+    /// then without the clip it took off with. That clip is back with the next state, until one
+    /// brings another.
+    #[test]
+    fn a_jump_cut_at_its_first_state_lands_and_stands() {
+        for across in [0.0, 8.0] {
+            let (mut app, avatar) = app_among(&[FLOOR]);
+            app.insert_resource(PulseCarriesSceneAnimation(true));
+            put_in_scene(&mut app, "a parcel", true);
+            let movement = "a movement scene";
+            let whole = sent_jump(&app, avatar, (WALKER_FROM, 0.0), across, movement);
+            drawn_through(&mut app, avatar, whole, 0.0, 2.9);
+            assert_eq!(playing(&app, avatar).as_deref(), Some("jump end"));
+
+            let (from, from_x) = (WALKER_FROM + 2.0, 1.2 * across);
+            let mut cut = sent_jump(&app, avatar, (from, from_x), across, movement);
+            cut.truncate(2);
+            let mut states = feed(cut);
+            let mut top = 0.0f32;
+            while real_now(&app) < 5.0 {
+                frame(&mut app, &mut states);
+                let height = app.world().get::<Transform>(avatar).unwrap().translation.y;
+                let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+                if height > 0.3 {
+                    assert!(state.ground_height > 0.0, "it stands {height} m up");
+                    assert_eq!(playing(&app, avatar).as_deref(), Some("jump start"));
+                }
+                top = top.max(height);
+            }
+            assert!(
+                (1.8..2.2).contains(&top),
+                "at {across}: its top was {top} m"
+            );
+            let at = app.world().get::<Transform>(avatar).unwrap().translation;
+            assert!(at.y.abs() < 0.01, "at {across}: {at}");
+            let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+            assert_eq!((state.ground_height, state.jump_time), (0.0, -1.0));
+            assert_eq!(state.velocity, Vec3::ZERO);
+            assert_eq!(playing(&app, avatar), None);
+
+            // the first state after the outage names no clip, and the second another
+            let mut again: Vec<_> = (0..2)
+                .map(|k| {
+                    let s = WALKER_FROM + 4.2 + 0.4 * f64::from(k);
+                    let ev = event(avatar, s, at.x, 0.0);
+                    let received = s - SERVER_AHEAD + 0.020;
+                    pulse(&app, ev, PulseSampleKind::Delta, 0, received)
+                })
+                .collect();
+            again[1].1.scene_anim = Some(clip("idle"));
+            let seconds: Vec<f64> = again.iter().map(|(_, ev)| ev.timestamp).collect();
+            let mut states = feed(again);
+            while real_now(&app) < 6.5 {
+                frame(&mut app, &mut states);
+                let expected = match t_play(&app, avatar) {
+                    t if t < seconds[0] => None,
+                    t if t < seconds[1] => Some("jump start"),
+                    _ => Some("idle"),
+                };
+                assert_eq!(playing(&app, avatar).as_deref(), expected);
+            }
+            assert_eq!(playing(&app, avatar).as_deref(), Some("idle"));
+        }
+    }
+
+    /// The height of a jump that the scene slows at 40 m/s² on its rise and pulls down at 10, as
+    /// the default movement scene does a tapped one, and its speed up, `t` seconds after its
+    /// take-off. It is 1 m high and lasts [`TAP_JUMP_SECS`].
+    fn tap_jump(t: f32) -> (f32, f32) {
+        let rise = (2.0f32 / 40.0).sqrt();
+        if t < rise {
+            let launch = 40.0 * rise;
+            (launch * t - 20.0 * t * t, launch - 40.0 * t)
+        } else {
+            let fallen = t - rise;
+            (1.0 - 5.0 * fallen * fallen, -10.0 * fallen)
+        }
+    }
+
+    const TAP_JUMP_SECS: f64 = 0.6708;
+
+    /// A jump cut on its rise, with a pair of states in the air or with one state, rises on and
+    /// falls as the avatar's jump before it did, each at its own acceleration: it is drawn where
+    /// the player is and lands when the player does.
+    #[test]
+    fn a_jump_cut_on_its_rise_falls_as_the_one_before_it() {
+        for cut_after in [1, 2] {
+            let (mut app, avatar) = app_among(&[FLOOR]);
+            let tapped = |app: &App, from: f64, count: usize| -> Vec<_> {
+                (0..=count)
+                    .map(|k| {
+                        let s = from + 0.1 * k as f64;
+                        let mut ev = event(avatar, s, 0.0, 0.0);
+                        if k > 0 {
+                            let (height, speed) = tap_jump(0.1 * k as f32);
+                            let at = Vec3::Y * height;
+                            ev.translation = DclTranslation::from_bevy_translation(at);
+                            ev.velocity = Vec3::Y * speed;
+                            ev.grounded = Some(false);
+                            announce(&mut ev, Some(MoveKind::Jump));
+                        }
+                        let received = s - SERVER_AHEAD + 0.020;
+                        pulse(app, ev, PulseSampleKind::Delta, 0, received)
+                    })
+                    .collect()
+            };
+            let mut whole = tapped(&app, WALKER_FROM, 6);
+            moved_by(&mut app, &mut whole, Some("a movement scene"));
+            drawn_through(&mut app, avatar, whole, 0.0, 1.95);
+
+            let from = WALKER_FROM + 1.0;
+            let mut cut = feed(tapped(&app, from, cut_after));
+            let mut landed_at = None;
+            while real_now(&app) < 3.5 {
+                frame(&mut app, &mut cut);
+                let flown = t_play(&app, avatar) - from;
+                let height = app.world().get::<Transform>(avatar).unwrap().translation.y;
+                // the last leg before the floor is drawn straight
+                if (0.1 * cut_after as f64..0.5).contains(&flown) {
+                    let (truth, _) = tap_jump(flown as f32);
+                    assert!(
+                        (height - truth).abs() < 0.1,
+                        "cut after {cut_after}: {height} m at {flown} s, not {truth}"
+                    );
+                }
+                if flown > 0.3 && height < 0.01 {
+                    landed_at.get_or_insert(flown);
+                }
+            }
+            let landed_at = landed_at.expect("it lands");
+            assert!(
+                (landed_at - TAP_JUMP_SECS).abs() < 0.16,
+                "cut after {cut_after}: it lands at {landed_at} s"
+            );
+        }
+    }
+
+    /// Over a scene whose colliders are not here nothing would stop a flight at the floor that is
+    /// seen, so the avatar runs on a little and waits.
+    #[test]
+    fn a_jump_over_a_scene_without_its_colliders_does_not_fly_on() {
+        let ends_at = |solid| {
+            let (mut app, avatar) = app_among(&[FLOOR]);
+            put_in_scene(&mut app, "a scene", solid);
+            let states = jumper(&app, avatar, (WALKER_FROM, LAUNCH, PULL), 3);
+            drawn_through(&mut app, avatar, states, 3.0, 3.1)[0].y
+        };
+        assert!(ends_at(true).abs() < 0.01);
+        assert!(ends_at(false) > 1.0);
+    }
+
+    /// Over the raised ground of an empty parcel a flight goes on only where the ground's collider
+    /// reaches, which is around the local player: elsewhere it would fall through a hill that is
+    /// seen.
+    #[test]
+    fn a_jump_over_empty_ground_flies_on_where_its_collider_reaches() {
+        let hill = (Vec3::new(0.0, 4.0, 0.0), Vec3::new(40.0, 1.0, 40.0));
+        let ends_at = |reach: Option<f32>| {
+            // past its reach the hill is seen and has no collider
+            let boxes = if reach == Some(32.0) {
+                vec![hill]
+            } else {
+                vec![]
+            };
+            let (mut app, avatar) = app_among(&boxes);
+            let mut pointers = ScenePointers::default();
+            // a realm with one scene, away from the jump: its other parcels are empty
+            let scene = scene_runner::initialize_scene::PointerResult::Exists {
+                hash: "a scene".to_owned(),
+                urn: None,
+            };
+            pointers.insert(IVec2::splat(9), scene);
+            app.insert_resource(pointers);
+            app.world_mut().spawn(GlobalGroundCollider {
+                extent: reach.map(|reach| (Vec2::splat(reach - 64.0), Vec2::splat(reach))),
+            });
+            let mut states = jumper(&app, avatar, (WALKER_FROM, LAUNCH, PULL), 3);
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() + Vec3::Y * 5.0;
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            drawn_through(&mut app, avatar, states, 3.0, 3.1)[0].y
+        };
+        assert!((ends_at(Some(32.0)) - 5.0).abs() < 0.01);
+        assert!(ends_at(Some(-32.0)) > 6.0);
+        assert!(ends_at(None) > 6.0);
+    }
+
+    /// A flight that leaves for a parcel whose scene has no colliders here ends before it goes far
+    /// into it: what is seen there would not stop it.
+    #[test]
+    fn a_flight_ends_where_the_colliders_do() {
+        let ends_at = |solid_beyond: bool| {
+            let (mut app, avatar) = app_among(&[]);
+            put_in_scene(&mut app, "a scene", true);
+            if !solid_beyond {
+                let beyond = scene_runner::initialize_scene::PointerResult::Exists {
+                    hash: "far".to_owned(),
+                    urn: None,
+                };
+                let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+                for y in -2..=2 {
+                    pointers.insert(IVec2::new(1, y), beyond.clone());
+                }
+            }
+            let mut states = jumper(&app, avatar, (WALKER_FROM, Vec3::X * 10.0, Vec3::ZERO), 4);
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() + Vec3::new(8.0, 20.0, 0.0);
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            drawn_through(&mut app, avatar, states, 4.5, 4.6)[0].x
+        };
+        // from x 12 at 10 m/s for 1.6 s, and the next parcel begins at 16
+        assert!((ends_at(true) - 28.0).abs() < 0.1);
+        let ended = ends_at(false);
+        assert!((14.0..=16.0).contains(&ended), "{ended}");
+    }
+
+    /// A player that steers into a wall harder than it falls still comes down along it: its
+    /// earlier jump showed which way the scene pulls.
+    #[test]
+    fn a_jump_steered_into_a_wall_is_not_held_by_it() {
+        let wall = (Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.5, 10.0, 10.0));
+        let (mut app, avatar) = app_among(&[FLOOR, wall]);
+        let straight = Vec3::Y * 8.9;
+        let mut first = jumper(&app, avatar, (WALKER_FROM, straight, PULL), 8);
+        moved_by(&mut app, &mut first, Some("a movement scene"));
+        drawn_through(&mut app, avatar, first, 0.0, 2.0);
+        let steered = (
+            WALKER_FROM + 1.0,
+            Vec3::new(0.5, 6.0, 0.0),
+            Vec3::new(15.0, -10.0, 0.0),
+        );
+        let states = jumper(&app, avatar, steered, 3);
+        let drawn = drawn_through(&mut app, avatar, states, 4.5, 4.6);
+        let beside = 1.5 - common::dynamics::PLAYER_COLLIDER_RADIUS;
+        assert!(drawn[0].distance(Vec3::X * beside) < 0.01, "{}", drawn[0]);
+    }
+
+    /// A last state a little inside a raised floor does not send the flight through it, whether
+    /// it falls or sinks evenly.
+    #[test]
+    fn a_flight_that_starts_in_a_raised_floor_stands_on_it() {
+        let raised = (Vec3::new(0.0, 2.0, 0.0), Vec3::new(40.0, 1.0, 40.0));
+        for (launch, pull) in [(Vec3::NEG_Y * 2.0, PULL), (Vec3::NEG_Y, Vec3::ZERO)] {
+            let (mut app, avatar) = app_among(&[raised]);
+            let mut states = jumper(&app, avatar, (WALKER_FROM, launch, pull), 3);
+            let last = states[3].1.translation.to_bevy_translation();
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() - last + Vec3::Y * 2.99;
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            let drawn = drawn_through(&mut app, avatar, states, 3.0, 3.1);
+            assert!((drawn[0].y - 3.0).abs() < 0.01, "{}", drawn[0]);
+        }
+    }
+
+    /// A last state a little inside a wall does not send the flight through the floor of the same
+    /// mesh.
+    #[test]
+    fn a_flight_that_starts_in_a_wall_lands_on_the_floor_of_its_mesh() {
+        // a floor at 3 m that ends at a wall at x 2, 10 m high
+        let corners = [
+            [-20.0, 3.0, -20.0],
+            [-20.0, 3.0, 20.0],
+            [2.0, 3.0, -20.0],
+            [2.0, 3.0, 20.0],
+            [2.0, 13.0, -20.0],
+            [2.0, 13.0, 20.0],
+        ];
+        let mesh = SharedShape::trimesh(
+            corners.map(Into::into).to_vec(),
+            vec![[0, 1, 2], [2, 1, 3], [2, 3, 4], [4, 3, 5]],
+        );
+        let mut colliders = SceneColliderData::default();
+        colliders.set_physics_shape(
+            &ColliderId::new(SceneEntityId::ROOT, None, 0),
+            mesh.unwrap(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+        );
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        add_collider_sweeps(&mut app);
+        spawn_started_scene(&mut app, colliders);
+        let mut states = jumper(&app, avatar, (WALKER_FROM, Vec3::NEG_Y, PULL), 3);
+        let last = states[3].1.translation.to_bevy_translation();
+        // the capsule is 0.3 m wide each way, so 1 cm in the wall
+        for (_, ev) in &mut states {
+            let at = ev.translation.to_bevy_translation() - last + Vec3::new(1.71, 4.5, 0.0);
+            ev.translation = DclTranslation::from_bevy_translation(at);
+        }
+        let drawn = drawn_through(&mut app, avatar, states, 3.0, 3.1);
+        assert!(
+            drawn[0].distance(Vec3::new(1.7, 3.0, 0.0)) < 0.01,
+            "{}",
+            drawn[0]
+        );
+    }
+
+    /// An even flight down, as a glide is, stands on the floor it comes to once a jump showed
+    /// which way the scene pulls.
+    #[test]
+    fn an_even_flight_down_lands_on_the_ground() {
+        let (mut app, avatar) = app_among(&[FLOOR]);
+        let mut first = jumper(&app, avatar, (WALKER_FROM, Vec3::Y * 8.9, PULL), 8);
+        moved_by(&mut app, &mut first, Some("a movement scene"));
+        drawn_through(&mut app, avatar, first, 0.0, 2.0);
+        let mut glide = jumper(
+            &app,
+            avatar,
+            (WALKER_FROM + 1.0, Vec3::new(3.0, -1.0, 0.0), Vec3::ZERO),
+            4,
+        );
+        for (_, ev) in glide.iter_mut().skip(1) {
+            let at = ev.translation.to_bevy_translation() + Vec3::Y;
+            ev.translation = DclTranslation::from_bevy_translation(at);
+            announce(ev, Some(MoveKind::Glide));
+        }
+        let drawn = drawn_through(&mut app, avatar, glide, 4.0, 4.1);
+        assert!(drawn[0].y.abs() < 0.01, "{}", drawn[0]);
+        let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+        assert_eq!(state.ground_height, 0.0);
+        assert_ne!(state.move_kind, MoveKind::Glide);
+    }
+
+    /// A last state that comes 0.6 s late starts a flight that has long gone on: it is drawn where
+    /// its arc has got to, past what the arc clears and not further than it lands.
+    #[test]
+    fn a_flight_that_starts_late_follows_its_arc() {
+        let ends_at = |boxes: &[(Vec3, Vec3)], launch: Vec3, height: f32| {
+            let (mut app, avatar) = app_among(boxes);
+            let mut states = jumper(&app, avatar, (WALKER_FROM, launch, PULL), 3);
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() + Vec3::Y * height;
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            let (received, last) = states.pop().unwrap();
+            states.push(pulse(&app, last, PulseSampleKind::Delta, 0, received + 0.6));
+            drawn_through(&mut app, avatar, states, 3.5, 3.6)[0]
+        };
+        // from 1 m up and x 2.4 at (8, -5) the arc lands at x 3.6, and the leg it lands in ends
+        // 1.2 m further at most
+        let landed = ends_at(&[FLOOR], Vec3::new(8.0, 1.0, 0.0), 1.6);
+        assert!(landed.y.abs() < 0.01, "{landed}");
+        assert!((3.5..4.9).contains(&landed.x), "{landed}");
+
+        // from 3.3 m up at (8, 8) the arc is 4.9 m up over a wall of 4.4 m, and lands at x 11.3
+        let wall = (Vec3::new(5.6, 2.2, 0.0), Vec3::new(0.1, 2.2, 10.0));
+        let landed = ends_at(&[FLOOR, wall], Vec3::new(8.0, 14.0, 0.0), 0.0);
+        assert!(landed.y.abs() < 0.01, "{landed}");
+        assert!((11.0..12.6).contains(&landed.x), "{landed}");
+    }
+
+    /// A frame of 0.35 s in a flight over a wall, whenever it comes, does not leave the avatar in
+    /// the wall that its arc clears.
+    #[test]
+    fn a_hitch_does_not_cut_a_flight_s_corner_into_a_wall() {
+        // from 3.3 m up at (8, 8) the arc is 4.9 m up over a wall of 4.8 m
+        let wall = (Vec3::new(5.6, 2.4, 0.0), Vec3::new(0.1, 2.4, 10.0));
+        for waited in 0..16 {
+            let (mut app, avatar) = app_among(&[FLOOR, wall]);
+            let launch = Vec3::new(8.0, 14.0, 0.0);
+            let states = jumper(&app, avatar, (WALKER_FROM, launch, PULL), 3);
+            let last = states[3].1.timestamp;
+            let mut feed = feed(states);
+            until_first_state(&mut app, avatar, &mut feed);
+            while t_play(&app, avatar) < last {
+                frame(&mut app, &mut feed);
+            }
+            for _ in 0..waited {
+                frame(&mut app, &mut feed);
+            }
+            let hitch = Duration::from_millis(350);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(hitch));
+            app.update();
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+            loop {
+                let at = app.world().get::<Transform>(avatar).unwrap().translation;
+                let over = (5.5..5.7).contains(&at.x);
+                assert!(
+                    !over || at.y > 4.7,
+                    "{waited} frames in: in the wall at {at}"
+                );
+                if real_now(&app) >= 3.8 {
+                    break;
+                }
+                frame(&mut app, &mut feed);
+            }
+            let at = app.world().get::<Transform>(avatar).unwrap().translation;
+            assert!(at.y.abs() < 0.01, "{waited} frames in: {at}");
+        }
+    }
+
+    /// A state with a position, a velocity or a time that is no number is not taken in.
+    #[test]
+    fn a_state_that_is_no_number_is_dropped() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let good = event(avatar, 7.0, 0.0, 1.0);
+        let mut nowhere = good.clone();
+        nowhere.translation.0[1] = f32::NAN;
+        let mut endless = good.clone();
+        endless.velocity.x = f32::INFINITY;
+        let mut never = good.clone();
+        never.timestamp = f64::NAN;
+        for bad in [nowhere, endless, never] {
+            app.world_mut().send_event(bad);
+            app.update();
+            assert!(app.world().get::<RemoteTimeline>(avatar).is_none());
+        }
+        app.world_mut().send_event(good);
+        app.update();
+        assert!(app.world().get::<RemoteTimeline>(avatar).is_some());
+    }
+
+    /// Twenty-four avatars whose states stop in the air together all land, and none is seen to
+    /// stop and jump on its way for having waited for its sweep, at 60 frames a second or at 30.
+    #[test]
+    fn a_crowd_of_flights_comes_down_evenly() {
+        for frame in [FRAME, 2 * FRAME] {
+            crowd_comes_down_evenly(frame);
+        }
+    }
+
+    fn crowd_comes_down_evenly(length: Duration) {
+        let (mut app, first) = app_among_at(length, &[FLOOR]);
+        let most = 16.0 * length.as_secs_f32();
+        let mut avatars = vec![first];
+        for _ in 1..24 {
+            let avatar = app.world_mut().spawn((ForeignAvatar, Transform::default()));
+            avatars.push(avatar.id());
+        }
+        let mut states: Vec<_> = avatars
+            .iter()
+            .flat_map(|avatar| jumper(&app, *avatar, (WALKER_FROM, LAUNCH, PULL), 3))
+            .collect();
+        states.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut feed = feed(states);
+        until_first_state(&mut app, first, &mut feed);
+        let places = |app: &App| -> Vec<Vec3> {
+            let at = |avatar: &Entity| app.world().get::<Transform>(*avatar).unwrap().translation;
+            avatars.iter().map(at).collect()
+        };
+        frame(&mut app, &mut feed);
+        let mut before = places(&app);
+        while real_now(&app) < 3.0 {
+            frame(&mut app, &mut feed);
+            let now = places(&app);
+            for (at, before) in now.iter().zip(&before) {
+                let step = at.distance(*before);
+                // the fall's end, caught up on at no more than 1.7 times
+                assert!(step < most, "{step} m in a frame, to {at}");
+                assert!(at.y > -0.01, "under the floor: {at}");
+            }
+            before = now;
+        }
+        assert!(before.iter().all(|at| at.y < 0.01), "{before:?}");
+    }
+
     /// An app whose run-ons are moved through `boxes`, each a centre and its half extents, and
     /// its avatar.
     fn app_among(boxes: &[(Vec3, Vec3)]) -> (App, Entity) {
-        let (mut app, avatar) = app_with_avatar(FRAME);
-        app.add_systems(
-            Update,
-            slide_remote_run_ons
-                .after(advance_remote_playheads)
-                .before(sample_remote_poses),
-        );
+        app_among_at(FRAME, boxes)
+    }
+
+    /// [`app_among`] at frames `frame` long.
+    fn app_among_at(frame: Duration, boxes: &[(Vec3, Vec3)]) -> (App, Entity) {
+        let (mut app, avatar) = app_with_avatar(frame);
+        add_collider_sweeps(&mut app);
         let mut colliders = SceneColliderData::default();
         for (index, (centre, half_extents)) in boxes.iter().enumerate() {
             colliders.set_wall(
@@ -1697,7 +2639,7 @@ mod tests {
                 Quat::IDENTITY,
             );
         }
-        app.world_mut().spawn(colliders);
+        spawn_started_scene(&mut app, colliders);
         (app, avatar)
     }
 
@@ -1908,8 +2850,8 @@ mod tests {
         assert!((x - 20.0).abs() < 0.01, "{x} m");
     }
 
-    /// A sender falling at 5 m/s whose states end 1 m up runs on 1 m down with nothing under it,
-    /// and onto a floor half a metre up with one there.
+    /// A sender falling at 5 m/s whose states end 1 m up falls on to the world's floor with
+    /// nothing under it, and onto a floor half a metre up with one there.
     #[test]
     fn a_falling_run_on_stops_on_a_floor() {
         let ends_at = |boxes: &[(Vec3, Vec3)]| {
