@@ -21,6 +21,11 @@
 //! as `raw || overlay`. It is written in the highlight's transaction and
 //! only where the highlight lands.
 //!
+//! A decision on a World scene and a deployment of its World run one after the
+//! other. One on a retired scene is refused with a 409 while others stand on
+//! its parcels, and otherwise kept for the next scene there
+//! (`places::scene_identity`).
+//!
 //! Three rules are the old routes' (places e660fbc2):
 //! - a disable persists `disabled_at`, `disabled_reason` and `updated_at`
 //!   into `raw` as `updateDisabled` did (`Place/model.ts:727-742`), with no
@@ -33,10 +38,10 @@
 //!   predicate (`World/model.ts` `upsertWorld`, `updateHighlighted`);
 //! - every rating decision appends an `explore.place_content_ratings` row
 //!   (`updateRating.ts:60-68`, `updateWorldRating.ts:71-79`), written
-//!   whether or not the row took it (`places::scene_identity` copies it for
-//!   a world scene's new identity), and a disable or a rating upgrade
-//!   captures a webhook notice (`Slack/utils.ts:103-140`, `:226-266`) on
-//!   the `places` channel of the moderation outbox
+//!   whether or not the row took it (`places::scene_identity` copies it with
+//!   the rating it carries to another identity), and a disable or a rating
+//!   upgrade captures a webhook notice (`Slack/utils.ts:103-140`,
+//!   `:226-266`) on the `places` channel of the moderation outbox
 //!   (`crate::moderation_hooks`), which delivers it.
 //!
 //! The pending rating has two spellings upstream: the route schema's `PR`
@@ -48,7 +53,7 @@
 
 use chrono::{DateTime, SubsecRound, Utc};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::rows::PlaceRow;
@@ -198,7 +203,7 @@ const WORLD_SCENE_RESOLVE: &str = "SELECT p.identity::text AS id, true AS world,
 /// world catalogue row by id or folded name (`World/model.ts:333` reads the
 /// worlds table alone, so a world known only through its scenes is a miss).
 pub(super) async fn resolve(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     target: &Target<'_>,
 ) -> Result<Option<Resolved>, ApiError> {
     let row = match target {
@@ -207,7 +212,7 @@ pub(super) async fn resolve(
                 let scene = sqlx::query_as(WORLD_SCENE_RESOLVE)
                     .bind(identity)
                     .bind(len_i32(super::derive::MAX_TITLE_CHARS))
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *conn)
                     .await?;
                 if scene.is_some() {
                     return Ok(scene);
@@ -217,7 +222,7 @@ pub(super) async fn resolve(
                 "SELECT {RESOLVE_COLUMNS} FROM explore.place_indexed WHERE id = $1 LIMIT 1"
             )))
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?
         }
         Target::World(id) => {
@@ -225,11 +230,46 @@ pub(super) async fn resolve(
                 "SELECT {RESOLVE_COLUMNS} FROM explore.place_indexed WHERE world IS TRUE AND id = lower(world_name) AND id = lower($1) LIMIT 1"
             )))
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?
         }
     };
     Ok(row)
+}
+
+/// Locks the World of the scene `id`, then the scene, in the order the World's
+/// deployments take them: a decision and a deployment run one after the other.
+async fn lock_world_scene(conn: &mut PgConnection, id: &str) -> Result<(), ApiError> {
+    if let Ok(identity) = Uuid::parse_str(id) {
+        sqlx::query(
+            "SELECT 1 FROM worlds.worlds WHERE name = \
+             (SELECT world_name FROM explore.world_scene_place WHERE identity = $1) FOR SHARE",
+        )
+        .bind(identity)
+        .execute(&mut *conn)
+        .await?;
+    }
+    super::ranking::lock_world_scenes(conn, &[id.to_owned()]).await
+}
+
+/// A 409 naming the scenes that stand on the parcels of the retired scene `id`.
+/// With none there its decision is the next one's (`places::scene_identity`).
+async fn refuse_replaced(conn: &mut PgConnection, id: &str) -> Result<(), ApiError> {
+    let current: Vec<String> = sqlx::query_scalar(
+        "SELECT c.identity::text FROM explore.world_scene_place r JOIN explore.world_scene_place c \
+           ON c.world_name = r.world_name AND c.active AND c.parcels && r.parcels \
+         WHERE r.identity = $1::uuid ORDER BY c.identity",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    if current.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::conflict(format!(
+        "The scene {id} was replaced by {}; decide on the current scene",
+        current.join(", ")
+    )))
 }
 
 /// The overlay upsert: only the decided field moves, the others keep their
@@ -259,7 +299,8 @@ fn disable_raw_patch(disabled: bool, reason: Option<&str>, at: DateTime<Utc>) ->
 }
 
 /// Records `decision` for `target` as `actor` and projects it onto the row.
-/// `Ok(None)` when no catalogue row matches (the old routes' 404).
+/// `Ok(None)` when no catalogue row matches (the old routes' 404); a scene
+/// replaced by another one is refused ([`refuse_replaced`]).
 pub async fn apply(
     pool: &PgPool,
     target: Target<'_>,
@@ -282,9 +323,16 @@ pub async fn apply_with(
     actor: &str,
     ctx: Context<'_>,
 ) -> Result<Option<Applied>, ApiError> {
-    let Some(row) = resolve(pool, &target).await? else {
+    let mut tx = pool.begin().await?;
+    if let Target::Place(id) = &target {
+        lock_world_scene(&mut tx, id).await?;
+    }
+    let Some(row) = resolve(&mut tx, &target).await? else {
         return Ok(None);
     };
+    if !row.active {
+        refuse_replaced(&mut tx, &row.id).await?;
+    }
     let id = row.id.clone();
     let at = Utc::now().trunc_subsecs(3);
     // `updatePlace` (`Place/model.ts:928-935`): a genesis place takes a
@@ -302,8 +350,6 @@ pub async fn apply_with(
         Decision::Highlighted(h) => (None, Some(*h), None, None),
         Decision::Rating(r) => (None, None, Some(r.clone()), None),
     };
-    let mut tx = pool.begin().await?;
-    super::ranking::lock_world_scenes(&mut tx, std::slice::from_ref(&id)).await?;
     if written {
         sqlx::query(OVERLAY)
             .bind(&id)
@@ -526,12 +572,173 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let row = (resolve(&pool, &Target::Place(&id.to_string())).await)
+        let row = (resolve(
+            &mut pool.acquire().await.unwrap(),
+            &Target::Place(&id.to_string()),
+        )
+        .await)
             .unwrap()
             .unwrap();
         assert_eq!(
             row.title.unwrap(),
             "é".repeat(super::super::derive::MAX_TITLE_CHARS)
+        );
+    }
+
+    use super::super::scene_identity::{assign, retire_orphans};
+
+    async fn stand(conn: &mut PgConnection, entity: &str, parcels: &[&str]) -> String {
+        let parcels: Vec<String> = parcels.iter().map(|p| p.to_string()).collect();
+        let id = assign(conn, "turns.dcl.eth", entity, &parcels).await;
+        id.unwrap().unwrap().to_string()
+    }
+
+    /// A deployment's transaction, holding the World's row as each one does.
+    async fn deployment(pool: &PgPool) -> Transaction<'static, Postgres> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT name FROM worlds.worlds WHERE name = 'turns.dcl.eth' FOR UPDATE")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+
+    async fn until_one_waits(pool: &PgPool, what: &str) {
+        let waits = async {
+            while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .fetch_one(pool)
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        (tokio::time::timeout(std::time::Duration::from_secs(10), waits).await).expect(what);
+    }
+
+    /// A decision waits for a deployment of the scene's World, one that replaces
+    /// the scene as well as one onto the parcels of a scene undeployed before,
+    /// and is then refused with the id of the scene that stands there. It leaves
+    /// no overlay, no rating row and no notice.
+    #[tokio::test]
+    async fn a_decision_waits_for_the_deployment_that_replaces_its_scene() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('turns.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let disable = Decision::Disabled {
+            disabled: true,
+            reason: Some("moderation".into()),
+        };
+        let decisions = [
+            disable,
+            Decision::Rating("R".into()),
+            Decision::Highlighted(true),
+        ];
+        // Whether the scenes are undeployed before, and the new footprint: it
+        // replaces two scenes, is new on one's parcel, or grows onto it.
+        let deployments = [
+            ("replaced", false, &["0,0", "0,1"][..]),
+            ("new", true, &["0,0"]),
+            ("grown", true, &["9,9", "0,0"]),
+        ];
+        for (case, undeployed, footprint) in deployments {
+            for decision in &decisions {
+                let mut conn = pool.acquire().await.unwrap();
+                sqlx::query("DELETE FROM explore.world_scene_place")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let id = stand(&mut conn, "e1", &["0,0"]).await;
+                stand(&mut conn, "e2", &["0,1"]).await;
+                if undeployed {
+                    let world = ["turns.dcl.eth".to_owned()];
+                    retire_orphans(&mut conn, &world).await.unwrap();
+                }
+                stand(&mut conn, "e3", &["9,9"]).await;
+                drop(conn);
+
+                let mut tx = deployment(&pool).await;
+                let current = stand(&mut tx, "e4", footprint).await;
+                let deciding = tokio::spawn({
+                    let (pool, id, decision) = (pool.clone(), id.clone(), decision.clone());
+                    async move {
+                        let ctx = Context {
+                            notify: Some("https://places.example.org"),
+                            ..Default::default()
+                        };
+                        apply_with(&pool, Target::Place(&id), &decision, "operator", ctx).await
+                    }
+                });
+                until_one_waits(&pool, "the decision waits for the deployment").await;
+                tx.commit().await.unwrap();
+                let refused = deciding.await.unwrap();
+                assert!(
+                    matches!(&refused, Err(ApiError::Http { status: 409, message }) if message.contains(&current)),
+                    "{case}, {decision:?}: {refused:?}"
+                );
+                let left: i64 = sqlx::query_scalar(
+                    "SELECT (SELECT count(*) FROM explore.place_moderation) + (SELECT count(*) FROM explore.place_content_ratings) \
+                       + (SELECT count(*) FROM explore.moderation_hooks)",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(left, 0, "{case}, {decision:?}");
+            }
+        }
+    }
+
+    /// A decision on an undeployed scene is taken while no scene stands on its
+    /// parcels, and a deployment onto them waits for it: the new identity has it.
+    #[tokio::test]
+    async fn a_deployment_waits_for_a_decision_on_the_scene_it_follows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('turns.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let id = stand(&mut conn, "e1", &["0,0"]).await;
+        let world = ["turns.dcl.eth".to_owned()];
+        retire_orphans(&mut conn, &world).await.unwrap();
+        stand(&mut conn, "e2", &["9,9"]).await;
+        drop(conn);
+        let target = Target::Place(&id);
+        let rated = apply(&pool, target, &Decision::Rating("R".into()), "operator").await;
+        assert_eq!(rated.unwrap(), Some(id.clone()));
+
+        // The locks and the write of a disable, held open.
+        let mut held = pool.begin().await.unwrap();
+        lock_world_scene(&mut held, &id).await.unwrap();
+        sqlx::query("UPDATE explore.place_moderation SET disabled = true, disabled_at = updated_at WHERE place_id = $1")
+            .bind(&id)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let deploying = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut tx = deployment(&pool).await;
+                let id = stand(&mut tx, "e3", &["0,0"]).await;
+                tx.commit().await.unwrap();
+                id
+            }
+        });
+        until_one_waits(&pool, "the deployment waits for the decision").await;
+        held.commit().await.unwrap();
+        let current = deploying.await.unwrap();
+        assert_ne!(current, id);
+        let overlay = overlay(&pool, &current).await.unwrap().unwrap();
+        assert_eq!(
+            (&overlay["disabled"], &overlay["content_rating"]),
+            (&json!(true), &json!("R"))
         );
     }
 
