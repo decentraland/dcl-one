@@ -109,7 +109,7 @@ when some have none) of the reference metrics, the ones
   moves, found in 1/60 s steps and then fitted between the neighbouring steps, so a change of less
   than a frame shows.
 - **Position P95 at the lag**, cm: the distance between the ghost and the player's path at that
-  shift's 1/60 s step, which includes the drift of the receiver's delay around it.
+  shift, which includes the drift of the receiver's delay around it.
 - **Δv P50, P95 and P99 steady**, m/s: the change of horizontal velocity over 0.1 s, less the
   player's own, on the player's steady motion, leaving out the observer's own frame hitches. One or
   two episodes decide a run's P99; the P50 and P95 hold steadier.
