@@ -1286,7 +1286,7 @@ async fn connectivity_replay_members_pages_exclude_self_and_cover_multiple_commu
     let mut sizes = Vec::new();
     loop {
         let page = db
-            .connectivity_members_page(&me, cursor.take(), &among)
+            .connectivity_members_page(&me, cursor.take(), Some(&among))
             .await
             .unwrap();
         if page.is_empty() {

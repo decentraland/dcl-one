@@ -652,18 +652,21 @@ impl Context {
             return Ok((cursor, FanOut::Retry));
         }
         // A later subscriber reads this status from the topology, so the wallets
-        // subscribed now are all the recipients.
-        let subscribed = self.0.pubsub.subscribed_addresses();
-        if subscribed.is_empty() {
+        // subscribed now are all the recipients. Most wallets have one page, so
+        // only the pages after it carry the list of them.
+        let pubsub = &self.0.pubsub;
+        if !pubsub.has_subscribers() {
             return Ok((cursor, FanOut::Done));
         }
         if !cursor.friends_done {
+            let among = (!cursor.friend_after.is_empty()).then(|| pubsub.subscribed_addresses());
             let friends = self
                 .0
                 .db
-                .connectivity_friends_page(&address, &cursor.friend_after, true, Some(&subscribed))
+                .connectivity_friends_page(&address, &cursor.friend_after, true, among.as_deref())
                 .await?;
-            if let Some(last) = friends.last() {
+            let told: Vec<_> = friends.iter().filter(|f| pubsub.is_subscribed(f)).collect();
+            if !told.is_empty() {
                 // Upstream's live loop skips a connectivity update whose
                 // wallet the registry holds no profile for.
                 let Some(mut profile) = self.0.profiles.existing_friend_profile(&address).await
@@ -674,11 +677,11 @@ impl Context {
                 // Raw topology identity authorizes and routes the actor. RPC
                 // enrichment may expose a historical profile userId alias later.
                 profile.address = address.clone();
-                for friend in &friends {
+                for friend in told {
                     if !self
                         .topology()
                         .deliver_if_current(generation, &address, online, || {
-                            self.0.pubsub.publish(
+                            pubsub.publish(
                                 friend,
                                 SocialEvent::TopologyFriendConnectivity(
                                     FriendConnectivityUpdate {
@@ -694,21 +697,27 @@ impl Context {
                         return Ok((cursor, FanOut::Retry));
                     }
                 }
-                cursor.friend_after = last.clone();
             }
             cursor.friends_done = friends.len() < 256;
+            if let Some(last) = friends.last() {
+                cursor.friend_after = last.clone();
+            }
             return Ok((cursor, FanOut::More));
         }
+        let among = (cursor.member_after.as_ref()).map(|_| pubsub.subscribed_addresses());
         let members = self
             .0
             .db
-            .connectivity_members_page(&address, cursor.member_after.clone(), &subscribed)
+            .connectivity_members_page(&address, cursor.member_after.clone(), among.as_deref())
             .await?;
         for (community_id, member) in &members {
+            if !pubsub.is_subscribed(member) {
+                continue;
+            }
             if !self
                 .topology()
                 .deliver_if_current(generation, &address, online, || {
-                    self.0.pubsub.publish(
+                    pubsub.publish(
                         member,
                         SocialEvent::TopologyCommunityMember(
                             CommunityMemberConnectivityUpdate {

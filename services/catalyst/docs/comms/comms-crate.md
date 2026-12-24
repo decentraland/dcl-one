@@ -752,8 +752,9 @@ subscriptions. There is no per-event retry, forced client closure, sequence ledg
 or promise to replay missed bus updates. Private rings are derived from current pending state. A new friend-connectivity subscription starts
 with online friends only; community connectivity starts with live events. A replica
 announces an OFFLINE for every wallet its topology held, its ONLINE announced or not,
-because a first list may have shown it. Each status is read for and sent to the wallets
-subscribed on that replica only.
+because a first list may have shown it, and an ONLINE again for a wallet that left and
+came back. Each status goes to the wallets subscribed on that replica only; the queries
+take the list of them from a wallet's second page of 256 on.
 
 Community START facts are Social-owned rows in
 `social.community_voice_notifications`: the exact case-sensitive raw key, canonical

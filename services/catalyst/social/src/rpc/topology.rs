@@ -58,7 +58,7 @@ where
 {
     let mut changes = topology.changes();
     let mut retry = std::time::Duration::from_millis(250);
-    // Every wallet a snapshot held, announced yet or not: a subscriber's first list may
+    // Every wallet the topology held, announced yet or not: a subscriber's first list may
     // have shown it as online. Kept until an offline fan-out completes; never lose an
     // owed offline.
     let mut shown = BTreeSet::<String>::new();
@@ -66,7 +66,14 @@ where
     let mut incomplete = BTreeSet::<String>::new();
     let mut progress = BTreeMap::<String, ConnectivityCursor>::new();
     loop {
-        let snapshot = topology.snapshot();
+        let (snapshot, left) = topology.take_changes();
+        // A first list read while a wallet was away, or before it left, may differ from its
+        // status now, so that status goes to everyone again, from the first page.
+        for wallet in left {
+            progress.remove(&wallet);
+            incomplete.insert(wallet.clone());
+            shown.insert(wallet);
+        }
         let new: Vec<_> = snapshot.wallets.difference(&shown).cloned().collect();
         incomplete.extend(new.iter().cloned());
         shown.extend(new);
@@ -102,8 +109,6 @@ where
             }
             continue;
         }
-        // Both statuses may have reached only some recipients before supersession.
-        incomplete.extend(batch.iter().cloned());
         let mut results = stream::iter(batch.into_iter().map(|wallet| {
             let mut cursor = progress.remove(&wallet).unwrap_or_default();
             if cursor.online != Some(online) {
@@ -256,6 +261,85 @@ mod tests {
             settle().await;
         }
         assert_eq!(*pages.lock().unwrap(), vec![0, 1, 2]);
+        task.abort();
+    }
+
+    /// While one batch is busy, `brief` comes and leaves, and `back` leaves and comes
+    /// back. A first list read in between shows either the other way round.
+    #[tokio::test(start_paused = true)]
+    async fn what_changed_twice_during_a_batch_is_announced_after_it() {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+        let [back, busy, brief] = [1, 2, 3].map(|n| format!("0x{n:040x}"));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let task = {
+            let (topology, events) = (topology.clone(), events.clone());
+            let (release, busy) = (release.clone(), busy.clone());
+            tokio::spawn(async move {
+                run_notifications(&topology, |wallet, online, _, cursor| {
+                    let (events, release) = (events.clone(), release.clone());
+                    let waits = wallet == busy;
+                    async move {
+                        if waits {
+                            release.notified().await;
+                        }
+                        events.lock().unwrap().push((wallet, online));
+                        (cursor, FanOut::Done)
+                    }
+                })
+                .await;
+            })
+        };
+        present(&topology, std::slice::from_ref(&back));
+        settle().await;
+        present(&topology, &[back.clone(), busy.clone()]);
+        settle().await;
+        present(&topology, &[busy.clone(), brief.clone()]);
+        assert!(topology.snapshot().is_online(&brief));
+        present(&topology, &[back.clone(), busy.clone()]);
+        assert!(topology.snapshot().is_online(&back));
+        assert_eq!(*events.lock().unwrap(), [(back.clone(), true)]);
+        release.notify_one();
+        settle().await;
+        assert_eq!(
+            events.lock().unwrap()[1..],
+            [(busy, true), (brief, false), (back, true)]
+        );
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wallet_that_came_and_left_again_is_told_offline_from_the_first_page() {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+        let wallet = format!("0x{:040x}", 7);
+        let pages = Arc::new(Mutex::new(Vec::new()));
+        let task = {
+            let (topology, pages) = (topology.clone(), pages.clone());
+            let wallet = wallet.clone();
+            tokio::spawn(async move {
+                run_notifications(&topology, |_, online, _, mut cursor| {
+                    if !online {
+                        pages.lock().unwrap().push(cursor.friend_after.clone());
+                    }
+                    let first = !online && pages.lock().unwrap().len() == 1;
+                    if first {
+                        for wallets in [std::slice::from_ref(&wallet), &[]] {
+                            present(&topology, wallets);
+                            topology.snapshot();
+                        }
+                        cursor.friend_after = "1".into();
+                    }
+                    let outcome = if first { FanOut::More } else { FanOut::Done };
+                    async move { (cursor, outcome) }
+                })
+                .await;
+            })
+        };
+        present(&topology, &[wallet]);
+        settle().await;
+        present(&topology, &[]);
+        settle().await;
+        assert_eq!(*pages.lock().unwrap(), ["", ""]);
         task.abort();
     }
 

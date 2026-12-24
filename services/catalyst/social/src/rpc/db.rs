@@ -1118,23 +1118,32 @@ impl Db {
         .await?)
     }
 
-    /// The co-members of `address` that are in `among`. The membership PK
-    /// (community_id, member_address) is the stable two-column cursor.
+    /// The co-members of `address`, of them only those in `among` when given. The
+    /// membership PK (community_id, member_address) is the stable two-column cursor.
     pub async fn connectivity_members_page(
         &self,
         address: &str,
         after: Option<(Uuid, String)>,
-        among: &[String],
+        among: Option<&[String]>,
     ) -> Result<Vec<(Uuid, String)>, DbError> {
         let (community, member) = after.unwrap_or((Uuid::nil(), String::new()));
-        Ok(sqlx::query_as(
+        let among_condition = among.map_or("", |_| "AND m.member_address = ANY($4)");
+        let query = format!(
             "SELECT m.community_id, m.member_address FROM social.community_members m \
              JOIN social.communities c ON c.id = m.community_id AND c.active \
              JOIN social.community_members own ON own.community_id = m.community_id AND own.member_address = $1 \
-             WHERE m.member_address <> $1 AND m.member_address = ANY($4) \
+             WHERE m.member_address <> $1 {among_condition} \
                AND (m.community_id, m.member_address) > ($2, $3) \
              ORDER BY m.community_id, m.member_address LIMIT 256"
-        ).bind(address.to_lowercase()).bind(community).bind(member).bind(among).fetch_all(&self.pool).await?)
+        );
+        let mut query = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(address.to_lowercase())
+            .bind(community)
+            .bind(member);
+        if let Some(among) = among {
+            query = query.bind(among);
+        }
+        Ok(query.fetch_all(&self.pool).await?)
     }
 
     /// One read behind every community-voice gate: the ACTIVE community's

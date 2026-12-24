@@ -516,7 +516,7 @@ async fn rpc_connectivity_enriches_historical_aliases_but_guards_the_requested_a
 }
 
 /// A wallet's status goes only to wallets with a stream on this replica, so
-/// the other friends and co-members do not fill its pages.
+/// the other friends and co-members do not fill the pages after the first.
 #[tokio::test]
 async fn a_status_pages_through_subscribed_wallets_only() {
     let Some(pool) = scratch_pool().await else {
@@ -529,9 +529,9 @@ async fn a_status_pages_through_subscribed_wallets_only() {
     let x = addr("sub1");
     seed_profiles(&ctx, &[&x]).await;
     let community = seed_community(&pool, true, &x, "member").await;
-    // Past the first page of 256 in address order.
+    // On the third page of 256 in address order.
     let last = format!("0xffffffffffff{}", &addr("sub2")[14..]);
-    let mut wallets: Vec<_> = (0..300).map(|n| addr(&format!("sb{n}"))).collect();
+    let mut wallets: Vec<_> = (0..600).map(|n| addr(&format!("sb{n}"))).collect();
     wallets.push(last.clone());
     sqlx::query("INSERT INTO social.community_members (community_id, member_address, role) SELECT $1, unnest($2::text[]), 'member'")
         .bind(community)
@@ -549,10 +549,16 @@ async fn a_status_pages_through_subscribed_wallets_only() {
     let generation = ctx.topology().snapshot().generation;
     let mut heard = ctx.pubsub().subscribe(&last);
     let mut cursor = crate::rpc::context::ConnectivityCursor::default();
-    for _ in 0..2 {
+    let mut pages = 0;
+    loop {
         let page = ctx.fan_topology_page(&x, true, generation, cursor).await;
-        cursor = page.unwrap().0;
+        let (next, outcome) = page.unwrap();
+        (cursor, pages) = (next, pages + 1);
+        if outcome == crate::rpc::context::FanOut::Done {
+            break;
+        }
     }
+    assert_eq!(pages, 4, "two for the friends, two for the co-members");
     let kinds: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
         .map(|event| match event.as_ref() {
             SocialEvent::TopologyFriendConnectivity(..) => "friend",
