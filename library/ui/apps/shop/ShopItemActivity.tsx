@@ -625,7 +625,7 @@ const TABS: ShopActivityTab[] = ['listings', 'owners', 'offers']
 /**
  * Figma pdp-activity: the Listings, Owners and Offers tabs over the open tab's panel (`children`). `id` names the block
  * for a page that scrolls to it; the tabs and the panel take ids of their own, unique to each block. `tabs` narrows the
- * tabs drawn (a visitor who can't trade sees Owners alone).
+ * tabs drawn: one alone (a visitor who can't trade sees Owners) is no choice, so it is the block's title, as Latest Sales'.
  */
 export function ShopItemActivity({
   id,
@@ -643,34 +643,42 @@ export function ShopItemActivity({
   const base = useId()
   const tabId = (t: ShopActivityTab) => `${base}-tab-${t}`
   const panelId = `${base}-panel`
+  const alone = tabs.length === 1
   return (
     <section
       className={styles.activity}
       id={id}
       data-testid="item-activity"
       data-tab={tab}
-      aria-label={pdpText('activity.label')}
+      aria-label={alone ? undefined : pdpText('activity.label')}
+      aria-labelledby={alone ? tabId(tab) : undefined}
     >
       <div className={styles.topBar}>
-        <TabsBar label={pdpText('activity.label')} variant="plain">
-          {tabs.map((each) => (
-            <Tabs
-              key={each}
-              variant="plain"
-              label={pdpText(`activity.${each}`)}
-              id={tabId(each)}
-              aria-controls={panelId}
-              selected={tab === each}
-              onClick={() => onTab(each)}
-            />
-          ))}
-        </TabsBar>
+        {alone ? (
+          <h2 id={tabId(tab)} className={styles.title}>
+            {pdpText(`activity.${tab}`)}
+          </h2>
+        ) : (
+          <TabsBar label={pdpText('activity.label')} variant="plain">
+            {tabs.map((each) => (
+              <Tabs
+                key={each}
+                variant="plain"
+                label={pdpText(`activity.${each}`)}
+                id={tabId(each)}
+                aria-controls={panelId}
+                selected={tab === each}
+                onClick={() => onTab(each)}
+              />
+            ))}
+          </TabsBar>
+        )}
       </div>
       <div
         className={styles.panel}
-        role="tabpanel"
+        role={alone ? undefined : 'tabpanel'}
         id={panelId}
-        aria-labelledby={tabId(tab)}
+        aria-labelledby={alone ? undefined : tabId(tab)}
       >
         {children}
       </div>
@@ -719,6 +727,7 @@ function HistoryTable({
           network={r.network}
           size={phone ? 'md' : 'sm'}
           markSize={phone ? undefined : 'lg'}
+          short
           namesNetwork
         />
         {r.per ? <span className={styles.per}>{r.per}</span> : null}
@@ -792,7 +801,7 @@ export function ShopLatestSales({
       data-testid="latest-sales"
       aria-labelledby={titleId}
     >
-      <h2 id={titleId} className={styles.salesTitle}>
+      <h2 id={titleId} className={styles.title}>
         {t('history.latestSales')}
       </h2>
       {empty ?? (
