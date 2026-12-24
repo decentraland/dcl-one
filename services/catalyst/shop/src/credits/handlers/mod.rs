@@ -13,6 +13,7 @@ pub mod authorize;
 pub mod captcha;
 pub mod charge;
 pub mod history;
+pub mod iap;
 pub mod orders;
 pub mod packs;
 pub mod prices;
@@ -22,7 +23,6 @@ pub mod scene_rewards;
 pub mod stripe;
 pub mod studio_operators;
 pub mod studios;
-pub mod topup;
 pub mod users;
 
 use std::sync::atomic::{AtomicU64, Ordering};

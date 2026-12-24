@@ -4158,8 +4158,8 @@ export namespace PBParticleSystem_SpriteSheetAnimation {
 
 // @public (undocumented)
 export interface PBPhysicsCombinedForce {
-    physicsVector: PBVector3 | undefined;
     vector: PBVector3 | undefined;
+    vector2: PBVector3 | undefined;
 }
 
 // @public (undocumented)
@@ -4173,8 +4173,8 @@ export namespace PBPhysicsCombinedForce {
 // @public (undocumented)
 export interface PBPhysicsCombinedImpulse {
     eventId: number;
-    physicsVector: PBVector3 | undefined;
     vector: PBVector3 | undefined;
+    vector2: PBVector3 | undefined;
 }
 
 // @public (undocumented)
@@ -5410,7 +5410,7 @@ export enum ProcessMessageResultType {
 
 // @public
 export interface PushOptions {
-    legacy?: boolean;
+    physics?: 1 | 2;
 }
 
 // @public (undocumented)

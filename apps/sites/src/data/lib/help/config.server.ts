@@ -16,7 +16,7 @@ export function intercomAppId(env: Record<string, string | undefined> = process.
 }
 
 /**
- * What /help reaches outside this node. Each value has a production default, and a deployment overrides it:
+ * What /help reaches outside this node. A deployment can override the local probes and support workspace:
  * HELP_STATUS_SERVICES (JSON list of `{name, url}`), HELP_STATUS_PAGE_URL and INTERCOM_APP_ID (set it empty to
  * turn the chat widget off).
  */

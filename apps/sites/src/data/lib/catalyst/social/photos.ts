@@ -132,6 +132,7 @@ export function parsePhotoDate(dateTime: string): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-export function formatPhotoDate(dateTime: string): string {
-  return parsePhotoDate(dateTime)?.toLocaleDateString("en-US", { month: "long", day: "2-digit", year: "numeric", timeZone: "UTC" }) ?? "";
+/** `locale` is the BCP 47 tag the date is written in; English unless given. */
+export function formatPhotoDate(dateTime: string, locale = "en-US"): string {
+  return parsePhotoDate(dateTime)?.toLocaleDateString(locale, { month: "long", day: "2-digit", year: "numeric", timeZone: "UTC" }) ?? "";
 }

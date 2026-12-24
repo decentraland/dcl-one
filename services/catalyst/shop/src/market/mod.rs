@@ -77,6 +77,7 @@ mod category_jobs;
 pub mod chain_group;
 pub mod chain_jobs;
 pub mod chain_walk;
+mod checkpoint;
 pub mod collections;
 pub mod collections_fold;
 pub mod collections_index;
@@ -91,6 +92,7 @@ pub mod definitions;
 pub mod ethereum_bid_history;
 mod ethereum_bid_refold;
 pub mod ethereum_sales;
+mod event_index;
 pub mod features;
 pub mod federation;
 mod historical;
@@ -120,6 +122,7 @@ pub mod owned_items;
 pub mod owners;
 pub mod prices;
 pub mod profiles;
+mod publication;
 pub mod rankings;
 mod rates;
 mod read_route;
@@ -129,7 +132,7 @@ pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
 pub use chain_walk::FAMILIES as CHAIN_WALK_METRICS;
-pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;
+pub use sale_history::FAMILIES as SALES_METRICS;
 pub use trade_listing::FAMILIES as TRADE_LISTING_METRICS;
 pub mod sale_notices;
 pub(crate) mod sale_reads;
@@ -246,9 +249,8 @@ pub struct Settings {
     /// `RPC_ENDPOINT_POLYGON`: the POI list, and third-party ownership on
     /// the L2 of `ETH_NETWORK` (its `TRADE_RPC_URLS` entry otherwise).
     pub polygon_rpc_url: Option<String>,
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`: the registry subgraph the
-    /// builder reads on Amoy. No shop route reads it: the shop's provider
-    /// and holder routes read the registry index on every chain.
+    /// Validated legacy `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` value.
+    /// Provider and holder routes read the published registry index on every chain.
     pub third_party_registry_subgraph_url: Option<String>,
     /// `NFT_WORKER_BASE_URL`: the owner's third-party holdings (`third_party`).
     pub nft_worker_base_url: Option<String>,
@@ -966,49 +968,45 @@ impl MarketplaceState {
         self.index.upstream_allowed(url)
     }
 
-    /// Attaches the trades mirror when `TRADES_SYNC_UPSTREAM_URL` is set
-    /// (one periodic job with a 30 s first-fire jitter and a 1 h error cap),
-    /// the fold of the trades counts' rows (`trades-count-fold`, whatever
-    /// writes `shop.trades`) and, with `MARKETPLACE_MIRRORS_ENABLED`, the `collections-mirror` and
-    /// `items-mirror` jobs over every configured collections subgraph
-    /// (`mirrors`): one pass per network per tick, the cursor persisted per
-    /// page, the pass marker the mirror-served routes require. Then the chain
-    /// index supervisors, one per network ([`chain_jobs`]); `rentals` is the
-    /// rentals index's switch. The Account listing build and pruner run here too.
+    /// Only index processes import trades and catalogue data. The enabled
+    /// imports share `market-imports` and retain their individual leases, cursors
+    /// and publication markers. Network supervisors and listing maintenance
+    /// start independently of which external imports are configured.
     pub fn spawn_index_jobs(self: &Arc<Self>, jobs: &Jobs, rentals: Option<bool>) {
-        match self.settings.trades_sync_upstream_url.clone() {
-            Some(upstream) => {
-                let state = self.clone();
-                jobs.spawn_periodic_leased(
-                    "trades-mirror",
-                    PeriodicCfg::every(self.settings.trades_sync_interval)
-                        .with_jitter(Duration::from_secs(30))
-                        .with_error_backoff(Duration::from_secs(3600)),
-                    move |ctx| {
-                        let (state, upstream) = (state.clone(), upstream.clone());
-                        async move { trades::run_pass(&state, &upstream, &ctx).await }
-                    },
-                );
-            }
-            None => tracing::info!(
-                "TRADES_SYNC_UPSTREAM_URL is unset: the off-chain trades mirror is off; \
+        jobs.spawn_leased_group("market-imports", |imports| {
+            match self.settings.trades_sync_upstream_url.clone() {
+                Some(upstream) => {
+                    let state = self.clone();
+                    imports.register(
+                        "trades-mirror",
+                        PeriodicCfg::every(self.settings.trades_sync_interval)
+                            .with_jitter(Duration::from_secs(30))
+                            .with_error_backoff(Duration::from_secs(3600)),
+                        move |ctx| {
+                            let (state, upstream) = (state.clone(), upstream.clone());
+                            async move { trades::run_pass(&state, &upstream, &ctx).await }
+                        },
+                    );
+                }
+                None => tracing::info!(
+                    "TRADES_SYNC_UPSTREAM_URL is unset: the off-chain trades mirror is off; \
                  shop.trades stays at its last mirrored state"
-            ),
-        }
+                ),
+            }
+            mirrors::register(self, imports);
+        });
         trades_count::spawn(jobs, self.pool.clone());
-        mirrors::spawn_jobs(self, jobs);
         chain_jobs::spawn_jobs(self, jobs, rentals);
         crate::mana::history::spawn(self, jobs);
         neighbours::spawn_job(self, jobs);
-        account_listing::spawn_build(self, jobs);
         account_listing::spawn_prune(self, jobs);
     }
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        catalog::spawn_picks_reload(self, jobs);
-        features::spawn_job(self, jobs);
-        crate::coupons::spawn_job(self, jobs);
-        crate::coupons::sync::spawn_job(self, jobs);
+        jobs.spawn_leased_group("market-coupons", |group| {
+            crate::coupons::register(self, group);
+            crate::coupons::sync::register(self, group);
+        });
         federation::spawn_job(self, jobs);
         tips::spawn_job(self, jobs);
         sale_notices::spawn(self, jobs);
@@ -1032,7 +1030,6 @@ impl MarketplaceState {
         );
         transfer_notices::spawn(self, jobs);
         crate::rentals::notices::spawn(self, jobs);
-        crate::rentals::status::spawn(self, jobs);
     }
 
     /// The JSON-RPC endpoint the chain indexes and the coupon reader use on
@@ -1539,9 +1536,7 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/picks/{item_id}/stats", get(lists::get_item_pick_stats))
         .route(
             "/v1/picks/{item_id}",
-            get(lists::get_picks_by_item)
-                .post(erase(lists::pick_unpick_in_bulk))
-                .delete(erase(lists::unpick_everywhere)),
+            post(erase(lists::pick_unpick_in_bulk)).delete(erase(lists::unpick_everywhere)),
         )
         .route(
             "/v1/coupons",
@@ -1553,15 +1548,30 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/indexes", get(get_index_status))
         .route("/v1/mana/transfers", get(mana_transfers::history))
         .route("/v1/admin/moderation/flags", get(admin::list_flags))
-        .route("/v1/federation/bid", post(federation::place_bid))
-        .route("/v1/federation/bid/cancel", post(federation::cancel_bid))
-        .route("/v1/federation/bid/accept", post(federation::accept_bid))
-        .route("/v1/federation/order", post(federation::create_order))
+        .route(
+            "/v1/federation/bid",
+            post(federation::place_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/bid/cancel",
+            post(federation::cancel_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/bid/accept",
+            post(federation::accept_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/order",
+            post(federation::create_order).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
         .route(
             "/v1/federation/order/cancel",
-            post(federation::cancel_order),
+            post(federation::cancel_order).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
         )
-        .route("/v1/federation/trade", post(federation::record_trade))
+        .route(
+            "/v1/federation/trade",
+            post(federation::record_trade).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
         .route("/v1/federation/bids", get(federation::list_bids))
         .route("/v1/federation/orders", get(federation::list_orders))
         .route("/v1/federation/trades", get(federation::list_trades))

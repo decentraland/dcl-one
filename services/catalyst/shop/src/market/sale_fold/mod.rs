@@ -1,58 +1,142 @@
 //! The common sales prefix. Check each walk's history identity before
 //! publishing. A normal advance preserves its identity and covered prefix.
+//! A late collection provably created above the marker's block withholds no
+//! read; the pass still waits for its intake and then appends its sales.
 #[cfg(test)]
 mod admission_tests;
 mod creators;
 mod last_sale;
 mod settlements;
+pub(crate) use settlements::venue_event;
 mod trade_prices;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
+
 use uuid::Uuid;
 
 use super::casts;
 use super::chain_walk::{self, ChainNet};
 use super::{ethereum_sales, listings, nft_index, sale_history, sales_index, trade_events};
-use crate::chain_index::rpc::Rpc;
+use crate::chain_index::rpc::{BlockHeader, Rpc};
 
 // The input decoder version is independent of how public sales are derived.
 pub(super) const PUBLICATION_VERSION: i32 = 5;
 
-/// The receipt reads, and apart from them the creator reads, the fold keeps
-/// in flight at once inside its transaction. Their answers are applied to the
-/// transaction one at a time, in the order of their batches, so at most this
-/// many response bodies are held: the one being applied and the reads still
-/// in flight behind it.
+const ADMISSION_REFUSALS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_sales_admission_refusals_total",
+    "Sales reads refused a network's publication, by the check that refused it.",
+    Some(dcl_metrics::Unit::Count),
+    &["network", "reason"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[ADMISSION_REFUSALS.descriptor];
+
+/// Why a read refuses a publication, or why the pass waits: a label of
+/// `catalyst_shop_sales_admission_refusals_total`.
+type Refusal = &'static str;
+
+/// Limit concurrent response bodies. Keep only decoded evidence for publication.
 pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 
-/// The fold transaction's own idle-in-transaction bound, set with `SET LOCAL`
-/// so it ends with the transaction (the pool's is 30 s, and its acquire hook
-/// resets only the statement bound and `application_name`).
-///
-/// Between SQL statements the server sees the transaction as idle while
-/// the fold waits for RPC. A receipt batch followed by its headers normally
-/// takes two requests. After updating creator_attempted_at, the fold also
-/// reads headers and the first creator batch before its next statement.
-/// With two reads in flight, each next result adds at most its own requests
-/// to the wait. The five-minute budget covers five 60 s requests, allowing
-/// three individual reads of omitted headers after a two-request gap.
-///
-/// A read without a write extends the same idle gap. This includes failed
-/// receipts and creator groups without usable answers. All receipt batches
-/// precede their single-call retries. If the provider refuses every batch,
-/// one gap can span all the batches and all their retries, even with two
-/// reads in flight. Crossing the bound ends the session and a later pass
-/// retries the fold.
-///
-/// The bound applies to each gap, not to the transaction: a fold whose gaps
-/// each stay under it keeps its transaction id until it commits, however
-/// many gaps it has. Meanwhile the Account listings settle (600 s deadline)
-/// waits and the vacuum horizon stays behind it.
-const FOLD_IDLE_TIMEOUT: &str = "SET LOCAL idle_in_transaction_session_timeout = '5min'";
+/// Interrupt reads at the deadline. Once writing, roll back at a safe
+/// boundary instead of interrupting a statement or abandoning COMMIT.
+const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Track cancellations and errors as well as successful folds. A dropped
+/// transaction can still have server-side rollback work outstanding.
+struct FoldTimer {
+    started: std::time::Instant,
+    network: &'static str,
+    committed: bool,
+}
+
+impl Drop for FoldTimer {
+    fn drop(&mut self) {
+        let outcome = if self.committed {
+            "committed"
+        } else {
+            "abandoned"
+        };
+        sale_history::FOLD_TRANSACTION_SECONDS
+            .handle([self.network, outcome])
+            .record(self.started.elapsed().as_secs_f64());
+    }
+}
+
+/// Charge pool waits, SQL and lock contention against the remaining head
+/// lag. Never renew from the time of a delayed commit.
+struct HeadObservation {
+    height: u64,
+    at: NaiveDateTime,
+    sampled: std::time::Instant,
+}
+
+impl HeadObservation {
+    async fn read(rpc: &Rpc<'_>) -> anyhow::Result<Self> {
+        let sampled = std::time::Instant::now();
+        let at = Utc::now().naive_utc();
+        Ok(Self {
+            height: rpc.head_block().await?,
+            at,
+            sampled,
+        })
+    }
+
+    fn fresh(&self, net: ChainNet, to: u64) -> bool {
+        let elapsed = self.sampled.elapsed().as_millis() / u128::from(net.min_block_ms());
+        let upper = self
+            .height
+            .saturating_add(u64::try_from(elapsed).unwrap_or(u64::MAX));
+        chain_walk::within_publish_lag(net, upper, to)
+    }
+}
+
+#[test]
+fn publication_waits_consume_remaining_sales_lag_before_renewal() {
+    for net in ChainNet::ALL {
+        let to = 1000;
+        let mut observation = HeadObservation {
+            height: to + net.confirmations() + net.publish_lag() - 1,
+            at: Utc::now().naive_utc(),
+            sampled: std::time::Instant::now(),
+        };
+        assert!(observation.fresh(net, to));
+        observation.sampled -= std::time::Duration::from_millis(2 * net.min_block_ms());
+        assert!(!observation.fresh(net, to));
+    }
+}
+
+/// Headers read for this pass. The window end is checked again against
+/// the provider before publication, even when every receipt uses that block.
+struct FoldReads<'a> {
+    rpc: &'a Rpc<'a>,
+    headers: HashMap<u64, BlockHeader>,
+    retry_until: std::time::Instant,
+}
+
+impl FoldReads<'_> {
+    /// Allow two full request timeouts for work before deferring expensive
+    /// single-call fallback. Already started reads finish and the next fold
+    /// can retry unresolved receipts. Mandatory proofs have no such shortcut.
+    const RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
+    async fn missing_headers(
+        &self,
+        heights: BTreeSet<u64>,
+    ) -> anyhow::Result<HashMap<u64, BlockHeader>> {
+        let missing: Vec<_> = heights
+            .into_iter()
+            .filter(|h| !self.headers.contains_key(h))
+            .collect();
+        let (mut found, _) = self.rpc.block_headers(&missing).await?;
+        // An unexpected result in a batch must never replace a cached header.
+        found.retain(|h, _| missing.binary_search(h).is_ok());
+        Ok(found)
+    }
+}
 
 fn venue_query(
     net: ChainNet,
@@ -127,6 +211,9 @@ struct Inputs {
     factory: Option<FactoryProof>,
     rows: Vec<Input>,
     late_collections: i64,
+    /// The late collections the last publication covered: the count less
+    /// the changed keys added, plus those removed.
+    covered_collections: i64,
     first_backfill: Option<i64>,
     collection_changes: Vec<String>,
     /// The lowest folded block of `rows`.
@@ -220,13 +307,36 @@ impl Inputs {
     }
 
     fn covers(&self, marker: &Marker) -> bool {
+        self.same_inputs(marker)
+            && marker.late_collections == self.late_collections
+            && self.collection_changes.is_empty()
+    }
+
+    fn same_inputs(&self, marker: &Marker) -> bool {
         matches!(marker.input_version, 1..=PUBLICATION_VERSION)
             && marker.input_epochs.starts_with(&self.epochs())
             && marker.input_revisions.starts_with(&self.revisions())
-            && marker.late_collections == self.late_collections
-            && self.collection_changes.is_empty()
             && marker.block_number <= self.common
     }
+
+    /// `covers`, except that late collections whose every change is above the
+    /// marker's block leave the history through it as it is.
+    fn covers_through(&self, marker: &Marker) -> bool {
+        self.same_inputs(marker)
+            && marker.late_collections == self.covered_collections
+            && self
+                .first_backfill
+                .is_none_or(|first| first > marker.block_number)
+    }
+}
+
+/// The net count of late collections a changed key `address/current/covered`
+/// adds: 1 for an addition, -1 for a removal.
+fn added(change: &str) -> i64 {
+    let mut parts = change.rsplitn(3, '/');
+    let covered = parts.next() != Some("-");
+    let current = parts.next() != Some("-");
+    i64::from(current) - i64::from(covered)
 }
 
 #[derive(FromRow, PartialEq, Eq)]
@@ -260,34 +370,50 @@ async fn marker(c: &mut PgConnection, net: ChainNet) -> Result<Option<Marker>, s
         .await
 }
 
-/// Who reads the inputs: a read's admission, which withholds on any change to
-/// a late collection's backfill, or the pass, which needs the changes.
+/// Who reads the inputs: a read's admission of the publication through the
+/// given block, which withholds on a late collection's intake at or below it,
+/// or the pass, which waits for every intake and needs the changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reader {
-    Admission,
+    Admission(i64),
     Pass,
 }
 
 /// A late collection (a watch with a `backfill_from_block`) still owed a
-/// backfill or a refold, as `nft_contract_backfill_owed_idx`'s predicate.
-fn backfill_owed_sql() -> String {
+/// backfill or a refold, as `nft_contract_backfill_owed_idx`'s predicate,
+/// with `bound` added to it.
+fn backfill_owed_sql(bound: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM shop.nft_contract WHERE network = $1 AND backfill_from_block IS NOT NULL \
-         AND (refold_owed OR ({})))",
+         AND (refold_owed OR ({})){bound})",
         super::nft_index::BACKFILL_PENDING_SQL
     )
 }
 
-/// The admission's backfill check: the late collections' count, whether any
-/// key's current backfill differs from the covered one, and whether one is
-/// owed. Three one-row probes of state the triggers keep exact
-/// (`shop.sale_backfill_state`, `shop.sale_backfill_change`); the count is
-/// NULL when the network has no state row.
+/// Undiscovered collections the admission probes before it withholds.
+const UNDISCOVERED_PROBES: i64 = 16;
+
+/// Changed watches a reader can compare before deferring to the accounting pass.
+const CHANGED_PROBES: i64 = 16;
+
+/// The admission's backfill check through `$2`, with the marker's block in
+/// the same snapshot: (marker block, late count, earliest changed backfill or
+/// -1 if unknown or over the cap, net added, owed at or below `$2`,
+/// undiscovered at or below `$2`). Only a factory creation from a healthy
+/// collections cursor puts an undiscovered collection above `$2`.
+///
+/// For a new watch, the timestamp estimate can reach behind the publication.
+/// A factory creation above it proves the same address safe for both the
+/// changed and owed checks. Never override an existing covered bound. The
+/// accounting pass still processes the entire estimated range.
 fn admission_backfill_sql() -> String {
     format!(
-        "SELECT (SELECT late_collections FROM shop.sale_backfill_state WHERE network = $1), \
-             EXISTS (SELECT 1 FROM shop.sale_backfill_change WHERE network = $1), {}",
-        backfill_owed_sql()
+        include_str!("admission_backfill.sql"),
+        changes = CHANGED_PROBES,
+        owed = backfill_owed_sql(
+            " AND backfill_from_block <= $2 AND NOT EXISTS (SELECT FROM proven p WHERE p.contract_address = nft_contract.contract_address)",
+        ),
+        probes = UNDISCOVERED_PROBES,
     )
 }
 
@@ -307,7 +433,7 @@ fn pass_backfill_sql() -> String {
                     AND k.backfill_from_block IS NOT NULL \
                LEFT JOIN shop.sale_covered_collection s ON s.network = c.network AND s.contract_address = c.contract_address \
                WHERE c.network = $1) d",
-        backfill_owed_sql()
+        backfill_owed_sql("")
     )
 }
 
@@ -317,7 +443,7 @@ async fn inputs(
     now: DateTime<Utc>,
     through: Option<i64>,
     reader: Reader,
-) -> anyhow::Result<Option<Inputs>> {
+) -> anyhow::Result<Result<Inputs, Refusal>> {
     let rows: Vec<Input> = sqlx::query_as(include_str!("inputs.sql"))
         .bind(net.db_name())
         .bind(net.chain_id())
@@ -341,26 +467,37 @@ async fn inputs(
         .map(|r| r.indexer.as_str())
         .eq(sale_history::INPUTS)
     {
-        return Ok(None);
+        return Ok(Err("inputs"));
     }
     let Some(common) = rows.iter().map(|r| r.folded_block).min() else {
-        return Ok(None);
+        return Ok(Err("inputs"));
     };
     // The late collections and the covered ones, kept by the triggers of
     // `shop.nft_contract` and `shop.sale_covered_collection`. A network
     // without its state row withholds.
-    let (late_collections, first_backfill, collection_changes, owed) = match reader {
-        Reader::Admission => {
-            let (late, changed, owed): (Option<i64>, bool, bool) =
+    let (late, covered, first_backfill, collection_changes, owed, undiscovered) = match reader {
+        Reader::Admission(through) => {
+            type Row = (Option<i64>, Option<i64>, Option<i64>, i64, bool, bool);
+            let (marker, late, first, added, owed, undiscovered): Row =
                 sqlx::query_as(sqlx::AssertSqlSafe(admission_backfill_sql()))
                     .bind(net.db_name())
+                    .bind(through)
                     .fetch_one(&mut *c)
                     .await?;
-            // A changed backfill fails `covers`: only the pass reads which.
-            if changed {
-                return Ok(None);
+            if marker != Some(through) {
+                return Ok(Err("publication_moved"));
             }
-            (late, None, Vec::new(), owed)
+            if first.is_some_and(|first| first <= through) {
+                return Ok(Err("changed"));
+            }
+            (
+                late,
+                late.map(|l| l - added),
+                first,
+                Vec::new(),
+                owed,
+                undiscovered,
+            )
         }
         Reader::Pass => {
             let (late, owed, first, changes): (Option<i64>, bool, Option<i64>, Vec<String>) =
@@ -368,26 +505,35 @@ async fn inputs(
                     .bind(net.db_name())
                     .fetch_one(&mut *c)
                     .await?;
-            (late, first, changes, owed)
+            // A collection created by the nft walk's last block time that the
+            // walk has no watch for (`shop.nft_watch_missing`, kept exact by
+            // triggers): one probe of its (network, created_at) index.
+            let undiscovered: bool = sqlx::query_scalar(UNDISCOVERED_SQL)
+                .bind(net.db_name())
+                .fetch_one(&mut *c)
+                .await?;
+            let added: i64 = changes.iter().map(|c| added(c)).sum();
+            (
+                late,
+                late.map(|l| l - added),
+                first,
+                changes,
+                owed,
+                undiscovered,
+            )
         }
     };
-    let Some(late_collections) = late_collections else {
-        return Ok(None);
+    let (Some(late_collections), Some(covered_collections)) = (late, covered) else {
+        return Ok(Err("backfill_state"));
     };
-    // A collection created by the nft walk's last block time that the walk
-    // has no watch for: the set triggers keep exact at every commit
-    // (`shop.nft_watch_missing`). Its earliest creation time is the first
-    // entry of its (network, created_at) index, so the read is one probe
-    // whatever the set holds, not a probe of every collection for its watch.
-    let undiscovered: bool = sqlx::query_scalar(UNDISCOVERED_SQL)
-        .bind(net.db_name())
-        .fetch_one(&mut *c)
-        .await?;
     // A Bought line outside the current catalogue may name a late genuine
     // collection. Only a complete factory walk through that purchase can
     // distinguish it from an unrelated address.
-    if owed || undiscovered {
-        return Ok(None);
+    if owed {
+        return Ok(Err("owed"));
+    }
+    if undiscovered {
+        return Ok(Err("undiscovered"));
     }
     let factory = if net == ChainNet::Matic {
         let (needs_issue, first, last): (bool, Option<i64>, Option<i64>) =
@@ -397,9 +543,16 @@ async fn inputs(
                 .fetch_one(&mut *c)
                 .await?;
         if needs_issue {
-            return Ok(None);
+            return Ok(Err("store_issue"));
         }
-        if let (Some(first), Some(last)) = (first, last) {
+        // Missing and inconsistent proofs both withhold under the same reason.
+        async fn factory_proof(
+            c: &mut PgConnection,
+            now: DateTime<Utc>,
+            first: i64,
+            last: i64,
+            rows: &[Input],
+        ) -> anyhow::Result<Option<FactoryProof>> {
             let proof:Option<FactoryProof>=sqlx::query_as("SELECT last_block,last_block_hash AS hash,
                 sale_input_epoch AS epoch,reorg_rewinds::bigint AS revision,$4::bigint AS required_from,$2::bigint AS required_to
                 FROM shop.chain_cursor WHERE indexer='collections' AND network='matic'
@@ -411,12 +564,17 @@ async fn inputs(
             let Some(proof) = proof else {
                 return Ok(None);
             };
-            if rows
-                .iter()
-                .any(|r| r.last_block == proof.last_block && r.hash != proof.hash)
-            {
+            if rows.iter().any(|r| {
+                r.last_block == proof.last_block && !r.hash.eq_ignore_ascii_case(&proof.hash)
+            }) {
                 return Ok(None);
             }
+            Ok(Some(proof))
+        }
+        if let (Some(first), Some(last)) = (first, last) {
+            let Some(proof) = factory_proof(c, now, first, last, &rows).await? else {
+                return Ok(Err("factory"));
+            };
             Some(proof)
         } else {
             None
@@ -424,10 +582,11 @@ async fn inputs(
     } else {
         None
     };
-    Ok(Some(Inputs {
+    Ok(Ok(Inputs {
         factory,
         rows,
         late_collections,
+        covered_collections,
         first_backfill,
         collection_changes,
         common,
@@ -509,39 +668,60 @@ pub(super) async fn page_snapshot(
     }))
 }
 
-/// `net`'s publication on `c` when it is valid at `now`, with the instant
-/// its inputs keep it fresh until.
+/// `net`'s publication on `c` when it is valid and fresh at `now`, with the
+/// instant its inputs keep it fresh until. A refusal is counted by reason.
 async fn valid(
     c: &mut PgConnection,
     net: ChainNet,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Option<(Marker, DateTime<Utc>)>> {
+    let admitted = admit(c, net, now).await?;
+    if let Err(reason) = admitted {
+        ADMISSION_REFUSALS
+            .handle([net.db_name(), reason])
+            .increment(1);
+    }
+    Ok(admitted.ok())
+}
+
+async fn admit(
+    c: &mut PgConnection,
+    net: ChainNet,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Result<(Marker, DateTime<Utc>), Refusal>> {
     let Some(marker) = marker(c, net).await? else {
-        return Ok(None);
+        return Ok(Err("no_publication"));
     };
-    let Some(inputs) = inputs(c, net, now, Some(marker.block_number), Reader::Admission).await?
-    else {
-        return Ok(None);
+    let through = marker.block_number;
+    let inputs = match inputs(c, net, now, Some(through), Reader::Admission(through)).await? {
+        Ok(inputs) => inputs,
+        Err(reason) => return Ok(Err(reason)),
     };
     let Some(at) = marker.published_at else {
-        return Ok(None);
+        return Ok(Err("unpublished"));
     };
-    if marker.input_version != PUBLICATION_VERSION
-        || inputs.factory.is_some()
-        || !inputs.covers(&marker)
-        || at > now.naive_utc()
-    {
-        return Ok(None);
+    if inputs.factory.is_some() {
+        return Ok(Err("store_lines"));
+    }
+    if marker.input_version != PUBLICATION_VERSION || !inputs.same_inputs(&marker) {
+        return Ok(Err("history"));
+    }
+    if !inputs.covers_through(&marker) {
+        return Ok(Err("late_count"));
+    }
+    if at > now.naive_utc() {
+        return Ok(Err("unpublished"));
     }
     let earliest = inputs
         .rows
         .iter()
         .map(|r| r.folded_at)
         .fold(at, std::cmp::min);
-    Ok(Some((
-        marker,
-        earliest.and_utc() + chain_walk::READY_WINDOW,
-    )))
+    let fresh_until = earliest.and_utc() + chain_walk::READY_WINDOW;
+    if now > fresh_until {
+        return Ok(Err("stale"));
+    }
+    Ok(Ok((marker, fresh_until)))
 }
 
 /// `net`'s publication as a read on `c` may take it at `now`.
@@ -593,12 +773,14 @@ pub async fn last_sale_networks(
     Ok(admitted)
 }
 
-pub(super) async fn write_rows(
-    c: &mut PgConnection,
+/// The staged receipt list and the inserting transaction use the same
+/// catalogue, deployment filters and range.
+fn execution_query(
     net: ChainNet,
     from: i64,
     to: i64,
-) -> anyhow::Result<()> {
+    sql: &'static str,
+) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
     let registry_assets: &[&str] = match net {
         ChainNet::Ethereum => &[
             crate::land_authz::LAND_REGISTRY_MAINNET,
@@ -607,9 +789,21 @@ pub(super) async fn write_rows(
         ],
         ChainNet::Matic => &[],
     };
-    venue_query(net, from, to, include_str!("executions.sql"))
+    venue_query(net, from, to, sql)
         .bind(sales_index::STORE_MATIC)
         .bind(registry_assets)
+}
+
+pub(super) async fn write_rows(
+    c: &mut PgConnection,
+    net: ChainNet,
+    from: i64,
+    to: i64,
+) -> anyhow::Result<()> {
+    execution_query(net, from, to, concat!(
+        "INSERT INTO shop.sale_execution (network, block_number, log_index, tx_hash, venue, kind, block_time) ",
+        include_str!("executions.sql")
+    ))
         .execute(&mut *c)
         .await?;
     venue_query(
@@ -739,10 +933,58 @@ pub(super) async fn rollups(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = super::market_tests::job_ctx(&jobs).await;
+    scheduled_pass(pool, rpc, net, &ctx).await
+}
+
+#[cfg(test)]
+pub(super) async fn pass_without_retry_budget(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+) -> anyhow::Result<()> {
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = super::market_tests::job_ctx(&jobs).await;
+    run_pass(pool, rpc, net, &ctx, std::time::Duration::ZERO).await
+}
+
+pub(super) async fn scheduled_pass(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+    ctx: &crate::jobs::JobContext,
+) -> anyhow::Result<()> {
+    run_pass(pool, rpc, net, ctx, FoldReads::RETRY_BUDGET).await
+}
+
+struct PreparedFold {
+    start: Inputs,
+    previous: Option<Marker>,
+    pending: Vec<InputChange>,
+    initial: i64,
+    prefix: Result<i64, Refusal>,
+    same_history: bool,
+    appended: bool,
+    from: i64,
+    to: i64,
+    hash: String,
+    creators: creators::Prepared,
+    receipts: settlements::Prepared,
+    observation: HeadObservation,
+}
+
+async fn prepare(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+    retry_budget: std::time::Duration,
+) -> anyhow::Result<Option<PreparedFold>> {
     let mut c = pool.acquire().await?;
-    let Some(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
-        return Ok(());
+    let Ok(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
+        return Ok(None);
     };
     let previous = marker(&mut c, net).await?;
     let pending = changes(&mut c, net).await?;
@@ -768,14 +1010,14 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
                 .iter()
                 .copied()
                 .chain(start.cursor_headers())
-                .any(|(h, hash)| h == height && hash != expected)
+                .any(|(h, hash)| h == height && !hash.eq_ignore_ascii_case(expected))
             {
                 prefix = Err("boundary_hash_mismatch");
                 break;
             }
             match rpc.block_header(casts::to_u64(height)?).await {
                 Ok(header) => {
-                    if expected != header.hash {
+                    if !expected.eq_ignore_ascii_case(&header.hash) {
                         prefix = Err("boundary_hash_mismatch");
                         break;
                     }
@@ -798,6 +1040,12 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         }
     }
     let same_history = prefix.is_ok() && previous.as_ref().is_some_and(|m| start.covers(m));
+    // Only late collections above the marker changed: this pass appends their
+    // sales and replaces nothing it published.
+    let appended = !same_history
+        && previous
+            .as_ref()
+            .is_some_and(|m| prefix == Ok(m.block_number) && start.covers_through(m));
     let from = prefix.unwrap_or(initial).max(initial);
     let preserved_marker = previous
         .as_ref()
@@ -824,12 +1072,16 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         .chain(preserved_marker.iter().map(|m| m.block_number))
         .map(casts::to_u64)
         .collect::<Result<_, _>>()?;
-    let (blocks, _) = rpc
-        .block_headers(&headers.into_iter().collect::<Vec<_>>())
+    let (mut blocks, _) = rpc
+        .block_headers(&headers.iter().copied().collect::<Vec<_>>())
         .await?;
+    // Never let a spurious batch result stand in for a later header read.
+    blocks.retain(|height, _| headers.contains(height));
     for (height, expected) in start.cursor_headers() {
         ensure!(
-            blocks[&casts::to_u64(height)?].hash == expected,
+            blocks[&casts::to_u64(height)?]
+                .hash
+                .eq_ignore_ascii_case(expected),
             "sales input is on a different branch"
         );
     }
@@ -838,20 +1090,112 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         // batch observes another fork at a shared height, retry the pass.
         for (height, expected) in &anchors {
             if let Some(block) = blocks.get(&casts::to_u64(*height)?) {
-                ensure!(block.hash == *expected, "sales witness changed during fold");
+                ensure!(
+                    block.hash.eq_ignore_ascii_case(expected),
+                    "sales witness changed during fold"
+                );
             }
         }
     }
     if let Some(m) = preserved_marker {
         ensure!(
-            blocks[&casts::to_u64(m.block_number)?].hash == m.block_hash,
+            blocks[&casts::to_u64(m.block_number)?]
+                .hash
+                .eq_ignore_ascii_case(&m.block_hash),
             "sales prefix changed branch"
         );
     }
-    let hash = &blocks[&to_block].hash;
+    let hash = blocks[&to_block].hash.clone();
+    let mut reads = FoldReads {
+        rpc,
+        headers: blocks,
+        retry_until: std::time::Instant::now() + retry_budget,
+    };
+    let creators = creators::prepare(pool, &mut reads, net, from, to).await?;
+    let receipts = settlements::prepare(pool, &reads, net, from, to).await?;
+    // The end witness follows every receipt, header and creator read above.
+    // Sample the head only after verifying the witness. While the witness
+    // is in flight this prefix may leave the publishable range.
+    let point = rpc.block_header(to_block).await?;
+    ensure!(
+        point.hash.eq_ignore_ascii_case(&hash),
+        "sales prefix changed during fold"
+    );
+    let observation = HeadObservation::read(rpc).await?;
+    Ok(Some(PreparedFold {
+        start,
+        previous,
+        pending,
+        initial,
+        prefix,
+        same_history,
+        appended,
+        from,
+        to,
+        hash,
+        creators,
+        receipts,
+        observation,
+    }))
+}
+
+async fn run_pass(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+    ctx: &crate::jobs::JobContext,
+    retry_budget: std::time::Duration,
+) -> anyhow::Result<()> {
     let mana = listings::mana_token(net.chain_id()).context("missing MANA deployment")?;
-    let mut tx = pool.begin().await?;
-    sqlx::query(FOLD_IDLE_TIMEOUT).execute(&mut *tx).await?;
+    let deadline = tokio::time::Instant::now() + PASS_TIMEOUT;
+    let stage = async {
+        let Some(plan) = prepare(pool, rpc, net, retry_budget).await? else {
+            return Ok(None);
+        };
+        Ok::<_, anyhow::Error>(Some((plan, pool.acquire().await?)))
+    };
+    let Some((plan, mut connection)) = ctx
+        .interruptible(tokio::time::timeout_at(deadline, stage))
+        .await?
+        .context("sales accounting evidence timed out")??
+    else {
+        return Ok(());
+    };
+    let PreparedFold {
+        start,
+        previous,
+        pending,
+        initial,
+        prefix,
+        same_history,
+        appended,
+        from,
+        to,
+        hash,
+        creators,
+        receipts,
+        observation,
+    } = plan;
+    let head = observation.height;
+    let to_block = casts::to_u64(to)?;
+    let check = || -> anyhow::Result<()> {
+        if ctx.is_cancelled() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "sales accounting pass timed out"
+        );
+        Ok(())
+    };
+    check()?;
+    let mut tx = sqlx::Connection::begin(&mut *connection).await?;
+    let mut timer = FoldTimer {
+        started: std::time::Instant::now(),
+        network: net.db_name(),
+        committed: false,
+    };
+    check()?;
     let mut days: Vec<i64> = Vec::new();
     // The block through which `shop.nft_last_sale` holds the ledger. A table
     // without a publication kept for its generation (none yet, its coverage
@@ -882,9 +1226,10 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         repair_ids(&mut tx, net, from).await?;
     }
     write_rows(&mut tx, net, from, to).await?;
-    let (creator_days, corrected_creators) = creators::write(&mut tx, rpc, net, from, to).await?;
+    let (creator_days, corrected_creators) =
+        creators::write(&mut tx, creators, net, from, to).await?;
     let (payment_days, corrected_payments, mut receipt_asset_changes) =
-        settlements::write(&mut tx, rpc, net, from, to, mana).await?;
+        settlements::write(&mut tx, receipts, net, from, to, mana).await?;
     days.extend(creator_days);
     days.extend(payment_days);
     let upgrading_rollups = previous
@@ -991,28 +1336,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         mana,
     )
     .await?;
-    // The end witness follows every receipt, header and creator read above.
-    // Sample the head only after verifying the witness. While the witness
-    // is in flight this prefix may leave the publishable range.
-    let point = rpc.block_header(to_block).await?;
-    ensure!(point.hash == *hash, "sales prefix changed during fold");
-    let head = rpc.head_block().await?;
-    let previously_published = previous
-        .as_ref()
-        .filter(|_| same_history)
-        .and_then(|m| m.published_at);
-    let published_at = if (to == start.common || previously_published.is_some())
-        && head >= to_block
-        && chain_walk::within_publish_lag(net, head, to_block)
-    {
-        Some(Utc::now().naive_utc())
-    } else if to < start.common && head >= to_block {
-        // This prefix extends the same verified history. Retain its original
-        // freshness deadline until a near-head measurement earns a new one.
-        previously_published
-    } else {
-        None
-    };
+    check()?;
     // Take the same cursor locks used by the owners before visibility.
     // A rewind or a repair committed during the fold changes this comparison.
     sqlx::query("SELECT indexer FROM shop.chain_cursor WHERE network=$1 AND indexer IN ('nft','sales','trade_events','collections') ORDER BY indexer FOR UPDATE")
@@ -1023,6 +1347,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     );
     let end = inputs(&mut tx, net, Utc::now(), Some(start.common), Reader::Pass)
         .await?
+        .ok()
         .context("sales inputs withdrawn during fold")?;
     ensure!(
         start.epochs() == end.epochs()
@@ -1082,9 +1407,25 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
              ON CONFLICT(network,contract_address) DO UPDATE SET backfill_from_block=excluded.backfill_from_block
              WHERE s.backfill_from_block<>excluded.backfill_from_block").bind(net.db_name()).execute(&mut *tx).await?;
     }
+    let previously_published = previous
+        .as_ref()
+        .filter(|_| same_history || appended)
+        .and_then(|m| m.published_at);
+    let renew = (to == start.common || previously_published.is_some())
+        && head >= to_block
+        && observation.fresh(net, to_block);
+    let published_at = if renew {
+        Some(observation.at)
+    } else if to < start.common && head >= to_block {
+        // This prefix extends the same verified history. Retain its original
+        // freshness deadline until a near-head measurement earns a new one.
+        previously_published
+    } else {
+        None
+    };
     // Cached reads may lag an append by their TTL. Changes within that
     // prefix and a newly restored publication invalidate those results.
-    let replace_generation = !same_history
+    let replace_generation = (!same_history && !appended)
         || upgrading_prices
         || upgrading_sellers
         || corrected_creators
@@ -1126,7 +1467,15 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         }
     }
     super::creator_rail::publish(&mut tx, net, super::creator_rail::Writer::Sales).await?;
+    ctx.check_fence(&mut tx).await?;
+    check()?;
+    ensure!(
+        !renew || observation.fresh(net, to_block),
+        "sales publication exceeded its head lag budget"
+    );
     tx.commit().await?;
+    timer.committed = true;
+    drop(timer);
     let reason = prefix.err().or_else(|| {
         (from == initial && previous.as_ref().is_some_and(|m| m.block_number > initial))
             .then_some("no_surviving_prefix")

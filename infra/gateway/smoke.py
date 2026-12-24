@@ -21,6 +21,10 @@ from urllib.parse import parse_qs, urlsplit
 
 
 class Upstream(BaseHTTPRequestHandler):
+    # Both connector ports share the first attempt for each unique probe.
+    attempts = {}
+    attempts_lock = threading.Lock()
+
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *_):
@@ -29,6 +33,27 @@ class Upstream(BaseHTTPRequestHandler):
     def do_GET(self):
         # Model replica-local Engine.IO sessions across separate HTTP connections.
         target = urlsplit(self.path)
+        if self.server.product == "sites" and target.path == "/blog/preview/":
+            self.send_error(503)
+            return
+        if self.server.product == "sites" and target.path == "/blog/preview":
+            self.send_response(200 if target.query == "token=fixture" else 400)
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.server.product == "sites" and target.path == "/blog/unsafe-policy":
+            self.send_response(200)
+            self.send_header("Referrer-Policy", "unsafe-url")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.server.product == "connector":
+            with self.attempts_lock:
+                first = self.attempts.setdefault(self.path, self.server.server_port)
+            if first == self.server.server_port:
+                self.send_error(404 if target.query == "missing" else 503)
+                return
         if target.path in ("/missing-document", "/v1/missing-document", "/content/missing-document",
                            "/missing-resource", "/errors/404.html"):
             product = self.server.product
@@ -89,7 +114,7 @@ class Upstream(BaseHTTPRequestHandler):
             self.send_header("ETag", '"gateway-fixture"')
             self.send_header("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges, Content-Length")
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "public,max-age=31536000,s-maxage=31536000,immutable")
+            self.send_header("X-Storage-Cache-Control", "public,max-age=31536000,s-maxage=31536000,immutable")
             self.send_header("Content-Security-Policy", "sandbox")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", "0")
@@ -107,7 +132,7 @@ class Upstream(BaseHTTPRequestHandler):
 
 
 def serve():
-    for port, product in [(8081, "apis"), (8082, "sites")]:
+    for port, product in [(8081, "apis"), (8082, "sites"), (8083, "connector"), (8084, "connector")]:
         server = ThreadingHTTPServer(("0.0.0.0", port), Upstream)
         server.product = product
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -140,7 +165,9 @@ def websocket(host, path, vhost="example.test"):
                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
         received = b""
         while b"\r\n\r\n" not in received:
-            received += conn.recv(4096)
+            chunk = conn.recv(4096)
+            assert chunk, received
+            received += chunk
         assert b" 101 " in received and b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" in received, received
         message, mask = b"gateway-echo", b"test"
         conn.sendall(bytes([0x81, 0x80 | len(message)]) + mask
@@ -150,6 +177,14 @@ def websocket(host, path, vhost="example.test"):
         assert stream.read(len(message)) == message
     replica = re.search(rb"(?im)^x-fixture-replica:\s*(\S+)", received)
     return replica.group(1).decode() if replica else None
+
+
+def check_connector_retry(host):
+    # Either peer can be first. Only the other port accepts a second attempt.
+    for path in ("/ws", "/archipelago-ea-ws-connector/ws", "/archipelago-ea-stats/ws"):
+        assert websocket(host, path + "?handoff") is not None
+        assert request(host, path + "?missing")[0] == 404
+        assert request(host, path + "?sent", method="POST", body=b"test")[0] == 503
 
 
 def check_socket_affinity(host):
@@ -298,9 +333,17 @@ def client(args):
     table = json.loads(Path(args.table).read_text())
     (public, admitted, untrusted, trusted, accel, storage_trusted, late, rate_public, rate_trusted,
      rate_untrusted, rate_admitted, scene_storage, rate_scene_storage, rate_scene_storage_total,
-     accel_direct) = args.targets
+     accel_direct, connector) = args.targets
     for host in args.targets:
         wait_ready(host)
+
+    for path, expected, policy in [("/blog", 200, "strict-origin-when-cross-origin"),
+                                   ("/blog/unsafe-policy", 200, "strict-origin-when-cross-origin"),
+                                   ("/blog/preview", 400, "no-referrer"),
+                                   ("/blog/preview?token=fixture", 200, "no-referrer"),
+                                   ("/blog/preview/?token=fixture", 503, "no-referrer")]:
+        status, _, headers = request(public, path, include_headers=True)
+        assert (status, headers.get("referrer-policy")) == (expected, [policy]), (path, status, headers)
 
     navigation = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
     status, body, headers = request(public, "/missing-document?from=sites", headers=navigation, include_headers=True)
@@ -351,6 +394,9 @@ def client(args):
                  "/places/place/?position=1,2", "/places/world/?name=sample.dcl.eth",
                  "/places/world?name=sample.dcl.eth", "/events/api/status",
                  "/events/assets/event-default.webp",
+                 "/notifications/assets/referral/referral-invited-user-accepted-icon.png",
+                 "/notifications/assets/streaming/streaming-notification.png",
+                 "/notifications/assets/email/hero-credits.png",
                  "/profile-images/alice", "/worlds-content-server/status", "/shop-api/v1/catalog"]:
         hit(path, "apis")
     for alias in table["aliases"]:
@@ -464,6 +510,7 @@ def client(args):
     assert request(public, "/", vhost="attacker.invalid")[0] == 404
     assert request(public, "/", vhost="admin.extra.example.test")[0] == 404
     check_socket_affinity(public)
+    check_connector_retry(connector)
     for path in ["/ws", "/social-rpc", "/rpc/mainnet"]:
         websocket(public, path)
     for protected_gateway in (accel, accel_direct):
@@ -634,6 +681,8 @@ def smoke(args):
                 ("rate-scene-storage", {"GATEWAY_MODE": "scene-storage"}),
                 ("rate-scene-storage-total", {"GATEWAY_MODE": "scene-storage"}),
                 ("accel-direct", {"GATEWAY_CONTENT_DIR": "/shared/content"}),
+                ("connector", {"GATEWAY_PRIMARY_UPSTREAMS": fixture + ":8081",
+                               "GATEWAY_CONNECTOR_UPSTREAMS": f"{fixture}:8083,{fixture}:8084"}),
             ]
             targets = []
             for name, extra in cases:
@@ -677,7 +726,7 @@ if __name__ == "__main__":
     parser.add_argument("--client", action="store_true")
     parser.add_argument("--unresolved")
     parser.add_argument("--table")
-    parser.add_argument("--targets", nargs=15)
+    parser.add_argument("--targets", nargs=16)
     parser.add_argument("--rate-fixture")
     parser.add_argument("--shrink", choices=("rates", "total"), default="rates")
     parser.add_argument("--image", default="foundation-gateway:nix")
@@ -693,6 +742,9 @@ if __name__ == "__main__":
     elif args.unresolved:
         wait_ready(args.unresolved)
         assert request(args.unresolved, "/about")[0] == 502
+        # Nginx makes this error itself: no upstream supplies the policy.
+        status, _, headers = request(args.unresolved, "/blog/preview?token=fixture", include_headers=True)
+        assert (status, headers.get("referrer-policy")) == (502, ["no-referrer"]), (status, headers)
     else:
         if not args.revision or not args.arch:
             parser.error("--revision and --arch are required")

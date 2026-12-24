@@ -40,19 +40,41 @@ pub(super) fn write_switches(config: &Config) -> shared::writes::Switches {
 /// at start, so the credits configuration and its key files belong to `serve`'s environment only.
 pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits::Settings> {
     let non_empty = Config::non_empty;
+    if config.shop.shop_slack_mode == "live" {
+        anyhow::ensure!(
+            config.node.eth_network.eq_ignore_ascii_case("mainnet")
+                && config.economy.collections_chain_id == 137
+                && config.economy.names_chain_id == 1,
+            "live Shop alerts require mainnet"
+        );
+    }
     shop::credits::Settings::parse(shop::credits::RawSettings {
         goal_flags_source: shop::credits::goals::flags::Source {
-            url: config.shop.credits_feature_flags_url.clone(),
-            origin: config.shop.credits_server_url.clone(),
+            enabled: !config.shop.credits_feature_flags_url.trim().is_empty(),
             refresh: Duration::from_secs(config.shop.credits_feature_flags_refresh_secs),
         },
         writes_enabled: config.ops.ops_writes_enabled,
         admin_token: non_empty(&config.shop.catalyrst_credits_admin_token),
+        wallet_flags_api_only: config.shop.credits_wallet_flags_api_only,
         read_admin_addresses: config.shop.credits_read_admin_addresses.clone(),
         write_admin_addresses: config.shop.credits_write_admin_addresses.clone(),
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,
         captcha_secret: non_empty(&config.shop.credits_captcha_secret),
         captcha_verify_url: config.shop.credits_captcha_verify_url.clone(),
+        activity: shop::credits::activity::Settings::load(
+            &config.shop.shop_slack_mode,
+            config.shop.shop_slack_activated_at,
+            config.shop.shop_slack_window_secs,
+            non_empty(&config.shop.shop_slack_sites_origin),
+            non_empty(&config.shop.shop_slack_activity_channel_id),
+            non_empty(&config.shop.shop_slack_ops_channel_id),
+            config.shop.shop_slack_bot_token.as_deref(),
+            [
+                non_empty(&config.content.eth_rpc_url),
+                non_empty(&config.economy.rpc_endpoint_polygon),
+            ],
+            non_empty(&config.shop.credits_manager_contract),
+        )?,
         alerts_slack_webhook: non_empty(&config.shop.credits_alerts_slack_webhook),
         stripe_secret_key: non_empty(&config.shop.stripe_secret_key),
         stripe_webhook_secret: non_empty(&config.shop.stripe_webhook_secret),
@@ -92,11 +114,6 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         usage_chain_id: i64::try_from(config.economy.collections_chain_id)
             .context("the collections chain ID is out of range")?,
         usage_start_block: config.shop.credits_usage_start_block,
-        topup_start_block: config.shop.credits_topup_start_block,
-        topups_enabled: Config::non_empty(&config.economy.catalyrst_economy_admin_token).is_some()
-            && config.economy.meta_tx_broadcast_enabled
-            && Config::non_empty(&config.economy.relayer_private_key).is_some(),
-        topup_min_confirmations: config.shop.credits_topup_min_confirmations,
         usage_interval_secs: config.shop.credits_usage_index_interval_secs,
         usage_requests_per_pass: config.shop.credits_usage_index_requests_per_pass,
         usage_replay_from_block: config.shop.credits_usage_replay_from_block,
@@ -107,12 +124,30 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
         credits_external_call_signer_key: non_empty(&config.shop.credits_external_call_signer_key),
+        name_route_recovery: non_empty(&config.shop.credits_name_route_recovery),
+        name_route_across_api_url: config.shop.credits_name_route_across_api_url.clone(),
+        name_route_across_integrator_id: config
+            .shop
+            .credits_name_route_across_integrator_id
+            .clone(),
+        name_route_max_overhead_mana: config.shop.credits_name_route_max_overhead_mana,
+        name_route_rate_tolerance_bps: config.shop.credits_name_route_rate_tolerance_bps,
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
+        trial_all_buyers: config.shop.credits_trial_all_buyers,
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.social.notifications_cdn_url.clone(),
+        iap: shop::credits::iap::RawSettings {
+            bundle_id: non_empty(&config.shop.apple_bundle_id),
+            app_apple_id: config.shop.apple_app_apple_id,
+            environment: non_empty(&config.shop.apple_environment),
+            root_certs_dir: non_empty(&config.shop.apple_root_certs_dir),
+            catalog: non_empty(&config.shop.iap_product_catalog_usd),
+            wallet_total_limit_cents: config.shop.iap_wallet_total_limit_cents,
+            wallet_daily_limit_cents: config.shop.iap_wallet_daily_limit_cents,
+            daily_limit_cents: config.shop.iap_daily_limit_cents,
+        },
     })
-    .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
+    .context("CREDITS_* / STRIPE_* / CHECKOUT_* / APPLE_* / IAP_* configuration")
 }
 
 pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeeper::Settings> {
@@ -142,15 +177,20 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         voice_expired_batch_size: config.social.voice_chat_expired_batch_size,
         report_evidence_daily_mib: config.social.report_evidence_daily_mib,
         cast2_url: config.social.cast2_url.clone(),
+        cast_relay_bin: non_empty(&config.social.cast_relay_bin),
+        cast_max_relays: config.social.cast_max_relays as usize,
         commit_hash: config.node.commit_hash.clone(),
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
+        public_url: non_empty(&config.node.public_url),
+        gateway_domain: non_empty(&config.node.gateway_domain),
+        gateway_host_aliases: non_empty(&config.node.gateway_host_aliases),
     })
-    .context("LIVEKIT_* / COMMS_* configuration")?;
+    .context("LIVEKIT_* / COMMS_* / GATEWAY_* configuration")?;
     // A process that can hold the Comms cleanup leases without LiveKit would
     // delete expired voice rows and skip their rooms, and hold the ban-removal
     // lease while removing nobody.
-    let standby = if config.node.fleet_jobs_standby {
+    let standby = if config.node.fleet.jobs_standby {
         Some("FLEET_JOBS_STANDBY")
     } else if config.node.comms_cleanup_standby {
         Some("COMMS_CLEANUP_STANDBY")
@@ -222,7 +262,7 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
         },
         min_login_days: config.social.referral_min_login_days,
         profile_url: config.social.referral_profile_url.clone(),
-        cdn_url: config.social.notifications_cdn_url.clone(),
+        cdn_url: config.stored_notification_icon_base().into(),
         reward_server_url: config.social.referral_reward_server_url.clone(),
         reward_keys: [
             (
@@ -294,6 +334,9 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
             &config.imposters.bvimposters_store_root,
         ));
     }
+    paths.extend(storage.storage_content_read_views.iter().cloned());
+    paths.extend(storage.storage_item_files_read_views.iter().cloned());
+    paths.extend(storage.storage_report_evidence_read_views.iter().cloned());
     paths.extend(
         [
             storage.storage_content_dir.clone(),
@@ -322,6 +365,18 @@ mod tests {
     use crate::config::Config;
 
     #[test]
+    fn notification_writers_keep_local_icons_relative() {
+        use crate::shared::notifications::DEFAULT_CDN_URL;
+
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", "https://node.example.org"),
+        ])
+        .unwrap();
+        assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
+    }
+
+    #[test]
     fn strict_generators_protect_independent_storage_bindings() {
         let config = Config::parse_env_for_tests([
             ("DATABASE_URL", "postgres:///catalyst"),
@@ -329,6 +384,12 @@ mod tests {
             ("STORAGE_CONTENT_DIR", "/mnt/content"),
             ("STORAGE_ITEM_FILES_DIR", "/mnt/items"),
             ("STORAGE_REPORT_EVIDENCE_DIR", "/mnt/evidence"),
+            (
+                "STORAGE_CONTENT_READ_VIEWS",
+                "/peer/content,/gateway/content",
+            ),
+            ("STORAGE_ITEM_FILES_READ_VIEWS", "/peer/items"),
+            ("STORAGE_REPORT_EVIDENCE_READ_VIEWS", "/peer/evidence"),
             ("STORAGE_SCRATCH_DIR", "/mnt/uploads"),
             ("UPLOAD_SPOOL_FOLDER", "/mnt/spool"),
         ])
@@ -338,6 +399,10 @@ mod tests {
             "/mnt/content",
             "/mnt/items",
             "/mnt/evidence",
+            "/peer/content",
+            "/gateway/content",
+            "/peer/items",
+            "/peer/evidence",
             "/mnt/uploads",
             "/mnt/spool",
         ] {
@@ -484,6 +549,49 @@ mod tests {
                 (Ok(_), None) => {}
                 (result, expected) => panic!("{:?}, expected {expected:?}", result.map(|_| ())),
             }
+        }
+    }
+
+    #[test]
+    fn connector_candidacy_is_independent_of_fleet_work() {
+        for (fleet, candidate, leased, valid) in [
+            ("true", "false", "false", true),
+            ("false", "true", "false", false),
+            ("false", "true", "true", true),
+            ("true", "false", "true", false),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", fleet),
+                ("CONNECTOR_ENABLED", candidate),
+                ("CONNECTOR_ROLE_LEASED", leased),
+                ("JOB_LEASES_ENABLED", "true"),
+                ("NATS_URL", "nats://localhost"),
+            ])
+            .unwrap();
+            assert_eq!(config.node.connector_primary(), candidate == "true");
+            assert_eq!(config.node.runs_fleet_jobs(), fleet == "true");
+            assert_eq!(config.validate_serve_messaging().is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn the_default_connector_requires_job_leases_even_in_standalone_mode() {
+        for (broker, standalone) in [("nats://localhost", "false"), ("", "true")] {
+            let mut config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("NATS_URL", broker),
+                ("SERVE_STANDALONE", standalone),
+            ])
+            .unwrap();
+            assert!(config.node.connector_primary());
+            assert!(!config.node.connector_role_leased);
+            config.validate_serve_messaging().unwrap();
+            config.node.job_leases_enabled = false;
+            let error = config.validate_serve_messaging().unwrap_err();
+            assert!(error.to_string().contains("JOB_LEASES_ENABLED"));
+            config.node.connector_enabled = Some(false);
+            config.validate_serve_messaging().unwrap();
         }
     }
 

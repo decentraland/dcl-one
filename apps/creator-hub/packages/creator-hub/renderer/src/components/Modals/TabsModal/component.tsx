@@ -64,13 +64,11 @@ function TabsModal<T>({
             </Text>
           </div>
           <IconButton
+            className="TabsModalClose"
             aria-label={t('modal.close')}
             onClick={onClose}
           >
-            <CloseRoundedIcon
-              fontSize="medium"
-              style={{ color: 'var(--white)' }}
-            />
+            <CloseRoundedIcon />
           </IconButton>
         </div>
         <div

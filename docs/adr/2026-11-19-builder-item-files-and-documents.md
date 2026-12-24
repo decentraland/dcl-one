@@ -2,6 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-11-19
+- Amended by: [Preview read grants](2026-12-08-builder-preview-read-grants.md) (a grant reads a collection's files for its signer without a signature),
+  [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
+  and [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
 
 ## Context
 
@@ -129,8 +132,9 @@ The builder answers items as `github.com/decentraland/builder-server` at
   `named_by`, the wallet whose save wrote that name. A save keeps the writer
   of a file and hash it re-sends, and of a hash the item already named
   under another file name; only a hash the item didn't name takes the
-  saving signer. A name counts only while its writer holds an upload record
-  for its hash. An item's `video` is a name too: `builder.items.video_named_by`
+  saving signer. An upload to the item passes a name whose wallet holds no
+  record for the hash to the uploader. A name counts only while its wallet
+  holds an upload record for its hash. An item's `video` is a name too: `builder.items.video_named_by`
   keeps the wallet whose save wrote it (kept while the value is, else the
   writer of the item's own entry for that hash, else the saving signer), so a
   published smart wearable's kept video stays readable after a re-save
@@ -175,11 +179,14 @@ The builder answers items as `github.com/decentraland/builder-server` at
   to a bucket. A request without a
   signature reads a file only while a published item names it in a name
   that counts. A standard item is published once its collection is; a
-  third-party item once it has an item curation. A signed request also reads a
-  file its signer holds an upload record for, and a file that an item the
-  signer owns, or a third-party item whose collection the signer manages,
-  names in a name that counts. On-chain roles, the committee and other
-  wallets read what an unsigned request reads.
+  third-party item once it has an item curation. A file its creator hasn't
+  sent to review stays private, and a file of an active wearable or emote is
+  public, as on the content server. A signed request
+  also reads a file its signer holds an upload record for, and a file that an
+  item of a collection the signer has a role on, or a loose item it owns,
+  names in a name that counts. The committee, minters and other
+  wallets read what an unsigned request reads. A preview grant reads, at its own route, the files of one
+  collection by its signer's role on it ([preview read grants](2026-12-08-builder-preview-read-grants.md)).
   `access::read_file` (`services/catalyst/builder/src/access.rs`) decides;
   the table `tests/item_files.rs` holds it.
 - **A public list of names opens nothing more.** `GET
@@ -219,13 +226,14 @@ The builder answers items as `github.com/decentraland/builder-server` at
   named it stays where it was cached. A record that no item names, such as an imported record whose
   item is gone or a blob of a retired scene project, stays readable by its
   uploader alone.
-- The decision reads no committee and no fresh chain fact. The chain copy
+- The decision reads no committee, and a fresh chain fact only for a creator
+  or manager of a file that isn't public. The chain copy
   never removes a collection, so a stale copy, or one without a complete
   pass, can only leave a collection the node holds no record of unpublished
   a while longer.
 - A client that shows a draft's file signs that request, so a browser
   fetches the bytes with the signature headers and shows them through an
-  object URL.
+  object URL, or presents a preview grant.
 - A database the release hasn't run on keeps `jsonb` documents and one
   upload record per hash until the release
   `schemas/releases/builder-item-documents-and-uploaders.sql` runs

@@ -179,6 +179,103 @@ class WorldsMigrationCases:
         self.assertEqual(self.sql(db, "SELECT address FROM worlds.world_permissions WHERE world_name = 'kept.dcl.eth';")
                          .strip(), x)
 
+    def test_world_replay_keeps_a_newer_spawn_only_edit_until_upstream_changes_again(self):
+        db = self.world_fixture('worlds_spawn_replay')
+        load = self.world_stage() + self.migration_sql('worlds-content-server', 'world', 'load')
+        self.sql(db, """INSERT INTO public.worlds (name, spawn_coordinates, settings_version, created_at, updated_at)
+            VALUES ('entrance.dcl.eth', '1,0', 7, '2026-01-01', '2026-01-02'),
+                   ('bare.dcl.eth', '2,0', 0, '2026-01-01', '2026-01-02');
+            INSERT INTO worlds.worlds (name, updated_at) VALUES ('bare.dcl.eth', '2026-01-03');""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, 'SELECT spawn_coordinates FROM worlds.worlds ORDER BY name;').splitlines(),
+                         ['2,0', '1,0'])
+
+        # A signed spawn-only write advances updated_at without bumping settings_version.
+        self.sql(db, """UPDATE worlds.worlds SET spawn_coordinates = '3,0', updated_at = '2026-01-03'
+            WHERE name = 'entrance.dcl.eth';""")
+        read = """SELECT spawn_coordinates, settings_version, updated_at::date FROM worlds.worlds
+                  WHERE name = 'entrance.dcl.eth';"""
+        for _ in range(2):
+            self.sql(db, load)
+            self.assertEqual(self.sql(db, read).strip(), '3,0\t7\t2026-01-03')
+
+        # Other upstream fields can change after the local edit without changing the source spawn.
+        wallet = '0x' + 'a' * 40
+        self.sql(db, f"""UPDATE public.worlds SET title = 'Retitled', settings_version = 8, updated_at = '2026-01-04',
+            access = '{{"type":"allow-list","wallets":["{wallet}"]}}' WHERE name = 'entrance.dcl.eth';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, """SELECT spawn_coordinates, title, access_type FROM worlds.worlds
+            WHERE name = 'entrance.dcl.eth';""").strip(), '3,0\tRetitled\tallow-list')
+        self.assertEqual(self.sql(db, "SELECT address FROM worlds.world_permissions WHERE permission = 'access';")
+                         .strip(), wallet)
+
+        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-05'
+            WHERE name = 'entrance.dcl.eth';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '4,0\t8\t2026-01-05')
+
+    def test_world_replay_imports_an_upstream_spawn_after_an_unrelated_local_write(self):
+        db = self.world_fixture('worlds_spawn_publish')
+        load = self.world_stage() + self.migration_sql('worlds-content-server', 'world', 'load')
+        self.sql(db, """INSERT INTO public.worlds (name, spawn_coordinates, settings_version, created_at, updated_at)
+            VALUES ('published.dcl.eth', '1,0', 0, '2026-01-01', '2026-01-02');
+            INSERT INTO worlds.worlds (name, spawn_coordinates, updated_at)
+            VALUES ('published.dcl.eth', '0,0', '2026-01-03');""")
+        read = 'SELECT spawn_coordinates FROM worlds.worlds;'
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '1,0')
+
+        # Republishing a scene advances updated_at but keeps the existing spawn and version.
+        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-04';
+            UPDATE worlds.worlds SET updated_at = '2026-01-05';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '4,0')
+
+        # Both sides changed the spawn, with the local edit later.
+        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '5,0', updated_at = '2026-01-06';
+            UPDATE worlds.worlds SET spawn_coordinates = '6,0', updated_at = '2026-01-07';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '6,0')
+
+        # An unrelated upstream write must not replay the spawn that lost.
+        self.sql(db, "UPDATE public.worlds SET updated_at = '2026-01-08';")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '6,0')
+        self.assertEqual(self.sql(db, 'SELECT spawn_coordinates FROM dcl_migration.world_spawn_loaded;')
+                         .strip(), '5,0')
+
+        # Returning to the earlier entrance is a new edit against the latest source value.
+        self.sql(db, "UPDATE worlds.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-09';")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '4,0')
+
+        # Recreating the target World should not inherit its predecessor's edit.
+        self.sql(db, """DELETE FROM worlds.worlds;
+            INSERT INTO worlds.worlds (name, spawn_coordinates, created_at, updated_at)
+            VALUES ('published.dcl.eth', '0,0', '2026-01-10', '2026-01-10');""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '5,0')
+
+    def test_skipped_worlds_remember_a_conflict_only_if_the_local_spawn_changed(self):
+        db = self.world_fixture('worlds_skipped_spawn')
+        load = self.world_stage() + self.migration_sql('worlds-content-server', 'world', 'load')
+        self.sql(db, """INSERT INTO public.worlds (name, spawn_coordinates, settings_version, created_at, updated_at)
+            VALUES ('edited.dcl.eth', '1,0', 7, '2026-01-01', '2026-01-02'),
+                   ('untouched.dcl.eth', '1,0', 7, '2026-01-01', '2026-01-02');""")
+        self.sql(db, load)
+        self.sql(db, """UPDATE public.worlds SET title = 'upstream', spawn_coordinates = '5,0',
+                settings_version = 8, updated_at = '2026-01-04';
+            UPDATE worlds.worlds SET title = 'local', settings_version = 9, updated_at = '2026-01-10';
+            UPDATE worlds.worlds SET spawn_coordinates = '3,0' WHERE name = 'edited.dcl.eth';""")
+        read = 'SELECT title, spawn_coordinates FROM worlds.worlds ORDER BY name;'
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).splitlines(), ['local\t3,0', 'local\t1,0'])
+
+        # The title catches up. Only the entrance that never changed locally takes the deferred spawn.
+        self.sql(db, """UPDATE public.worlds SET title = 'later', settings_version = 9, updated_at = '2026-01-12';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).splitlines(), ['later\t3,0', 'later\t5,0'])
+
     def test_world_import_access_changes_advance_host_revision_only_for_access(self):
         db = self.world_fixture('worlds_host_access_revision')
         load = self.migration_sql('worlds-content-server', 'world', 'load')
@@ -241,7 +338,9 @@ class WorldsMigrationCases:
             FROM explore.event_profile_settings WHERE "user"='wallet';''').strip(), 't\t2026-02-01 00:00:00')
 
     def test_event_browser_subscriptions_preserve_keys_and_first_import_time(self):
+        from tooling.tests import migration_harness as harness
         db = self.catalyst_db('worlds_fix_subscriptions')
+        self.sql(db, harness.migrate.CHECKPOINT_DDL)
         self.sql(db, '''CREATE TABLE public.profile_subscriptions (endpoint text PRIMARY KEY,
             "user" text NOT NULL, p256dh text NOT NULL, auth text NOT NULL);
             INSERT INTO public.profile_subscriptions VALUES ('https://push.example/device', 'Wallet', 'public-key', 'auth-secret');''')
@@ -255,6 +354,59 @@ class WorldsMigrationCases:
         self.sql(db, "UPDATE public.profile_subscriptions SET p256dh='new-key';")
         self.sql(db, stage + load)
         self.assertEqual(self.sql(db, 'SELECT count(*), min(p256dh) FROM explore.event_profile_subscriptions;').strip(), '1\tnew-key')
+
+    def test_event_subscriptions_reconcile_only_unchanged_imports(self):
+        import os
+        from unittest.mock import patch
+        from tooling.tests import migration_harness as harness
+
+        src = self.fresh_db('event_browsers')
+        db = self.catalyst_db('event_browser_target')
+        self.sql(src, """
+            CREATE TABLE profile_subscriptions (endpoint text PRIMARY KEY, "user" text, p256dh text, auth text);
+            INSERT INTO profile_subscriptions
+              SELECT name, 'Wallet', 'key', 'secret'
+              FROM unnest(ARRAY['gone','kept','rotated','replaced','local','removed']) AS name;
+        """)
+        self.sql(db, """INSERT INTO explore.event_profile_subscriptions(endpoint,"user",p256dh,auth)
+                        VALUES ('local','wallet','key','secret');""")
+
+        def sync(*args, expected=0):
+            with patch.dict(os.environ, EVENTS_DATABASE_URL=self.url(src), TARGET_DATABASE_URL=self.url(db)):
+                code, out = self.migrate('run', 'events', '--step', 'profile_subscription',
+                                         '--batch-size', '1', '--since', 'last', *args,
+                                         sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, expected, out)
+
+        def rows():
+            return self.sql(db, """SELECT endpoint, "user", p256dh FROM explore.event_profile_subscriptions
+                                   ORDER BY endpoint;""").strip().splitlines()
+
+        sync()
+        self.assertEqual(self.count(db, 'dcl_migration.event_subscription_loaded'), 5)
+        self.sql(db, """
+            UPDATE explore.event_profile_subscriptions SET p256dh='local-key' WHERE endpoint='rotated';
+            UPDATE explore.event_profile_subscriptions SET "user"='other' WHERE endpoint='replaced';
+            DELETE FROM explore.event_profile_subscriptions WHERE endpoint='removed';
+        """)
+        self.sql(src, """DELETE FROM profile_subscriptions WHERE endpoint IN ('gone','local','replaced');
+                         UPDATE profile_subscriptions SET p256dh='new-key';""")
+        before = rows()
+        sync('--dry-run')
+        self.assertEqual(rows(), before)
+        for _ in range(2):
+            sync()
+            self.assertEqual(rows(), ['kept\twallet\tnew-key', 'local\twallet\tkey',
+                                      'replaced\tother\tkey', 'rotated\twallet\tlocal-key'])
+        self.sql(src, 'DELETE FROM profile_subscriptions;')
+        before = rows()
+        sync(expected=1)
+        self.assertEqual(rows(), before)
+        sync('--allow-empty', 'events/profile_subscription')
+        self.assertEqual(rows(), before[1:])
+        self.assertEqual(self.count(db, 'dcl_migration.event_subscription_loaded'), 0)
+        sync()
+        self.assertEqual(rows(), before[1:])
 
     def test_world_scene_final_imported_undeploy_retains_exact_removal_admin_keys(self):
         from tooling.tests import migration_harness as harness

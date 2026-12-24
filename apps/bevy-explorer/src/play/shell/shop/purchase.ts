@@ -49,7 +49,7 @@ import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags, readRemoteFlags, remoteFlag } from '@dcl/one-ui/apps/shop/remote-flags'
 import { parseEvmAddress } from '@shop/model/address'
 import { CHAIN, chainLabel, type ChainId } from '@shop/model/chain'
-import { friendlyError, isRejection } from '@shop/checkout/lib/errors'
+import { isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { requestChainSwitch } from '@shop/checkout/chain/wallet-network'
@@ -61,7 +61,7 @@ import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/feat
 import { shopStepLeave, type ShopPaymentMethod, type ShopPurchaseItem, type ShopPurchaseStep, type ShopPaymentProgress } from '@dcl/one-ui/apps/shop/ui'
 import { manaGuardedProvider, type ManaPurchaseIntent, type ManaSaleTerms } from './manaGuard'
 import { SEND_MS } from './manaPurchase'
-import { boundedReader, createManaEvidence, EVIDENCE_READ_MS, type ManaEvidence } from './manaEvidence'
+import { boundedReader, createManaEvidence, EVIDENCE_READ_MS, type ManaEvidence } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 import { checkoutSiteUrl } from '../../lib/baseDomain'
 import {
   parseBuyRequest,
@@ -94,7 +94,7 @@ import { withUtm } from '@explorer-core/lib/utm'
 import { trustedCreditsManager, type TrustedManager } from './config'
 import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitReceipt, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
-import { createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
+import { authorizeFailure, createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
 import { mayHoldMana, seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
 import type { ShellCommerceAnalytics } from '@explorer-core/features/shop/commerceAnalytics'
@@ -319,7 +319,7 @@ export interface ShellShopServices {
   manaBalance(buyer: string, chainId: number): Promise<bigint>
   /** The wallet bound to one confirmed purchase paid in MANA (./manaGuard). */
   manaGuard(provider: Eip1193Provider, intent: ManaPurchaseIntent): Eip1193Provider
-  /** What the chain says about a MANA sale (./manaEvidence). */
+  /** What the chain says about a MANA sale (chain/manaEvidence). */
   manaEvidence(): ManaEvidence
   /** How long a MANA sale's relay request (`sendMs`) and each of its chain reads (`readMs`) may take before they give way. */
   manaTimeouts(): { sendMs: number; readMs: number }
@@ -894,6 +894,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       ...(op.cart && !op.cartSplit ? { cart: true as const } : {}),
       ...(receipt ? { cartReceipt: receipt } : {}),
       ...(op.next ? { next: op.next } : {}),
+      // A checkout of several says Go to backpack once, on its last part, for all of them: it names them, so whoever follows
+      // another part (the passport's BUY, answered with the part holding its item) takes the step as its own.
+      ...(op.next && op.checkout && op.checkout.ops.length > 1 && op.checkout.ops[op.checkout.ops.length - 1] === op ? { parts: op.checkout.ops.map((part) => part.id) } : {}),
       ...(op.txHash !== undefined ? { txHash: op.txHash } : {}),
       ...(op.restartedAs ? { restartedAs: op.restartedAs } : {})
     }
@@ -1680,6 +1683,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     } else {
       const following: GroupProgress =
         progress.status === 'submitted' || progress.status === 'pending' ? progress : { ...progress, status: op.txHash || progress.txHash ? 'pending' : 'submitted', txHash: progress.txHash ?? op.txHash ?? null }
+      // The watcher skips an attempt its store doesn't hold, as when the checkout's own writes were lost: put it back.
+      const held = store.getSnapshot().checkout?.groups[0]
+      if (!held || held.attemptId !== following.attemptId) store.replaceCheckout({ id: op.id, account: op.buyer, groups: [following], createdAt: op.createdAt })
       const result = await svc.watch(watchDeps(op, store), following).catch((): GroupResult => ({ status: 'pending', txHash: following.txHash }))
       if (result.status === 'confirmed') {
         settled(op, 'succeeded', { txHash: result.txHash })
@@ -1850,20 +1856,35 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     op.unwatchWallet?.()
     op.unwatchWallet = undefined
     // Its end names the operation that carries it on, so whoever follows the purchase (the passport's BUY) keeps following it.
-    // The id is reserved here, before the claim (which runs on its own), so the ending event can name it. If the claim
-    // rejects, no operation takes that id: a follower waiting on it ends with its surface, or gives way to the next
-    // purchase the surface follows.
+    // The id is reserved here, before the claim (which runs on its own), so the ending event can name it.
+    // The browser's locks refusing the fresh purchase (none in this browser, the lock taken, a request that fails) give
+    // the claim no release (webLock answers null): the fresh operation still takes the id, and its review ends it on
+    // NO_TAB_LOCK, with nothing to press again, since its TRY AGAIN belonged to the attempt that ended and a BUY starts
+    // anew. A claim that rejects, which the lock never does (a guard, so it is never unhandled), says the same. Either that
+    // or the dialog closed meanwhile (CANCEL won) leaves the id unused: a follower waiting on it ends with its surface, or
+    // gives way to the next purchase the surface follows.
     const id = svc.newId()
     op.restartedAs = id
     move(op, ended)
     starting = true
     void claimOperation(req, signedIn()?.buyer ?? null, req.items, id)
-      .then((fresh) => {
-        fresh.input = op.input
-        registerOperation(fresh, req, op)
-        slot.hand(fresh)
-        void review(fresh, req)
-      })
+      .then(
+        (fresh) => {
+          // Closed while its lock was asked for (CANCEL won): the purchase was let go, and nothing carries it on.
+          if (!slot.holds(op)) {
+            fresh.release?.()
+            return
+          }
+          fresh.input = op.input
+          registerOperation(fresh, req, op)
+          slot.hand(fresh)
+          void review(fresh, req)
+        },
+        (e: unknown) => {
+          console.warn('[shop] the purchase could not start again', e)
+          if (slot.holds(op)) show(op, { step: 'failed', message: NO_TAB_LOCK, retry: false }, { onClose: () => hide(op) })
+        }
+      )
       .finally(() => {
         starting = false
       })
@@ -3283,6 +3304,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             reader: svc.reader(),
             locks: svc.locks(),
             grantLockHeld: true,
+            // The relay's setting this purchase reads (its rail's): with the relay off, no exact approve goes or goes again.
+            gasless: rail.gasless,
             // Read after the wallet signs and before anything is recorded or sent (or sent again), under the approval's
             // lock: a CANCEL meanwhile leaves no grant, and neither does a split of this item held by another purchase or
             // another item's split that may still spend the allowance (an exact approve would take its MANA from under it).
@@ -3301,8 +3324,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           if (answered) return
           state = 'failed'
           // What held it back under the lock first, then the approval's own outcome (a cancel reads like a refusal to
-          // isRejection), then the wallet's refusal, else the generic failure.
-          message = heldBack ?? (saysItself(e) ? e.message : isRejection(e) ? 'You declined the authorization in your wallet.' : friendlyError(e, "The authorization didn't go through. Try again."))
+          // isRejection), then what Authorize MANA says of the rest: the relay's own refusal or limit read as the relay's,
+          // whatever its words, the wallet's decline, else the generic failure.
+          message = heldBack ?? (saysItself(e) ? e.message : authorizeFailure(e))
           draw()
           return
         } finally {
@@ -3403,6 +3427,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       unmirror = store.subscribe(mirror)
       result = await svc.run(
         {
+          creditSurface: 'in_world',
+          shopCheckout: op.cart || op.cartSplit || op.checkout?.cart ? 'cart' : 'buy_now',
           // The buyer's confirmation still stands while the sign-in, the wallet and the quote it was given on do
           // (`current`): every credit, approval and sale of the run reads it right before starting (`@shop/model/review`).
           ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current } },

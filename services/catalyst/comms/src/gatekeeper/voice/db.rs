@@ -2,7 +2,8 @@
 //! `social.private_voice_chat_participants` (a call and its presence share one
 //! lifecycle; the room is `voice-chat-private-<call id>`) and
 //! `social.community_voice_chat_users` keyed by `(community_id, address)` (the
-//! room is `voice-chat-community-<community id>`). Presence is not
+//! room is `voice-chat-community-<community id>`). Generated names append
+//! `:<generation uuid>` to either base. Presence is not
 //! permission: the join paths re-check the platform ban before a row lands.
 //! Liveness is `status`/`joined_at`/`status_updated_at` against a TTL, and
 //! every cutoff is computed here and bound, never spelled into the statement.
@@ -151,6 +152,8 @@ pub enum PrivateJoin {
 /// An accepted call that was ended: its row, and who was in it.
 #[derive(Debug, Clone)]
 pub struct EndedPrivateCall {
+    pub(super) generation: Option<Uuid>,
+    pub(super) cleanup_revision: Uuid,
     pub call: PrivateVoiceChatRow,
     pub users: Vec<String>,
 }
@@ -214,8 +217,6 @@ pub struct StartOutcome {
 #[derive(Debug, Clone)]
 pub enum PendingPrivateCall {
     Id(Uuid),
-    /// The latest pending call of a disconnecting address.
-    Address(String),
     /// Rejected: only by its callee (upstream `voice.ts:156-157`).
     Rejected {
         id: Uuid,
@@ -249,15 +250,49 @@ impl PreparedPrivateJoin<'_> {
     }
 }
 
+pub(super) const VOICE_DELETE_SLOTS: usize = 4;
+
 #[derive(Clone)]
 pub struct VoiceDb {
+    // Shared by explicit ends, webhook deletes and expiry on this replica.
+    // Metadata inventory and due repairs never compete for these permits.
+    pub(super) deletes: std::sync::Arc<tokio::sync::Semaphore>,
     pool: PgPool,
     cfg: VoiceDbConfig,
 }
 
+pub(super) struct RetiredCommunity {
+    pub members: i64,
+    pub generation: Option<Uuid>,
+    pub revision: Uuid,
+    pub tx: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+async fn lock_community(conn: &mut sqlx::PgConnection, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('voice.room:' || $1::uuid::text, 0))",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn locked_generation(
+    conn: &mut sqlx::PgConnection,
+    community: CommunityId,
+) -> sqlx::Result<Option<Option<Uuid>>> {
+    sqlx::query_scalar("SELECT room_generation FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address LIMIT 1 FOR UPDATE")
+        .bind(community).fetch_optional(conn).await
+}
+
 impl VoiceDb {
     pub fn new(pool: PgPool, cfg: VoiceDbConfig) -> Self {
-        Self { pool, cfg }
+        Self {
+            pool,
+            cfg,
+            deletes: std::sync::Arc::new(tokio::sync::Semaphore::new(VOICE_DELETE_SLOTS)),
+        }
     }
 
     /// Test setup only: insert a pending call without the busy check.
@@ -353,10 +388,6 @@ impl VoiceDb {
     ) -> Result<Option<PrivateVoiceChatRow>, sqlx::Error> {
         let mut txn = self.pool.begin().await?;
         match &call {
-            PendingPrivateCall::Address(address) => {
-                let _: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM social.private_voice_chats WHERE caller_address=$1 OR callee_address=$1 ORDER BY id FOR UPDATE")
-                    .bind(address.to_lowercase()).fetch_all(&mut *txn).await?;
-            }
             PendingPrivateCall::Id(id)
             | PendingPrivateCall::Rejected { id, .. }
             | PendingPrivateCall::Ended { id, .. } => {
@@ -384,14 +415,6 @@ impl VoiceDb {
                    AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id = private_voice_chats.id) \
                  RETURNING id, caller_address, callee_address",
             ).bind(id).bind(party.to_lowercase()).fetch_optional(&mut *txn).await?,
-            PendingPrivateCall::Address(address) => sqlx::query(
-                "DELETE FROM social.private_voice_chats WHERE id = ( \
-                   SELECT id FROM social.private_voice_chats \
-                   WHERE (caller_address = $1 OR callee_address = $1) \
-                     AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id = private_voice_chats.id) \
-                   ORDER BY created_at DESC LIMIT 1 \
-                 ) RETURNING id, caller_address, callee_address",
-            ).bind(address.to_lowercase()).fetch_optional(&mut *txn).await?,
         };
         txn.commit().await?;
         Ok(row.as_ref().map(voice_row))
@@ -403,12 +426,26 @@ impl VoiceDb {
 
     /// Accept only an existing pending intent. Holding its row lock makes acceptance and
     /// rejection mutually exclusive and prevents a late credentials request resurrecting a call.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn accept_pending_private_call(
         &self,
         call_id: Uuid,
         caller: &Address,
         callee: &Address,
     ) -> Result<bool, sqlx::Error> {
+        let Some((tx, _)) = self.prepare_pending_call(call_id, caller, callee).await? else {
+            return Ok(false);
+        };
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub(super) async fn prepare_pending_call(
+        &self,
+        call_id: Uuid,
+        caller: &Address,
+        callee: &Address,
+    ) -> sqlx::Result<Option<(sqlx::Transaction<'static, sqlx::Postgres>, String)>> {
         let mut txn = self.pool.begin().await?;
         let pending: Option<(String, String)> = sqlx::query_as(
             "SELECT caller_address, callee_address FROM social.private_voice_chats WHERE id=$1 FOR UPDATE"
@@ -417,7 +454,7 @@ impl VoiceDb {
             .as_ref()
             .is_none_or(|(a, b)| a != caller.as_str() || b != callee.as_str())
         {
-            return Ok(false);
+            return Ok(None);
         }
         let accepted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM social.private_voice_chat_participants WHERE call_id=$1)",
@@ -426,7 +463,7 @@ impl VoiceDb {
         .fetch_one(&mut *txn)
         .await?;
         if accepted {
-            return Ok(false);
+            return Ok(None);
         }
         let now = now_utc();
         sqlx::query(
@@ -434,8 +471,9 @@ impl VoiceDb {
              SELECT $1, address, 'not_connected', $3, $3 FROM unnest($2::text[]) AS address"
         ).bind(call_id).bind(vec![caller.as_str(), callee.as_str()]).bind(now)
             .execute(&mut *txn).await?;
-        txn.commit().await?;
-        Ok(true)
+        let generation: Option<Uuid> = sqlx::query_scalar("UPDATE social.private_voice_chats SET room_generation=(SELECT gen_random_uuid() FROM social.voice_room_generation_mode WHERE enabled) WHERE id=$1 RETURNING room_generation")
+            .bind(call_id).fetch_one(&mut *txn).await?;
+        Ok(Some((txn, crate::rooms::private_room(call_id, generation))))
     }
 
     /// Opens (or re-opens) this media call with both participants atomically.
@@ -444,12 +482,24 @@ impl VoiceDb {
     /// The existing return type is retained; no room is displaced here. An
     /// existing room of another party pair is refused, in either order of
     /// the two wallets, so its id never admits unrelated wallets.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_private_call(
         &self,
         call_id: Uuid,
         caller: &Address,
         callee: &Address,
     ) -> Result<Vec<Uuid>, CreatePrivateCallError> {
+        let (tx, _) = self.prepare_private_call(call_id, caller, callee).await?;
+        tx.commit().await?;
+        Ok(Vec::new())
+    }
+
+    pub(super) async fn prepare_private_call(
+        &self,
+        call_id: Uuid,
+        caller: &Address,
+        callee: &Address,
+    ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, String), CreatePrivateCallError> {
         let now = now_utc();
         let mut txn = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -483,15 +533,15 @@ impl VoiceDb {
         wallets.dedup();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('private-voice:' || p)) FROM unnest($1::text[]) AS t(p)")
             .bind(&wallets).execute(&mut *txn).await?;
-        sqlx::query(
-            "INSERT INTO social.private_voice_chats (id, caller_address, callee_address, created_at) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id",
+        let generation:Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO social.private_voice_chats (id, caller_address, callee_address, created_at,room_generation) VALUES ($1, $2, $3, $4,(SELECT gen_random_uuid() FROM social.voice_room_generation_mode WHERE enabled)) \
+             ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id RETURNING room_generation",
         )
         .bind(call_id)
         .bind(caller)
         .bind(callee)
         .bind(now)
-        .execute(&mut *txn)
+        .fetch_one(&mut *txn)
         .await?;
         sqlx::query(
             "INSERT INTO social.private_voice_chat_participants (call_id, address, status, joined_at, status_updated_at) \
@@ -504,8 +554,7 @@ impl VoiceDb {
         .bind(now)
         .execute(&mut *txn)
         .await?;
-        txn.commit().await?;
-        Ok(Vec::new())
+        Ok((txn, crate::rooms::private_room(call_id, generation)))
     }
 
     pub async fn participants_in(
@@ -665,9 +714,16 @@ impl VoiceDb {
                 SELECT p.address FROM social.private_voice_chat_participants p JOIN target t ON p.call_id = t.call_id \
              ), del AS ( \
                 DELETE FROM social.private_voice_chats WHERE id = (SELECT call_id FROM target) \
-                RETURNING id, caller_address, callee_address \
-             ) \
-             SELECT d.id, d.caller_address, d.callee_address, m.address FROM del d CROSS JOIN members m",
+                RETURNING id, caller_address, callee_address, room_generation \
+             ), queued AS (
+                INSERT INTO social.voice_room_cleanup (community,room_id,logical_scope,due_at)
+                SELECT false, COALESCE(room_generation,id), CASE WHEN room_generation IS NOT NULL THEN id END,
+                       timezone('UTC',clock_timestamp()) + interval '1 minute' FROM del
+                ON CONFLICT (community,room_id) DO UPDATE SET revision=EXCLUDED.revision, due_at=EXCLUDED.due_at
+                RETURNING revision
+             )
+             SELECT d.id, d.caller_address, d.callee_address, d.room_generation, m.address, q.revision
+             FROM del d CROSS JOIN members m CROSS JOIN queued q",
         )
         .bind(call_id)
         .bind(address)
@@ -678,12 +734,18 @@ impl VoiceDb {
             return Err(DeleteRoomError::RoomDoesNotExist);
         };
         Ok(EndedPrivateCall {
+            generation: first.get("room_generation"),
+            cleanup_revision: first.get("revision"),
             call: voice_row(first),
             users: rows.iter().map(|r| r.get::<String, _>("address")).collect(),
         })
     }
 
-    pub async fn delete_private_call(&self, call_id: Uuid) -> Result<(), sqlx::Error> {
+    #[cfg(test)]
+    pub(in crate::gatekeeper) async fn delete_private_call(
+        &self,
+        call_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM social.private_voice_chats WHERE id = $1")
             .bind(call_id)
             .execute(&self.pool)
@@ -697,24 +759,57 @@ impl VoiceDb {
     /// voluntarily).
     pub async fn delete_expired_private_calls(&self) -> Result<Vec<Uuid>, sqlx::Error> {
         let c = self.cfg.cutoffs();
+        // Credential issuance and webhook processing also lock calls before
+        // participants. Skip busy parents and re-read after acquisition even
+        // when the connection's default isolation is REPEATABLE READ.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        let calls: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT c.id FROM social.private_voice_chats c
+             WHERE EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id
+                AND ((p.status='not_connected' AND p.joined_at <= $2)
+                  OR (p.status='connection_interrupted' AND p.status_updated_at <= $1)
+                  OR p.status='disconnected'))
+             ORDER BY c.id LIMIT $3 FOR UPDATE OF c SKIP LOCKED",
+        )
+        .bind(c.interrupted).bind(c.initial).bind(self.cfg.expired_batch_size)
+        .fetch_all(&mut *tx).await?;
+        if calls.is_empty() {
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
+        // Direct participant updates can race without taking a parent lock.
+        // Apply the cutoffs to the versions returned by FOR UPDATE, including
+        // any refresh that committed while the participant lock was pending.
         let rows: Vec<(Uuid, bool)> = sqlx::query_as(
-            "WITH expired AS ( \
-                SELECT call_id, bool_or(status IN ('not_connected', 'connection_interrupted')) AS should_destroy_room \
-                FROM social.private_voice_chat_participants \
-                WHERE (status = 'not_connected' AND joined_at <= $2) \
-                   OR (status = 'connection_interrupted' AND status_updated_at <= $1) \
-                   OR status = 'disconnected' \
-                GROUP BY call_id LIMIT $3 \
+            "WITH locked AS MATERIALIZED (
+                SELECT call_id,status,joined_at,status_updated_at
+                FROM social.private_voice_chat_participants
+                WHERE call_id=ANY($3) ORDER BY call_id,address FOR UPDATE
+             ), expired AS (
+                SELECT call_id, bool_or(status IN ('not_connected', 'connection_interrupted')) AS should_destroy_room
+                FROM locked
+                WHERE (status = 'not_connected' AND joined_at <= $2)
+                   OR (status = 'connection_interrupted' AND status_updated_at <= $1)
+                   OR status = 'disconnected'
+                GROUP BY call_id
              ), del AS ( \
-                DELETE FROM social.private_voice_chats c USING expired WHERE c.id = expired.call_id RETURNING c.id \
+                DELETE FROM social.private_voice_chats c USING expired WHERE c.id = expired.call_id RETURNING c.id,c.room_generation
+             ), queued AS (
+                INSERT INTO social.voice_room_cleanup AS q (community,room_id,logical_scope)
+                SELECT false,COALESCE(del.room_generation,del.id),CASE WHEN del.room_generation IS NOT NULL THEN del.id END FROM del JOIN expired e ON del.id=e.call_id WHERE e.should_destroy_room
+                ON CONFLICT (community,room_id) DO UPDATE SET revision=EXCLUDED.revision, due_at=EXCLUDED.due_at
              ) \
-             SELECT e.call_id, e.should_destroy_room FROM expired e",
+             SELECT e.call_id, e.should_destroy_room FROM expired e JOIN del ON del.id=e.call_id",
         )
         .bind(c.interrupted)
         .bind(c.initial)
-        .bind(self.cfg.expired_batch_size)
-        .fetch_all(&self.pool)
+        .bind(calls)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(rows
             .into_iter()
             .filter(|(_, destroy)| *destroy)
@@ -722,17 +817,72 @@ impl VoiceDb {
             .collect())
     }
 
+    pub(super) async fn community_generation(&self, id: CommunityId) -> sqlx::Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar("SELECT room_generation FROM social.community_voice_chat_users WHERE community_id=$1 LIMIT 1")
+            .bind(id).fetch_optional(&self.pool).await?.flatten())
+    }
+
+    pub(in crate::gatekeeper) async fn community_room(
+        &self,
+        id: CommunityId,
+    ) -> sqlx::Result<String> {
+        Ok(crate::rooms::community_room(
+            id,
+            self.community_generation(id).await?,
+        ))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn join_user_to_community_room(
         &self,
         community_id: CommunityId,
         address: &Address,
         is_moderator: bool,
     ) -> Result<(), CommunityJoinError> {
+        let (tx, _) = self
+            .prepare_community_join(community_id, address, is_moderator)
+            .await?;
+        tx.commit().await.map_err(CommunityJoinError::Db)
+    }
+
+    // Mint locally while this transaction is open. A failed grant rolls back
+    // the admission. A second replica observes the first member's generation.
+    pub(super) async fn prepare_community_join(
+        &self,
+        community_id: CommunityId,
+        address: &Address,
+        is_moderator: bool,
+    ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, String), CommunityJoinError> {
+        let mut tx = self.pool.begin().await.map_err(CommunityJoinError::Db)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await
+            .map_err(CommunityJoinError::Db)?;
+        lock_community(&mut tx, community_id.as_uuid())
+            .await
+            .map_err(CommunityJoinError::Db)?;
+        sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR KEY SHARE")
+            .bind(community_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(CommunityJoinError::Db)?;
+        let current = locked_generation(&mut tx, community_id)
+            .await
+            .map_err(CommunityJoinError::Db)?;
+        let generation = match current {
+            Some(existing) => existing,
+            None => sqlx::query_scalar(
+                "SELECT gen_random_uuid() FROM social.voice_room_generation_mode WHERE enabled",
+            )
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(CommunityJoinError::Db)?,
+        };
         let now = now_utc();
         sqlx::query(
             "INSERT INTO social.community_voice_chat_users \
-               (community_id, address, is_moderator, status, sid, joined_at, status_updated_at, created_at) \
-             VALUES ($1, $2, $3, $4, NULL, $5, $5, $5) \
+               (community_id, address, is_moderator, status, sid, joined_at, status_updated_at, created_at, room_generation) \
+             VALUES ($1, $2, $3, $4, NULL, $5, $5, $5, $6) \
              ON CONFLICT (community_id, address) DO UPDATE SET \
                status = $4, status_updated_at = $5, is_moderator = $3, sid = NULL",
         )
@@ -741,9 +891,10 @@ impl VoiceDb {
         .bind(is_moderator)
         .bind(VoiceChatUserStatus::NotConnected.as_str())
         .bind(now)
-        .execute(&self.pool)
+        .bind(generation)
+        .execute(&mut *tx)
         .await
-        .map(|_| ())
+        .map(|_| (tx, crate::rooms::community_room(community_id,generation)))
         .map_err(|e| match &e {
             sqlx::Error::Database(db) if db.code().as_deref() == Some("23503") => CommunityJoinError::CommunityNotFound,
             _ => CommunityJoinError::Db(e),
@@ -772,17 +923,26 @@ impl VoiceDb {
         Ok(())
     }
 
-    pub async fn remove_community_user(
+    /// Select the exact media target as part of removal. Even a participant
+    /// missing from SQL can still need removal from the current provider room.
+    pub(super) async fn remove_community_user(
         &self,
         community_id: CommunityId,
         address: &str,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id = $1 AND address = $2")
-            .bind(community_id)
-            .bind(address)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    ) -> sqlx::Result<String> {
+        let mut tx = self.pool.begin().await?;
+        lock_community(&mut tx, community_id.as_uuid()).await?;
+        let generation: Option<Uuid> = sqlx::query_scalar(
+            "WITH removed AS (
+                DELETE FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2 RETURNING room_generation
+             )
+             SELECT room_generation FROM removed
+             UNION ALL SELECT room_generation FROM social.community_voice_chat_users
+                WHERE community_id=$1 AND NOT EXISTS(SELECT FROM removed)
+             LIMIT 1")
+            .bind(community_id).bind(address).fetch_optional(&mut *tx).await?.flatten();
+        tx.commit().await?;
+        Ok(crate::rooms::community_room(community_id, generation))
     }
 
     pub async fn community_users_in_room(
@@ -824,16 +984,54 @@ impl VoiceDb {
         is_active_community_user(&self.cfg, user, now_ms)
     }
 
-    /// Deletes the room's rows and returns how many there were (the
-    /// participant count the ended event reports).
-    pub async fn delete_community_voice_chat(
+    /// Serialize explicit end with admission. A separate statement after
+    /// the lock sees every join that committed while we were waiting.
+    pub(super) async fn retire_community(
         &self,
         community_id: CommunityId,
+    ) -> sqlx::Result<Option<RetiredCommunity>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        lock_community(&mut tx, community_id.as_uuid()).await?;
+        let result: Option<(i64,Option<Uuid>,Uuid)> = sqlx::query_as(
+            "WITH removed AS (
+                DELETE FROM social.community_voice_chat_users WHERE community_id=$1
+                RETURNING room_generation
+             ), retired AS (
+                SELECT count(*) AS members, (SELECT room_generation FROM removed LIMIT 1) AS generation FROM removed
+             ), queued AS (
+                INSERT INTO social.voice_room_cleanup (community,room_id,logical_scope,due_at)
+                SELECT true,COALESCE(generation,$1),CASE WHEN generation IS NOT NULL THEN $1 END,
+                       timezone('UTC',clock_timestamp()) + interval '1 minute' FROM retired WHERE members > 0
+                ON CONFLICT (community,room_id) DO UPDATE SET revision=EXCLUDED.revision,due_at=EXCLUDED.due_at
+                RETURNING revision
+             )
+             SELECT members,generation,revision FROM retired CROSS JOIN queued"
+        ).bind(community_id).fetch_optional(&mut *tx).await?;
+        Ok(
+            result.map(|(members, generation, revision)| RetiredCommunity {
+                members,
+                generation,
+                revision,
+                tx,
+            }),
+        )
+    }
+
+    #[cfg(test)]
+    /// Deletes the room's rows and returns how many there were (the
+    /// participant count the ended event reports).
+    pub(super) async fn delete_community_voice_chat(
+        &self,
+        community_id: CommunityId,
+        generation: Option<Uuid>,
     ) -> Result<i64, sqlx::Error> {
         sqlx::query_scalar(
-            "WITH d AS (DELETE FROM social.community_voice_chat_users WHERE community_id = $1 RETURNING 1) SELECT count(*) FROM d",
+            "WITH d AS (DELETE FROM social.community_voice_chat_users WHERE community_id = $1 AND room_generation IS NOT DISTINCT FROM $2 RETURNING 1) SELECT count(*) FROM d",
         )
-        .bind(community_id)
+        .bind(community_id).bind(generation)
         .fetch_one(&self.pool)
         .await
     }
@@ -844,7 +1042,11 @@ impl VoiceDb {
         &self,
     ) -> Result<Vec<CommunityId>, sqlx::Error> {
         let c = self.cfg.cutoffs();
-        let rows: Vec<(CommunityId,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        let candidates: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "WITH room_moderator_status AS ( \
                 SELECT community_id, \
                     COUNT(CASE WHEN is_moderator THEN 1 END) AS moderator_count, \
@@ -857,22 +1059,127 @@ impl VoiceDb {
                    OR (active_moderator_count = 0 AND last_moderator_activity <= $3) \
                 LIMIT $4 \
              ) \
-             DELETE FROM social.community_voice_chat_users u USING expired \
-             WHERE u.community_id = expired.community_id RETURNING expired.community_id"
+             SELECT community_id FROM expired WHERE pg_try_advisory_xact_lock(hashtextextended('voice.room:' || community_id::text, 0))"
         )))
-        .bind(c.interrupted)
-        .bind(c.initial)
-        .bind(c.no_moderator)
-        .bind(self.cfg.expired_batch_size)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out: Vec<CommunityId> = Vec::new();
-        for (id,) in rows {
-            if !out.contains(&id) {
-                out.push(id);
-            }
+        .bind(c.interrupted).bind(c.initial).bind(c.no_moderator).bind(self.cfg.expired_batch_size)
+        .fetch_all(&mut *tx).await?;
+        // A waiter may have joined between the candidate snapshot and lock
+        // acquisition. Re-read eligibility after locking before retiring a name.
+        let rows: Vec<CommunityId> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "WITH expired AS (
+                SELECT community_id FROM social.community_voice_chat_users WHERE community_id=ANY($4)
+                GROUP BY community_id HAVING count(*) FILTER (WHERE is_moderator)=0 OR
+                (count(*) FILTER (WHERE is_moderator AND {CONNECTED_SQL})=0
+                  AND max(status_updated_at) FILTER (WHERE is_moderator)<=$3)
+            ), removed AS (
+                DELETE FROM social.community_voice_chat_users u USING expired
+                WHERE u.community_id=expired.community_id RETURNING u.community_id,u.room_generation)
+             INSERT INTO social.voice_room_cleanup (community,room_id,logical_scope)
+             SELECT DISTINCT true,COALESCE(room_generation,community_id),CASE WHEN room_generation IS NOT NULL THEN community_id END FROM removed
+             ON CONFLICT (community,room_id) DO UPDATE SET revision=EXCLUDED.revision,due_at=EXCLUDED.due_at
+             RETURNING COALESCE(logical_scope,room_id)"
+        )))
+        .bind(c.interrupted).bind(c.initial).bind(c.no_moderator).bind(candidates)
+        .fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// Postpone a bounded page before contacting the provider. A lost process
+    /// leaves it eligible on the next pass. Failed rooms rotate behind new work.
+    pub(super) async fn claim_room_cleanup(
+        &self,
+        community: bool,
+        limit: i64,
+    ) -> sqlx::Result<Vec<(Uuid, Uuid, Option<Uuid>)>> {
+        sqlx::query_as("WITH due AS (
+            SELECT room_id FROM social.voice_room_cleanup WHERE community=$1 AND due_at<=timezone('UTC',now())
+            ORDER BY due_at,room_id LIMIT $2 FOR UPDATE SKIP LOCKED)
+            UPDATE social.voice_room_cleanup q SET due_at=timezone('UTC',now())+interval '1 minute',revision=gen_random_uuid()
+            FROM due WHERE q.community=$1 AND q.room_id=due.room_id RETURNING q.room_id,q.revision,q.logical_scope")
+            .bind(community).bind(limit).fetch_all(&self.pool).await
+    }
+
+    /// An explicit end skipped its first attempt. A successor may already
+    /// have claimed this room, so never change a different revision's deadline.
+    pub(super) async fn make_room_cleanup_due(
+        &self,
+        community: bool,
+        id: Uuid,
+        revision: Uuid,
+    ) -> sqlx::Result<()> {
+        let advance = sqlx::query(
+            "UPDATE social.voice_room_cleanup SET due_at=timezone('UTC',clock_timestamp())
+             WHERE community=$1 AND room_id=$2 AND revision=$3
+               AND due_at>timezone('UTC',clock_timestamp())",
+        )
+        .bind(community)
+        .bind(id)
+        .bind(revision)
+        .execute(&self.pool);
+        // Include checkout and any row-lock wait in the same short budget.
+        // The committed fallback is already durable if this times out.
+        tokio::time::timeout(std::time::Duration::from_millis(250), advance)
+            .await
+            .map_err(|_| sqlx::Error::Io(std::io::ErrorKind::TimedOut.into()))??;
+        Ok(())
+    }
+
+    pub(super) async fn finish_room_cleanup(
+        &self,
+        community: bool,
+        id: Uuid,
+        revision: Uuid,
+    ) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM social.voice_room_cleanup WHERE community=$1 AND room_id=$2 AND revision=$3")
+            .bind(community).bind(id).bind(revision).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Serialize deletion of reusable names with admission. The insert trigger
+    /// covers older replicas and leaves unrelated community writes unblocked.
+    /// The caller commits only after a bounded DeleteRoom acknowledgement.
+    pub(super) async fn begin_room_cleanup(
+        &self,
+        community: bool,
+        id: Uuid,
+        revision: Uuid,
+    ) -> sqlx::Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        if community {
+            lock_community(&mut tx, id).await?;
         }
-        Ok(out)
+        if !community {
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock(hashtext('private-voice-call'),hashtext($1::text))",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let claimed=sqlx::query("DELETE FROM social.voice_room_cleanup WHERE community=$1 AND room_id=$2 AND revision=$3")
+            .bind(community).bind(id).bind(revision).execute(&mut *tx).await?;
+        if claimed.rows_affected() == 0 {
+            return Ok(None);
+        }
+        let active = if community {
+            "SELECT EXISTS(SELECT 1 FROM social.community_voice_chat_users WHERE community_id=$1 AND room_generation IS NULL)"
+        } else {
+            "SELECT EXISTS(SELECT 1 FROM social.private_voice_chats WHERE id=$1 AND room_generation IS NULL)"
+        };
+        if sqlx::query_scalar::<_, bool>(active)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            // The name now belongs to another room. Retire the old obligation.
+            tx.commit().await?;
+            return Ok(None);
+        }
+        Ok(Some(tx))
     }
 
     /// Rooms with a present moderator, with their present participant and
@@ -1044,6 +1351,441 @@ mod tests {
         })
         .await
         .expect("the production writer must reach the database barrier")
+    }
+
+    #[tokio::test]
+    async fn explicit_end_acceleration_bounds_the_checkout_wait() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let _held = pool.acquire().await.unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            db.make_room_cleanup_due(false, Uuid::new_v4(), Uuid::new_v4()),
+        )
+        .await
+        .expect("a full pool must not block a committed end");
+        assert!(matches!(
+            result,
+            Err(sqlx::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut
+        ));
+    }
+
+    #[tokio::test]
+    async fn generated_pending_acceptance_and_empty_community_end() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            db.retire_community(CommunityId::new())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        let caller = Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let callee = Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        let id = db
+            .seed_pending_private_call(caller.as_str(), callee.as_str())
+            .await
+            .unwrap();
+        let (tx, room) = db
+            .prepare_pending_call(id, &caller, &callee)
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        let generation: Uuid = sqlx::query_scalar(
+            "SELECT room_generation FROM social.private_voice_chats WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(room, crate::rooms::private_room(id, Some(generation)));
+    }
+
+    #[tokio::test]
+    async fn private_expiry_rechecks_refresh_and_status_after_row_locks() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let call = db
+            .seed_pending_private_call("first", "second")
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.private_voice_chat_participants(call_id,address,status,joined_at) VALUES ($1,'first','not_connected',now()-interval '1 hour'), ($1,'second','connected',now())")
+            .bind(call).execute(&pool).await.unwrap();
+        let mut refresh = pool.begin().await.unwrap();
+        sqlx::query("UPDATE social.private_voice_chats SET id=id WHERE id=$1")
+            .bind(call)
+            .execute(&mut *refresh)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE social.private_voice_chat_participants SET joined_at=now() WHERE call_id=$1",
+        )
+        .bind(call)
+        .execute(&mut *refresh)
+        .await
+        .unwrap();
+        // A credential refresh holds the parent. Skip it without waiting.
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                db.delete_expired_private_calls()
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+        );
+        refresh.commit().await.unwrap();
+        assert!(db.delete_expired_private_calls().await.unwrap().is_empty());
+
+        sqlx::query("UPDATE social.private_voice_chat_participants SET status='connection_interrupted',status_updated_at=now()-interval '1 day' WHERE call_id=$1 AND address='first'")
+            .bind(call).execute(&pool).await.unwrap();
+        let mut status = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *status)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE social.private_voice_chat_participants SET status='connected' WHERE call_id=$1 AND address='first'")
+            .bind(call).execute(&mut *status).await.unwrap();
+        let release = async {
+            waiting_on(&pool, pid).await;
+            status.commit().await.unwrap();
+        };
+        let (expired, ()) = tokio::join!(db.delete_expired_private_calls(), release);
+        assert!(expired.unwrap().is_empty());
+        assert_eq!(db.participants_in(call).await.unwrap().len(), 2);
+        assert!(db.claim_room_cleanup(false, 4).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleanup_claims_rotate_past_four_slow_rooms() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        sqlx::query("INSERT INTO social.voice_room_cleanup(community,room_id,due_at) SELECT false,gen_random_uuid(),now()-interval '1 hour' FROM generate_series(1,12)")
+            .execute(&pool).await.unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let wave = db.claim_room_cleanup(false, 4).await.unwrap();
+            assert_eq!(wave.len(), 4);
+            for room in wave {
+                assert!(seen.insert(room.0));
+            }
+            // The slow wave consumed this pass. Advance only its retry
+            // deadline, leaving untouched due times in their original order.
+            sqlx::query("UPDATE social.voice_room_cleanup SET due_at=now()-interval '1 second' WHERE due_at>now()")
+                .execute(&pool).await.unwrap();
+        }
+        assert_eq!(seen.len(), 12);
+    }
+
+    #[tokio::test]
+    async fn legacy_explicit_end_skips_reoccupied_rooms() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let successor = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let a = Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let b = Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        let community = CommunityId::new();
+        sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES ($1,'test',$2)")
+            .bind(community)
+            .bind(&a)
+            .execute(&pool)
+            .await
+            .unwrap();
+        db.join_user_to_community_room(community, &a, true)
+            .await
+            .unwrap();
+
+        let RetiredCommunity {
+            generation,
+            revision,
+            tx,
+            ..
+        } = db.retire_community(community).await.unwrap().unwrap();
+        tx.commit().await.unwrap();
+        assert!(generation.is_none());
+        successor
+            .join_user_to_community_room(community, &b, true)
+            .await
+            .unwrap();
+        let call = Uuid::new_v4();
+        db.create_private_call(call, &a, &b).await.unwrap();
+        let ended = db
+            .delete_private_call_if_member(Some(call), &a)
+            .await
+            .unwrap();
+        assert!(ended.generation.is_none());
+        successor.create_private_call(call, &a, &b).await.unwrap();
+        for (community_room, id, rev) in [
+            (false, call, ended.cleanup_revision),
+            (true, community.as_uuid(), revision),
+        ] {
+            assert!(
+                db.begin_room_cleanup(community_room, id, rev)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_end_serializes_with_admission_and_survives_process_loss() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let successor = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let a = Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let b = Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        let community = CommunityId::new();
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES ($1,'test',$2)")
+            .bind(community)
+            .bind(&a)
+            .execute(&pool)
+            .await
+            .unwrap();
+        db.join_user_to_community_room(community, &a, true)
+            .await
+            .unwrap();
+        let (mut tx, old) = db
+            .prepare_community_join(community, &b, true)
+            .await
+            .unwrap();
+        let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let end = successor.retire_community(community);
+        let admit = async {
+            waiting_on(&pool, pid).await;
+            tx.commit().await.unwrap();
+        };
+        let (retired, ()) = tokio::join!(end, admit);
+        let RetiredCommunity {
+            members: count,
+            generation,
+            revision,
+            tx,
+        } = retired.unwrap().unwrap();
+        tx.commit().await.unwrap();
+        assert!(db.retire_community(community).await.unwrap().is_none());
+        assert_eq!(count, 2);
+        assert_eq!(crate::rooms::community_room(community, generation), old);
+        db.join_user_to_community_room(community, &b, true)
+            .await
+            .unwrap();
+        let new = db.community_room(community).await.unwrap();
+        assert_ne!(new, old);
+        let call = Uuid::new_v4();
+        db.create_private_call(call, &a, &b).await.unwrap();
+        let ended = db
+            .delete_private_call_if_member(Some(call), &a)
+            .await
+            .unwrap();
+        let (replacement, private_room) = db.prepare_private_call(call, &a, &b).await.unwrap();
+        replacement.commit().await.unwrap();
+        assert_ne!(
+            private_room,
+            crate::rooms::private_room(call, ended.generation)
+        );
+        // The sender exited after commit. Recovery has the original names
+        // despite both IDs being reused before the first retry.
+        sqlx::query("UPDATE social.voice_room_cleanup SET due_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (is_community, logical, physical, first) in [
+            (true, community.as_uuid(), generation.unwrap(), revision),
+            (
+                false,
+                call,
+                ended.generation.unwrap(),
+                ended.cleanup_revision,
+            ),
+        ] {
+            let page = successor.claim_room_cleanup(is_community, 4).await.unwrap();
+            assert_eq!(page.len(), 1);
+            let (id, rev, scope) = page[0];
+            assert_eq!((id, scope), (physical, Some(logical)));
+            assert_ne!(rev, first);
+            db.make_room_cleanup_due(is_community, id, first)
+                .await
+                .unwrap();
+            assert!(
+                successor
+                    .claim_room_cleanup(is_community, 4)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            db.finish_room_cleanup(is_community, id, first)
+                .await
+                .unwrap();
+            let pending: Uuid = sqlx::query_scalar(
+                "SELECT revision FROM social.voice_room_cleanup WHERE room_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(pending, rev);
+            successor
+                .finish_room_cleanup(is_community, id, rev)
+                .await
+                .unwrap();
+        }
+        assert_eq!(db.community_room(community).await.unwrap(), new);
+        assert_eq!(db.participants_in(call).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn expiry_retries_only_the_original_media_room_after_process_loss() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let wallet = Address::parse(&format!("0x{}00000000", Uuid::new_v4().simple())).unwrap();
+        let call = db
+            .seed_pending_private_call(wallet.as_str(), "peer")
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO social.private_voice_chat_participants(call_id,address,status,joined_at)
+            VALUES ($1,$2,'not_connected',now()-interval '1 hour')",
+        )
+        .bind(call)
+        .bind(&wallet)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(db.delete_expired_private_calls().await.unwrap(), vec![call]);
+        let [(id, revision, _)]: [(Uuid, Uuid, Option<Uuid>); 1] = db
+            .claim_room_cleanup(false, 4)
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(id, call);
+        drop(
+            db.begin_room_cleanup(false, id, revision)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        sqlx::query("UPDATE social.voice_room_cleanup SET due_at=now() WHERE room_id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let successor = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let (_, next, _) = successor.claim_room_cleanup(false, 4).await.unwrap()[0];
+        assert!(
+            db.begin_room_cleanup(false, id, revision)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        successor
+            .begin_room_cleanup(false, id, next)
+            .await
+            .unwrap()
+            .unwrap()
+            .commit()
+            .await
+            .unwrap();
+
+        let community = CommunityId::new();
+        sqlx::query(
+            "INSERT INTO social.communities(id,name,owner_address,private,unlisted)
+            VALUES ($1,'voice test',$2,true,true)",
+        )
+        .bind(community)
+        .bind(&wallet)
+        .execute(&pool)
+        .await
+        .unwrap();
+        db.join_user_to_community_room(community, &wallet, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.delete_expired_community_voice_chats().await.unwrap(),
+            vec![community]
+        );
+        let (id, revision, _) = db.claim_room_cleanup(true, 4).await.unwrap()[0];
+        let mut cleanup = db
+            .begin_room_cleanup(true, id, revision)
+            .await
+            .unwrap()
+            .unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *cleanup)
+            .await
+            .unwrap();
+        // A foreign-key check on the community still proceeds.
+        sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR KEY SHARE NOWAIT")
+            .bind(community)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let admission = db.join_user_to_community_room(community, &wallet, true);
+        let unblock = async {
+            waiting_on(&pool, pid).await;
+            cleanup.rollback().await.unwrap();
+        };
+        let (joined, ()) = tokio::join!(admission, unblock);
+        joined.unwrap();
+        assert!(
+            successor
+                .begin_room_cleanup(true, id, revision)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            db.community_users_in_room(community).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]
@@ -1284,7 +2026,7 @@ mod tests {
         assert_ne!(a.started.is_some(), b.started.is_some());
         let id = a.started.or(b.started).unwrap();
         let ended = db
-            .finish_pending_private_call(PendingPrivateCall::Address(callee.clone()))
+            .finish_pending_private_call(PendingPrivateCall::Id(id))
             .await
             .unwrap()
             .unwrap();

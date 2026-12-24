@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { focusManager, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
+  baseChunkPrefix,
+  baseChunkUrl,
   DETAIL_BASE_LEVEL,
   levelFor,
   ORIGIN_X,
@@ -37,17 +39,24 @@ export function viewRect(view: MapViewport): ParcelRect {
   return { xMin: view.nw.x - 1, xMax: view.se.x, yMin: view.se.y - 1, yMax: view.nw.y };
 }
 
+/** `url` drawn over `tile`'s square of the Shop's grid. */
+function placed(url: string, tile: TileId): MapImage {
+  const rect = tileRect(tile);
+  return { url, left: rect.xMin + 1 - GRID_MIN, top: GRID_MAX - rect.yMax, size: tileParcels(tile.level) };
+}
+
 /** A tile as an image over the Shop's grid, or null when its section has no capture. */
 export function tileImage(manifest: SatelliteManifest, base: string, tile: TileId): MapImage | null {
   const path = satelliteTilePath(manifest, tile);
-  if (path === null) return null;
-  const rect = tileRect(tile);
-  return {
-    url: `${base}/${path}`,
-    left: rect.xMin + 1 - GRID_MIN,
-    top: GRID_MAX - rect.yMax,
-    size: tileParcels(tile.level),
-  };
+  return path === null ? null : placed(`${base}/${path}`, tile);
+}
+
+/**
+ * The base chunks a rect overlaps: the 8×8 grid's own photo, one 512 px image per level-3 square, from `prefix`
+ * (`baseChunkPrefix`) or, with none, from the community's chunks.
+ */
+function baseChunks(rect: ParcelRect, prefix: string | null): MapImage[] {
+  return tilesOf(rect, DETAIL_BASE_LEVEL).map((tile) => placed(baseChunkUrl(tile.i, tile.j, prefix), tile));
 }
 
 /** Every tile of `level` the rect overlaps; none when it lies outside the grid. */
@@ -60,9 +69,11 @@ function tilesOf(rect: ParcelRect, level: number): TileId[] {
 }
 
 /**
- * The images a view needs, coarsest first: the level-3 tiles in view, at most the 16 nearest its centre as in the
- * in-world map (`planDetail` at level 3), then the tiles of the level its sharpness asks for, so the coarse ones fill any
- * tile still loading. A view of the whole city shows the atlas at its edges, where the in-world map keeps its base chunks.
+ * The images a view needs, coarsest first, as the in-world map draws them: the base chunks in view, then the level-3
+ * tiles in view, at most the 16 nearest its centre (`planDetail` at level 3), then the tiles of the level its sharpness
+ * asks for, so the coarser ones fill any tile still loading. The base chunks are an older capture, light enough for the
+ * whole city (64 images of 512 px, against 1024 px for a level-3 tile): a view of it shows them at its edges, and a
+ * section with no capture of its own shows its chunk. Past the 8×8 grid there is no photo, and the atlas shows.
  */
 export function satelliteImages(manifest: SatelliteManifest, base: string, view: MapViewport, devicePxPerParcel: number): MapImage[] {
   const rect = viewRect(view);
@@ -70,7 +81,8 @@ export function satelliteImages(manifest: SatelliteManifest, base: string, view:
   const coarse = planDetail(rect, 0);
   const detail = planDetail(rect, devicePxPerParcel);
   const tiles = [...coarse.tiles, ...(detail.level > DETAIL_BASE_LEVEL ? detail.tiles : [])];
-  const images: MapImage[] = [];
+  // the node's own set when its manifest names one: the Shop reads the same tile source as the manifest
+  const images = baseChunks(rect, baseChunkPrefix(manifest, base));
   for (const tile of tiles) {
     const image = tileImage(manifest, base, tile);
     if (image) images.push(image);

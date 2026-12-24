@@ -3,20 +3,31 @@ import {
   Button,
   Footer,
   FooterChevron,
+  FriendCTA,
   GeneralAudio,
   GeneralExit,
   GeneralControls,
   GeneralFilters,
   GeneralGraphics,
+  MenusBlock,
+  MenusCall,
+  MenusChatDm,
+  MenusCommunity,
   MenusDelete,
+  MenusGift,
+  MenusHush,
+  MenusMention,
+  MenusPassport,
   MenusPlayer,
   MenusQuitIconOutline,
   MenusNotifications,
+  MenusReport,
   MenusTranslate,
   NavBar,
   NavCreditsBalance,
   NavMenuItem,
   NavArrow,
+  CalendarDate,
   TextArrow,
   NavMenuTab,
   NavNotificationsButton,
@@ -34,6 +45,7 @@ import {
   PagedRail,
   Pager,
   PaginationDots,
+  ProfilePic,
   BrowseControl,
   BrowseLoading,
   BrowsePanel,
@@ -78,9 +90,33 @@ function AnchoredMenuExample() {
   )
 }
 
+/** The Explorer calendar's day bar: its gradient belongs to the HUD, which draws the bar. */
+function DayBarExample() {
+  return (
+    <div
+      className={layout.row}
+      style={{
+        justifyContent: 'space-between',
+        width: 760,
+        maxWidth: '100%',
+        padding: 5,
+        borderRadius: 100,
+        background: 'linear-gradient(to bottom, rgb(255 161 90), rgb(255 95 87))'
+      }}
+    >
+      <NavArrow direction="left" appearance="gold" aria-label="Previous days" />
+      <CalendarDate label="Today" today />
+      <CalendarDate label="Tomorrow" />
+      <CalendarDate label="Thu, Sep 10" />
+      <NavArrow direction="right" appearance="gold" aria-label="Next days" />
+    </div>
+  )
+}
+
 function OptionMenuExample() {
   const [sort, setSort] = useState('newest')
   const [view, setView] = useState('all')
+  const [compatible, setCompatible] = useState(true)
   return (
     <OptionMenu
       onClose={() => undefined}
@@ -102,6 +138,18 @@ function OptionMenuExample() {
           ],
           value: view,
           onChange: setView
+        },
+        {
+          kind: 'toggle',
+          label: 'Show',
+          options: [
+            {
+              id: 'compatible',
+              label: 'Compatible Only',
+              checked: compatible,
+              onChange: setCompatible
+            }
+          ]
         }
       ]}
     />
@@ -175,7 +223,8 @@ const titleBarVariants: TitleBarControls[] = [
         </Button>
       )
     }
-  }
+  },
+  { variant: 'communities', controls: { filters, search: <Search /> } }
 ]
 
 function TitleBarDemo({ controls }: { controls: TitleBarControls }) {
@@ -199,6 +248,23 @@ function PanelTabsDemo({ variant }: { variant: 'underline' | 'compact' | 'pill' 
           key={id}
           label={id[0]!.toUpperCase() + id.slice(1)}
           variant={variant}
+          selected={selected === id}
+          onClick={() => setSelected(id)}
+        />
+      ))}
+    </TabsBar>
+  )
+}
+
+/** The profile's tab row: one bar slides to the selected tab instead of each tab drawing its own. */
+function SlidingTabsDemo() {
+  const [selected, setSelected] = useState('overview')
+  return (
+    <TabsBar label="Profile sections" variant="compact" indicator="slide" scrollable>
+      {['overview', 'creations', 'assets', 'communities', 'places', 'photos'].map((id) => (
+        <Tabs
+          key={id}
+          label={id[0]!.toUpperCase() + id.slice(1)}
           selected={selected === id}
           onClick={() => setSelected(id)}
         />
@@ -422,6 +488,13 @@ export const navigationEntries: GalleryEntry[] = [
         render: () => <NavBar {...navBarBase} signIn={{ href: '#sign-in' }} />
       },
       {
+        id: 'signed-out-light',
+        title: 'Signed out, light theme',
+        render: () => (
+          <NavBar sections={[]} mobileSections={[]} theme="light" signIn={{ href: '#sign-in' }} />
+        )
+      },
+      {
         id: 'signed-in',
         title: 'Signed in, with balances and unread notifications',
         render: () => (
@@ -441,7 +514,11 @@ export const navigationEntries: GalleryEntry[] = [
         id: 'overlay',
         title: 'Overlay surface over a cover',
         render: () => (
-          <div style={{ backgroundImage: `url("${covers.plaza}")`, backgroundSize: 'cover' }}>
+          <div
+            data-nav-cover
+            className={layout.navCover}
+            style={{ backgroundImage: `url("${covers.plaza}")` }}
+          >
             <NavBar {...navBarBase} surface="overlay" signIn={{ href: '#sign-in' }} />
           </div>
         )
@@ -621,6 +698,12 @@ export const navigationEntries: GalleryEntry[] = [
       { id: 'compact', title: 'Panel, compact', render: () => <PanelTabsDemo variant="compact" /> },
       { id: 'pill', title: 'Panel, pill', render: () => <PanelTabsDemo variant="pill" /> },
       {
+        id: 'slide',
+        title: 'Panel, sliding indicator',
+        note: 'indicator="slide": one bar moves to the selected tab, as on the profile. Underline and compact bars only; reduced motion jumps.',
+        render: () => <SlidingTabsDemo />
+      },
+      {
         id: 'pill-icon',
         title: 'Panel, pill with an icon',
         note: "The design system's pill-icon-text (product=web, md), as the Shop's NAMEs pills draw it.",
@@ -779,6 +862,58 @@ export const navigationEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'user',
+        title:
+          "Another player's menu, as the Explorer draws it: the user surface, the picture in the header and the friendship button under the wallet",
+        render: () => (
+          <div style={{ minHeight: 620 }}>
+            <ContextMenu
+              aria-label={`Options for ${people.grace.name}`}
+              surface="user"
+              items={[
+                {
+                  kind: 'header',
+                  type: 'profile',
+                  name: people.grace.name,
+                  tag: '#7a92',
+                  nameColor: people.grace.color,
+                  address: '0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92',
+                  copyName: `${people.grace.name}#7a92`,
+                  addressLook: 'line',
+                  avatar: (
+                    <ProfilePic
+                      appearance="hud"
+                      name={people.grace.name}
+                      src={people.grace.picture}
+                      nameColor={people.grace.color}
+                      size={60}
+                      framed
+                    />
+                  ),
+                  action: <FriendCTA status="add" labels={{ add: 'Add Friend' }} />
+                },
+                { kind: 'separator' },
+                { label: 'Mention', icon: <MenusMention size={22} /> },
+                { label: 'View Profile', icon: <MenusPassport size={22} /> },
+                { label: 'Chat', icon: <MenusChatDm size={22} /> },
+                { label: 'Call', icon: <MenusCall size={22} /> },
+                { label: 'Hush', icon: <MenusHush size={22} /> },
+                { label: 'Gift', icon: <MenusGift size={22} /> },
+                {
+                  kind: 'submenu',
+                  label: 'Invite to Community',
+                  icon: <MenusCommunity size={22} />,
+                  items: [{ label: 'Pixel Builders' }, { label: 'Neon Club' }]
+                },
+                { kind: 'separator' },
+                { label: 'Report', icon: <MenusReport size={22} />, danger: true },
+                { label: 'Block', icon: <MenusBlock size={22} />, danger: true }
+              ]}
+            />
+          </div>
+        )
+      },
+      {
         id: 'chat',
         title:
           "A chat's conversation menu, 260px wide: point at Notification Ping to open its list",
@@ -882,12 +1017,13 @@ export const navigationEntries: GalleryEntry[] = [
     name: 'OptionMenu',
     group: 'Navigation',
     summary:
-      'A light list of single-choice sections, the chosen option of each marked with a check.',
+      'A light list of sections: single-choice ones, the chosen option of each marked with a check, and toggle ones, each option a box of its own.',
     components: ['OptionMenu'],
     examples: [
       {
         id: 'sections',
-        title: 'Two sections; choose an option of each',
+        title:
+          'Two choice sections and a toggle section; choose an option of each and turn the box on and off',
         render: () => <OptionMenuExample />
       }
     ]
@@ -927,8 +1063,8 @@ export const navigationEntries: GalleryEntry[] = [
       },
       {
         id: 'carrousel',
-        title: "Figma's pagination-carrousel: dots, controls, then reveal",
-        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Reveal, the in-world Shop’s, draws the dots alone and turns them into the controls while the row is hovered or holds focus, and always on a screen with no hover. All page as many cards as fit.',
+        title: "Figma's pagination-carrousel: dots, controls, reveal, then reveal that wraps round",
+        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Reveal, the in-world Shop’s, draws the dots alone and turns them into the controls while the row is hovered or holds focus, and always on a screen with no hover. With loop, as the passport’s Creations rows have it, neither arrow turns disabled: next on the last page goes to the first, and previous on the first to the last. All page as many cards as fit.',
         render: () => (
           <div className={`${layout.railRoom} ${layout.rows}`}>
             <PagedRail pagination="dots" perPage="fit" gap={8}>
@@ -938,6 +1074,9 @@ export const navigationEntries: GalleryEntry[] = [
               {railCards(8)}
             </PagedRail>
             <PagedRail pagination="reveal" perPage="fit" gap={8}>
+              {railCards(8)}
+            </PagedRail>
+            <PagedRail pagination="reveal" perPage="fit" gap={8} loop>
               {railCards(8)}
             </PagedRail>
           </div>
@@ -968,6 +1107,25 @@ export const navigationEntries: GalleryEntry[] = [
         title: 'Filled and transparent, on desktop, on mobile and responsive',
         note: 'The rail decides when an arrow shows and where it sits; disabled keeps the native button behavior. The responsive row is the mobile arrow below 768px and the desktop one from 768px up: change the canvas width to see it.',
         render: () => <NavArrowExample />
+      },
+      {
+        id: 'gold',
+        title: 'Gold, on the Explorer calendar day bar',
+        render: () => <DayBarExample />
+      }
+    ]
+  },
+  {
+    name: 'CalendarDate',
+    group: 'Navigation',
+    summary:
+      'A day of the Explorer calendar day bar: today in gold, the other days as their label.',
+    components: ['CalendarDate'],
+    examples: [
+      {
+        id: 'day-bar',
+        title: 'Today, then the next days, between the gold arrows',
+        render: () => <DayBarExample />
       }
     ]
   },
@@ -976,26 +1134,55 @@ export const navigationEntries: GalleryEntry[] = [
     group: 'Navigation',
     summary: 'A text link with a chevron: a section\'s "See all" or a page\'s "Back".',
     components: ['TextArrow'],
-    examples: (['desktop', 'mobile', 'responsive'] as const).map((viewport) => ({
-      id: viewport,
-      title: viewport === 'desktop' ? 'Desktop' : viewport === 'mobile' ? 'Mobile' : 'Responsive',
-      note:
-        viewport === 'desktop'
-          ? 'Hover a link to see its hover state.'
-          : viewport === 'mobile'
-            ? 'The mobile link is taller and has no hover state.'
-            : 'The mobile height below 768px and the desktop one from 768px up: change the canvas width to see it.',
-      render: () => (
-        <div className={layout.stack}>
-          {(['sm', 'lg'] as const).map((size) => (
-            <div key={size} className={layout.row}>
-              <TextArrow href="#" label="See all" size={size} viewport={viewport} />
-              <TextArrow href="#" label="Back" arrow="start" size={size} viewport={viewport} />
-            </div>
-          ))}
-        </div>
-      )
-    }))
+    examples: [
+      ...(['desktop', 'mobile', 'responsive'] as const).map((viewport) => ({
+        id: viewport,
+        title: viewport === 'desktop' ? 'Desktop' : viewport === 'mobile' ? 'Mobile' : 'Responsive',
+        note:
+          viewport === 'desktop'
+            ? 'Hover a link to see its hover state.'
+            : viewport === 'mobile'
+              ? 'The mobile link is taller and has no hover state.'
+              : 'The mobile height below 768px and the desktop one from 768px up: change the canvas width to see it.',
+        render: () => (
+          <div className={layout.stack}>
+            {(['sm', 'lg'] as const).map((size) => (
+              <div key={size} className={layout.row}>
+                <TextArrow href="#" label="See all" size={size} viewport={viewport} />
+                <TextArrow href="#" label="Back" arrow="start" size={size} viewport={viewport} />
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'long-labels',
+        title: 'Long labels',
+        note: 'Narrow the canvas and tab through the links to check wrapping and focus spacing.',
+        render: () => (
+          <div className={layout.stack}>
+            <TextArrow href="#" size="sm" viewport="responsive" label={'Events'.repeat(10)} />
+            <TextArrow
+              href="#"
+              size="lg"
+              viewport="responsive"
+              arrow="start"
+              label="Back to the blog and all the latest community announcements"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'button',
+        title: 'As a button',
+        note: 'With as="button" it is a button of the same look, for a "View all" that changes the page it is on.',
+        render: () => (
+          <div className={layout.row}>
+            <TextArrow as="button" label="View all" onClick={() => {}} />
+          </div>
+        )
+      }
+    ]
   },
   {
     name: 'Pager',

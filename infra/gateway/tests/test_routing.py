@@ -161,6 +161,13 @@ class HostAliasTest(unittest.TestCase):
         self.assertIn("admin", own)
         self.assertTrue(own.isdisjoint(gateway.CREDITS_SERVER_MOUNTS), own & set(gateway.CREDITS_SERVER_MOUNTS))
 
+    def test_profile_picture_hosts_pass_only_the_picture_alias(self):
+        for host in ["social", "synapse"]:
+            domain = host + ".example.test"
+            path = "/profile-pictures/0xabc"
+            self.assertEqual(route(domain, path + "?v=1"), (path, path + "?v=1"))
+            self.assertEqual(route(domain, "/other"), ("/" + host + "/other", "/other"))
+
     def test_worlds_host_reaches_the_prefixed_worlds_routes(self):
         for path in ["/world/w.dcl.eth/settings", "/livekit-webhook", "/health/live",
                      "/contents/bafy", "/entities"]:
@@ -261,6 +268,67 @@ class PrimaryUpstreamTest(unittest.TestCase):
         # Nothing else is pinned.
         self.assertEqual({path for path, target in named.items() if target == "primary"},
                          set(self.PRIMARY_ONLY))
+
+    def test_elected_connector_is_independent_of_cast_and_the_api_pool(self):
+        config, named, presentations = self.targets({
+            "GATEWAY_PRIMARY_UPSTREAMS": "cast:5210",
+            "GATEWAY_CONNECTOR_UPSTREAMS": "holder:5210",
+            "GATEWAY_DNS_VALID_SECONDS": "2",
+        })
+        self.assertIn("upstream connector { zone connector 64k; server holder:5210 resolve max_fails=0;", config)
+        self.assertIn("resolver 127.0.0.1 valid=2s;", config)
+        self.assertEqual(presentations, "primary")
+        for path in self.PRIMARY_ONLY:
+            expected = "primary" if path.startswith("/cast-presenter-service") else "connector"
+            self.assertEqual(named[path], expected, path)
+        policy = "proxy_next_upstream error timeout http_503;"
+        self.assertEqual(config.count(policy), 6)
+        self.assertEqual(config.count("proxy_pass http://connector;\n" + policy
+                                      + "\nproxy_next_upstream_tries 2;"), 6)
+        # Every destination takes the server-wide limit.
+        self.assertEqual(config.count("proxy_connect_timeout"), 1)
+        self.assertIn("proxy_connect_timeout 2s;", config)
+        self.assertNotIn("non_idempotent", config)
+        default, _, _ = self.targets({})
+        self.assertNotIn(policy, default)
+        self.assertIn("resolver 127.0.0.1 valid=10s;", default)
+
+    def test_two_candidates_stay_eligible_across_lease_changes(self):
+        config, named, presentations = self.targets({
+            "GATEWAY_PRIMARY_UPSTREAMS": "cast:5210",
+            "GATEWAY_CONNECTOR_UPSTREAMS": "first:5210,second:5210",
+        })
+        self.assertIn("upstream connector { zone connector 64k; "
+                      "server first:5210 resolve max_fails=0; "
+                      "server second:5210 resolve max_fails=0; }", config)
+        self.assertEqual(named["/ws"], "connector")
+        self.assertEqual(presentations, "primary")
+        self.assertEqual(config.count("proxy_next_upstream error timeout http_503;\n"
+                                      "proxy_next_upstream_tries 2;"), 6)
+
+    def test_two_distinct_ip_candidates(self):
+        config, named, _ = self.targets({
+            "GATEWAY_PRIMARY_UPSTREAMS": "cast:5210",
+            "GATEWAY_CONNECTOR_UPSTREAMS": "192.0.2.1:5210,192.0.2.2:5210",
+        })
+        self.assertEqual(named["/ws"], "connector")
+        for host in ("192.0.2.1", "192.0.2.2"):
+            self.assertIn(f"server {host}:5210 resolve max_fails=0;", config)
+
+    def test_connector_discovery_settings_are_checked_before_render(self):
+        for invalid in [{"GATEWAY_PRIMARY_UPSTREAMS": ""},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "a:1 b:2 c:3"},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "a:1 a:01"},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "[::1]:1 [0::1]:1"},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "127.0.0.1:1 127.000.000.001:1"},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "127.0.0.1:1 [::ffff:7f00:1]:1"},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "holder:5210;"},
+                        {"GATEWAY_MODE": "scene-storage"},
+                        {"GATEWAY_DNS_VALID_SECONDS": "0"},
+                        {"GATEWAY_DNS_VALID_SECONDS": "2s;"}]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.targets({"GATEWAY_PRIMARY_UPSTREAMS": "cast:5210",
+                              "GATEWAY_CONNECTOR_UPSTREAMS": "holder:5210", **invalid})
 
     def test_a_second_primary_is_refused(self):
         with self.assertRaisesRegex(ValueError, "GATEWAY_PRIMARY_UPSTREAMS names one upstream"):

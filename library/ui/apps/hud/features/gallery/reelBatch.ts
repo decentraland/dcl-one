@@ -8,7 +8,7 @@ import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { dismissToast, showToast } from '../../design'
 import { photoTime, type ReelWrite } from '../session/useEngineSession'
 import { DownloadedToast } from './DownloadedToast'
-import { REEL_MESSAGES, downloadReel, fetchReelBlob, reelFileName, reelToastIcon, reelZipName, saveBlob, withImageExtension } from './reelActions'
+import { REEL_MESSAGES, downloadReel, fetchReelBlob, reelFileName, reelToastIcon, reelToastPlace, reelZipName, saveBlob, withImageExtension } from './reelActions'
 import type { ReelList, RemovedPhotos } from './useReelList'
 import { ZIP_MAX_BYTES, ZIP_MAX_ENTRIES, crc32, zipStore, type ZipEntry } from './zipStore'
 
@@ -16,7 +16,6 @@ export const REEL_BATCH_LIMIT = 4
 /** Above this many photos the player is asked before the zip is built. */
 export const ZIP_WARN_OVER = 300
 
-const PHOTO_FETCH_TIMEOUT_MS = 60_000
 const RESULT_TOAST_MS = 3000
 // Each batch has its own toast: the single-photo toasts share one key and would replace a progress count.
 const DELETE_TOAST = 'camera-reel-delete'
@@ -109,7 +108,7 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
     runningDeletes.add(batch)
     const progress = (settled: number): void => {
       retryOffered = false
-      showToast(REEL_MESSAGES.deleting(settled, n), { key: DELETE_TOAST, duration: null, busy: true })
+      showToast(REEL_MESSAGES.deleting(settled, n), { key: DELETE_TOAST, duration: null, busy: true, at: reelToastPlace() })
     }
     progress(0)
 
@@ -156,7 +155,8 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
       showToast(n === 1 ? REEL_MESSAGES.deleted : REEL_MESSAGES.deletedMany(n), {
         key: DELETE_TOAST,
         duration: RESULT_TOAST_MS,
-        icon: reelToastIcon('default')
+        icon: reelToastIcon('default'),
+        at: reelToastPlace()
       })
     } else {
       retryOffered = host.current()
@@ -166,7 +166,8 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
         tone: 'error',
         icon: reelToastIcon('error'),
         dismissible: true,
-        action: retryOffered ? { label: 'Try again', onClick: () => host.retry(failed) } : undefined
+        action: retryOffered ? { label: 'Try again', onClick: () => host.retry(failed) } : undefined,
+        at: reelToastPlace()
       })
     }
     return failed
@@ -217,7 +218,7 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
   setRunning(1)
   try {
     const progress = (settled: number): void =>
-      showToast(REEL_MESSAGES.downloading(settled, n), { key: DOWNLOAD_TOAST, duration: null, busy: true })
+      showToast(REEL_MESSAGES.downloading(settled, n), { key: DOWNLOAD_TOAST, duration: null, busy: true, at: reelToastPlace() })
     progress(0)
 
     // By position, so the zip keeps the gallery's order whatever order the reads end in.
@@ -233,7 +234,7 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
         return
       }
       try {
-        const data = await fetchReelBlob(photo.url, AbortSignal.timeout(PHOTO_FETCH_TIMEOUT_MS))
+        const data = await fetchReelBlob(photo.url)
         inARow = 0
         const crc = crc32(new Uint8Array(await data.arrayBuffer()))
         // What the zip can't hold is skipped like a photo that failed.
@@ -262,7 +263,7 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
     }
 
     if (entries.length === 0) {
-      showToast(REEL_MESSAGES.downloadedNone, { key: DOWNLOAD_TOAST, duration: RESULT_TOAST_MS, tone: 'error', icon: reelToastIcon('error') })
+      showToast(REEL_MESSAGES.downloadedNone, { key: DOWNLOAD_TOAST, duration: RESULT_TOAST_MS, tone: 'error', icon: reelToastIcon('error'), at: reelToastPlace() })
       return
     }
     try {
@@ -275,11 +276,12 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
       showToast(dir == null ? message : createElement(DownloadedToast, { message, dir }), {
         key: DOWNLOAD_TOAST,
         duration: RESULT_TOAST_MS,
-        icon: reelToastIcon('default')
+        icon: reelToastIcon('default'),
+        at: reelToastPlace()
       })
     } catch (e) {
       console.warn('[gallery] download failed', e)
-      showToast(REEL_MESSAGES.failure, { key: DOWNLOAD_TOAST, duration: RESULT_TOAST_MS, tone: 'error', icon: reelToastIcon('error') })
+      showToast(REEL_MESSAGES.failure, { key: DOWNLOAD_TOAST, duration: RESULT_TOAST_MS, tone: 'error', icon: reelToastIcon('error'), at: reelToastPlace() })
     }
   } finally {
     setRunning(-1)

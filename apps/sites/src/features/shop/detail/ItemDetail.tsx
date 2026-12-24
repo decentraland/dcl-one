@@ -8,16 +8,17 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
-import { isPolygon } from "@shop/model/chain";
+import { isPolygon, type ChainId } from "@shop/model/chain";
+import { OfferEntry } from "../market/components/OfferEntry";
+import { useEmailTrading, useTradesOnEthereum } from "../market/emailTrading";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
-import { offerQuote, offerSettlementKey, type CartListingRef, type PurchaseOffer } from "@shop/model/purchase";
+import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
 import type { CartAddInput } from "@shop/cart/store";
-import type { MixedPayment } from "@shop/payment/present";
 import type { PaymentMethod } from "@shop/model/settlement";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { shopPath } from "@shop/route-pages";
@@ -41,7 +42,7 @@ import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery
 import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
 import { listingKey } from "@shop/discovery/lib/listingKey";
 import { ManaAmount } from "../discovery/components/PriceTag";
-import { detailRouteFor } from "@shop/discovery/lib/routes";
+import { detailRouteFor, myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { MAX_SUPPLY, rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { recordViewed } from "../discovery/lib/recently-viewed";
@@ -50,6 +51,7 @@ import { offerStockShown, saleUnitsHint } from "@shop/discovery/lib/sale";
 import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/suggestions";
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
 import { useReadOnClose } from "./lib/useReadOnClose";
 import {
   fetchClassicItemOrders,
@@ -64,7 +66,7 @@ import {
 } from "@shop/detail/api";
 import type { LegacyOrderRef } from "@shop/detail/api";
 import { fetchItemVideoUrl, fetchSmartWearableRequiredPermissions } from "./builder";
-import ItemPreview from "./components/ItemPreview";
+import ItemPreview, { ItemPreviewSession } from "./components/ItemPreview";
 import NotifyMe from "./components/NotifyMe";
 import { pdpText } from "@shop/detail/lib/copy";
 import PaymentPanel from "./components/PaymentPanel";
@@ -93,7 +95,6 @@ import "./itemdetail.css";
 // The purchase dialogs and the LAND page carry the checkout and LAND code: a visitor needs them only after a buy click
 // or on a LAND token, so they load on demand and the item page hydrates without them.
 const BuyModal = preloadable(() => import("./components/BuyModal"));
-const CombinedBuy = preloadable(() => import("./components/CombinedBuy"));
 const LegacyOrderBuy = preloadable(() => import("./components/LegacyOrderBuy"));
 const LandBranch = preloadable(() => import("./components/LandBranch"));
 
@@ -265,12 +266,13 @@ function PhotoReel({ contractAddress, itemId }: { contractAddress: string; itemI
             );
           })}
         </div>
-        <button type="button" className="shop-reel__nav" data-side="left" onClick={() => scroll(-1)} aria-label={REEL_TEXT.prev}>
-          <Icon name="carousel-arrow" size={48} />
-        </button>
-        <button type="button" className="shop-reel__nav" data-side="right" onClick={() => scroll(1)} aria-label={REEL_TEXT.next}>
-          <Icon name="carousel-arrow" size={48} />
-        </button>
+        {/* over the photos, light or dark: the library's button for a picture */}
+        <Button className="shop-reel__nav" variant="translucent" iconOnly round={34} iconSize={20} onClick={() => scroll(-1)} aria-label={REEL_TEXT.prev}>
+          <GeneralLeftArrow aria-hidden="true" />
+        </Button>
+        <Button className="shop-reel__nav" data-side="right" variant="translucent" iconOnly round={34} iconSize={20} onClick={() => scroll(1)} aria-label={REEL_TEXT.next}>
+          <GeneralRightArrow aria-hidden="true" />
+        </Button>
       </div>
     </section>
   );
@@ -298,9 +300,9 @@ function ClampedDescription({ text }: { text: string }) {
     <>
       <p ref={ref} data-expanded={expanded || undefined}>{text}</p>
       {overflows || expanded ? (
-        <button type="button" className="shop-detail__more" onClick={() => setExpanded((v) => !v)}>
+        <Button className="shop-detail__more" variant="text" size="sm" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
           {expanded ? t("itemDetail.showLess") : t("itemDetail.readMore")}
-        </button>
+        </Button>
       ) : null}
     </>
   );
@@ -310,7 +312,9 @@ export function ItemDetailRoute() {
   const { pathname } = useLocation();
   return (
     <EnsureQueryClient>
-      <ItemDetail key={pathname} />
+      <ItemPreviewSession>
+        <ItemDetail key={pathname} />
+      </ItemPreviewSession>
     </EnsureQueryClient>
   );
 }
@@ -326,8 +330,6 @@ export default function ItemDetail() {
   // Resales, bids, owner actions, LAND, owners and sales are the Marketplace (market/access.tsx), by audience
   // (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may see (owners, sales, LAND) is
   // "everyone", and selling or anything on Ethereum is "web3". Off, the page is the old shop's: the item and its sale.
-  const marketplaceAccess = useMarketplaceAccess("mana");
-  const marketplace = marketplaceAccess === "on";
   const publicAccess = useMarketplaceAccess("everyone");
   const marketplacePublic = publicAccess === "on";
   const marketplaceWeb3 = useMarketplaceAccess("web3") === "on";
@@ -359,6 +361,16 @@ export default function ItemDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
+  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA, and so does
+  // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
+  // below), never by the placeholder shown until it is read.
+  const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
+  const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
+  const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
+  const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
+  const marketplace = marketplaceAccess === "on";
+
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
   const listingScope = marketplace ? "all" : "primary";
   const listingQ = useShopQuery(
@@ -368,7 +380,6 @@ export default function ItemDetail() {
     // lands. Never the other way: a resale read under the Marketplace is dropped the moment it is off.
     { staleMs: 0, keepPrevious: marketplace },
   );
-  const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const ownedQ = useShopQuery(isTokenRoute && validContract && account ? ["owned-token", contractAddress, routeTokenId, account] : null, (signal) => fetchOwnedToken(account!, contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const collectionQ = useShopQuery(validContract ? ["collection-meta", contractAddress] : null, (signal) => fetchCollection(contractAddress, shopReads(signal)), { staleMs: 5 * 60_000 });
   const ownedCountQ = useShopQuery(!isTokenRoute && validContract && account && routeItemId ? ["owned-count", contractAddress, routeItemId, account] : null, (signal) => fetchOwnedItemCount(account!, contractAddress, routeItemId!, shopReads(signal)), { staleMs: 30_000 });
@@ -639,10 +650,17 @@ export default function ItemDetail() {
 
   const saleActive = useSaleActive({ priceCredits: current.priceCredits, compareAtCredits: current.compareAtCredits, saleEndsAt: current.saleEndsAt });
   const [rarityAnchor, setRarityAnchor] = useState<HTMLElement | null>(null);
+  // The offer dialog opened in place from the Offers tab (below).
+  const [offering, setOffering] = useState(false);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
   // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
+  // An email account sells, re-prices and takes down its own Polygon wearable or emote here while the web Shop lets it
+  // (`dapps-shop-email-trading`), and accepts offers on it, and on its token on Ethereum; the links of the token's other
+  // Marketplace pages stay a web3 wallet's.
+  const tradesOnEthereum = useTradesOnEthereum(isTokenRoute ? current : null);
+  const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
   // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
@@ -651,7 +669,39 @@ export default function ItemDetail() {
     setBuyingOrder(null);
     readIfOrdered();
   };
-  const [buyingMixed, setBuyingMixed] = useState<{ line: CartAddInput; offer: PurchaseOffer; mixed: MixedPayment; reviewed: string | null } | null>(null);
+  const orderQuote = offer ? offerQuote(offer, "mana") : null;
+  // The token an email account buys here, as the page prices it: its classic order, or the trade the node quoted.
+  const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
+  // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
+  const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
+  const onEthereum = useEthereumPay({
+    // LAND's own page (LandBranch) follows its purchases.
+    token: isTokenRoute && !tokenIsLand && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
+    listing:
+      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
+        ? {
+            tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
+            chainId: current.chainId,
+            contractAddress,
+            tokenId: routeTokenId,
+            orderId: legacyOrder?.id ?? null,
+            price: ethereumPays,
+            quoted: ethereumPrice,
+            marketplaceAddress: legacyOrder?.marketplaceAddress,
+          }
+        : null,
+    manaQuote: legacyOrder ? null : ethereumPrice,
+    subject: "This item",
+    item: {
+      // The copy being bought, as the page's heading names it: no wallet window says which one.
+      name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
+      kind: current.category === "emote" ? "Emote" : "Wearable",
+      image: current.thumbnail,
+      rarity: knownRarity(current.rarity),
+    },
+    onRead: invalidateShopQueries,
+    onMyItems: () => navigate(myItemsRouteFor([current.category])),
+  });
   // Buy now's dialog (upstream's BuyModal); `resume` when the page is back from the credits top-up it started. The query
   // alone opens nothing: only this tab's record of the purchase this account confirmed does (credits/returns.ts).
   // Its line and offer are kept from when it opened (`line`), or, back from a top-up, from when the page first has them.
@@ -681,7 +731,6 @@ export default function ItemDetail() {
     if (!buysOverPage) return;
     const preload = () => {
       void BuyModal.preload();
-      void CombinedBuy.preload();
       if (isTokenRoute) void LegacyOrderBuy.preload();
     };
     const w = window as IdleWindow;
@@ -755,7 +804,8 @@ export default function ItemDetail() {
   const showCompareAt = saleActive && !!eligibility?.allowed.includes("credits") && current.compareAtCredits != null;
   // Signed in, an item Credits can pay for is bought over the page, as upstream's, in every host today (the Explorer's
   // native shop included, as upstream's web view). A MANA-only resale keeps the payment choice on the page, and so would
-  // a host that installs its own purchase flow (ShopPurchaseProvider, none does yet).
+  // a host that installs its own purchase flow (ShopPurchaseProvider, none does yet). The page offers no split of Credits
+  // and MANA (Buy now's dialog does): MANA chosen on the page goes to the launcher as MANA, priced in full.
   const inPlace = buysInPlace && session.kind !== "signedOut" && !!cartInput && !!eligibility?.allowed.includes("credits");
   const supply = isTokenRoute ? null : (current.available ?? null);
   const maxSupply = MAX_SUPPLY[rarity.toLowerCase()];
@@ -776,9 +826,14 @@ export default function ItemDetail() {
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
-  // editing and taking a listing down stay web3 until a web2 seller is told the sale pays MANA, not Credits.
+  // editing and taking a listing down are a web3 wallet's, and an email account's where it may trade (`emailTrades`).
   const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
-  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
+  const canReprice = marketplaceWeb3 || emailTrades;
+  // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
+  const canSell = canReprice || tradesOnEthereum;
+  // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
+  const canRemove = canReprice || (sendsOnEthereum && !!listingRef.tradeId);
+  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || canSell;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
   const utility = shownMeta?.utility ?? null;
@@ -786,13 +841,8 @@ export default function ItemDetail() {
   const resales = (resalesQ.data ?? []).filter((r) => r.tokenId !== routeTokenId || !isTokenRoute);
   const params2 = { contractAddress, tokenId: routeTokenId ?? "" };
 
-  const orderQuote = offer ? offerQuote(offer, "mana") : null;
-  const onBuy = (method: PaymentMethod, _offer?: unknown, mixed?: MixedPayment) => {
+  const onBuy = (method: PaymentMethod) => {
     if (!cartInput) return;
-    if (mixed && method === "mana" && offer) {
-      setBuyingMixed({ line: cartInput, offer, mixed, reviewed: reviewKey });
-      return;
-    }
     if (legacyOrder && method === "mana" && offer && offerSettlementKey(offer, "mana")?.call.kind === "one") {
       setBuyingOrder({ order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
       return;
@@ -832,6 +882,9 @@ export default function ItemDetail() {
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const offersResale = canBuyResale && hasResales;
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
+  // The offer dialog opens in place from the Offers tab, on a token or on an item of a Polygon collection (an item's
+  // offers are only taken there); otherwise Make an offer follows bidHref, whose route says why.
+  const offerOn = isTokenRoute ? { tokenId: routeTokenId! } : pageItemId && isPolygon(current.chainId as ChainId) ? { itemId: pageItemId } : null;
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];
   const sibling = detailItemId ? siblings.find((s) => s.itemId === detailItemId && s.chainId === current.chainId) : undefined;
@@ -1038,15 +1091,15 @@ export default function ItemDetail() {
                             </div>
                           </div>
                         ) : null}
-                        {marketplaceWeb3 ? (
-                          <>
-                            <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
-                              {pdpText("itemDetail.editPrice")}
-                            </LinkButton>
-                            <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
-                              {t("itemDetail.manageCancel")}
-                            </LinkButton>
-                          </>
+                        {canReprice ? (
+                          <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
+                            {pdpText("itemDetail.editPrice")}
+                          </LinkButton>
+                        ) : null}
+                        {canRemove ? (
+                          <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
+                            {t("itemDetail.manageCancel")}
+                          </LinkButton>
                         ) : null}
                       </>
                     ) : (
@@ -1056,7 +1109,7 @@ export default function ItemDetail() {
                             {t("itemDetail.manageTransfer")}
                           </LinkButton>
                         ) : null}
-                        {marketplaceWeb3 ? (
+                        {canSell ? (
                           <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
                             {pdpText("itemDetail.resell")}
                           </LinkButton>
@@ -1066,10 +1119,10 @@ export default function ItemDetail() {
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {marketplaceWeb3 ? (
+                  {canSell ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
-                      <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
+                      {marketplaceWeb3 ? <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link> : null}
                     </div>
                   ) : null}
                 </section>
@@ -1111,6 +1164,7 @@ export default function ItemDetail() {
                   revalidation={offersRevalidation(offers.status, offers.retry)}
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
+                  onEthereum={onEthereum.offered ? onEthereum : null}
                   onAddToCart={onAddToCart}
                   onBuyNow={inPlace && liveBuyLine ? () => setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey }) : undefined}
                 />
@@ -1141,6 +1195,12 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
+                  {onEthereum.underWay ? (
+                    // Nothing is on sale any more, and what this account sent for it hasn't ended.
+                    <Button size="lg" onClick={onEthereum.open} data-testid="cta-view-purchase">
+                      {pdpText("itemDetail.viewPurchase")}
+                    </Button>
+                  ) : null}
                   {pageItemId || offersResale ? (
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
@@ -1224,11 +1284,14 @@ export default function ItemDetail() {
           network={network}
           viewer={account}
           bidHref={bidHref}
+          onMakeOffer={offerOn && marketplace ? () => setOffering(true) : undefined}
           tab={activityTab}
           onTab={setActivityTab}
           trades={marketplace}
         />
       ) : null}
+
+      {offering && offerOn ? <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} sendsOnEthereum={sendsOnEthereum} onClose={() => setOffering(false)} /> : null}
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}
@@ -1252,10 +1315,10 @@ export default function ItemDetail() {
 
       {!isLand ? <PhotoReel contractAddress={contractAddress} itemId={pageItemId} /> : null}
 
+      {onEthereum.dialog}
       <DialogBoundary
         onClose={() => {
           setBuyNow(null);
-          setBuyingMixed(null);
           // Through the order dialog's own close: an order that went out before the error still has the page read again.
           closeOrderBuy();
         }}
@@ -1275,19 +1338,10 @@ export default function ItemDetail() {
               }
             />
           ) : null}
-          {buyingMixed ? (
-            <CombinedBuy
-              line={buyingMixed.line}
-              offer={buyingMixed.offer}
-              mixed={buyingMixed.mixed}
-              changed={buyingMixed.reviewed !== reviewKey}
-              onClose={() => setBuyingMixed(null)}
-              onDone={() => invalidateShopQueries()}
-            />
-          ) : null}
           {buyingOrder && routeTokenId ? (
             <LegacyOrderBuy
               name={current.name}
+              display={cartInput?.display}
               contractAddress={contractAddress}
               tokenId={routeTokenId}
               order={buyingOrder.order}

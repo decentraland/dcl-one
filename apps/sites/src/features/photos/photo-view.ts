@@ -1,4 +1,4 @@
-import type { PhotoViewerDetails, PhotoViewerPerson } from "@dcl/one-ui";
+import type { PhotosCopy, PhotoViewerDetails, PhotoViewerPerson } from "@dcl/one-ui";
 
 import { playUrl } from "@/data/lib/catalyst/bases";
 import { parsePosition } from "@/data/lib/catalyst/jump/jump";
@@ -13,10 +13,10 @@ export function reelHref(id: string): string {
   return `/reels/${encodeURIComponent(id.toLowerCase())}`;
 }
 
-export function photoLabel(photo: ProfilePhoto): string {
+/** The photo's name, in `copy`'s language; Reels passes English. */
+export function photoLabel(photo: ProfilePhoto, copy: PhotosCopy): string {
   const place = photo.scene.name || "Decentraland";
-  const date = formatPhotoDate(photo.dateTime);
-  return date ? `Photo at ${place}, ${date}` : `Photo at ${place}`;
+  return copy.photoAt(place, formatPhotoDate(photo.dateTime, copy.dateLocale));
 }
 
 export function downloadName(photo: ProfilePhoto, imageType: string): string {
@@ -46,6 +46,7 @@ export function photoDestination(photo: ProfilePhoto) {
 export function photoDetails(
   photo: ProfilePhoto,
   faces: Record<string, { picture?: string | null } | undefined>,
+  copy: Pick<PhotosCopy, "dateLocale">,
   placeHref?: string,
   wearables?: (urns: string[]) => PhotoViewerPerson["wearables"],
 ): PhotoViewerDetails {
@@ -53,7 +54,7 @@ export function photoDetails(
   const { position, realm } = photoDestination(photo);
   const jumpInHref = position ? playUrl({ position, realm }) : undefined;
   return {
-    date: formatPhotoDate(photo.dateTime) || undefined,
+    date: formatPhotoDate(photo.dateTime, copy.dateLocale) || undefined,
     takenBy: photo.author.name ? { name: photo.author.name, href: personHref(photo.author.address) } : undefined,
     place: { label: position ? `${name} ${position}`.trim() : name, href: placeHref, jumpInHref },
     people: photo.people.map((person) => ({

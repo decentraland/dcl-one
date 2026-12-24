@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { CurrencyTips } from '../../components/CurrencyTip/CurrencyTip'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import type { ManaWei } from '../../../shop/model/money'
 import {
@@ -8,13 +10,15 @@ import {
   ShopActivityOffers,
   ShopActivityOwners,
   ShopItemActivity,
+  ShopActivityRentals,
   ShopLatestSales,
+  ShopUserCell,
   type ShopActivityListingRow
 } from './ShopItemActivity'
 
 const SELLER = '0x00000000000000000000000000000000000a11ce'
 const BUYER = '0x0000000000000000000000000000000000000b0b'
-const profiles = { [SELLER]: { name: 'MAMATRAX' }, [BUYER]: { name: 'Bob' } }
+const profiles = { [SELLER]: { name: 'MAMATRAX', claimed: true }, [BUYER]: { name: 'Bob', claimed: true } }
 
 const Link = ({ href, ...props }: ShopCardLinkProps) => <a href={href} {...props} />
 const routing = { Link, accountHref: (address: string) => `/shop/accounts/${address}`, profiles }
@@ -89,21 +93,52 @@ describe('ShopActivityListings', () => {
     expect(priced[0]).toHaveTextContent('MANA')
   })
 
+  it("should put a figureless price's note on its text under the currency tips, and on the whole price without them", async () => {
+    const note = 'Priced in MANA at checkout'
+    const priced = () =>
+      screen.getByTestId('activity-listing').querySelector('[data-kind="mana-at-checkout"]')!
+    const { unmount } = listings({ rows: [listing({ mana: null })] })
+    expect(priced()).toHaveAttribute('title', note)
+    expect(within(priced() as HTMLElement).getByText('MANA')).not.toHaveAttribute('title')
+    unmount()
+    render(
+      <CurrencyTips>
+        <ShopActivityListings
+          rows={[listing({ mana: null })]}
+          loaded
+          sort="cheapest"
+          onSort={() => undefined}
+          total={1}
+          network="polygon"
+          {...paging}
+          {...routing}
+        />
+      </CurrencyTips>
+    )
+    const mark = priced().querySelector('svg')!
+    for (let node: Element | null = mark; node; node = node.parentElement)
+      expect(node.hasAttribute('title'), node.tagName).toBe(false)
+    expect(within(priced() as HTMLElement).getByText('MANA')).toHaveAttribute('title', note)
+    await userEvent.hover(mark)
+    expect(screen.getAllByRole('tooltip').map((tip) => tip.textContent)).toEqual(['MANA on Polygon'])
+  })
+
   it('should page only past five listings and say which ones show', () => {
     listings({ total: 5 })
     expect(screen.getByText('Showing 1-5 of 5')).toBeInTheDocument()
     expect(screen.queryByRole('navigation')).toBeNull()
   })
 
-  it('should say no copies are on sale when there is no listing', () => {
+  it('should say there are no listings yet, with its line, when there is no listing', () => {
     listings({ rows: [], total: 0 })
-    expect(screen.getByText('No copies are on sale right now.')).toBeInTheDocument()
+    expect(screen.getByText('There are no listings yet')).toBeInTheDocument()
+    expect(screen.getByText("This item isn't listed for sale right now.")).toBeInTheDocument()
     expect(screen.queryByTestId('activity-listing')).toBeNull()
   })
 
   it('should not say no copies are on sale while its reads have not answered', () => {
     listings({ rows: [], total: 0, loaded: false })
-    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+    expect(screen.queryByText('There are no listings yet')).toBeNull()
   })
 
   it('should keep the rows that answered and say some may be missing when another read failed', () => {
@@ -147,7 +182,7 @@ describe('ShopActivityListings', () => {
     const onRetry = vi.fn()
     listings({ rows: [], total: 0, loaded: false, failed: { onRetry } })
     expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
-    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+    expect(screen.queryByText('There are no listings yet')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
@@ -170,10 +205,11 @@ describe('ShopActivityOwners', () => {
 
   it('should say no one owns the item only once the owners answered', () => {
     const view = owners({ loaded: false })
-    expect(screen.queryByText('No one owns this item yet.')).toBeNull()
+    expect(screen.queryByText('There are no owners yet')).toBeNull()
     view.unmount()
     owners({ loaded: true })
-    expect(screen.getByText('No one owns this item yet.')).toBeInTheDocument()
+    expect(screen.getByText('There are no owners yet')).toBeInTheDocument()
+    expect(screen.getByText('Nobody owns this item yet.')).toBeInTheDocument()
   })
 
   it("should say a page failed over the rows kept from the last one, with a retry", () => {
@@ -331,6 +367,53 @@ describe('ShopLatestSales', () => {
     expect(within(screen.getByTestId('sale-row')).getAllByRole('cell').length).toBeGreaterThanOrEqual(5)
   })
 
+  it("should name each price's own network for a screen reader", () => {
+    render(
+      <ShopLatestSales
+        rows={[sale, { ...sale, key: 's-2', network: 'polygon' }]}
+        total={2}
+        failed={null}
+        {...paging}
+        {...routing}
+      />
+    )
+    const [first, second] = screen.getAllByTestId('sale-row')
+    expect(first).toHaveTextContent('2 MANA on Ethereum')
+    expect(second).toHaveTextContent('2 MANA on Polygon')
+  })
+
+  it('should show a price with two decimals at most, and keep the exact amount in its title', () => {
+    const exact = 64_080_587_747_150_816_867n as ManaWei
+    render(<ShopLatestSales rows={[{ ...sale, mana: exact }]} total={1} failed={null} {...paging} {...routing} />)
+    const row = screen.getByTestId('sale-row')
+    expect(row).toHaveTextContent('64.09')
+    expect(row).not.toHaveTextContent('64.0805')
+    expect(within(row).getAllByTitle('64.080587747150816867 MANA').length).toBeGreaterThan(0)
+  })
+
+  it("should draw a dash for a price it can't read, and count by the page's own size", () => {
+    render(
+      <ShopLatestSales
+        rows={[{ ...sale, mana: null }]}
+        total={5}
+        failed={null}
+        pageSize={2}
+        {...paging}
+        page={1}
+        {...routing}
+      />
+    )
+    expect(screen.getByTestId('sale-row')).toHaveTextContent('—')
+    expect(screen.getByText('Showing 3-4 of 5')).toBeInTheDocument()
+  })
+
+  it('should draw what it is given in place of the table while there is nothing to list', () => {
+    render(<ShopLatestSales rows={[]} total={0} failed={null} empty={<p>No sales yet</p>} {...paging} {...routing} />)
+    expect(screen.getByRole('region', { name: 'Latest Sales' })).toHaveTextContent('No sales yet')
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByText(/^Showing/)).toBeNull()
+  })
+
   it('should say a later page failed, with a retry, instead of an empty table', () => {
     const onRetry = vi.fn()
     render(<ShopLatestSales rows={[]} page={1} total={6} onPage={() => undefined} failed={{ onRetry }} {...routing} />)
@@ -341,16 +424,88 @@ describe('ShopLatestSales', () => {
   })
 })
 
+describe('ShopActivityRentals', () => {
+  const rental = {
+    key: 'r-1',
+    lessor: SELLER,
+    tenant: BUYER,
+    started: '3 days ago',
+    days: '30 days',
+    mana: mana(1),
+    network: 'ethereum' as const
+  }
+
+  it('should read as a table of both accounts, the start, the days and the price', () => {
+    render(<ShopActivityRentals rows={[rental]} total={1} {...paging} {...routing} />)
+    const table = screen.getByRole('table', { name: 'Latest rentals' })
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+      'Lessor',
+      'Tenant',
+      'Started at',
+      'Days',
+      'Price'
+    ])
+    const row = screen.getByTestId('rental-row')
+    expect(within(row).getAllByRole('link', { name: 'MAMATRAX' }).length).toBeGreaterThan(0)
+    expect(within(row).getAllByRole('link', { name: 'Bob' }).length).toBeGreaterThan(0)
+    expect(row).toHaveTextContent('3 days ago · 30 days')
+    expect(row).toHaveTextContent('1 MANA on Ethereum/day')
+  })
+
+  it('should show a dash for an account or a price it was not given', () => {
+    render(<ShopActivityRentals rows={[{ ...rental, tenant: null, mana: null }]} total={1} {...paging} {...routing} />)
+    const row = screen.getByTestId('rental-row')
+    expect(within(row).queryByRole('link', { name: 'Bob' })).toBeNull()
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toContain('—')
+  })
+})
+
+describe('ShopUserCell', () => {
+  it('should link to the account by its claimed name, its address without one, or the label it is given', () => {
+    const cell = { href: `/account/${SELLER}`, Link: routing.Link, address: SELLER }
+    const { rerender } = render(<ShopUserCell {...cell} profile={{ name: 'Ada', claimed: true }} />)
+    expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('href', `/account/${SELLER}`)
+    rerender(<ShopUserCell {...cell} profile={null} />)
+    expect(screen.getByRole('link')).toHaveTextContent(/0x.*…/)
+    expect(screen.getByRole('link')).toHaveAttribute('title', SELLER)
+    rerender(<ShopUserCell {...cell} profile={{ name: 'Ada' }} label="You" />)
+    expect(screen.getByRole('link', { name: 'You' })).toBeInTheDocument()
+  })
+
+  it('should end a name nobody claimed with the end of its address, and no other account\'s', () => {
+    const cell = { href: '/account', Link: routing.Link }
+    render(
+      <>
+        <ShopUserCell {...cell} address={SELLER} profile={{ name: 'Ada', claimed: true }} />
+        <ShopUserCell {...cell} address={BUYER} profile={{ name: 'Ada#1234#aaaa', claimed: false }} />
+      </>
+    )
+    expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('title', SELLER)
+    expect(screen.getByRole('link', { name: 'Ada#0b0b' })).toHaveAttribute('title', BUYER)
+  })
+})
+
 describe('ShopItemActivity', () => {
   it('should draw only the tabs it is given', () => {
     render(
-      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['listings', 'owners']}>
         <p>owners</p>
       </ShopItemActivity>
     )
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Owners'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Listings', 'Owners'])
   })
 
+  it('should title the block with a tab that stands alone, as there is nothing to switch to', () => {
+    render(
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+        <p>rows</p>
+      </ShopItemActivity>
+    )
+    expect(screen.getByRole('heading', { level: 2, name: 'Owners' })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Owners' })).getByText('rows')).toBeInTheDocument()
+    expect(screen.queryByRole('tab')).toBeNull()
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+  })
 
   it('should give each block its own tab and panel ids, so two blocks never point at each other', () => {
     render(

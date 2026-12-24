@@ -9,15 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use catalyst::db::scratch::{OwnedDatabase, Schema};
+use crate::serve::FleetDb;
 use catalyst::explore::api::ab_cdn::{Cache, NodeHoldings};
 use catalyst::explore::publication::PgLedger;
 use catalyst::explore::publication::manifests::PgManifests;
+use catalyst::shared::test_wait;
 use parking_lot::Mutex;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
+
+use crate::serve::{self, free_port, tail};
 
 const NO_CACHE: &str = "private, max-age=0, no-cache";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -143,27 +146,11 @@ async fn until(mut check: impl AsyncFnMut() -> bool) -> bool {
     false
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
         .unwrap()
-}
-
-fn tail(log: &Path) -> String {
-    let text = std::fs::read(log)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
 struct Node {
@@ -193,30 +180,30 @@ impl Node {
 /// The `catalyst serve` command of one process over `mount`, its own state
 /// under `root/name`.
 fn serve_command(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     mount: &Path,
     upstream: &Cdn,
     results: &Cdn,
-) -> (Command, PathBuf, u16) {
+) -> (Command, PathBuf) {
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
-    let port = free_port();
+    crate::serve::provision_store(&home.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
         .current_dir(&home)
         .env("DATABASE_URL", &db.url)
         .env("HTTP_SERVER_HOST", "127.0.0.1")
-        .env("HTTP_SERVER_PORT", port.to_string())
         .env("SERVE_METRICS_BIND", "127.0.0.1:0")
         .env("FLEET_JOBS_ENABLED", "false")
         .env("LIVEKIT_ALLOW_DEV_CREDS", "true")
         .env("ENCRYPTION_KEY", "07".repeat(32))
         .env("SESSION_SECRET", uuid::Uuid::new_v4().simple().to_string())
         .env("SERVE_UNSYNCED", "true")
-        .env("SERVE_STANDALONE", "true")
+        .env("NATS_URL", &db.nats_url)
+        .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
         .env("FLEET_API_PROCESSES", "2")
         .env("JOB_LEASE_NAMESPACE", db.name())
         .env("AB_CDN_ENABLED", "true")
@@ -230,72 +217,33 @@ fn serve_command(
         .env("TEMP", &home)
         .env("TMP", &home)
         .env("TMPDIR", &home)
-        .env("RUST_LOG", "info")
-        .kill_on_drop(true);
-    let log = std::fs::File::create(home.join("serve.log")).unwrap();
-    cmd.stdout(log.try_clone().unwrap()).stderr(log);
-    (cmd, home, port)
+        .env("RUST_LOG", "info");
+    (cmd, home.join("serve.log"))
 }
 
 /// A serve process admitting its loopback stand-ins, once healthy. Another process may bind the
 /// picked port first: startup then tries a fresh one, at most 5 times.
 async fn start(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     mount: &Path,
     upstream: &Cdn,
     results: &Cdn,
 ) -> Node {
-    for _ in 0..5 {
-        let (mut cmd, home, port) = serve_command(db, root, name, mount, upstream, results);
-        cmd.env(catalyst::explore::api::LOOPBACK_UPSTREAMS_ENV, "true");
-        let mut child = cmd.spawn().unwrap();
-        let url = format!("http://127.0.0.1:{port}");
-        let log = home.join("serve.log");
-        // Only this process's listening line counts, not another server on the port.
-        let listening = format!("127.0.0.1:{port}");
-        let probe = client();
-        let healthy = tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                if child.try_wait().unwrap().is_some() {
-                    let tail = tail(&log);
-                    assert!(
-                        tail.contains("Address already in use"),
-                        "serve {name} exited during startup: {tail}"
-                    );
-                    return false;
-                }
-                let own = std::fs::read(&log)
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                    .is_ok_and(|text| {
-                        text.contains("catalyst listening") && text.contains(&listening)
-                    });
-                if own
-                    && let Ok(resp) = probe.get(format!("{url}/health")).send().await
-                    && resp.status() == StatusCode::OK
-                {
-                    return true;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        })
-        .await
-        .expect("serve did not become healthy");
-        if healthy {
-            return Node {
-                _child: child,
-                url,
-                log,
-            };
-        }
+    let (mut cmd, log) = serve_command(db, root, name, mount, upstream, results);
+    cmd.env(catalyst::explore::api::LOOPBACK_UPSTREAMS_ENV, "true");
+    let (child, url) = serve::start(cmd, name, &log, free_port()).await;
+    Node {
+        _child: child,
+        url,
+        log,
     }
-    panic!("serve {name} lost the port race 5 times");
 }
 
 /// Two serve processes over one database and one mount.
 struct Fleet {
-    db: OwnedDatabase,
+    db: FleetDb,
     root: PathBuf,
     mount: PathBuf,
     upstream: Arc<Cdn>,
@@ -306,15 +254,7 @@ struct Fleet {
 
 impl Fleet {
     async fn start(tag: &str) -> Option<Self> {
-        let Some(db) = OwnedDatabase::new(tag, Schema::Full, 4).await else {
-            assert_ne!(
-                std::env::var("GITHUB_ACTIONS").as_deref(),
-                Ok("true"),
-                "set CATALYST_TEST_DATABASE_URL"
-            );
-            eprintln!("SKIP: two serve processes need CATALYST_TEST_DATABASE_URL");
-            return None;
-        };
+        let db = FleetDb::new(tag, 4).await?;
         let root = std::env::temp_dir().join(format!("{tag}-{}", uuid::Uuid::new_v4().simple()));
         let mount = root.join("asset-bundles");
         std::fs::create_dir_all(&mount).unwrap();
@@ -373,15 +313,18 @@ impl Fleet {
 
     async fn wait_published(&self, key: &str, body: &[u8]) {
         assert!(
-            until(async || self.published(key, body).await).await,
+            test_wait::until(async || self.published(key, body).await).await,
             "{key} published"
         );
     }
 
     async fn wait_stored(&self, key: &str, body: &[u8]) {
         assert!(
-            until(async || self.manifest_row(key).await == Some(Some(body.to_vec()))).await,
-            "{key} stored"
+            test_wait::until(async || {
+                self.manifest_row(key).await.flatten().as_deref() == Some(body)
+            })
+            .await,
+            "{key} was not stored"
         );
         assert_eq!(self.file(key), None, "{key} is not a file");
     }
@@ -428,8 +371,7 @@ async fn deploy(pool: &sqlx::PgPool, entity: &str) {
 /// loopback upstream at startup: the allowance is off unless asked for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_serve_not_asking_for_the_loopback_refuses_a_loopback_upstream() {
-    let Some(db) = OwnedDatabase::new("ab-cdn-loopback-refused", Schema::Full, 2).await else {
-        eprintln!("SKIP: serve processes need CATALYST_TEST_DATABASE_URL");
+    let Some(db) = FleetDb::new("ab-cdn-loopback-refused", 2).await else {
         return;
     };
     let root = std::env::temp_dir().join(format!(
@@ -439,17 +381,18 @@ async fn a_serve_not_asking_for_the_loopback_refuses_a_loopback_upstream() {
     let mount = root.join("asset-bundles");
     std::fs::create_dir_all(&mount).unwrap();
     let (upstream, results) = (Cdn::start().await, Cdn::start().await);
-    let (mut cmd, home, _) = serve_command(&db, &root, "strict", &mount, &upstream, &results);
+    let (mut cmd, log_path) = serve_command(&db, &root, "strict", &mount, &upstream, &results);
+    serve::configure_attempt(&mut cmd, &log_path, free_port());
     let status = tokio::time::timeout(Duration::from_secs(60), cmd.status())
         .await
         .expect("serve exits")
         .unwrap();
     assert!(!status.success());
-    let log = std::fs::read_to_string(home.join("serve.log")).unwrap();
+    let log = std::fs::read_to_string(&log_path).unwrap();
     assert!(
         log.contains("ABGEN_UPSTREAM_AB_CDN") && log.contains("SSRF guard"),
         "{}",
-        tail(&home.join("serve.log"))
+        tail(&log_path)
     );
     assert_eq!(upstream.hits.lock().len(), 0);
     db.drop().await;
@@ -553,8 +496,10 @@ async fn a_denial_retires_on_both_processes() {
     for key in [&manifest_key, &source, &lod] {
         assert_eq!(f.a.get(key).await.0, StatusCode::OK, "{key}");
     }
-    assert_eq!(f.b.get(&keeper_key).await.0, StatusCode::OK);
+    // Both manifests publish the same bundle. Finish the first refresh before
+    // the keeper adopts it so setup cannot race two first publications.
     f.wait_stored(&manifest_key, &body).await;
+    assert_eq!(f.b.get(&keeper_key).await.0, StatusCode::OK);
     f.wait_stored(&keeper_key, &keeper_body).await;
     f.wait_published(&source, b"scene").await;
     f.wait_published(&lod, b"lod").await;

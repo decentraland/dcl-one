@@ -1,6 +1,6 @@
 import { ColliderLayer, engine, Entity, InputAction, inputSystem, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math';
-import { castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, rayGroundHeight, setGrounded, steepAngle } from './ground';
+import { capsuleHitThisTick, castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, GroundHit, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, rayGroundHeight, setGrounded, setPrevGrounded, steepAngle } from './ground';
 import {
   AIR_JUMP_COOLDOWN, AIR_JUMP_HOVER_SPEED, AIR_JUMP_HOVER_TIME,
   GLIDE_CLOSE_TIME, GLIDE_COOLDOWN, GLIDE_MIN_GROUND_DISTANCE, GLIDE_OPEN_TIME,
@@ -16,10 +16,18 @@ import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landin
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
 import { GlideProp } from './glide-prop';
 import { intoFace, NO_SLOPE, Slope, slope, updateSlope } from './slope';
+import { handOver, legacyHoldsGravity, legacyLaunches, legacyVerticalSpeed } from './legacy-push';
 
 const G = -GRAVITY.y;
 
+// What the landing cut (landingReply) took off this tick's vertical reply: the animation reads the fall as it goes on.
+export var landingCut = 0;
+// This tick's reply is the air's (updateVerticalVelocity), which the landing cut caps once the pushes are in (cutLanding).
+var airReply = false;
+
 export function updateVerticalVelocity() {
+  landingCut = 0;
+  airReply = false;
   leftEdge = false;
   followsGround = false;
   snapSpeed = 0;
@@ -32,12 +40,13 @@ export function updateVerticalVelocity() {
     // ... unless an upward push launches us off it
     setGrounded(pushLaunched ? false : prevGrounded);
     updateSlope(0);
-    const top = vstate.topY;
     applyJumpAndGravity(true);
-    // keep the stun's top from before the placement, so a placement high up never stuns
-    vstate.topY = top; placedY = playerPosition.y;
+    heldOffGround = endEngineMove(vstate, grounded, castGrounded);
+    placedY = playerPosition.y;
     return;
   }
+  if (heldOffGround) setPrevGrounded(false);
+  heldOffGround = false;
   // launched by a push on an earlier tick: in the air until the push ends
   if (pushLaunched && !pushArrived) setGrounded(false);
   stepUp();
@@ -45,11 +54,13 @@ export function updateVerticalVelocity() {
   const snap = snapDistance();
   if (snap > 0) setGrounded(true);
   updateSlope(!grounded && !stepping && !pushLaunched ? steepAngle : 0);
-  applyJumpAndGravity(false);
+  // while a legacy force carries the vertical speed, the model runs without gravity (legacy-push.ts)
+  applyJumpAndGravity(legacyHoldsGravity(vstate, grounded));
   // pushed upward: off the ground for this tick's horizontal move, and until the push ends
   if (pushLaunched) setGrounded(false);
   if (!grounded || jumpStartHeight !== undefined) {
     stepping = false;
+    airReply = true;
     return;
   }
   if (stepping) {
@@ -60,6 +71,36 @@ export function updateVerticalVelocity() {
   }
   snapSpeed = snap / oneStep();
   followsGround = centreOnGround();
+}
+
+// The engine's last move left the avatar held on the ground where the casts find none (updateVerticalVelocity).
+var heldOffGround = false;
+
+// The vertical reply `vy` of a fall, cut so that it reaches the walkable ground the capsule cast hit (`hit`) and goes
+// no further: asked to move into the face, collide-and-slide turns the rest of the step into a slide along it, which on
+// a slope moves the avatar sideways at each landing. A bounce pad that fires above the ground does not stop the
+// landing, since its push reaches this scene a tick after the falling reply goes out. The engine applies the reply for
+// a step (`step`) from where the cast was made, with the horizontal reply (`vx`, `vz`), so the cut follows the hit's
+// face under that move: down it as far as the face falls, and less far as the face rises, but never up. The face is
+// taken as a plane, so a crease in it is missed for a step, until the next cast finds the face beyond. A frame the
+// scene misses applies the reply again, and a next frame longer than `step` carries it past the ground too, so both
+// still slide. The model keeps its own speed for the landing. On a steep face (`slopeAngle` over 0, or a face the cast
+// finds too steep to stand on) the fall goes out whole, since the slide down the face is the engine's.
+export function landingReply(
+  vy: number, vx: number, vz: number, hit: GroundHit | undefined, slopeAngle: number, step: number,
+): number {
+  if (!(vy < 0) || hit === undefined || slopeAngle > 0 || !(hit.normal.y >= GROUNDED_ANGLE_Y_LEN) || !(step > 0)) return vy;
+  const follow = -(hit.normal.x * vx + hit.normal.z * vz) / hit.normal.y;
+  return Math.max(vy, Math.min(0, follow - Math.max(0, hit.length - PLAYER_COLLIDER_RADIUS) / step));
+}
+
+// The whole vertical reply `vy` of a tick in the air, the pushes' part included, cut by landingReply with the horizontal
+// reply (`vx`, `vz`): a part added after the cut would carry the avatar short of the ground, or past it.
+export function cutLanding(vy: number, vx: number, vz: number): number {
+  if (!airReply) return vy;
+  const cut = landingReply(vy, vx, vz, capsuleHitThisTick(), slope.angle, oneStep());
+  landingCut = vy - cut;
+  return cut;
 }
 
 // On an edge only the capsule's rim rests on the corner, with the centre at most EDGE_REACH past it. A move that carries
@@ -85,8 +126,10 @@ function leaveEdge() {
 var currentJumpHeight = 0;
 // Feet height at launch while the jump rises, else undefined.
 export var jumpStartHeight: number | undefined = undefined;
-// From an air jump's press until the landing or a glide.
+// From an air jump's press until the jumps are given back (a landing, or a bounce near the ground) or a glide.
 export var isDoubleJump = false;
+// A legacy impulse gave the jumps back this tick (handOver).
+export var jumpsGivenBack = false;
 // The glider prop (glide-prop.ts).
 export { GlideProp };
 export var glideProp = GlideProp.CLOSED;
@@ -125,6 +168,7 @@ export type VState = {
   airLaunched: boolean; // an air jump launched during the last advance
   topY: number; // height a landing stun measures the drop from: the ground, then the avatar's highest since
   stunEndT: number; // steps starting before it are stunned
+  stunLandT: number; // start of the step of a landing that stuns unless a push launches the avatar first (NEVER: none)
   // the vertical speed the last reply moves the avatar at on a steep face, less the stuck press (NaN: none)
   slid: number;
   // what the reply sends along a steep face this tick: the horizontal velocity (m/s) of the slide and the press, and
@@ -140,6 +184,9 @@ export type VState = {
   // height of the walkable ground the ray finds straight under the centre this tick (-Infinity: none in range, or not
   // walkable)
   rayGround: number;
+  // height of what the ray finds straight under the centre this tick, of any face (the floor at 0 when it finds nothing
+  // in range, as for the capsule cast's): the glider's height counts from it
+  glideGround: number;
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -150,8 +197,8 @@ export function initialVState(): VState {
     vy: 0, vg: 0, ve: 0, va: 0, t: 0, t0: 0, yo: 0, yo0: 0, ye: 0, ye0: 0, groundedLast: false, lastGroundedEnd: NEVER, triggerT: NEVER, consumedT: NEVER,
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
-    topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN, sx: 0, sz: 0, press: 0, slideH: 0, slideEndT: NEVER,
-    ground: -Infinity, rayGround: -Infinity,
+    topY: -Infinity, stunEndT: NEVER, stunLandT: NEVER, pressBack: 0, slid: NaN, sx: 0, sz: 0, press: 0, slideH: 0, slideEndT: NEVER,
+    ground: -Infinity, rayGround: -Infinity, glideGround: -Infinity,
   };
 }
 const vstate: VState = initialVState();
@@ -200,15 +247,14 @@ function vstep(
   // a steep face the avatar slides down: reaching it stuns as a landing would, and the slide down it is no drop
   const sliding = !onGround && slope.angle > 0 && s.vy <= 0;
   if (onGround || sliding) {
-    if (!s.groundedLast && s.topY - s.y > LANDING_STUN_DROP) {
-      s.stunEndT = t0 + landingStunTime;
+    if (!s.groundedLast && s.topY - s.y > LANDING_STUN_DROP && landingStunTime > 0) {
+      s.stunLandT = t0;
     }
     s.topY = s.y;
   }
   if (onGround) {
     s.lastGroundedEnd = s.t;
-    s.jumpCount = 0;
-    s.airLaunchT = NEVER; // the landing cancels an air jump that has not launched
+    giveJumpsBack(s);
   }
   s.groundedLast = onGround || sliding;
   // the ground for an air jump: a steep face the casts find under the feet is none (stuck there, the avatar is on the
@@ -258,9 +304,13 @@ function vstep(
   // the step slides down the face: a jump's launch, and an air jump's held height and launch, go on as in the air
   const slides = sliding && !hover && !justJumped && !airLaunch;
 
-  // the model's height: the avatar reaches it at the end of the frame
-  const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && slope.angle === 0
-    && s.y - s.ground > GLIDE_MIN_GROUND_DISTANCE;
+  // The glider's height above the ground counts from what the ray finds under the centre (glideGround), as Unity's
+  // counts from a 0.1 m sphere cast down from the feet: a face beside the capsule, the corner of an edge under its rim,
+  // and a steep face it rests on are not under the glider. The height is the model's: the avatar reaches it at the end
+  // of the frame.
+  const aloft = glideEnabled && s.jumpCount > maxAirJumps && !onGround && s.y - s.glideGround > GLIDE_MIN_GROUND_DISTANCE;
+  // The glider opens off a steep face only; one already open glides on along the face (underGlider).
+  const canGlide = aloft && slope.angle === 0;
   // Once the prop starts opening it opens fully, through a release or a landing, then closes on the next step.
   if (s.prop === GlideProp.OPENING && t0 - s.propT >= GLIDE_OPEN_TIME - EPS) {
     s.prop = GlideProp.GLIDING;
@@ -283,7 +333,7 @@ function vstep(
   } else if (s.prop === GlideProp.GLIDING) {
     // The close is decided before the move, so a touchdown closes the glider from the tick after the one that finds the
     // ground: the landing starts with the glider open, and the next tick closes it.
-    if (!pressed || (!canGlide && !touchdown)) {
+    if (!pressed || (!aloft && !touchdown)) {
       // the prop that has just opened stays open for this step and closes on the next one
       if (s.propT < t0) {
         s.prop = GlideProp.CLOSING;
@@ -448,23 +498,65 @@ function heldUntil(s: VState, pressed: boolean): number {
   return pressed ? s.consumedT + JUMP_HOLD_TIME : -Infinity;
 }
 
-// Advances the model by `time` (s) in steps of the frame's length, on `slope` (src/slope.ts).
+// Advances the model by `time` (s) in steps of the frame's length, on `slope` (src/slope.ts). A landing that stuns
+// stuns from its step on the next tick, unless a push launches the avatar (`pushLaunched`) by then: scenes run in
+// parallel, so a bounce pad's push reaches this scene a tick after the pad's scene saw the avatar, which can be after
+// the landing it fired ahead of. A push that reaches it later comes after the stun has started. The horizontal model
+// reads the stun on the landing tick, before it is set, so the stun stops the move from the tick after.
 export function vadvance(
   s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number,
-  slope: Slope = NO_SLOPE,
+  slope: Slope = NO_SLOPE, pushLaunched = false,
 ) {
+  if (s.stunLandT !== NEVER) {
+    if (!pushLaunched) s.stunEndT = s.stunLandT + landingStunTime;
+    s.stunLandT = NEVER;
+  }
   const n = stepsFor(time);
   // the tick that finds the ground after the air (see vstep's glide close)
   const touchdown = onGround && !s.groundedLast;
+  slope = underGlider(s, slope);
   for (let k = 0; k < n; k++) {
     vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, slope);
     if (s.launched) onGround = false;
   }
 }
 
+// The jumps given back, by a landing or by an upward legacy impulse near the ground: the jumps count from none again,
+// and an air jump is cancelled, whether it holds the height or has launched.
+function giveJumpsBack(s: VState) {
+  s.jumpCount = 0;
+  s.airLaunchT = NEVER;
+}
+
+// Hands the model to the legacy pushes before its tick (handOver); an upward impulse near the ground gives the jumps
+// back (giveJumpsBack). Returns whether it did.
+export function legacyHandOver(s: VState, groundDistance: number): boolean {
+  const back = handOver(s, groundDistance);
+  if (back) giveJumpsBack(s);
+  return back;
+}
+
 // On the ground, or on a steep face, the model stands where the avatar stands, at `y`, unless it rises.
 export function standOnGround(s: VState, onGround: boolean, slope: Slope, y: number) {
   if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = y;
+}
+
+// On a tick the engine moved the avatar itself (engineDriven), the model is where it put the feet, at `feetY`, on the
+// ground or in the air, rising or not: its height from before the move no longer holds, nor does the ground under the
+// grounded state held from before it (updateVerticalVelocity). Its speeds, the pushes and the jump, air jump and glider
+// state go on.
+export function placeModel(s: VState, feetY: number) {
+  s.y = feetY;
+}
+
+// After the steps of a tick the engine moved the avatar itself, with the grounded state held at `grounded` and the casts
+// finding the ground under it or not (`castGrounded`). Left on the ground the casts find (a carry, a move onto the
+// ground), the stun's top is the ground the steps stood on. Otherwise no drop from before the move, nor from where it
+// left the avatar, stuns: only one from above that. Returns whether the hold leaves the avatar off the ground, where the
+// next tick does not take it as on the ground the tick before, so no ground snap pulls it down to the ground below.
+export function endEngineMove(s: VState, grounded: boolean, castGrounded: boolean): boolean {
+  if (!grounded || !castGrounded) s.topY = -Infinity;
+  return grounded && !castGrounded;
 }
 
 function applyJumpAndGravity(noGravity: boolean) {
@@ -475,9 +567,11 @@ function applyJumpAndGravity(noGravity: boolean) {
     || Vector3.lengthSquared(movementAxis) > 0);
 
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
+  jumpsGivenBack = legacyHandOver(vstate, groundDistance);
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);
+  vstate.glideGround = groundRayDistance < Infinity ? playerPosition.y - groundRayDistance : 0;
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
   if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > vstate.ground
@@ -485,7 +579,8 @@ function applyJumpAndGravity(noGravity: boolean) {
     setGrounded(false);
   }
   const onGround = grounded;
-  standOnGround(vstate, onGround, slope, playerPosition.y - Math.max(0, groundDistance));
+  if (engineDriven) placeModel(vstate, playerPosition.y);
+  else standOnGround(vstate, onGround, slope, playerPosition.y - Math.max(0, groundDistance));
   slideResync(vstate, slope, prevActualVelocity.y);
   // in the air the stun's top is the avatar's highest point since the ground (above where the engine placed it), or its
   // height while gliding
@@ -499,7 +594,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     slope,
   );
   // a push launch ends once the avatar no longer rises
-  if (pushLaunched && vstate.vy + vstate.ve <= 0) pushLaunched = false;
+  if (pushLaunched && vstate.vy + vstate.ve + legacyVerticalSpeed() <= 0) pushLaunched = false;
   if (vstate.launched) {
     jumpStartHeight = playerPosition.y;
     setGrounded(false);
@@ -549,13 +644,14 @@ export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
   noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
 ): number {
+  slope = underGlider(s, slope);
   const pushFirst = !onGround || pushLaunched;
   const faceStops = slope.angle > 0 && !pushLaunched && s.vy <= 0 && !airJumpHolds(s);
   // the part of the push that arrives at once, which a steep face stops
   const atOnce = pushFirst ? takePush(s, push, onGround, noGravity ? 0 : G, pushTime) : 0;
   if (!pushFirst) s.va = 0;
   if (faceStops) s.ve = 0;
-  vadvance(s, pressed, running, onGround, noGravity, time, slope);
+  vadvance(s, pressed, running, onGround, noGravity, time, slope, pushLaunched);
   let latePush = 0;
   if (s.launched && (!pushFirst || faceStops)) {
     // a jump off the ground, or off a steep face within the coyote time, takes the tick's push after its steps
@@ -577,6 +673,15 @@ function stuckGround(s: VState, slope: Slope): boolean {
   return slope.stuck && !airJumpHolds(s);
 }
 
+// The steep face `slope` as the vertical model takes it. While the glider is open, a face the avatar is not stuck on is
+// air: the glide goes on along it at the sink speed, with no slide down it, no landing stun and nothing sent along it,
+// and the horizontal reply still loses the move into it (horizontal.ts, replyVelocity). Stuck there, the face is ground,
+// which closes the glider. The glider's state at the start of the tick decides: one that closes during it slides from
+// the next tick, from the speed it glided at (slideResync).
+function underGlider(s: VState, slope: Slope): Slope {
+  return s.prop === GlideProp.GLIDING && slope.angle > 0 && !stuckGround(s, slope) ? NO_SLOPE : slope;
+}
+
 // Before a tick's steps, or before a step: an air jump has not launched by the last step run (s.t0), so it holds the
 // height over the steps to come up to the one it launches on.
 function airJumpHolds(s: VState): boolean {
@@ -592,6 +697,7 @@ function airJumpHolds(s: VState): boolean {
 // press it moved at starts the slide. After the engine took the move over (resyncVertical), the slide takes what the
 // avatar moved at. Not while the avatar rises, or an air jump holds the height.
 export function slideResync(s: VState, slope: Slope, actualVy: number) {
+  slope = underGlider(s, slope);
   if (slope.angle === 0 || s.vy > 0 || airJumpHolds(s) || stuckGround(s, slope)) return;
   const sin = sinOf(slope);
   const carried = s.t - s.slideEndT <= SLIDE_CARRY_TIME + EPS ? s.slideH : 0;
@@ -687,8 +793,10 @@ export function airLaunchTime(): number { return vstate.airLaunchT; }
 // Before the model lands, landingStuns() tells whether that landing will stun. Once landed it is false,
 // because the top is then the ground.
 export function stunEndTime(): number { return vstate.stunEndT; }
-export function stunned(): boolean { return vstate.t0 < vstate.stunEndT - EPS; }
+export function stunned(s: VState = vstate): boolean { return s.t0 < s.stunEndT - EPS; }
 export function jumpCount(): number { return vstate.jumpCount; }
+// A landing this tick stuns unless a push launches the avatar first (vadvance).
+export function stunPending(s: VState = vstate): boolean { return s.stunLandT !== NEVER; }
 export function landingStuns(): boolean {
   return landingStunTime > 0 && vstate.topY - vstate.ground > LANDING_STUN_DROP;
 }
@@ -708,8 +816,8 @@ const slideOut = { x: 0, z: 0 };
 export function recordSlideReply(v: Vector3) {
   expectSlide(vstate, slope, v.x, v.y, v.z);
 }
-// Height the engine last placed the avatar at, while it has not touched the ground since (a landing stun's top ignores
-// heights up to it).
+// Height the engine last moved the avatar to itself (a placement, a timed move's frame, a carry), while it has not
+// touched the ground since (a landing stun's top ignores heights up to it).
 var placedY = -Infinity;
 
 // An upward push stronger than gravity is meant to lift the avatar, so like a jump it leaves the ground rather than being
@@ -722,7 +830,7 @@ var pushLaunched = false;
 var pushLeftGround = false;
 // Updates the launch for this tick's pushes; true when a push launches the avatar on this tick.
 function updatePushLaunch(): boolean {
-  if (prevExternalVelocity.y > G * tickTime) {
+  if (prevExternalVelocity.y > G * tickTime || legacyLaunches(isGliding)) {
     pushLaunched = true;
     pushLeftGround = !castGrounded;
     return true;

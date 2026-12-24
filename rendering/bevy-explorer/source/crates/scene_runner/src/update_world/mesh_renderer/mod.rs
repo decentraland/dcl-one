@@ -3,7 +3,7 @@ use std::{f32::consts::FRAC_PI_2, time::Duration};
 use bevy::{
     platform::collections::HashMap,
     prelude::*,
-    render::mesh::{skinning::SkinnedMesh, VertexAttributeValues},
+    render::mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, VertexAttributeValues},
 };
 
 use common::{sets::SceneSets, structs::AppConfig};
@@ -20,7 +20,7 @@ use crate::{
     renderer_context::RendererSceneContext,
     scene_spawn_slice::{mark_waiting, InstantiationBudget},
     update_world::{
-        gltf_container::{SceneResourceLookup, SharedMeshes},
+        gltf_container::{LinkedMeshes, SceneResourceLookup, SharedMeshes},
         material::{
             MaterialPrepaid, MeshMaterial3dLoading, PbMaterialComponent, NEW_MATERIAL_COST,
         },
@@ -35,7 +35,7 @@ use super::AddCrdtInterfaceExt;
 pub mod truncated_cone;
 pub struct MeshDefinitionPlugin;
 
-#[derive(Component, Debug)]
+#[derive(Component, Debug, PartialEq)]
 pub enum MeshDefinition {
     Box { uvs: Vec<[f32; 2]> },
     Cylinder { radius_top: f32, radius_bottom: f32 },
@@ -247,6 +247,26 @@ fn with_tangents(mut mesh: Mesh) -> Mesh {
     mesh
 }
 
+/// Gives a scene entity `mesh` with the skin and morph weights it is drawn with, in place of
+/// those of the mesh it had: the renderer binds whatever the entity holds, so a mesh drawn with
+/// another's fails.
+pub(crate) fn set_mesh(
+    entity: &mut EntityCommands,
+    mesh: Mesh3d,
+    skin: Option<SkinnedMesh>,
+    morph_weights: Option<MeshMorphWeights>,
+) {
+    entity
+        .try_remove::<(SkinnedMesh, MeshMorphWeights)>()
+        .try_insert(mesh);
+    if let Some(skin) = skin {
+        entity.try_insert(skin);
+    }
+    if let Some(morph_weights) = morph_weights {
+        entity.try_insert(morph_weights);
+    }
+}
+
 pub(crate) fn update_mesh(
     mut commands: Commands,
     pending_primitives: Query<PrimitiveData, With<PendingPrimitive>>,
@@ -259,11 +279,11 @@ pub(crate) fn update_mesh(
     >,
     mut removed_primitives: RemovedComponents<MeshDefinition>,
     has_definition: Query<(), With<MeshDefinition>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
     defaults: Res<MeshPrimitiveDefaults>,
     mut default_material: Local<HashMap<Entity, Handle<SceneMaterial>>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
-    scenes: Query<&RendererSceneContext>,
+    (scenes, linked_meshes): (Query<&RendererSceneContext>, LinkedMeshes),
     config: Res<AppConfig>,
     mut gltf_mesh_resolver: GltfMeshResolver,
     mut shared_meshes: ResMut<SharedMeshes>,
@@ -275,7 +295,7 @@ pub(crate) fn update_mesh(
     // keeps its place if it was waiting
     for ent in removed_primitives.read() {
         if let Ok(mut e) = commands.get_entity(ent) {
-            e.remove::<Mesh3d>();
+            e.remove::<(Mesh3d, SkinnedMesh, MeshMorphWeights)>();
             if !has_definition.contains(ent) {
                 e.remove::<PendingPrimitive>();
             }
@@ -306,19 +326,28 @@ pub(crate) fn update_mesh(
 
         commands.entity(ent).remove::<RetryMeshDefinition>();
 
+        // the scene may write back the `MeshRenderer` that a link gave it: the entity draws its
+        // node's mesh again, also one that a `MeshRenderer` alone does not draw
+        let (linked_mesh, skin, morph_weights) = match linked_meshes.get(ent, prim) {
+            Some((mesh, skin, morph_weights)) => (Some(mesh.0), skin, morph_weights),
+            None => (None, None, None),
+        };
+
         let mut gltf_mesh = match prim {
-            MeshDefinition::Gltf { src, name } => {
+            MeshDefinition::Gltf { src, name } if linked_mesh.is_none() => {
                 let Ok(scene) = scenes.get(scene_ent.root) else {
                     commands.entity(ent).remove::<PendingPrimitive>();
                     continue;
                 };
-                let Ok(maybe_mesh) =
-                    gltf_mesh_resolver.resolve_mesh_with_skin(src, &scene.hash, name)
-                else {
-                    warn!("failed to load gltf for mesh");
-                    commands.entity(ent).remove::<PendingPrimitive>();
-                    continue;
-                };
+                let maybe_mesh =
+                    match gltf_mesh_resolver.resolve_mesh_with_skin(src, &scene.hash, name) {
+                        Ok(maybe_mesh) => maybe_mesh,
+                        Err(e) => {
+                            warn!("{e}");
+                            commands.entity(ent).remove::<PendingPrimitive>();
+                            continue;
+                        }
+                    };
                 let Some((h_mesh, skinned_by_node)) = maybe_mesh else {
                     commands.entity(ent).try_insert(RetryMeshDefinition);
                     continue;
@@ -329,12 +358,28 @@ pub(crate) fn update_mesh(
                     commands.entity(ent).remove::<PendingPrimitive>();
                     continue;
                 }
+                // its morph targets are drawn with the node's weights, which a MeshRenderer does
+                // not have
+                if meshes.get(&h_mesh).is_some_and(Mesh::has_morph_targets) {
+                    warn!(
+                        "mesh {name} of {src} has morph targets; a MeshRenderer does not draw it"
+                    );
+                    // nor what it drew before, unless that is this mesh: it stays on an entity
+                    // whose link to its node was removed
+                    if maybe_existing_mesh.is_some_and(|existing| existing.0 != h_mesh) {
+                        commands
+                            .entity(ent)
+                            .remove::<(Mesh3d, SkinnedMesh, MeshMorphWeights)>();
+                    }
+                    commands.entity(ent).remove::<PendingPrimitive>();
+                    continue;
+                }
                 Some(h_mesh)
             }
             _ => None,
         };
 
-        let shared_mesh = prim.shared_mesh(&defaults);
+        let shared_mesh = linked_mesh.or_else(|| prim.shared_mesh(&defaults));
 
         // only an entity's first mesh waits for the slice; a changed one is attached at once,
         // uncharged
@@ -456,19 +501,22 @@ pub(crate) fn update_mesh(
                     lookup,
                     false,
                     &mut meshes,
+                    &mut images,
                     &asset_server,
                 ) else {
                     warn!("gltf mesh is not loaded");
                     continue;
                 };
-                // remove skin if mesh changed
-                if maybe_existing_mesh.map(|me| &me.0) != Some(mesh.handle()) {
-                    commands.entity(ent).remove::<SkinnedMesh>();
-                }
                 mesh.handle().clone()
             }
         };
-        commands.entity(ent).try_insert(Mesh3d(handle));
+        // only a linked node's mesh has a skin or morph weights: others with them are refused above
+        set_mesh(
+            &mut commands.entity(ent),
+            Mesh3d(handle),
+            skin,
+            morph_weights,
+        );
 
         if maybe_material.is_none() && maybe_material_loading.is_none() {
             let mat = default_material.entry(scene_ent.root).or_insert_with(|| {

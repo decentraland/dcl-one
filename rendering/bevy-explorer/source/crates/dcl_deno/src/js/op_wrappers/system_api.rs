@@ -10,14 +10,14 @@ use dcl_js::system_api::{JsBindingsData, JsBindingsTable, PermissionTypeDetail};
 use deno_core::{op2, OpDecl, OpState};
 use std::{cell::RefCell, rc::Rc};
 use system_bridge::{
-    settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
-    BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
-    CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
+    settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
+    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
+    ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
     DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
     FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, RealmKind,
     SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal,
     ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
     WelcomeState, WorldAccessEvent, WorldAccessVerdict,
@@ -60,6 +60,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_get_welcome(),
             op_accept_terms(),
             op_get_satellite_view(),
+            op_get_realm_kind(),
             op_get_satellite_tile(),
             op_get_world_access(),
             op_get_system_action_stream(),
@@ -117,6 +118,8 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_read_world_access_stream(),
             op_get_platform_ban_stream(),
             op_read_platform_ban_stream(),
+            op_get_auto_graphics_stream(),
+            op_read_auto_graphics_stream(),
             op_check_platform_ban(),
             op_get_scene_ban_stream(),
             op_read_scene_ban_stream(),
@@ -409,6 +412,13 @@ pub async fn op_get_satellite_view(
     Ok(JsPlain(
         dcl_js::system_api::op_get_satellite_view(state).await?,
     ))
+}
+
+#[op2]
+pub async fn op_get_realm_kind(
+    state: Rc<RefCell<OpState>>,
+) -> Result<JsPlain<Option<RealmKind>>, OpError> {
+    Ok(JsPlain(dcl_js::system_api::op_get_realm_kind(state).await?))
 }
 
 #[op2]
@@ -859,6 +869,21 @@ pub async fn op_read_platform_ban_stream(
 ) -> Result<JsPlain<Option<PlatformBanNotice>>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_read_platform_ban_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_get_auto_graphics_stream(state: Rc<RefCell<OpState>>) -> u32 {
+    dcl_js::system_api::op_get_auto_graphics_stream(state).await
+}
+
+#[op2]
+pub async fn op_read_auto_graphics_stream(
+    state: Rc<RefCell<OpState>>,
+    rid: u32,
+) -> Result<JsPlain<Option<AutoGraphicsNotice>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_read_auto_graphics_stream(state, rid).await?,
     ))
 }
 

@@ -1,5 +1,5 @@
 // The item page's activity block (Figma pdp-activity) with a fixed answer for each tab: nine listings, seven owners, no
-// offers, one block a tab, and nine latest sales. Its browser test measures the blocks against Figma's sizes. Two more
+// offers, one block a tab, and nine latest sales. Item 9 has no listing and no owner, for the empty tabs. Its browser test measures the blocks against Figma's sizes. Two more
 // blocks, for another item, draw a listing with no figure ("MANA only") and an offer, for the price cells' marks.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -28,14 +28,16 @@ const BIDDER = "0x0000000000000000000000000000000000b1dde7";
 const offer = { id: "b-0", bidder: BIDDER, price: "3000000000000000000", expiresAt: Date.now() + 7 * 86_400_000 };
 primeShopQuery(["profiles", BIDDER], { [BIDDER]: { name: "Bidder", picture: avatar, claimed: true } });
 const owners = Array.from({ length: 7 }, (_, i) => ({ tokenId: String(1000 + i), issuedId: "1", ownerId: SELLER }));
-// Nine mints a day ago, as Figma's rows: the seller to the buyer, 2 MANA on Polygon.
+// Nine mints a day ago, as Figma's rows: the seller to the buyer, at a price with all of its 18 decimals.
 const BUYER = "0x0000000000000000000000000000000000000b0b";
 primeShopQuery(["profiles", ...[BUYER, SELLER].sort()], { [SELLER]: { name: "MAMATRAX", picture: avatar, claimed: true }, [BUYER]: { name: "Gorillas", picture: avatar, claimed: true } });
-const sales = Array.from({ length: 9 }, (_, i) => ({ id: `s-${i}`, itemId: "7", contractAddress: COLLECTION, buyer: BUYER, seller: SELLER, chainId: 137, network: "MATIC", price: "2000000000000000000", timestamp: Date.now() - 86_400_000 - i, tokenId: String(100 + i), txHash: `0x${i}`, type: "mint" }));
+const sales = Array.from({ length: 9 }, (_, i) => ({ id: `s-${i}`, itemId: "7", contractAddress: COLLECTION, buyer: BUYER, seller: SELLER, chainId: 137, network: "MATIC", price: "64080587747150816867", timestamp: Date.now() - 86_400_000 - i, tokenId: String(100 + i), txHash: `0x${i}`, type: "mint" }));
 
 setShopClient(
   catalogClient("ok", {
     "/v1/owners": (url: URL) => {
+      // Item 9 has no listing and no owner: the empty tabs.
+      if (url.searchParams.get("itemId") === "9") return { data: [], total: 0 };
       const skip = Number(url.searchParams.get("skip") ?? 0);
       return { data: owners.slice(skip, skip + 5), total: owners.length };
     },
@@ -47,7 +49,7 @@ setShopClient(
   }),
 );
 
-function Block({ initial, id = `frame-${initial}`, itemId = "7", resales = Array.from({ length: 9 }, (_, i) => listing(i)) }: { initial: ActivityTab; id?: string; itemId?: string; resales?: UnifiedListing[] }) {
+function Block({ initial, id = `frame-${initial}`, itemId = "7", resales = Array.from({ length: 9 }, (_, i) => listing(i)), trades }: { initial: ActivityTab; id?: string; itemId?: string; resales?: UnifiedListing[]; trades?: boolean }) {
   const [tab, setTab] = useState<ActivityTab>(initial);
   return (
     <div id={id} style={{ background: "#43404a", fontFamily: "Inter, sans-serif", marginBottom: 40 }}>
@@ -62,6 +64,7 @@ function Block({ initial, id = `frame-${initial}`, itemId = "7", resales = Array
         bidHref="/shop/item/x/7/bid"
         tab={tab}
         onTab={setTab}
+        trades={trades}
       />
     </div>
   );
@@ -74,8 +77,11 @@ function Host() {
       <Block initial="listings" />
       <Block initial="owners" />
       <Block initial="offers" />
+      <Block initial="owners" id="frame-owners-alone" trades={false} />
       <Block initial="listings" id="frame-unpriced" itemId="8" resales={[unpriced]} />
       <Block initial="offers" id="frame-offer" itemId="8" resales={[]} />
+      <Block initial="listings" id="frame-empty-listings" itemId="9" resales={[]} />
+      <Block initial="owners" id="frame-empty-owners" itemId="9" resales={[]} />
       <div id="frame-sales" style={{ background: "#43404a", fontFamily: "Inter, sans-serif" }}>
         <LatestSales contractAddress={COLLECTION} itemId="7" />
       </div>

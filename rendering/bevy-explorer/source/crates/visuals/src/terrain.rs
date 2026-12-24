@@ -11,7 +11,6 @@ use bevy::{
         ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
         MaterialPlugin,
     },
-    platform::collections::HashSet,
     prelude::*,
     render::{
         extract_resource::{ExtractResource, ExtractResourcePlugin},
@@ -39,9 +38,9 @@ use common::{
     },
 };
 use dcl_component::SceneEntityId;
-use ipfs::{ipfs_path::IpfsPath, EntityDefinition};
+use ipfs::EntityDefinition;
 use scene_runner::{
-    initialize_scene::{PointerResult, ScenePointers},
+    initialize_scene::ScenePointers,
     update_world::mesh_collider::{ColliderId, GlobalGroundCollider, SceneColliderData},
     vec3_to_parcel,
 };
@@ -203,15 +202,9 @@ pub struct TerrainExtension {
     pub terrain_steps: Handle<Image>,
     #[uniform(101)]
     pub terrain: TerrainParams,
-    #[texture(102)]
+    #[texture(102, dimension = "2d_array")]
     #[sampler(103)]
-    pub ground_splat: Handle<Image>,
-    #[texture(104)]
-    #[sampler(105)]
-    pub ground_colour: Handle<Image>,
-    #[texture(106)]
-    #[sampler(107)]
-    pub sand_colour: Handle<Image>,
+    pub ground_textures: Handle<Image>,
 }
 
 impl TerrainExtension {
@@ -219,9 +212,7 @@ impl TerrainExtension {
         Self {
             terrain_steps: TERRAIN_TEXTURE,
             terrain: TerrainParams::default(),
-            ground_splat: textures.splat.clone(),
-            ground_colour: textures.ground.clone(),
-            sand_colour: textures.sand.clone(),
+            ground_textures: textures.ground.clone(),
         }
     }
 }
@@ -522,53 +513,10 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, surface: Res
     ));
 }
 
-/// A realm of one scene has no landscape when that scene sets `landscapeTerrain: false`. The
-/// realm's scenes are the ones its `about` lists and the ones on the parcels it lists. None until
-/// those parcels have resolved and that scene's definition has loaded.
-fn terrain_enabled(
-    realm: &CurrentRealm,
-    pointers: &ScenePointers,
-    definitions: &Assets<EntityDefinition>,
-) -> Option<bool> {
-    let mut scenes = HashSet::new();
-    for urn in realm.config.scenes_urn.iter().flatten() {
-        let Some(hash) = IpfsPath::new_from_urn::<EntityDefinition>(&urn.replace('?', "?=&"))
-            .ok()
-            .and_then(|path| path.context_free_hash().ok().flatten())
-        else {
-            return Some(true);
-        };
-        scenes.insert(hash);
-    }
-    for parcel in realm.config.local_parcels() {
-        if let PointerResult::Exists { hash, .. } = pointers.get(parcel)? {
-            scenes.insert(hash.clone());
-        }
-    }
-    let mut scenes = scenes.into_iter();
-    let (Some(hash), None) = (scenes.next(), scenes.next()) else {
-        return Some(true);
-    };
-    let (_, definition) = definitions
-        .iter()
-        .find(|(_, definition)| definition.id == hash)?;
-    Some(
-        definition
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("landscapeTerrain"))
-            .and_then(|value| value.as_bool())
-            != Some(false),
-    )
-}
-
 fn sync(
     mut pointers: ResMut<ScenePointers>,
     realm: Option<Res<CurrentRealm>>,
     definitions: Option<Res<Assets<EntityDefinition>>>,
-    // the realm's answer, kept once its scene's definition is found: the definition is dropped
-    // when the scene unloads
-    mut enabled: Local<Option<bool>>,
     mut surface: ResMut<TerrainSurface>,
     distance: Res<LandscapeDistance>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
@@ -588,16 +536,17 @@ fn sync(
             surface.changes.player = true;
         }
     }
+    // the pointers may still be the previous realm's in the frame the realm changes: the realm
+    // lifecycle resets them then, before or after this system
     let realm_changed = realm.as_ref().is_some_and(|realm| realm.is_changed());
-    if realm_changed {
-        // the pointers may still be the previous realm's: the realm lifecycle resets them in the
-        // frame the realm changes, before or after this system
-        *enabled = None;
-    } else if enabled.is_none()
+    if !realm_changed
+        && pointers.landscape().is_none()
         && (pointers.is_changed() || definitions.as_ref().is_some_and(|defs| defs.is_changed()))
     {
         if let (Some(realm), Some(definitions)) = (realm, definitions) {
-            *enabled = terrain_enabled(&realm, &pointers, &definitions);
+            if let Some(enabled) = pointers.find_landscape(&realm, &definitions) {
+                pointers.set_landscape(enabled);
+            }
         }
     }
     // only take the pointers mutably when there is work, so scene-layout change detection on
@@ -607,7 +556,7 @@ fn sync(
     } else {
         None
     };
-    let enabled = enabled.unwrap_or(true);
+    let enabled = realm_changed || pointers.landscape().unwrap_or(true);
     surface.apply(pointers.terrain(), change, enabled);
     let coast = pointers
         .coast_bounds()
@@ -702,6 +651,13 @@ pub(crate) struct TerrainCollider {
 }
 
 impl TerrainCollider {
+    #[cfg(test)]
+    pub(crate) fn at(centre: IVec2) -> Self {
+        Self {
+            centre: Some(centre),
+        }
+    }
+
     /// Bevy x/z bounds of the patch in metres.
     pub(crate) fn patch(&self) -> Option<(Vec2, Vec2)> {
         let half = Vec2::splat((COLLIDER_SIZE / 2) as f32);
@@ -785,7 +741,8 @@ pub(crate) fn update_collider(
 
 /// Floor the player twice a tick. Before movement, against the heights the collider was just
 /// rebuilt from: collision resolution would push the player out of a rise instead, and the
-/// movement scene reads that push as a launch velocity. After movement, so it ends on the ground.
+/// movement scene reads that push as a launch velocity. After movement and a bounded run's hold
+/// (`PlayerHold`), so it ends on the ground wherever those left it.
 pub(crate) fn add_player_floor(app: &mut App) {
     app.add_systems(
         PostUpdate,
@@ -794,7 +751,7 @@ pub(crate) fn add_player_floor(app: &mut App) {
                 .after(PostUpdateSets::ColliderUpdate)
                 .before(PostUpdateSets::PlayerUpdate),
             floor_player
-                .after(PostUpdateSets::PlayerUpdate)
+                .after(PostUpdateSets::PlayerHold)
                 .before(PostUpdateSets::CameraUpdate),
         ),
     );

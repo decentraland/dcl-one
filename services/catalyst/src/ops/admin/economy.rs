@@ -82,8 +82,7 @@ pub async fn credits_grant(
         let idempotency_key = validate_idempotency_key(&opt_string(&body, "idempotencyKey"))?;
         refuse_studio_name(body.get("studioName"))?;
         let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key, "via": "console" });
-        let outcome = cs
-            .credits
+        let outcome = cs.credits
             .admin_grant_credits(GrantRequest {
                 address: &address,
                 amount: &amount,

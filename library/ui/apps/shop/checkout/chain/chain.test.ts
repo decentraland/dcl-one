@@ -18,7 +18,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
-import { chainContracts, contractAt, replacedCreditsManager, requireContracts } from "./contracts";
+import { createShopContracts } from "@shop/checkout/chain/contracts";
+import { evmAddress } from "@shop/model/address";
+import { chainContracts, contractAt, replacedCreditsManagers, requireContracts } from "./contracts";
 import {
   chainIdSalt,
   encodeExecuteMetaTransaction,
@@ -141,6 +143,34 @@ describe("the address book", () => {
     expect(() => requireContracts(5)).toThrow();
   });
 
+  it("lists a NAME executor only as the registry pairs it with the deployment's CreditsManager, and never as a contract to sign for", () => {
+    // The node signs NAME routes for the same pair (services/catalyst/shop/src/credits/name_route): none while the registry
+    // lists no executor.
+    const registry = JSON.parse(readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/evm/addresses.json"), "utf8")) as Record<
+      string,
+      Record<string, string>
+    >;
+    const networks = [
+      ["matic", CHAIN.POLYGON],
+      ["amoy", CHAIN.AMOY],
+      ["mainnet", CHAIN.ETHEREUM],
+      ["sepolia", CHAIN.SEPOLIA],
+    ] as const;
+    for (const [network, chainId] of networks) {
+      const executor = registry[network]?.RegisterNameCrossChainExecutor_DCL_ONE?.toLowerCase();
+      const manager = registry[network]?.CreditsManager_DCL_ONE?.toLowerCase();
+      expect(chainContracts(chainId)!.nameRoute, network).toEqual(executor && manager ? { executor, creditsManager: manager } : null);
+    }
+    // Listed, it runs only as the custom external call the CreditsManager checks the node's signature for: no contract the
+    // account signs for or approves.
+    const route = { executor: evmAddress("0x00000000000000000000000000000000000e1e1e"), creditsManager: evmAddress("0xe21289022b9324f9b9145a91ee59297ceb040c06") };
+    const book = createShopContracts(() => null, (chainId) => (chainId === CHAIN.POLYGON ? route : null));
+    expect(book.chainContracts(CHAIN.POLYGON)!.nameRoute).toEqual(route);
+    expect(book.chainContracts(CHAIN.AMOY)!.nameRoute).toBeNull();
+    expect(book.contractAt(CHAIN.POLYGON, route.executor)).toBeNull();
+    expect(book.allContracts().map((c) => c.address)).not.toContain(route.executor);
+  });
+
   describe("with the deployment's own CreditsManager configured", () => {
     const OWN = "0xB65FD692D15C30C3ADCACDD5CCF80E1FACECFC7C";
     const REGISTRY_AMOY = "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3";
@@ -162,11 +192,28 @@ describe("the address book", () => {
     it("keeps the replaced registry manager listed, for its approvals only", () => {
       vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
       vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
-      expect(replacedCreditsManager(CHAIN.AMOY)).toMatchObject({ address: REGISTRY_AMOY, label: "CreditsManager (previous)" });
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toMatchObject([{ address: REGISTRY_AMOY, label: "CreditsManager (previous)" }]);
       expect(contractAt(CHAIN.AMOY, REGISTRY_AMOY)?.label).toBe("CreditsManager (previous)");
-      expect(replacedCreditsManager(CHAIN.POLYGON)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.POLYGON)).toEqual([]);
       vi.unstubAllEnvs();
-      expect(replacedCreditsManager(CHAIN.AMOY)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toEqual([]);
+    });
+
+    it("lists the registry and build spenders once each and excludes the current one", () => {
+      vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
+      vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
+      try {
+        window.__DCL_PUBLIC__ = { shopChainId: "80002", shopCreditsManager: `0x${"12".repeat(20)}` };
+        const previous = () => replacedCreditsManagers(CHAIN.AMOY).map((manager) => manager.address);
+        expect(previous()).toEqual([REGISTRY_AMOY, OWN.toLowerCase()]);
+        expect(contractAt(CHAIN.AMOY, OWN)?.label).toBe("CreditsManager (previous)");
+        window.__DCL_PUBLIC__ = { shopChainId: "80002" };
+        expect(previous()).toEqual([OWN.toLowerCase()]);
+        vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", REGISTRY_AMOY);
+        expect(previous()).toEqual([]);
+      } finally {
+        delete window.__DCL_PUBLIC__;
+      }
     });
 
     it("leaves the other chains' managers alone", () => {
@@ -273,6 +320,26 @@ describe("relaying a meta-transaction", () => {
     expect(body.transactionData.params[0]).toBe(target.address);
     const decoded = decodeFunctionData({ abi: OFFCHAIN_META_TX_ABI, data: body.transactionData.params[1] });
     expect((decoded.args[2] as Hex).slice(-2)).toBe("1c");
+  });
+
+  it.each(["15", "Wed, 01 Jan 2025 00:00:15 GMT"])("honors Retry-After %s before another signature or POST", async (value) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2025-01-01T00:00:00Z"));
+      const provider = { request: vi.fn(async () => `0x${"22".repeat(65)}`) };
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited" }), { status: 429, headers: { "Retry-After": value } }));
+      const relay = () => relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", relayerUrl: "https://limited.example/" + encodeURIComponent(value), fetchImpl });
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable", refusal: { error: "rate_limited", retryAt: 1735689615 } });
+      vi.advanceTimersByTime(14999);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-rejected" });
+      expect(provider.request).toHaveBeenCalledTimes(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable" });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends an execution already signed as the relay request it was, and tells a refusal from a lost answer", async () => {
@@ -556,6 +623,71 @@ describe("the RPC reader", () => {
     const reader = createRpcReader({ url: () => "https://rpc.example", fetchImpl });
     expect(await reader.transaction!(137, "0x01")).toEqual({ from: "0xab", to: "0xcd", input: "0x1234" });
     expect(await reader.transaction!(137, "0x02")).toBeNull();
+  });
+
+  it("reads who sent a transaction and at which nonce, only for the hash asked about; and how many an account has had mined", async () => {
+    const answers: Record<string, unknown> = {
+      "0x01": { hash: "0x01", from: "0xAB", to: "0xcd", input: "0x", nonce: "0x2a", chainId: "0x1" },
+      "0x02": null,
+      "0x03": { hash: "0x04", from: "0xab", nonce: "0x2a", chainId: "0x1" },
+      "0x05": { hash: "0x05", from: "0xab", nonce: "0x7" },
+    };
+    const asked: unknown[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: string[] };
+      asked.push([method, ...params]);
+      if (method === "eth_getTransactionCount") return new Response(JSON.stringify({ result: "0x2b" }));
+      return new Response(JSON.stringify({ result: answers[params[0]!] }));
+    }) as unknown as typeof fetch;
+    const reader = createRpcReader({ url: () => "https://rpc.example", fetchImpl });
+    expect(await reader.transactionSender!(1, "0x01")).toEqual({ from: "0xab", nonce: 42n, chainId: 1 });
+    expect(await reader.transactionSender!(1, "0x02")).toBeNull();
+    // An answer for another hash binds nothing.
+    expect(await reader.transactionSender!(1, "0x03")).toBeNull();
+    expect(await reader.transactionSender!(1, "0x05")).toEqual({ from: "0xab", nonce: 7n, chainId: null });
+    expect(await reader.minedTransactionCount!(1, "0xab", 48n)).toBe(43n);
+    expect(asked.at(-1)).toEqual(["eth_getTransactionCount", "0xab", "0x30"]);
+  });
+
+  it("reads the newest block as a quantity, and a call pinned to a block as of that block", async () => {
+    const answers: Record<string, unknown> = { eth_blockNumber: "0x30", eth_call: "0x01" };
+    const asked: unknown[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
+      asked.push([method, ...params]);
+      return new Response(JSON.stringify({ result: answers[method] }));
+    }) as unknown as typeof fetch;
+    const reader = createRpcReader({ url: () => "https://rpc.example", fetchImpl });
+    expect(await reader.blockNumber!(1)).toBe(48n);
+    expect(await reader.callAt!(1, "0xcd", "0x12", 48n)).toBe("0x01");
+    expect(asked).toEqual([["eth_blockNumber"], ["eth_call", { to: "0xcd", data: "0x12" }, "0x30"]]);
+    for (const answer of [true, "", "0x", 48, null]) {
+      answers.eth_blockNumber = answer;
+      await expect(reader.blockNumber!(1)).rejects.toThrow("no block number");
+    }
+  });
+
+  it("reads a balance and a gas estimate as of a block, and the gas price; an answer that isn't a quantity is an error, never an amount", async () => {
+    const answers: Record<string, unknown> = { eth_getBalance: "0x0de0b6b3a7640000", eth_estimateGas: "0xc350", eth_gasPrice: "0x3b9aca00" };
+    const asked: unknown[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
+      asked.push([method, ...params]);
+      return new Response(JSON.stringify({ result: answers[method] }));
+    }) as unknown as typeof fetch;
+    const reader = createRpcReader({ url: () => "https://rpc.example", fetchImpl });
+    const tx = { from: "0xab", to: "0xcd", data: "0x095ea7b3" as const };
+    expect(await reader.balanceAt!(1, "0xab", 48n)).toBe(10n ** 18n);
+    expect(await reader.estimateGasAt!(1, tx, 48n)).toBe(50_000n);
+    expect(await reader.gasPrice!(1)).toBe(10n ** 9n);
+    expect(asked).toEqual([["eth_getBalance", "0xab", "0x30"], ["eth_estimateGas", tx, "0x30"], ["eth_gasPrice"]]);
+    for (const answer of [true, "", "0x", "12", "0xzz", 48, null]) {
+      for (const method of ["eth_getBalance", "eth_estimateGas", "eth_gasPrice"]) answers[method] = answer;
+      await expect(reader.balance(1, "0xab")).rejects.toThrow("no quantity");
+      await expect(reader.balanceAt!(1, "0xab", 48n)).rejects.toThrow("no quantity");
+      await expect(reader.estimateGasAt!(1, tx, 48n)).rejects.toThrow("no quantity");
+      await expect(reader.gasPrice!(1)).rejects.toThrow("no quantity");
+    }
   });
 
   it("reads the finalized block's time, in seconds; a finalized block it can't read is an error, never a time", async () => {

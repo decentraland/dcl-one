@@ -2,9 +2,10 @@
 import "../../test-setup";
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setSplitPaymentForTests } from "@shop/payment/present";
+import { presentPayment, setSplitPaymentForTests } from "@shop/payment/present";
 
 import { manaFromWhole, usdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -34,6 +35,7 @@ function show(
     sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
     resale?: { soldOut: boolean; onViewAll(): void } | null;
     onBuyNow?: () => void;
+    onEthereum?: { open(): void; underWay: boolean } | null;
   } = {},
 ) {
   const onBuy = vi.fn();
@@ -56,6 +58,7 @@ function show(
         sale={opts.sale}
         resale={opts.resale}
         onBuyNow={opts.onBuyNow}
+        onEthereum={opts.onEthereum}
         onRetry={onRetry}
         onBuy={onBuy}
         onAddToCart={onAddToCart}
@@ -66,8 +69,8 @@ function show(
 }
 
 
-// The split (Credits and MANA together) follows its rollout (`dapps-shop-credits-mana-split`), off unless a render says
-// on: these tests cover it as it runs once it is offered.
+// The split (Credits and MANA together) is offered on Buy now's dialog only, never on the page: the tests' switch offers it
+// file-wide, as an open rollout (`dapps-shop-credits-mana-split`) would, so the page shows none even then.
 let undoSplit: () => void = () => {};
 beforeEach(() => {
   undoSplit = setSplitPaymentForTests(true);
@@ -84,7 +87,22 @@ describe("an eligible primary wearable (a store mint)", () => {
     expect(screen.getByTestId("price-credits").textContent).toContain("12");
     expect(screen.getByTestId("price-mana").textContent).toContain("2.3");
     fireEvent.click(screen.getByTestId("cta-buy"));
-    expect(onBuy).toHaveBeenCalledWith("credits", expect.anything(), undefined);
+    expect(onBuy).toHaveBeenCalledWith("credits", expect.anything());
+  });
+
+  it("web3: the arrows move between the ways to pay, each named with its price, and buy nothing", async () => {
+    const user = userEvent.setup();
+    const { onBuy } = show(storeMint(web3()), web3());
+    const credits = screen.getByRole("radio", { name: /^Credits 12/ });
+    const mana = screen.getByRole("radio", { name: /^MANA 2\.3/ });
+    act(() => credits.focus());
+    await user.keyboard("{ArrowDown}");
+    expect(mana).toHaveFocus();
+    expect(mana).toBeChecked();
+    await user.keyboard("{ArrowUp}");
+    expect(credits).toHaveFocus();
+    expect(credits).toBeChecked();
+    expect(onBuy).not.toHaveBeenCalled();
   });
 
   it("web3: choosing MANA buys with MANA and names its network", () => {
@@ -98,56 +116,30 @@ describe("an eligible primary wearable (a store mint)", () => {
     fireEvent.mouseEnter(price);
     expect(screen.getByText("MANA on Polygon")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("cta-buy"));
-    expect(onBuy).toHaveBeenCalledWith("mana", expect.anything(), undefined);
+    expect(onBuy).toHaveBeenCalledWith("mana", expect.anything());
   });
 
-  it("web3 with some credits: the credits+MANA split is an opt-in inside the MANA choice only, and it is what Buy runs", () => {
-    const { onBuy } = show(storeMint(web3()), web3(), { creditsBalance: usdCents(50) });
-    expect(screen.queryByTestId("mixed-payment")).toBeNull();
-    fireEvent.click(screen.getByTestId("pay-mana"));
-    const split = screen.getByTestId("mixed-payment");
-    expect(split.textContent).toBe("Use 5 Credits from your balance first and pay the other 1.3 MANA from your wallet.");
-    expect(screen.getByTestId("pay-mixed")).not.toBeChecked();
-    fireEvent.click(screen.getByTestId("cta-buy"));
-    expect(onBuy).toHaveBeenLastCalledWith("mana", expect.anything(), undefined);
-    fireEvent.click(screen.getByTestId("pay-mixed"));
-    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with Credits and MANA");
-    fireEvent.click(screen.getByTestId("cta-buy"));
-    expect(onBuy).toHaveBeenLastCalledWith("mana", expect.anything(), expect.objectContaining({ credits: 5, creditsCents: 50 }));
-  });
-
-  it("the split follows the flags file as this page holds it: off while it is absent or false, on only when it says true", () => {
-    // Without the tests' switch: only the page's rollout (`dapps-shop-credits-mana-split`) can offer it.
-    undoSplit();
+  it("web3 with some credits, the split offered: the page has no split, and Buy runs the whole price in MANA", () => {
     const offer = storeMint(web3());
-    expect(offer.splittable).toBe(true);
-    const splitShown = (flags: Record<string, boolean> | null) => {
-      primeRemoteFlags(flags);
-      show(offer, web3(), { creditsBalance: usdCents(50) });
-      fireEvent.click(screen.getByTestId("pay-mana"));
-      const shown = screen.queryByTestId("mixed-payment") !== null;
-      cleanup();
-      return shown;
-    };
+    const balances = { creditsBalance: usdCents(50) };
+    // The same inputs, with the rollout open, still price a split for whoever draws one (Buy now's dialog).
+    primeRemoteFlags({ "dapps-shop-credits-mana-split": true });
     try {
-      expect(splitShown(null)).toBe(false);
-      expect(splitShown({})).toBe(false);
-      expect(splitShown({ "dapps-shop-credits-mana-split": false })).toBe(false);
-      expect(splitShown({ "dapps-shop-credits-mana-split": true })).toBe(true);
-      // The flag on, for an offer the node does not mark (an older node, or its rollout off): nothing.
-      primeRemoteFlags({ "dapps-shop-credits-mana-split": true });
-      show({ ...offer, splittable: false }, web3(), { creditsBalance: usdCents(50) });
+      const split = presentPayment(offer, web3(), { ...balances, split: true }).options.find((o) => o.method === "mana")?.mixed;
+      expect(split).toEqual(expect.objectContaining({ credits: 5, creditsCents: 50 }));
+      const { onBuy } = show(offer, web3(), balances);
       fireEvent.click(screen.getByTestId("pay-mana"));
+      expect(screen.queryByRole("checkbox")).toBeNull();
       expect(screen.queryByTestId("mixed-payment")).toBeNull();
+      expect(screen.queryByText(/from your balance first/)).toBeNull();
+      expect(screen.getByTestId("price-mana").textContent).toContain("2.3");
+      const buy = screen.getByTestId("cta-buy");
+      expect(buy).toHaveAccessibleName("Buy with MANA");
+      fireEvent.click(buy);
+      expect(onBuy.mock.calls).toEqual([["mana", offer]]);
     } finally {
       primeRemoteFlags(null);
     }
-  });
-
-  it("the split is not offered when the wallet's MANA cannot cover the rest", () => {
-    show(storeMint(web3()), web3(), { creditsBalance: usdCents(50), manaBalance: manaFromWhole(1) as ManaWei });
-    fireEvent.click(screen.getByTestId("pay-mana"));
-    expect(screen.queryByTestId("mixed-payment")).toBeNull();
   });
 
   it("web2: credits only, no MANA option", () => {
@@ -307,7 +299,7 @@ describe("the phone's pinned buy bar (Figma pdp-buy-bar)", () => {
     expect(bar).not.toHaveAttribute("hidden");
     expect(bar.textContent).toContain("12");
     fireEvent.click(within(bar).getByTestId("bar-buy"));
-    expect(onBuy).toHaveBeenCalledWith("credits", expect.anything(), undefined);
+    expect(onBuy).toHaveBeenCalledWith("credits", expect.anything());
     const cart = within(bar).getByTestId("bar-add-to-cart");
     expect(cart).toHaveAccessibleName(screen.getByTestId("cta-add-to-cart").getAttribute("aria-label")!);
     fireEvent.click(cart);
@@ -374,6 +366,32 @@ describe("a MANA-only purchase", () => {
     show(nameResale(web2()), web2());
     fireEvent.click(screen.getByTestId("what-you-need"));
     expect(screen.getByTestId("buy-guide")).toBeInTheDocument();
+  });
+
+  it("web2 on Ethereum, paying from its own address: Buy opens that purchase, with no word of a wallet and no cart", () => {
+    const open = vi.fn();
+    const { onBuy } = show(nameResale(web2()), web2(), { onEthereum: { open, underWay: false } });
+    const buy = screen.getByTestId("cta-buy-ethereum");
+    expect(buy).toHaveAccessibleName("Buy with MANA");
+    expect(screen.queryByTestId("cta-buy-guide")).toBeNull();
+    expect(screen.queryByTestId("what-you-need")).toBeNull();
+    expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
+    fireEvent.click(buy);
+    expect(open).toHaveBeenCalledOnce();
+    expect(onBuy).not.toHaveBeenCalled();
+  });
+
+  it("web2 on Ethereum with a purchase on its way: the button shows it", () => {
+    show(nameResale(web2()), web2(), { onEthereum: { open: vi.fn(), underWay: true } });
+    expect(screen.getByTestId("cta-buy-ethereum")).toHaveAccessibleName("View purchase");
+  });
+
+  it.each([
+    ["web2 on Polygon", () => show(wearableResale(web2()), web2(), { onEthereum: { open: vi.fn(), underWay: false } })],
+    ["web3 on Ethereum", () => show(nameResale(web3()), web3(), { onEthereum: { open: vi.fn(), underWay: false } })],
+  ])("%s never buys that way", (_who, render) => {
+    render();
+    expect(screen.queryByTestId("cta-buy-ethereum")).toBeNull();
   });
 
   it("web2 LAND on Ethereum: MANA on Ethereum, what it takes (gas included) in the guide, and no credit wording", () => {

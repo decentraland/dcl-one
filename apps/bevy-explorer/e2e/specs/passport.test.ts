@@ -4,7 +4,7 @@
 // | Unity test                           | Here                                                                         | Class   |
 // | TestOpenOwnPassportFromSidebar       | the rail's Me panel has a Profile row that opens the passport, Close closes it | Port  |
 // | TestPassportOverviewShowsCoreContent | the header's controls, the engine's name and address, and the module titles   | Partial |
-// | TestEditUserNameAndRevert            | rename twice through Edit Username and back, reading the engine's name       | Partial |
+// | TestEditUserNameAndRevert            | rename twice through Edit username and back, reading the engine's name       | Partial |
 // | TestEditAboutMeAndRestore            | edit the bio, reopen to check it persisted, restore it                       | Partial |
 // | TestEquippedItemsShownInPassport     | the Equipped Items module is on screen and the avatar wears something        | Partial |
 //
@@ -14,12 +14,12 @@
 // The passport's header text (name, `#` tag, address snippet), bio text and equipped tiles are
 // plain `span`, `p` and `div` in the HUD: they have no role, so `/hud_list` and `/hud_read` cannot
 // name them. What is addressable is the controls (`Edit name`, `Copy address`, `Edit profile`, the
-// tabs), the `h2` headings (`About Me`, on the own passport with or without a bio; `Equipped Items`
+// tabs), the `h2` headings (`About`, on the own passport with or without a bio; `Equipped Items`
 // only while something is equipped) and, while the card's editor is open (`Edit profile`: the
-// About Me text and the fields become inputs in place, with CANCEL and SAVE under them, the header
+// About text and the fields become inputs in place, with CANCEL and SAVE under them, the header
 // and the tabs unchanged), the `About me` field's value. Hence the Partials:
 // - Overview: the name and the address come from `/get_user_data`, not the header; the `#` tag and
-//   the address snippet become the `Copy address` control; "About Me" and "Equipped Items" titles
+//   the address snippet become the `Copy address` control; "About" and "Equipped Items" titles
 //   become the `Equipped Items` heading and the `Edit profile` card, since the bio's text and
 //   its empty state are not addressable.
 // - Rename: the discriminator (the address's last four digits, never part of the stored name)
@@ -42,7 +42,7 @@ const BIO_FIELD: Selector = { name: 'About me', role: 'textbox' }
 const USERNAME_FIELD: Selector = { name: 'Username', role: 'textbox' }
 const SAVE: Selector = { name: 'SAVE', role: 'button' }
 const EQUIPPED_ITEMS: Selector = { name: 'Equipped Items', role: 'heading' }
-const ABOUT_ME_HEADING: Selector = { name: 'About Me', role: 'heading' }
+const ABOUT_HEADING: Selector = { name: 'About', role: 'heading' }
 
 const READY_TIMEOUT_MS = 40_000
 const MAX_NAME_LENGTH = 15
@@ -70,7 +70,7 @@ async function closePassport(explorer: Explorer): Promise<void> {
   await explorer.hud.waitHidden(PASSPORT, 20_000)
 }
 
-/** Type a name into the Edit Username popup, save it, and wait for the engine to carry it. */
+/** Type a name into the Edit username popup, save it, and wait for the engine to carry it. */
 async function renameUser(explorer: Explorer, name: string): Promise<void> {
   const { hud } = explorer
   await hud.click({ name: 'Edit name', role: 'button' })
@@ -141,7 +141,7 @@ scenario('the own passport shows its header controls and its About and Equipped 
 })
 
 scenario(
-  'renaming through Edit Username updates the profile name, keeps the address and can be reverted',
+  'renaming through Edit username updates the profile name, keeps the address and can be reverted',
   async ({ explorer, restore }) => {
     await openOwnPassport(explorer)
     const original = await explorer.userData()
@@ -186,7 +186,7 @@ scenario(
     const newBio = originalBio.trim() === BIO ? `${BIO} 2` : BIO
     await saveBio(explorer, newBio)
     assert.equal(await readBio(explorer), newBio, 'the bio should read the new text after the edit')
-    assert.ok(await explorer.hud.isVisible(ABOUT_ME_HEADING), 'the About Me card should show its title with the bio set')
+    assert.ok(await explorer.hud.isVisible(ABOUT_HEADING), 'the About card should show its title with the bio set')
 
     await closePassport(explorer)
     await openOwnPassport(explorer)
@@ -194,7 +194,7 @@ scenario(
 
     await saveBio(explorer, originalBio)
     assert.equal((await readBio(explorer)).trim(), originalBio.trim(), 'the bio should read the original text after the restore')
-    assert.ok(await explorer.hud.isVisible(ABOUT_ME_HEADING), 'the About Me card should keep its title on the own passport, with a bio or without one')
+    assert.ok(await explorer.hud.isVisible(ABOUT_HEADING), 'the About card should keep its title on the own passport, with a bio or without one')
     await closePassport(explorer)
   },
   { timeoutMs: 300_000 }

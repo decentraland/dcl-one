@@ -1,5 +1,5 @@
 import { createRef } from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopBuyManaDialog, type ShopBuyManaStep } from './ShopBuyManaDialog'
@@ -11,6 +11,22 @@ function pressBackdrop() {
   fireEvent.click(dialog, { clientX: -10, clientY: -10 })
 }
 
+/** What the dialog ends with, in the document's order, at a phone's width or a desktop's. */
+function actionsAt(phone: boolean, step: ShopBuyManaStep): string[] {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: phone && query === '(max-width: 767px)',
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  }))
+  try {
+    render(<ShopBuyManaDialog step={step} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog')).toHaveAttribute('data-actions-layout', 'stack-on-phone')
+    return [...screen.getByRole('dialog').querySelectorAll('button, a')].map((action) => action.textContent?.trim() ?? '').filter(Boolean)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+}
+
 const status = (over: Partial<Extract<ShopBuyManaStep, { kind: 'status' }>> = {}): ShopBuyManaStep => ({
   kind: 'status',
   outcome: 'pending',
@@ -18,7 +34,33 @@ const status = (over: Partial<Extract<ShopBuyManaStep, { kind: 'status' }>> = {}
   ...over
 })
 
+/** The art above the dialog's text, which a screen reader skips. */
+const illustration = () => screen.getByRole('dialog').querySelector('img')?.getAttribute('src')
+
 describe('ShopBuyManaDialog', () => {
+  // "View transaction details" and "Continue exploring" don't fit side by side on a phone.
+  it.each([
+    { ends: 'on its way', over: {}, pair: ['View transaction details', 'Continue exploring'] },
+    { ends: 'complete', over: { outcome: 'completed', onViewBalance: vi.fn() }, pair: ['View balance', 'Continue shopping'] },
+    { ends: 'failed', over: { outcome: 'failed', onRetry: vi.fn() }, pair: ['Done', 'Try again'] }
+  ] as const)('should stack its two actions on a phone, the main one first, when the order is $ends', ({ over, pair }) => {
+    expect(actionsAt(false, status(over))).toEqual(pair)
+    cleanup()
+    expect(actionsAt(true, status(over))).toEqual([...pair].reverse())
+  })
+
+  it.each<[string, Parameters<typeof status>[0], string]>([
+    ['completes, with its balance to see', { outcome: 'completed', onViewBalance: vi.fn() }, 'Continue shopping'],
+    ['completes, with no balance to see', { outcome: 'completed' }, 'Continue shopping'],
+    ['fails, with another try', { outcome: 'failed', onRetry: vi.fn() }, 'Try again'],
+    ['is cancelled, with no other try', { outcome: 'cancelled' }, 'Done']
+  ])('should keep the focus on the main action when the order %s', (_what, over, main) => {
+    const { rerender } = render(<ShopBuyManaDialog step={status()} onClose={() => undefined} />)
+    screen.getByRole('button', { name: 'Continue exploring' }).focus()
+    rerender(<ShopBuyManaDialog step={status(over)} onClose={() => undefined} />)
+    expect(screen.getByRole('button', { name: main })).toHaveFocus()
+  })
+
   describe('when it introduces buying MANA (buy-mana/introduction)', () => {
     it('should say what MANA is and how buying it works, on the titled modal, and continue to Transak', () => {
       const onContinue = vi.fn()
@@ -82,7 +124,7 @@ describe('ShopBuyManaDialog', () => {
   describe('when the purchase is processing (buy-mana/processing)', () => {
     it('should show the status, the amount floored to the cent, the note and the two actions', () => {
       const onClose = vi.fn()
-      render(<ShopBuyManaDialog step={status({ manaAmount: 12.341 })} onClose={onClose} />)
+      render(<ShopBuyManaDialog step={status({ amount: 12.341 })} onClose={onClose} />)
       expect(screen.getByRole('heading', { name: 'Your MANA is on its way!' })).toBeInTheDocument()
       expect(screen.getByText(/Your purchase is being processed/)).toBeInTheDocument()
       expect(screen.getByText('Purchase status').nextElementSibling).toHaveTextContent('Processing')
@@ -104,7 +146,7 @@ describe('ShopBuyManaDialog', () => {
     it('should show the amount received and lead to the balance or back to shopping', () => {
       const onClose = vi.fn()
       const onViewBalance = vi.fn()
-      render(<ShopBuyManaDialog step={status({ outcome: 'completed', manaAmount: 8000, onViewBalance })} onClose={onClose} />)
+      render(<ShopBuyManaDialog step={status({ outcome: 'completed', amount: 8000, onViewBalance })} onClose={onClose} />)
       expect(screen.getByRole('heading', { name: "You're all set!" })).toBeInTheDocument()
       expect(screen.getByText('+8,000')).toBeInTheDocument()
       expect(screen.getByText('Your MANA has been added to your account and is ready to use.')).toBeInTheDocument()
@@ -115,7 +157,7 @@ describe('ShopBuyManaDialog', () => {
     })
 
     it('should offer only Continue shopping when there is no balance to show', () => {
-      render(<ShopBuyManaDialog step={status({ outcome: 'completed', manaAmount: 8000 })} onClose={() => undefined} />)
+      render(<ShopBuyManaDialog step={status({ outcome: 'completed', amount: 8000 })} onClose={() => undefined} />)
       expect(screen.queryByRole('button', { name: 'View balance' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Continue shopping' })).toBeInTheDocument()
     })
@@ -130,6 +172,16 @@ describe('ShopBuyManaDialog', () => {
       expect(screen.getByText('Card declined')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(onRetry).toHaveBeenCalled()
+    })
+
+    it.each(['failed', 'cancelled', 'refunded'] as const)('should draw the error illustration on an order that %s', (outcome) => {
+      render(<ShopBuyManaDialog step={status({ outcome })} onClose={() => undefined} />)
+      expect(illustration()).toMatch(/illustration-error-cross\.png$/)
+    })
+
+    it('should draw the pending illustration, not an error, once it stopped checking', () => {
+      render(<ShopBuyManaDialog step={status({ outcome: 'untracked' })} onClose={() => undefined} />)
+      expect(illustration()).toMatch(/illustration-pending\.png$/)
     })
 
     it('should say the MANA still arrives once it stopped checking, with no way to buy again', () => {
@@ -177,6 +229,48 @@ describe('ShopBuyManaDialog', () => {
       again.unmount()
       expect(document.activeElement).toBe(fallback)
       fallback.remove()
+    })
+  })
+
+  describe('when it sells ETH', () => {
+    const buyEth = (step: ShopBuyManaStep, onClose = () => undefined) => render(<ShopBuyManaDialog currency="ETH" step={step} onClose={onClose} />)
+
+    it('should say what ETH is for, and that the rest stays in the account', () => {
+      buyEth({ kind: 'intro', onContinue: vi.fn() })
+      const dialog = screen.getByRole('dialog', { name: 'Buy ETH' })
+      expect(dialog).toHaveTextContent("pays the network fee of a purchase on Ethereum with it. What you don't use stays in your account.")
+      expect(dialog).toHaveTextContent('ETH is added directly to your account')
+      expect(dialog).not.toHaveTextContent('MANA')
+    })
+
+    it('should show the ETH on its way cut to six decimals, and where to find it again, promising no notice', () => {
+      buyEth(status({ network: 'ethereum', amount: 0.0123459 }))
+      const dialog = screen.getByRole('dialog', { name: 'Your ETH is on its way!' })
+      expect(within(dialog).getByText('0.012345')).toBeInTheDocument()
+      expect(within(dialog).getByRole('img', { name: 'ETH' })).toBeInTheDocument()
+      expect(dialog).toHaveTextContent('View status, beside the network fee of your purchase, opens it again.')
+      expect(dialog).not.toHaveTextContent(/notify|MANA/)
+    })
+
+    it('should lead back to the purchase once it arrived', () => {
+      const onClose = vi.fn()
+      buyEth(status({ network: 'ethereum', outcome: 'completed', amount: 0.02 }), onClose)
+      expect(screen.getByRole('dialog', { name: "You're all set!" })).toHaveTextContent('+0.02')
+      fireEvent.click(screen.getByRole('button', { name: 'Back to your purchase' }))
+      expect(onClose).toHaveBeenCalledOnce()
+    })
+
+    it.each(['failed', 'cancelled', 'refunded'] as const)('should say that no ETH was sent when it %s', (outcome) => {
+      buyEth(status({ network: 'ethereum', outcome }))
+      expect(screen.getByRole('dialog')).toHaveTextContent('No ETH was sent.')
+    })
+
+    it('should name no currency and no amount when what it bought is not known', () => {
+      buyEth(status({ network: 'ethereum', outcome: 'unconfirmed' }))
+      const dialog = screen.getByRole('dialog', { name: 'This purchase is complete' })
+      expect(dialog).toHaveTextContent("We couldn't confirm what it bought. Check your account's balance.")
+      expect(dialog).not.toHaveTextContent(/ETH|MANA/)
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     })
   })
 })

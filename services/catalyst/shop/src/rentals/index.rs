@@ -523,12 +523,11 @@ pub(super) async fn changed_verdicts(
 /// with `nonce`, still the true cause, so a later rebuild reopens it if the
 /// asset's open listing has closed by then. A nonce cancellation past its
 /// `expiration` at `now` is not reopened either and gives its place to the
-/// asset's newest unexpired one: the `rental-listing-status` job would
-/// close it again as `expired`.
+/// asset's newest unexpired one: readers treat expired offers as cancelled.
 ///
 /// A `cancelled` verdict leaves a listing that is already cancelled: the
-/// verdicts were read before this write, and a cancellation the
-/// `rental-listing-status` job committed in between keeps its own reason
+/// verdicts were read before this write, and a cancellation another
+/// writer committed in between keeps its own reason
 /// (the nonce one would make it reopenable). A rent or a claim still moves
 /// it.
 pub async fn apply_verdicts(
@@ -550,7 +549,9 @@ pub async fn apply_verdicts(
     let tenants: Vec<Option<String>> = closing.iter().map(|v| v.tenant.clone()).collect();
     let reasons: Vec<Option<&str>> = closing.iter().map(|v| v.cancel_reason()).collect();
     let updated = sqlx::query(
-        "UPDATE signatures.rentals r SET status = u.status::signatures.rental_status, cancel_reason = u.reason, \
+        "UPDATE signatures.rentals r SET status = u.status::signatures.rental_status,
+             cancel_reason = CASE WHEN u.status='cancelled' AND r.status='open' AND r.expiration < $6
+                                  THEN 'expired' ELSE u.reason END, \
              started_at = COALESCE(to_timestamp(u.started_at) AT TIME ZONE 'UTC', r.started_at), \
              rented_days = COALESCE(u.days, r.rented_days), updated_at = $6 \
          FROM UNNEST($1::uuid[], $2::text[], $3::bigint[], $4::int[], $5::text[], $7::text[]) AS u(id, status, started_at, days, tenant, reason) \
@@ -578,7 +579,7 @@ pub async fn apply_verdicts(
 }
 
 /// The reopenings of [`apply_verdicts`]: per asset the newest listing that
-/// is not a cancellation past its expiration at `now` (the job's expiry
+/// is still valid at `now` (the reader's expiry
 /// test, `expiration < now`), and only while no other listing of the asset
 /// is open.
 async fn reopen(
@@ -590,11 +591,23 @@ async fn reopen(
         return Ok(0);
     }
     let ids: Vec<uuid::Uuid> = opening.iter().map(|v| v.id).collect();
+    // A stale offer must not block restoration of a valid one after a rewind.
+    sqlx::query(
+        "UPDATE signatures.rentals r SET status='cancelled',cancel_reason='expired',
+                 updated_at=greatest(r.updated_at,r.expiration)
+                 FROM signatures.rentals x WHERE x.id=ANY($1)
+                 AND (r.contract_address,r.token_id)=(x.contract_address,x.token_id)
+                 AND (r.status='open' OR (r.id=x.id AND r.status IN ('executed','claimed'))) AND r.expiration < $2",
+    )
+    .bind(&ids)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
     Ok(sqlx::query(
         "UPDATE signatures.rentals r SET status = 'open', cancel_reason = NULL, updated_at = $2 \
          FROM (SELECT DISTINCT ON (x.contract_address, x.token_id) x.id \
                FROM signatures.rentals x \
-               WHERE x.id = ANY($1) AND (x.status <> 'cancelled' OR x.expiration >= $2) \
+               WHERE x.id = ANY($1) AND x.expiration >= $2 \
                ORDER BY x.contract_address, x.token_id, x.created_at DESC, x.id DESC) pick \
          WHERE r.id = pick.id \
            AND NOT EXISTS (SELECT 1 FROM signatures.rentals o \
@@ -676,17 +689,17 @@ pub(super) async fn fold(
     } else {
         false
     };
-    let since = if new_generation {
-        -1
-    } else {
-        since.unwrap_or(-1)
-    };
     sqlx::query("SET LOCAL statement_timeout = '600s'")
         .execute(&mut *tx)
         .await?;
-    chain_walk::analyze_if_stale(&mut tx, "shop", "rental_event", since < 0).await?;
-    let written = if since < 0 || has_events_since(&mut tx, chain, venue, since).await? {
-        let verdicts = changed_verdicts(&mut tx, chain, venue, since, None).await?;
+    let range = chain_walk::EventLog::Rentals
+        .prepare(&mut tx, if new_generation { None } else { since })
+        .await?;
+    let plan = range
+        .plan(async |since| has_events_since(&mut tx, chain, venue, since).await)
+        .await?;
+    let written = if plan != chain_walk::FoldPlan::Idle {
+        let verdicts = changed_verdicts(&mut tx, chain, venue, range.since(), None).await?;
         apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?
     } else {
         0
@@ -780,6 +793,10 @@ impl RentalsIndex {
 
 #[async_trait::async_trait]
 impl ChainIndex for RentalsIndex {
+    fn cursor_only_publication(&self) -> bool {
+        true
+    }
+
     fn indexer(&self) -> &'static str {
         self.chain.indexer()
     }
@@ -2407,18 +2424,12 @@ pub(crate) mod tests {
         assert_eq!(fold_since(Some(9_299)).await.unwrap(), 1);
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
 
-        let mut locker = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE signatures.rental_listings IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *locker)
-            .await
-            .unwrap();
-        let idle =
-            tokio::time::timeout(std::time::Duration::from_secs(10), fold_since(Some(9_300))).await;
-        locker.rollback().await.unwrap();
-        assert!(
-            matches!(idle, Ok(Ok(0))),
-            "an idle fold read the listings (it waited on their lock): {idle:?}"
-        );
+        chain_walk::assert_idle_without_output(
+            &pool,
+            "LOCK TABLE signatures.rental_listings IN ACCESS EXCLUSIVE MODE",
+            fold_since(Some(9_300)),
+        )
+        .await;
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
 
         // A reorg removes the bump: an incremental fold past it sees nothing

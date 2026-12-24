@@ -86,7 +86,9 @@ type TipPosition = {
 }
 
 const GAP = 12
-const EDGE = 8
+/** Distance a `keepInViewport` tip keeps from the window's edges, in pixels. */
+export const TOOLTIP_VIEWPORT_EDGE = 8
+const EDGE = TOOLTIP_VIEWPORT_EDGE
 const CLOSE_DELAY = 120
 const OPPOSITE: Record<TooltipSide, TooltipSide> = {
   right: 'left',
@@ -226,6 +228,8 @@ export function Tooltip({
       closeOnScroll ||
       onOpenChange !== undefined ||
       enterDelay !== undefined)
+  const inline = !floating && !hud && !disabled
+  const [dismissed, setDismissed] = useState(false)
   const [openState, setOpen] = useState(false)
   const [position, setPosition] = useState<TipPosition>(UNPLACED)
   const open = !!portalBody && !disabled && (controlled ? openProp : openState)
@@ -550,6 +554,7 @@ export function Tooltip({
       id={floating || labelChild ? id : undefined}
       className={tipClass}
       role="tooltip"
+      hidden={inline && dismissed}
       style={style}
       onMouseEnter={interactive ? enter : undefined}
       onMouseLeave={interactive ? leave : undefined}
@@ -572,9 +577,24 @@ export function Tooltip({
         .filter(Boolean)
         .join(' ')}
       aria-describedby={floating && open && !labelChild ? id : undefined}
-      onMouseEnter={floating && !manual ? enter : undefined}
+      onKeyDown={
+        inline
+          ? (event) => {
+              if (event.key !== 'Escape' || event.defaultPrevented || dismissed) return
+              event.preventDefault()
+              setDismissed(true)
+            }
+          : undefined
+      }
+      onMouseEnter={inline ? () => setDismissed(false) : floating && !manual ? enter : undefined}
       onMouseLeave={floating && !manual ? leave : undefined}
-      onFocus={floating && !manual ? (event) => focus(event.target) : undefined}
+      onFocus={
+        inline
+          ? () => setDismissed(false)
+          : floating && !manual
+            ? (event) => focus(event.target)
+            : undefined
+      }
       onBlur={floating && !manual ? (event) => blur(event.relatedTarget) : undefined}
     >
       {children}

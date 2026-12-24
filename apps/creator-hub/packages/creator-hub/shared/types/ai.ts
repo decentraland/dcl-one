@@ -190,7 +190,9 @@ export interface AiShareRequest {
 // turn.
 export type AiEvent =
   | { kind: 'started'; turnId: string }
-  | { kind: 'text'; turnId: string; text: string }
+  // All the text so far of one block of the reply; a later event for the same `block` takes its
+  // place, and an empty `text` removes it.
+  | { kind: 'text'; turnId: string; block: number; text: string }
   | { kind: 'tool'; turnId: string; tool: string; detail: string }
   // An image an MCP tool returned (Explorer/editor screenshot), as a data URL — shown
   // inline in the transcript (#1506).
@@ -310,7 +312,12 @@ export interface AiMirrorState {
   assetMentions: AiAssetMention[];
   recording: AiPendingRecording | null;
   recorder?: AiRecorderState;
-  draftPrompt?: { text: string; nonce: number; mode: 'append' | 'replace'; send?: boolean } | null;
+  draftPrompt?: {
+    text: string;
+    nonce: number;
+    mode: 'append' | 'replace' | 'quick_action';
+    send?: boolean;
+  } | null;
   billingDismissed: boolean;
   sessions: { id: string; title: string; updatedAt: number }[];
   currentSessionId: string;

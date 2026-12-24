@@ -833,6 +833,10 @@ impl TradeEventsIndex {
 
 #[async_trait::async_trait]
 impl ChainIndex for TradeEventsIndex {
+    fn cursor_only_publication(&self) -> bool {
+        true
+    }
+
     fn indexer(&self) -> &'static str {
         INDEXER_TRADE_EVENTS
     }
@@ -1955,14 +1959,8 @@ pub(crate) mod tests {
             topics.push(format!("{:#x}", B256::repeat_byte(0x11)));
         }
         RpcLog {
-            address: market.to_string(),
-            topics,
-            data: format!("0x{}", hex::encode(data)),
-            block_number: format!("0x{block:x}"),
-            log_index: format!("0x{index:x}"),
-            block_timestamp: Some(format!("0x{:x}", 1_700_000_000 + block)),
-            block_hash: None,
             transaction_hash: Some(format!("0x{:064x}", block * 1000 + index)),
+            ..crate::market::index_tests::log_at(market, topics, data, block, index)
         }
     }
 

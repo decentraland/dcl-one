@@ -430,6 +430,39 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
     db.drop().await;
 }
 
+// Compare complete logical rows, preserving multiplicity and exact NUMERIC values.
+// The synthetic earlier execution tests prefix retention separately. Wall clock
+// timestamps of receipt and creator attempts are local to each run.
+async fn sale_rows(pool: &PgPool, table: &str, first: u64) -> Vec<String> {
+    let filter = if table == "sale_execution" {
+        format!(" WHERE block_number >= {first}")
+    } else {
+        String::new()
+    };
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT (to_jsonb(r) - 'receipt_attempted_at' - 'creator_attempted_at')::text
+         FROM shop.{table} r{filter} ORDER BY 1"
+    )))
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn check_settled_amounts(pool: &PgPool) {
+    let (count, balanced): (i64, Option<bool>) = sqlx::query_as(
+        "SELECT count(*),bool_and(p.gross = coalesce((
+             SELECT sum(o.amount) FROM shop.sale_payout o
+             WHERE (o.network,o.block_number,o.log_index,o.payment_ordinal)
+                 = (p.network,p.block_number,p.log_index,p.ordinal)),0))
+         FROM shop.sale_payment p WHERE p.settled",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(count > 0);
+    assert_eq!(balanced, Some(true));
+}
+
 #[tokio::test]
 async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_groups() {
     use crate::market::{sale_fold, sale_terms};
@@ -507,28 +540,6 @@ async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_grou
                 .bind(block as i64+2).execute(&db.pool).await.unwrap();
         }
         let hash = chain.hash_of(block);
-        let mut dbtx = db.pool.begin().await.unwrap();
-        if fork {
-            sqlx::query("DELETE FROM shop.nft_event")
-                .execute(&mut *dbtx)
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM shop.sale_fee_change")
-                .execute(&mut *dbtx)
-                .await
-                .unwrap();
-        }
-        for name in ["nft", "sales", "trade_events"] {
-            sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
-                full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
-             VALUES ($1,'ethereum',1,1,$2,$3,true,$2,timezone('UTC',now()),1,$2,0)
-             ON CONFLICT(indexer,network) DO UPDATE SET last_block_hash=excluded.last_block_hash,
-                sale_dirty_from=least(chain_cursor.sale_dirty_from,excluded.last_block),sale_history_revision=chain_cursor.sale_history_revision+1")
-                .bind(name).bind(block as i64).bind(&hash).execute(&mut *dbtx).await.unwrap();
-        }
-        sqlx::query("INSERT INTO shop.nft(network,contract_address,token_id,item_id,minted_block,minted_at,transferred_block,transferred_log,transferred_at)
-          VALUES('ethereum',$1,$2::bigint,$2::bigint,1,1,1,0,1)")
-            .bind(asset).bind(id as i64).execute(&mut *dbtx).await.unwrap();
         let fee1 = sale_price / U256::from(100u8);
         let fee2 = sale_price / U256::from(50u8);
         let mut logs = vec![
@@ -545,27 +556,84 @@ async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_grou
                 market_event(seller, id, 7),
             ]);
         }
-        let mut receipt = Vec::new();
-        for log in &mut logs {
-            log.transaction_hash = Some(tx_hash.clone());
-            let mut raw = log_json(log);
-            raw["blockHash"] = json!(hash);
-            receipt.push(raw);
-            if log.topics[0] == nft_index::TOPIC_ORDER_SUCCESSFUL {
-                let e = nft_index::decode_log(log, time).unwrap().unwrap();
-                nft_index::insert_events(&mut dbtx, net, &[e])
+        let clean = if fork {
+            Some(ScratchDb::create().await.unwrap())
+        } else {
+            None
+        };
+        for (fresh, pool) in
+            std::iter::once((false, &db.pool)).chain(clean.iter().map(|db| (true, &db.pool)))
+        {
+            if fresh {
+                sqlx::query("INSERT INTO shop.nft_contract(network,contract_address,walked_from_block) VALUES($1,$2,$3)")
+                    .bind(net.db_name()).bind(asset).bind(block as i64).execute(pool).await.unwrap();
+            }
+            let mut dbtx = pool.begin().await.unwrap();
+            if fork && !fresh {
+                sqlx::query("DELETE FROM shop.nft_event")
+                    .execute(&mut *dbtx)
+                    .await
+                    .unwrap();
+                sqlx::query("DELETE FROM shop.sale_fee_change")
+                    .execute(&mut *dbtx)
                     .await
                     .unwrap();
             }
-        }
-        sale_terms::write(&mut dbtx, net, &logs).await.unwrap();
-        dbtx.commit().await.unwrap();
-        chain.receipts.lock().insert(
-            tx_hash.clone(),
-            json!({"status":"0x1","blockNumber":format!("0x{block:x}"),
+            for name in ["nft", "sales", "trade_events"] {
+                sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
+                full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
+             VALUES ($1,'ethereum',1,1,$2,$3,true,$2,timezone('UTC',now()),1,$2,0)
+             ON CONFLICT(indexer,network) DO UPDATE SET last_block_hash=excluded.last_block_hash,
+                sale_dirty_from=least(chain_cursor.sale_dirty_from,excluded.last_block),sale_history_revision=chain_cursor.sale_history_revision+1")
+                .bind(name).bind(block as i64).bind(&hash).execute(&mut *dbtx).await.unwrap();
+            }
+            sqlx::query("INSERT INTO shop.nft(network,contract_address,token_id,item_id,minted_block,minted_at,transferred_block,transferred_log,transferred_at)
+          VALUES('ethereum',$1,$2::bigint,$2::bigint,1,1,1,0,1)")
+            .bind(asset).bind(id as i64).execute(&mut *dbtx).await.unwrap();
+            let mut receipt = Vec::new();
+            for log in &mut logs {
+                log.transaction_hash = Some(tx_hash.clone());
+                let mut raw = log_json(log);
+                raw["blockHash"] = json!(hash);
+                receipt.push(raw);
+                if log.topics[0] == nft_index::TOPIC_ORDER_SUCCESSFUL {
+                    let e = nft_index::decode_log(log, time).unwrap().unwrap();
+                    nft_index::insert_events(&mut dbtx, net, &[e])
+                        .await
+                        .unwrap();
+                }
+            }
+            sale_terms::write(&mut dbtx, net, &logs).await.unwrap();
+            dbtx.commit().await.unwrap();
+            chain.receipts.lock().insert(
+                tx_hash.clone(),
+                json!({"status":"0x1","blockNumber":format!("0x{block:x}"),
             "blockHash":hash,"transactionHash":tx_hash,"logs":receipt}),
-        );
-        sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+            );
+            sale_fold::pass(pool, &rpc, net).await.unwrap();
+            check_settled_amounts(pool).await;
+        }
+        if let Some(clean) = clean {
+            for table in [
+                "sale_execution",
+                "sale_asset",
+                "sale_payment",
+                "sale_payout",
+                "sale_analytics_day",
+                "sale_item_day",
+                "sale_account_day",
+                "sale_account_total",
+                "sale_first_purchase",
+                "nft_last_sale",
+            ] {
+                assert_eq!(
+                    sale_rows(&db.pool, table, block).await,
+                    sale_rows(&clean.pool, table, block).await,
+                    "{table}"
+                );
+            }
+            clean.drop().await;
+        }
         if fork {
             assert!(
                 sqlx::query_scalar::<_, bool>(
@@ -3330,7 +3398,7 @@ const MANY_ORDERS: u64 = 100;
 /// overlap (or half a second has passed). With `fail_batches` the endpoint refuses
 /// every receipt batch, so each receipt is read alone.
 async fn fold_many_receipts(fail_batches: bool) -> Option<ManyReceipts> {
-    let out = fold_many_receipts_stalled(fail_batches, None).await?;
+    let out = fold_many_receipts_stalled(fail_batches, None, ReceiptScenario::Normal).await?;
     assert_eq!(out.failed, None, "the sales accounting pass");
     Some(out)
 }
@@ -3338,11 +3406,20 @@ async fn fold_many_receipts(fail_batches: bool) -> Option<ManyReceipts> {
 /// Connections [`ScratchDb`]'s pool opens at most.
 const SCRATCH_POOL_SIZE: usize = 4;
 
+enum ReceiptScenario {
+    Normal,
+    Fork,
+    Cancel,
+    ChangedInput,
+    Defer,
+}
+
 /// [`fold_many_receipts`], the first receipt request answered only after
 /// `stall` (real time) when given, and the pass's error kept.
 async fn fold_many_receipts_stalled(
     fail_batches: bool,
     stall: Option<std::time::Duration>,
+    scenario: ReceiptScenario,
 ) -> Option<ManyReceipts> {
     let db = ScratchDb::create().await?;
     // Record the session that writes the publication, inside the fold's
@@ -3483,10 +3560,117 @@ async fn fold_many_receipts_stalled(
     *chain.hold_receipts.lock() = Some(std::time::Duration::from_millis(500));
     *chain.watch_header.lock() = Some(block);
     *chain.stall_receipt.lock() = stall;
-    let failed = crate::market::sale_fold::pass(&db.pool, &rpc, net)
-        .await
-        .err()
-        .map(|e| format!("{e:#}"));
+    if matches!(scenario, ReceiptScenario::Fork) {
+        *chain.fork_after.lock() = Some(ForkAfter {
+            header: block,
+            reads: 1,
+            from: block,
+            salt: 0x31,
+            logs: Vec::new(),
+            one_read: false,
+        });
+    }
+    let failed = if matches!(
+        scenario,
+        ReceiptScenario::Cancel | ReceiptScenario::ChangedInput
+    ) {
+        // A stalled closing witness follows every receipt and creator call.
+        // The account builder can still settle and every pool slot is free.
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *chain.gate_at.lock() = Some((block, gate.clone()));
+        let waiting = async {
+            while chain.probes_waiting.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let jobs = crate::jobs::Jobs::new();
+        let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+        let fold = crate::market::sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx);
+        tokio::pin!(fold);
+        tokio::select! {
+            result = &mut fold => {
+                panic!("fold ended before the closing witness: {result:?}")
+            }
+            reached = tokio::time::timeout(std::time::Duration::from_secs(30), waiting) => {
+                reached.expect("fold reached the closing witness");
+            }
+        }
+        if matches!(scenario, ReceiptScenario::ChangedInput) {
+            let changed = sqlx::query("UPDATE shop.nft_event SET tx_hash='0x' || repeat('a',64)
+                    WHERE network='matic' AND log_index=(SELECT max(log_index) FROM shop.nft_event)")
+                .execute(&db.pool).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            gate.add_permits(1);
+            Some(format!("{:#}", fold.await.unwrap_err()))
+        } else {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let mut held = Vec::new();
+                for _ in 0..SCRATCH_POOL_SIZE {
+                    held.push(db.pool.acquire().await.unwrap());
+                }
+                let point: i64 = sqlx::query_scalar("SELECT txid_current()")
+                    .fetch_one(&mut *held[0])
+                    .await
+                    .unwrap();
+                while !sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_settled($1)")
+                    .bind(point)
+                    .fetch_one(&mut *held[0])
+                    .await
+                    .unwrap()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("a stalled provider must leave the pool and settlement point free");
+            ctx.cancel.cancel();
+            let error = tokio::time::timeout(std::time::Duration::from_secs(2), fold)
+                .await
+                .expect("the provider read should stop on lease loss")
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Interrupted
+            );
+            gate.add_permits(1);
+            None
+        }
+    } else if matches!(scenario, ReceiptScenario::Defer) {
+        // An exhausted budget still admits batches. A rejected one leaves the
+        // receipt unresolved for a later pass instead of trying each call.
+        crate::market::sale_fold::pass_without_retry_budget(&db.pool, &rpc, net)
+            .await
+            .unwrap();
+        assert!(chain.receipts_peak.load(Ordering::SeqCst) > 0);
+        assert!(
+            !chain
+                .calls
+                .lock()
+                .iter()
+                .any(|c| c == "eth_getTransactionReceipt")
+        );
+        let unread: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM shop.sale_execution WHERE NOT receipt_read AND receipt_attempted_at IS NOT NULL"
+        ).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(unread, MANY_ORDERS as i64 + 2);
+        chain.fail_receipt_batch.store(false, Ordering::SeqCst);
+        // Make the receipts due, then process the backlog in 48-row pages.
+        sqlx::query("UPDATE shop.sale_execution SET receipt_attempted_at=NULL")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            crate::market::sale_fold::pass(&db.pool, &rpc, net)
+                .await
+                .unwrap();
+        }
+        None
+    } else {
+        crate::market::sale_fold::pass(&db.pool, &rpc, net)
+            .await
+            .err()
+            .map(|e| format!("{e:#}"))
+    };
     let fold_session = sqlx::query_as("SELECT pid,idle_bound FROM public.fold_session")
         .fetch_all(&db.pool)
         .await
@@ -3663,6 +3847,125 @@ async fn sales_measure_publication_lag_after_the_end_witness() {
     );
 }
 
+#[test]
+fn standby_receipt_counter_exposes_zero_and_preserves_existing_deferrals() {
+    use crate::market::sale_history::{DEFERRED_RECEIPTS, register_receipt_counter};
+
+    let recorder = dcl_metrics::Registry::new(&[crate::market::SALES_METRICS])
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    dcl_metrics::with_local_recorder(&recorder, || {
+        let metric = "catalyst_index_sales_deferred_receipts_total";
+        register_receipt_counter(ChainNet::Matic);
+        let scrape = recorder.handle().render();
+        let expected = format!(r#"{metric}{{network="matic"}} 0"#);
+        assert!(scrape.lines().any(|line| line == expected), "{scrape}");
+        assert!(!scrape.contains(&format!(r#"{metric}{{network="ethereum"}}"#)));
+        DEFERRED_RECEIPTS.handle(["matic"]).increment(3);
+        register_receipt_counter(ChainNet::Matic);
+        let scrape = recorder.handle().render();
+        let expected = format!(r#"{metric}{{network="matic"}} 3"#);
+        assert!(scrape.lines().any(|line| line == expected), "{scrape}");
+    });
+}
+
+/// Run the pass on the recorder's thread and read each series from the
+/// index worker's Prometheus exposition. Absent series count as zero.
+fn measured_fold(
+    fail_batches: bool,
+    scenario: ReceiptScenario,
+) -> Option<(ManyReceipts, u64, u64, u64)> {
+    let recorder = dcl_metrics::Registry::new(&[crate::market::SALES_METRICS])
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let out = dcl_metrics::with_local_recorder(&recorder, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(fold_many_receipts_stalled(fail_batches, None, scenario))
+    })?;
+    let scrape = recorder.handle().render();
+    let count = |series: &str| -> u64 {
+        scrape
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(' ')?;
+                (name == series).then(|| value.parse().unwrap())
+            })
+            .unwrap_or(0)
+    };
+    let transactions = |outcome: &str| {
+        let metric = "catalyst_index_sales_transaction_seconds";
+        let labels = format!(r#"network="matic",outcome="{outcome}""#);
+        let total = count(&format!("{metric}_count{{{labels}}}"));
+        assert_eq!(
+            count(&format!(r#"{metric}_bucket{{{labels},le="+Inf"}}"#)),
+            total,
+            "the histogram must cover all {outcome} transactions"
+        );
+        total
+    };
+    Some((
+        out,
+        transactions("committed"),
+        transactions("abandoned"),
+        count(r#"catalyst_index_sales_deferred_receipts_total{network="matic"}"#),
+    ))
+}
+
+#[test]
+fn a_stalled_sales_witness_leaves_account_settlement_free_until_cancellation() {
+    let Some((out, committed, abandoned, deferred)) = measured_fold(false, ReceiptScenario::Cancel)
+    else {
+        return;
+    };
+    assert_eq!((committed, abandoned, deferred), (0, 0, 0));
+    assert!(out.states.is_empty() && out.payouts.is_empty());
+    assert!(out.fold_session.is_empty());
+}
+
+/// Every receipt shares the opening header. A fork after that read must
+/// prevent the publication transaction, even when every receipt matches the old hash.
+#[test]
+fn a_fork_after_the_sales_opening_header_prevents_the_fold() {
+    let Some((out, committed, abandoned, deferred)) = measured_fold(false, ReceiptScenario::Fork)
+    else {
+        return;
+    };
+    assert_eq!((committed, abandoned, deferred), (0, 0, 0));
+    assert!(
+        out.failed
+            .as_deref()
+            .is_some_and(|e| e.contains("sales prefix changed during fold")),
+        "{:?}",
+        out.failed
+    );
+    assert!(out.states.is_empty() && out.payouts.is_empty());
+    assert!(out.fold_session.is_empty());
+    assert!(!out.calls.iter().any(|tag| tag == "head"));
+}
+
+#[test]
+fn a_changed_execution_invalidates_staged_receipts_and_rolls_back_the_window() {
+    let Some((out, committed, abandoned, deferred)) =
+        measured_fold(false, ReceiptScenario::ChangedInput)
+    else {
+        return;
+    };
+    assert_eq!((committed, abandoned, deferred), (0, 1, 0));
+    assert!(
+        out.failed
+            .as_deref()
+            .is_some_and(|e| e.contains("sales receipt inputs changed")),
+        "{:?}",
+        out.failed
+    );
+    assert!(out.states.is_empty() && out.payouts.is_empty() && out.fold_session.is_empty());
+}
+
 /// The fold reads its receipt batches [`RPC_READS_IN_FLIGHT`] at a time and
 /// applies them in order: never more receipt requests at once, and more than
 /// one.
@@ -3675,12 +3978,39 @@ async fn sales_receipt_batches_overlap_within_the_bound_before_the_end_witness()
     };
     assert_eq!(out.single_reads, 0, "{:?}", out.calls);
     assert_eq!(
+        out.calls
+            .iter()
+            .filter(|tag| tag.starts_with("batch [header"))
+            .count(),
+        1,
+        "all batches share the verified opening header: {:?}",
+        out.calls
+    );
+    assert_eq!(
+        out.calls.iter().filter(|tag| **tag == out.witness).count(),
+        1,
+        "the end witness must still be read from the provider"
+    );
+    assert_eq!(
         out.peak,
         crate::market::sale_fold::RPC_READS_IN_FLIGHT,
         "receipt requests answered at once"
     );
     assert!(out.peak > 1);
     assert_witness_read_last(&out);
+    assert_many_receipts_settled(&out);
+}
+
+#[test]
+fn expired_sales_retry_budget_preserves_unread_receipts_for_recovery() {
+    let Some((out, committed, abandoned, deferred)) = measured_fold(true, ReceiptScenario::Defer)
+    else {
+        return;
+    };
+    // One exhausted pass and three recovery passes. The shared receipt
+    // contributes one deferral even though it covers two executions.
+    assert_eq!((committed, abandoned, deferred), (4, 0, MANY_ORDERS + 1));
+    assert_eq!(out.single_reads, 0);
     assert_many_receipts_settled(&out);
 }
 
@@ -3706,18 +4036,16 @@ async fn sales_receipts_of_refused_batches_are_read_alone_within_the_bound() {
     assert_many_receipts_settled(&out);
 }
 
-/// The fold's transaction bounds its own idle time at 5 minutes
-/// (`sale_fold::FOLD_IDLE_TIMEOUT`) with `SET LOCAL`, and the
-/// connection goes back to the pool with the pool's 30 s.
+/// Publication uses the pool's normal idle limit after collecting provider evidence.
 #[tokio::test]
-async fn the_sales_fold_transaction_sets_its_own_idle_bound_and_leaks_none() {
+async fn the_sales_fold_transaction_keeps_the_pool_idle_bound() {
     let Some(out) = fold_many_receipts(false).await else {
         return;
     };
     let [(pid, bound)] = &out.fold_session[..] else {
         panic!("one publication write: {:?}", out.fold_session);
     };
-    assert_eq!(bound, "5min", "idle bound inside the fold's transaction");
+    assert_eq!(bound, "30s", "idle bound inside the fold's transaction");
     assert_eq!(out.pool_sessions.len(), SCRATCH_POOL_SIZE);
     assert!(
         out.pool_sessions.iter().any(|(p, _)| p == pid),
@@ -3732,15 +4060,17 @@ async fn the_sales_fold_transaction_sets_its_own_idle_bound_and_leaks_none() {
     assert_many_receipts_settled(&out);
 }
 
-/// A receipt read answered after 35 s, past the pool's 30 s idle bound, in
-/// real time (the bound is the server's clock): the fold's session survives
-/// it, and the pass settles every payment. Without the fold's own bound the
-/// server ends the session and the pass fails.
+/// A receipt read that exceeds the pool's idle bound can still settle every
+/// payment because the publication transaction starts after the read.
 #[tokio::test]
 #[ignore = "slow: stalls one receipt read for 35 s of real time"]
-async fn slow_a_receipt_read_past_the_pool_idle_bound_keeps_the_sales_fold_session() {
-    let Some(out) =
-        fold_many_receipts_stalled(false, Some(std::time::Duration::from_secs(35))).await
+async fn slow_sales_publish_after_a_receipt_read_exceeds_the_pool_idle_bound() {
+    let Some(out) = fold_many_receipts_stalled(
+        false,
+        Some(std::time::Duration::from_secs(35)),
+        ReceiptScenario::Normal,
+    )
+    .await
     else {
         return;
     };

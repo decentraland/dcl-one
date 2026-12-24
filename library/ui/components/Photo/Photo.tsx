@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEventHandler } from 'react'
 import { GeneralImage, GeneralLock, GeneralMenu } from '../../foundations/icons'
+import { Checkbox } from '../Checkbox/Checkbox'
 import { Skeleton } from '../Skeleton/Skeleton'
 import styles from './Photo.module.css'
 
@@ -11,6 +12,13 @@ export type PhotoProps = {
   privateLabel?: string
   className?: string
   style?: CSSProperties
+  /**
+   * `hud` is the Explorer HUD's tile, Figma's photo-entry: the photo fills its frame, and pointer hover, keyboard
+   * focus or an open menu draw a 3px Cerise outline over its edge and show the options trigger on a darker square.
+   */
+  appearance?: 'default' | 'hud'
+  /** Keep the outline that hover gives, for a photo picked in a selection. */
+  selected?: boolean
   /** Viewer activation stays with the host. */
   onOpen?: () => void
   /** Disable viewer activation until the image has loaded. */
@@ -19,6 +27,18 @@ export type PhotoProps = {
     label: string
     expanded?: boolean
     onClick: MouseEventHandler<HTMLButtonElement>
+  }
+  /**
+   * A checkbox in the top-left corner that picks the photo for a selection (Figma photo-entry, context gallery). With
+   * `shown` (select mode) it is always drawn; otherwise it shows with the hover outline, as the menu trigger does. A
+   * picked photo is dimmed and keeps its outline. While `shown`, the photo itself leaves the tab order and the
+   * accessibility tree: pressing it with a pointer still reaches `onOpen`, and the checkbox is the control.
+   */
+  pick?: {
+    label: string
+    checked: boolean
+    onChange: (checked: boolean) => void
+    shown?: boolean
   }
 }
 
@@ -34,14 +54,18 @@ function PhotoContent({
   privateLabel,
   className,
   style,
+  appearance = 'default',
+  selected,
   onOpen,
   waitForImage,
-  menu
+  menu,
+  pick
 }: PhotoProps) {
   const imageRef = useRef<HTMLImageElement>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const accessibleName = privateLabel ? `${label}, ${privateLabel}` : label
   const ready = status === 'ready'
+  const hud = appearance === 'hud'
 
   useEffect(() => {
     const image = imageRef.current
@@ -51,7 +75,7 @@ function PhotoContent({
 
   const image = (
     <>
-      {status === 'loading' && <Skeleton className={styles.skeleton} />}
+      {status === 'loading' && <Skeleton tone={hud ? 'band' : 'brand'} className={styles.skeleton} />}
       {status === 'error' ? (
         <span className={styles.fallback} aria-hidden="true">
           <GeneralImage size={40} />
@@ -73,10 +97,19 @@ function PhotoContent({
 
   return (
     <div
-      className={[styles.root, ready && styles.ready, menu?.expanded && styles.menuOpen, className]
+      className={[
+        styles.root,
+        ready && styles.ready,
+        menu?.expanded && styles.menuOpen,
+        (selected || pick?.checked) && styles.selected,
+        pick?.checked && styles.picked,
+        pick?.shown && styles.picking,
+        className
+      ]
         .filter(Boolean)
         .join(' ')}
       style={style}
+      data-appearance={hud ? 'hud' : undefined}
       aria-busy={status === 'loading'}
     >
       <div className={styles.media}>
@@ -86,6 +119,9 @@ function PhotoContent({
             className={styles.open}
             aria-label={accessibleName}
             disabled={!src || (waitForImage && !ready)}
+            // While picking, the photo is a pointer shortcut to its checkbox, which is the control assistive tech gets.
+            tabIndex={pick?.shown ? -1 : undefined}
+            aria-hidden={pick?.shown ? true : undefined}
             onClick={onOpen}
           >
             {image}
@@ -94,6 +130,17 @@ function PhotoContent({
           <div role="img" aria-label={accessibleName} className={styles.open}>
             {image}
           </div>
+        )}
+        {pick?.checked && <span className={styles.pickedPlate} aria-hidden="true" />}
+        {pick && (
+          <Checkbox
+            className={styles.pick}
+            variant="filled"
+            size="lg"
+            aria-label={pick.label}
+            checked={pick.checked}
+            onCheckedChange={pick.onChange}
+          />
         )}
         {privateLabel && (
           <span className={styles.privateBadge} aria-hidden="true">

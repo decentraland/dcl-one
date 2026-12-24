@@ -34,6 +34,7 @@ export async function openChat(explorer: Explorer): Promise<void> {
   // After a realm change the rail's Chat can read pressed while only the messages show, with no
   // panel (no Close chat): a press then closes that, and the next opens the panel.
   for (let press = 0; ; press++) {
+    // An idle panel has a transparent rail. Its Close button marks the panel as open even before it accepts clicks.
     const open = await explorer.hud.wait(CLOSE_CHAT, { timeoutMs: press === 0 ? CONTROL_TIMEOUT_MS / 2 : CONTROL_TIMEOUT_MS / 4 }).then(
       () => true,
       () => false
@@ -49,6 +50,7 @@ export async function openChat(explorer: Explorer): Promise<void> {
     // `.open:not(.active) .rail`): a click on the panel there brings the pointer in, which makes
     // the panel active and shows the rail.
     if (!nearby.actionable) await explorer.clickAt(nearby.x + nearby.width / 2, nearby.y + nearby.height / 2)
+    await explorer.hud.wait(NEARBY_CHAT, { state: 'actionable', timeoutMs: CONTROL_TIMEOUT_MS })
     await explorer.hud.click(NEARBY_CHAT)
     await until(async () => (await explorer.hud.find(NEARBY_CHAT))?.checked, (shown) => shown === true, { timeoutMs: CONTROL_TIMEOUT_MS, what: 'the Nearby conversation to show' })
   }

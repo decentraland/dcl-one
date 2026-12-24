@@ -14,8 +14,8 @@ import { numberToHex, recoverTypedDataAddress, zeroAddress, type Hex } from 'vie
 import { toBytes32 } from './bytes32'
 import { MARKET_PREFIX, catalystUrl } from '../catalyst/bases'
 import { config } from './config'
-import { isDecentralandHost } from './config/env'
 import { readContract, signedFetch, type ContractData, type TypedDataDomain, type TypedDataTypes } from './auth'
+import type { ReviewToken } from '@shop/model/review'
 
 export type UnsignedTrade = Omit<TradeCreation, 'signature'>
 
@@ -227,9 +227,7 @@ export async function readSignatureIndexes(contract: ContractData, signer: strin
   return { contractSignatureIndex: Number(contractIndex), signerSignatureIndex: Number(signerIndex) }
 }
 
-/** The marketplace-api: the environment's on a Decentraland host, else that of the node serving the page. */
-export const marketplaceUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
-  isDecentralandHost(host) ? config.get('MARKETPLACE_SERVER_URL') : `${catalystUrl()}${MARKET_PREFIX}`
+export const marketplaceUrl = () => `${catalystUrl()}${MARKET_PREFIX}`
 
 /** The server retires an order (re-signing it as supply shrinks, or after it is cancelled), so a cached id can vanish. */
 export class TradeNotFoundError extends Error {
@@ -260,14 +258,18 @@ export class TradeConflictError extends Error {
   }
 }
 
-/** Stores a signed order: POST /v1/trades. Answers the stored trade id. */
-export async function createTrade(address: string, trade: TradeCreation): Promise<string> {
+/**
+ * Stores a signed order: POST /v1/trades. Answers the stored trade id. With `review`, it is sent, a clock retry included,
+ * only while that lasts (`signedFetch`).
+ */
+export async function createTrade(address: string, trade: TradeCreation, review?: ReviewToken): Promise<string> {
   const response = await signedFetch(
     address,
     marketplaceUrl(),
     '/v1/trades',
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(trade) },
-    TRADE_AUTH_METADATA
+    TRADE_AUTH_METADATA,
+    review
   )
   const body = (await response.json().catch(() => null)) as {
     ok?: boolean

@@ -6,13 +6,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { CartGroup } from '@shop/cart/partition'
 import { createFakeLocks, createFakeShop, createFakeWallet, creatorTrade, type FakeWallet } from '@dcl/one-ui/apps/shop/checkout/fakes'
-import type { CheckoutDeps, GroupResult } from '@dcl/one-ui/apps/shop/checkout/purchase/executor'
+import { watchGroup, type CheckoutDeps, type GroupResult } from '@dcl/one-ui/apps/shop/checkout/purchase/executor'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { GroupProgress } from '@shop/model/purchase'
 import { BOOK, creatorOrder, ITEM, storeMint, storePrice } from '@shop/payment/fixtures'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
-import { SHOP_BUSY, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopNamesMode, type ShopOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { parseOperationEvent, SHOP_BUSY, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopNamesMode, type ShopOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { claimLock, createShellShop, creditRecordOutcome, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices, type ShellShopWallet } from '../shell/shop/purchase'
 import { NAME_SIMULATION_MS } from '../shell/shop/namePurchase'
 import { createLedger, type OperationRecord } from '../shell/shop/ledger'
@@ -123,8 +123,10 @@ function setup(
     tick?: number
     /** The chain's receipts by hash (a missing hash has none yet). */
     receipts?: Record<string, 'success' | 'reverted'>
-    /** What the chain says a hash's transaction is (./manaEvidence), for purchases checked against their own call. */
+    /** What the chain says a hash's transaction is (chain/manaEvidence), for purchases checked against their own call. */
     evidence?: ShellShopServices['manaEvidence']
+    /** The buyer's purchases as the server lists them, for a test that runs the real watcher. */
+    purchases?: () => unknown[]
     /** The node's record of one credit (its status and the hash it indexed); none by default. */
     creditRecordOf?: ShellShopServices['creditRecordOf']
     /** The creator's profile name; Aurora by default. */
@@ -174,7 +176,8 @@ function setup(
             cancels.push(salts)
             return { released: salts.length }
           }
-        }
+        },
+        credits: { purchases: async () => ({ purchases: opts.purchases?.() ?? [] }) }
       } as never
     },
     fetchItem: async (_contract, itemId) => opts.items?.[itemId] ?? (opts.listing === undefined ? LISTING : opts.listing),
@@ -355,6 +358,8 @@ describe('the shell purchase', () => {
     await t.until('success')
     expect(t.run).toHaveBeenCalledTimes(1)
     const [deps] = t.run.mock.calls[0]
+    expect(deps.creditSurface).toBe('in_world')
+    expect(deps.shopCheckout).toBe('buy_now')
     expect(deps.ctx).toMatchObject({ buyer: BUYER, walletKind: 'managed' })
     const [provider, intent] = t.guard.mock.calls[0]
     // The login's wallet, bound to the purchase confirmed (innermost: the guard asks about what it will sign).
@@ -409,6 +414,8 @@ describe('the shell purchase', () => {
     ;(await t.until('success')).handlers.onBackpack?.()
     expect(t.deps.ui.hide).toHaveBeenCalled()
     expect(t.events[t.events.length - 1]).toMatchObject({ state: 'succeeded', next: 'backpack' })
+    // one operation: no parts to name
+    expect(t.events[t.events.length - 1]).not.toHaveProperty('parts')
   })
 
   it('shows Insufficient Funds when the balance is short, and BUY CREDITS opens the credit packs', async () => {
@@ -636,6 +643,55 @@ describe('the shell purchase', () => {
     expect(after.events.some((e) => e.operation === op.operation && e.state === 'cancelled')).toBe(false)
   })
 
+  /** A Credits purchase handed off with no hash, as a relay that never answered leaves it; only the checkout's first `kept` writes land. */
+  async function unanswered(kept: number) {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let checkoutWrites = 0
+    storage.setItem = (key, value) => {
+      if (key.includes('dcl-shop-checkout') && ++checkoutWrites > kept) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    const before = setup({
+      storage,
+      run: async (deps, group) => {
+        deps.store.dispatch(group.keyId, { type: 'authorize' })
+        deps.store.dispatch(group.keyId, { type: 'authorized', creditIds: ['0x' + 'a1'.repeat(32)] })
+        deps.store.dispatch(group.keyId, { type: 'submit' })
+        return { status: 'pending', txHash: null }
+      }
+    })
+    const { operation } = await before.buy()
+    ;(await before.until('confirm')).handlers.onConfirm?.()
+    await before.until('pending')
+    return { storage, operation }
+  }
+  const listed = (status: string, txHash?: string) => [{ id: '0x' + 'a1'.repeat(32), status, usdCents: 500, createdAt: 1, ...(txHash ? { txHash } : {}) }]
+
+  it.each([
+    ['was never written', 0],
+    ['stopped before its attempt', 1]
+  ])('ends, after a reload, a hand-off with no hash whose checkout %s, once its credit is spent', async (_case, kept) => {
+    const { storage, operation } = await unanswered(kept)
+    let purchases = listed('PENDING')
+    const after = setup({ storage, watch: watchGroup, purchases: () => purchases })
+    await after.shop.request('shop.capabilities', undefined)
+    await vi.waitFor(() => expect(after.watch.mock.calls.length).toBeGreaterThan(1))
+    expect(await after.shop.request('shop.status', { operation })).toMatchObject({ state: 'pending' })
+    purchases = listed('SETTLED', TX)
+    await vi.waitFor(() => expect(after.events.find((e) => e.operation === operation)).toMatchObject({ state: 'succeeded', txHash: TX }))
+    expect(after.run).not.toHaveBeenCalled()
+    expect(after.cancels).toEqual([])
+  })
+
+  it('ends, after a reload, a hand-off with no hash and no checkout as unbought once its credit expired unused', async () => {
+    const { storage, operation } = await unanswered(0)
+    const after = setup({ storage, watch: watchGroup, purchases: () => listed('EXPIRED') })
+    await after.shop.request('shop.capabilities', undefined)
+    await vi.waitFor(() => expect(after.events.find((e) => e.operation === operation)?.state).toBe('failed'))
+    expect(after.run).not.toHaveBeenCalled()
+  })
+
   it('never gives back the credit of a handed-off purchase whose checkout stopped at its reservation', async () => {
     const storage = memoryStorage()
     const write = storage.setItem.bind(storage)
@@ -795,6 +851,156 @@ describe('the shell purchase', () => {
     // Its end names the purchase that carries it on (followed there by the passport's BUY), whose own events name none.
     expect(t.events.find((e) => e.operation === first.operation && e.state === 'cancelled')).toMatchObject({ restartedAs: fresh })
     expect(t.events.filter((e) => e.operation === fresh).every((e) => !('restartedAs' in e))).toBe(true)
+  })
+
+  it('says the purchase can’t run here when TRY AGAIN can’t take its fresh operation, with only CLOSE, and a later BUY still opens', async () => {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let refuse = true
+    storage.setItem = (key, value) => {
+      if (refuse && key.includes(':record:') && value.includes('"processing"')) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    let locks = true
+    const t = setup({
+      storage,
+      claim: async () => {
+        if (!locks) throw new DOMException('denied', 'SecurityError')
+        return () => {}
+      }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const first = await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const failed = await t.until('failed')
+    refuse = false
+    locks = false
+    failed.handlers.onRetry?.()
+    await vi.waitFor(() => expect(t.last().view).toMatchObject({ step: 'failed', message: "This browser can't keep the purchase to this tab, so it can't run here. You can still buy it on the website.", retry: false }))
+    expect(t.last().handlers.onRetry).toBeUndefined()
+    expect(warn).toHaveBeenCalledWith('[shop] the purchase could not start again', expect.any(DOMException))
+    // The first ended naming the operation that would carry it on, which no operation took.
+    const ended = t.events.find((e) => e.operation === first.operation && e.state === 'cancelled')
+    const reserved = ended && 'restartedAs' in ended ? ended.restartedAs : undefined
+    expect(reserved).toEqual(expect.any(String))
+    expect(t.events.some((e) => e.operation === reserved)).toBe(false)
+    t.last().handlers.onClose()
+    expect(t.deps.ui.hide).toHaveBeenCalled()
+    // Nothing is left holding the dialog: a later BUY opens a purchase of its own, and buys.
+    locks = true
+    const next = await t.buy()
+    expect([first.operation, reserved]).not.toContain(next.operation)
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(t.run).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('says the purchase can’t run here when the browser’s locks give TRY AGAIN no lock (the real refusal: a null release), with only CLOSE, and a later BUY still opens', async () => {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let refuse = true
+    storage.setItem = (key, value) => {
+      if (refuse && key.includes(':record:') && value.includes('"processing"')) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    let locks = true
+    // webLock never rejects: a request the browser refuses, or a page without Web Locks, resolves null.
+    const t = setup({ storage, claim: async () => (locks ? () => {} : null) })
+    const first = await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const failed = await t.until('failed')
+    refuse = false
+    locks = false
+    failed.handlers.onRetry?.()
+    await vi.waitFor(() => expect(t.last().view).toMatchObject({ step: 'failed', message: "This browser can't keep the purchase to this tab, so it can't run here. You can still buy it on the website.", retry: false }))
+    expect(t.last().handlers.onRetry).toBeUndefined()
+    // Nothing was bought: neither attempt ran.
+    expect(t.run).not.toHaveBeenCalled()
+    t.last().handlers.onClose()
+    expect(t.deps.ui.hide).toHaveBeenCalled()
+    // Nothing is left holding the dialog: a later BUY opens a purchase of its own, and buys.
+    locks = true
+    const next = await t.buy()
+    expect(next.operation).not.toBe(first.operation)
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(t.run).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the dialog closed when it was closed before a refused TRY AGAIN answers', async () => {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let refuse = true
+    storage.setItem = (key, value) => {
+      if (refuse && key.includes(':record:') && value.includes('"processing"')) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    let deny: ((e: Error) => void) | undefined
+    let held = false
+    const t = setup({
+      storage,
+      claim: () => (held ? new Promise((_, reject) => void (deny = reject)) : Promise.resolve(() => {}))
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const failed = await t.until('failed')
+    refuse = false
+    held = true
+    failed.handlers.onRetry?.()
+    // CANCEL while the fresh operation's lock is still asked for, then the browser refuses it
+    failed.handlers.onClose()
+    const shownBefore = t.shown.length
+    deny?.(new DOMException('denied', 'SecurityError'))
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[shop] the purchase could not start again', expect.any(DOMException)))
+    expect(t.shown).toHaveLength(shownBefore)
+    // and the next BUY opens
+    held = false
+    await t.buy()
+    await t.until('confirm')
+    warn.mockRestore()
+  })
+
+  it('lets go of the fresh operation when the dialog was closed before TRY AGAIN took its lock', async () => {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let refuse = true
+    storage.setItem = (key, value) => {
+      if (refuse && key.includes(':record:') && value.includes('"processing"')) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    let grant: ((release: () => void) => void) | undefined
+    let held = false
+    const t = setup({
+      storage,
+      claim: () => (held ? new Promise((resolve) => void (grant = resolve)) : Promise.resolve(() => {}))
+    })
+    const first = await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const failed = await t.until('failed')
+    refuse = false
+    held = true
+    failed.handlers.onRetry?.()
+    // CANCEL while the fresh operation's lock is still asked for, then the browser grants it
+    failed.handlers.onClose()
+    const shownBefore = t.shown.length
+    const eventsBefore = t.events.length
+    const release = vi.fn()
+    grant?.(release)
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1))
+    const ended = t.events.find((e) => e.operation === first.operation && e.state === 'cancelled')
+    const reserved = ended && 'restartedAs' in ended ? ended.restartedAs : undefined
+    // nothing opened again, and no operation took the reserved id
+    expect(t.shown).toHaveLength(shownBefore)
+    expect(t.events).toHaveLength(eventsBefore)
+    expect(t.events.some((e) => e.operation === reserved)).toBe(false)
+    // and the next BUY opens and buys
+    held = false
+    const next = await t.buy()
+    expect([first.operation, reserved]).not.toContain(next.operation)
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
   })
 
   it('shows the result in the pending dialog when it is still up: a late success', async () => {
@@ -1381,6 +1587,7 @@ describe('a purchase of several items (the cart)', () => {
     handlers.onConfirm?.()
     const done = await t.until('success')
     expect(done.view.step === 'success' && done.view.items).toHaveLength(3)
+    expect(t.run.mock.calls[0][0].shopCheckout).toBe('cart')
     // One group, one transaction: the guard bound to every unit of it.
     expect(t.run).toHaveBeenCalledTimes(1)
     const units = t.guard.mock.calls[0][1].units
@@ -2084,6 +2291,34 @@ describe('a purchase of several items (the cart)', () => {
     const { view } = await t.until('failed')
     expect(view).toMatchObject({ message: 'Only 1 left of Silver Boots.' })
     expect(t.run).not.toHaveBeenCalled()
+  })
+
+  it('names every part of a checkout of several on its Go to backpack, said on the last, so a follower of another part takes it', async () => {
+    const t = setup({ items: ITEMS, offers: mixed, resolvers: trades })
+    await t.checkout('7', '8')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('success')).handlers.onBackpack?.()
+    const said = t.events.at(-1)!
+    // the parts, in order: the operations that were bought, one per group, each holding its own item
+    const bought = [...new Set(t.events.filter((e) => e.state === 'succeeded').map((e) => e.operation))]
+    expect(bought).toHaveLength(2)
+    expect(bought.map((id) => t.events.find((e) => e.operation === id && e.state === 'succeeded')!.items.map((l) => l.itemId))).toEqual([['7'], ['8']])
+    expect(said).toMatchObject({ operation: bought[1], state: 'succeeded', next: 'backpack', parts: bought })
+    // and the HUD reads it so
+    expect(parseOperationEvent({ ...said, type: SHOP_EVENT })).toMatchObject({ operation: bought[1], next: 'backpack', parts: bought })
+    // said once: the first part's events never carry the step
+    expect(t.events.filter((e) => e.operation === bought[0]).some((e) => 'next' in e || 'parts' in e)).toBe(false)
+  })
+
+  it('names no parts on the Go to backpack of a checkout of one part, which the HUD still reads', async () => {
+    const t = setup({ items: ITEMS, offers: mixed, resolvers: trades })
+    await t.checkout('8')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('success')).handlers.onBackpack?.()
+    const said = t.events.at(-1)!
+    expect(said).toMatchObject({ state: 'succeeded', next: 'backpack' })
+    expect(said).not.toHaveProperty('parts')
+    expect(parseOperationEvent({ ...said, type: SHOP_EVENT })).toMatchObject({ next: 'backpack' })
   })
 
   it('shows the purchase under way when the cart holds an item still being bought', async () => {

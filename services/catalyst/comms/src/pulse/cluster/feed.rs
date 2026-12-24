@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use crate::protocol::bus::cluster::ClusterChange;
+use crate::protocol::bus::statistics::Member;
 use crate::protocol::bus::topology::ISLANDS_SUBJECT;
 use crate::protocol::pulse::decentraland::common::Position;
 use crate::protocol::pulse::decentraland::kernel::comms::v3::{IslandData, IslandStatusMessage};
@@ -52,6 +53,13 @@ pub trait ClusterFeedPublisher: Send + Sync {
     /// by this server while belonging to no cluster.
     fn publish_topology(&self, pass: &ClusterPass, active_peers: u32);
 
+    /// The native members of a member pass: every wallet with a live native session, with its
+    /// current position. Independent of clustering; the member pass drives it on its own timer.
+    /// Publishers that carry no statistics stream take nothing.
+    fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
+        let _ = (taken_at_ms, members);
+    }
+
     /// Commits a completed pass before deriving broker hints from its complete recovery plans.
     fn replace_assignments(
         &self,
@@ -87,11 +95,17 @@ pub struct RecordingClusterFeed {
     changes: Mutex<Vec<RecordedChange>>,
     topologies: Mutex<Vec<Vec<(String, usize)>>>,
     active_peers: Mutex<Vec<u32>>,
+    members: Mutex<Vec<(i64, Vec<Member>)>>,
     current: std::sync::Arc<CurrentAssignments>,
     control: Mutex<ControlSnapshot>,
 }
 
 impl RecordingClusterFeed {
+    /// Every member pass handed over: its time and its members.
+    pub fn member_passes(&self) -> Vec<(i64, Vec<Member>)> {
+        self.members.lock().clone()
+    }
+
     pub fn changes(&self) -> Vec<RecordedChange> {
         self.changes.lock().clone()
     }
@@ -148,6 +162,10 @@ impl ClusterFeedPublisher for RecordingClusterFeed {
             realm: realm.to_string(),
             session: session.clone(),
         });
+    }
+
+    fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
+        self.members.lock().push((taken_at_ms, members));
     }
 
     fn publish_topology(&self, pass: &ClusterPass, active_peers: u32) {
@@ -320,12 +338,12 @@ impl ClusterOutbox {
 
     pub fn try_dequeue_next_timed(&mut self) -> Option<(String, Vec<u8>, tokio::time::Instant)> {
         if let Some((enqueued_at, topology)) = self.pending_topology.take()
-            && enqueued_at.elapsed() < crate::topology::TOPOLOGY_RECEIPT_TTL
+            && enqueued_at.elapsed() < crate::topology::STATUS_DELIVERY_DEADLINE
         {
             return Some((
                 ISLANDS_SUBJECT.to_string(),
                 topology,
-                enqueued_at + crate::topology::TOPOLOGY_RECEIPT_TTL,
+                enqueued_at + crate::topology::STATUS_DELIVERY_DEADLINE,
             ));
         }
         while let Some(subject) = self.change_order.pop_front() {
@@ -333,7 +351,7 @@ impl ClusterOutbox {
                 return Some((
                     subject,
                     payload,
-                    tokio::time::Instant::now() + crate::topology::TOPOLOGY_RECEIPT_TTL,
+                    tokio::time::Instant::now() + crate::topology::STATUS_DELIVERY_DEADLINE,
                 ));
             }
         }
@@ -362,7 +380,7 @@ mod tests {
     async fn pending_topology_expires_and_supersession_gets_its_own_deadline() {
         let mut queue = ClusterOutbox::new(4);
         queue.queue_topology(vec![1]);
-        tokio::time::advance(crate::topology::TOPOLOGY_RECEIPT_TTL).await;
+        tokio::time::advance(crate::topology::STATUS_DELIVERY_DEADLINE).await;
         assert!(queue.try_dequeue_next().is_none());
         queue.queue_topology(vec![2]);
         tokio::time::advance(Duration::from_secs(4)).await;
@@ -371,7 +389,7 @@ mod tests {
         assert_eq!(payload, vec![3]);
         assert_eq!(
             deadline - tokio::time::Instant::now(),
-            crate::topology::TOPOLOGY_RECEIPT_TTL
+            crate::topology::STATUS_DELIVERY_DEADLINE
         );
     }
 

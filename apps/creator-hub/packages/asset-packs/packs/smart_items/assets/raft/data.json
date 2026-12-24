@@ -4,5 +4,6 @@
   "category": "platforms",
   "tags": ["platform", "horizontal", "interactive", "raft", "boat", "water", "floating"],
   "description": "A horizontal moving platform that looks like a raft. Players can stand on it to move back and forth.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

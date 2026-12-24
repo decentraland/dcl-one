@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { PreviewProjection, PreviewRenderer } from '@dcl/schemas'
+import { PreviewProjection } from '@dcl/schemas'
 import { Button } from '../Button'
 import { Modal } from '../Modal'
 import {
@@ -11,12 +11,15 @@ import {
 } from '../WearablePreview'
 import { ZoomControls } from '../ZoomControls'
 import { usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { useBevyFrameFailures } from '../../hooks/useBevyFrameFailures'
+import { Env, config } from '@/data/lib/creators/config'
+import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { BuilderServerError, COLLECTION_LOCKED_STATUS } from '@/data/lib/creators/builder'
 import { MAX_THUMBNAIL_FILE_SIZE, THUMBNAIL_PATH, toMB } from '@/data/lib/creators/itemFiles'
 import { isItemTooBigError } from '@/data/lib/creators/itemSize'
 import { ItemType } from '@/data/lib/creators/items'
-import { ImageType, dataURLToBlob, getImageType, resizeImage, blobToDataURL } from '@/data/lib/creators/media'
+import { ImageType, compressPngBlob, dataURLToBlob, getImageType, resizeImage, blobToDataURL } from '@/data/lib/creators/media'
 import { retryWhilePreviewReloads, toEmoteWithBlobs, toWearableWithBlobs } from '@/data/lib/creators/preview'
 import styles from './ThumbnailModal.module.css'
 
@@ -45,28 +48,37 @@ export function getThumbnailErrorMessage(err: unknown): { key: string; params?: 
   return { key: 'thumbnail_modal.capture_failed' }
 }
 
-export function thumbnailPatchFromDataURL(contents: Record<string, Blob>, thumbnail: string): ThumbnailPatch {
-  const thumbnailBlob = dataURLToBlob(thumbnail)
-  if (!thumbnailBlob) throw new Error('Could not decode the thumbnail')
+/**
+ * The cap applies to the thumbnail as a save stores it, quantized (compressPngBlob): a raw capture weighs what the
+ * detail in the frame costs, so its size depends on the zoom.
+ */
+async function thumbnailPatchFromPng(contents: Record<string, Blob>, png: Blob): Promise<ThumbnailPatch> {
+  const thumbnailBlob = await compressPngBlob(png)
   if (thumbnailBlob.size > MAX_THUMBNAIL_FILE_SIZE) throw new ThumbnailTooBigError()
   return {
-    thumbnail,
+    thumbnail: await blobToDataURL(thumbnailBlob),
     contents: { ...contents, [THUMBNAIL_PATH]: thumbnailBlob },
     isAutoThumbnail: false
   }
 }
 
+async function thumbnailPatchFromDataURL(contents: Record<string, Blob>, thumbnail: string): Promise<ThumbnailPatch> {
+  const png = dataURLToBlob(thumbnail)
+  if (!png) throw new Error('Could not decode the thumbnail')
+  return thumbnailPatchFromPng(contents, png)
+}
+
 /** Builds the patch for a user-picked PNG, resized to the thumbnail size. Throws ThumbnailFormatError for non-PNGs. */
 export async function thumbnailPatchFromFile(contents: Record<string, Blob>, file: File): Promise<ThumbnailPatch> {
   if ((await getImageType(file)) !== ImageType.PNG) throw new ThumbnailFormatError()
-  const resized = await resizeImage(file, THUMBNAIL_SIZE, THUMBNAIL_SIZE)
-  return thumbnailPatchFromDataURL(contents, await blobToDataURL(resized))
+  return thumbnailPatchFromPng(contents, await resizeImage(file, THUMBNAIL_SIZE, THUMBNAIL_SIZE))
 }
 
 type Props = {
   type: ItemType | null
   /** The item files to render; null while they are still being fetched. */
   contents: Record<string, Blob> | null
+  useVertexColor?: boolean
   /** Shown in place of the preview when the files could not be fetched. */
   loadError?: boolean
   /** A rejection keeps the modal open with the error. */
@@ -78,7 +90,7 @@ type Props = {
  * Interactive thumbnail editor: pose/zoom the item in a live preview and capture, or
  * (wearables only) upload a PNG instead. Image-only wearables never reach this modal.
  */
-export function ThumbnailModal({ type, contents, loadError = false, onSave, onClose }: Props) {
+export function ThumbnailModal({ type, contents, useVertexColor = false, loadError = false, onSave, onClose }: Props) {
   const { t } = useTranslation()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [controller, setController] = useState<WearablePreviewController | null>(null)
@@ -90,22 +102,30 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
   const [error, setError] = useState<string | null>(null)
 
   const renderer = usePreviewRenderer()
+  // The renderer whose preview failed in this modal: its frame gives way to the load-failed state. A Bevy frame that
+  // failed to start also moves the page to the next renderer, which mounts afresh.
+  const [failedRenderer, setFailedRenderer] = useState<FrameRenderer | null>(null)
+  const drawer: FrameRenderer | null = renderer === 'bevy' || renderer === 'unity' ? renderer : null
+  const previewFailed = renderer === 'none' || (drawer !== null && failedRenderer === drawer)
   const isEmote = type === ItemType.EMOTE
   // A new blob reference remounts the preview iframe, so keep it stable across local state changes.
   const blob = useMemo(
-    () => (contents ? (isEmote ? toEmoteWithBlobs(contents) : toWearableWithBlobs(contents)) : null),
-    [isEmote, contents]
+    // An emote plays over and over, so the creator can wait for the frame to capture.
+    () => (contents ? (isEmote ? toEmoteWithBlobs(contents, undefined, { loop: true }) : toWearableWithBlobs(contents, undefined, { useVertexColor })) : null),
+    [isEmote, contents, useVertexColor]
   )
+  // A Bevy frame that dies after its engine started is mounted again once; a second death is this item's failure.
+  const failures = useBevyFrameFailures(blob)
 
   // One controller, created as soon as the iframe exists and shared with the preview controls: every
   // createController call drops the requests in flight, and a late one (in onLoad, or a control
   // mounting after it) swallows the length EmoteControls asks for on the autoplay PLAY, leaving its
   // play/pause stuck until the emote ends.
-  const isMounted = blob !== null && renderer !== undefined
+  const isMounted = blob !== null && drawer !== null && !previewFailed
   useEffect(() => {
     setController(isMounted ? createWearablePreviewController(PREVIEW_ID) : null)
-    if (!isMounted) setLoaded(false)
-  }, [isMounted])
+    setLoaded(false)
+  }, [isMounted, drawer, failures.attempt])
 
   function errorText(err: unknown): string {
     const { key, params } = getThumbnailErrorMessage(err)
@@ -122,7 +142,7 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
         const screenshot = await retryWhilePreviewReloads(() =>
           controller.scene.getScreenshot(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
         )
-        await onSave(thumbnailPatchFromDataURL(contents!, screenshot))
+        await onSave(await thumbnailPatchFromDataURL(contents!, screenshot))
       } catch (err) {
         setError(errorText(err))
         setSaving(null)
@@ -156,22 +176,29 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
     >
       <div className={styles.wrap}>
         <div className={styles.previewArea} data-testid="thumbnail-preview">
-          {!isMounted && !loadError && <span className={styles.spinner} aria-hidden data-testid="thumbnail-loading" />}
-          {loadError && (
+          {!isMounted && !loadError && !previewFailed && (
+            <span className={styles.spinner} aria-hidden data-testid="thumbnail-loading" />
+          )}
+          {(loadError || previewFailed) && (
             <p className={styles.loadError} data-testid="thumbnail-load-error">
               {t('thumbnail_modal.load_failed')}
             </p>
           )}
-          {isMounted && (
+          {isMounted && drawer && (
             <WearablePreview
+              key={`${drawer}-${failures.attempt}`}
               id={PREVIEW_ID}
+              renderer={drawer}
               blob={blob}
-              unity={renderer === PreviewRenderer.UNITY}
+              dev={config.is(Env.DEVELOPMENT)}
               disableBackground
               disableAutoRotate
               projection={PreviewProjection.PERSPECTIVE}
               zoom={50}
               wheelZoom={2}
+              // The capture leaves the floor out; the live view the creator frames it in does too.
+              shadow="off"
+              glow="off"
               {...(isEmote
                 ? {
                     profile: 'default',
@@ -182,6 +209,10 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
                   }
                 : {})}
               onLoad={() => setLoaded(true)}
+              onError={() => {
+                if (!failures.dropsError()) setFailedRenderer(drawer)
+              }}
+              onRendererFailed={drawer === 'bevy' ? failures.onRendererFailed : undefined}
             />
           )}
           <div className={styles.frame} aria-hidden data-testid="thumbnail-frame" />

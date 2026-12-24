@@ -1,0 +1,25 @@
+/* The seller pages' signed-out panel, drawn as the Shop's My Items draws its own: the shared EmptyState, sized
+   through the properties it takes from its caller, at the height of the page's content. */
+.gate {
+  --es-screen-h: auto;
+  --es-pad: var(--dcl-space-16) var(--dcl-space-32);
+  --es-icon-size: 138px;
+  min-height: 618px;
+}
+
+.art {
+  width: 100%;
+  height: 100%;
+}
+
+/* The Marketplace sign-in's Connect, set 56px under its message. */
+.connect {
+  margin-top: 56px;
+}
+
+@media (max-width: 768px) {
+  .gate {
+    --es-icon-size: 110px;
+    min-height: 0;
+  }
+}

@@ -267,6 +267,15 @@ impl Denylist {
         drop(previous);
     }
 
+    /// A stored or fetched list, including an empty one, exists for each source.
+    pub fn has_remote_sources(&self, sources: &[String]) -> bool {
+        if sources.is_empty() {
+            return true;
+        }
+        let remote = self.remote.read();
+        sources.iter().all(|source| remote.contains_key(source))
+    }
+
     /// Distinct ids across the remote lists.
     pub fn remote_len(&self) -> usize {
         let remote = self.remote.read();

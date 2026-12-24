@@ -19,7 +19,10 @@ use serde_json::json;
 use crate::{
     grass::ParcelGrass,
     landscape_textures::{self, LandscapeTextures},
-    landscape_trees::{Tree, TreeWind},
+    landscape_trees::{
+        lod::{ImpostorsEnabled, TreeInstances},
+        Tree, TreeWind,
+    },
     lens_flare::{LensFlareSettings, DAY_FLARE},
     sky_envmap::{SkyAmbient, SkyEnvmapSettings},
     terrain::Ground,
@@ -162,6 +165,7 @@ impl Plugin for VisualsDebugPanelPlugin {
                 ("Scene load distance (m)", "loadDistance"),
                 ("Landscape distance (m)", "landscapeDistance"),
                 ("Loaded trees", "treeCount"),
+                ("Trees in range (mesh / impostor / culled)", "treeLods"),
                 ("Grass parcels", "grassParcels"),
                 ("Grass tufts", "grassTufts"),
                 ("Ground and cliff textures", "groundTextures"),
@@ -171,6 +175,11 @@ impl Plugin for VisualsDebugPanelPlugin {
                 toggle("Ground", "ground", "/landscape ground {value}"),
                 toggle("Trees", "trees", "/landscape trees {value}"),
                 toggle("Tree wind", "treeWind", "/tree_wind {value}"),
+                toggle(
+                    "Tree impostors",
+                    "impostors",
+                    "/landscape impostors {value}",
+                ),
                 toggle("Parcel grass", "grass", "/landscape grass {value}"),
             ],
         })
@@ -245,7 +254,7 @@ impl Plugin for VisualsDebugPanelPlugin {
             fields: &[
                 ("Time set by", "timeSource"),
                 ("Day cycle hour", "dayCycleHour"),
-                ("Held by the scene (menu locked)", "sceneLocked"),
+                ("Held by the scene or realm (menu locked)", "sceneLocked"),
                 ("Allow overriding scene controls", "overrideAllowed"),
             ],
             actions: &[
@@ -393,11 +402,12 @@ struct LandscapeLayers {
     grass: bool,
 }
 
-/// Change visibility for a landscape render layer, including subsequently streamed entities.
+/// Change visibility for a landscape render layer, including subsequently streamed entities, or
+/// whether distant trees draw their impostors (without, they are culled past their model's range).
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/landscape")]
 struct LandscapeCommand {
-    #[arg(value_parser = ["ground", "trees", "grass"], requires = "visible")]
+    #[arg(value_parser = ["ground", "trees", "grass", "impostors"], requires = "visible")]
     layer: Option<String>,
     #[arg(requires = "layer")]
     visible: Option<bool>,
@@ -410,6 +420,7 @@ fn landscape_command(
     (load, landscape): (Res<SceneLoadDistance>, Res<LandscapeDistance>),
     textures: Res<LandscapeTextures>,
     (trees, wind): (Query<(), With<Tree>>, Res<TreeWind>),
+    (instances, mut impostors): (Option<Res<TreeInstances>>, Option<ResMut<ImpostorsEnabled>>),
     grass: Query<&ParcelGrass>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
@@ -421,13 +432,20 @@ fn landscape_command(
         match layer {
             "ground" => layers.ground = value,
             "trees" => layers.trees = value,
+            "impostors" => {
+                if let Some(impostors) = impostors.as_mut() {
+                    impostors.0 = value;
+                }
+            }
             _ => layers.grass = value,
         }
     }
     let ground_textures = landscape_textures::load_state(&textures);
     cmd.reply_ok(json!({"ground":layers.ground, "trees":layers.trees, "grass":layers.grass,
         "treeCount":trees.iter().len(), "grassParcels":grass.iter().len(), "grassTufts":grass.iter().map(|grass| grass.tufts).sum::<u32>(),
-        "loadDistance":load.load, "landscapeDistance":landscape.0, "treeWind":wind.0, "groundTextures":ground_textures}).to_string());
+        "loadDistance":load.load, "landscapeDistance":landscape.0, "treeWind":wind.0, "groundTextures":ground_textures,
+        "impostors":impostors.is_some_and(|impostors| impostors.0),
+        "treeLods":instances.map(|instances| instances.counts())}).to_string());
 }
 
 type LandscapeObjects = Or<(With<Ground>, With<Tree>, With<ParcelGrass>)>;
@@ -474,12 +492,11 @@ fn sky_state(
     clouds: Res<CloudCover>,
     hold: Single<&crate::day_night::SkyHold>,
     config: Res<AppConfig>,
-    clock: Res<Time>,
-    testing: Res<scene_runner::initialize_scene::TestingData>,
+    day_cycle: crate::day_night::DayCycle,
 ) {
     if let Some(Ok(_)) = cmd.take() {
         let mut state = sky_state_json(time.time, &clouds);
-        state["dayCycleHour"] = (crate::day_night::day_cycle_time(&clock, &testing) / 3600.).into();
+        state["dayCycleHour"] = (day_cycle.time() / 3600.).into();
         state["timeSource"] = hold.source.name().into();
         state["sceneLocked"] = time.locked.into();
         state["overrideAllowed"] = config.allow_scene_control_override.into();

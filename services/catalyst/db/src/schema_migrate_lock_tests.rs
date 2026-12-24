@@ -271,9 +271,9 @@ async fn the_tables_of_every_pending_step_are_locked_together_up_front() {
 
 /// Our wait for `b` starts first, then the holder of `b` asks for
 /// `a`, which we hold: our own deadlock check finds the cycle, our attempt
-/// fails with 40P01 and is retried, and the other session goes on. Both
-/// sessions run at the server's `deadlock_timeout`; the attempt's budget is
-/// 3 × that, so our check fires inside it.
+/// fails with 40P01 and is retried, and the other session goes on.
+/// Keep the holder's deadlock check outside our attempt's budget where
+/// the scratch role can set it. Otherwise the server default applies.
 #[tokio::test]
 async fn our_own_deadlock_is_retried_and_the_other_session_goes_on() {
     let Some(db) = fixture("uf-deadlock").await else {
@@ -282,6 +282,20 @@ async fn our_own_deadlock_is_retried_and_the_other_session_goes_on() {
     let pool = db.pool.clone();
     let dt = server_dt(&pool).await;
     let (mut other, _) = holding(&pool, "SELECT count(*) FROM ul.b").await;
+    // Two checks due a few milliseconds apart can run in either order
+    // under load. Only the holder changes its timer, for this transaction.
+    let raised = sqlx::query_scalar::<_, String>(
+        "SELECT set_config('deadlock_timeout', '4s', true)
+         WHERE has_parameter_privilege('deadlock_timeout', 'SET')",
+    )
+    .fetch_optional(&mut *other)
+    .await
+    .unwrap();
+    if raised.is_none() {
+        eprintln!(
+            "scratch role cannot SET deadlock_timeout. Both sessions use {dt} ms, so either may detect the deadlock first"
+        );
+    }
     let run = spawn_lock_up_front(
         &pool,
         &[("ul.a", AE), ("ul.b", AE)],
@@ -1631,6 +1645,43 @@ async fn a_lock_the_targets_miss_waits_at_most_the_bound() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_post_commit_backfill_disables_only_its_own_statement_timeout() {
+    let Some(db) = fixture("uf-seed").await else {
+        return;
+    };
+    let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.options([("statement_timeout", "5s")]))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE ul.batches (id integer GENERATED ALWAYS AS IDENTITY, timeout text)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_backfill(
+        &pool,
+        "ul",
+        "seed",
+        "INSERT INTO ul.batches(timeout) VALUES (current_setting('statement_timeout')) RETURNING id = 1",
+    )
+    .await
+    .unwrap();
+    let observed: Vec<String> = sqlx::query_scalar("SELECT timeout FROM ul.batches")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(observed, ["0", "0"]);
+    let normal: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(normal, "5s");
+    pool.close().await;
+    db.drop().await;
+}
+
 /// An `UPDATE` keeps the session's own `lock_timeout` (its waits are on
 /// rows): the backfill sees the session's 0, not the bound.
 #[tokio::test]
@@ -2217,4 +2268,38 @@ const MAIN_STEP_LOCKS: &str = r#"
 0134 -
 0135 shop.land_data ACCESS EXCLUSIVE
 0136 -
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes constraint name_routes_data_hash_check
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes constraint name_routes_target_check
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes constraint name_routes_call_data_check
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes constraint name_routes_salt_check
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes constraint name_routes_fill_secs_check
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.authorizations ACCESS EXCLUSIVE
+0137 credits.usage_settlements ACCESS EXCLUSIVE
+0137 credits.usage_settlements constraint usage_settlements_kind_check
+0137 credits.usage_settlements ACCESS EXCLUSIVE
+0137 credits.usage_settlements constraint usage_settlements_route_name_check
+0137 credits.usage_settlements ACCESS EXCLUSIVE
+0138 explore_api.feature_flags ACCESS EXCLUSIVE
+0139 credits.usage_settlements constraint usage_settlements_kind_check
+0139 credits.usage_settlements ACCESS EXCLUSIVE
+0140 builder.items ACCESS EXCLUSIVE
+0141 shop.land_listing ACCESS EXCLUSIVE
+0142 social.private_voice_chats ACCESS EXCLUSIVE
+0142 social.community_voice_chat_users ACCESS EXCLUSIVE
+0142 social.voice_room_cleanup ACCESS EXCLUSIVE
+0142 -
+0143 explore_api.auth_requests ACCESS EXCLUSIVE
+0144 builder.collection_events constraint collection_events_type_check
+0144 builder.collection_events ACCESS EXCLUSIVE
 "#;

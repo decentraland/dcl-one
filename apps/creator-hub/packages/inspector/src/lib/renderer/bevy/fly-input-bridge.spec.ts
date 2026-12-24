@@ -101,6 +101,34 @@ describe('createFlyInputBridge', () => {
       expect(onChange).toHaveBeenCalledTimes(1);
     });
 
+    it('swallows the arrow keys and moves with them like WASD', () => {
+      const { win, onChange } = setup();
+      const cases = [
+        ['ArrowUp', 'forward'],
+        ['ArrowDown', 'backward'],
+        ['ArrowLeft', 'left'],
+        ['ArrowRight', 'right'],
+      ] as const;
+      for (const [code, flag] of cases) {
+        const down = keyEvent(code);
+        win.emit('keydown', down);
+        expect(down.defaultPrevented).toBe(true);
+        expect(down.propagationStopped).toBe(true);
+        expect(onChange).toHaveBeenLastCalledWith({ ...RELEASED, [flag]: true });
+        win.emit('keyup', keyEvent(code));
+        expect(onChange).toHaveBeenLastCalledWith(RELEASED);
+      }
+    });
+
+    it('keeps moving while W is held after ArrowUp is released (both mean forward)', () => {
+      const { win, onChange } = setup();
+      win.emit('keydown', keyEvent('KeyW'));
+      win.emit('keydown', keyEvent('ArrowUp'));
+      win.emit('keyup', keyEvent('ArrowUp'));
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith({ ...RELEASED, forward: true });
+    });
+
     it('does not re-fire on key auto-repeat', () => {
       const { win, onChange } = setup();
       win.emit('keydown', keyEvent('KeyA'));

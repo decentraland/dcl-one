@@ -184,14 +184,6 @@
   margin-top: 16px;
   border-radius: 12px;
 }
-.shop-chrome .shop-creator-card--skeleton .skeleton {
-  display: block;
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 6px;
-}
-.shop-chrome .shop-creator-card--skeleton .shop-creator-card__avatar.skeleton {
-  border-radius: 50%;
-}
 @media (hover: none) {
   .shop-chrome .shop-creator-card__panel::before {
     inset: 0;

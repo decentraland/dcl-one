@@ -4,6 +4,7 @@ import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import type { IconProps } from '../../../foundations/icons'
 import { GeneralMana, GeneralPolygonMana } from '../../../foundations/icons/general'
 import type { ManaNetwork } from '../../../components/ManaAmount/ManaAmount'
+import { CurrencyTip } from '../../../components/CurrencyTip/CurrencyTip'
 import styles from './WalletsPanel.module.css'
 
 export type WalletNetworkDisplay = {
@@ -11,7 +12,6 @@ export type WalletNetworkDisplay = {
   Icon: ComponentType<IconProps>
   /** Picks the MANA mark of the balance and of each transfer. */
   network: ManaNetwork
-  tone: 'blue' | 'purple'
   accent: boolean
 }
 
@@ -51,19 +51,19 @@ type WalletBalanceProps = {
   unavailable: boolean
   fetching: boolean
   onRetry: () => void
-  /** Beside the balance, such as Buy MANA for this network. */
-  action?: ReactNode
+  /** Beside the balance: what the member can do with this network's MANA (buy, swap, send, receive). */
+  actions?: ReactNode
   children: ReactNode
 }
 
 export function WalletBalance({
-  display: { label, Icon, network, tone, accent },
+  display: { label, Icon, network, accent },
   amount,
   pending,
   unavailable,
   fetching,
   onRetry,
-  action,
+  actions,
   children
 }: WalletBalanceProps) {
   const titleId = useId()
@@ -71,48 +71,56 @@ export function WalletBalance({
 
   return (
     <section className={styles.card} aria-labelledby={titleId}>
-      <div className={styles.balance}>
-        <div className={styles.head}>
+      <div className={styles.head}>
+        <div className={styles.balance}>
           <h3 id={titleId} className={styles.network}>
-            <span className={styles.networkIcon} data-tone={tone}>
-              <Icon size={14} aria-hidden="true" />
-            </span>
+            <Icon size={16} aria-hidden="true" />
             {label}
           </h3>
-          {action}
-        </div>
-        {amount !== undefined ? (
-          <p className={styles.amount}>
-            <Mana size={32} className={styles.mana} data-accent={accent} aria-hidden="true" />
-            <span>{amount}</span>
-          </p>
-        ) : pending ? (
-          <div aria-hidden="true">
-            <Skeleton tone="neutral" className={styles.skeleton} />
-          </div>
-        ) : null}
-        <div className={unavailable ? styles.unavailable : styles.srOnly}>
-          <p className={styles.note} role="status">
-            {unavailable
-              ? amount === undefined
-                ? 'Balance not available. This node cannot read this network right now.'
-                : "Couldn't refresh the balance. The balance shown may be out of date."
-              : pending
-                ? 'Loading balance…'
-                : null}
-          </p>
-          {unavailable ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={fetching}
-              aria-label={`Try again, ${label} balance`}
-              onClick={onRetry}
-            >
-              Try again
-            </Button>
+          {amount !== undefined ? (
+            <p className={styles.amount}>
+              <CurrencyTip currency={{ network }}>
+                {(ref) => (
+                  <Mana
+                    ref={ref}
+                    size={28}
+                    className={styles.mana}
+                    data-accent={accent}
+                    aria-hidden="true"
+                  />
+                )}
+              </CurrencyTip>
+              <span>{amount}</span>
+            </p>
+          ) : pending ? (
+            <div aria-hidden="true">
+              <Skeleton tone="neutral" className={styles.skeleton} />
+            </div>
           ) : null}
+          <div className={unavailable ? styles.unavailable : styles.srOnly}>
+            <p className={styles.note} role="status">
+              {unavailable
+                ? amount === undefined
+                  ? 'Balance not available. This node cannot read this network right now.'
+                  : "Couldn't refresh the balance. The balance shown may be out of date."
+                : pending
+                  ? 'Loading balance…'
+                  : null}
+            </p>
+            {unavailable ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={fetching}
+                aria-label={`Try again, ${label} balance`}
+                onClick={onRetry}
+              >
+                Try again
+              </Button>
+            ) : null}
+          </div>
         </div>
+        {actions ? <div className={styles.actions}>{actions}</div> : null}
       </div>
       {children}
     </section>
