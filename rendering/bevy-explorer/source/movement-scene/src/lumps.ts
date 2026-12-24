@@ -97,8 +97,8 @@ export function burstsAtOnce(phases: number, interval: number, tick: number, sla
 
 // A waiting lump has a scale of 0, so it draws nothing.
 export class LumpPool {
+  // a lump is in flight while it has a Tween
   readonly lumps: Entity[] = [];
-  private readonly flying = new Set<Entity>();
 
   constructor(private readonly size: number, private readonly random: () => number = () => Math.random()) {}
 
@@ -117,22 +117,20 @@ export class LumpPool {
   // tweens go, because the SDK's tween system visits every entity with a Tween on each tick; the engine leaves the
   // lump where its last tween put it, at a scale of 0.
   tick() {
-    for (const lump of this.flying) {
-      if (!landed(lump)) continue;
+    for (const lump of this.lumps) {
+      if (!Tween.has(lump) || !landed(lump)) continue;
       Tween.deleteFrom(lump);
       TweenSequence.deleteFrom(lump);
-      this.flying.delete(lump);
     }
   }
 
   // Throws as many of the burst's lumps as wait, for frames of about `frame` s. Returns the number thrown.
   throw(burst: Burst, at: Vector3.ReadonlyVector3, facing: Quaternion.ReadonlyQuaternion, frame: number): number {
-    const waiting = this.lumps.filter((lump) => !this.flying.has(lump)).slice(0, burst.lumps);
+    const waiting = this.lumps.filter((lump) => !Tween.has(lump)).slice(0, burst.lumps);
     for (const lump of waiting) {
       const [first, ...sequence] = flight(burst, at, facing, frame, this.random);
       Tween.createOrReplace(lump, first);
       TweenSequence.createOrReplace(lump, { sequence });
-      this.flying.add(lump);
     }
     return waiting.length;
   }

@@ -5,8 +5,8 @@ import { AIR_JUMP_COOLDOWN } from './constants'
 import { LOCOMOTION } from './character-animator'
 import { Burst, burstsAtOnce, LumpPool } from './lumps'
 import {
-  type AvatarSounds, ClipTracker, type Foot, type Footstep, LEAD_FRAME, MARK_FEET, markTime, STEP_MARKS, stepAllowed,
-  STEPS, type SoundTick,
+  type AvatarSounds, ClipTracker, type Foot, type Footstep, type HeardStep, LEAD_FRAME, MARK_FEET, markTime, STEP_MARKS,
+  stepAllowed, STEPS, type SoundTick,
 } from './sounds'
 
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
@@ -182,8 +182,8 @@ export class StepsAhead {
   private unheard: Taken[] = [];
   private takenAt = -Infinity;
 
-  // `heard`: the step the sounds heard on this tick, with when its foot landed.
-  update(t: SoundTick, heard?: Taken): Puff[] {
+  // `heard`: the step the sounds heard on this tick.
+  update(t: SoundTick, heard?: HeardStep): Puff[] {
     const steps: Puff[] = [];
     if (heard !== undefined) {
       // A taken step of the heard foot that lands within `near` of it is the same step, on any clip, because a clip
@@ -229,8 +229,7 @@ export function soundsThenEffects(
   sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, controlled: boolean,
 ): string[] {
   const clips = sounds.update(t);
-  const heard = sounds.heardStep && { ...sounds.heardStep, time: sounds.stepTime };
-  const taken = steps.update(t, heard);
+  const taken = steps.update(t, sounds.heardStep);
   const events = controlled ? { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding }
     : { jump: false, airJump: false, landing: false };
   vfx.update(t.time, events, controlled ? taken : []);

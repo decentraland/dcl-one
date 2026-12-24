@@ -877,7 +877,7 @@ test('a restart of the playing clip takes the steps the sounds hear, not those o
       const t = soundTick(time, walk, walk, at % length, start)
       sounds.update(t)
       if (sounds.heardStep !== undefined) heard.push(sounds.heardStep.foot)
-      puffed.push(...steps.update(t, sounds.heardStep && { ...sounds.heardStep, time: sounds.stepTime }).map((s) => s.foot))
+      puffed.push(...steps.update(t, sounds.heardStep).map((s) => s.foot))
     }
     tick(late)
     tick(late + DT, start)

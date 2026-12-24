@@ -83,19 +83,18 @@ export type SoundTick = {
 };
 
 export type Footstep = { src: string; foot: Foot };
+// time: s on the scene's clock, when the step's foot landed
+export type HeardStep = Footstep & { time: number };
 
 export class AvatarSounds {
   // What this tick's update heard: a step, a ground jump, an air jump and a landing.
-  heardStep: Footstep | undefined = undefined;
+  heardStep: HeardStep | undefined = undefined;
   heardJump = false;
   heardAirJump = false;
   heardLanding = false;
   private readonly clip = new ClipTracker();
   // s on the scene's clock: when the foot of the last heard step landed
   private lastStepTime = -Infinity;
-  get stepTime(): number {
-    return this.lastStepTime;
-  }
   // The highest point since the avatar left the ground, for the landing's drop.
   private topHeight = -Infinity;
   private wasJumpingOrFalling = false;
@@ -161,7 +160,7 @@ export class AvatarSounds {
   private step(t: SoundTick, time: number, foot: Foot): string[] {
     if (!stepAllowed(t, time, this.lastStepTime)) return [];
     this.lastStepTime = time;
-    this.heardStep = { src: t.locomotion.src, foot };
+    this.heardStep = { src: t.locomotion.src, foot, time };
     return [this.pick(STEPS[t.gait].sounds)];
   }
 

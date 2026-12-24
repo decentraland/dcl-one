@@ -2219,7 +2219,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     frames to come no longer than 0.1 s, so a long frame or a low frame rate takes a step no more
     than 0.2 s before the clip reaches its mark. A step the sound hears matches the one the dust
     took for that foot even when the clip changed in between, so it puffs once; one the dust did not
-    take, as a clip changes under it, puffs with its sound. The dust takes a step before the sounds
+    take, as a clip changes under it, puffs with its sound, unless the dust took a step of either
+    foot within half the gait's least time before it. The dust takes a step before the sounds
     hear it, so a step the sounds then skip still puffs: rarely at a steady frame rate, more often
     on uneven frames or with changes of gait.
   - The puff starts at the height of the player's feet, where the clip has the foot on its mark and

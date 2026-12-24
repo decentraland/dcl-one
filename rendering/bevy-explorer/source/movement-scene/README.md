@@ -110,8 +110,8 @@ steps are not the avatar's, so nothing is thrown.
   the sound hears the step up to a frame after. It keeps the sounds' gates and each gait's least time
   between marks. A step the sound hears matches the one the dust took for that foot landing within
   half the gait's least time, even when the clip changed in between, so it puffs once; a step the
-  sound hears that the dust did not take (a clip that changes under the step) puffs with its sound. A
-  step puffs at the foot its mark names, where that foot lands; a foot down already puffs at its sole,
+  sound hears that the dust did not take (a clip that changes under the step) puffs with its sound,
+  unless the dust took a step of either foot within that half before it. A step puffs at the foot its mark names, where that foot lands; a foot down already puffs at its sole,
   under the pose the engine writes back to an entity attached to its bone (`AvatarAttach`).
 
 A lump is an entity that draws a lit mesh, `assets/models/dust-lump.glb`, so the sun, the ambient
