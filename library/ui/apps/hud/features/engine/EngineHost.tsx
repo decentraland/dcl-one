@@ -4,8 +4,9 @@
 // window — all the engine globals (__bevyLaunch, __bevyLoadProgress, __bevyPanic, window.engine)
 // live here now. Same-origin/same-document, so no postMessage or contentWindow plumbing.
 
+import { preloadEngineBytes } from '@explorer-core/lib/enginePreload'
 import { useEffect } from 'react'
-import type { EngineRpc } from '@explorer-core/engine/engineRpc'
+import type { EngineGlobals, EngineRpc } from '@explorer-core/engine/engineRpc'
 import { bridgeChannelName } from '@explorer-core/engine/protocol'
 import { engineLaunch, PAGE_DIR, seedBridgeSession } from '@hud-host'
 import { inShell, shellRequest } from '@explorer-core/lib/shell'
@@ -20,27 +21,12 @@ const CDN_LIBS = [
   }
 ]
 
-/** The engine's wasm under the host's engine dir, as deploy/web/engine/engine.js names it in
- *  initEngine: change both together (react-web's enginePreload test compares them). */
-export const ENGINE_WASM_PATH = 'pkg/webgpu_build_bg.wasm'
+export { ENGINE_WASM_PATH } from '@explorer-core/lib/enginePreload'
 
-let preloaded = false
-/** Starts the engine wasm's download without booting anything, for a page that holds the boot on a
- *  question to the user (App.tsx's launch gate). No query param moves the address, and the bytes
- *  are only fetched: nothing of the engine runs. The host's launch options are built to reach the
- *  engine dir and discarded, never handed to the page. initEngine's own fetch of the same address
- *  then takes this response instead of starting over. */
+// Only the fixed host directory is needed while the launch gate waits for consent.
 export function preloadEngine(): void {
-  // as injectEngine: a host page that set the boot config itself loads the engine itself
-  if (preloaded || window.__bevyBootConfig != null) return
-  preloaded = true
-  const link = document.createElement('link')
-  link.rel = 'preload'
-  link.setAttribute('as', 'fetch')
-  // a fetch() only takes a preload made in its own mode: cors, with no credentials across origins
-  link.crossOrigin = 'anonymous'
-  link.href = `${engineLaunch(new URLSearchParams(location.search)).engineDir}/${ENGINE_WASM_PATH}`
-  document.head.appendChild(link)
+  if (window.__bevyBootConfig != null) return
+  preloadEngineBytes(engineLaunch(new URLSearchParams(location.search)).engineDir)
 }
 
 let injected = false
@@ -89,11 +75,23 @@ function injectEngine(): void {
   const boot = document.createElement('script')
   boot.type = 'module'
   boot.src = new URL('engine/boot.js', PAGE_DIR).href
+  // Nothing of the engine's runs to report these, and its crash watchdog lives in this very module:
+  // record them for the session's start-up watch (@explorer-core/engine/startupWatch), which shows
+  // the start-up error. A module whose download failed, or one it imports, fires `error`; a module
+  // that downloaded and threw as it ran fires `load` with its __bevyBootRan still false, or not set at
+  // all. A cached older boot.js never sets it, but publishes its progress: no failure to report there.
+  boot.addEventListener('error', () => {
+    window.__bevyBootFailure ??= { message: "The engine's files could not be downloaded (engine/boot.js or a module it imports)." }
+  })
+  boot.addEventListener('load', () => {
+    const threw = window.__bevyBootRan === false || window.__bevyLoadProgress === undefined
+    if (threw) window.__bevyBootFailure ??= { message: "The engine's files were downloaded but did not run." }
+  })
   document.head.appendChild(boot)
 }
 
 declare global {
-  interface Window {
+  interface Window extends Pick<EngineGlobals, '__bevyBootFailure' | '__bevyLoadProgress' | '__bevyBootRan'> {
     PUBLIC_URL?: string
     // Forwarded verbatim to the engine's launch options (src/web_options.rs, keyed by the web
     // param table) — an unknown key fails the launch.

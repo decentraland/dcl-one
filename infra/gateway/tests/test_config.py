@@ -27,10 +27,12 @@ class ConfigurationTest(unittest.TestCase):
                 text = gateway.render(table, cfg, "/mime.types")
                 body = text.split("location ^~ /__protected_storage/ {\n", 1)[1].split("\n}", 1)[0]
                 if expected:
-                    self.assertIn(f"internal; alias {expected}/;", body)
-                    self.assertIn('if ($upstream_http_x_accel_redirect = "") { return 404; }', body)
+                    self.assertTrue(body.startswith(
+                        'internal;\nif ($upstream_http_x_accel_redirect = "") { return 404; }\n'), body)
+                    self.assertIn(f"\nalias {expected}/;", body)
                     self.assertIn("max_ranges 0;", body)
-                    self.assertIn("add_header ETag $upstream_http_etag always;", body)
+                    self.assertIn("set $storage_etag $upstream_http_etag;", body)
+                    self.assertIn("add_header ETag $storage_etag always;", body)
                 else:
                     self.assertEqual(body, "return 404;")
 
@@ -138,7 +140,7 @@ class ConfigurationTest(unittest.TestCase):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
         table = {"sites": files, "internal": [], "node": [], "deploy": [], "aliases": []}
         text = gateway.render(table, cfg, "/mime.types")
-        for location in ("= /press", "/press/"):
+        for location in ("= /press", "/press/", "= /storage", "/storage/"):
             with self.subTest(location=location):
                 self.assertTrue(f"location {location} {{\nproxy_pass http://sites;" in text)
         self.assertNotIn("location /press {", text)
@@ -375,16 +377,28 @@ class ConfigurationTest(unittest.TestCase):
         text = gateway.render(table, cfg, "/mime.types")
         body = re.search(r"location \^~ /__protected_storage/ \{\n(.*?)\n\}", text, re.S)[1]
         self.assertIn("proxy_set_header X-Storage-Cache-Handoff 1;", text)
-        self.assertIn("add_header Cache-Control $upstream_http_x_storage_cache_control;", body)
+        self.assertIn("set $storage_cache_control $upstream_http_x_storage_cache_control;", body)
+        self.assertIn("add_header Cache-Control $storage_cache_control;", body)
         self.assertIn("error_page 403 404 500 = @storage_unavailable;", body)
         self.assertIn("add_header Cache-Control no-store always;", text.split("location @storage_unavailable")[1])
-        self.assertIn("add_header Access-Control-Expose-Headers "
-                      "$upstream_http_access_control_expose_headers always;", body)
+        self.assertIn("set $storage_exposed $upstream_http_access_control_expose_headers;", body)
+        self.assertIn("add_header Access-Control-Expose-Headers $storage_exposed always;", body)
         # A blob opened as a page runs sandboxed behind the redirect too.
-        self.assertIn("add_header Content-Security-Policy "
-                      "$upstream_http_content_security_policy always;", body)
+        self.assertIn("set $storage_policy $upstream_http_content_security_policy;", body)
+        self.assertIn("add_header Content-Security-Policy $storage_policy always;", body)
         # Ranges the app does not answer itself get the whole file, as upstream.
         self.assertIn("max_ranges 0;", body)
+
+    def test_active_mode_reads_files_only_in_the_file_server(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_CONTENT_DIR": "/content",
+                                "GATEWAY_ACTIVE_READINESS": "true", "GATEWAY_APIS_UPSTREAMS": "api:5210"})
+        table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
+        text = gateway.render(table, cfg, "/mime.types")
+        self.assertNotIn("alias /content/", text)
+        self.assertIn("server unix:/tmp/gateway/files.sock max_conns=", text)
+        files = gateway.render_files(cfg)
+        self.assertEqual(re.findall(r"\blisten [^;]+", files), ["listen unix:/tmp/gateway/files.sock"])
+        self.assertIn("alias /content/; sendfile on; etag off; max_ranges 0;", files)
 
     def test_report_evidence_cap_matches_the_route_limit(self):
         root = Path(__file__).parents[3] / "services/catalyst"
@@ -782,7 +796,7 @@ class ConfigurationTest(unittest.TestCase):
         table = {"sites": sites, "internal": [], "aliases": [], "node": [], "deploy": []}
         config = gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
         for document in ("robots.txt", "llms.txt", "sitemap.xml", "sitemap-blog.xml", "sitemap-pages.xml",
-                         "sitemap-events.xml", "sitemap-places.xml"):
+                         "sitemap-events.xml", "sitemap-places.xml", "whitepaper.pdf", "whitepaper2.pdf"):
             with self.subTest(document=document):
                 self.assertIn("location = /" + document + " {\nproxy_pass http://sites;", config)
         self.assertNotIn("location = /robots[ {", config)

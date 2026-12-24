@@ -251,6 +251,17 @@ describe('the ban notices', () => {
   const dialog = () => screen.queryByRole('alertdialog', { name: PLATFORM_BAN_TITLE })
   const blocking = () => screen.queryByRole('button', { name: 'Sign Out' }) != null
 
+  it('signs out the way that fits where the player is when they press it, not when it opened', async () => {
+    const [first, latest] = [vi.fn(), vi.fn()]
+    const input = { phase: 'lobby' as const, notice: BAN, travelRefused: false, dismissTravelRefused: vi.fn(), openExternalUrl: vi.fn(async () => true) }
+    render(<PopupHost />)
+    const h = renderHook((signOut: () => void) => usePlatformBanNotices({ ...input, signOut }), { initialProps: first })
+    h.rerender(latest)
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign Out' }))
+    expect(latest).toHaveBeenCalledOnce()
+    expect(first).not.toHaveBeenCalled()
+  })
+
   it('blocks the lobby, and a refused pick under it is dismissed', async () => {
     const h = mount({ phase: 'lobby', notice: BAN, travelRefused: false })
     await waitFor(() => expect(dialog()).not.toBeNull())

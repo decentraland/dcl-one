@@ -9,14 +9,15 @@ use crate::landscape_textures::GroundGreen;
 /// Metres along a parcel side.
 const PARCEL_METRES: i32 = 16;
 /// Instances per parcel at full density: the blade grid has one cell per metre.
-pub(crate) const FULL_DENSITY: u32 = 256;
+pub(crate) const FULL_DENSITY: u32 = (PARCEL_METRES * PARCEL_METRES) as u32;
 /// Width and height multipliers before the per-tuft jitter of 1–2×.
 pub(super) const PATCH_SCALE_MIN: Vec3 = Vec3::new(0.78, 0.76, 0.78);
 pub(super) const PATCH_SCALE_MAX: Vec3 = Vec3::new(1.22, 1.44, 1.22);
-/// Flower and reed slots per parcel, on a 4 by 4 grid of 4 m cells.
-const SPARSE_SLOTS: u32 = 16;
+/// Flower and reed slots form a square grid of 4 m cells.
 const SPARSE_AXIS: i32 = 4;
+const SPARSE_SLOTS: u32 = (SPARSE_AXIS * SPARSE_AXIS) as u32;
 const SPARSE_CELL: i32 = PARCEL_METRES / SPARSE_AXIS;
+const _: () = assert!(FULL_DENSITY.is_power_of_two() && SPARSE_SLOTS.is_power_of_two());
 /// Flowers grow where the ground's scatter green is below this.
 const FLOWER_GREEN_BELOW: f32 = 0.08;
 /// Reeds grow in the cells whose scatter green is above this, when at least two cells are.
@@ -88,7 +89,7 @@ fn grass_growth(xz: Vec2) -> f32 {
 pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGreen>) -> ScatterSet {
     let per_parcel = per_parcel.min(FULL_DENSITY);
     let corner = parcel * PARCEL_METRES;
-    let mut set = ScatterSet::default();
+    let mut set = scatter_sparse(parcel, per_parcel, ground);
 
     for index in 0..FULL_DENSITY as i32 {
         let cell = IVec2::new(index % PARCEL_METRES, index / PARCEL_METRES);
@@ -108,10 +109,21 @@ pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGree
         });
     }
 
+    set
+}
+
+/// The parcel's flowers and reeds without blades. Their density follows the blade setting.
+pub(super) fn scatter_sparse(
+    parcel: IVec2,
+    per_parcel: u32,
+    ground: Option<&GroundGreen>,
+) -> ScatterSet {
+    let mut set = ScatterSet::default();
     let Some(ground) = ground else {
         return set;
     };
-    let sparse = SPARSE_SLOTS * per_parcel / FULL_DENSITY;
+    let corner = parcel * PARCEL_METRES;
+    let sparse = SPARSE_SLOTS * per_parcel.min(FULL_DENSITY) / FULL_DENSITY;
     let slots = || {
         (0..SPARSE_SLOTS as i32)
             .map(|slot| (slot, IVec2::new(slot % SPARSE_AXIS, slot / SPARSE_AXIS)))

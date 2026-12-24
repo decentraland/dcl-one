@@ -10,7 +10,7 @@ import { reportSchemaDrift } from "../schema-drift";
 export type DestinationParams = {
   ids?: string; limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
   only_favorites?: boolean; only_highlighted?: boolean; world_names?: string;
-  order_by?: "most_active";
+  only_places?: boolean; order_by?: "most_active" | "created_at";
 };
 /** A destinations row: the place, plus what only this feed carries (the running event, the creator, the member's save). */
 export type Destination = Place & {

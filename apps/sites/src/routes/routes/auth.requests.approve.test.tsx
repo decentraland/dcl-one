@@ -1,8 +1,9 @@
+import { installFakeLocks } from "../lib/auth-web-locks-fixture";
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRoutesStub, type LoaderFunction } from "react-router";
 import { stringToHex } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, onTestFinished, describe, expect, it, vi } from "vitest";
 
 import { setIdentity } from "@/data/lib/auth/session";
 import { recordSignIn } from "@/data/lib/auth/signin-kind";
@@ -130,6 +131,8 @@ describe("an email account approves in the page, with no browser wallet", () => 
   });
 
   it("refuses a transaction it can't send, and tells the app instead of leaving it waiting", async () => {
+    const locks = installFakeLocks();
+    onTestFinished(() => locks.uninstall());
     signInWithEmail();
     const calls = serve({
       method: "eth_sendTransaction",

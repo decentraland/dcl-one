@@ -1,4 +1,4 @@
-import { PhotoViewer, ReelsPage } from "@dcl/one-ui";
+import { PhotoViewer, ReelsPage, profileCopy } from "@dcl/one-ui";
 
 import type { ProfilePhoto } from "@/data/lib/catalyst/social/photos";
 import { canReadProfile } from "@/data/lib/profile/queries";
@@ -17,11 +17,11 @@ export function ReelScreen({ photo, origin }: { photo: ProfilePhoto; origin?: st
   const faces = usePlaceOwners(addresses);
   const place = useReelPlace(position, realm);
   const worn = useReelWearables(photo.people.flatMap((person) => person.wearables ?? []));
-  const details = photoDetails(photo, faces.data ?? {}, place.data ?? undefined, (urns) =>
+  const details = photoDetails(photo, faces.data ?? {}, profileCopy.en.photos, place.data ?? undefined, (urns) =>
     urns.length && !worn.isLoading ? reelWearables(urns, worn.data ?? {}) : undefined,
   );
-  const actions = usePhotoActions(photo, true, origin);
-  const title = photoLabel(photo);
+  const actions = usePhotoActions(photo, true, profileCopy.en.photos, origin);
+  const title = photoLabel(photo, profileCopy.en.photos);
 
   return (
     <ReelsPage title={title}>

@@ -158,6 +158,14 @@ describe('resolveWearables', () => {
     getJson.mockReset()
   })
 
+  it('says which body shapes each item fits, and nothing when its definition does not', async () => {
+    const { resolveWearables } = await load()
+    const fits = { ...def('urn:a', 'Hat'), data: { category: 'hat', representations: [{ bodyShapes: ['urn:male'] }] } }
+    getJson.mockResolvedValueOnce(answer(fits, def('urn:b', 'Cap')))
+    const list = await resolveWearables(['urn:a', 'urn:b'])
+    expect(list.map((w) => w.bodyShapes)).toEqual([['urn:male'], undefined])
+  })
+
   describe('when a base wearable carries its English name in i18n', () => {
     it('should name the item by it, not by its id', async () => {
       const { resolveWearables } = await load()
