@@ -65,6 +65,8 @@ export function toggleMeshSelection(mesh: AbstractMesh, value: boolean): void {
   }
 }
 
+export const isMeshSelected = (mesh: AbstractMesh) => highlightedMeshes.has(mesh);
+
 export const toggleSelection = (entity: EcsEntity, value: boolean) => {
   if (entity.meshRenderer) {
     toggleMeshSelection(entity.meshRenderer, value);

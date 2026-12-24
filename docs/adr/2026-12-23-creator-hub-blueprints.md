@@ -63,11 +63,21 @@ entity inside it, and an **override** is a value changed on one copy.
    and no second program writes the same files. A copy's link then survives with any SDK that runs
    the Bevy viewport. Entities keep the same numbers in the page and the engine, because the page
    loads the scene file with its own numbers and takes new ones above the engine's.
-10. **The logic lives in the editor,** apart from the code that writes files. One edit is one undo step: the
-   files are written first and the component changes follow in one dispatch. `ImportAsset` says so
-   with `edit_follows`, and the host then waits up to 10 seconds for them instead of 0.1. When the
-   files can't be written, nothing changes.
-11. **The feature is experimental.** `dcl.blueprints` in the `experimentalTools` config parameter
+10. **The logic lives in the editor,** apart from the code that writes files. One edit is one undo
+    step: the files are written first and the component changes follow in one dispatch.
+    `ImportAsset` says so with `edit_follows`, and the host then waits up to 10 seconds for them
+    instead of 0.1. When the files can't be written, nothing changes.
+11. **The original opens in a tab over the scene, drawn by the engine that runs the scene.** Its
+    entities are numbered from 0x8000, and only the viewport's engine gets them: the scene, its
+    files and its undo history know nothing of them. The scene is put out of view by giving its
+    top entities a parent without size far below, so nothing is loaded again to come back. Each
+    tab has an engine, a selection and an undo history of its own, and the panels take whichever
+    is on screen.
+12. **An open blueprint is saved only when the creator says so,** since saving changes every copy.
+    Edits that are not saved are kept as a draft in `.editor/blueprints/<id>.json`, and the picture
+    of its card in `<id>.jpg` beside it. The editor page may write files with exactly these names;
+    the rest of `.editor` stays Creator Hub's.
+13. **The feature is experimental.** `dcl.blueprints` in the `experimentalTools` config parameter
     turns it on; Creator Hub passes it from a switch that is off by default. With it off, copies
     behave as ordinary entities and the Bevy scene server saves the scene.
 
@@ -81,6 +91,8 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 | Store only the link and expand it in the build | Older SDKs and `dcl-scene-cli` would build a scene without its contents |
 | Store only the link and expand it in the client | The same, and entity numbers would change between runs |
 | `composite::root` | Placements collide in the build and are lost on save |
+| Load an open blueprint as a scene of its own | The engine takes over a second to load one, with a black viewport, each way |
+| Keep drafts among the scene's assets | They would be uploaded with the scene, and each would make the engine load it again |
 
 ## Consequences
 
@@ -101,4 +113,6 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 - Smart items inside a copy are not offered catalog updates in the scene, since those can add and
   remove entities. They follow the blueprint.
 - A scene without blueprints is saved exactly as before.
+- A scene that already uses entity numbers from 32,768 up can't open a blueprint in a tab.
+- While a blueprint is open the scene is stopped. Running it goes back to the scene first.
 - Loading and unloading blueprints during play is a separate decision.

@@ -8,6 +8,10 @@ import type { SceneContext } from '../../babylon/decentraland/SceneContext';
 import type { CameraManager } from '../../babylon/decentraland/camera';
 import type { Gizmos } from '../../babylon/decentraland/GizmoManager';
 import { getPointerCoords, getPointerRay } from '../../babylon/decentraland/mouse-utils';
+import {
+  isMeshSelected,
+  toggleMeshSelection,
+} from '../../babylon/decentraland/editorComponents/selection';
 import { createBabylonToolSurface } from '../../babylon/decentraland/tool-surface';
 import { setupAxisHelper } from '../../babylon/setup/axisHelper';
 import { GROUND_MESH_PREFIX } from '../../utils/scene';
@@ -189,6 +193,25 @@ export class BabylonRenderer implements IRenderer {
       node?.position.set(position.x, position.y, position.z);
       node?.rotationQuaternion?.set(rotation.x, rotation.y, rotation.z, rotation.w);
       node?.scaling.set(scale.x, scale.y, scale.z);
+    }
+  }
+
+  #outlined = new Set<BABYLON.AbstractMesh>();
+
+  setOutlined(entities: readonly Entity[]): void {
+    const next = new Set(
+      entities.flatMap(entity => this.context.getEntityOrNull(entity)?.getChildMeshes() ?? []),
+    );
+    for (const mesh of this.#outlined) {
+      if (next.has(mesh)) continue;
+      toggleMeshSelection(mesh, false);
+      this.#outlined.delete(mesh);
+    }
+    for (const mesh of next) {
+      // What is selected has its outline already, and keeps it.
+      if (isMeshSelected(mesh) || !mesh.isVisible || mesh.name.includes('collider')) continue;
+      toggleMeshSelection(mesh, true);
+      this.#outlined.add(mesh);
     }
   }
 

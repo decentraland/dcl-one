@@ -9,7 +9,7 @@ import type { PickModifiers, RendererEvents } from './types';
 
 const mocks = vi.hoisted(() => ({ isEnabled: true }));
 vi.mock('../logic/config', async importOriginal => {
-  const { getConfig, ...rest } = await importOriginal<typeof import('../logic/config')>();
+  const { getConfig, ...rest } = await importOriginal<{ getConfig: () => object }>();
   return {
     ...rest,
     getConfig: () => ({

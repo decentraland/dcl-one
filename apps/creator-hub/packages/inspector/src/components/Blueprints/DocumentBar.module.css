@@ -9,18 +9,18 @@
 }
 
 /* The buttons stand over any scene, so nothing of it shows through them. */
-.bar button,
-.bar button:disabled {
+.bar .button:global(.btn) {
   background-color: var(--base-19);
-  opacity: 1;
 }
 
-.bar button:not(:disabled):last-child {
+.bar .button:global(.btn--primary) {
   background-color: var(--primary-main);
 }
 
-.bar button:disabled {
+.bar .button:global(.btn--primary):disabled {
+  background-color: var(--base-19);
   color: var(--palette-neutral-gray4);
+  opacity: 1;
 }
 
 .bar svg {

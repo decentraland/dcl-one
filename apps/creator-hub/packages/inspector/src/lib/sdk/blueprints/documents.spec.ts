@@ -231,6 +231,32 @@ describe('the open blueprints', () => {
     expect(next.events).toEqual([{ kind: 'restored', name: 'Gate', isOutdated: false }]);
   });
 
+  it('should keep what is not saved while the edits go on, and nothing once it is saved', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    const { storage } = editor;
+    const path = `.editor/blueprints/${id}.json`;
+    const { writeFile } = storage;
+    const written: string[] = [];
+    storage.writeFile = async (file, content) => {
+      if (file === path) {
+        written.push(file);
+        await settle(400);
+      }
+      await writeFile(file, content);
+    };
+    await editor.documents.open(id);
+    // Each edit follows the one before it sooner than a draft is written.
+    for (const y of [1, 2, 3, 4]) await moveWheel(editor, y);
+    expect(written).not.toEqual([]);
+
+    await moveWheel(editor, 5);
+    await vi.waitFor(() => expect(written.length).toBeGreaterThan(1), 2000);
+    await editor.documents.save(id);
+    await settle(1000);
+    expect(await storage.exists(path)).toBe(false);
+  });
+
   it('should tell the creator when what was not saved can’t be read', async () => {
     const editor = await openEditor();
     const { id } = await addGates(editor);
@@ -302,7 +328,9 @@ describe('the open blueprints', () => {
     await editor.documents.open(id);
     await moveWheel(editor, 3);
     vi.spyOn(editor.dataLayer, 'importAsset').mockRejectedValueOnce(new Error('disk full'));
-    await expect(editor.documents.save(id)).rejects.toThrow('disk full');
+    await expect(editor.documents.save(id)).rejects.toThrow(
+      'Gate was not saved. Your changes are still here.',
+    );
     expect(editor.documents.getState().tabs[0].isDirty).toBe(true);
     await editor.documents.save(id);
     expect(editor.documents.getState().tabs[0].isDirty).toBe(false);

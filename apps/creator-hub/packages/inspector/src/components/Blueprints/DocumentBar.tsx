@@ -75,6 +75,7 @@ export function DocumentBar() {
       <Button
         variant="secondary"
         size="sm"
+        className={styles.button}
         onClick={closeActive}
       >
         <BackIcon aria-hidden />
@@ -83,6 +84,7 @@ export function DocumentBar() {
       <Button
         variant="primary"
         size="sm"
+        className={styles.button}
         disabled={!active.isDirty}
         title="Updates every copy in the scene"
         onClick={tabs?.save}

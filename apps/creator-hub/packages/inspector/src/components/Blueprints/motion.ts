@@ -8,10 +8,10 @@ import type { SdkContextValue } from '../../lib/sdk/context';
 
 /** How long what goes away takes to fade, and the camera to fly, in ms. */
 const FADE = 260;
-const FLY_IN = 520;
+const FLY_IN = 460;
 const FLY_OUT = 380;
 /** The camera leaves once most of what is left behind is gone: it would show twice. */
-const FLY_AFTER = 140;
+const FLY_AFTER = 100;
 
 const GROW = 620;
 const GROW_FROM = 0.8;

@@ -231,6 +231,9 @@ export function createDocuments(options: Options) {
     isSaving = true;
     try {
       await session.save(blueprint);
+    } catch (cause) {
+      // What went wrong is a system's message, such as of a disk that is full.
+      throw new Error(`${blueprint.name} was not saved. Your changes are still here.`, { cause });
     } finally {
       isSaving = false;
     }

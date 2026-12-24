@@ -8,7 +8,7 @@ import type { OpenDocument } from './open-document';
  * lets the editor write these files and no others there.
  */
 export const EDITOR_DIR = '.editor/blueprints';
-const WRITE_DELAY_MS = 1000;
+const WRITE_DELAY_MS = 500;
 
 /** `base`: the version that the edits were made on. */
 type Draft = { base: string; blueprint: Blueprint };
@@ -18,15 +18,27 @@ export function createDrafts(fs: FileSystemInterface) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const getPath = (id: string) => `${EDITOR_DIR}/${id.replace(/[^\w-]/g, '_')}.json`;
 
-  const remove = async (id: string) => {
-    clearTimeout(timers.get(id));
-    timers.delete(id);
+  let last: Promise<unknown> = Promise.resolve();
+  /** One after the other, so that no write ends after the draft was removed. */
+  const inTurn = (run: () => Promise<void>) => {
+    const turn = last.then(run);
+    last = turn.catch(() => undefined);
+    return turn;
+  };
+
+  const removeFile = async (id: string) => {
     const path = getPath(id);
     if (await fs.existFile(path)) await fs.rm(path);
   };
 
+  const remove = (id: string) => {
+    clearTimeout(timers.get(id));
+    timers.delete(id);
+    return inTurn(() => removeFile(id));
+  };
+
   const write = async (id: string, document: OpenDocument) => {
-    if (!document.isDirty()) return remove(id);
+    if (!document.isDirty()) return removeFile(id);
     const { content } = saveBlueprint(await document.build());
     const file = { base: document.getSaved(), blueprint: new TextDecoder().decode(content) };
     await fs.writeFile(getPath(id), Buffer.from(JSON.stringify(file)));
@@ -42,12 +54,12 @@ export function createDrafts(fs: FileSystemInterface) {
         .map(({ id }) => id)
         .filter(id => names.has(getPath(id).slice(EDITOR_DIR.length + 1)));
     },
-    /** Writes it soon, once for many edits in a row. */
+    /** Writes it soon, once for many edits in a row, but never later for those that follow. */
     schedule(id: string, document: OpenDocument) {
-      clearTimeout(timers.get(id));
+      if (timers.has(id)) return;
       const run = () => {
         timers.delete(id);
-        write(id, document).catch(error =>
+        inTurn(() => write(id, document)).catch(error =>
           console.error('Failed to keep the edits of a blueprint that are not saved:', error),
         );
       };
