@@ -246,7 +246,7 @@ async fn role_of_grant<'a>(
         room,
         kept_by: None,
     };
-    let Some(granter) = room_metadata::presenter_granter(&state.pool, room, admin).await? else {
+    let Some(granters) = room_metadata::presenter_granters(&state.pool, room, admin).await? else {
         return Ok(Some(role));
     };
     let ungranted = PlaceLookup::resolved(
@@ -258,10 +258,11 @@ async fn role_of_grant<'a>(
     if manages(state, &ungranted, admin).await? {
         return Ok(None);
     }
-    if let Some(granter) = granter
-        && manages(state, &context.place, &granter).await?
-    {
-        role.kept_by = Some(granter);
+    for granter in granters {
+        if manages(state, &context.place, &granter).await? {
+            role.kept_by = Some(granter);
+            break;
+        }
     }
     Ok(Some(role))
 }

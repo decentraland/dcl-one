@@ -447,16 +447,22 @@ pub(super) async fn finish_admission(
     Ok(())
 }
 
-/// Whether `wallet` presents in `room` now: who else gave it the role by hand,
-/// `Some(None)` when nobody did.
-pub(super) async fn presenter_granter(
+/// The other wallets that gave `wallet` the role it has in `room` now, one for
+/// each spelling at most; `None` when it does not present.
+pub(super) async fn presenter_granters(
     pool: &PgPool,
     room: &str,
     wallet: &Address,
-) -> Result<Option<Option<Address>>, ApiError> {
-    let granter: Option<Option<String>> = sqlx::query_scalar("SELECT p.granted_by FROM social.room_presenters p JOIN social.room_metadata_projection r USING(room_name,room_sid) WHERE room_name=$1 AND lower(p.identity)=$2 AND p.enabled ORDER BY p.granted_by LIMIT 1")
-        .bind(room).bind(wallet).fetch_optional(pool).await?;
-    Ok(granter.map(|by| by.and_then(|by| Address::parse(&by).ok())))
+) -> Result<Option<Vec<Address>>, ApiError> {
+    let granters: Vec<Option<String>> = sqlx::query_scalar("SELECT DISTINCT p.granted_by FROM social.room_presenters p JOIN social.room_metadata_projection r USING(room_name,room_sid) WHERE room_name=$1 AND lower(p.identity)=$2 AND p.enabled ORDER BY p.granted_by")
+        .bind(room).bind(wallet).fetch_all(pool).await?;
+    if granters.is_empty() {
+        return Ok(None);
+    }
+    let granters = granters.into_iter().flatten();
+    Ok(Some(
+        granters.filter_map(|by| Address::parse(&by).ok()).collect(),
+    ))
 }
 
 /// The presenter role that a scene admin's grant carries.

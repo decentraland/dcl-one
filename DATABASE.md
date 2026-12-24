@@ -18093,10 +18093,12 @@ current room, in the transaction that ends the grant: it takes the room lock,
 disables the wallet's rows in any spelling and raises their edit revision, or
 writes a tombstone when there is none, so an admission that read the grant before
 cannot restore the role. The role stays when the wallet still manages the scene
-without the grant (a LAND owner, a lease holder), or when `granted_by` still
-manages it; both are read before the transaction, and an unreadable authority,
-the lease document included, refuses the removal. This is one row read, those authority reads only for a
-wallet that presents, and at most two writes for each removal. Step
+without the grant (a LAND owner, a lease holder), or when a `granted_by` of one
+of its spellings still manages it; both are read before the transaction, and an
+unreadable authority, the lease document included, refuses the removal. This is
+one read of the wallet's rows and at most two writes for each removal, and for a
+wallet that presents one authority decision for itself and one for each distinct
+`granted_by` until one manages the scene. Step
 `0147_room_presenter_granter` adds `granted_by`, nullable and without a backfill:
 a role given by hand before it, or by an older binary during a rollout, has no
 granter and ends with the grant. A manager can give it again.

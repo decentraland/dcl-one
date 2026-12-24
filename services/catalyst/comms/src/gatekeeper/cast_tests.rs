@@ -4784,6 +4784,44 @@ async fn unread_leases_keep_the_key_of_a_removed_admin() {
     lease_server.abort();
 }
 
+/// Two admins gave the role, each in another spelling of the wallet: it stays
+/// while either still manages the scene, whichever address sorts first.
+#[tokio::test]
+async fn a_role_two_admins_gave_stays_while_either_manages_the_scene() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(&scene.room), expires).await;
+    let mut stays = Vec::new();
+    for keeps in [Some(0), Some(1), None] {
+        let invited = random_key();
+        let mut givers = [random_key(), random_key()];
+        givers.sort_by_key(|key| address_of(key));
+        scene_admin(&h, KEY, "POST", &signed, &invited).await;
+        let wallet = address_of(&invited);
+        for (n, giver) in givers.iter().enumerate() {
+            scene_admin(&h, KEY, "POST", &signed, giver).await;
+            let spelling = if n == keeps.unwrap_or(0) {
+                wallet.clone()
+            } else {
+                format!("0x{}", wallet[2..].to_uppercase())
+            };
+            let path = format!("/cast/presenters/{spelling}");
+            let (status, body) = h.signed(giver, "PUT", &path, &signed, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        for (n, giver) in givers.iter().enumerate() {
+            if Some(n) != keeps {
+                scene_admin(&h, KEY, "DELETE", &signed, giver).await;
+            }
+        }
+        scene_admin(&h, KEY, "DELETE", &signed, &invited).await;
+        stays.push(presents(&h, &scene.room, &invited).await);
+    }
+    assert_eq!(stays, [true, true, false]);
+}
+
 /// LiveKit answers a delete only when the ingress worker stopped the push,
 /// which can take five seconds. The request that revokes does not wait for
 /// it: the cleanup runs in a task of its own. The publishers leave and the
