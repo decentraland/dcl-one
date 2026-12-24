@@ -1,6 +1,6 @@
 // What a press says when the network fee was read again behind it: nothing was sent, and the review has the new fee.
 import { Alert } from "@dcl/one-ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 const TEXT = "We just updated the network fee, so nothing was sent. Check it and try again.";
 
@@ -12,22 +12,24 @@ const onceHeld = (event: KeyboardEvent) => {
 /**
  * `line` shows from `onUpdated` (what `confirmWith` calls then) to the next `press`. `ready`: the new review can be pressed;
  * `busy`: it is being read. Once something else stops it, that says so instead, and the line doesn't come back after it.
- * `buying`: what it is short of is being bought over it. That ends a line already there; one that comes meanwhile waits for
- * it to close, since nothing else says that nothing was sent.
+ * `buying`: what it is short of is being bought over it. That ends a line that was on screen; one that wasn't yet waits for
+ * it to close, whatever stops the review under it, since nothing else says that nothing was sent.
  */
 export function useFeeUpdated({ ready, busy, buying }: { ready: boolean; busy: boolean; buying: boolean }): { line: ReactNode; press(): void; onUpdated(): void } {
   const [updated, setUpdated] = useState(false);
   const pressed = useRef<Element | null>(null);
+  const seen = useRef(false);
   const stopped = !ready && !busy;
   useEffect(() => {
-    if (stopped) setUpdated(false);
-  }, [stopped, updated]);
+    if (stopped && !buying) setUpdated(false);
+  }, [stopped, updated, buying]);
   useEffect(() => {
-    if (buying) setUpdated(false);
+    if (buying && seen.current) setUpdated(false);
   }, [buying]);
   return {
-    line: updated && ready ? <FeeUpdated pressed={pressed.current} /> : null,
+    line: updated && ready ? <FeeUpdated pressed={pressed.current} seen={seen} /> : null,
     press: () => {
+      seen.current = false;
       pressed.current = document.activeElement;
       // On the whole dialog: a form is sent from its fields too. Adding it again changes nothing.
       pressed.current?.closest("dialog")?.addEventListener("keydown", onceHeld);
@@ -37,7 +39,7 @@ export function useFeeUpdated({ ready, busy, buying }: { ready: boolean; busy: b
   };
 }
 
-function FeeUpdated({ pressed }: { pressed: Element | null }): ReactNode {
+function FeeUpdated({ pressed, seen }: { pressed: Element | null; seen: RefObject<boolean> }): ReactNode {
   const line = useRef<HTMLDivElement>(null);
   // As the dialog's own status: a region inserted with its text already in it is not read out, so it comes a paint later.
   const [painted, setPainted] = useState(false);
@@ -48,6 +50,7 @@ function FeeUpdated({ pressed }: { pressed: Element | null }): ReactNode {
     return () => cancelAnimationFrame(frame);
   }, []);
   useEffect(() => {
+    seen.current = true;
     line.current?.scrollIntoView?.({ block: "nearest" });
     // What was pressed lost the focus while it was off, and gets it back: the button into view, since the line has just
     // moved it down; a field, sent from with Enter, without leaving the line out of it.

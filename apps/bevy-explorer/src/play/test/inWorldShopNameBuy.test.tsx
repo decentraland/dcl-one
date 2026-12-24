@@ -23,6 +23,7 @@ vi.mock('@explorer-core/lib/shell', () => ({
 }))
 
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
+import confirmStyles from '@dcl/one-ui/apps/shop/ui/ShopConfirm.module.css'
 import { webNameUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { ShellError } from '@explorer-core/lib/shellReply'
@@ -278,6 +279,9 @@ describe('CLAIM NAME in the web shell', () => {
     await claimName()
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/earlier Ethereum checkout of this NAME is still followed/)).toBeVisible()
+    // The page it opens on the redirect's own line, as every redirect shows it; no "Don't show this again" after a wait.
+    expect(dialog.querySelector(`.${confirmStyles.link}`)).toHaveTextContent(/\/shop\/names$/)
+    expect(within(dialog).queryByRole('checkbox')).toBeNull()
     await userEvent.click(within(dialog).getByRole('button', { name: pick === 'check' ? 'CHECK EARLIER REQUEST' : 'CONTINUE' }))
     if (pick === 'check') {
       await waitFor(() => expect(buyNames()).toEqual([expect.objectContaining({ name: 'Carolo', method: 'mana', mode: 'live', operation })]))

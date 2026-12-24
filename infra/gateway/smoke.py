@@ -33,6 +33,21 @@ class Upstream(BaseHTTPRequestHandler):
     def do_GET(self):
         # Model replica-local Engine.IO sessions across separate HTTP connections.
         target = urlsplit(self.path)
+        if self.server.product == "sites" and target.path == "/blog/preview/":
+            self.send_error(503)
+            return
+        if self.server.product == "sites" and target.path == "/blog/preview":
+            self.send_response(200 if target.query == "token=fixture" else 400)
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.server.product == "sites" and target.path == "/blog/unsafe-policy":
+            self.send_response(200)
+            self.send_header("Referrer-Policy", "unsafe-url")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.server.product == "connector":
             with self.attempts_lock:
                 first = self.attempts.setdefault(self.path, self.server.server_port)
@@ -321,6 +336,14 @@ def client(args):
      accel_direct, connector) = args.targets
     for host in args.targets:
         wait_ready(host)
+
+    for path, expected, policy in [("/blog", 200, "strict-origin-when-cross-origin"),
+                                   ("/blog/unsafe-policy", 200, "strict-origin-when-cross-origin"),
+                                   ("/blog/preview", 400, "no-referrer"),
+                                   ("/blog/preview?token=fixture", 200, "no-referrer"),
+                                   ("/blog/preview/?token=fixture", 503, "no-referrer")]:
+        status, _, headers = request(public, path, include_headers=True)
+        assert (status, headers.get("referrer-policy")) == (expected, [policy]), (path, status, headers)
 
     navigation = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
     status, body, headers = request(public, "/missing-document?from=sites", headers=navigation, include_headers=True)
@@ -719,6 +742,9 @@ if __name__ == "__main__":
     elif args.unresolved:
         wait_ready(args.unresolved)
         assert request(args.unresolved, "/about")[0] == 502
+        # Nginx makes this error itself: no upstream supplies the policy.
+        status, _, headers = request(args.unresolved, "/blog/preview?token=fixture", include_headers=True)
+        assert (status, headers.get("referrer-policy")) == (502, ["no-referrer"]), (status, headers)
     else:
         if not args.revision or not args.arch:
             parser.error("--revision and --arch are required")

@@ -113,6 +113,7 @@ pub struct VoiceCommunity {
     pub name: String,
     pub private: bool,
     pub unlisted: bool,
+    pub suspended: bool,
 }
 
 /// One wallet's standing in it: the stored role and a live ban.
@@ -1129,8 +1130,8 @@ impl Db {
     }
 
     /// One read behind every community-voice gate: the ACTIVE community's
-    /// name, privacy and listing (`None` when it is missing or soft-deleted),
-    /// and for `a` and `b` their role in it and whether a live ban holds
+    /// name, privacy, listing and suspension (`None` when it is missing or
+    /// soft-deleted), and for `a` and `b` their role in it and whether a live ban holds
     /// them. Upstream reads the role (`getCommunityMemberRoles`, active
     /// communities only) and the ban (`isMemberBanned`,
     /// `getBannedMemberAddresses`) on every gate: a ban is not guaranteed to
@@ -1142,7 +1143,7 @@ impl Db {
         b: &str,
     ) -> Result<VoiceGate, DbError> {
         let row = sqlx::query(
-            "SELECT c.name, c.private, c.unlisted, \
+            "SELECT c.name, c.private, c.unlisted, c.suspended, \
                     (SELECT role FROM social.community_members \
                       WHERE community_id = c.id AND member_address = $2) AS role_a, \
                     (SELECT role FROM social.community_members \
@@ -1165,6 +1166,7 @@ impl Db {
                 name,
                 private: row.get("private"),
                 unlisted: row.get("unlisted"),
+                suspended: row.get("suspended"),
             });
         Ok(VoiceGate {
             community,
@@ -1437,7 +1439,7 @@ impl Db {
         community: Uuid,
     ) -> Result<Option<super::fanout::Scope>, DbError> {
         let all: Option<bool> = sqlx::query_scalar(
-            "SELECT NOT private AND NOT unlisted FROM social.communities WHERE id=$1 AND active",
+            "SELECT NOT private AND NOT unlisted FROM social.communities WHERE id=$1 AND active AND NOT suspended",
         )
         .bind(community)
         .fetch_optional(&self.pool)

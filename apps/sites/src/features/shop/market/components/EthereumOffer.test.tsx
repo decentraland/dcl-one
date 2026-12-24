@@ -17,6 +17,7 @@ import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
+import { dateInputValue } from "../pages/tokenActionUi";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
@@ -184,6 +185,7 @@ describe("the wallet an offer is held to", () => {
     await waitFor(() => expect(sendButton()).toBeEnabled());
     const price = screen.getByLabelText<HTMLInputElement>("Price");
     price.focus();
+    const focused = vi.spyOn(price, "focus");
     await act(async () => {
       fireEvent.submit(price.form!);
       // A browser takes the focus from a field that goes off.
@@ -191,8 +193,27 @@ describe("the wallet an offer is held to", () => {
     });
     expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
     expect(price).toHaveFocus();
+    // The line stays in view: only the button is brought into it.
+    expect(focused).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
     expect(fireEvent.keyDown(price, { key: "Enter", repeat: true })).toBe(false);
     expect(fireEvent.keyDown(price, { key: "Enter" })).toBe(true);
+  });
+
+  it("should say that the fee was updated once buying ETH closes when it opened before the line could show", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => {
+      s.buying = <p>buying ETH</p>;
+      onUpdated();
+      return false;
+    });
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("buying ETH")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+    s.buying = null;
+    await act(async () => update());
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
   });
 
   it("should not say again that the fee was updated after buying ETH took the form's place", async () => {
@@ -264,7 +285,7 @@ describe("the wallet an offer is held to", () => {
 describe("EthereumOffer", () => {
   it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {
     await mount();
-    expect(await screen.findByLabelText("Expiration Date")).toHaveValue("2026-12-23");
+    expect(await screen.findByLabelText("Expiration Date")).toHaveValue(dateInputValue(NOW + 7 * 86_400_000));
     expect(screen.getByText(/Offers last 7 days unless you pick another date/)).toHaveTextContent("Cancelling sooner costs a network fee.");
   });
 
@@ -319,6 +340,12 @@ describe("EthereumOffer", () => {
     await type();
     expect(await screen.findByText(`Add ${what} to your account`)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+  });
+
+  it("should show the dollars of a stored offer set in them, never as MANA", async () => {
+    api.mine.mockResolvedValue({ results: [{ ...bid(), priceInUsd: true }], total: 1 });
+    await mount();
+    expect(await screen.findByText(/^\$120\.00, until /)).toBeInTheDocument();
   });
 
   it("should show the open offer with its cancel in place of the form, as the node takes only one", async () => {
@@ -425,6 +452,19 @@ describe("EthereumOffer", () => {
     unmount();
     await act(async () => approved(true));
     expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it("should last through the whole day chosen, which can't be today", async () => {
+    await mount();
+    await type();
+    const date = screen.getByLabelText("Expiration Date");
+    fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    const chosen = dateInputValue(NOW + 2 * 86_400_000);
+    fireEvent.change(date, { target: { value: chosen } });
+    await send();
+    expect(api.sign).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: new Date(`${chosen}T23:59:59`).getTime() }));
   });
 
   it("should say that it may be out when no answer came, and send only the same signed offer again", async () => {
