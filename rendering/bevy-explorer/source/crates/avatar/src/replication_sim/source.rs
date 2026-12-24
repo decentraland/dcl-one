@@ -248,10 +248,10 @@ const SCENE_TRANSITION: f32 = 0.2;
 /// seconds (`START_BLEND_SECONDS` of `movement-scene/src/start-blend.ts`).
 const START_BLEND: f32 = 0.25;
 
-/// The least of a frame a key is held down in the frame it goes down or up in.
+/// The least of its first frame a key is held down for, as a share of it.
 const LEAST_PRESS: f64 = 0.05;
-/// The mix of the stream of the moments a live player's keys change at ([`SeededDraws::mixed`]).
-const PRESS_STREAM: u64 = 0x7D3A_91C4_E65B_2F08;
+/// The mix of the stream of the moments a live player's keys go down at ([`SeededDraws::mixed`]).
+const PRESS_STREAM: u64 = 0x7D3A_91C4_E65B_2F09;
 
 /// The gait a key script's keys ask of the movement scene: none without a direction key, the
 /// run while `Run` is held, else the walk while it is toggled on, else the jog.
@@ -1095,10 +1095,11 @@ impl Scenario {
         self.replayed(times, None)
     }
 
-    /// This scenario as a live player plays it in the run of `seed`: its keys go down and up
-    /// between the frames, so the frame a key changes on moves it for a part of its length. Each
-    /// run then ends its legs a part of a frame's way apart, on other points of the position grid,
-    /// where keys that change on exact frames rest every run on the same one.
+    /// This scenario as a live player plays it in the run of `seed`: it sets out from standing
+    /// between the frames, so the first frame of a leg moves it for a part of its length. Each run
+    /// then ends its legs a part of a frame's way apart, on other points of the position grid,
+    /// where keys that change on exact frames rest every run on the same one. A key that changes
+    /// as the player moves changes on a whole frame, as the movement scene reads it.
     pub fn pressed(&self, seed: u64) -> Self {
         let times = (self.duration / self.period).round() as usize;
         self.replayed(times, Some(SeededDraws::mixed(seed, PRESS_STREAM)))
@@ -1161,7 +1162,7 @@ impl Scenario {
     }
 
     /// Run `script`, `period` seconds long, from `start`, `times` over at the source's frame rate.
-    /// With `presses` the keys change between the frames ([`Self::pressed`]).
+    /// With `presses` the player sets out between the frames ([`Self::pressed`]).
     fn play(
         name: &'static str,
         start: Vec3,
@@ -1192,9 +1193,10 @@ impl Scenario {
                 // in the play it starts.
                 let played = if i == last { per_play } else { i % per_play };
                 let input = script(played as f64 * SOURCE_FRAME);
-                let changed = std::mem::replace(&mut wanted, input.want) != input.want;
+                let before = std::mem::replace(&mut wanted, input.want);
+                let sets_out = before == Vec3::ZERO && input.want != Vec3::ZERO && body.grounded;
                 let share = match &mut presses {
-                    Some(draws) if changed && input.moved.is_none() => {
+                    Some(draws) if sets_out && input.moved.is_none() => {
                         draws.draw().max(LEAST_PRESS)
                     }
                     _ => 1.0,
@@ -1233,7 +1235,7 @@ impl Scenario {
         frame.t = t;
         frame.step = None;
         if self.live_frame_clock {
-            Self::clip_ahead(&mut frame, &self.frames[(i + 1).min(last)]);
+            self.clip_ahead(&mut frame, i);
             let f = (t / SOURCE_FRAME).clamp(0.0, last as f64);
             let from = &self.frames[f.floor() as usize];
             let to = &self.frames[f.ceil() as usize];
@@ -1262,25 +1264,42 @@ impl Scenario {
         landed.iter().rev().find_map(|frame| frame.step)
     }
 
-    /// Give `frame` what the movement scene asks of its avatar with `next`, the frame after it: a
-    /// client reads the velocity it sends from its player's motion a frame after the scene asked
-    /// for it with the clip. A walk that stops then sends its Idle clip on its last moving frame,
-    /// at the velocity it had, and rests with the next send of the pace. Out of standing the scene
-    /// still names Idle on that frame, but over the start's own blend, so a start sends twice, a
-    /// frame apart. The scene plays one-shots off the locomotion, and they stay on their frames.
-    fn clip_ahead(frame: &mut SourceFrame, next: &SourceFrame) {
-        if frame.motion != ClipMotion::None || next.motion != ClipMotion::None {
+    /// Give `frame`, the client's of the exact frame `i`, what the movement scene asks of its
+    /// avatar with the frame after it: a client reads the velocity it sends from its player's
+    /// motion a frame after the scene asked for it with the clip. A walk that stops then sends its
+    /// Idle clip on its last moving frame, at the velocity it had, and rests with the next send of
+    /// the pace. Out of standing the scene still names Idle on that frame, but over the start's own
+    /// blend, so a start sends twice, a frame apart; the clips that follow end with that blend. The
+    /// clip of a fall, which the scene leaves only as the player lands, and the one-shots it plays
+    /// off the locomotion stay on their frames.
+    fn clip_ahead(&self, frame: &mut SourceFrame, i: usize) {
+        let last = self.frames.len() - 1;
+        let next = &self.frames[(i + 1).min(last)];
+        let strides =
+            |frame: &SourceFrame| frame.clip != Clip::Air && frame.motion == ClipMotion::None;
+        let idle = |frame: &SourceFrame| frame.scene_clip.is_some_and(|(_, idle)| idle);
+        if !strides(frame) || !strides(next) {
             return;
         }
-        let idle = |frame: &SourceFrame| frame.scene_clip.is_some_and(|(_, idle)| idle);
-        if idle(frame) && !idle(next) {
-            frame.transition = START_BLEND;
-        } else {
+        let sets_out = idle(frame) && !idle(next);
+        if !sets_out {
+            frame.clip = next.clip;
             frame.scene_clip = next.scene_clip;
             frame.scene_speed = next.scene_speed;
             frame.runs = next.runs;
             frame.transition = next.transition;
         }
+        if next.scene_clip.is_none() || idle(next) {
+            return;
+        }
+        // how long ago the scene left standing, in its locomotion all along
+        let since = self.frames[..=i]
+            .iter()
+            .rev()
+            .take_while(|frame| strides(frame))
+            .position(idle)
+            .map_or(f32::INFINITY, |frames| frames as f32 * SOURCE_FRAME as f32);
+        frame.transition = frame.transition.max(START_BLEND - since);
     }
 
     fn north_between(t: f64, start: f64, stop: f64, speed: f32) -> Vec3 {
