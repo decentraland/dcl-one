@@ -44,9 +44,12 @@ export function resolveSceneOriginParcel(
   };
 }
 
-/** The engine-world offset of the scene-local origin parcel: world = local + offset. */
-export function sceneOffsetOf(origin: ParcelCoords): Vec3 {
-  return { x: origin.x * PARCEL_SIZE, y: 0, z: origin.y * PARCEL_SIZE };
+/**
+ * The engine-world offset of the scene-local origin parcel: world = local + offset. An open
+ * blueprint is drawn `depth` below the scene.
+ */
+export function sceneOffsetOf(origin: ParcelCoords, depth = 0): Vec3 {
+  return { x: origin.x * PARCEL_SIZE, y: 0 - depth, z: origin.y * PARCEL_SIZE };
 }
 
 /**
@@ -58,11 +61,13 @@ export function nextSceneOffset(
   parcels: readonly ParcelCoords[],
   base: ParcelCoords | null,
   current: Vec3,
+  depth = 0,
 ): { offset: Vec3; changed: boolean } | null {
   const origin = resolveSceneOriginParcel(parcels, base);
   if (!origin) return null;
-  const offset = sceneOffsetOf(origin);
-  return { offset, changed: offset.x !== current.x || offset.z !== current.z };
+  const offset = sceneOffsetOf(origin, depth);
+  const changed = offset.x !== current.x || offset.y !== current.y || offset.z !== current.z;
+  return { offset, changed };
 }
 
 /**

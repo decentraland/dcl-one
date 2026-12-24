@@ -1,4 +1,5 @@
-import type { Entity, IEngine, IEntityContainer } from '@dcl/ecs';
+import { STAGE_DEPTH } from '@dcl/inspector-bevy-protocol';
+import type { Entity, IEngine, IEntityContainer, TransformType } from '@dcl/ecs';
 import { Transform as TransformEngine } from '@dcl/ecs';
 import { createEntityContainer } from '@dcl/ecs/dist/engine/entity';
 
@@ -14,6 +15,16 @@ const LAST_VERSION = 0xffff;
 
 /** Holds what is out of view, in the Bevy engine only. */
 export const PARKED = 0xffff as Entity;
+
+/** An open blueprint is drawn far below the scene, in the Bevy engine only. */
+export function lowerStage<T extends { position?: TransformType['position']; parent?: unknown }>(
+  entity: Entity,
+  transform: T,
+): T {
+  if (transform.parent || !isStaged(entity)) return transform;
+  const { x, y, z } = transform.position ?? { x: 0, y: 0, z: 0 };
+  return { ...transform, position: { x, y: y - STAGE_DEPTH, z } };
+}
 
 const getNumber = (entity: Entity) => (entity as number) & NUMBER_MASK;
 

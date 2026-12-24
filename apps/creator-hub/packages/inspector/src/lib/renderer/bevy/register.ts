@@ -515,6 +515,7 @@ export function registerBevyRenderer(): void {
         // (the "camera really far from the scene" bug). Fires again after a reboot —
         // which also restarts the agent, so its avatar-visibility state is re-sent.
         onReady: () => {
+          cameraBridge.setStageShown(!!bevy.context.stage);
           bevy.camera.reset();
           syncEditCameraVisibility();
           // A rebooted agent starts with editing on; restate the Interact toggle so
@@ -820,11 +821,18 @@ export function registerBevyRenderer(): void {
           .filter(isWithin);
         return getBounds([...(await entityHulls.read(new Set(within))).values()].flat(2));
       };
+      let cameraOfScene = bevy.editorCamera.getMode();
       bevy.showStage = async stage => {
         reverseChannel.showStage(stage);
-        bevy.context.stage = stage;
+        const wasShown = !!bevy.context.stage;
+        bevy.context.setStage(stage);
         syncSpawnMarkers();
+        // The player is in the scene, so its camera doesn't see an open blueprint.
+        if (stage && !wasShown) cameraOfScene = bevy.editorCamera.getMode();
+        if (stage) bevy.editorCamera.setMode('free');
+        cameraBridge.setStageShown(!!stage);
         await forwardBridge?.showStage(stage?.root ?? null);
+        if (!stage && wasShown) bevy.editorCamera.setMode(cameraOfScene);
       };
       const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(syncSpawnMarkers);
       const offSpawnMarkersPendingRun = bevy.onPendingRunChange(syncSpawnMarkers);

@@ -1,3 +1,4 @@
+import { STAGE_DEPTH } from '@dcl/inspector-bevy-protocol';
 import type { Entity } from '@dcl/ecs';
 
 import { createStageContainer, PARKED } from '../../sdk/stage';
@@ -11,6 +12,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 function openViewport(snapshot: Record<string, unknown> = {}) {
   const context = new BevySceneContext();
   const parents = new Map<number, number>();
+  const heights = new Map<number, number>();
   const sent: string[] = [];
   const bridge = createForwardEditBridge({
     context,
@@ -20,7 +22,9 @@ function openViewport(snapshot: Record<string, unknown> = {}) {
       sent.push([command, ...args.slice(0, 2)].join(' '));
       if (command === 'crdt_snapshot') return JSON.stringify(snapshot);
       if (command === 'set_component' && args[1] === 'Transform') {
-        parents.set(Number(args[0]), JSON.parse(args[2]).parent ?? 0);
+        const { parent, position } = JSON.parse(args[2]);
+        parents.set(Number(args[0]), parent ?? 0);
+        heights.set(Number(args[0]), position?.y ?? 0);
       }
       return '';
     },
@@ -38,7 +42,16 @@ function openViewport(snapshot: Record<string, unknown> = {}) {
     await context.engine.update(1);
     await settle();
   };
-  return { context, bridge, parents, sent, add, update, stage: () => add(generateEntity()) };
+  return {
+    context,
+    bridge,
+    parents,
+    heights,
+    sent,
+    add,
+    update,
+    stage: () => add(generateEntity()),
+  };
 }
 
 describe('the viewport while a blueprint is open', () => {
@@ -63,6 +76,26 @@ describe('the viewport while a blueprint is open', () => {
     bridge.showStage(null);
     await settle();
     expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([0, PARKED, PARKED]);
+  });
+
+  it('should be far below the scene, whose place and that of the parts stay the same', async () => {
+    const { context, bridge, heights, add, stage, update } = openViewport();
+    const house = add(600 as Entity);
+    const gate = stage();
+    const { generateEntity } = createStageContainer(() => {});
+    const door = add(generateEntity(), gate);
+    await update();
+    bridge.showStage(gate);
+    await settle();
+    context.Transform.getMutable(gate).position.y = 2;
+    context.Transform.getMutable(door).position.y = 3;
+    await update();
+    expect(heights.get(gate)).toBe(2 - STAGE_DEPTH);
+    expect(heights.get(door)).toBe(3);
+
+    bridge.showStage(null);
+    await settle();
+    expect(heights.get(house)).toBe(0);
   });
 
   it('should also take away what the scene’s code made', async () => {

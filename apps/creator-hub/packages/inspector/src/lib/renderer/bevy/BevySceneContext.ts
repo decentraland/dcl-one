@@ -7,6 +7,7 @@ import type { Quaternion, Vector3 } from '@dcl/ecs-math';
 import { Matrix } from '@dcl/ecs-math/dist/Matrix';
 
 import { createOperations } from '../../sdk/operations';
+import { isStaged } from '../../sdk/stage';
 import { createEditorComponents } from '../../sdk/components';
 import { ParticleSystemSchema } from '../../sdk/components/ParticleSystem';
 import { PARCEL_SIZE } from '../../utils/scene';
@@ -138,7 +139,34 @@ export class BevySceneContext {
   // can apply picks/edits against this renderer's engine just like Babylon and
   // Three do — the shared handler needs this exact surface.
   /** The open blueprint that is shown in place of the scene. */
-  stage: Stage | null = null;
+  get stage(): Stage | null {
+    return this.#stage;
+  }
+  #stage: Stage | null = null;
+  #stageHandlers = new Set<() => void>();
+
+  setStage(stage: Stage | null): void {
+    this.#stage = stage;
+    for (const handler of this.#stageHandlers) handler();
+  }
+
+  onStageChange(handler: () => void): () => void {
+    this.#stageHandlers.add(handler);
+    return () => this.#stageHandlers.delete(handler);
+  }
+
+  /** Whether it belongs to what is shown: the scene or, while one is, the open blueprint. */
+  isInView(entity: Entity): boolean {
+    if (!isStaged(entity)) return !this.#stage;
+    const seen = new Set<Entity>();
+    let top = entity;
+    for (let next: Entity | undefined = entity; next && !seen.has(next); ) {
+      seen.add(next);
+      top = next;
+      next = this.Transform.getOrNull(next)?.parent;
+    }
+    return top === this.#stage?.root;
+  }
 
   readonly operations = createOperations(this.engine);
   readonly editorComponents = createEditorComponents(this.engine);

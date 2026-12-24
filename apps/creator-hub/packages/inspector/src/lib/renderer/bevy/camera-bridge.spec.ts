@@ -41,6 +41,13 @@ describe('createCameraBridge', () => {
       bridge.disconnect();
     });
 
+    it('should tell the scene whether an open blueprint is shown', () => {
+      const bridge = createCameraBridge({ channel });
+      bridge.setStageShown(true);
+      expect(posted).toEqual([{ to: 'scene', msg: { kind: 'set-stage', shown: true } }]);
+      bridge.disconnect();
+    });
+
     it('should post the held fly keys and the avatar visibility to the scene', () => {
       const bridge = createCameraBridge({ channel });
       const input = {

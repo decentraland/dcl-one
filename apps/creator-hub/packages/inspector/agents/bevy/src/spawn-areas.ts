@@ -89,7 +89,8 @@ export function setSpawnAreas(areas: SpawnArea[], shown: boolean): void {
   const offset = getSceneOffset();
   const spawn = defaultSpawnArea(areas);
   defaultSpawnWorld = spawn
-    ? Vector3.add(Vector3.create(spawn.center.x, spawn.center.y, spawn.center.z), offset)
+    ? // Players spawn in the scene, also while a blueprint is shown far below it.
+      Vector3.create(spawn.center.x + offset.x, spawn.center.y, spawn.center.z + offset.z)
     : null;
   const wanted = spawnMarkerParts(areas, shown, offset);
   const byIndex = new Map(areas.map(area => [area.index, area]));

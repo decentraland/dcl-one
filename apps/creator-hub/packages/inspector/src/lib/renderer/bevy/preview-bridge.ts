@@ -1,6 +1,7 @@
 import type { Emitter } from '../../utils/emitter';
 import type { Entity, TransformType } from '@dcl/ecs';
 
+import { lowerStage } from '../../sdk/stage';
 import type { RendererEvents } from '../types';
 import type { EngineWindow } from './console';
 import { consoleCommand } from './console';
@@ -60,8 +61,9 @@ export function createPreview(options: Omit<PreviewBridgeOptions, 'events'>) {
     });
 
   return ({ transforms }: RendererEvents['previewTransforms']) => {
-    for (const t of transforms) {
-      const entity = t.entity as Entity as number;
+    for (const transform of transforms) {
+      const entity = transform.entity as Entity;
+      const t = lowerStage(entity, transform);
       void send('set_component', [String(entity), 'Transform', transformJson(t)]).catch(error =>
         onError(`set_component ${entity} Transform`, error),
       );

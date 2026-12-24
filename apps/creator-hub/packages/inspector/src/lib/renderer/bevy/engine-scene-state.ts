@@ -1,7 +1,7 @@
 import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
-import type { Entity } from '@dcl/ecs';
+import type { Entity, TransformType } from '@dcl/ecs';
 
-export type EngineTransform = { parent?: unknown };
+export type EngineTransform = { parent?: unknown; position?: TransformType['position'] };
 
 /**
  * What the forward bridge reads from the engine's own copy of the inspected scene

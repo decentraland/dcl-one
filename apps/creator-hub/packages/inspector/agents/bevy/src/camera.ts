@@ -36,7 +36,7 @@ const RAD_TO_DEG = 180 / Math.PI;
 const MIN_FRAME_DIST = 0.5;
 const MAX_FRAME_DIST = 12; // keep a framed entity comfortably in view
 const TWEEN_DURATION = 0.3; // seconds
-// The fly camera never goes below the ground plane. Players can't fall under Y=0
+// The fly camera never goes below the ground plane, or the floor of an open blueprint. Players can't fall under Y=0
 // and the universal ground plane sits there, so a view from underneath only
 // disorients. The small margin keeps the near plane from clipping the plane itself.
 const MIN_CAMERA_Y = 0.1;
@@ -67,9 +67,19 @@ let flyInput: FlyInput = {
 // frame the entity where it actually is (mirrors the gizmo's setSceneOffset).
 let sceneOffset: Vector3 = Vector3.Zero();
 
-/** Set the scene-local → engine-world offset (see scene-origin.ts). */
+/**
+ * Set the scene-local → engine-world offset (see scene-origin.ts). The fly camera goes along
+ * when only the height changes, for an open blueprint: it shows the same scene-local spot.
+ */
 export function setCameraSceneOffset(offset: { x: number; y: number; z: number }): void {
+  const lift = Vector3.create(0, offset.y - sceneOffset.y, 0);
   sceneOffset = Vector3.create(offset.x, offset.y, offset.z);
+  if (camEntity === null || lift.y === 0) return;
+  const t = Transform.getMutable(camEntity);
+  t.position = Vector3.add(t.position, lift);
+  if (tween === null) return;
+  tween.fromPos = Vector3.add(tween.fromPos, lift);
+  tween.toPos = Vector3.add(tween.toPos, lift);
 }
 
 /** Set the fly-camera movement keys the host reports as held. */
@@ -79,9 +89,8 @@ export function setFlyInput(input: FlyInput): void {
 
 /** Keep a camera position on or above the ground plane (see MIN_CAMERA_Y). */
 function clampAboveGround(position: Vector3): Vector3 {
-  return position.y < MIN_CAMERA_Y
-    ? Vector3.create(position.x, MIN_CAMERA_Y, position.z)
-    : position;
+  const lowest = sceneOffset.y + MIN_CAMERA_Y;
+  return position.y < lowest ? Vector3.create(position.x, lowest, position.z) : position;
 }
 
 // An eased move to a framing pose (focus-on-entity); cancelled by any manual input.
@@ -278,6 +287,16 @@ function cameraSystem(dt: number): void {
 // ~10Hz, so posting every frame is wasted bus traffic. Every ~6th frame (~10Hz at
 // 60fps) is plenty for the minimap dot to track smoothly.
 let poseTick = 0;
+// Where the camera was in the last frame. The pose is also posted once it comes to rest,
+// so what the inspector has is exact then: it flies back there after a blueprint.
+let lastPose = '';
+let isMoving = false;
+
+function readPoseKey(): string {
+  if (camEntity === null) return '';
+  const { position: p, rotation: r } = Transform.get(camEntity);
+  return [p.x, p.y, p.z, r.x, r.y, r.z, r.w].join();
+}
 
 /** Stream the fly-camera's pose to the inspector (minimap) in SCENE-LOCAL coords
  * (subtract the scene offset — the inspector works in the scene's origin frame).
@@ -300,7 +319,11 @@ function cameraSystemInner(dt: number): void {
 
   // Stream the pose to the inspector's minimap (throttled). Runs before the early
   // returns below so it fires regardless of the tween path.
-  if (poseTick++ % 6 === 0) postCameraPose();
+  const pose = readPoseKey();
+  const hasStopped = isMoving && pose === lastPose;
+  isMoving = pose !== lastPose;
+  lastPose = pose;
+  if (poseTick++ % 6 === 0 || hasStopped) postCameraPose();
 
   // Mouse-look only while the pointer is locked (dragging to look), matching the
   // native camera's feel; otherwise the cursor is free for the tree/panels.

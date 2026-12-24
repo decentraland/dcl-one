@@ -71,7 +71,8 @@ const BevyToolbar = withSdk(({ sdk }) => {
     if (!editorCamera) return;
     editorCamera.setMode(editorCamera.getMode() === 'free' ? 'avatar' : 'free');
   }, [editorCamera]);
-  useHotkey([TOGGLE_FREE_CAMERA], handleToggleFreeCamera);
+  // The player is in the scene, not in an open blueprint.
+  useHotkey([TOGGLE_FREE_CAMERA], handleToggleFreeCamera, undefined, { enabled: !isDocument });
   const handleSetCameraMode = useCallback(
     (mode: EditorCameraMode) => {
       if (!editorCamera || editorCamera.getMode() === mode) return;
@@ -155,7 +156,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
 
   // The ⋮ menu holds the camera choice and what the Scene Info button did.
   const menuOptions: ViewportMenuOption[] = [];
-  if (showSceneInfoButton && !isDocument) {
+  if (showSceneInfoButton) {
     menuOptions.push({
       label: 'Scene info',
       checked: isSceneInfoPanelOpen,
@@ -226,10 +227,12 @@ const BevyToolbar = withSdk(({ sdk }) => {
             />
           </>
         )}
-        <ViewportMenu
-          camera={editorCamera ? { mode: cameraMode, onSelect: handleSetCameraMode } : undefined}
-          options={menuOptions}
-        />
+        {!isDocument && (
+          <ViewportMenu
+            camera={editorCamera ? { mode: cameraMode, onSelect: handleSetCameraMode } : undefined}
+            options={menuOptions}
+          />
+        )}
       </div>
     </div>
   );

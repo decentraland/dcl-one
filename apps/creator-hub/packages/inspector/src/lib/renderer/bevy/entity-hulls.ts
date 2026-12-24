@@ -34,7 +34,7 @@ const DEFAULT_LOAD_TIMEOUT_MS = 5000;
 export interface EntityHullsOptions {
   context: Pick<
     BevySceneContext,
-    'engine' | 'Transform' | 'editorComponents' | 'getForwardableComponent'
+    'engine' | 'Transform' | 'editorComponents' | 'getForwardableComponent' | 'isInView'
   >;
   /** Read parts of a scene file by path. A read rejects when the file is unavailable. */
   openAsset(src: string): ReadRange;
@@ -209,7 +209,7 @@ export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
 
       const placed = new Map<Entity, Hull[]>();
       for (const [entity, hulls] of localHulls()) {
-        if (among && !among.has(entity)) continue;
+        if (among ? !among.has(entity) : !context.isInView(entity)) continue;
         const world = getWorldTransform(entity, e => context.Transform.getOrNull(e));
         const place = (point: Hull[number]) =>
           Vector3.add(

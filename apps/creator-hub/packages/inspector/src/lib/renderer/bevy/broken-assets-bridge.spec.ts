@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as components from '@dcl/ecs/dist/components';
 
+import { createStageContainer } from '../../sdk/stage';
+import type { Stage } from '../types';
 import { BevySceneContext } from './BevySceneContext';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 
@@ -105,6 +107,23 @@ describe('createBrokenAssetsBridge', () => {
     notifyAssets?.();
 
     expect(lastBrokenPost()).toEqual([]);
+  });
+
+  it('should only mark what is in view', async () => {
+    const { generateEntity } = createStageContainer(() => {});
+    const gate = generateEntity();
+    ctx.engine.entityContainer.updateUsedEntity(gate);
+    const house = await addModel('assets/missing.glb', { x: 4, y: 0, z: 6 });
+    ctx.Transform.create(gate, { position: { x: 1, y: 0, z: 0 } });
+    components.GltfContainer(ctx.engine).create(gate, { src: 'assets/missing.glb' });
+    await ctx.engine.update(1);
+    const marked = () => lastBrokenPost()?.map(({ entity }) => entity);
+
+    expect(marked()).toEqual([house]);
+    ctx.setStage({ root: gate } as Stage);
+    expect(marked()).toEqual([gate]);
+    ctx.setStage(null);
+    expect(marked()).toEqual([house]);
   });
 
   it('should re-post (force) on editor-ready', async () => {

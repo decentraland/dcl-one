@@ -1,3 +1,5 @@
+import { STAGE_DEPTH } from '@dcl/inspector-bevy-protocol';
+
 import {
   PARCEL_SIZE,
   nextSceneOffset,
@@ -100,6 +102,22 @@ describe('nextSceneOffset', () => {
         offset: current,
         changed: false,
       });
+    });
+  });
+});
+
+describe('an open blueprint', () => {
+  it('should be far below the scene, at the same x and z', () => {
+    const scene = sceneOffsetOf(stageBase);
+    const below = { ...scene, y: -STAGE_DEPTH };
+    expect(nextSceneOffset(stageParcels, stageBase, scene, STAGE_DEPTH)).toEqual({
+      offset: below,
+      changed: true,
+    });
+    expect(nextSceneOffset(stageParcels, stageBase, below, STAGE_DEPTH).changed).toBe(false);
+    expect(nextSceneOffset(stageParcels, stageBase, below)).toEqual({
+      offset: scene,
+      changed: true,
     });
   });
 });

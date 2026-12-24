@@ -1,3 +1,6 @@
+import { STAGE_DEPTH } from '@dcl/inspector-bevy-protocol';
+
+import { createStageContainer } from '../../sdk/stage';
 import { createEmitter } from '../../utils/emitter';
 import type { Emitter } from '../../utils/emitter';
 
@@ -70,6 +73,20 @@ describe('createPreviewBridge', () => {
       ],
     });
     expect(sent.map(s => s.args[0])).toEqual(['1', '2']);
+  });
+
+  it('should follow a drag of an open blueprint where it is drawn', () => {
+    const { generateEntity } = createStageContainer(() => {});
+    const top = generateEntity();
+    const at = { x: 1, y: 2, z: 3 };
+    events.emit('previewTransforms', {
+      transforms: [
+        { entity: top, position: at, rotation: {}, scale: {} },
+        { entity: generateEntity(), parent: top, position: at, rotation: {}, scale: {} },
+      ] as never,
+    });
+    const heights = sent.map(({ args }) => JSON.parse(args[2]).position.y);
+    expect(heights).toEqual([2 - STAGE_DEPTH, 2]);
   });
 
   it('should stop pushing after disconnect', () => {

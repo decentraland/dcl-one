@@ -34,6 +34,8 @@ export interface BrokenAssetsBridgeOptions {
   context: Pick<
     BevySceneContext,
     | 'onChange'
+    | 'onStageChange'
+    | 'isInView'
     | 'editorComponents'
     | 'engine'
     | 'getForwardableComponent'
@@ -70,7 +72,7 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
       // Empty src isn't "broken" (nothing referenced yet); a hidden entity has no
       // visible marker (matches the rest of the editor's Hide handling).
       if (!src || assets.isValidSrc(src)) continue;
-      if (Hide.getOrNull(entity)?.value) continue;
+      if (Hide.getOrNull(entity)?.value || !context.isInView(entity)) continue;
       broken.push(entity);
     }
     const worldPositions = context.getEntityWorldPositions(broken);
@@ -117,6 +119,8 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
 
   // Re-post when the asset catalog changes — a previously-broken src may now resolve
   // (file restored), or a valid one may break (file removed), without a CRDT change.
+  const offStage = context.onStageChange(() => post());
+
   const offAssets = assets.onChange(() => post());
 
   // The agent (re)posts `editor-ready` once its bus listener is up (and after an
@@ -138,6 +142,7 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
     channel.onmessage = null;
     off();
     offAssets();
+    offStage();
     channel.close();
   };
 }

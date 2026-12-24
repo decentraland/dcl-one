@@ -5,7 +5,7 @@ import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import type { EngineWindow } from './console';
 import { consoleCommand } from './console';
 import type { BevySceneContext } from './BevySceneContext';
-import { isStaged, PARKED } from '../../sdk/stage';
+import { isStaged, lowerStage, PARKED } from '../../sdk/stage';
 import type { EngineSceneState, EngineTransform } from './engine-scene-state';
 import {
   SCENE_LIGHTING_COMPONENTS,
@@ -678,7 +678,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     return isStaged(entity) ? entity !== stageRoot : stageRoot !== null;
   };
   const placeInView = (entity: Entity, transform: EngineTransform): EngineTransform =>
-    isOutOfView(entity, transform) ? { ...transform, parent: PARKED } : transform;
+    isOutOfView(entity, transform)
+      ? { ...transform, parent: PARKED }
+      : lowerStage(entity, transform);
   const ensureParkingSpot = async () => {
     if (hasParkingSpot) return;
     hasParkingSpot = true;
