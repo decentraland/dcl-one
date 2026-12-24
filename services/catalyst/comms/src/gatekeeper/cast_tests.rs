@@ -4768,6 +4768,22 @@ async fn unread_leases_refuse_the_removal_of_an_admin_who_presents() {
     lease_server.abort();
 }
 
+/// The key a removed admin generated is checked again, and stays while the
+/// leases that may keep it cannot be read.
+#[tokio::test]
+async fn unread_leases_keep_the_key_of_a_removed_admin() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let holder = random_key();
+    let ([h, unread], lease_server) = lease_replicas(&pool, &scene, &room, &holder).await;
+    scene_admin(&h, KEY, "POST", &signed, &holder).await;
+    let key = stream_link(&h, &holder, &signed).await;
+    scene_admin(&unread, KEY, "DELETE", &signed, &holder).await;
+    assert!(key_is_active(&pool, &key).await);
+    assert_eq!(streamer_token(&h, &key).await.0, StatusCode::OK);
+    lease_server.abort();
+}
+
 /// LiveKit answers a delete only when the ingress worker stopped the push,
 /// which can take five seconds. The request that revokes does not wait for
 /// it: the cleanup runs in a task of its own. The publishers leave and the

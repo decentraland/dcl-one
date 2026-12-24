@@ -262,7 +262,7 @@ async fn key_ends(
                 None => None,
             }
             .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
-            scene::scene_manager_decision(state, &scene, &minter).await
+            scene::strict_scene_manager_decision(state, &scene, &minter).await
         }
     };
     match decision {
