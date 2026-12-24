@@ -244,6 +244,115 @@ async fn batches_report_what_is_missing_and_the_last_one_publishes() {
     }
 }
 
+/// The whole publish in one request, with no content file attached.
+fn whole(signer: &Wallet) -> Batch<'_> {
+    Batch {
+        partial_field: false,
+        ..Batch::of(signer, true, &[])
+    }
+}
+
+#[tokio::test]
+async fn stored_files_are_checked_in_batches() {
+    let Some(f) = fixture().await else { return };
+    let (world, owner) = owned(&f).await;
+    let [whole_scene, partial_scene] = [upload(&world, 100), upload(&world, 100)];
+    for (hash, bytes) in whole_scene.files.iter().chain(&partial_scene.files) {
+        f.storage.store(hash, bytes.clone().into()).await.unwrap();
+    }
+    let authority = sqlx::postgres::PgPoolOptions::new()
+        .connect_with((*f.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    f.storage.denylist().bind_authority(authority.clone());
+    let reads = || f.storage.denylist().authority_statement_count();
+
+    let before = reads();
+    expect_batch(&f.app, &whole_scene, whole(&owner), 200).await;
+    assert_eq!(reads() - before, 4, "one read for 32 files");
+
+    // A partial batch reads on the session that holds its entity's lock.
+    authority.close().await;
+    let before = reads();
+    expect_batch(&f.app, &partial_scene, Batch::of(&owner, true, &[]), 200).await;
+    assert_eq!(reads() - before, 4, "one read for 32 files");
+}
+
+#[tokio::test]
+async fn a_publish_names_every_file_that_is_not_stored() {
+    let Some(f) = fixture().await else { return };
+    let (world, owner) = owned(&f).await;
+    let u = upload(&world, 70);
+    let absent = [3, 40, 69];
+    for (i, (hash, bytes)) in u.files.iter().enumerate() {
+        if !absent.contains(&i) {
+            f.storage.store(hash, bytes.clone().into()).await.unwrap();
+        }
+    }
+    let withheld = 41;
+    f.storage
+        .denylist()
+        .set_remote("list", [u.files[withheld].0.clone()]);
+
+    let body = expect_batch(&f.app, &u, whole(&owner), 400).await;
+    let expected: Vec<String> = [3, 40, withheld, 69]
+        .iter()
+        .map(|&i| {
+            format!(
+                "The file {} (f{i}.bin) is neither present in the storage or in the provided entity",
+                u.files[i].0
+            )
+        })
+        .collect();
+    assert_eq!(
+        body["message"],
+        format!("Deployment failed: {}", expected.join(", "))
+    );
+    let body = expect_batch(&f.app, &u, Batch::of(&owner, true, &[]), 202).await;
+    assert_eq!(
+        body,
+        json!({ "missing": hashes(&u, &[3, 40, withheld, 69]) })
+    );
+}
+
+#[tokio::test]
+async fn a_publish_whose_stored_files_cannot_be_checked_is_retried_later() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let (world, owner) = owned(&f).await;
+    let u = upload(&world, 1);
+    f.storage
+        .store(&u.files[0].0, u.files[0].1.clone().into())
+        .await
+        .unwrap();
+    f.storage.denylist().bind_authority(f.pool.clone());
+    sqlx::query("ALTER TABLE content.denylist RENAME TO denylist_away")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for batch in [whole(&owner), Batch::of(&owner, true, &[])] {
+        let partial = batch.partial_field;
+        let (status, headers, body) = send(&f.app, &u, batch).await;
+        assert_eq!(status, 503, "partial: {partial}: {body}");
+        assert_eq!(retry_after(&headers), 5, "partial: {partial}");
+        assert_eq!(body["error"], "Service Unavailable", "{body}");
+    }
+    sqlx::query("ALTER TABLE content.denylist_away RENAME TO denylist")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    expect_batch(&f.app, &u, whole(&owner), 200).await;
+}
+
 #[tokio::test]
 async fn a_first_batch_with_every_file_publishes_at_once() {
     let Some(f) = fixture().await else { return };

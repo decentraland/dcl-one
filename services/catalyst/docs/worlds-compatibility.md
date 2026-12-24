@@ -389,6 +389,11 @@ A difference not listed here is a gap, not a decision.
   the storage allowance could not be determined right now`. Upstream answers 500 for these (400
   `Could not determine owner for world <name>` while sizing). A deploy 500
   is `{"error": "Internal Server Error"}`.
+- **A store that cannot answer is not a missing file.** A publish, or a
+  partial upload's first batch, that cannot read the stored files or their
+  moderation answers 503 with `Retry-After: 5`. The 400 that names missing
+  files, and the 202's `missing` list, name only files the store answered
+  for.
 - **Publish auth chains.** A contract-wallet (EIP-1654) chain is verified
   over `ETH_RPC_URL` when it is set, and answers 503 `The auth chain could
   not be verified right now: …` when the RPC cannot answer; upstream
