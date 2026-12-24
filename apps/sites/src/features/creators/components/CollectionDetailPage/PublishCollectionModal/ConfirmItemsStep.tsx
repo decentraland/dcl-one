@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@dcl/one-ui'
 import { ChevronLeftIcon, ChevronRightIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -67,6 +67,15 @@ export function ConfirmItemsStep({
     onBusyChange(isBusy)
   }, [isBusy, onBusyChange])
 
+  // The dialog gives the focus back to the deleted row's button, which goes away with the row once the list refetches.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const deletedId = useRef<string | null>(null)
+  useEffect(() => {
+    if (deletedId.current === null || deleting || items.some(item => item.id === deletedId.current)) return
+    deletedId.current = null
+    if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [items, deleting])
+
   function stopEditing() {
     updateItem.reset()
     setEditingId(null)
@@ -91,14 +100,19 @@ export function ConfirmItemsStep({
   function confirmDelete() {
     if (!deleting) return
     deleteItem.mutate(deleting, {
-      onSuccess: () => setDeleting(null),
+      onSuccess: item => {
+        deletedId.current = item.id
+        setDeleting(null)
+      },
       onError: () => showToast(t('collection_detail_page.delete_item.error'), { type: 'error' })
     })
   }
 
   return (
     <div className={publishModal.step} data-testid="publish-items-step">
-      <h3 className={publishModal.heading}>{t('publish_collection_modal.items_step.title')}</h3>
+      <h3 className={publishModal.heading} ref={heading} tabIndex={-1}>
+        {t('publish_collection_modal.items_step.title')}
+      </h3>
       <div>
         <p className={publishModal.lead}>{t('publish_collection_modal.items_step.subtitle')}</p>
         <p className={publishModal.text}>{t('publish_collection_modal.items_step.description')}</p>
