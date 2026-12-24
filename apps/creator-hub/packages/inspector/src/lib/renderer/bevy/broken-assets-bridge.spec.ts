@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as components from '@dcl/ecs/dist/components';
 
 import { createStageContainer } from '../../sdk/stage';
@@ -124,6 +124,37 @@ describe('createBrokenAssetsBridge', () => {
     expect(marked()).toEqual([gate]);
     ctx.setStage(null);
     expect(marked()).toEqual([house]);
+  });
+
+  it('should look for them once for changes that come together', async () => {
+    const GltfContainer = components.GltfContainer(ctx.engine);
+    const search = vi.spyOn(ctx.engine, 'getEntitiesWith');
+    posted.length = 0;
+    for (let i = 0; i < 50; i++) {
+      const entity = ctx.engine.addEntity();
+      ctx.Transform.create(entity, { position: { x: i, y: 0, z: 0 } });
+      GltfContainer.create(entity, { src: 'assets/missing.glb' });
+    }
+    await ctx.engine.update(1);
+
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(posted).toHaveLength(1);
+    expect(lastBrokenPost()).toHaveLength(50);
+  });
+
+  it('should show a change before any timer can run, as a Play or a tab switch would', async () => {
+    const marked = new Promise(resolve => {
+      ctx.onChange(() => setTimeout(() => resolve(lastBrokenPost()), 0));
+    });
+    await addModel('assets/missing.glb', { x: 4, y: 0, z: 6 });
+    expect(await marked).toHaveLength(1);
+  });
+
+  it('should post nothing once disconnected, not even for a change just before', async () => {
+    ctx.onChange(() => disconnect());
+    posted.length = 0;
+    await addModel('assets/missing.glb', { x: 4, y: 0, z: 6 });
+    expect(posted).toEqual([]);
   });
 
   it('should re-post (force) on editor-ready', async () => {

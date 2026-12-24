@@ -980,8 +980,7 @@ describe('createForwardEditBridge', () => {
       ctx.Name.create(entity, { value: 'Trigger Area' });
       ctx.editorComponents.Placeholder.create(entity, { src: 'assets/placeholder.glb' });
       await ctx.engine.update(1);
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(r => setTimeout(r, 0));
       sent.length = 0;
 
       ctx.editorComponents.Placeholder.deleteFrom(entity);

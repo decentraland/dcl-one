@@ -7,6 +7,7 @@ import type {
   BusEnvelope,
   PageToScene,
 } from '@dcl/inspector-bevy-protocol';
+import { createBatch } from '../../utils/batch';
 import type { BevySceneContext } from './BevySceneContext';
 
 /**
@@ -99,13 +100,15 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
   // Re-derive on any GltfContainer change (added/edited/removed src), any Transform
   // change (a broken entity or its parent moved → marker follows), and Hide toggles
   // (a hidden broken entity drops its marker). The value-dedupe in post() drops the
-  // changes that don't affect the broken set.
+  // changes that don't affect the broken set. Changes that come together are looked at
+  // once: looking takes a walk over every model.
+  const changes = createBatch(post);
   const gltfId = gltf?.componentId;
   const transformId = context.Transform.componentId;
   const off = context.onChange((_entity, _op, component) => {
     if (!component) {
       // An entity delete carries no component but can remove a broken entity.
-      post();
+      changes.ask();
       return;
     }
     if (
@@ -113,7 +116,7 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
       component.componentId === transformId ||
       component.componentId === Hide.componentId
     ) {
-      post();
+      changes.ask();
     }
   });
 
@@ -139,6 +142,7 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
   post();
 
   return () => {
+    changes.dispose();
     channel.onmessage = null;
     off();
     offAssets();
