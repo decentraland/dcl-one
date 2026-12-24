@@ -30,7 +30,8 @@
 //! item issue past its supply) is a 404 that asks nothing further. A document
 //! over `STORED_CAP` or past the day's `STORED_KIB_PER_DAY` is served, not
 //! stored, and at most `REMOTE_IN_FLIGHT` requests of a process ask the remote
-//! legs at once; past `REMOTE_WAIT` one answers its stored copy, or 503.
+//! legs at once. One that gets no slot within `SLOT_WAIT`, or no answer within
+//! `ANSWER_WITHIN`, answers its stored copy, or 503.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
@@ -58,6 +59,7 @@ use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::time::{Instant, timeout_at};
 
 use crate::api::Shared;
 use crate::api::map::meta;
@@ -88,7 +90,6 @@ const BODY_CAP: usize = 2_000_000;
 const RPC_TIMEOUT: Duration = Duration::from_secs(6);
 const IPFS_TIMEOUT: Duration = Duration::from_secs(6);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-const FALLBACK_TIMEOUT: Duration = Duration::from_secs(60);
 const EXPIRY_BATCH: i64 = 1000;
 const EXPIRY_MAX_BATCHES: usize = 50;
 /// Collections v2 token ids carry the item id above the low 216 bits.
@@ -99,11 +100,11 @@ const STORED_CAP: usize = 256 * 1024;
 const STORED_KIB_PER_DAY: u32 = 64 * 1024;
 const REMOTE_IN_FLIGHT: usize = 32;
 /// Under the 30 s the Explorer waits; it does not ask again after a 503.
-const REMOTE_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(3)
-} else {
-    Duration::from_secs(20)
-};
+const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 25 });
+/// Shorter, so that a slot taken last still has time to answer.
+const SLOT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
+/// What slow remote legs leave of `ANSWER_WITHIN` for the fallback.
+const FALLBACK_SHARE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 static STORED: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
     FleetLimiter::new(
@@ -771,7 +772,7 @@ async fn fallback(state: &Shared, req: &NftRequest) -> FallbackOutcome {
     let resp = match state
         .http
         .get(target)
-        .timeout(FALLBACK_TIMEOUT)
+        .timeout(ANSWER_WITHIN)
         .header(header::ACCEPT, "application/json")
         .send()
         .await
@@ -824,9 +825,58 @@ fn busy() -> Response {
     resp
 }
 
-/// The cache, one resolution per key at a time, the fallback, and the
-/// stale copy when both fail. `now` is the request clock.
+enum Outside {
+    Found(String, Source),
+    NotFound(Bytes),
+    /// The answer when the cache holds no copy.
+    Failed(Response),
+}
+
+/// The remote legs, unless this node's own data could not be read, then the
+/// fallback, in one of the process's slots.
+async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: Instant) -> Outside {
+    let wait = (entered + SLOT_WAIT).saturating_duration_since(Instant::now());
+    let Some(_slot) = slots(&[&state.opensea.remote], wait).await else {
+        return Outside::Failed(busy());
+    };
+    if !own_failed {
+        let legs = remote(state, req);
+        let found = if state.settings.opensea.fallback.is_some() {
+            timeout_at(entered + ANSWER_WITHIN - FALLBACK_SHARE, legs)
+                .await
+                .unwrap_or(None)
+        } else {
+            legs.await
+        };
+        if let Some(r) = found {
+            return Outside::Found(r.document, r.source);
+        }
+    }
+    match fallback(state, req).await {
+        FallbackOutcome::Found(document) => Outside::Found(document, Source::Fallback),
+        FallbackOutcome::NotFound(body) if serde_json::from_slice::<Value>(&body).is_ok() => {
+            Outside::NotFound(body)
+        }
+        FallbackOutcome::NotFound(_) => Outside::NotFound(Bytes::from(
+            json!({ "errors": ["NFT not found"] }).to_string(),
+        )),
+        FallbackOutcome::Failed(status) => {
+            Outside::Failed(errors(status, "the OpenSea fallback failed"))
+        }
+        FallbackOutcome::Disabled if own_failed => {
+            Outside::Failed(errors(StatusCode::INTERNAL_SERVER_ERROR, "resolver error"))
+        }
+        FallbackOutcome::Disabled => {
+            Outside::Failed(errors(StatusCode::NOT_FOUND, "NFT not found"))
+        }
+    }
+}
+
+/// The cache, this node's own data, then what is outside it, one request per
+/// key at a time; the stale copy when that fails or takes past
+/// `ANSWER_WITHIN`. `now` is the request clock.
 pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Response {
+    let entered = Instant::now();
     let fresh_after = now - chrono::Duration::from_std(FRESH_FOR).unwrap_or(chrono::Duration::MAX);
     let cached = match read_cache(&state.pool, req).await {
         Ok(c) => c,
@@ -844,74 +894,60 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
     if let Some(body) = state.opensea.misses.get_fresh(&key) {
         return json_response(StatusCode::NOT_FOUND, body);
     }
-    let lock = state.opensea.locks.claim(&key);
-    async {
-        let _guard = lock.lock().await;
-        if let Ok(Some(c)) = read_cache(&state.pool, req).await
-            && c.resolved_at >= fresh_after
-        {
-            return json_response(StatusCode::OK, c.document);
-        }
-        let (_slot, resolved) = match local(state, req).await {
-            Ok(Local::Found(found)) => (None, Ok(Some(resolved(req, *found, Source::Local)))),
-            Ok(Local::Absent) => return errors(StatusCode::NOT_FOUND, "NFT not found"),
-            own => {
-                let slot = slots(&[&state.opensea.remote], REMOTE_WAIT).await;
-                if slot.is_none() {
-                    return cached.map_or_else(busy, |c| json_response(StatusCode::OK, c.document));
-                }
-                let resolved = match own {
-                    Err(e) => Err(e),
-                    Ok(_) => Ok(remote(state, req).await),
-                };
-                (slot, resolved)
-            }
-        };
-        if let Ok(Some(r)) = &resolved {
-            if !r.cacheable {
+    let stored_or = |otherwise: Response| match &cached {
+        Some(c) => json_response(StatusCode::OK, c.document.clone()),
+        None => otherwise,
+    };
+    let own_failed = match local(state, req).await {
+        Ok(Local::Found(found)) => {
+            let own = resolved(req, *found, Source::Local);
+            if !own.cacheable {
                 // A stored answer, even stale, was built from every fact.
-                let doc = cached.as_ref().map_or(&r.document, |c| &c.document);
                 return (
                     [(header::CACHE_CONTROL, "no-store")],
-                    json_response(StatusCode::OK, doc.clone()),
+                    stored_or(json_response(StatusCode::OK, own.document)),
                 )
                     .into_response();
             }
-            store(state, req, &r.document, r.source).await;
-            return json_response(StatusCode::OK, r.document.clone());
+            store(state, req, &own.document, own.source).await;
+            return json_response(StatusCode::OK, own.document);
         }
-        if let Err(e) = &resolved {
+        Ok(Local::Absent) => return errors(StatusCode::NOT_FOUND, "NFT not found"),
+        Ok(Local::Unknown) => false,
+        Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), key = %key, "the OpenSea resolver failed");
-            if let Some(c) = &cached {
-                return json_response(StatusCode::OK, c.document.clone());
+            if cached.is_some() {
+                return stored_or(busy());
             }
+            true
         }
-        match fallback(state, req).await {
-            FallbackOutcome::Found(doc) => {
-                store(state, req, &doc, Source::Fallback).await;
-                json_response(StatusCode::OK, doc)
-            }
-            FallbackOutcome::NotFound(body) => {
-                let body = if serde_json::from_slice::<Value>(&body).is_ok() {
-                    body
-                } else {
-                    Bytes::from(json!({ "errors": ["NFT not found"] }).to_string())
-                };
-                state.opensea.misses.insert(key.clone(), body.clone());
-                json_response(StatusCode::NOT_FOUND, body)
-            }
-            FallbackOutcome::Failed(status) => match &cached {
-                Some(c) => json_response(StatusCode::OK, c.document.clone()),
-                None => errors(status, "the OpenSea fallback failed"),
-            },
-            FallbackOutcome::Disabled => match (&resolved, &cached) {
-                (_, Some(c)) => json_response(StatusCode::OK, c.document.clone()),
-                (Err(_), None) => errors(StatusCode::INTERNAL_SERVER_ERROR, "resolver error"),
-                (Ok(_), None) => errors(StatusCode::NOT_FOUND, "NFT not found"),
-            },
-        }
+    };
+    let deadline = entered + ANSWER_WITHIN;
+    let lock = state.opensea.locks.claim(&key);
+    let Ok(_guard) = timeout_at(deadline, lock.lock()).await else {
+        return stored_or(busy());
+    };
+    // The request that held the key may have answered this one.
+    if let Ok(Some(c)) = read_cache(&state.pool, req).await
+        && c.resolved_at >= fresh_after
+    {
+        return json_response(StatusCode::OK, c.document);
     }
-    .await
+    if let Some(body) = state.opensea.misses.get_fresh(&key) {
+        return json_response(StatusCode::NOT_FOUND, body);
+    }
+    match timeout_at(deadline, outside(state, req, own_failed, entered)).await {
+        Ok(Outside::Found(document, source)) => {
+            store(state, req, &document, source).await;
+            json_response(StatusCode::OK, document)
+        }
+        Ok(Outside::NotFound(body)) => {
+            state.opensea.misses.insert(key.clone(), body.clone());
+            json_response(StatusCode::NOT_FOUND, body)
+        }
+        Ok(Outside::Failed(otherwise)) => stored_or(otherwise),
+        Err(_) => stored_or(busy()),
+    }
 }
 
 async fn get_nft(

@@ -36,6 +36,8 @@ struct Stub {
     metadata: Mutex<HashMap<String, Value>>,
     /// fallback answer per token id
     fallback: Mutex<HashMap<String, (u16, Value)>>,
+    /// Holds the fallback's answer for any other id until it is closed.
+    fallback_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 impl Stub {
@@ -116,7 +118,12 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
     }
     if let Some(rest) = path.strip_prefix("/fallback/api/v2/chain/") {
         let id = rest.rsplit('/').next().unwrap_or_default().to_string();
-        return match stub.fallback.lock().get(&id).cloned() {
+        let known = stub.fallback.lock().get(&id).cloned();
+        let gate = stub.fallback_gate.lock().clone();
+        if let (None, Some(gate)) = (&known, gate) {
+            let _ = gate.acquire().await;
+        }
+        return match known {
             Some((status, v)) => {
                 (StatusCode::from_u16(status).unwrap(), axum::Json(v)).into_response()
             }
@@ -1407,6 +1414,86 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
     assert_eq!(statuses[32], StatusCode::SERVICE_UNAVAILABLE);
 
     db.teardown().await;
+}
+
+/// With nothing answering outside, a request ends by its deadline, also one
+/// that waits for another of the same token: with the stored copy, or 503.
+/// Slow remote legs leave the fallback the time to answer.
+#[tokio::test]
+async fn opensea_answers_within_its_deadline() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    *stub.fallback_gate.lock() = Some(gate.clone());
+    stub.fallback
+        .lock()
+        .insert("3".into(), (200, json!({"nft": {"name": "3"}})));
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         VALUES ('ethereum', $1, '2', '{\"nft\":{\"name\":\"2\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let answered = tokio::time::timeout(Duration::from_secs(11), call(&app, &path, &[])).await;
+        answered.ok().map(|(status, _, body)| {
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            (status.as_u16(), body["nft"]["name"].clone())
+        })
+    };
+    let answers = tokio::join!(ask("1"), ask("1"), ask("2"), ask("3"));
+    gate.close();
+    db.teardown().await;
+    assert_eq!(
+        answers,
+        (
+            Some((503, Value::Null)),
+            Some((503, Value::Null)),
+            Some((200, json!("2"))),
+            Some((200, json!("3"))),
+        )
+    );
+}
+
+/// A token nobody has is asked for once: a request that waited for the first
+/// one takes its answer.
+#[tokio::test]
+async fn opensea_asks_once_for_a_token_nobody_has() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/6");
+    let release = async {
+        while stub.hits("/rpc") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The other request reaches the key meanwhile.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        gate.close();
+    };
+    let (first, second, ()) = tokio::join!(call(&app, &path, &[]), call(&app, &path, &[]), release);
+    db.teardown().await;
+    assert_eq!(
+        (first.0, second.0, stub.hits_prefixed("/fallback/")),
+        (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, 1)
+    );
 }
 
 /// A legacy grid must not seed the 30-day cache with a temporary empty name.
