@@ -626,6 +626,19 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
             json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
         ),
         ("/v1/rankings/emotes/week?category=stunt", json!([])),
+        // An empty filter is no filter.
+        (
+            "/v1/rankings/emotes/week?category=&rarity=",
+            json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
+        ),
+        (
+            "/v1/rankings/wearables/week?category=&first=1",
+            json!([{"id":format!("{CARL}-1"),"sales":2,"volume":"100"}]),
+        ),
+        (
+            "/v1/rankings/emotes/week?rarity=",
+            json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
+        ),
     ] {
         let (code, resp) = get_json(&app, url).await;
         assert_eq!(code, StatusCode::OK, "{url} {resp}");
