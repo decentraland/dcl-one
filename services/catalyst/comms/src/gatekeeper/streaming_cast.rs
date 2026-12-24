@@ -1874,7 +1874,7 @@ pub(crate) async fn evict_revoked_publishers(
 /// The `participant_joined` webhook for Cast publishers: a revoked key's
 /// publisher is removed (`refuse_revoked_publisher`); a streamer of the live
 /// credential is (again) a presenter, which a full reconnect's leave of the
-/// old session may have removed. Only a failed guard is an error.
+/// old session may have removed. That write waits for the room's metadata.
 pub async fn on_publisher_joined(
     state: &CommsState,
     room: &str,
@@ -1882,12 +1882,16 @@ pub async fn on_publisher_joined(
     watcher: Option<&Address>,
     proof: &WebhookSession,
     attempt: Uuid,
+    metadata_written: bool,
 ) -> Result<(), ApiError> {
     if refuse_on_join(state, room, identity, watcher).await? || !identity.starts_with("stream:") {
         return Ok(());
     }
     if !state.livekit.configured {
         return Ok(());
+    }
+    if !metadata_written {
+        return Err(ApiError::http(503, "Room metadata is not written yet"));
     }
     // The guard let it in, so the room has an active credential.
     let Some(access) = access_by_room(&state.pool, room).await? else {

@@ -3705,6 +3705,17 @@ async fn participant_joins(
     // Provider SIDs are unique across participants, not just this helper's sequence.
     let sid = format!("{sid}_{}", identity.rsplit(':').next().unwrap());
     h.livekit.join_session(room, identity, 100, &sid);
+    join_webhook(h, room, identity, attributes, &sid).await
+}
+
+/// Delivers the webhook of that join, again when it was delivered before.
+async fn join_webhook(
+    h: &Harness,
+    room: &str,
+    identity: &str,
+    attributes: Value,
+    sid: &str,
+) -> (StatusCode, bool) {
     let mut event_hash = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&(room, &sid, identity), &mut event_hash);
     let event_id = format!("EV_{:016x}", std::hash::Hasher::finish(&event_hash));
@@ -5757,6 +5768,65 @@ async fn a_players_join_is_not_refused_without_a_ban_to_read() {
     assert_eq!(pending, 1);
 }
 
+/// A join is checked also when the room's metadata cannot be written, and each
+/// of the two that failed is retried: nobody is removed twice, and a streamer
+/// becomes a presenter only after the metadata.
+#[tokio::test]
+async fn a_join_is_checked_while_the_rooms_metadata_cannot_be_written() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let key = room.ban_key().unwrap();
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    let room = &scene.room;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let [banned, retried, guest] = std::array::from_fn(|_| address_of(&random_key()));
+    for player in [&banned, &retried] {
+        let player = Address::parse(player).unwrap();
+        h.state
+            .moderation
+            .scene_ban(key.as_str(), &player, &wallet(), &[], "Scene", None)
+            .await
+            .unwrap();
+    }
+    let streamer = format!("stream:{}:{}", scene.place_id, Uuid::new_v4());
+    let streams = async || {
+        let presenters = crate::gatekeeper::room_metadata::list(&pool, room, "RM_cast").await;
+        presenters.unwrap().contains(&streamer)
+    };
+    let (failed, done) = (StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK);
+
+    h.livekit.fail_metadata.store(true, Ordering::SeqCst);
+    for (identity, stays) in [(&banned, false), (&guest, true), (&streamer, true)] {
+        let joined = participant_joins(&h, room, identity, json!({}), "PA_a").await;
+        assert_eq!(joined, (failed, stays), "{identity}");
+    }
+    h.livekit.fail_participants.store(true, Ordering::SeqCst);
+    let joined = participant_joins(&h, room, &retried, json!({}), "PA_a").await;
+    assert_eq!(joined, (failed, true));
+    assert!(!streams().await);
+
+    h.livekit.fail_metadata.store(false, Ordering::SeqCst);
+    h.livekit.fail_participants.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE NOT completed AND session->>'room'=$1")
+        .bind(room)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (identity, stays) in [
+        (&banned, false),
+        (&retried, false),
+        (&guest, true),
+        (&streamer, true),
+    ] {
+        let sid = format!("PA_a_{}", identity.rsplit(':').next().unwrap());
+        let again = join_webhook(&h, room, identity, json!({}), &sid).await;
+        assert_eq!(again, (done, stays), "{identity}");
+    }
+    assert!(streams().await);
+    assert_eq!(*h.livekit.removed.lock(), [banned, retried]);
+}
+
 /// The join guard removes whoever has no seat in that exact room, as after a
 /// kick; a seated member stays, and so does a kicked one who joined the chat
 /// again.
@@ -7362,8 +7432,10 @@ async fn a_paused_publisher_join_cannot_restore_authority_after_cleanup_complete
     let target = room.clone();
     let publisher = identity.clone();
     let joined = tokio::spawn(async move {
-        streaming::cast::on_publisher_joined(&state, &target, &publisher, None, &proof, attempt)
-            .await
+        streaming::cast::on_publisher_joined(
+            &state, &target, &publisher, None, &proof, attempt, true,
+        )
+        .await
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(2),

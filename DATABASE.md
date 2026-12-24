@@ -15429,7 +15429,8 @@ Invariants:
   scene bans and the deny list as they are when it is processed, as
   `/get-scene-adapter` does, and removes a banned wallet. A late, repeated or
   superseded join reads the same current facts, so a lifted ban removes nobody.
-  A failed read keeps the effect pending. A room whose scene was replaced has no
+  A failed read keeps the effect pending. The check also runs when the room's
+  metadata could not be written, and only the effect that failed is retried. A room whose scene was replaced has no
   scene ban key, so the platform's bans apply. World rooms are covered by the
   access sweep (`revocation::sweep`).
 
