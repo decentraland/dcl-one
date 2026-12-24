@@ -75,6 +75,8 @@ class Scene {
   private readonly reports: (PlayedClip | undefined)[]
   time = 0
   heard: Heard[] = []
+  // whether the engine reports the avatar hidden on the ticks to come (AvatarMovementInfo.hidden)
+  hidden = false
 
   constructor(lag = 0) {
     this.reports = Array.from({ length: lag }, () => undefined)
@@ -95,7 +97,7 @@ class Scene {
       time: this.time - dt, pose, locomotion: tick.locomotion, fall, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
       glideProp: m.glideProp,
-    })
+    }, this.hidden)
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, clip: src,
       start,
@@ -382,6 +384,32 @@ test('a landing sounds after a drop of more than half a metre, not after a small
   }
   assert.deepEqual(landings(0.45), [])
   assert.equal(landings(0.55).length, 1)
+})
+
+// What a sound is, apart from which of its files plays.
+const soundKind = (sound: string) => STEP.test(sound) ? 'step' : /_land\d\d\.wav$/.test(sound) ? 'landing' : sound
+
+test('while the avatar is hidden a tick plays no sound; once it shows, the sounds go on as if it never hid', () => {
+  // a walk, a fall from 0.8 m onto the ground, and a walk on, hidden from tick 40 into the fall: steps while hidden, and
+  // the landing from the whole drop once shown
+  const run = (hidden: (tick: number) => boolean) => {
+    const scene = new Scene()
+    const walk = { gait: 'walk' as const, horizontalSpeed: 1.5 }
+    for (let i = 0; i < 200; i++) {
+      scene.hidden = hidden(i)
+      if (i >= 100 && i < 120) scene.tick(model({ ...walk, grounded: false, verticalSpeed: -3 }), 0.8 * (1 - (i - 100) / 20))
+      else scene.tick(model(walk), 0)
+    }
+    return scene.heard.map((h) => h.sounds.map(soundKind))
+  }
+  const inWindow = (i: number) => i >= 40 && i < 110
+  const shown = run(() => false)
+  const hidden = run(inWindow)
+  const window = shown.filter((_, i) => inWindow(i)).flat()
+  assert.ok(window.includes('step'), `steps while hidden: ${window}`)
+  const after = shown.slice(110).flat()
+  assert.ok(after.includes('landing') && after.includes('step'), `a landing and steps after: ${after}`)
+  hidden.forEach((sounds, i) => assert.deepEqual(sounds, inWindow(i) ? [] : shown[i], `tick ${i}`))
 })
 
 test('every sound the scene lists is a file of the scene', () => {

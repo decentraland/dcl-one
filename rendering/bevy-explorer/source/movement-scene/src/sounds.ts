@@ -94,8 +94,9 @@ export class AvatarSounds {
 
   constructor(private readonly random: () => number = () => Math.random()) {}
 
-  // The clips to play on this tick.
-  update(t: SoundTick): string[] {
+  // The clips to play on this tick: none while the avatar is `hidden` (AvatarMovementInfo.hidden). The sounds follow the
+  // avatar all the same, so once it shows again they go on as if it had never hidden, with no step or landing held over.
+  update(t: SoundTick, hidden = false): string[] {
     if (t.jumpingOrFalling) this.topHeight = Math.max(this.topHeight, t.height);
     const landed = this.wasJumpingOrFalling && !t.jumpingOrFalling;
     this.wasJumpingOrFalling = t.jumpingOrFalling;
@@ -109,7 +110,7 @@ export class AvatarSounds {
     if (marks === undefined && !sliding) this.trackedSrc = undefined;
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
-    return [
+    const clips = [
       ...(marks !== undefined ? this.footstep(t, marks) : []),
       ...(sliding ? this.slide(t) : []),
       ...(t.newJump && !airJump ? [this.pick(JUMP_SOUNDS)] : []),
@@ -117,6 +118,7 @@ export class AvatarSounds {
       ...(landed && drop > LAND_DROP ? [this.pick(LAND_SOUNDS)] : []),
       ...this.glider(t),
     ];
+    return hidden ? [] : clips;
   }
 
   // The glider's sounds: one as it starts opening and one as it starts closing, once per opening. The closing sound
