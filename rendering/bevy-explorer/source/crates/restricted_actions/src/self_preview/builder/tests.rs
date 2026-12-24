@@ -620,7 +620,15 @@ fn a_recovery_that_fails_on_a_transient_error_is_tried_again_before_the_collecti
         assert_eq!(kept.base_url, granted());
         assert_eq!(kept.recover_retry.map(|(_, t)| t), Some(tries));
         assert!(state(&mut transient).tasks.is_empty(), "the next try waits");
-        state(&mut transient).collections[0].recover_retry = Some((0.0, tries));
+        state(&mut transient).collections[0].denied = true;
+        transient.update();
+        assert!(
+            state(&mut transient).probes.is_empty(),
+            "a refused read waits for the retry"
+        );
+        assert!(state(&mut transient).collections[0].denied);
+        state(&mut transient).collections[0].denied = false;
+        state(&mut transient).collections[0].recover_retry = Some((Instant::now(), tries));
         transient.update();
         assert!(
             matches!(state(&mut transient).tasks.as_slice(), [t] if matches!(t.purpose, Purpose::Recover)),

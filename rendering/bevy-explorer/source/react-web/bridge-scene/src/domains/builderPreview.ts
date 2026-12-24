@@ -207,9 +207,11 @@ const watches = new Map<string, Watch>()
 // data URLs by item id and thumbnail hash, so an edited thumbnail is read again
 const thumbnails = new Map<string, string | null>()
 const fetchingThumbnails = new Map<string, Promise<void>>()
-// failed reads by key: a picture is asked for again on later lists until it has failed this often
+// failed reads by key: a picture is read again a while later until it has failed this often
 const thumbnailFailures = new Map<string, number>()
+const retryingThumbnails = new Set<string>()
 const THUMBNAIL_TRIES = 3
+const THUMBNAIL_RETRY_MS = 10_000
 const primed = new Set<string>()
 
 // whether the session named builder collections, known before the first player signs in
@@ -233,6 +235,7 @@ function reset(): void {
   thumbnails.clear()
   fetchingThumbnails.clear()
   thumbnailFailures.clear()
+  retryingThumbnails.clear()
 }
 
 identity.onChange(() => {
@@ -635,16 +638,31 @@ async function fetchThumbnails(mapped: Kept[]): Promise<void> {
   const read = BevyApi.getPreviewThumbnail
   if (read == null) return
   const started = generation
-  const missing = mapped.filter((m) => m.thumbnailHash != null && !thumbnails.has(thumbnailKey(m)) && !fetchingThumbnails.has(thumbnailKey(m)))
+  const missing = mapped.filter((m) => {
+    const key = thumbnailKey(m)
+    return m.thumbnailHash != null && !thumbnails.has(key) && !fetchingThumbnails.has(key) && !retryingThumbnails.has(key)
+  })
   let next = 0
   const worker = async (): Promise<void> => {
-    while (next < missing.length) {
+    while (next < missing.length && started === generation) {
       const m = missing[next++]
       const key = thumbnailKey(m)
       const failed = (): void => {
+        // another read may have got it meanwhile
+        if (thumbnails.get(key) != null) return
         const failures = (thumbnailFailures.get(key) ?? 0) + 1
         thumbnailFailures.set(key, failures)
-        if (failures >= THUMBNAIL_TRIES) thumbnails.set(key, null)
+        if (failures >= THUMBNAIL_TRIES) {
+          thumbnails.set(key, null)
+          return
+        }
+        retryingThumbnails.add(key)
+        void waitMs(THUMBNAIL_RETRY_MS).then(async () => {
+          if (started !== generation) return
+          retryingThumbnails.delete(key)
+          await fetchThumbnails([m])
+          if (started === generation && thumbnails.get(key) != null) for (const listener of draftsChangedListeners) listener()
+        })
       }
       // the engine answers null when it could not read the picture, so it counts as a failure
       const fetching = read(m.item.id)

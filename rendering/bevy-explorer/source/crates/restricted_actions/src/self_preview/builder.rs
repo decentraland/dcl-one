@@ -8,8 +8,9 @@ use alloy_core::primitives::Address;
 use bevy::{
     asset::{AsyncReadExt, UntypedAssetLoadFailedEvent},
     ecs::system::SystemParam,
+    platform::time::Instant,
     prelude::*,
-    tasks::{IoTaskPool, Task},
+    tasks::{AsyncComputeTaskPool, IoTaskPool, Task},
 };
 use collectibles::{
     emotes::Emote,
@@ -72,7 +73,7 @@ pub struct PreviewCollections {
     pub(super) collections: Vec<Registered>,
     tasks: Vec<GrantTask>,
     probes: Vec<ProbeTask>,
-    /// Draft pictures asked for, decoded one at a time: on the web a decode runs on the main thread.
+    /// Draft pictures asked for, read and decoded one at a time.
     thumbnails: Vec<ThumbnailTask>,
     account: Option<Address>,
     /// The builder's clock minus the local one, in seconds, from the last readable `Date`.
@@ -119,9 +120,9 @@ pub(super) struct Registered {
     /// Bumped by a new registration or an account change; a task of an older one is dropped.
     generation: u64,
     busy: bool,
-    /// A recovery that failed on a transient error: when to try again, on the builder's clock,
-    /// and the tries made.
-    recover_retry: Option<(f64, u8)>,
+    /// A recovery that failed on a transient error: when to try again, on the local monotonic
+    /// clock, and the tries made.
+    recover_retry: Option<(Instant, u8)>,
 }
 
 /// A draft the collectibles hold.
@@ -1118,12 +1119,12 @@ pub(super) fn drive_grants(
                     warn!("self preview: renewing collection {id} failed: {reason:?}");
                 }
                 Purpose::Recover if reason == PreviewFailureReason::Unavailable => {
-                    let now = state.calibrated_now();
                     let entry = &mut state.collections[at];
                     let tries = entry.recover_retry.map_or(0, |(_, tries)| tries) + 1;
                     if tries < RECOVER_TRIES {
                         warn!("self preview: recovering collection {id} failed, trying again");
-                        entry.recover_retry = Some((now + RENEW_RETRY, tries));
+                        let wait = std::time::Duration::from_secs_f64(RENEW_RETRY);
+                        entry.recover_retry = Some((Instant::now() + wait, tries));
                     } else {
                         state.fail(at, reason, &mut drafts, &mut senders);
                     }
@@ -1170,7 +1171,7 @@ pub(super) fn drive_grants(
             continue;
         }
         match entry.recover_retry {
-            Some((at_time, _)) if now >= at_time => {
+            Some((at_time, _)) if Instant::now() >= at_time => {
                 state.spawn(at, Purpose::Recover, &wallet, &drafts.ipfs)
             }
             Some(_) => (),
@@ -1196,7 +1197,8 @@ pub(super) fn drive_grants(
         }
     }
     for entry in &mut state.collections {
-        if !entry.denied || entry.busy {
+        // a waiting recovery answers the refusal; `denied` stays for it
+        if !entry.denied || entry.busy || entry.recover_retry.is_some() {
             continue;
         }
         entry.denied = false;
@@ -1352,7 +1354,10 @@ pub(super) fn answer_thumbnails(
             let mut reader = ipfs.read(&file).await.ok()?;
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).await.ok()?;
-            thumbnail_data_url(&bytes)
+            // on the web an IO task runs on the engine worker
+            AsyncComputeTaskPool::get()
+                .spawn(async move { thumbnail_data_url(&bytes) })
+                .await
         })
     });
     if let Some(url) = task.complete() {
