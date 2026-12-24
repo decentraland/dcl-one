@@ -129,9 +129,8 @@ pub struct RawSettings {
 pub struct Settings {
     pub cache_dir: PathBuf,
     pub cache_ttl_seconds: u64,
-    /// None = unbounded. With a byte budget the cache drops its oldest rows
-    /// to stay under it; every image is re-derivable, so an eviction costs
-    /// one re-render or re-fetch.
+    /// None = unbounded. With a byte budget the cache drops the pictures of
+    /// replaced profiles, then its oldest rows, to stay under it.
     pub cache_max_bytes: Option<u64>,
     pub origin_url: Option<String>,
     /// A worker draws what nothing else has: a miss queues a job and waits.
@@ -317,23 +316,33 @@ impl ProfileImagesState {
         self
     }
 
-    /// Check retention hourly even without a renderer. Continue promptly
-    /// when any category filled its batch.
+    /// Check retention of the jobs hourly and of replaced profiles' pictures
+    /// daily, even without a renderer. Continue promptly when any category
+    /// filled its batch.
     pub fn spawn_jobs(&self, jobs: &crate::jobs::Jobs) {
         self.producer.attach_shutdown(jobs.root_token());
         let pool = self.pool.clone();
+        let replaced = Arc::new(tokio::sync::Mutex::new(cache::ReplacedSweep::default()));
         jobs.register_expiry_with_delay(
             "profile-image-jobs-retention",
             crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
                 .with_jitter(std::time::Duration::from_secs(60))
                 .with_error_backoff(std::time::Duration::from_secs(60)),
             move |ctx| {
-                let pool = pool.clone();
+                let (pool, replaced) = (pool.clone(), replaced.clone());
                 async move {
                     let pace = crate::jobs::RetentionPace::start(&pool);
-                    let (most, batch) = jobs::retention_pass(&pool, RETAIN_ROWS).await?;
-                    if most > 0 {
-                        ctx.progress(format!("at least {most} profile image jobs dropped"));
+                    let (most, mut batch) = jobs::retention_pass(&pool, RETAIN_ROWS).await?;
+                    let (pictures, more) =
+                        (replaced.lock().await.step(&pool, jobs::now(), RETAIN_ROWS)).await?;
+                    if more {
+                        batch = crate::jobs::RetentionBatch::More;
+                    }
+                    if most > 0 || pictures > 0 {
+                        ctx.progress(format!(
+                            "at least {most} profile image jobs and {pictures} replaced profiles' \
+                             pictures dropped"
+                        ));
                     }
                     Ok(pace.after(batch))
                 }

@@ -169,6 +169,12 @@ pub struct RawSettings {
     pub allow_local_preview: bool,
     /// `REALM_NAME`: this node's Genesis City realm name (default `main`).
     pub realm_name: Option<String>,
+    /// `PUBLIC_URL`: the base URL clients reach this node at.
+    pub public_url: Option<String>,
+    /// `GATEWAY_DOMAIN`: the gateway's base domain, when this node knows it.
+    pub gateway_domain: Option<String>,
+    /// `GATEWAY_HOST_ALIASES`: the gateway's extra apex hosts.
+    pub gateway_host_aliases: Option<String>,
 }
 
 const BAN_REMOVAL_JOB: &str = "comms-livekit-ban-removal";
@@ -247,6 +253,9 @@ pub struct Settings {
     pub allow_local_preview: bool,
     /// This node's Genesis City realm name: never read as a world's label.
     pub realm_name: String,
+    /// The hosts a scene's signed realm must stand on, unless `PUBLIC_URL` is
+    /// unset or loopback (`moderation::context::realm_hosts`).
+    pub realm_hosts: Option<moderation::context::RealmHosts>,
 }
 
 /// Masks the moderator and gatekeeper tokens (the LiveKit secret is masked
@@ -453,6 +462,11 @@ impl Settings {
             commit_hash: raw.commit_hash,
             allow_local_preview: raw.allow_local_preview,
             realm_name,
+            realm_hosts: moderation::context::realm_hosts(
+                raw.public_url.as_deref(),
+                raw.gateway_domain.as_deref(),
+                raw.gateway_host_aliases.as_deref(),
+            )?,
         })
     }
 
@@ -487,6 +501,7 @@ impl Settings {
             commit_hash: None,
             allow_local_preview: false,
             realm_name: crate::world_identity::GENESIS_CITY_REALM.to_string(),
+            realm_hosts: None,
         }
     }
 }
@@ -508,6 +523,7 @@ crate::shared::send_sync_once! {
         /// The guarded client: the LAND operators and the lease authorizations
         /// (user-influenced URLs).
         pub http: Outbound,
+        island_removal_http: livekit::RemovalHttp,
         pub settings: Settings,
         pub livekit: LiveKit,
         pub moderation: Moderation,
@@ -615,6 +631,8 @@ impl CommsState {
             island_safety: admission::cluster::safety::SafetyStore::new(pool.clone()),
             pool,
             http,
+            island_removal_http: livekit::RemovalHttp::new()
+                .expect("the removal client is built from fixed settings"),
             settings,
             marketplace,
             name_owners: None,
@@ -934,7 +952,7 @@ impl CommsState {
     /// Every serving replica recovers presence and replays webhooks. Replicas
     /// with LiveKit also repair room metadata. With job leases enabled, only
     /// the lease holder compacts webhook receipts. Otherwise each replica does.
-    /// World room events feed each replica's online view.
+    /// Room events invalidate cached LiveKit occupancy on each replica.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
         use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
         let presence = self.presence.clone();
@@ -1048,6 +1066,16 @@ impl CommsState {
         )
     }
 
+    /// RoomService for island removals, whose outcome decides admission.
+    pub(crate) fn island_removals(&self) -> livekit::RoomServiceClient<'_> {
+        livekit::RoomServiceClient::for_removals(
+            &self.island_removal_http,
+            &self.livekit.api_url,
+            &self.livekit.api_key,
+            &self.livekit.api_secret,
+        )
+    }
+
     pub fn ingress(&self) -> livekit::IngressClient<'_> {
         livekit::IngressClient::new(
             self.http.raw(),
@@ -1136,12 +1164,13 @@ impl CommsState {
         jobs: &Jobs,
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
     ) -> tokio_util::sync::CancellationToken {
         let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
             admission::cluster::gateway::StateGateway::leased(self.clone()),
         );
-        self.start_island_feed_leased_through(jobs, sockets, gateway, role, term)
+        self.start_island_feed_leased_through(jobs, sockets, gateway, role, rollout_cohort, term)
     }
 
     pub(crate) fn start_island_feed_leased_through(
@@ -1150,6 +1179,7 @@ impl CommsState {
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
     ) -> tokio_util::sync::CancellationToken {
         let runtime = admission::cluster::ClusterRuntime::with_gateway(
@@ -1160,7 +1190,7 @@ impl CommsState {
         );
         runtime.subscriber.attach_sockets(sockets);
         self.connector_term.get_or_init(Default::default);
-        let cancel = runtime.start_leased(jobs, role, term);
+        let cancel = runtime.start_leased(jobs, role, rollout_cohort, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
         cancel
     }

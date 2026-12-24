@@ -10,8 +10,9 @@ use super::fleet;
 use super::perf_summary::VARIANT_ENTITY_KINDS;
 use super::stats::{
     self, FrameTimeVerdict, IncidentsPerRunVerdict, MedianAndRange, PeakMemoryVerdict,
-    SessionsNotComparable, CPU_HICCUPS_METRIC, EXCEPTIONS_METRIC, FRAME_TIME_METRICS,
-    LOAD_TIME_METRICS, PEAK_MEMORY_METRIC,
+    SessionsNotComparable, CPU_HICCUPS_METRIC, ENTRY_SECONDS, ENTRY_STALL_MS, EXCEPTIONS_METRIC,
+    FRAME_TIME_METRICS, LATE_END_SECONDS, LATE_START_SECONDS, LOAD_TIME_METRICS,
+    PEAK_MEMORY_METRIC,
 };
 use super::{
     BuildBenchmarkRunsStatistics, MeasuredRuns, ReportOptions, RunnerCaveat, RunnerSection,
@@ -377,7 +378,48 @@ pub fn runner_section(section: &RunnerSection) -> String {
     }
 
     out.push('\n');
+    if !change.entries.is_empty() {
+        out += "<details><summary>Entry intervals (ms, diagnostic only)</summary>\n\n";
+        out += "Start is the sum of CPU intervals before the peak (first on ties). The CPU interval is two to three frames behind the CSV frame ID. Only the full run counts toward verdicts.\n\n";
+        let _ = writeln!(
+            out,
+            "| Run | Peak frame | Start | Peak | Over {ENTRY_STALL_MS} ms (first {ENTRY_SECONDS} s / total) | Full 1% worst | {LATE_START_SECONDS}–{LATE_END_SECONDS} s 1% worst |"
+        );
+        out += "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+        if let Some(comparison) = &section.baseline_comparison {
+            entry_rows(&mut out, "Baseline", &comparison.base);
+        }
+        entry_rows(&mut out, "Change", change);
+        if let Some(comparison) = &section.release_comparison {
+            entry_rows(&mut out, "Release", &comparison.release);
+        }
+        out += "\n</details>\n\n";
+    }
     out
+}
+
+fn entry_rows(out: &mut String, build: &str, stats: &BuildBenchmarkRunsStatistics) {
+    for (entry, full_worst_ms) in &stats.entries {
+        let run = entry.run.map_or_else(|| "?".into(), |i| i.to_string());
+        let _ = write!(out, "| {build} {run} |");
+        if let Some(window) = &entry.window {
+            let _ = write!(
+                out,
+                " {} | {:.3} | {:.3} | {} / {} |",
+                window.peak_frame,
+                window.peak_start.as_secs_f64() * 1000.0,
+                window.peak.as_secs_f64() * 1000.0,
+                window.early_stalls,
+                window.stalls,
+            );
+        } else {
+            *out += " — | — | — | — |";
+        }
+        let late = entry
+            .late_worst_ms
+            .map_or_else(|| "—".into(), |ms| format!("{ms:.2}"));
+        let _ = writeln!(out, " {full_worst_ms:.2} | {late} |");
+    }
 }
 
 /// A comparison table's frame-time rows: the other build, the change, Δ and the verdict.

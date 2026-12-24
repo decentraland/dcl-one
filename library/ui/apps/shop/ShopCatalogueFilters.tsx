@@ -102,6 +102,9 @@ export type ShopCatalogueFiltersProps = {
   onBodyShape?: (v: string) => void
   listingType?: string
   onListingType?: (v: string) => void
+  /** `all`, `ethereum` or `polygon`: the design's Advanced filters, shown with `onNetwork`. */
+  network?: string
+  onNetwork?: (v: string) => void
   status: FilterStatus
   onStatus: (s: FilterStatus) => void
   smart: boolean
@@ -141,6 +144,8 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const [openPlayMode, setOpenPlayMode] = useState(
     () => !!props.emotePlayMode && props.emotePlayMode !== 'all'
   )
+  const network = props.network ?? 'all'
+  const [openAdvanced, setOpenAdvanced] = useState(() => network !== 'all')
   const bodyShapeOptions: Option[] = [
     ['all', t('filter.statusAll'), BackpackBody],
     ['male', t('itemDetail.genderMale'), BackpackGenderMale],
@@ -151,6 +156,11 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     ['all', t('filter.statusAll')],
     ['primary', t('filter.primary')],
     ['secondary', t('filter.secondary')]
+  ]
+  const networkOptions: Option[] = [
+    ['all', t('filter.networkAll')],
+    ['ethereum', t('filter.ethereum')],
+    ['polygon', t('filter.polygon')]
   ]
   const playModeOptions: Option[] = [
     ['all', t('filter.statusAll')],
@@ -391,6 +401,25 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                 value={props.emotePlayMode ?? 'all'}
                 options={playModeOptions}
                 onChange={props.onEmotePlayMode}
+              />
+            </ShopFilterSection>
+          )
+        : null}
+      {props.onNetwork
+        ? (
+            <ShopFilterSection
+              variant="filterSection"
+              divider
+              title={t('filter.advanced')}
+              open={openAdvanced}
+              onToggle={() => setOpenAdvanced((o) => !o)}
+              selected={network !== 'all'}
+            >
+              <RadioGroup
+                label={t('filter.network')}
+                value={network}
+                options={networkOptions}
+                onChange={props.onNetwork}
               />
             </ShopFilterSection>
           )

@@ -1,7 +1,8 @@
 use crate::ux::{self, TrySteps, UserError};
 use anyhow::Result;
 use dcl_preview_tunnel_protocol::{
-    ChannelKind, Control, Resume, decode_data, encode_data, is_hop_by_hop,
+    ChannelKind, Control, DATA_HEADER_BYTES, Resume, TRUNK_MESSAGE_MAX_BYTES, decode_data,
+    encode_data, is_hop_by_hop,
 };
 use futures::{SinkExt, StreamExt};
 use rand::RngExt;
@@ -13,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -71,7 +73,7 @@ fn bad_tunnel_url(raw: &str, why: &str) -> anyhow::Error {
     UserError::new(
         format!("invalid --tunnel URL \"{raw}\""),
         TrySteps::one("pass the tunnel host, e.g. --tunnel wss://<tunnel-host>")
-            .and("run: dcl-scene-cli start --tunnel help \u{2014} for setup + a zero-infra ssh -R fallback"),
+            .and("run: dcl-scene-cli start --tunnel help \u{2014} for the setup"),
     )
     .why(why.to_string())
     .into()
@@ -219,7 +221,9 @@ async fn connect_and_serve(
     resume: &mut Option<Resume>,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> Result<String> {
-    let (socket, _resp) = tokio_tungstenite::connect_async(&cfg.trunk_url).await?;
+    let (socket, _resp) =
+        tokio_tungstenite::connect_async_with_config(&cfg.trunk_url, Some(trunk_limits()), false)
+            .await?;
     let (mut sink, mut stream) = socket.split();
     let hello = Control::Hello {
         token: cfg.token.clone(),
@@ -321,6 +325,24 @@ async fn connect_and_serve(
         }
     }
     Ok(reason)
+}
+
+/// What the agent reads off the trunk is bounded by the protocol's own
+/// message limit, the one the relay keeps to, not by a library default.
+fn trunk_limits() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(TRUNK_MESSAGE_MAX_BYTES))
+        .max_frame_size(Some(TRUNK_MESSAGE_MAX_BYTES))
+}
+
+/// A message from the local preview crosses the trunk as one data frame, so
+/// it is read only up to what fits one trunk message beside the frame header.
+/// A larger one ends its own channel.
+fn local_ws_limits() -> WebSocketConfig {
+    let payload_max = TRUNK_MESSAGE_MAX_BYTES - DATA_HEADER_BYTES;
+    WebSocketConfig::default()
+        .max_message_size(Some(payload_max))
+        .max_frame_size(Some(payload_max))
 }
 
 fn forwarded_from_public_url(public_url: &str) -> Forwarded {
@@ -630,7 +652,9 @@ async fn run_ws_channel(
             request.headers_mut().insert(n, v);
         }
     }
-    let (socket, response) = match tokio_tungstenite::connect_async(request).await {
+    let connecting =
+        tokio_tungstenite::connect_async_with_config(request, Some(local_ws_limits()), false);
+    let (socket, response) = match connecting.await {
         Ok(ok) => ok,
         Err(e) => {
             let error = format!("local preview unreachable: {e}");
@@ -763,19 +787,16 @@ pub fn tunnel_help() -> String {
         "  --tunnel-token-file <path> (preferred); --tunnel-token <token> also",
         "  works but exposes the secret to ps and shell history.",
         "",
-        "Option 2 \u{2014} zero-infra ssh -R fallback (any box with sshd + a public address):",
-        "  native/desktop clients (an http realm is fine for them):",
-        "    ssh -R 0.0.0.0:8100:127.0.0.1:<port> <user>@<vps-host>",
-        "    then join with realm=http://<vps-host>:8100",
-        "    (needs GatewayPorts clientspecified in the VPS sshd_config; verify with",
-        "     curl http://<vps-host>:8100/about before sharing)",
-        "  web explorer too (needs https):",
-        "    ssh -R 127.0.0.1:8100:127.0.0.1:<port> <user>@<vps-host>",
-        "    plus an https vhost on the VPS proxying to 127.0.0.1:8100 that sets",
-        "    X-Forwarded-Proto and X-Forwarded-Prefix \"\"",
-        "  second PC on this LAN whose browser blocks the http realm:",
+        "Option 2 \u{2014} a second PC of yours whose browser blocks the http realm:",
         "    ssh -L <port>:127.0.0.1:<port> <user>@<this-machine>",
         "    then join with realm=http://127.0.0.1:<port>",
+        "  Only someone with a login on this machine can open that forward.",
+        "",
+        "Do not put the preview's port on the internet with a remote port forward",
+        "(ssh -R, a router rule) or a bare reverse proxy: the preview has no login",
+        "of its own, so everyone who finds the address reads it. The tunnel service",
+        "is the supported way to share; a proxy of your own needs its own access",
+        "control and --public-url, and its visitors cannot edit.",
     ]
     .join("\n")
 }
@@ -798,6 +819,17 @@ mod tests {
             ),
         ] {
             assert_eq!(normalize_trunk_url(raw).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_local_websocket_message_fits_one_trunk_message() {
+        let local = local_ws_limits();
+        let trunk = trunk_limits();
+        for limit in [local.max_message_size, local.max_frame_size] {
+            let largest = limit.expect("a limit is set");
+            let frame = encode_data(1, true, &vec![0u8; largest]);
+            assert_eq!(Some(frame.len()), trunk.max_message_size);
         }
     }
 
@@ -858,9 +890,12 @@ mod tests {
     fn tunnel_help_names_both_options() {
         let help = tunnel_help();
         assert!(help.contains("--tunnel wss://<tunnel-host>"));
-        assert!(help.contains("ssh -R 0.0.0.0:8100:127.0.0.1:<port>"));
-        assert!(help.contains("GatewayPorts clientspecified"));
         assert!(help.contains("ssh -L <port>:127.0.0.1:<port>"));
+        assert!(
+            !help.contains("ssh -R 0.0.0.0") && !help.contains("GatewayPorts"),
+            "no recipe that puts the port on the internet without the tunnel's token"
+        );
+        assert!(help.contains("Do not put the preview's port on the internet"));
     }
 
     #[test]

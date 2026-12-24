@@ -120,6 +120,7 @@ function cleanUrl(srcRel: string): string {
 function resolveLink(fromRel: string, target: string, fuzzy = false): string {
   if (!target) return target;
   const trimmed = target.trim();
+  if (trimmed === "https://decentraland.org/storage") return "/storage";
   if (trimmed.startsWith("/docs/")) return target;
   if (trimmed.startsWith("<") && trimmed.endsWith(">")) return "<" + resolveLink(fromRel, trimmed.slice(1, -1), fuzzy) + ">";
   const [rawPath, hash] = splitHash(trimmed);

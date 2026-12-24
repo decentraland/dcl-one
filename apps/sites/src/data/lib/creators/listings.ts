@@ -1,6 +1,7 @@
 // Primary (mint) listings of a published collection, from marketplace-server. `/v1/items` says which
 // items are on sale and their wei price (on-chain store price, or the trade amount); the shop catalog
-// says which of those are credits listings, whose trade amount is USD wei rather than MANA wei.
+// says which of those are credits listings, whose trade amount is USD wei rather than MANA wei. A listing is at the price its
+// creator signed; a running discount is the page's to show.
 import { maxUint256 } from 'viem'
 import { marketplaceUrl } from './trades'
 
@@ -12,7 +13,8 @@ export type ItemListing = { itemId: string; tradeId?: string; tradeContract?: st
   { currency: 'credits'; credits: number } | { currency: 'mana'; manaWei: bigint }
 )
 
-type CatalogRow = { itemId: string | null; priceCredits: number; source: 'native' | 'legacy' }
+/** `priceCredits` is what a buyer pays: `compareAtCredits` is the order's own price while a discount runs on it. */
+type CatalogRow = { itemId: string | null; priceCredits: number; compareAtCredits?: number | null; source: 'native' | 'legacy' }
 type ItemRow = {
   itemId: string
   price: string
@@ -55,7 +57,7 @@ export async function fetchCollectionListings(contractAddress: string): Promise<
   ])
   const credits = new Map<string, number>()
   for (const row of catalog.data ?? []) {
-    if (row.source === 'native' && row.itemId !== null) credits.set(row.itemId, row.priceCredits)
+    if (row.source === 'native' && row.itemId !== null) credits.set(row.itemId, row.compareAtCredits ?? row.priceCredits)
   }
   const listings = new Map<string, ItemListing>()
   for (const { itemId, price, isOnSale, tradeId, tradeContractAddress } of items.data ?? []) {

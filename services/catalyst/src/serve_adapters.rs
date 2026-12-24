@@ -1,5 +1,5 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
-//! asks for, the population Comms gives Explore, Shop's LAND listings
+//! asks for, the operator's deny list entries Explore holds for Comms, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
 //! route and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
@@ -382,7 +382,11 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         use explore::api::map::build;
         use shop::market::land_map;
         Box::pin(async move {
-            let land_map::LandMarketMarks { ready, marks } = land_map::land_market_marks(
+            let land_map::LandMarketMarks {
+                ready,
+                marks,
+                can_idle,
+            } = land_map::land_market_marks(
                 &self.0,
                 conn,
                 chain_id,
@@ -393,7 +397,11 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             )
             .await
             .map_err(land_market_error)?;
-            Ok(build::Marks { ready, marks })
+            Ok(build::Marks {
+                ready,
+                marks,
+                can_idle,
+            })
         })
     }
 
@@ -479,6 +487,15 @@ pub(super) struct ShopNameOwners(pub(super) Arc<shop::market::MarketplaceState>)
 impl comms::interfaces::NameOwnerReader for ShopNameOwners {
     async fn name_owner(&self, name: &str) -> Result<Option<Address>, String> {
         self.0.name_owner(name).await
+    }
+}
+
+/// The operator's entries on Explore's wallet deny list, as Comms' admission reads them.
+pub(super) struct ExplorerDenyListEntries(pub(super) Arc<explore::api::denylist::Snapshot>);
+
+impl comms::interfaces::DenyListEntries for ExplorerDenyListEntries {
+    fn entry(&self, wallet: &str) -> Option<bool> {
+        self.0.local(wallet)
     }
 }
 
@@ -950,7 +967,6 @@ mod credits_room_event_tests {
                     shop::credits::Sources {
                         market: None,
                         price: None,
-                        economy: None,
                     },
                     None,
                 ));

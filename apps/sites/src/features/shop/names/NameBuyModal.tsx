@@ -2,6 +2,7 @@
 // webapp/src/components/Modals/ClaimNameFatFingerModal/ClaimNameFatFingerModal.tsx (the re-entry gate),
 // catalyrst-v2 ui3/src/marketplace/workflows/MkClaimNameWizardView.tsx and pages/MkClaimNamePage.tsx (superseded)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
+import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -505,7 +506,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           : e instanceof NameNotRegisteredError
             ? "The NAME could not be registered on Ethereum. The payment was recovered by Decentraland; contact support if it does not show in your history."
             : e instanceof NameSettlementUnknownError
-              ? "We couldn't confirm whether the purchase went through. Check your purchase history before trying again."
+              ? ["We couldn't confirm whether the purchase went through. Check your purchase history before trying again.", relayWaitText(e.cause)].filter(Boolean).join(" ")
               : e instanceof NameTakenError
                 ? "This NAME has just been registered by someone else. Nothing was charged."
                 : e instanceof InsufficientManaError
@@ -514,7 +515,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                     ? "You declined the request in your wallet. Nothing was charged."
                     : creditsShort
                       ? "Your Credits balance does not cover this NAME. Top up to continue."
-                      : (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
+                      : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
     setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed });
     setPhase("error");
   }

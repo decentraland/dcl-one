@@ -7,7 +7,7 @@
 //! identity is separate from requested actor/authentication. Batch decoration
 //! can omit unavailable data; single owner lookups preserve source errors.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -278,8 +278,9 @@ impl RegistryReader {
             return;
         }
         // One write per source key; later returned entries win, while the
-        // caller's returned list retains every cached/fetched duplicate.
-        let mut last = HashMap::new();
+        // caller's returned list retains every cached/fetched duplicate. In key
+        // order, so two processes lock shared rows in the same order.
+        let mut last = BTreeMap::new();
         for (key, profile) in profiles {
             last.insert(key.clone(), profile);
         }

@@ -46,6 +46,8 @@ pub const EXIT_NO_DATA: i32 = 2;
 const RUNS_ON: &str = "runs_on.txt";
 
 pub struct ReportOptions {
+    /// Include per-run entry diagnostics. Verdicts always use the full CSV.
+    pub entry: bool,
     /// Searched for sections, itself included.
     pub dir: PathBuf,
     pub title: String,
@@ -86,6 +88,7 @@ pub struct MachineVerdict {
 
 /// One measured run of a build: its frame-time metrics and the exceptions its log holds.
 struct BuildBenchmarkRun {
+    entry: Option<stats::EntryTiming>,
     sample_count: u64,
     frame_time_ms: [f32; 6],
     exception_count: u64,
@@ -98,6 +101,8 @@ struct BuildBenchmarkRun {
 
 /// A build's runs in a section, outliers excluded.
 struct BuildBenchmarkRunsStatistics {
+    /// Each included run's optional diagnostics paired with its full-session CPU 1% worst.
+    entries: Vec<(stats::EntryTiming, f32)>,
     run_count: usize,
     /// The median sample count.
     median_sample_count: u64,
@@ -307,12 +312,7 @@ pub fn build_report(options: &ReportOptions) -> Result<BenchmarkReport, Failure>
         let labels_before = labels.len();
         let result = read_label(folder).and_then(|label| {
             labels.push(label.clone());
-            read_section(
-                folder,
-                label,
-                options.expected_runs,
-                options.release.is_some(),
-            )
+            read_section(folder, label, options)
         });
         match result {
             Ok(section) => {
@@ -431,23 +431,21 @@ enum ReleaseExpectation {
     NotMeasured,
 }
 
-/// `expected_release`: the legs were given the latest release, so a section without its runs
-/// says so.
+/// Read one folder's section, noting a missing release when `options.release` is set.
 fn read_section(
     folder: &Path,
     label: String,
-    expected_runs: u64,
-    expected_release: bool,
+    options: &ReportOptions,
 ) -> Result<RunnerSection, String> {
-    let change = read_runs(folder, CHANGE_BUILD)?;
+    let change = read_runs(folder, CHANGE_BUILD, options.entry)?;
     if change.is_empty() {
         return Err(format!("no {CHANGE_BUILD} run CSVs were found"));
     }
-    let base = read_runs(folder, BASE_BUILD)?;
-    let release = read_runs(folder, RELEASE_BUILD)?;
+    let base = read_runs(folder, BASE_BUILD, options.entry)?;
+    let release = read_runs(folder, RELEASE_BUILD, options.entry)?;
     let expected_release = if folder.join(RELEASE_NOT_MEASURED).is_file() {
         ReleaseExpectation::NotMeasured
-    } else if expected_release {
+    } else if options.release.is_some() {
         ReleaseExpectation::Measured
     } else {
         ReleaseExpectation::NotGiven
@@ -457,13 +455,13 @@ fn read_section(
         change,
         base,
         release,
-        expected_runs,
+        options.expected_runs,
         expected_release,
     ))
 }
 
 /// A build's runs (`<build>_<i>.csv` and its `.log`) in name order.
-fn read_runs(folder: &Path, build: &str) -> Result<Vec<BuildBenchmarkRun>, String> {
+fn read_runs(folder: &Path, build: &str, entry: bool) -> Result<Vec<BuildBenchmarkRun>, String> {
     let mut csvs = Vec::new();
     let entries = fs::read_dir(folder).map_err(|error| error.to_string())?;
     for entry in entries {
@@ -480,7 +478,8 @@ fn read_runs(folder: &Path, build: &str) -> Result<Vec<BuildBenchmarkRun>, Strin
     csvs.sort();
     csvs.iter()
         .map(|csv| {
-            let (sample_count, frame_time_ms) = stats::read_run_frame_times(csv)?;
+            let mut timing = entry.then(|| stats::EntryTiming::new(csv));
+            let (sample_count, frame_time_ms) = stats::read_run_frame_times(csv, timing.as_mut())?;
             let log = csv.with_extension("log");
             let (exception_count, exception_kinds) = exceptions::count(&log).map_err(|error| {
                 format!("{}: {}", file_name(&log), out::safe(&error.to_string()))
@@ -492,6 +491,7 @@ fn read_runs(folder: &Path, build: &str) -> Result<Vec<BuildBenchmarkRun>, Strin
                 format!("{}: {}", file_name(&log), out::safe(&error.to_string()))
             })?;
             Ok(BuildBenchmarkRun {
+                entry: timing,
                 sample_count,
                 frame_time_ms,
                 exception_count,
@@ -748,6 +748,13 @@ fn build_benchmark_runs_statistics(runs: &[BuildBenchmarkRun]) -> BuildBenchmark
         .map(|mib| mib as f32)
         .collect();
     BuildBenchmarkRunsStatistics {
+        entries: runs
+            .iter()
+            .filter_map(|run| {
+                let entry = run.entry.clone()?;
+                Some((entry, run.frame_time_ms[stats::CPU_WORST_ONE_PERCENT]))
+            })
+            .collect(),
         run_count: runs.len(),
         median_sample_count: stats::median_int(runs.iter().map(|run| run.sample_count)),
         frame_time_ms: std::array::from_fn(|m| {
@@ -862,6 +869,7 @@ mod tests {
     #[test]
     fn a_release_session_that_cannot_be_compared_withholds_its_verdicts_and_says_why() {
         let run = || BuildBenchmarkRun {
+            entry: None,
             sample_count: 1000,
             frame_time_ms: [10.0; 6],
             exception_count: 0,
@@ -930,6 +938,7 @@ mod tests {
     #[test]
     fn the_hiccup_and_memory_verdicts_each_need_two_runs_a_build_that_measured_the_value() {
         let run = |summary: Option<ExplorerPerfSummary>| BuildBenchmarkRun {
+            entry: None,
             sample_count: 1000,
             frame_time_ms: [10.0; 6],
             exception_count: 0,
@@ -1021,6 +1030,7 @@ mod tests {
     #[test]
     fn a_fleet_leg_in_chrome_on_macos_gets_no_gpu_verdict() {
         let run = |cpu: f32, gpu: f32| BuildBenchmarkRun {
+            entry: None,
             sample_count: 1000,
             frame_time_ms: [cpu, cpu, cpu, gpu, gpu, gpu],
             load_time_ms: [None, None],
@@ -1067,6 +1077,7 @@ mod tests {
     #[test]
     fn the_variant_loads_sum_over_the_summaries_that_hold_both_counts() {
         let run = |load_count_by_kind, variant_load_count_by_kind| BuildBenchmarkRun {
+            entry: None,
             sample_count: 1000,
             frame_time_ms: [10.0; 6],
             load_time_ms: [None, None],
