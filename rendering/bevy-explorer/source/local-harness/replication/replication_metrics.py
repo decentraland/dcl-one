@@ -146,7 +146,7 @@ up to `__`; `--alias <label>=<case>` names a label's case. `--min-fps <fps>` lea
 drew fewer frames a second, over its start or after it, and lists them. The runs of a case are measured alike, all in
 two parts or all whole, as the reference's or, writing one, as most of the case's; the others are left out and listed.
 
-  {"format": "dcl-replication-reference/1",
+  {"format": "dcl-replication-reference/2",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
    "warmup_s": 25.0, "start_window_s": 50.0,                the start's length and the shortest window with one; a
                                                             file with others is refused
@@ -1382,7 +1382,8 @@ def opens_in_band(B, t0, t1):
 
 # ----------------------------------------------------------------------------------------- the reference file
 
-REFERENCE_FORMAT = 'dcl-replication-reference/1'
+# its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
+REFERENCE_FORMAT = 'dcl-replication-reference/2'
 NO_WINDOW = 'no window to measure'
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
@@ -1464,7 +1465,7 @@ def read_reference(path):
     """{case: cell} of a reference file."""
     ref = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
     if obj(ref).get('format') != REFERENCE_FORMAT:
-        raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file')
+        raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file; write it again from its recordings')
     if (ref.get('warmup_s'), ref.get('start_window_s')) != (WARMUP, START_WINDOW):
         raise SystemExit(f"{path}: its start is {ref.get('warmup_s')} s of a window of {ref.get('start_window_s')} s "
                          f"or more, not {WARMUP} s of {START_WINDOW} s: write it anew")

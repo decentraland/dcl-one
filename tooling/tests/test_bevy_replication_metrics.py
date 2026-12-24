@@ -833,9 +833,12 @@ class ReferenceTest(unittest.TestCase):
         (self.dir / 'corrupt.jsonl.gz').write_bytes(whole[:200] + bytes(200) + whole[400:])
         (self.dir / 'text.json').write_text('no json', encoding='utf-8')
         (self.dir / 'bare.json').write_text(json.dumps({'format': rm.REFERENCE_FORMAT}), encoding='utf-8')
+        # whole but for its format, whose position was read at the grid step beside the lag
+        old = json.loads(self.ref.read_text(encoding='utf-8')) | {'format': 'dcl-replication-reference/1'}
+        (self.dir / 'old.json').write_text(json.dumps(old), encoding='utf-8')
         for path, ref in (('trace', self.ref), ('nowhere', self.ref), ('cut.jsonl.gz', self.ref),
                           ('corrupt.jsonl.gz', self.ref), (good, 'nowhere.json'), (good, 'text.json'),
-                          (good, 'bare.json')):
+                          (good, 'bare.json'), (good, 'old.json')):
             with self.subTest(path=path, ref=ref):
                 self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.dir / ref)], rm.cli)[0], 2)
 
