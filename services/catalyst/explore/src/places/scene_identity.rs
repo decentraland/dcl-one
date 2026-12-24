@@ -10,6 +10,8 @@
 //! is deactivated. A new identity is derived from the deployment that creates
 //! it ([`super::world_deployment_place_id`]), the value Places derives too;
 //! the identities minted before that rule are random and stay as they are.
+//! An operator's disable and content rating of the retired identity that last
+//! held a parcel of the footprint carry over to the new one.
 //! Every `worlds.world_scenes` write calls [`assign`] for the scenes it wrote
 //! and [`retire_orphans`] after its deletes, in its own transaction under the
 //! world row; storage rows are never deleted here.
@@ -115,7 +117,37 @@ pub async fn assign(
     .bind(entity_id)
     .execute(&mut *conn)
     .await?;
+    carry_moderation(conn, world, minted, parcels).await?;
     Ok(Some(minted))
+}
+
+/// Copies onto the new identity `minted` what an operator decided last (its
+/// disable and content rating) for the scenes that held its parcels: of the
+/// last decided one per parcel, a disabled one first, then the newest.
+async fn carry_moderation(
+    conn: &mut PgConnection,
+    world: &str,
+    minted: Uuid,
+    parcels: &[String],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO explore.place_moderation (place_id, disabled, content_rating, reason, set_by, updated_at, disabled_at) \
+         SELECT $1, last.disabled, last.content_rating, last.reason, last.set_by, last.updated_at, last.disabled_at \
+         FROM (SELECT DISTINCT ON (x.parcel) m.* \
+               FROM explore.world_scene_place p CROSS JOIN LATERAL unnest(p.parcels) AS x(parcel) \
+               JOIN explore.place_moderation m ON m.place_id = p.identity::text \
+               WHERE p.world_name = $2 AND NOT p.active AND x.parcel = ANY($3::text[]) \
+                 AND (m.disabled IS NOT NULL OR m.content_rating IS NOT NULL) \
+               ORDER BY x.parcel, p.updated_at DESC, m.disabled DESC NULLS LAST) last \
+         ORDER BY last.disabled DESC NULLS LAST, last.updated_at DESC LIMIT 1 \
+         ON CONFLICT (place_id) DO NOTHING",
+    )
+    .bind(minted.to_string())
+    .bind(world)
+    .bind(parcels)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Deactivates the active identities of `worlds` no scene stands on any more
@@ -225,5 +257,104 @@ mod tests {
             ),
             (true, false, true)
         );
+    }
+
+    /// An operator's disable and rating of a scene hold for the identity its
+    /// parcels get after an undeploy, through any number of them, until the
+    /// operator decides otherwise for the newer one. A scene on other parcels
+    /// or of another world takes neither.
+    #[tokio::test]
+    async fn a_scene_deployed_again_keeps_the_operators_decision() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "again.dcl.eth";
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1), ('other.dcl.eth')")
+            .bind(world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let deploy = async |world: &str, entity: &str, parcels: &[&str]| {
+            let parcels: Vec<String> = parcels.iter().map(|p| p.to_string()).collect();
+            let mut tx = pool.begin().await.unwrap();
+            let id = assign(&mut tx, world, entity, &parcels).await.unwrap();
+            tx.commit().await.unwrap();
+            id.unwrap()
+        };
+        // No deployment row stands behind these identities, so each is an orphan.
+        let undeploy = async || {
+            let mut tx = pool.begin().await.unwrap();
+            retire_orphans(&mut tx, &[world.to_string()]).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        let decide = async |id: Uuid, disabled: bool, rating: Option<&str>| {
+            sqlx::query(
+                "INSERT INTO explore.place_moderation (place_id, disabled, content_rating, highlighted, reason, set_by, disabled_at) \
+                 VALUES ($1, $2, $3, true, 'moderation', 'operator', CASE WHEN $2 THEN timezone('UTC', now()) END) \
+                 ON CONFLICT (place_id) DO UPDATE SET disabled = EXCLUDED.disabled, content_rating = EXCLUDED.content_rating, disabled_at = EXCLUDED.disabled_at",
+            )
+            .bind(id.to_string())
+            .bind(disabled)
+            .bind(rating)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        type Decision = (
+            Option<bool>,
+            Option<String>,
+            Option<bool>,
+            Option<String>,
+            String,
+            bool,
+        );
+        let decided = async |id: Uuid| -> Option<Decision> {
+            sqlx::query_as(
+                "SELECT disabled, content_rating, highlighted, reason, set_by, disabled_at IS NOT NULL \
+                 FROM explore.place_moderation WHERE place_id = $1",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        };
+        let carried = |disabled, rating: Option<&str>| {
+            Some((
+                Some(disabled),
+                rating.map(str::to_owned),
+                None,
+                Some("moderation".to_owned()),
+                "operator".to_owned(),
+                disabled,
+            ))
+        };
+
+        let first = deploy(world, "e1", &["0,0", "0,1"]).await;
+        decide(first, true, Some("R")).await;
+        undeploy().await;
+        let again = deploy(world, "e1", &["0,1", "0,2"]).await;
+        assert_ne!(again, first);
+        assert_eq!(decided(again).await, carried(true, Some("R")));
+        undeploy().await;
+        let third = deploy(world, "e2", &["0,2"]).await;
+        assert_eq!(decided(third).await, carried(true, Some("R")));
+
+        let away = deploy(world, "e3", &["9,9"]).await;
+        assert_eq!(decided(away).await, None);
+        assert_eq!(
+            decided(deploy("other.dcl.eth", "e1", &["0,2"]).await).await,
+            None
+        );
+
+        // One scene over a disabled and an undecided one is disabled.
+        let merged = deploy(world, "e4", &["0,2", "9,9"]).await;
+        assert!(merged != third && merged != away);
+        assert_eq!(decided(merged).await, carried(true, Some("R")));
+
+        // Enabled again, it stays so.
+        decide(merged, false, None).await;
+        undeploy().await;
+        let enabled = deploy(world, "e5", &["0,2", "9,9"]).await;
+        assert_eq!(decided(enabled).await, carried(false, None));
     }
 }
