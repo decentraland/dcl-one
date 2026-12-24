@@ -85,8 +85,10 @@ Before a load the processor is at most 35 % and the graphics card at most 20 % b
   sender for more than a second longer than the case stops a hop, unless the script takes the
   sender out of the server's area of interest;
 - while each direction key was down, the sender went at least 0.25 m for every second of it: a key that
-  the page's chat took leaves it standing. On a moving platform, which carries it anyway, this does not
-  tell;
+  the page's chat took leaves it standing. This does not tell
+  on a moving platform, which carries it anyway, or of one key of two held at once, when the other
+  moves it;
+- each step that runs until a distance reached it in its time;
 - in a script of timed moves at one speed, the sender moved within 10 % of it, and at least half of
   the expected frames show it moving.
 

@@ -256,7 +256,8 @@ as its LiveKit client, so a change to either updates it in the same change: the 
 `src/explorer.rs`, `src/scenarios/explorer.rs` and `src/replication/`), a launch option it passes
 (`src/explorer.rs`, `src/replication/load.rs`), what `replication` drives in the web client (the start
 page's buttons, `/press_key`, `/live_record`, `/pulse_connection`, `/room_connection`,
-`/room_diagnostics`, the web driver's flags and JSON requests),
+`/room_diagnostics`, `/movement_profile`, `/foreign_movement`, `/session_graphics`, `/teleport`,
+`/move_player_to`, the web driver's flags and JSON requests),
 or the `join` line protocol, its stdin commands and stdout JSON events (`src/livekit.rs`). Its
 README, "What the explorer answers", lists the replies it reads; `cargo test -p
 catalyst-comms-e2e` covers the parsers, and the explorer scenarios check them against a build.

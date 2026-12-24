@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use serde::Serialize;
@@ -196,13 +196,16 @@ impl<C: Console> Player<'_, C> {
         Ok(())
     }
 
-    /// Waits until the sender is as far from the observer, or as close, as the step says.
+    /// Waits until the sender is as far from the observer, or as close, as the step says. Fails
+    /// when it is not in the step's time: the rest of the script would play somewhere else.
     async fn until(&self, step: &Step, lanes: &Lanes) -> Result<()> {
         let ends = Instant::now() + millis(step.max_ms.unwrap_or(DISTANCE_MAX_MS));
         let mut moved = (f64::NAN, Instant::now());
+        let mut last = f64::NAN;
         while Instant::now() < ends {
             let [x, _, z] = super::position(self.console).await?;
             let distance = (x - self.observer[0]).hypot(z - self.observer[2]);
+            last = distance;
             if step.until_farther_m.is_some_and(|far| distance > far)
                 || step.until_closer_m.is_some_and(|close| distance < close)
             {
@@ -216,7 +219,15 @@ impl<C: Console> Player<'_, C> {
             }
             tokio::time::sleep(DISTANCE_POLL).await;
         }
-        Ok(())
+        let (wanted, metres) = match (step.until_farther_m, step.until_closer_m) {
+            (Some(far), _) => ("farther", far),
+            (None, close) => ("closer", close.unwrap_or_default()),
+        };
+        bail!(
+            "the step `{}` ran out of time {:.1} m from the observer, not {wanted} than {metres} m",
+            step.mark.as_deref().unwrap_or("without a mark"),
+            last
+        )
     }
 
     /// Hands the client its keys one at a time, in the script's order.
@@ -534,7 +545,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_step_ends_once_the_sender_is_far_enough_or_has_tried_long_enough() {
+    async fn a_step_ends_once_the_sender_is_far_enough_and_fails_when_it_never_is() {
         let mut fake = Fake::new(0);
         fake.east = |seconds| 10.0 * seconds;
         let script = r#"[{"keys":["KeyW"],"until_farther_m":50},{"mark":"far"}]"#;
@@ -542,13 +553,26 @@ mod tests {
         let far = at(&fake, "mark far")[0];
         assert!((5000..5400).contains(&far), "{far}");
 
-        // against a wall it jumps, and gives up in time
+        // against a wall it jumps, and fails in time
         let mut fake = Fake::new(0);
         fake.east = |_| 10.0;
-        let script = r#"[{"keys":["KeyW"],"until_closer_m":5,"max_ms":5000},{"mark":"end"}]"#;
-        play(&fake, script).await.unwrap();
-        assert!(at(&fake, "mark end")[0] <= 5400);
+        let script = r#"[{"mark":"back","keys":["KeyW"],"until_closer_m":5,"max_ms":5000},
+            {"mark":"end"}]"#;
+        let error = play(&fake, script).await.unwrap_err().to_string();
+        assert!(
+            error.contains("`back` ran out of time 10.0 m") && error.contains("closer than 5 m"),
+            "{error}"
+        );
+        assert!(at(&fake, "mark end").is_empty());
+        assert!(fake.started.elapsed() <= Duration::from_millis(5400));
         assert_eq!(at(&fake, "press_key Space --state down").len(), 2);
+
+        // past the observer at 12 m to its side, it never comes closer than that
+        let mut fake = Fake::new(0);
+        fake.east = |seconds| (158.0 - 10.0 * seconds).hypot(12.0);
+        let script = r#"[{"keys":["KeyW"],"until_closer_m":12},{"mark":"end"}]"#;
+        let error = play(&fake, script).await.unwrap_err().to_string();
+        assert!(error.contains("closer than 12 m"), "{error}");
     }
 
     #[tokio::test(start_paused = true)]
