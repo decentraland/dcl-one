@@ -342,8 +342,14 @@ const FOR_RENT: Partial<Record<ShopEthereumRefusal, string>> = {
   'too-large': 'This Estate has too many parcels to rent with this account.'
 }
 
-/** `charged`: the MANA authorization went through, and stays for the next try. */
+/** `charged`: the MANA authorization went through, and stays. */
 const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent." } as const
+
+const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
+
+/** A rent refused in its own words after its MANA authorization went through: that message already says it stays. */
+const rentSaysApprovalStays = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>, purpose: ShopEthereumPurpose) =>
+  purpose === 'rent' && state.reason === 'rejected' && !!state.cause && !!FOR_RENT[state.cause] && approvedIn(state)
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
@@ -374,7 +380,7 @@ function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, ch
   const why = failedBecause(state, charged, purpose)
   if (state.reason !== 'rejected') return why
   if (state.cause === 'too-many-tries') return `${why} ${TRIES_LEFT}`
-  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause]) return `${FOR_RENT[state.cause]} ${charged ? RENT_UNSENT.charged : RENT_UNSENT.free}`
+  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause]) return `${FOR_RENT[state.cause]} ${rentSaysApprovalStays(state, purpose) ? RENT_UNSENT.charged : RENT_UNSENT.free}`
   // The page's Estate is the one that changed: a new try from it would meet the same parcels.
   return state.cause === 'estate-changed' ? `${why} Reload the page to see it as it is now.` : why
 }
@@ -637,7 +643,7 @@ function Body({
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
     const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits)
-    const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
+    const approved = approvedIn(state) && !rentSaysApprovalStays(state, purpose)
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
       .filter(Boolean)
       .join(' ')

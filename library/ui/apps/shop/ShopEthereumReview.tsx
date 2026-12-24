@@ -86,7 +86,7 @@ const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register',
 
 function stepText(
   step: ShopEthereumStep,
-  { spender, price, cap, kind: shown }: { spender: string; price: string; cap: string | null; kind: string }
+  { spender, price, cap, kind: shown, days }: { spender: string; price: string; cap: string | null; kind: string; days?: number }
 ): ReactNode {
   // "LAND" and "NAME" keep their capitals in a sentence; "Wearable" doesn't.
   const kind = shown === shown.toUpperCase() ? shown : shown.toLowerCase()
@@ -100,7 +100,13 @@ function stepText(
   if (step === 'register') return `Register: the ${kind} comes to your account.`
   if (step === 'cancel') return "Cancel offer: it can't be accepted any more."
   if (step === 'transfer') return `Transfer: the ${kind} goes to the other account, for good.`
-  if (step === 'rent') return `Rent: the ${kind} is yours to use for the days you chose.`
+  // Who may deploy to it is the operator's, which may be another wallet: the step says only what the account gets.
+  if (step === 'rent')
+    return (
+      <>
+        Rent: pays the <ShopManaText network="ethereum" amount={price} /> and starts your {days === undefined ? 'rental' : `${days}-day rental`}.
+      </>
+    )
   if (step === 'record') return `Hand over its ENS record: the other account decides where the ${kind} points.`
   return `Buy: the ${kind} comes to your account.`
 }
@@ -178,7 +184,7 @@ export function ShopEthereumReview({
         {several ? (
           <ol className={styles.steps}>
             {steps.map((step) => (
-              <li key={step}>{stepText(step, { spender, price: shownPrice, cap, kind: item.kind })}</li>
+              <li key={step}>{stepText(step, { spender, price: shownPrice, cap, kind: item.kind, days: rentDays })}</li>
             ))}
           </ol>
         ) : null}

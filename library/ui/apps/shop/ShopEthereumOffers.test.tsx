@@ -710,8 +710,12 @@ describe('ShopEthereumSend for a rent', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent(/bought|transferred|authorization stays/)
   })
 
-  it('should say that the MANA authorization stays once it went through', () => {
-    failed('sold', true)
-    expect(screen.getByRole('status')).toHaveTextContent("Someone else rented it first. The rental wasn't sent, and your MANA authorization stays.")
+  it.each([
+    ['sold', 'Someone else rented it first.'],
+    ['too-large', 'This Estate has too many parcels to rent with this account.']
+  ] as const)('should say that the MANA authorization stays once it went through (%s), with no footnote saying it again', (cause, text) => {
+    failed(cause, true)
+    expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent, and your MANA authorization stays.`)
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/approval stays|new try skips/)
   })
 })

@@ -20419,11 +20419,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "a802e178158fca4d1608dfe188b8bf1280b4719ad4143548676b9ad52414fd45"
+      "sha256": "af8e69ab7412f2396bc0f563b2d8b786efc8f1026c13bbf94dbefe1e7b8e1459"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "9e05a8b9fb3636f5e4811781cd7a3e7d24b2e2862d4f666c0989e32f683411d3"
+      "sha256": "6b0ae621e9076583a31f31768f28f64e891ac62f7593989d1f373e849a3e5099"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",

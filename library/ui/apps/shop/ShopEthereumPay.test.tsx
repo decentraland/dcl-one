@@ -302,6 +302,16 @@ describe('ShopEthereumReview', () => {
     expect(onConfirm).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    [30, 'Rent: pays the 120 MANA and starts your 30-day rental.'],
+    [1, 'Rent: pays the 120 MANA and starts your 1-day rental.']
+  ] as const)("should say of a rent's step what it pays and how long it rents, whoever operates it (%i days)", (days, text) => {
+    render(review({ purpose: 'rent', rentDays: days, spender: 'the Rentals contract', steps: ['approve', 'rent'] }))
+    const box = screen.getByTestId('ethereum-review')
+    expect(box).toHaveTextContent(text)
+    expect(box).not.toHaveTextContent(/yours to use/)
+  })
+
   it('should show the price and the fee in USD beside them when the rates are given', () => {
     render(review({ usd: USD }))
     const box = screen.getByTestId('ethereum-review')
