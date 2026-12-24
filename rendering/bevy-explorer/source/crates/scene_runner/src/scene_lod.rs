@@ -3443,6 +3443,7 @@ mod tests {
         .init_resource::<CurrentSceneLoading>()
         .init_resource::<PortableScenes>()
         .init_resource::<RequiredScenes>()
+        .init_resource::<crate::initialize_scene::SceneLoadRetry>()
         .add_event::<crate::LoadSceneEvent>()
         .insert_resource(SceneLoadDistance {
             load: 0.,
