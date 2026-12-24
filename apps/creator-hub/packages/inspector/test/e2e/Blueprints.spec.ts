@@ -94,6 +94,31 @@ test.describe('Blueprints', () => {
     await expect(Blueprints.changes).toHaveCount(0);
   });
 
+  test('edit the original in its own tab, and find every copy changed on the way back', async () => {
+    const tabs = page.getByRole('tablist', { name: 'Open in the editor' }).getByRole('tab');
+    const gate = await Hierarchy.getId('Gate');
+    await page.locator(Hierarchy.getItemAreaSelectorById(gate)).first().dblclick();
+    await expect(tabs.last()).toHaveText('Gate');
+    await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
+
+    // The scene's tree stays behind the tab's, out of sight.
+    const parts = page.locator('.Hierarchy .Tree:visible');
+    await expect(parts.filter({ hasText: 'Gate' })).toHaveCount(1);
+    await parts.and(page.locator('[data-test-label="Knob"]')).click({ button: 'right' });
+    await page.locator('.contexify_item[itemid="rename"]').click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Pull');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Close Gate, not saved' })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+s');
+    await expect(page.getByRole('button', { name: 'Close Gate', exact: true })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+w');
+
+    await expect(tabs).toHaveCount(1);
+    await expect.poll(() => countNamed('Gate')).toBe(2);
+    await expect.poll(() => countNamed('Pull')).toBe(2);
+  });
+
   test('put a blueprint inside another', async () => {
     await Hierarchy.addChild(ROOT, 'Wall');
     await Hierarchy.setParent(await Hierarchy.getId('Gate_2'), await Hierarchy.getId('Wall'));
