@@ -30,7 +30,7 @@ const api = vi.hoisted(() => ({
   publishCollectionItems: vi.fn(),
   updateCollectionCuration: vi.fn(),
   pushCollectionCuration: vi.fn(),
-  fetchContent: vi.fn()
+  fetchPublicContent: vi.fn()
 }))
 const auth = vi.hoisted(() => ({
   sendContractTransaction: vi.fn(),
@@ -114,6 +114,8 @@ describe('useApprovalFlow', () => {
     await act(() => result.current.runApprove())
     expect(result.current.view).toEqual({ kind: 'success' })
     expect(api.updateCollectionCuration).toHaveBeenCalledWith('0xme', 'c1', { status: 'approved' })
+    await flow.deployItems.mock.calls[0][2].fetchContent('bafmodel')
+    expect(api.fetchPublicContent, 'the deploy reads the files as anyone can').toHaveBeenCalledWith('bafmodel')
   })
 
   it('skips the steps with nothing to do', async () => {
@@ -466,5 +468,37 @@ describe('useApprovalFlow', () => {
     await act(() => result.current.start())
     expect(result.current.view).toMatchObject({ kind: 'error', step: 'changed' })
     expect(flow.findItemsToRescue).not.toHaveBeenCalled()
+  })
+
+  describe('when an item has changes its creator never sent to review', () => {
+    const unsent = { ...item, unsentChanges: 'approved' } as Item
+    const renderUnsent = (subject: Collection, mode: ApprovalMode) =>
+      renderHook(() => useApprovalFlow(session, subject, pending, mode, [unsent]), { wrapper })
+
+    it('refuses the approval before any step, signature or upload', async () => {
+      api.fetchAllCollectionItems.mockResolvedValue([unsent])
+      // What planning a rescue does with an item that was never approved: it carries no files to hash.
+      flow.findItemsToRescue.mockRejectedValue(new Error('Not a content hash: undefined'))
+      const { result } = renderUnsent(collection, 'approve')
+      await act(() => result.current.start())
+      expect(result.current.view).toMatchObject({ kind: 'error', step: 'unsubmitted' })
+      expect(result.current.plan.steps).toEqual([])
+      expect(auth.sendContractTransaction).not.toHaveBeenCalled()
+      expect(flow.deployItems).not.toHaveBeenCalled()
+      expect(api.updateCollectionCuration).not.toHaveBeenCalled()
+    })
+
+    it('asks to review again when the changes were sent while the approved version was on screen', async () => {
+      api.fetchAllCollectionItems.mockResolvedValue([item])
+      const { result } = renderUnsent(collection, 'approve')
+      await act(() => result.current.start())
+      expect(result.current.view).toMatchObject({ kind: 'error', step: 'changed' })
+    })
+
+    it('still enables the collection as last approved', async () => {
+      const { result } = renderUnsent({ ...collection, isApproved: false }, 'enable')
+      await act(() => result.current.start())
+      expect(result.current.view).toMatchObject({ kind: 'step', step: 'approve' })
+    })
   })
 })

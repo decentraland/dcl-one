@@ -59,7 +59,7 @@ export class SkyboxController {
   private fogCleared = false;
 
   /**
-   * @param startEnabled - Apply these settings as soon as the scene loads. Turn it off to apply them later with the Enable action
+   * @param startEnabled - Apply these settings as soon as the scene loads. Turn it off to apply them later from code, with the script's enable method
    * @param skyboxTexture - Image that replaces the sky: a PNG or JPG panorama in equirectangular (latitude-longitude) format, twice as wide as it is tall, e.g. 4096 x 2048. Its centre faces north (+Z) and its top edge is straight above. Cube maps and six-image skyboxes are not supported. It hides the clouds and stars; the sun, the fog and the light are unchanged, and the ambient light still follows the sky colours
    * @param sunIntensity - Strength of the sunlight and moonlight, as a multiplier: 1 is the normal strength, 0 turns it off
    * @param ambientBrightness - Darkens the light that comes from the sky, along with the sky, the clouds and the fog. 0 makes them all black. Below 1 it also darkens the regular sky and fog colours, as they look at midday, when their Custom option is off
@@ -132,7 +132,6 @@ export class SkyboxController {
 
   /**
    * Apply this item's sky, sun light and fog settings
-   * @action
    */
   enable() {
     if (!components()) return;
@@ -144,7 +143,6 @@ export class SkyboxController {
 
   /**
    * Remove this item's settings and go back to the default sky, sun light and fog
-   * @action
    */
   disable() {
     const sky = components();
@@ -165,7 +163,6 @@ export class SkyboxController {
 
   /**
    * Disable the settings if they are applied, or enable them if they are not
-   * @action
    */
   toggle() {
     if (this.enabled) {
@@ -177,7 +174,6 @@ export class SkyboxController {
 
   /**
    * Hide the clouds
-   * @action
    */
   hideClouds() {
     this.cloudsHidden = true;
@@ -186,7 +182,6 @@ export class SkyboxController {
 
   /**
    * Show the clouds again after Hide Clouds
-   * @action
    */
   showClouds() {
     this.cloudsHidden = false;
@@ -195,7 +190,6 @@ export class SkyboxController {
 
   /**
    * Remove the fog completely
-   * @action
    */
   clearFog() {
     this.fogCleared = true;
@@ -204,7 +198,6 @@ export class SkyboxController {
 
   /**
    * Bring the fog back after Clear Fog
-   * @action
    */
   restoreFog() {
     this.fogCleared = false;

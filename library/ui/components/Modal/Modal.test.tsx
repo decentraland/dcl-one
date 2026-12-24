@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import postcss from 'postcss'
+import styles from './Modal.module.css'
 import { useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -88,6 +90,42 @@ describe('Modal', () => {
       unmount()
       expect(document.documentElement.style.overflow).toBe('clip')
       document.documentElement.style.overflow = ''
+    })
+
+    it('restores the page when navigation unmounts both nested dialogs together', () => {
+      const { style } = document.documentElement
+      const original = style.cssText
+      try {
+        style.overflow = 'auto'
+        style.paddingRight = '7px'
+        const { rerender, unmount } = render(<Modal title="Profile" onClose={vi.fn()} />)
+        rerender(
+          <Modal title="Profile" onClose={vi.fn()}>
+            <Modal title="Place" onClose={vi.fn()} />
+          </Modal>
+        )
+        expect(screen.getAllByRole('dialog')).toHaveLength(2)
+        expect(style.overflow).toBe('hidden')
+        unmount()
+        expect(style.overflow).toBe('auto')
+        expect(style.paddingRight).toBe('7px')
+      } finally {
+        style.cssText = original
+      }
+    })
+
+    it('keeps scrolling locked when the first of two dialogs closes first', () => {
+      const dialogs = (first: boolean) => (
+        <>
+          {first && <Modal title="Profile" onClose={vi.fn()} />}
+          <Modal title="Place" onClose={vi.fn()} />
+        </>
+      )
+      const { rerender, unmount } = render(dialogs(true))
+      rerender(dialogs(false))
+      expect(document.documentElement.style.overflow).toBe('hidden')
+      unmount()
+      expect(document.documentElement.style.overflow).toBe('')
     })
 
     it('closes the native dialog when it is removed', () => {
@@ -832,6 +870,45 @@ describe("when the modal is a page's own content", () => {
     expect(html).toMatch(/<dialog[^>]* open/)
     expect(html).toMatch(/<h1[^>]*>Genesis Plaza<\/h1>/)
   })
+
+  it('keeps the labeled back button in the phone slot and moves initial focus to the dialog', () => {
+    phone = true
+    showModal.mockImplementationOnce(function (this: HTMLDialogElement) {
+      this.open = true
+      // jsdom needs a tab index to focus the dialog like a native modal.
+      this.tabIndex = -1
+      this.querySelector<HTMLButtonElement>('[data-arrow="start"]')?.focus()
+    })
+    render(
+      <Modal
+        layout="detail"
+        pageContent
+        mobileBackLabel="Back to Places"
+        showMobileBackLabel
+        title="Genesis Plaza"
+        onClose={vi.fn()}
+      />
+    )
+    const back = screen.getByRole('button', { name: 'Back to Places' })
+    expect(back).toHaveClass(styles.mobileBack!)
+    expect(back).toHaveTextContent('Back to Places')
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+
+  it('hides the phone back control above 767px', () => {
+    const sheet = postcss.parse(readFileSync(join(__dirname, 'Modal.module.css'), 'utf8'))
+    const display: string[] = []
+    sheet.walkRules((rule) => {
+      if (!rule.selector.endsWith('> .mobileBack')) return
+      const parent = rule.parent
+      const at = parent?.type === 'atrule' && parent.name === 'media' ? parent.params : 'base'
+      rule.walkDecls('display', (decl) => {
+        display.push(at + ' ' + decl.value)
+      })
+    })
+    expect(display).toEqual(['base none', '(max-width: 767px) inline-flex'])
+  })
+
   it('should promote a canonical detail to a native modal on a phone', () => {
     phone = true
     const onClose = vi.fn()
@@ -846,7 +923,9 @@ describe("when the modal is a page's own content", () => {
     )
     expect(showModal).toHaveBeenCalledTimes(1)
     expect(show).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Places' }))
+    const back = screen.getByRole('button', { name: 'Back to Places' })
+    expect(back.textContent).toBe('')
+    fireEvent.click(back)
     expect(onClose).toHaveBeenCalledOnce()
   })
 

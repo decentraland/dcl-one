@@ -41,7 +41,7 @@ import emptySearchArt from '@hud/assets/backpack/empty-search.webp'
 import cartIcon from './assets/cart.svg'
 import namesIcon from './assets/names/names-tab.svg'
 import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
-import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
+import { CATALOGUE_SORTS, categoriesFor, defaultFilters, networkOf, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
 import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
@@ -61,6 +61,7 @@ import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, P
 import { HolidayLights } from './holiday/HolidayLights'
 import { Snowfall } from './holiday/Snowfall'
 import styles from './InWorldShop.module.css'
+import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 
@@ -139,7 +140,13 @@ export interface InWorldShopProps {
  * Asks in the design system's Explorer modal (ui/ShopConfirm), on the HUD's popup layer: its scrim, focus trap and the
  * Cancel key. Resolves the choice's id, or null when dismissed (a click outside it, the Cancel key).
  */
-function askShop(title: string, body: React.ReactNode, choices: readonly ShopConfirmChoice[]): Promise<string | null> {
+function askShop(
+  title: string,
+  body: React.ReactNode,
+  choices: readonly ShopConfirmChoice[],
+  /** The page it opens, and where a ticked "Don't show this again" goes (no tick box without it). */
+  redirect?: { link: string; onRemember?: () => void }
+): Promise<string | null> {
   return new Promise((resolve) => {
     let settled = false
     const settle = (value: string | null): void => {
@@ -152,7 +159,10 @@ function askShop(title: string, body: React.ReactNode, choices: readonly ShopCon
         <ShopConfirm
           title={title}
           choices={choices}
-          onChoose={(id) => {
+          link={redirect?.link}
+          remember={redirect?.onRemember ? "Don't show this again" : undefined}
+          onChoose={(id, remembered) => {
+            if (remembered && id !== 'cancel') redirect?.onRemember?.()
             settle(id)
             close()
           }}
@@ -167,9 +177,15 @@ function askShop(title: string, body: React.ReactNode, choices: readonly ShopCon
 
 const NO_FORCE_RENDER: readonly string[] = []
 
+/** The player's "Don't show this again" on the web Shop's redirect, kept with the HUD's preferences (never in
+ *  localStorage, which the web shell's app frame must not touch): set, a redirect the player's own click opens leaves
+ *  without asking. */
+const skipsWebRedirect = (): boolean => getPref(PREF.shopSkipWebRedirect) === '1'
+const skipWebRedirect = (): void => setPref(PREF.shopSkipWebRedirect, '1')
+
 /** Asks first, then opens the item on the web Shop in the browser. */
 async function openOnWeb(item: CatalogItem): Promise<void> {
-  await openWebShop(webShopUrl(item))
+  await openWebShop(webShopUrl(item), 'Shop', undefined, undefined, true)
 }
 
 /** Opens a page of the web Shop in the browser, once the player agrees to leave (a resale is the Marketplace's). */
@@ -178,24 +194,25 @@ async function openWebShop(
   where: 'Shop' | 'Marketplace' = 'Shop',
   beforeLeaving?: () => boolean | Promise<boolean>,
   /** The confirmation's own words, for a purchase that says why it leaves (a LAND's); the link's otherwise. */
-  copy?: { title: string; body: React.ReactNode }
+  copy?: { title: string; body: React.ReactNode },
+  /** Whether the player's click opens it with nothing awaited first. Only such a redirect offers "Don't show this
+   *  again" and honours it: after a wait (a purchase that couldn't open here, a NAME's checks) the tab would open with
+   *  no click behind it, and the browser may block it, so those always ask. */
+  direct = false
 ): Promise<void> {
   if (url == null) return
-  const go =
-    (await askShop(
-      copy?.title ?? `You will be redirected to the web ${where}`,
-      copy?.body ?? (
-        <>
-          Continuing will open the link in your browser.
-          <br />
-          <span className={styles.link}>{url.split('?')[0]}</span>
-        </>
-      ),
-      [
-        { id: 'cancel', label: 'CANCEL' },
-        { id: 'confirm', label: 'CONTINUE' }
-      ]
-    )) === 'confirm'
+  const choices = [
+    { id: 'cancel', label: 'CANCEL' },
+    { id: 'confirm', label: 'CONTINUE' }
+  ]
+  // A purchase that says why it leaves (its own words) always asks; a plain redirect the click opens may be told not to.
+  const go = copy
+    ? (await askShop(copy.title, copy.body, choices)) === 'confirm'
+    : (direct && skipsWebRedirect()) ||
+      (await askShop(`You will be redirected to the web ${where}`, 'Continuing will open the link in your browser.', choices, {
+        link: url.split('?')[0],
+        onRemember: direct ? skipWebRedirect : undefined
+      })) === 'confirm'
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
@@ -446,6 +463,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       min_price_credits: filters.minCredits,
       max_price_credits: filters.maxCredits,
       status: statusOf(filters),
+      network: networkOf(filters),
       smart: filters.smart,
       deals: filters.deals,
       sort: filters.sort
@@ -454,7 +472,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const previous = reportedFilters.current
     reportedFilters.current = { kind: filters.kind, criteria }
     const changed = filters.category !== 'all' || fields.rarities.length > 0 || fields.min_price_credits != null ||
-      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest' ||
+      fields.max_price_credits != null || filters.status != null || fields.network !== 'all' || fields.smart || fields.deals || fields.sort !== 'newest' ||
       'campaign' in scope
     if (previous?.criteria !== criteria && (changed || previous?.kind === filters.kind)) {
       trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total, ...scope })
@@ -839,12 +857,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // busy with another purchase for (open, or still opening) goes nowhere: that purchase's dialog is what the
   // buyer sees, as for every BUY, CHECKOUT and CLAIM NAME below.
   const buy = (item: CatalogItem, input: PressedWith): void => {
-    const fallback = () => openWebShop(webShopUrl(item), 'Shop', () => {
+    const fallback = (direct: boolean) => openWebShop(webShopUrl(item), 'Shop', () => {
       if (inShell) trackCreditsFallback()
       return true
-    })
-    if (purchase.available) void purchase.buy(item, input).then((opening) => (opening === 'unavailable' ? fallback() : undefined))
-    else void fallback()
+    }, undefined, direct)
+    if (purchase.available) void purchase.buy(item, input).then((opening) => (opening === 'unavailable' ? fallback(false) : undefined))
+    else void fallback(true)
   }
   // The cart is bought where purchases run (the web shell); elsewhere ADD TO CART stays off.
   const addToCart = (item: CatalogItem): (() => void) | undefined => {
@@ -902,18 +920,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const inputs = (items ?? []).map((item) => inWorldCartInputFor(item))
     const lines = inputs.flatMap((i) => (i == null ? [] : [{ contract: i.contract, itemId: i.itemId, quantity: 1 }]))
     const priced = items != null && items.length === outfit.items.length && lines.length === items.length
-    const onWeb = (): void => void openWebShop(webOutfitUrl(outfit.id))
+    // Straight from BUY's click, or after the shell answered (no click behind it any more: always asks).
+    const onWeb = (direct = true): void => void openWebShop(webOutfitUrl(outfit.id), 'Shop', undefined, undefined, direct)
     const credits = inputs.reduce((n, i) => n + (i?.credits ?? 0), 0)
     return {
       items: outfit.items.length,
       price: priced ? <PriceTag price={{ kind: 'credits', credits, compareAt: null, mana: null }} /> : undefined,
       // In the shell, BUY waits for the items: it can't tell yet whether the purchase runs here.
       onBuy: !purchase.available
-        ? onWeb
+        ? () => onWeb()
         : priced
-          ? (input) => void purchase.buyAll(lines, input).then((opening) => (opening === 'unavailable' ? onWeb() : undefined))
+          ? (input) => void purchase.buyAll(lines, input).then((opening) => (opening === 'unavailable' ? onWeb(false) : undefined))
           : read?.isPending === false
-            ? onWeb
+            ? () => onWeb()
             : undefined
     }
   }
@@ -1111,7 +1130,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   const claimName = (input: PressedWith): void => {
     const name = nameDraft
-    if (!inShell) { void openWebShop(webNameUrl(name)); return }
+    if (!inShell) { void openWebShop(webNameUrl(name), 'Shop', undefined, undefined, true); return }
     const session = nameClaimSession.current
     void (async () => {
       if (!await nameClear(name, session, input)) return
@@ -1149,7 +1168,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       await buyNameWithCredits(name, input, session)
     })()
   }
-  const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')
+  const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace', undefined, undefined, true)
   // A LAND is bought on its page on the web Shop, in MANA, once the player agrees to leave (Figma SHOP LAND).
   const openLand = (land: ShopLand): Promise<void> =>
     openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
@@ -1164,7 +1183,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (jumpIn(land.parcel.x, land.parcel.y) === 'sent' && shop.open) shop.toggle()
   }
   // A NAME on resale is bought on its page on the web Marketplace.
-  const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
+  const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace', undefined, undefined, true)
 
   const p = profile.data
   const sortLabel = CATALOGUE_SORTS.find((s) => s.id === filters.sort)?.label ?? CATALOGUE_SORTS[0].label
@@ -1177,7 +1196,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // Only a narrowed feed has somewhere wider to go. The status counts as it reads: "On sale" picked by hand
   // is the default, not a narrowing (exploring would land on the same page).
   const narrowed =
-    JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
+    JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters), network: networkOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
   const categories = categoriesFor(kind)
   // The selected item's panel, in whichever section listed it. Its heart waits for the saved ids, so it never turns the
   // wrong way.
@@ -1270,7 +1289,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     <ChevronDown size={18} className={styles.toolChevron} />
                   </Button>
                   {menu === 'filters' && (
-                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} />
+                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters), network: networkOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} showNetwork={filters.contracts.length === 0} />
                   )}
                 </div>
                 <div className={`${styles.menuWrap} ${styles.sortWrap}`}>

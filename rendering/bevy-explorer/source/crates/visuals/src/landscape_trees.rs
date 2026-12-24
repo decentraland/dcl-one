@@ -208,7 +208,8 @@ pub(crate) struct LandscapeTreeAssets {
     pub scenes: [Handle<Scene>; 8],
     /// By prototype, for those with an impostor, at scale 1.
     pub impostors: [Option<Handle<Imposter>>; 8],
-    /// By prototype, the model's first mesh: the stones collide with it.
+    /// By prototype, the model's first mesh: the stones collide with it, and the camera with the
+    /// trees', their leaves.
     pub meshes: [Handle<Mesh>; 8],
 }
 

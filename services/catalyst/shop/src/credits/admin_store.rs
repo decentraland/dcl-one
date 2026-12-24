@@ -13,13 +13,6 @@ use super::wallet::{GrantOutcome, LEDGER_SPLIT_INSERT_WITH_AUDIT};
 use crate::jobs::Fence;
 
 #[derive(Debug, Clone)]
-pub struct GrantReplayRow {
-    pub address: String,
-    pub amount: String,
-    pub available: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct PackAdminRow {
     pub sku: String,
     pub title: String,
@@ -212,24 +205,6 @@ fn en_us_amount(amount: &str) -> String {
 }
 
 impl Credits {
-    pub async fn find_grant_by_idempotency_key(
-        &self,
-        key: &str,
-    ) -> Result<Option<GrantReplayRow>, ApiError> {
-        let row = sqlx::query(
-            "SELECT address, amount::text AS amount, available::text AS available \
-             FROM credits.idempotency WHERE scope = 'grant' AND idempotency_key = $1",
-        )
-        .bind(key)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| GrantReplayRow {
-            address: r.get("address"),
-            amount: r.get("amount"),
-            available: r.get("available"),
-        }))
-    }
-
     pub async fn admin_grant_credits(
         &self,
         grant: GrantRequest<'_>,
@@ -244,10 +219,9 @@ impl Credits {
         Ok(outcome)
     }
 
-    /// A paid-bucket credit: an operator grant, a Stripe purchase, a MANA
-    /// top-up or a mock. The wallet row is upserted (an unenrolled wallet
-    /// stays `has_started_program = false`), the ledger row names the audit
-    /// row, and the idempotency snapshot lands in the same statement.
+    /// A grant, purchase or mock credits the paid balance. The wallet upsert
+    /// keeps an unenrolled wallet at `has_started_program = false`. The ledger
+    /// entry, audit link and idempotency snapshot commit together.
     pub(crate) async fn admin_grant_credits_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -749,7 +723,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
-        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
+        crate::jobs::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(pack)
     }
 
@@ -798,7 +772,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
-        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
+        crate::jobs::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(pack)
     }
 
@@ -829,7 +803,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
-        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
+        crate::jobs::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(())
     }
 

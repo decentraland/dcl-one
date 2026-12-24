@@ -31,7 +31,7 @@ import { parseTypedMana, readManaBalance, typedManaProblem } from "../lib/mana";
 import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
-import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
 import { useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -61,7 +61,7 @@ export type BidSubject = {
   price?: OfferPrice | null;
 };
 
-/** The next local day: an offer lasts until its date starts, so today's has already begun. */
+/** The start of the next local day: the first day a form takes. */
 export function tomorrow(ms: number): number {
   const day = new Date(ms);
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
@@ -159,10 +159,10 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
-  const write = useWrite(isOwner || !signs || !!block);
+  const write = useWrite(isOwner || !signs || !!block, { flow: "make_offer", chainId });
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !(expiresAtMs > now());
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const short = amount !== null && balance.isSuccess && balance.data < amount;
   // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
   const covered = amount !== null && balance.isSuccess && balance.data >= amount;
@@ -216,7 +216,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
         else if (relayed && !(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
         if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
-          throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`);
+          throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`, { cause: e });
         }
         throw e;
       });

@@ -13,6 +13,7 @@ use crate::world_identity::WorldName;
 
 use super::CommsState;
 use super::admission::scene::{kick, live_world_rooms, readmit_world_rooms_in_inventory};
+pub use super::removal::operator_block as queue_operator_block;
 
 const WORLD_BATCH: usize = 16;
 
@@ -28,7 +29,8 @@ pub enum RoomRevocation {
     /// Re-evaluate current policy even when no durable intent could be stored.
     /// No cutoff is invented; existing shared-secret admissions remain valid.
     WorldAccessRecheck { world: WorldName },
-    /// The wallet is blocked everywhere: it leaves every live room.
+    /// The wallet is blocked everywhere. [`queue_operator_block`] already queued its removal
+    /// from the live rooms; this rechecks the Cast keys it minted.
     Everywhere { address: Address },
 }
 
@@ -90,10 +92,6 @@ impl CommsState {
                 }
 
                 RoomRevocation::Everywhere { address } => {
-                    if let Err(error) = super::removal::operator_block(&state.pool, address).await {
-                        tracing::error!(%error,%address,"operator-block removal intent was not accepted; worlds write is already committed");
-                        return;
-                    }
                     let wallet = super::streaming::cast::Keys::Minter(address.as_str());
                     super::streaming::cast::recheck_keys(&state, wallet).await;
                 }

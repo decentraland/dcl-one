@@ -10,6 +10,7 @@ pub mod frame;
 pub mod gateway;
 pub mod gpu_time;
 pub mod inputs;
+pub mod lod;
 pub mod log_fields;
 pub mod memory;
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub mod sky_preset;
 pub mod structs;
 pub mod sync;
 pub mod terrain;
+pub mod text;
 pub mod token_bucket;
 pub mod trusted_realm;
 pub mod util;

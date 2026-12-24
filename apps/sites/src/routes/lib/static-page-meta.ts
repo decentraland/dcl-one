@@ -7,6 +7,8 @@ type StaticCard = { title: string; description: string; image?: string };
 /**
  * decentraland.org's cards for its marketing and legal pages (sites-deployer `OpenGraphStaticPageRoute`),
  * by served path. The document title is `{title} | Decentraland`.
+ * Two entries intentionally differ from sites-deployer. `/credits-terms` has its own card, and
+ * `/creator-fund` reuses the local image already specified for `/creator-fund-terms`.
  */
 export const STATIC_PAGE_CARDS = {
   "/creator-fund-terms": {
@@ -30,6 +32,10 @@ export const STATIC_PAGE_CARDS = {
     title: "You're almost done — finish installing Decentraland",
     description: "Open the file you just downloaded to finish installing Decentraland and start exploring.",
   },
+  "/discord": {
+    title: "Join Discord",
+    description: "Join the Decentraland community on Discord.",
+  },
   "/help": {
     title: "Help & Support",
     description: "Find answers, troubleshoot issues, and get the most out of Decentraland.",
@@ -42,7 +48,12 @@ export const STATIC_PAGE_CARDS = {
     title: "Report submitted",
     description: "Your report has been submitted. Thanks for helping keep Decentraland safe.",
   },
-  "/creator-fund": { title: "Creator Fund", description: "Rewards for experiences that attract and keep real players. $30,000 pool shared across three cycles, paid in USDC. Beta Season starts Nov 15." },
+  "/creator-fund": {
+    title: "Creator Fund",
+    description: "Rewards for experiences that attract and keep real players. $30,000 pool shared across three cycles, paid in USDC. Beta Season starts Nov 15.",
+    image: "/assets/creator-fund-share-f40c02f7.jpg",
+  },
+  "/credits-terms": { title: "Credits Terms", description: "Terms and conditions for Decentraland Credits." },
   "/press": { title: "Press Kit", description: "Decentraland brand assets, screenshots and media resources for press and partners." },
   "/brand": { title: "Brand Guidelines", description: "Logos, colors and usage rules for the Decentraland brand." },
   "/security": { title: "Security", description: "How Decentraland protects your wallet, identity and content." },

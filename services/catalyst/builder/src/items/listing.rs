@@ -21,14 +21,14 @@ use serde_json::json;
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use crate::access::{CollectionRead, ItemRead, OnCommittee, Wallet};
+use crate::access::{CollectionRead, ItemRead, OnCommittee, View, Wallet};
 use crate::chain_state;
 use crate::collections::listing::{ListQuery, Page, page};
 use crate::http::ApiError;
 use crate::limits::Listing;
 
 use super::ItemsComponent;
-use super::body::{FullItemOut, ItemRow, Reached, by_id_columns, columns, from};
+use super::body::{FROM, FullItemOut, ItemRow, Reached, by_id_columns, columns, from};
 
 /// The rows a collection's or an address's items answer per response: above
 /// the largest collection (12,665 items) and the largest owner (12,669) in
@@ -88,14 +88,14 @@ pub(crate) async fn item(
     store: &ItemsComponent,
     id: Uuid,
     reached: Reached,
-    full: bool,
+    view: View,
 ) -> Result<FullItemOut, ApiError> {
-    let (mut tx, view) =
+    let (mut tx, chain) =
         chain_state::read_catalogue(&store.pool, &store.clock, store.network.chain_id).await?;
     let row = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM {} WHERE i.id = $1",
         by_id_columns(),
-        from(&view)
+        from(&chain)
     )))
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -103,15 +103,15 @@ pub(crate) async fn item(
     .ok_or_else(|| ApiError::not_found("Item not found"))?;
     tx.commit().await?;
     row.withheld(&store.denylist)
-        .out(&store.network, reached, full)
+        .out(&store.network, reached, view)
 }
 
 /// The statement that reads the rows of a list's bodies, the ids as `$1`.
-pub(crate) fn list_statement(view: &chain_state::ReadView) -> String {
+pub(crate) fn list_statement(chain: &chain_state::ReadView) -> String {
     format!(
         "SELECT {} FROM {} WHERE i.id = ANY($1)",
         columns(),
-        from(view)
+        from(chain)
     )
 }
 
@@ -122,7 +122,7 @@ pub(crate) async fn bodies(
     store: &ItemsComponent,
     ids: &[Uuid],
     reached: Reached,
-    full: bool,
+    view: View,
     listing: Option<&Listing<'_>>,
 ) -> Result<Vec<FullItemOut>, ApiError> {
     if ids.is_empty() {
@@ -130,17 +130,18 @@ pub(crate) async fn bodies(
     }
     let mut tx = crate::chain_index::catalogue::read_snapshot(&store.pool).await?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
-    let out = bodies_in(&mut tx, store, ids, reached, full, listing).await?;
+    let out = bodies_in(&mut tx, store, ids, reached, view, listing).await?;
     tx.commit().await?;
     Ok(out)
 }
 
-async fn bodies_in(
+/// [`bodies`] on the caller's connection.
+pub(crate) async fn bodies_in(
     conn: &mut PgConnection,
     store: &ItemsComponent,
     ids: &[Uuid],
     reached: Reached,
-    full: bool,
+    view: View,
     listing: Option<&Listing<'_>>,
 ) -> Result<Vec<FullItemOut>, ApiError> {
     if ids.is_empty() {
@@ -153,8 +154,8 @@ async fn bodies_in(
             .await?;
         listing.admit(ids.len(), bytes)?;
     }
-    let view = chain_state::for_read(conn, &store.clock, store.network.chain_id).await?;
-    let rows = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(list_statement(&view)))
+    let chain = chain_state::for_read(conn, &store.clock, store.network.chain_id).await?;
+    let rows = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(list_statement(&chain)))
         .bind(ids)
         .fetch_all(&mut *conn)
         .await?;
@@ -163,7 +164,7 @@ async fn bodies_in(
         .filter_map(|id| rows.remove(id))
         .map(|row| {
             row.withheld(&store.denylist)
-                .out(&store.network, reached, full)
+                .out(&store.network, reached, view)
         })
         .collect()
 }
@@ -177,7 +178,7 @@ async fn listed(
     store: &ItemsComponent,
     push_scope: impl Fn(&mut QueryBuilder<Postgres>),
     page: &Page,
-    full: bool,
+    view: View,
     listing: Option<&Listing<'_>>,
 ) -> Result<(Vec<FullItemOut>, Option<i64>), ApiError> {
     let counted = page.page.is_some();
@@ -208,7 +209,7 @@ async fn listed(
         }
     };
     let ids = standard_first(rows.into_iter().map(|(id, tp, _)| (id, tp)).collect());
-    let results = bodies_in(&mut tx, store, &ids, Reached::InList, full, listing).await?;
+    let results = bodies_in(&mut tx, store, &ids, Reached::InList, view, listing).await?;
     tx.commit().await?;
     Ok((results, total))
 }
@@ -263,7 +264,7 @@ impl CollectionFilters {
 impl ItemsComponent {
     /// `GET /v1/items/:id`.
     pub async fn item(&self, read: &ItemRead) -> Result<FullItemOut, ApiError> {
-        item(self, read.id(), Reached::ById, read.full()).await
+        item(self, read.id(), Reached::ById, read.view()).await
     }
 
     /// `GET /v1/collections/:id/items`: every item for a full read, else the
@@ -312,15 +313,40 @@ impl ItemsComponent {
             }
             if let Some(name) = &filters.name {
                 scope
-                    .push(" AND i.name ILIKE '%' || ")
+                    .push(" AND ((i.name ILIKE '%' || ")
                     .push_bind(name.clone())
                     .push(" || '%'");
+                if read.view() == View::Team {
+                    scope.push("))");
+                } else {
+                    // Matched by the name this reader is shown, so a search can't find an unsent one.
+                    scope
+                        .push(" AND i.sent_files IS NULL) OR i.id IN (SELECT i.id FROM ")
+                        .push(FROM)
+                        .push(" WHERE i.sent_files IS NOT NULL AND i.collection_id = ")
+                        .push_bind(read.id())
+                        .push(" AND COALESCE(cat.metadata ->> 'name', i.name) ILIKE '%' || ")
+                        .push_bind(name.clone())
+                        .push(" || '%'))");
+                }
             }
             if let Some(with_mappings) = mapping {
-                scope.push(if with_mappings {
-                    " AND i.mappings IS NOT NULL AND NOT COALESCE(nk.is_mapping_complete, false)"
+                scope.push(" AND (");
+                if read.view() == View::Team {
+                    scope.push("i.mappings IS NOT NULL");
                 } else {
-                    " AND i.mappings IS NULL"
+                    // By the mappings this reader is shown, as the name above.
+                    scope
+                        .push("CASE WHEN i.sent_files IS NULL THEN i.mappings IS NOT NULL ELSE i.id IN (SELECT i.id FROM ")
+                        .push(FROM)
+                        .push(" WHERE i.sent_files IS NOT NULL AND i.collection_id = ")
+                        .push_bind(read.id())
+                        .push(" AND cat.metadata ->> 'mappings' IS NOT NULL) END");
+                }
+                scope.push(if with_mappings {
+                    ") AND NOT COALESCE(nk.is_mapping_complete, false)"
+                } else {
+                    ") IS FALSE"
                 });
             }
             if !read.full() {
@@ -330,7 +356,7 @@ impl ItemsComponent {
                     .push(")");
             }
         };
-        let (results, total) = listed(self, scope, &page, read.full(), listing).await?;
+        let (results, total) = listed(self, scope, &page, read.view(), listing).await?;
         Ok(answer(&page, total, results))
     }
 
@@ -393,7 +419,7 @@ impl ItemsComponent {
             scope.push_bind(wallet.provider_ids()).push(")");
             narrow(scope);
         };
-        let (results, total) = listed(self, scope, &page, true, Some(listing)).await?;
+        let (results, total) = listed(self, scope, &page, View::Team, Some(listing)).await?;
         Ok(answer(&page, total, results))
     }
 
@@ -420,7 +446,7 @@ impl ItemsComponent {
             .push(published)
             .push(" OFFSET 0) c JOIN builder.items i ON i.collection_id = c.id");
         };
-        let (results, _) = listed(self, scope, &page, true, Some(listing)).await?;
+        let (results, _) = listed(self, scope, &page, View::Committee, Some(listing)).await?;
         Ok(results)
     }
 }

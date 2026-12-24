@@ -29,8 +29,10 @@ use common::{
     feature_flags::{FeatureFlags, FlagsSource},
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        AppConfig, AttachPoints, CameraView, MicState, PrimaryCamera, PrimaryPlayerRes, PrimaryUser,
+        AppConfig, AttachPoints, AudioSettings, CameraView, MicState, PrimaryCamera,
+        PrimaryPlayerRes, PrimaryUser,
     },
+    text::{capped, one_line},
     util::{AsH160, InsertOrWarnExt},
 };
 use comms::{
@@ -69,8 +71,8 @@ use crate::{
 use self::{
     animation::{BubbleAnimation, BubblePhase, BubbleTarget, BUBBLE_LIFETIME},
     bubble::{
-        bubble_text, capped, message_spans, BubbleKind, BubbleText, ChatBubbleRequest,
-        ChatBubbleRetext, MAX_COMMUNITY_NAME_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
+        bubble_text, message_spans, BubbleKind, BubbleText, ChatBubbleRequest, ChatBubbleRetext,
+        MAX_COMMUNITY_NAME_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
     },
     layout::{
         layout, message_container, BubbleProgress, Header, PlateLayout, TagLayout, Voice, BORDER,
@@ -284,7 +286,7 @@ impl NametagContent {
         };
         let name = content.name.split('#').next().unwrap_or_default();
         Self {
-            name: capped(name, MAX_NAME_CHARS),
+            name: capped(name, MAX_NAME_CHARS, one_line),
             suffix,
             color: profile.name_color(),
             verified: claimed,
@@ -307,7 +309,7 @@ impl NametagContent {
             "" => DEFAULT_SCENE_AVATAR_NAME,
             name => name,
         };
-        let name = capped(name, MAX_NAME_CHARS);
+        let name = capped(name, MAX_NAME_CHARS, one_line);
         Some(Self {
             color: name_color(&name, &shape.id, false),
             name,
@@ -329,7 +331,7 @@ impl NametagContent {
         if name.is_empty() {
             return None;
         }
-        let name = capped(name, MAX_NAME_CHARS);
+        let name = capped(name, MAX_NAME_CHARS, one_line);
         let id = shape.id.to_lowercase();
         let color = match &tag.color {
             Some(c) => plate::display(Color3 {
@@ -369,7 +371,7 @@ impl NametagContent {
 fn id_suffix(id: &str) -> String {
     match id.char_indices().rev().nth(3) {
         // never cut: `capped` is here to keep a control character off the tag
-        Some((last4, _)) => format!("#{}", capped(&id[last4..], 4)),
+        Some((last4, _)) => format!("#{}", capped(&id[last4..], 4, one_line)),
         None => "#0000".to_owned(),
     }
 }
@@ -902,15 +904,15 @@ fn despawn_unplated_tag(
 
 /// The voice badge of a player: bars while they speak, a hushed mark instead when the local
 /// user muted their nearby voice, and dots on the local user while their microphone is open.
-/// A scene that turns nearby voice off silences nearby speakers, so they show none; a call's
-/// speakers still do.
+/// Nearby voice that is off, by a scene or by the player's Hear others, silences nearby
+/// speakers, so they show none; a call's speakers still do.
 fn voice_badge(
     speaking: Option<Speaking>,
     muted: bool,
     local_mic_open: bool,
-    nearby_blocked: bool,
+    nearby_off: bool,
 ) -> Voice {
-    match speaking.filter(|speaking| speaking.in_call || !nearby_blocked) {
+    match speaking.filter(|speaking| speaking.in_call || !nearby_off) {
         Some(Speaking { in_call: false }) if muted => Voice::Hushed,
         Some(_) => Voice::Speaking,
         None if local_mic_open => Voice::Idle,
@@ -920,6 +922,7 @@ fn voice_badge(
 
 fn resolve_voice(
     mic: Res<MicState>,
+    audio: Res<AudioSettings>,
     mutes: Res<NearbyMutes>,
     mut players: Query<(
         &mut NametagVoice,
@@ -933,7 +936,7 @@ fn resolve_voice(
             speaking.copied(),
             foreign.is_some_and(|player| mutes.is_muted(player.address)),
             is_local && mic.enabled,
-            mic.scene_blocked(),
+            mic.nearby_off(&audio),
         );
         voice.set_if_neq(NametagVoice(badge));
     }
@@ -1079,7 +1082,7 @@ fn show_chat_bubbles(
         };
         let kind = match &request.kind {
             BubbleKind::Community(Some(name)) => {
-                BubbleKind::Community(Some(capped(name, MAX_COMMUNITY_NAME_CHARS)))
+                BubbleKind::Community(Some(capped(name, MAX_COMMUNITY_NAME_CHARS, one_line)))
             }
             kind => kind.clone(),
         };

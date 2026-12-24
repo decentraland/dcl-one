@@ -16,7 +16,7 @@ import { gaslessEnabled } from "../chain/config";
 import { defaultSleep } from "../chain/rpc";
 import { assertSender, offRelayChain, relayRuns } from "../chain/sender";
 import { requireContracts } from "../chain/contracts";
-import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, relayMetaTransaction, type MetaTxTarget } from "../chain/metatx";
+import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, relayMetaTransaction, type MetaTxTarget, type SignedCall } from "../chain/metatx";
 import { isRevertedTxError, isWalletRefusal, revertedTxHash, sendAndConfirm, TxPendingError } from "../chain/wallet";
 import type { TxReceipt } from "../chain/rpc";
 import {
@@ -192,6 +192,13 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
 }
 
 /**
+ * What the sale is about to go out as, for a caller that keeps it. `onSignedCall`: the relayed execution as signed.
+ * `onWalletSend`: the wallet's own transaction instead, the relay having sent nothing. A throw from either stops the sale
+ * before it goes.
+ */
+type SentCallHooks = { onSignedCall?: (call: SignedCall) => void; onWalletSend?: () => void };
+
+/**
  * Relay `data` to `target` when gasless is on; a declined prompt or a relayed-but-unconfirmed call
  * propagates (never re-submitted directly: that could run it twice). Otherwise the wallet sends it.
  * `onSigned` marks the hand-off: after the relayed signature (right before the relay is called), or
@@ -200,7 +207,7 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
  */
 async function relayOrSend(
   ctx: RailContext,
-  opts: { target: MetaTxTarget; data: Hex; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void; onConfirmed?: (receipt: TxReceipt) => void; what: string },
+  opts: { target: MetaTxTarget; data: Hex; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void; onConfirmed?: (receipt: TxReceipt) => void; what: string } & SentCallHooks,
 ): Promise<Hex> {
   // Relayed only on the chain the relay runs calls on: anywhere else the wallet sends it (`assertSender` held it to one that can).
   const gasless = relayRuns(opts.target.chainId, ctx.gasless ?? gaslessEnabled());
@@ -224,13 +231,14 @@ async function relayOrSend(
         fetchImpl: ctx.fetchImpl,
         review: ctx.review,
         onSigned,
+        onSignedCall: opts.onSignedCall,
       });
       opts.onBroadcast?.(txHash);
       await confirmMetaTx(txHash, opts.what, { chainId: opts.target.chainId, reader: ctx.reader, ...ctx.wait });
       return txHash;
     } catch (e) {
       if (isSignatureDeclined(e) || isMetaTxPending(e)) throw e;
-      if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable") throw e;
+      if (isGaslessUnavailable(e) && (e.reason === "relayer-unreachable" || e.refusal?.error === "rate_limited")) throw e;
       if (!isGaslessUnavailable(e) || !canPayGasItself(ctx.walletKind) || ctx.relayOnly) throw e;
     }
   }
@@ -242,7 +250,10 @@ async function relayOrSend(
     to: opts.target.address,
     data: opts.data,
     review: ctx.review,
-    onHandoff: onSigned,
+    onHandoff: () => {
+      onSigned();
+      opts.onWalletSend?.();
+    },
     onBroadcast: opts.onBroadcast,
     onConfirmed: opts.onConfirmed,
     wait: ctx.wait,
@@ -253,7 +264,7 @@ async function relayOrSend(
 /** Listings on ONE marketplace (all discounted or none), paid in MANA. */
 export async function acceptPayingMana(
   ctx: RailContext,
-  opts: { trades: SignedTrade[]; coupons?: ListingCoupon[]; requiredManaWei?: bigint; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void },
+  opts: { trades: SignedTrade[]; coupons?: ListingCoupon[]; requiredManaWei?: bigint; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void } & SentCallHooks,
 ): Promise<Hex> {
   const first = opts.trades[0];
   if (!first) throw new Error("No items to buy");
@@ -270,6 +281,8 @@ export async function acceptPayingMana(
       onSigned,
       onBroadcast: opts.onBroadcast,
       onConfirmed,
+      onSignedCall: opts.onSignedCall,
+      onWalletSend: opts.onWalletSend,
       what: "The MANA purchase",
     });
   if (offRelayChain(first.chainId)) return sendDirect(ctx, first.chainId, market.address, opts.requiredManaWei, send, opts.onSigned);
@@ -280,7 +293,7 @@ export async function acceptPayingMana(
 /** CollectionStore mints on one chain, paid in MANA. */
 export async function mintPayingMana(
   ctx: RailContext,
-  opts: { mints: MintToBuy[]; chainId: ChainId; requiredManaWei?: bigint; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void },
+  opts: { mints: MintToBuy[]; chainId: ChainId; requiredManaWei?: bigint; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void } & SentCallHooks,
 ): Promise<Hex> {
   const store = requireContracts(opts.chainId).collectionStore;
   if (!store) throw new Error(`No CollectionStore on chain ${opts.chainId}`);
@@ -293,6 +306,8 @@ export async function mintPayingMana(
       onSigned,
       onBroadcast: opts.onBroadcast,
       onConfirmed,
+      onSignedCall: opts.onSignedCall,
+      onWalletSend: opts.onWalletSend,
       what: "The MANA purchase",
     });
   if (offRelayChain(opts.chainId)) return sendDirect(ctx, opts.chainId, store.address, required, send, opts.onSigned);
@@ -467,7 +482,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
         opts.onUnobservable?.();
         throw e;
       }
-      if (!canPayGasItself(ctx.walletKind)) throw e;
+      if (e.refusal?.error === "rate_limited" || !canPayGasItself(ctx.walletKind)) throw e;
     }
   }
   let handedOff = false;

@@ -19,6 +19,9 @@ import {
   GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
+  IconButtonSplit,
+  GeneralUndo,
+  GeneralRedo,
   KeyCap,
   FavoriteCounter,
   MarkAsFavorite,
@@ -595,6 +598,34 @@ export const actionEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'IconButtonSplit',
+    group: 'Actions',
+    summary: 'Two square icon buttons on one dark plate, such as undo and redo.',
+    components: ['IconButtonSplit'],
+    examples: [
+      {
+        id: 'undo-redo',
+        title: 'Undo and redo: md with redo turned off, and sm stacked',
+        render: () => (
+          <div className={layout.row}>
+            <IconButtonSplit
+              aria-label="History"
+              start={{ label: 'Undo', icon: <GeneralUndo />, onClick: () => undefined }}
+              end={{ label: 'Redo', icon: <GeneralRedo />, disabled: true }}
+            />
+            <IconButtonSplit
+              orientation="vertical"
+              size="sm"
+              aria-label="History, vertical"
+              start={{ label: 'Undo', icon: <GeneralUndo />, onClick: () => undefined }}
+              end={{ label: 'Redo', icon: <GeneralRedo />, onClick: () => undefined }}
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'ButtonSplit',
     group: 'Actions',
     summary: 'A main action and a chevron that opens a menu of related actions.',
@@ -748,10 +779,11 @@ export const actionEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'shapes',
-        title: 'Pill, round, open with a badge, large round and disabled',
+        title: 'Pill, brand pill, round, open with a badge, large round and disabled',
         render: () => (
           <div className={layout.row}>
             <BarButton>Map</BarButton>
+            <BarButton tone="brand">Create</BarButton>
             <BarButton shape="round" aria-label="Share">
               <MenusShare size={24} />
             </BarButton>

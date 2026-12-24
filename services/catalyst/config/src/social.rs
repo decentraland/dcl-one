@@ -26,6 +26,25 @@ fn cast_presenter_public_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
+fn drive_video_origin(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "*" => Ok("*".into()),
+        value => {
+            let origin = cast_presenter_public_url(value)?;
+            if origin
+                == url::Url::parse(value)
+                    .map_err(|e| e.to_string())?
+                    .origin()
+                    .ascii_serialization()
+            {
+                Ok(origin)
+            } else {
+                Err("expected an origin without a path".into())
+            }
+        }
+    }
+}
+
 // @well-known-components/env-config-provider getNumber uses parseFloat,
 // including numeric prefixes and Infinity, and rejects NaN.
 fn source_number(raw: &str) -> Result<f64, String> {
@@ -249,8 +268,7 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_PLACES_OWNERSHIP_CHECK", default_value_t = true, action = clap::ArgAction::Set)]
     pub communities_places_ownership_check: bool,
 
-    /// Mirror the public community listing from `COMMUNITIES_UPSTREAM_URL`
-    /// (`social::communities::mirror`): read-only copies, no local roles.
+    /// Legacy option. Scheduled community imports are disabled.
     #[arg(long, env = "COMMUNITIES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub communities_mirror_upstream: bool,
 
@@ -495,10 +513,27 @@ pub struct SocialConfig {
     #[arg(long, env = "LIVEKIT_ALLOW_DEV_CREDS", default_value_t = false, action = clap::ArgAction::Set)]
     pub livekit_allow_dev_creds: bool,
 
+    /// Executable used to forward public Cast media into separate audience rooms.
+    #[arg(long, env = "CAST_RELAY_BIN")]
+    pub cast_relay_bin: Option<String>,
+
+    /// Maximum number of simultaneous Cast media relays on this node.
+    #[arg(long, env = "CAST_MAX_RELAYS", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
+    pub cast_max_relays: u32,
+
     /// The `cast-bot` binary each Cast presentation runs (services/catalyst/cast-bot);
     /// unset answers 503 on `/cast-presenter-service/presentations`.
     #[arg(long, env = "CAST_BOT_BIN")]
     pub cast_bot_bin: Option<std::path::PathBuf>,
+
+    /// Comma-separated public Drive IDs accessible outside active Cast playback
+    /// (or DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE).
+    #[arg(long, env = "DRIVE_VIDEO_ALLOWED_FILE_IDS", hide_env_values = true)]
+    pub drive_video_allowed_file_ids: Option<String>,
+
+    /// Browser origin for Drive playback. Unset uses the presenter's credential-free wildcard.
+    #[arg(long, env = "DRIVE_VIDEO_CORS_ORIGIN", value_parser = drive_video_origin)]
+    pub drive_video_cors_origin: Option<String>,
 
     /// Cast presentations running at once on this node; 0 is unlimited.
     #[arg(long, env = "MAX_CONCURRENT_PRESENTATIONS", default_value_t = 10)]
@@ -702,7 +737,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TURNSTILE_SECRET_KEY", hide_env_values = true)]
     pub turnstile_secret_key: Option<String>,
 
-    /// The disposable email domain list set-email and confirm-email refuse, fetched hourly; empty
+    /// The disposable email domain list set-email and confirm-email refuse, refreshed on demand after an hour; empty
     /// (the default outside the mirror posture) fetches none.
     #[arg(long, env = "DISPOSABLE_EMAIL_DOMAINS_URL", default_value = "")]
     pub disposable_email_domains_url: String,
@@ -750,8 +785,9 @@ pub struct SocialConfig {
         default_value_t = 0
     )]
     pub notifications_broadcast_horizon_days: u64,
-    /// Pending notification emails idle this long end skipped as expired (default 7 days;
+    /// Notification emails still pending this long after their notice end skipped as expired (default 7 days;
     /// `0` never expires while SIGNING_KEY is set, other values below an hour are raised to an hour).
+    /// Event reminders end after 30 minutes whatever this says.
     #[arg(
         long,
         env = "NOTIFICATION_DELIVERY_MAX_AGE_SECS",
@@ -970,6 +1006,15 @@ pub struct SocialConfig {
     #[arg(long, env = "PROFILE_IMAGES_RENDER_BATCH", default_value_t = 8)]
     pub profile_images_render_batch: u64,
 
+    /// How many consecutive jobs a Bevy process can draw with a batch of one.
+    /// Zero and one start a fresh process for every job. Values above eight use eight.
+    #[arg(
+        long,
+        env = "PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS",
+        default_value_t = 1
+    )]
+    pub profile_images_render_jobs_per_process: u64,
+
     /// Empty = `<cache dir>/.render-tmp`.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_WORKDIR", default_value = "")]
     pub profile_images_render_workdir: String,
@@ -1149,6 +1194,25 @@ mod tests {
     const BASE: [(&str, &str); 1] = [("DATABASE_URL", "postgres:///catalyst")];
 
     #[test]
+    fn drive_cors_uses_a_single_origin_or_wildcard() {
+        for (value, origin) in [
+            ("", "*"),
+            ("*", "*"),
+            ("https://Cast.example.org:443/", "https://cast.example.org"),
+            ("http://localhost:5173", "http://localhost:5173"),
+        ] {
+            assert_eq!(super::drive_video_origin(value).as_deref(), Ok(origin));
+        }
+        for value in [
+            "https://cast.example.org/path",
+            "http://example.org",
+            "https://user@example.org",
+        ] {
+            assert!(super::drive_video_origin(value).is_err());
+        }
+    }
+
+    #[test]
     fn the_cast_presenter_public_url_is_secure_and_plain() {
         let read = super::cast_presenter_public_url;
         for (raw, base) in [
@@ -1174,6 +1238,21 @@ mod tests {
             let set = social(&[("CAST_PRESENTER_PUBLIC_URL", blank)]).unwrap();
             assert_eq!(Config::non_empty(&set.cast_presenter_public_url), None);
         }
+    }
+
+    #[test]
+    fn cast_relay_capacity_is_bounded_per_node() {
+        let defaults = social(&[]).unwrap();
+        assert_eq!(defaults.cast_max_relays, 8);
+        assert!(defaults.cast_relay_bin.is_none());
+        let custom = social(&[
+            ("CAST_MAX_RELAYS", "3"),
+            ("CAST_RELAY_BIN", "/bin/cast-relay"),
+        ])
+        .unwrap();
+        assert_eq!(custom.cast_max_relays, 3);
+        assert_eq!(custom.cast_relay_bin.as_deref(), Some("/bin/cast-relay"));
+        assert!(social(&[("CAST_MAX_RELAYS", "0")]).is_err());
     }
 
     #[test]

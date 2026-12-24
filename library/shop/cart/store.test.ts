@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+
+import { BOOK, storeMint, wearableResale, web2 } from "../payment/fixtures";
+import { prepareResume } from "./machine";
+import { partitionCart } from "./partition";
+import { createCartStore, type CartStorage, type CartStore } from "./store";
+
+function memoryStorage(): CartStorage {
+  const data = new Map<string, string>();
+  return { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) };
+}
+
+/** The buyer's cart open in one tab of the browser that keeps `storage`. */
+function tab(storage: CartStorage): CartStore {
+  const store = createCartStore({ storage: () => storage });
+  store.scopeTo(BOOK.buyer);
+  return store;
+}
+
+const add = (store: CartStore, offer = storeMint(web2())) => store.add({ asset: offer.asset, display: { name: "Line" }, seen: offer });
+const ids = (store: CartStore) => store.getSnapshot().lines.map((l) => l.id);
+
+function startCheckout(store: CartStore) {
+  const priced = store.getSnapshot().lines.map((line) => ({ line: { ...line, method: "credits" as const }, offer: line.seen }));
+  return store.startCheckout(partitionCart(priced, web2(), { creditsBalance: 1_000_000 as never, report: () => {} }).groups).groups[0]!.keyId;
+}
+
+describe("one cart in two tabs", () => {
+  it("an item one takes out isn't put back by the other's checkout", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    const line = add(a);
+    const b = tab(storage);
+    const keyId = startCheckout(b);
+    a.remove(line.id);
+    b.dispatch(keyId, { type: "authorize" });
+    expect(ids(tab(storage))).toEqual([]);
+  });
+
+  it("an edit starts from the lines the other left", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    const bought = add(a);
+    const b = tab(storage);
+    a.remove(bought.id);
+    const kept = add(a, wearableResale(web2()));
+    b.setMethod(bought.id, "credits");
+    expect(ids(b)).toEqual([kept.id]);
+    b.setMethod(kept.id, "mana");
+    expect(tab(storage).getSnapshot().lines).toMatchObject([{ id: kept.id, method: "mana" }]);
+  });
+
+  it("an item taken out by one stops the other's purchase of it, and of nothing else", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    const gone = add(a);
+    const kept = add(a, wearableResale(web2()));
+    const b = tab(storage);
+    a.remove(gone.id);
+    expect(b.syncCheckout([kept.id])).toBe(false);
+    expect(b.syncCheckout([gone.id, kept.id])).toBe(true);
+    expect(ids(b)).toEqual([kept.id]);
+  });
+
+  it("one opened while the other is starting a purchase finds it once sent, and never writes over it", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    const line = add(a);
+    const keyId = startCheckout(a);
+    a.dispatch(keyId, { type: "authorize" });
+    const b = tab(storage);
+    expect(b.syncCheckout([line.id])).toBe(false);
+    a.dispatch(keyId, { type: "submit" });
+    const sent = a.getSnapshot().checkout;
+    b.replaceCheckout(prepareResume(b.getSnapshot().checkout!));
+    expect(tab(storage).getSnapshot().checkout).toEqual(sent);
+    expect(b.syncCheckout([line.id])).toBe(true);
+    expect(b.getSnapshot().checkout).toEqual(sent);
+    a.dispatch(keyId, { type: "failed", failure: { kind: "rejected", message: "refused" } });
+    expect(tab(storage).getSnapshot().checkout!.groups).toMatchObject([{ status: "failed" }]);
+  });
+
+  it("a group in flight stays this page's own in the new checkout that keeps it", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    add(a);
+    const keyId = startCheckout(a);
+    a.dispatch(keyId, { type: "authorize" });
+    a.dispatch(keyId, { type: "submit" });
+    const kept = a.getSnapshot().checkout!.groups;
+    a.replaceCheckout({ ...a.startCheckout([]), id: "another", groups: kept });
+    expect(a.checkoutKept()).toBe(true);
+    expect(a.syncCheckout()).toBe(false);
+    expect(tab(storage).getSnapshot().checkout).toMatchObject({ id: "another", groups: [{ keyId, status: "submitted" }] });
+  });
+});
+
+it("a cart that can't be stored still works, and no other page is taken to have changed it", () => {
+  const blocked = () => {
+    throw new DOMException("blocked", "SecurityError");
+  };
+  for (const storage of [null, { ...memoryStorage(), setItem: blocked }, { getItem: blocked, setItem: blocked, removeItem: blocked }]) {
+    const store = createCartStore({ storage: () => storage });
+    store.scopeTo(BOOK.buyer);
+    const line = add(store);
+    store.setMethod(line.id, "mana");
+    expect(store.syncCheckout([line.id])).toBe(false);
+    expect(store.getSnapshot().lines).toMatchObject([{ id: line.id, method: "mana" }]);
+  }
+});

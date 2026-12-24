@@ -2,7 +2,9 @@ import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
+import { profileCopy } from '../profile/profile-copy'
 import { PlaceDetail } from './PlaceDetail'
+import modalStyles from './JumpInModal.module.css'
 
 type Props = Parameters<typeof PlaceDetail>[0]
 
@@ -26,6 +28,71 @@ describe('PlaceDetail', () => {
 
   afterEach(() => {
     vi.resetAllMocks()
+  })
+
+  it('lets the Places route display the back label and arrow as one mobile action', () => {
+    const onClose = vi.fn()
+    mount({ mobile: true, showMobileBackLabel: true, onClose })
+    const back = screen.getByRole('button', { name: 'Back to Places' })
+    expect(back).toHaveTextContent('Back to Places')
+    expect(back.firstElementChild?.tagName).toBe('svg')
+    fireEvent.click(back)
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a live place in a dismissible dialog when opened over another page', () => {
+    const onClose = vi.fn()
+    mount({
+      overlayShareUrl: 'https://example.test/places/p1',
+      mobileBackLabel: 'Back to Profile',
+      onClose
+    })
+    const dialog = screen.getByRole('dialog', { name: place.title })
+    expect(dialog).toHaveClass(modalStyles.dialog)
+    expect(dialog).toHaveAttribute('data-mobile-navigation')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Back to Profile' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('uses the profile labels for a place opened over the list', () => {
+    mount({
+      overlayShareUrl: 'https://example.test/places/p1',
+      overlayLabels: profileCopy.es.placeDetail,
+      place: { ...place, description: '', categories: ['music'], visits: 12 },
+      scenePicker: {
+        value: 'a',
+        options: [
+          { value: 'a', label: 'A' },
+          { value: 'b', label: 'B' }
+        ],
+        onChange: vi.fn()
+      },
+      onLike: vi.fn(),
+      onFavorite: vi.fn()
+    })
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('Sin descripción.')).toBeInTheDocument()
+    expect(dialog.getByText('MÚSICA')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Visitas')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Escena')).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Me gusta' })).toBeInTheDocument()
+    expect(dialog.getByRole('link', { name: 'Entrar' })).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Compartir Meta GamiMall' }))
+    expect(screen.getByRole('menuitem', { name: 'Copiar enlace' })).toBeInTheDocument()
+  })
+
+  it('shares the canonical place URL when the address bar still shows the list', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      const overlayShareUrl = 'https://example.test/places/p1'
+      mount({ overlayShareUrl })
+      const dialog = within(screen.getByRole('dialog'))
+      fireEvent.click(dialog.getByRole('button', { name: 'Share Meta GamiMall' }))
+      fireEvent.click(dialog.getByRole('menuitem', { name: 'Share on X' }))
+      expect(new URL(String(open.mock.calls[0]?.[0])).searchParams.get('url')).toBe(overlayShareUrl)
+    } finally {
+      open.mockRestore()
+    }
   })
 
   describe('when the cover address has a quote', () => {

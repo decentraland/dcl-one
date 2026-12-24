@@ -73,17 +73,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
-  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
-  reached, so Auto always means the same sky and never carries on from the hour picked.
+  override is kept for a scene. The realm's fixed time (`configurations.skybox.fixedHour` in
+  its `/about`, in seconds since midnight despite its name; a negative one means none) holds the
+  sky the same way where the scene sets no time: it locks the menu, and with the setting on a
+  time the player stops the clock at wins until the next landing on a realm that fixes one.
+  In the Unity client the realm's time cannot be overridden; here the setting covers it as it
+  covers a scene's, so that one rule says when the player may take the sky. The day cycle follows
+  UTC, a day every two hours from midnight, so that players see the same sky, in the Unity client
+  too. The clock reads it every frame instead of counting frames, which would fall behind
+  whenever a long one is cut short. A benchmark run (`--autopilot`) and the scene test runner
+  keep a cycle of their own from 10:00, so that runs compare under the same sun. The cycle keeps
+  its time while the clock is stopped or set elsewhere: turning Auto on (`/time --day-cycle`)
+  skips the sky to the time the cycle has reached, so Auto always means the same sky and never
+  carries on from the hour picked.
   `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
   Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
   scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
   sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
   exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
   that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
-  time comes after the scene's, wins only over a running clock and never locks the menu: a
-  portable follows the player everywhere, so the player's own stopped time beats it.
+  time comes after the scene's and the realm's, wins only over a running clock and never locks
+  the menu: a portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for
@@ -386,6 +396,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
     engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
     the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
+    While it is off, nearby speakers' tracks are unsubscribed and their nametags show no voice
+    badge; turning it on subscribes them again without a rejoin. LiveKit reports only the
+    speakers a client is subscribed to, so the HUD's speaking mark follows from the voice stream
+    without a rule of its own. A call's tracks and badges stay. unity-explorer frees its nearby
+    audio sources but leaves the tracks subscribed; unsubscribing here also stops the download.
   - A nearby voice fades on its own curve, not the scene-sound rolloff: full volume to 3 m, half
     at 8 m, silent from 16 m (`Rolloff::NearbyVoice`). Its distance is the speaker's from the
     listening player and its side is read in the camera's frame. Don't measure from the camera:
@@ -466,9 +481,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The setting is the scene's request for the `DisableVoice` permission, asked once per visit.
     The permission allows by default; a player who refuses it for the scene, the realm or
     everywhere keeps nearby voice there, and the use shows in the HUD's permissions popover
-    like any other. Nothing is turned off while the player has not answered. A question the
-    player leaves the scene without answering is withdrawn, and records no use. A teleport
-    that lands in the same scene is the same visit.
+    like any other (while the popover is shown; see "The Scene permissions list is hidden").
+    Nothing is turned off while the player has not answered. A question the player leaves the
+    scene without answering is withdrawn, and records no use. A teleport that lands in the same
+    scene is the same visit.
   - Don't leave the mic open: entering closes it, the `Microphone` key and the HUD cannot open it,
     and leaving does not reopen it. Each refused open counts in `MicState.refusals`, and the HUD
     toasts "Nearby voice chat unavailable in this scene." when the count goes up.
@@ -644,13 +660,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   pending comes from the user's own join requests, read when the grid's first page loads and when a
   closed community's card opens, and kept from the request's answer, as unity-explorer's. The
   card always shows its member count; unity-explorer shows it only behind its members-counter
-  flag. Live streams show as a card's LIVE chip and the grid's Streaming filter, not as
+  flag. Live streams show as a card's stream tag and the title bar's Voice Streaming switch, not as
   unity-explorer's separate Voice Streaming section (for an invited card, see Community invites
   below). A failed read shows unity-explorer's error toast
   and leaves the grid empty, with no count, where unity-explorer leaves its spinner running. A
   card shows no spinner while its join or request runs. My Communities is every membership, read
   apart from the grid; when that read fails the list stays as it was and the page asks again the
-  next time it opens, without unity-explorer's "error loading My Communities" toast.
+  next time it opens, without unity-explorer's "error loading My Communities" toast. While it is
+  read the column shows placeholder rows, with no VIEW ALL and no Invites & Requests; a first read
+  that fails ends them, leaving the title over an empty list with Invites & Requests. VIEW ALL and
+  the My Communities title both show every membership in the main area and keep their labels; the
+  main area's Back returns to every community.
 - **Community invites and join requests.** As unity-explorer: the browser's Invites & Requests
   opens Invites, Requests Received (only for a user who owns or moderates a community; one group
   per community, each request with ACCEPT, REJECT and the member menu without owner actions) and
@@ -730,6 +750,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   or 403 as forbidden access. The player is not moved out of a scene that refused them, as
   there. Other players' scene bans and
   the admins come from the room's metadata and count only while the room is connected, as there.
+- **A scene's stand-ins switch as a whole.** The far mesh combines the scene's models and
+  has no per-object correspondence. Both levels use the far mesh's height, so load order
+  cannot move the switch. The nearest occupied parcel keeps either end of a long scene
+  detailed on approach. The camera's field of view affects the selection, so zooming in
+  can reveal finer detail within the [streaming bands](../../../../docs/adr/2026-11-09-explorer-scene-streaming.md).
+  At the normal field of view and default bias of 1, the nominal switch lies between
+  half a parcel beyond the live ring and the near start ring.
+  A new pair selects at the nominal distance. After that the target holds on each
+  side by the larger of 5% of the current switch distance and the camera's horizontal
+  distance from its focus. A turn about a fixed focus can change the distance to the
+  nearest parcel by at most the diameter of that orbit. Measuring the final pose
+  includes pitch, shoulder offset and collision response. A pitched drone can reach
+  12.37 m horizontally even with a nominal 12 m arm. The orbit contribution stops
+  one metre short of the switch so the inner edge stays positive on short rings.
+  Without a player focus only the percentage applies.
+  Adjust the minimum per side in **Scene stand-ins** or with
+  `/scene_lod_state --hysteresis 5` for the session (0 to 99, zero disables both).
+  `LodHysteresis` holds the effective fraction separately from the renderer list.
+  A change invalidates the cached travel distance and keeps the intended target,
+  even mid-fade. Stopping inside the band lets the timed transition finish.
+  Groups without this component switch at their nominal thresholds.
+  Imposter baking keeps the original live scene as its source. The baker moves that
+  scene and its camera 2,000 m below the world. Stand-ins remain at world height on
+  separate roots, so even a fade or a cull cannot choose the bake's detail. They have
+  no SDK pointer events, editor entity IDs or avatar attachments. Revisit the bake
+  source, highlight mask and attachment tags before grouping live SDK entities.
 - **Scene message trust is enforced in the engine.** Room metadata rejects banned senders
   across the string bus, binary bus and topics. New rooms without metadata grant ordinary peer
   permissions. Preview and local scene development trust peers, as Unity Explorer does for
@@ -881,7 +927,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   The count is ENet's, so resyncs, a fragmented handshake and announcements count too: a burst of
   them holds a teleport or emote for a round trip, which ENet's acknowledgements, not tracked per
   message, cannot tell apart. A realm change withdraws a held teleport, as it does the pacer's.
-  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`).
+  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`). Its
+  outbound task never waits on a write: it keeps only the newest input, written once the datagram
+  writer has room, and a teleport drops one still waiting (`wasm.rs`). It closes the session, so
+  the client reconnects, past 1024 reliable writes queued in the stream writer, which only a server
+  that stops reading the stream reaches: Chrome first buffers about 1.3 MB of them, and a working
+  session queues tens. Pausing the outbound drain at the cap instead would hold inputs back too.
 - **The native uplink is probed every 250 ms, and inputs are spaced on a long round trip.**
   ENet's own ping waits 500 ms after the last acknowledgement and only while nothing reliable is
   in flight; probing only then as well keeps one probe out and an acknowledgement once per round
@@ -945,6 +996,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   runs its ground and wall checks on continuous `RS_AVATAR` rays, and for it a slower frame is
   better than a late answer. A share of the target frame, not a fixed time, keeps the cap the same
   part of the main thread at any frame rate. See [Interaction](interaction.md#scene-raycasts).
+- **The cursor ray has no length limit.** unity-explorer ends its camera ray at 100 m, so the cursor
+  hovers and presses nothing farther there. Here, in the scene the player stands in, only an entry's
+  own distances decide its reach: one that sets `maxDistance: 200` or `maxCameraDistance: 150` works
+  that far, as the protocol says, for example under a scene camera set well back from a large scene.
+  A limit would make such an entry stop working with no "too far" hint. It would also save only
+  microseconds a ray, since the ray is cast only into the scenes within 16 m of the player. Point-at
+  needs none either: its marker hides past 100 m from the camera and its no-hit fallback is 200 m,
+  and a limit would send a point at something 120 m away to the wrong spot for other players.
+  Proximity entries follow the same rule: unity-explorer looks no farther than 3 m from the player,
+  while here 3 m is only the default for an entry that sets no `maxDistance` (#325, #5356). See
+  [Interaction](interaction.md#distances).
 
 - **The player camera turns at this engine's look speed, through unity-explorer's easing.** Each
   zoom level eases its yaw and pitch as unity-explorer's axes do: the acceleration and
@@ -1124,14 +1186,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   selection are notices of their own, which unity-explorer has none of: with another notice on
   their row they stack under it.
 - **The third-person and drone cameras collide with scene geometry.** Each is pulled in front of
-  the scene colliders on both `CL_PHYSICS` and `CL_POINTER` and of the terrain, with unity-explorer's
-  camera radius, distances and easing times. The layer rule is unity-explorer's, kept so a scene
-  behaves the same in both clients: a physics-only collider, often an invisible wall, lets the
-  camera through, where the avatar and the photo camera stop at any `CL_PHYSICS` collider. A
-  collider stops the camera only inside the space its scene is drawn in. The shoulder offset
-  moves the pivot before the collision and eases (0.2 s in, 0.5 s out, never past the centre),
-  where unity-explorer shifts the camera after the collision and shortens the shift at once,
-  which jumped the camera sideways as a wall came in range and most of all in corners.
+  the scene colliders on both `CL_PHYSICS` and `CL_POINTER`, of the terrain and of the landscape's
+  trees and stones, with unity-explorer's camera radius, distances and easing times. The layer
+  rule is unity-explorer's, kept so a scene behaves the same in both clients: a physics-only
+  collider, often an invisible wall, lets the camera through, where the avatar and the photo
+  camera stop at any `CL_PHYSICS` collider. A collider stops the camera only inside the space its
+  scene is drawn in. A landscape tree's leaves stop the camera as their convex hull, which the
+  avatar passes through and which is left out while it holds the player's head. The bushes don't
+  stop the camera. The shoulder offset moves the pivot before the collision and eases (0.2 s in,
+  0.5 s out, never past the centre), where unity-explorer shifts the camera after the collision
+  and shortens the shift at once, which jumped the camera sideways as a wall came in range and
+  most of all in corners.
 - **A mesh that holds a camera obstacle does not fade; everything else between the camera and
   the player does.** While camera collisions are on, a scene mesh whose own entity holds a
   collider on both `CL_PHYSICS` and `CL_POINTER` is drawn opaque: the camera stops in front of
@@ -1166,7 +1231,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   hidden avatar or passport and changed movement all happen under a permission that allows by
   default, so nothing asks. The permissions popover lists them under "In force now" for the
   scene the player stands in, and each row opens that scene's rule, so the player can refuse
-  it there. There is no separate restrictions list.
+  it there. There is no separate restrictions list. While the popover is hidden (see "The
+  Scene permissions list is hidden"), these effects cannot be refused.
   - The engine reports a start and an end on the permission-used stream (`inForce`), read
     from the effect itself, not from the grant: a granted camera permission with no camera
     held lists nothing. A stream that attaches is sent everything in force.
@@ -1178,10 +1244,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     input modifier whose flags are all off, lists nothing.
   - A row opens a stored rule, never "This visit": that answer forgets the rules of every
     level and would not end what the scene is doing.
-  - The popover lists the scene the player stands in. What a portable experience or a
-    neighbouring scene's area does to the player is reported under that scene and is not
-    shown there; `/permissions_in_force` has it.
-  - A rule changed from the row applies from the next visit to the scene.
+  - The popover lists the scene the player stands in and, under its own name, each running
+    portable experience, startup ones included: what it is doing to the player, its "This visit"
+    answers and its scene rules. The super-user scenes (the HUD's own, the scene editor's) are
+    left out. What a neighbouring scene's area does to the player is reported under that scene
+    and is not shown there; `/permissions_in_force` has it.
+  - A rule changed from the row applies from the next visit to the scene, and for a portable,
+    which the player never leaves, from the next time it starts.
 - **Smart wearable permissions are asked on use, not at equip.** unity-explorer asks once, when a
   smart wearable is equipped (or at login for one already worn), to allow the permissions its
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
@@ -1524,9 +1593,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mips is the intended format; its encoder was not available when they were added. Until then
     they sit uncompressed on the GPU (RGBA8 with mips, about 28 MB for the five), where Unity's
     import compresses them.
-  - Until a texture has loaded, and for good if it fails to decode, its one-texel stand-in is
-    drawn: the ground flat green, the rock grey. Unity has no such state; its textures ship in
-    the build.
+  - They are bound as the layers of two array textures, the splat and the ground and sand
+    colours in one and the cliff's colour and normal in the other, where Unity binds each on its
+    own: some devices let a pipeline's fragment stage bind 16 sampled textures, and the mesh view
+    and `StandardMaterial` take 15 of them. An array has one format, sRGB for the colours, so the
+    splat and the normal are stored through the inverse of the sRGB curve and a sample returns
+    the file's value to within 1.03 of its 255 steps.
+  - Until every file of an array has loaded or failed, the array's one-texel stand-ins are
+    drawn: the ground flat green, the rock grey. A file that fails to decode, or is not 1024
+    texels of 8-bit RGBA, stays a flat layer of its stand-in for good, and the other layers of
+    its array keep their files. Unity has no such state; its textures ship in the build.
 - **Grass, flowers and reeds** are placed by unity-explorer's scatter rules (its hash, its 16 by
   16 jittered grid of 256 grass instances a parcel, 16 flowers of each of two kinds where the
   ground is not sandy, 16 reeds shared out over the sandy 4 m cells), its 256-parcel limit and
@@ -1551,36 +1627,44 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     drawn while its centre is within 100 m plus half its diagonal, so no parcel is built that is
     never drawn.
     Only parcels the realm has confirmed empty and that lie inside the coast carry grass.
-  - Instances stand upright, where Unity tilts each to the terrain's normal. They are lit as
-    the slope they stand on: with the ground material's surface values and the normal of the
-    terrain across 4 m to each side of their root (four more height samples per vertex), so a
-    tuft takes the light of its hillside. The ground's own normal, which Unity's scatter reads
-    1 m to each side, turns so much from one metre to the next that tufts lit by it stood out
-    from their neighbours as light and dark patches; over 4 m the bumps average out and the
-    tufts of a patch share their light, at the price of not following each bump's shading.
-    That light is worked out as if the camera looked straight down the slope's normal, so a
-    tuft looks the same from every angle, as Unity's does with its highlights off: bevy's
-    diffuse light and highlight both change with the view, which showed as a sheen coming and
-    going as the camera turned. The ground keeps bevy's view-dependent light, so seen low it
-    can differ from the grass on it.
-  - A grass instance takes the colour Unity's scatter gives it: the ground and sand textures
-    under the splat's weights, all three read under its root at the splat's 1024 m tiling, so
-    the colour changes over metres and the tufts of a patch share it. A tuft is that colour from
-    root to tip, as Unity draws it: the material's darkening, vertex darkening and colour-map
-    height are not carried (they act through the package's shader, on its meshes' vertex data),
-    and its hue variation is switched off. Unity's grass material has specular highlights and
-    environment reflections switched off; here the grass keeps the ground's surface, whatever
-    that reflects, so that it never differs from the ground. Flowers and reeds blend toward
-    that colour by 0.241 over their lowest 0.178.
+  - Each side of a grass card samples the height field beneath it. A 4 cm inset
+    reduces small gaps on the nearby 1 m grid and shrinks with the card during
+    the fade. Farther away the ground uses 2 m and 4 m grid cells whose triangles can
+    differ enough from the height field to expose or bury roots. The mask leaves gaps
+    between the blades at the base. The roots take the local terrain normal and the tips
+    take the slope over 4 m to each side, so a patch shares the light of its hillside.
+    Instances stand upright to keep the blades and stems vertical on slopes. Unity
+    tilts them to the terrain normal. Flowers and reeds use one root and the wider
+    slope throughout. Unity disables grass highlights and environment reflections.
+    Here all three use the ground's surface settings so that reflections match at
+    ground level. Grass roots use the camera's view
+    direction as the ground does. The view blends toward the slope normal higher up
+    the blades to keep highlights steady as the camera turns. Flowers and reeds use
+    the slope normal throughout.
+  - Three waves in world space vary tuft height (0.76–1.44×) and width (0.78–1.22×)
+    together across parcel boundaries. Patches of shorter and taller grass break
+    up the grid without moving roots or changing the number of tufts. The height
+    multiplier averages about 1.1 to offset the 4 cm inset on a typical 40 cm tuft.
+    The width multiplier averages 1. The scatter sets the size once so mesh
+    bounds, depth and motion all use the same shape.
+  - Each side of a grass card samples the ground and sand textures at the terrain's
+    tiling, averaged over 25 cm under the local splat weights. The vertex shader samples
+    before wind displacement so the colour stays fixed as the blades sway. The tips
+    darken by patch, tuft and position across the card to distinguish individual
+    blades while keeping the ground hue and blending the roots into the terrain.
+    Unity leaves hue variation off. Flowers and reeds sample all three textures at
+    the splat's 1024 m tiling and blend toward that colour by 0.241 over their
+    lowest 0.178.
   - Flowers and reeds use the grass material's wind; the flower material's own wind values act
     through the package's shader, whose meaning is not known here.
   - Until the splat and both ground textures have loaded, and for good if one fails, no flowers
     or reeds grow: their one-texel stand-ins would read as sand everywhere and grow reeds on
     every parcel. Unity's textures ship in the build.
-  - Instances fade out between 50 and 100 m by shrinking toward their roots, so the fade needs
-    no blending, and a parcel more than 100 m plus half its diagonal from the camera is not
-    drawn. Nothing casts shadows, as in Unity; the grass, like the ground, receives the softened
-    sun shadows of the scene materials.
+  - Instances fade out between 50 and 100 m by shrinking toward their roots. The 3D
+    distance to the centre root sets both the vertex offset and the footprint sampled
+    for height and colour. The fade needs no blending. A parcel more than 100 m plus
+    half its diagonal from the camera is culled. Nothing casts shadows, as in Unity.
+    The grass and ground receive the softened sun shadows of the scene materials.
 - **Bevy's procedural cliffs stay and take Unity's cliff rock texture.** Unity places cliff
   prefabs along the terrain bounds; the procedural cliff keeps its shape and has no uvs, so the
   rock texture (Unity's cliff material: its colour and normal map, its moss colour on upward
@@ -1698,9 +1782,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
   Creations keep the order the catalogue returns: the tab reads the first 100 of each kind, and
   reversing that page, as unity-explorer does, orders a longer list neither way. Equipped Items
-  still lists a wearable that another equipped item hides, since the equipped set carries no
-  item's hides and replaces lists, and it has no placeholder cards, since a profile arrives with
-  its items.
+  leaves out what another equipped item hides, as unity-explorer does, but by the avatar's own
+  priority of categories, so an item is hidden here when it is hidden on the avatar; unity-explorer's
+  passport goes by the order the profile lists the items in, so it can also leave out an item that
+  only a hidden one hides. A second item of a category, and an item with no model for the body shape,
+  hide nothing and stay listed, though the avatar doesn't wear them. The list has no placeholder
+  cards, since a profile arrives with its items.
 - **A profile field holding one of its list's values opens as that list.** unity-explorer shows
   every stored value as typed text and offers the list only for an empty field. Here the list
   stays a list showing the value, so a choice is changed with one pick, and only a value the list
@@ -1801,7 +1888,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   seen and is not shipped.
 - **The baked trees, bushes and stones** keep unity-explorer's layouts (Genesis City's and the
   Worlds'), prototypes, scale ranges, footprints, first level of detail, the trees' and bushes'
-  collider shapes, material values and occupancy rule, and differ in these ways.
+  collider shapes, material values and occupancy rule, and differ in these ways. A tree's leaves
+  have a collider besides, which only the camera meets (see the third-person camera above).
   - An instance is listed while it stands within the Landscape Distance of the player
     (horizontally, checked again when the player changes parcel) and no further than its kind
     can draw: with the impostors on, a bush out to about 480 m, a stone to about 415 m and a
@@ -1998,6 +2086,49 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Slides, stuns and long falls also travel as movement fields.** Beside the scene's clip, a
+  movement carries the slide blend and the long-fall, long-jump and stunned flags unity-explorer
+  sends (`comms/src/movement_animation.rs`). A player who sends them without a clip is drawn in
+  the long fall, slide and hard landing clips of the observer's own movement scene
+  (`avatar/src/animate/remote_stance.rs`), or in the engine's own clip when no movement scene has
+  them: the jump's, or that of the air jump the fall follows. A player who sends a clip is drawn
+  from the clip alone. Differences and limits:
+  - The slide and the stun are read from the name of the clip the movement scene plays
+    (`ClipMotion`), so a scene that moves the player with its own clips sends neither. A phase
+    published by the movement scene (#2378) would replace that reading and leave the wire and
+    the receive side as they are.
+  - The slide blend is sent as 0 or 1, not the eased value. A received blend shows the slide clip
+    from 0.6 and gives the fall back below 0.4, the movement scene's own thresholds, instead of
+    mixing the two clips.
+  - The Pulse server sends the slide blend only at its nearest tier, within 30 m by default. A
+    slide that starts farther away shows as a fall. One that starts nearer and ends farther away
+    shows until a state arrives that has the player on the ground or rising faster than 1 m/s,
+    since its end is not sent. The rise is for a jump off a landing that fell between two updates.
+    Either ends the slide at every distance: a unity-explorer player who gets stuck in mid-slide
+    is sent on the ground, and the rest of that slide shows as a fall. So does a slide down a face
+    that itself carries the player up faster than 1 m/s.
+  - unity-explorer reads no sliding state from Pulse and resets a remote player's slide blend
+    without one, so it shows a slide sent to it as a fall.
+  - The long jump is sent for a counted jump that rises faster than 9 m/s, unity-explorer's
+    threshold at its default run jump height; a scene that changes that height does not move the
+    threshold here. Neither client has a clip for it: it is drawn as a jump.
+  - The stun is sent for as long as the first two hard landing clips play, so for at least the
+    0.5 s of the first one, however short a scene makes the hard landing.
+  - A touchdown out of a long fall, a slide or an opening glider is sent when the movement scene
+    leaves that clip, a tick or two after the engine's own touchdown, and the player is sent still
+    falling until then. Both clients end a fall at the first state on the ground, so a stun sent
+    after it would not start the hard landing. A jump pressed just before the landing leaves that
+    clip without a landing clip. The landing then goes out first, with a jump count of 0, for
+    75 ms, one and a half of the Pulse server's shortest ticks, since both clients start a jump
+    when the count rises. The jump shows at least that much late, and up to about 0.2 s late when
+    the sender has just spent its burst of sends (`MovementPacer`). Players the server updates
+    less often than every tick, and any player when the network delays the landing by more than
+    the half tick, can still miss the landing between.
+  - The clips come from the startup portable that has all four, whichever scene moves the player,
+    so that remote players keep them where a scene moves the player with its own clips. Only one
+    startup portable may carry them.
+  - The clip of getting up after a hard landing is not played for a player without scene clips:
+    the stun ends in the gait. Nor are the movement scene's fall, slide and hard landing sounds.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
@@ -2089,6 +2220,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   turbulence
   is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
   over its path, and the particles do not spin, so the flames' motion differs in detail.
+- **A scene's particle budget is 5000 and thins emitters by what they ask for.** Unity allows
+  1000 live particles per scene and, over it, multiplies every rate by `1000 / live - 0.2`. That
+  does not hold the budget (a scene asking for 3000 settles near 1460), swings as it settles, and
+  stops all rate emission at 5000 live, which one paused emitter can hold for ever. Here each
+  emitter asks for what its rate and bursts keep alive once it has run a lifetime, up to its
+  `max_particles`, paused emitters included (`Spawner::demand`). Its rate counts
+  `rate × lifetime`, or for a one-shot emitter `rate × min(lifetime, 1 s)`. Over 5000 in a scene,
+  emitters asking for 10 or fewer stay whole and every other one takes the same scale, so the
+  scene holds 5000 (`SceneScale`). A thinned emitter fires `scale × capped / uncapped` of its
+  rate and of each burst's count, at least one particle a burst (`Spawner::thinning`), where
+  `capped` is what it asks for up to its `max_particles` and `uncapped` the same without that
+  cap. It never fills and leaves no gap, and a one-shot emitter or one whose bursts overflow its
+  capacity keeps its share. A scene within 5000 emits as configured. The limit comes from frame
+  times on an integrated GPU (Radeon 610M, Chrome): up to 10,000 particles of 0.15 m cost
+  nothing measurable and 50,000 about 3 ms, but 1 m particles close to the camera cost about
+  5 ms per 1000. Letting Auto Graphics raise or lower `MAX_SCENE_PARTICLES` is
+  [#5666](https://github.com/decentraland/dcl-one/issues/5666).
+  ([#5369](https://github.com/decentraland/dcl-one/pull/5369))
 - **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
@@ -2277,7 +2426,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   would off the ground, and while an air jump holds the height a push keeps its speed, as in the
   air. A fall of more than 8 m stuns where it reaches the face; the slide adds nothing to the
   drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
-  the glider stays closed. On the face the ground for the air jump is the walkable floor under
+  the glider does not open; one already open glides on along the face (next entry). On the face
+  the ground for the air jump is the walkable floor under
   the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
   Faces that hold it still, such as a groove, leave it stuck, which counts as ground for the
   jump, the fall and the pose, not for the horizontal move, which keeps the air's acceleration:
@@ -2322,6 +2472,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the part up to g that pushes up. unity-explorer adds that force to gravity, so it speeds the
     slide up. A legacy force is outside this rule: while one acts, `legacy-push.ts` carries the
     vertical speed (above).
+- **The local player's glider stays open when it meets a wall or a face too steep to stand on.**
+  The glider's height above the ground counts from the ray straight down from the centre: it
+  closes within 0.12 m of what that ray finds, or on walkable ground (`vstep` in
+  `movement-scene/src/vertical.ts`). The capsule cast that finds the ground for the rest of the
+  model also hits a wall or a tree beside the body, the corner of a ledge under its rim and a
+  steep face the capsule rests on. Counted from that hit the height was about 0, so meeting any
+  of them closed the glider: the 72° cone of the Genesis Plaza Christmas tree, and the brick
+  facade on the plaza's west side, whose hit has a horizontal normal. On a steep face the avatar
+  is not stuck on, an open glider takes the face as air (`underGlider`): the move into the face
+  is cut, as for a slide, and the avatar sinks along it at the glide's sink speed, with no slide,
+  no landing stun and nothing sent along the face. Releasing the key closes the glider, and the
+  slide starts from the speed it sank at. Stuck on faces is ground, which closes it, and the
+  glider still does not open on a steep face. unity-explorer counts the height from a 0.1 m
+  sphere cast down from the feet (`GroundDistanceSystem`), so a face beside the body is not
+  under it there either. Its glider also closes whenever the character controller reports a
+  collision below (`ApplyGliding`, through `IsGrounded`), and PhysX's controller sets that flag
+  for any face its downward pass touches, steep or not (`eCOLLISION_DOWN` has no slope test); a
+  side contact with a vertical wall sets only `eCOLLISION_SIDES`. So by its code, read with the
+  PhysX 4.1 source and not seen in a build, Unity's glider also closes on the tree's cone. Don't
+  copy that close: a glide that grazes a slope drops into a slide, which players reported as the
+  glider disappearing.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
   `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
@@ -2386,6 +2557,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
   a restart.
+- **A failed realm change keeps the player where they are, and a landing has no way back.**
+  unity-explorer leaves the current realm before it tries the new one, so when the change fails it
+  has to change back to the previous realm and parcel. Here the change reads all it needs of the
+  new realm before it leaves the current one: a world's permissions, the about, the scene list and
+  a world's manifest. A realm that refuses or fails its about leaves the player where they are,
+  and so does one that never answers: the about, with its retries, waits at most 30 s. The scene
+  list and the manifest wait 30 s each and are left out if they don't come. A later request, or a
+  platform ban, drops a change that is still waiting. The realm the engine starts on has the same
+  limits and is not asked again: an about that takes longer than 30 s leaves the engine without a
+  realm, as one that fails does, until the player asks for one. A change that lands while the
+  starting realm still waits replaces it.
+  Once a change lands, a content server that is down is retried behind the loading screen until
+  its 2-minute Connection Error, and the player is not sent back: a world's content is on the
+  server that has just answered, and a city's content server that is down fails everyone sent to
+  it. A check that the scenes can be fetched belongs with the reads made before the current realm
+  is left.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the
@@ -2406,6 +2593,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **A freed scene slot goes to the remote player that has waited longest.** A crdt context has
+  224 scene entity ids for remote players (32 to 255). A player arriving while all are taken is
+  drawn, heard and picked like any other, and scenes get no slot-keyed data for it: no player
+  entity, identity, avatar data, transform, emote, collider or pointer event. When a slot frees,
+  the player without one that arrived first takes it in that frame, under the id's next
+  generation. unity-explorer hands it to the first such player in its ECS query order, which no
+  player can predict; arrival order is deterministic and testable, and nearest-first would move
+  slots every time someone walks. What scenes reach by address still names such a player: the
+  legacy player lists (`getConnectedPlayers`, `getPlayersInScene` and the player connected,
+  disconnected, entered and left events), which unity-explorer also answers from who is
+  connected rather than from scene slots; `onPlayerClicked`, which unity-explorer does not
+  support; and `AvatarAttach` by address. At most 1,000 players per context wait for a slot
+  (`MAX_PLAYERS_WITHOUT_SCENE_SLOT`): a room server can report any number of addresses, and
+  per-frame avatar work walks every player. A player past that is not created until one of them
+  leaves and it is heard from again.
 - **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
   follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
   any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept
@@ -2480,9 +2682,41 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
+- **A billboard stops following a camera it carries, not one that is close.** The Unity client
+  leaves a billboard alone within 0.25 m of what it faces, so that it does not conflict with a
+  virtual camera on its entity or near it. Here the condition is who moves the camera: while the
+  scene camera that has the view is the billboard's entity or a descendant of it, at any distance,
+  the billboard holds the facing it had as that camera took over. Turning to it would turn the
+  camera too: one on the entity would look along the world axis, and one parented to its side would
+  never stop spinning. The held facing is re-applied over scene writes; skipping the billboard
+  instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
+  distance: walking up to a billboard, it faces the player until they pass it.
 
 ## Deliberate choices that look like mistakes
 
+- **Mesh detail and zoom.** Renderer groups and landscape trees share the screen-height calculation
+  and keep the finer level at equality. Both default to the player camera's reference field of
+  view so zoom leaves switch distances alone. A group can follow live zoom by setting
+  `reference_fov` to `None`. A single selection serves all passes because the renderer carries
+  one fade value. A texture camera affects it only if the owner selects that camera explicitly.
+  Bevy's `VisibilityRange` culls each entity on the CPU using its transformed bounding box
+  centre or its translation. The GPU computes the dither level from each mesh's world-space
+  origin. Hundreds of placements would therefore fade at different distances while their
+  single merged replacement fades as a whole. One weight per group lets every placement
+  fade in step with the merged mesh. A timed fade finishes even if the camera stops inside
+  the distance band.
+  The group bias starts at the landscape bias of 1. The session control changes groups only.
+  Changing the landscape bias would also require rebuilding spawn bounds and visibility ranges.
+- **Dither during mesh changes.** Colour, depth and shadows compare both draws against the same
+  64 × 64 blue-noise tile. It spreads surviving pixels out and has 16 copies of each rank, so
+  a half fade keeps exactly 2,048 fine pixels per tile. The camera fade's coordinate hash offers
+  no such count. Binding 104 holds 4 KiB of ranks and 16 KiB for 4,096 simultaneous fades.
+  Each group keeps a stable slot so a weight change needs one buffer update across all draws
+  and leaves mesh extraction alone. Extra fades carry their threshold directly in the mesh tag,
+  including a distinct code for equality. WebGL2 lacks storage buffers and uses the camera
+  hash with an inline threshold. Neither path needs another sampled texture.
+  The [GPU test capture](lod-crossfade.gif) shows the change from the original vase and
+  lantern meshes to their lower-detail versions.
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
@@ -2673,8 +2907,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   client's agent surface, so people's own agents drive the deployed clients instead of rebuilding
   the plumbing. The preview-only commands stay preview-only. Same ADR.
 - **Collectible cache retention must be generic** across wearables and emotes, and an emote's
-  ownership is its membership of the avatar's animation graph. A pruning PR that special-cases
-  emotes (#1323) is parked for that reason.
+  ownership is its membership of the avatar's animation graph, together with the emotes the
+  avatar is playing or has requested and, for the player, the equipped set, so a preloaded emote
+  stays until its first press. A pruning PR that special-cases emotes (#1323) is parked for that
+  reason.
 - **Definitive failures on hash-keyed content reads are remembered for the session.** Outside
   preview, a definitive failure (404 and similar) is remembered for that URL when read by hash.
   A catalyst only activates an entity once it holds all of its files, so the answer is final.
@@ -2715,12 +2951,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   inputs cost every frame even while nothing records (process CPU per frame +2.1% with recording
   off, +9.8% with it on, native release on an Apple M4 Max), and a macOS build with the feature
   renders incorrectly, recording or not ([profiling](profiling.md)). Tracy covers native
-  profiling. A build with the feature, native or web, profiles Bevy's systems. On the web,
-  Bevy's `tracing-wasm` layer marks and measures every span on the page's performance timeline,
-  entries nothing clears, so a web build with the feature grows the page's memory and main-thread
-  time over the session; Bevy keeps that layer, since only profiling builds pay for
-  it. Recording stays a runtime switch within a `performance-profiler` build. See
+  profiling. A build with the feature, native or web, profiles Bevy's systems.
+  Recording stays a runtime switch within a `performance-profiler` build. See
   [profiling](profiling.md#profiler-profile_top-count---sort-metric-profile_enable-onoffreset).
+- **The web console layer writes no User Timing entries.** The browser retains these entries
+  for the lifetime of the page and each worker. In every web build, the layer disables event
+  timings and forwards only log events to `tracing-wasm`, which always marks and measures
+  spans it receives. The DevTools Performance panel shows none of these entries.
+  To inspect spans, use the [in-app profiler](profiling.md) in a `performance-profiler` build
+  or Tracy on native.
 - **The analytics performance event reads the sampler's snapshot.** `PerformanceMetrics` counts
   hiccups against the sampler's threshold (the larger of 50 ms and two target frames, so 66.7 ms
   at a 30 FPS cap), takes real frame times with no 250 ms cap, and is sent once per 15 s sample,
@@ -2745,14 +2984,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   when there is no other conversation, so the chat's controls stay reachable without first
   waking the panel. Only the title bar and its navigation wait for hover or focus.
 - **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
-  The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
-  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
-  engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
+  The "..." menu's Debug row stays, and so does the rail's Scene permissions button, though it
+  is hidden for now (see "The Scene permissions list is hidden"): they reach what unity-explorer
+  has no rail entry for. System's Mouse / Key Controls row draws no key, since the engine binds
+  no action to it, and opens Settings on its Controls tab, where the key bindings
   are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
   engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
   SFX its Avatar volume, which are the engine's names for unity-explorer's mixer groups. The
   minimap's online count is the engine's list of players nearby, without the player, where
   unity-explorer counts the remote participants of its island and scene rooms.
+- **The Scene permissions list is hidden.** The list has no design yet, so the rail does not
+  show its button (`PERMISSIONS_LIST_SHOWN` in
+  `library/ui/apps/hud/features/permissions/config.ts`, #5071). The prompt a scene raises when it
+  asks for a permission still shows, with all its choices. Accepted trade-off until the list
+  returns: a lasting answer (Always for Scene, Realm or Global) cannot be seen, changed or
+  reset; the count of requests a saved answer refused is not shown; and the effects listed under
+  "In force now" (a held camera, a hidden avatar, changed movement, voice turned off) cannot be
+  refused.
 - **Places is one grid.** The page has no separate Live Now or Featured sections: every
   destination appears once, in the order of the chosen sort, and a featured place carries a
   ribbon on its card. The layout is the Unity client's, so a place is found the same way in
@@ -2764,17 +3012,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
 - **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
-  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
-  Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
-  System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
-  sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
-  Events, Places and Communities, Events and Communities with their counts; System has Settings,
-  Mouse / Key Controls, Create, Report Bug and the help links. Shop opens its panel where the
-  Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens the AUDIO panel's
-  four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day controls are in the
-  minimap's footer, as unity-explorer's.
+  Shop, System, Notifications; Scene permissions (hidden for now), Volume, Emotes, Friends,
+  Camera, Nearby Voice, Chat, as unity-explorer's after its Backpack button (unity-explorer
+  #10750). Me, Discover and System open a panel of rows beside the rail: Me has Profile and
+  Badges, then Sign Out (a sign-in on the web, a guest's included) and Exit (where the page can
+  close); Discover has Events, Places and Communities, Events and Communities with their counts;
+  System has Settings, Mouse / Key Controls, Create, Report Bug and the help links. Shop opens
+  its panel where the Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens
+  the AUDIO panel's four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day
+  controls are in the minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
+- **The rail is not gated by feature flags or wallet allow-lists.** unity-explorer hides
+  Friends, Nearby Voice, Camera, Discover's Events and Places rows and System's Report Bug row
+  behind remote feature flags, and Discover's Communities row behind a flag whose payload can
+  also carry a wallet allow-list (an empty list admits every signed-in wallet). This HUD reads
+  no flag or allow-list for the rail and shows those entries without such conditions.
+  Not needed: a flag would only add a way to hide a working control, and nothing here calls for
+  one. An entry is still hidden when it does nothing in this build
+  (see "A control without a function is hidden, not shown disabled"), and a feature's backend
+  keeps its own eligibility rules whatever the rail shows.
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the
   guest, and so does an account signing in. The next start does not sign the guest in on its own,
   and Play as guest brings the same guest back: on the web its kept sign-in, or its kept wallet

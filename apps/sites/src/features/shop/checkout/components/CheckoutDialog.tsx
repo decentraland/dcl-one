@@ -22,6 +22,7 @@ import {
   type ButtonHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { useBalance, useCreditPacks } from "../../credits/hooks";
@@ -138,6 +139,11 @@ export function DialogShell(props: {
   tall?: boolean;
   /** The packs that finish a purchase need the design's wider card (791px). */
   wide?: boolean;
+  /**
+   * Drawn as Figma's web-modal with a title bar (the Modal's `titled` layout: the bar's line from edge to edge, the children
+   * 24px from the sides), as the offer dialogs are designed, instead of the purchase modal.
+   */
+  titled?: boolean;
   phase?: string;
   method?: boolean;
   /**
@@ -146,6 +152,8 @@ export function DialogShell(props: {
    * dialogs that announce through it.
    */
   status?: string;
+  /** Where the focus goes as it closes, when that isn't what had it as it opened. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   // The status region stays empty through the dialog's first paint, then holds the current status: a region inserted with
@@ -188,7 +196,7 @@ export function DialogShell(props: {
   }, [repair]);
   return (
     <Modal
-      layout="purchase"
+      layout={props.titled ? "titled" : "purchase"}
       title={
         <>
           {props.title}
@@ -202,10 +210,11 @@ export function DialogShell(props: {
       }
       titleIcon={props.titleIcon}
       subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
-      className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
+      className={[styles.shell, props.titled ? styles.titled : null, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}
+      returnFocusRef={props.returnFocusRef}
       onClose={props.onClose}
       onKeyDown={(e) => trapTab(e.currentTarget, e)}
       tabIndex={-1}
@@ -578,12 +587,12 @@ export function LoadingBody() {
  * A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. `checking`: the dialog keeps
  * asking the network, and says so with a spinner in the logo's place.
  */
-export function PendingBody({ text, testId, checking = false, children }: { text: ReactNode; testId?: string; checking?: boolean; children: ReactNode }) {
+export function PendingBody({ text, wait, testId, checking = false, children }: { text: ReactNode; wait?: string; testId?: string; checking?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.outcome}>
         {checking ? <Spinner variant="light" size={64} label="Checking with the network" /> : <DclLogo size={48} />}
-        <p className={styles.outcomeText}>{text}</p>
+        <p className={styles.outcomeText}>{text}{wait && ` ${wait}`}</p>
       </div>
       {children}
     </DialogBody>
@@ -592,9 +601,9 @@ export function PendingBody({ text, testId, checking = false, children }: { text
 
 /**
  * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
- * under it, indeterminate since a purchase's duration is unknown, and named by that text.
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text. `children`: what can be done meanwhile.
  */
-export function ProcessingBody({ text }: { text: string }) {
+export function ProcessingBody({ text, children }: { text: string; children?: ReactNode }) {
   const textId = useId();
   return (
     <DialogBody processing>
@@ -605,6 +614,7 @@ export function ProcessingBody({ text }: { text: string }) {
         </div>
         <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
       </div>
+      {children}
     </DialogBody>
   );
 }
@@ -650,7 +660,8 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
  * generic line only when the cause is unknown), and a retry when there is one to make; `link`, a page that can clear it (another item whose purchase holds
  * this one, say).
  */
-export function ErrorBody({ headline = TEXT.errorHeadline, message, onClose, onRetry, link }: { headline?: string; message: ReactNode; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
+/** `closeLabel`: what the button that closes the dialog says, "Cancel" unless the dialog names it otherwise. */
+export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">
@@ -666,7 +677,7 @@ export function ErrorBody({ headline = TEXT.errorHeadline, message, onClose, onR
       </div>
       <DialogCtas>
         <DialogButton variant="secondary" onClick={onClose}>
-          {TEXT.cancel}
+          {closeLabel}
         </DialogButton>
         {onRetry ? (
           <DialogButton variant="primary" onClick={onRetry}>

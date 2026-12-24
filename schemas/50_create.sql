@@ -152,6 +152,7 @@ CREATE TABLE builder.items (
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     video_named_by text,
+    sent_files text[],
     CONSTRAINT items_pkey PRIMARY KEY (id),
     CONSTRAINT items_collection_id_fkey FOREIGN KEY (collection_id)
         REFERENCES builder.collections (id) ON DELETE CASCADE,
@@ -431,7 +432,7 @@ CREATE TABLE builder.collection_events (
     CONSTRAINT collection_events_type_check
         CHECK (type IN ('collection.published', 'review.human_required', 'review.automated_started',
                'review.automated_passed', 'review.automated_rejected', 'review.automated_error',
-               'review.appeal_requested', 'review.assigned', 'review.approved', 'review.rejected',
+               'review.approval_requested', 'review.appeal_requested', 'review.assigned', 'review.approved', 'review.rejected',
                'changes.submitted', 'review.comment')),
     CONSTRAINT collection_events_actor_check CHECK (actor IN ('creator', 'curator', 'validator', 'system')),
     CONSTRAINT collection_events_actor_address_check
@@ -447,6 +448,32 @@ CREATE INDEX collection_events_automated_started_idx ON builder.collection_event
 
 CREATE INDEX collection_events_creator_text_idx ON builder.collection_events (actor_address, created_at)
     WHERE type IN ('review.comment', 'review.appeal_requested');
+
+-- running build: builder.collection_slack_threads.collection_slack_threads_collection_id_fkey it cascades on a collection's delete, and a collection's id is never updated
+CREATE TABLE builder.collection_slack_threads (
+    id uuid NOT NULL,
+    collection_id uuid NOT NULL,
+    channel_id text,
+    ts text,
+    reactions text[] NOT NULL DEFAULT '{}',
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),
+    claimed_at timestamp without time zone,
+    CONSTRAINT collection_slack_threads_pkey PRIMARY KEY (id),
+    CONSTRAINT collection_slack_threads_collection_id_fkey FOREIGN KEY (collection_id)
+        REFERENCES builder.collections (id) ON DELETE CASCADE,
+    CONSTRAINT collection_slack_threads_channel_id_check CHECK (char_length(channel_id) BETWEEN 1 AND 64),
+    CONSTRAINT collection_slack_threads_ts_check CHECK (char_length(ts) BETWEEN 1 AND 64),
+    CONSTRAINT collection_slack_threads_reactions_check CHECK (cardinality(reactions) <= 9),
+    CONSTRAINT collection_slack_threads_claim_check CHECK (
+        (ts IS NULL AND channel_id IS NULL AND claimed_at IS NOT NULL)
+        OR (ts IS NOT NULL AND channel_id IS NOT NULL AND claimed_at IS NULL))
+);
+
+CREATE INDEX collection_slack_threads_collection_created_idx
+    ON builder.collection_slack_threads (collection_id, created_at DESC, id DESC);
+
+CREATE UNIQUE INDEX collection_slack_threads_claim_idx
+    ON builder.collection_slack_threads (collection_id) WHERE ts IS NULL;
 
 CREATE UNIQUE INDEX collection_events_verdict_validation_idx
     ON builder.collection_events (collection_id, type, (payload->>'validationId'), (COALESCE(payload->>'reason', '')))

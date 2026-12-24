@@ -729,7 +729,7 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         vec![("sent".to_string(), 3)]
     );
 
-    // Permanent: failed at once. Transient past MAX_ATTEMPTS: failed.
+    // Permanent: failed at once. Anything that can heal: retried, however often it failed.
     subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
     r.mailer
@@ -741,22 +741,36 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
     let claimed = Claimed {
         id: 0,
         request_id: 0,
-        attempts: MAX_ATTEMPTS,
+        attempts: 200,
+        lease_until: crate::shared::now_utc(),
         contract_address: c.clone(),
         item_id: "1".into(),
         item_name: None,
         email: String::new(),
         request_pending: true,
     };
-    assert!(matches!(
-        outcome_of(&claimed, Err(SendFailure::Transient("x".into()))),
-        Outcome::Failed(_)
-    ));
-    for error in [SendFailure::NotConfigured, SendFailure::NoSigningKey] {
-        assert!(matches!(
-            outcome_of(&claimed, Err(error)),
-            Outcome::Failed(_)
-        ));
+    for error in [
+        SendFailure::Transient("x".into()),
+        SendFailure::NotConfigured,
+        SendFailure::NoSigningKey,
+    ] {
+        let outcome = outcome_of(&claimed, Err(error));
+        assert!(
+            matches!(outcome, Outcome::Retry { after, .. } if after == Duration::from_secs(3600)),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(
+        outcome_of(&claimed, Err(SendFailure::KeyRefused)),
+        Outcome::KeyRefused
+    );
+    for (attempts, ends) in [(4, false), (5, true), (200, true)] {
+        assert_eq!(
+            outcome_after(attempts, Err(SendFailure::Unanswered("timed out".into())))
+                == Outcome::Failed("timed out".into()),
+            ends,
+            "an email that may have arrived goes out five times at most"
+        );
     }
     let first_claim = Claimed {
         attempts: 1,
@@ -766,9 +780,107 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         outcome_of(&first_claim, Err(SendFailure::NotConfigured)),
         Outcome::Retry {
             after: backoff(1),
-            error: "email delivery not configured".into()
+            error: "email delivery not configured".into(),
         }
     );
+}
+
+#[test]
+fn a_pass_the_provider_took_nothing_of_is_told_from_the_others() {
+    let summary = |sent, failed, retried| PassSummary {
+        sent,
+        failed,
+        retried,
+        ..PassSummary::default()
+    };
+    assert!(summary(0, 0, 1).provider_down());
+    for answered in [summary(0, 0, 0), summary(1, 0, 1), summary(0, 1, 1)] {
+        assert!(!answered.provider_down(), "{answered:?}");
+    }
+}
+
+/// A refused key costs one provider call a pass and no alert.
+#[tokio::test]
+async fn a_refused_key_stops_the_pass_and_loses_no_alert() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
+    let second = scratch_wallet();
+    subscribe(&r, &second, &c, "1", "two@example.com").await;
+    let item = OnSaleItem {
+        contract_address: c.clone(),
+        item_id: "1".into(),
+        item_name: None,
+    };
+    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 2);
+    r.mailer.fail_next.lock().push(SendFailure::KeyRefused);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!((summary.claimed, summary.retried), (2, 0), "{summary:?}");
+    assert!(summary.key_refused && !summary.provider_down());
+    assert_eq!(r.mailer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        outbox_rows(&r.pool, &c).await,
+        [("pending".into(), 0), ("pending".into(), 0)],
+        "a refused key spends no attempt"
+    );
+    let waits: Vec<f64> = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM next_attempt_at - timezone('UTC', now()))::float8 FROM shop.item_notify_outbox WHERE contract_address = $1")
+        .bind(&c)
+        .fetch_all(&r.pool)
+        .await
+        .unwrap();
+    assert!(
+        waits.iter().all(|wait| (270.0..=301.0).contains(wait)),
+        "both wait the five minutes: {waits:?}"
+    );
+
+    sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!((summary.sent, summary.key_refused), (2, false));
+}
+
+/// Refuses its key and loses the claim of the row it was given.
+struct LosesTheClaim(PgPool, AtomicUsize);
+
+#[async_trait::async_trait]
+impl AvailabilityMailer for LosesTheClaim {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    async fn send_html(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        custom_args: &serde_json::Value,
+    ) -> Result<Option<String>, SendFailure> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        let id = custom_args["shop_notify_outbox_id"].as_str().unwrap();
+        sqlx::query("UPDATE shop.item_notify_outbox SET attempts = attempts + 1 WHERE id = $1")
+            .bind(id.parse::<i64>().unwrap())
+            .execute(&self.0)
+            .await
+            .unwrap();
+        Err(SendFailure::KeyRefused)
+    }
+}
+
+#[tokio::test]
+async fn a_refused_key_stops_the_pass_whose_claim_was_lost_meanwhile() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
+    subscribe(&r, &scratch_wallet(), &c, "1", "two@example.com").await;
+    let item = OnSaleItem {
+        contract_address: c.clone(),
+        item_id: "1".into(),
+        item_name: None,
+    };
+    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 2);
+    let mailer = LosesTheClaim(r.pool.clone(), AtomicUsize::new(0));
+    let summary = run_pass(&r.pool, &mailer, BASE).await.unwrap();
+    assert_eq!((summary.lost, summary.key_refused), (1, true));
+    assert_eq!(mailer.1.load(Ordering::SeqCst), 1);
 }
 
 /// A batch's sends can outlast the claim's lease. The row is then claimed
@@ -789,7 +901,7 @@ async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim
     assert_eq!(first.len(), 1);
     assert_eq!(
         claim_at_dispatch(&r.pool, &first[0]).await.unwrap(),
-        Some(true)
+        Some(None)
     );
     sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2 WHERE id = $1")
         .bind(first[0].id)
@@ -809,6 +921,7 @@ async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim
             after: std::time::Duration::from_secs(30),
             error: "stale".into(),
         },
+        Outcome::KeyRefused,
     ] {
         assert!(!record(&r.pool, &first[0], now, &stale).await.unwrap());
     }
@@ -979,6 +1092,71 @@ async fn seed_item(pool: &PgPool, contract: &str, item_id: &str, available: i64,
     .unwrap();
 }
 
+/// An alert that waited while its item left sale again is dropped, not its
+/// request: the item's next return sends it.
+#[tokio::test]
+async fn an_alert_for_an_item_off_sale_again_waits_for_its_next_return() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    let observe = async |available: i64| {
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+    };
+    for available in [0, 3, 0] {
+        observe(available).await;
+    }
+    assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 0)]);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!((summary.sent, summary.skipped), (0, 1), "{summary:?}");
+    let request: String = sqlx::query_scalar(
+        "SELECT status FROM shop.item_notify_requests WHERE contract_address = $1",
+    )
+    .bind(&c)
+    .fetch_one(&r.pool)
+    .await
+    .unwrap();
+    assert_eq!(request, "pending");
+
+    observe(3).await;
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!(summary.sent, 1, "{summary:?}");
+}
+
+/// The item's return can commit between the look that found it off sale and the skip: the
+/// watcher left the pending alert in place, so the skip must too.
+#[tokio::test]
+async fn an_alert_whose_item_returns_before_its_skip_is_still_sent() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    for available in [0, 3, 0] {
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+    }
+    let now = crate::shared::now_utc();
+    let claimed = claim(&r.pool, now, BATCH).await.unwrap().remove(0);
+    let reason = claim_at_dispatch(&r.pool, &claimed).await.unwrap();
+    let skip = Outcome::Skipped(reason.unwrap().expect("off sale"));
+
+    let mut watcher = r.pool.begin().await.unwrap();
+    sqlx::query("UPDATE shop.item_availability_watch SET on_sale = true WHERE contract_address = $1 AND item_id = '5'")
+        .bind(&c)
+        .execute(&mut *watcher)
+        .await
+        .unwrap();
+    let (landed, ()) = tokio::join!(record(&r.pool, &claimed, now, &skip), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        watcher.commit().await.unwrap();
+    });
+    assert!(!landed.unwrap(), "the item is back on sale");
+    assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 1)]);
+
+    sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!(summary.sent, 1, "{summary:?}");
+}
+
 #[tokio::test]
 async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() {
     let Some(r) = rig(true).await else { return };
@@ -1000,13 +1178,26 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
     let on_sale: Option<bool> = sqlx::query_scalar("SELECT on_sale FROM shop.item_availability_watch WHERE contract_address = $1 AND item_id = '5'").bind(&c).fetch_one(&r.pool).await.unwrap();
     assert_eq!(on_sale, Some(true));
 
+    // An unchanged batch must leave both the value and the row version alone.
+    let version = async || {
+        sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM shop.item_availability_watch WHERE contract_address=$1 AND item_id='5'"
+    ).bind(&c).fetch_one(&r.pool).await.unwrap()
+    };
+    let original = version().await;
+    let stable = watch_pass(&r.pool).await.unwrap();
+    assert!(stable.observed >= 1);
+    assert_eq!(version().await, original);
+
     // Sold out, then restocked: the transition enqueues the waitlist once.
     seed_item(&r.pool, &c, "5", 0, true).await;
     watch_pass(&r.pool).await.unwrap();
     assert_eq!(outbox_rows(&r.pool, &c).await, vec![]);
     seed_item(&r.pool, &c, "5", 2, true).await;
-    let s = watch_pass(&r.pool).await.unwrap();
-    assert!(s.transitions >= 1 && s.enqueued >= 1, "{s:?}");
+    let (first, second) = tokio::join!(watch_pass(&r.pool), watch_pass(&r.pool));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.transitions + second.transitions, 1);
+    assert_eq!(first.enqueued + second.enqueued, 1);
     assert_eq!(
         outbox_rows(&r.pool, &c).await,
         vec![("pending".to_string(), 0)]

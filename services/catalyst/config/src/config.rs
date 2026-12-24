@@ -8,7 +8,7 @@ pub use crate::{
     create::CreateConfig,
     explore::{AbCdnConfig, ExploreConfig, ImpostersConfig},
     land_authz::LandAuthzConfig,
-    node::{FleetRequirement, NodeConfig, WritesConfig},
+    node::{FleetRequirement, FleetTopology, NodeConfig, WritesConfig},
     ops::{AdminConfig, OpsConfig, RpcConfig},
     presence::PresenceConfig,
     price::PriceConfig,
@@ -442,33 +442,53 @@ impl Config {
         Ok(())
     }
 
+    /// Check the selected subcommand's flags before startup. Reject secret
+    /// arguments before a host diagnostic can inspect their values.
+    pub fn check_subcommand_args(
+        &mut self,
+        matches: &clap::ArgMatches,
+        env: &crate::posture::Lookup,
+    ) -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let (_, arguments) = matches
+            .subcommand()
+            .context("missing configuration arguments")?;
+        self.refuse_argv_secrets(arguments)?;
+        crate::posture::check_argv_hosts(self, arguments, env)
+    }
+
     /// A secret may come from the environment or `<NAME>_FILE`, never from
     /// argv: a flag's value sits in `/proc/<pid>/cmdline` and `ps` for every
     /// local user. clap still defines the flags (the derive needs a `long`),
-    /// so `serve` refuses one given on the command line, naming the flag and
-    /// never the value.
+    /// so each command using `Config` refuses one given on the command line.
+    /// The diagnostic names the flag and its setting without the value.
     pub fn refuse_argv_secrets(&mut self, matches: &clap::ArgMatches) -> anyhow::Result<()> {
-        for (name, _) in self.secret_slots() {
-            let id = name.to_ascii_lowercase();
-            if matches.try_get_raw(&id).is_ok()
-                && matches.value_source(&id) == Some(clap::parser::ValueSource::CommandLine)
+        let secrets = self.secret_slots();
+        for (name, id) in Self::env_arguments() {
+            if matches.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+                && secrets.iter().any(|(key, _)| *key == name)
             {
                 anyhow::bail!(
                     "--{} was given on the command line: a secret must come from the {name} environment variable or {name}_FILE, never argv (it would be readable in /proc/<pid>/cmdline)",
-                    id.replace('_', "-")
+                    id.as_str().replace('_', "-")
                 );
             }
         }
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
             (
                 "CATALYRST_CONTENT_ADMIN_TOKEN",
                 &mut self.writes.catalyrst_content_admin_token,
+            ),
+            (
+                "DRIVE_VIDEO_ALLOWED_FILE_IDS",
+                &mut self.social.drive_video_allowed_file_ids,
             ),
             ("LIVEKIT_API_KEY", &mut self.social.livekit_api_key),
             ("LIVEKIT_API_SECRET", &mut self.social.livekit_api_secret),
@@ -913,21 +933,28 @@ impl Config {
 
     /// A single Serve process may use local messaging if its configured roles allow it.
     pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        self.node.validate_fleet_counts()?;
+        anyhow::ensure!(
+            !self.node.connector_primary()
+                || self.node.fleet_jobs_enabled
+                || self.node.connector_role_leased,
+            "CONNECTOR_ENABLED=true on an API replica requires CONNECTOR_ROLE_LEASED=true"
+        );
+        anyhow::ensure!(
+            !self.node.connector_primary() || self.node.job_leases_enabled,
+            "Every connector candidate requires JOB_LEASES_ENABLED=true. Set CONNECTOR_ENABLED=false to run without job leases."
+        );
         if self.node.connector_role_leased {
             anyhow::ensure!(
-                self.node.fleet_jobs_enabled,
-                "CONNECTOR_ROLE_LEASED is for the primary: it requires FLEET_JOBS_ENABLED=true"
-            );
-            anyhow::ensure!(
-                self.node.job_leases_enabled,
-                "CONNECTOR_ROLE_LEASED requires JOB_LEASES_ENABLED=true"
+                self.node.connector_primary(),
+                "CONNECTOR_ROLE_LEASED requires CONNECTOR_ENABLED=true or the FLEET_JOBS_ENABLED default"
             );
             anyhow::ensure!(
                 Self::non_empty(&self.worlds.nats_url).is_some(),
                 "CONNECTOR_ROLE_LEASED requires NATS_URL"
             );
         }
-        if self.node.fleet_jobs_standby {
+        if self.node.fleet.jobs_standby {
             anyhow::ensure!(
                 !self.node.fleet_jobs_enabled,
                 "FLEET_JOBS_STANDBY is for an API replica: set FLEET_JOBS_ENABLED=false, or unset it on the primary"
@@ -949,8 +976,12 @@ impl Config {
                 "COMMS_CLEANUP_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(
-                !self.node.fleet_jobs_standby,
+                !self.node.fleet.jobs_standby,
                 "FLEET_JOBS_STANDBY requires NATS_URL"
+            );
+            anyhow::ensure!(
+                self.node.peak_api_processes() == 1,
+                "multiple API processes require NATS_URL even with SERVE_STANDALONE=true"
             );
             anyhow::ensure!(
                 self.worlds.serve_standalone,
@@ -1077,17 +1108,28 @@ struct TestCli {
 }
 
 impl Config {
-    /// Every environment variable this configuration reads, from its clap
-    /// arguments (built once, on a wide stack: the command is large).
-    pub fn env_names() -> &'static [String] {
-        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-        NAMES.get_or_init(|| {
+    /// The same setting may have different names in the environment and on
+    /// the command line. Build the mapping once on a wide stack.
+    pub(crate) fn env_arguments() -> &'static [(String, clap::Id)] {
+        static ARGS: std::sync::OnceLock<Vec<(String, clap::Id)>> = std::sync::OnceLock::new();
+        ARGS.get_or_init(|| {
             on_a_wide_stack(|| {
                 <Config as clap::Args>::augment_args(clap::Command::new("catalyst"))
                     .get_arguments()
-                    .filter_map(|a| a.get_env()?.to_str().map(str::to_string))
+                    .filter_map(|a| Some((a.get_env()?.to_str()?.to_owned(), a.get_id().clone())))
                     .collect()
             })
+        })
+    }
+
+    /// Every environment variable this configuration reads.
+    pub fn env_names() -> &'static [String] {
+        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| {
+            Self::env_arguments()
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect()
         })
     }
 }
@@ -1148,6 +1190,81 @@ mod tests {
             assert!(!format!("{group:?}").contains(secret));
             assert!(!format!("{group:#?}").contains(secret));
         }
+    }
+
+    #[test]
+    fn a_declared_fleet_requires_shared_messaging_even_during_surge() {
+        for key in ["FLEET_API_PROCESSES", "FLEET_API_SURGE"] {
+            let mut config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("SERVE_STANDALONE", "true"),
+                (key, "2"),
+            ])
+            .unwrap();
+            let error = config.validate_serve_messaging().unwrap_err();
+            assert!(error.to_string().contains("NATS_URL"));
+            config.worlds.nats_url = Some("nats://localhost".into());
+            config.validate_serve_messaging().unwrap();
+        }
+    }
+
+    #[test]
+    fn unleased_worker_in_a_fleet_requires_an_explicit_single_owner() {
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("NATS_URL", "nats://localhost"),
+            ("CONNECTOR_ENABLED", "false"),
+            ("FLEET_API_PROCESSES", "2"),
+            ("JOB_LEASES_ENABLED", "false"),
+        ])
+        .unwrap();
+        for count in [None, Some(2)] {
+            config.node.fleet.jobs_processes = count;
+            assert!(
+                config
+                    .validate_serve_messaging()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("JOB_LEASES_ENABLED")
+            );
+        }
+        config.node.fleet.jobs_processes = Some(1);
+        config.validate_serve_messaging().unwrap();
+        config.node.fleet_jobs_enabled = false;
+        config.node.fleet.jobs_processes = None;
+        config.validate_serve_messaging().unwrap();
+    }
+
+    #[test]
+    fn peak_budget_counts_sync_contenders_and_surge_without_dividing_limits_again() {
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("NATS_URL", "nats://localhost"),
+            ("FLEET_API_PROCESSES", "2"),
+        ])
+        .unwrap();
+        let node = &mut config.node;
+        node.sync_enabled = true;
+        assert_eq!(node.peak_serve_pg_connections(), 164);
+        assert!(node.pg_budget_warning(150).is_some());
+        node.fleet.api_surge = 1;
+        assert_eq!(node.peak_serve_pg_connections(), 246);
+        assert_eq!(node.fleet.api_processes, 2);
+        node.fleet_jobs_enabled = false;
+        assert_eq!(node.peak_serve_pg_connections(), 198);
+        node.fleet.api_surge = 0;
+        assert_eq!(node.peak_serve_pg_connections(), 132);
+        assert!(node.pg_budget_warning(150).is_none());
+        node.fleet.sync_processes = Some(1);
+        assert_eq!(node.peak_serve_pg_connections(), 148);
+        node.validate_fleet_counts().unwrap();
+        node.fleet.jobs_processes = Some(0);
+        assert!(node.validate_fleet_counts().is_err());
+        node.fleet.jobs_processes = Some(2);
+        assert!(node.validate_fleet_counts().is_err());
+        node.fleet_jobs_enabled = true;
+        node.fleet.sync_processes = Some(0);
+        assert!(node.validate_fleet_counts().is_err());
     }
 
     #[test]
@@ -1261,6 +1378,7 @@ mod tests {
         "WAREHOUSE_TOKEN",
         "FORUM_API_KEY",
         "EVENTS_FEATURE_FLAGS_USER_ID",
+        "DRIVE_VIDEO_ALLOWED_FILE_IDS",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",
@@ -1505,51 +1623,82 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_on_the_command_line_is_refused_and_never_echoed() {
-        let (mut config, matches) = Config::parse_with_matches_for_tests(&[
-            "catalyst",
-            "--relayer-private-key",
-            "0xfeedfacefeedface",
-            "--database-url",
-            "postgres://x/y",
-        ])
-        .unwrap();
-        let err = config
-            .refuse_argv_secrets(&matches)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("--relayer-private-key") && err.contains("RELAYER_PRIVATE_KEY_FILE"),
-            "{err}"
-        );
-        assert!(!err.contains("feedface"), "the value never prints: {err}");
-        let (mut config, matches) = Config::parse_with_matches_for_tests(&[
-            "catalyst",
-            "--database-url",
-            "postgres://x/y",
-            "--trade-rpc-urls",
-            "137=https://rpc.example/k3y",
-        ])
-        .unwrap();
-        assert!(
-            config
-                .refuse_argv_secrets(&matches)
-                .unwrap_err()
-                .to_string()
-                .contains("--trade-rpc-urls")
-        );
-        let name = format!(
-            "CATALYST_TEST_ARGV_{}",
-            uuid::Uuid::new_v4().simple().to_string().to_uppercase()
-        );
-        let _ = name;
+    fn every_secret_on_the_command_line_is_refused_and_never_echoed() {
         let (mut config, matches) =
             Config::parse_with_matches_for_tests(&["catalyst", "--database-url", "postgres://x/y"])
                 .unwrap();
-        assert!(
-            config.refuse_argv_secrets(&matches).is_ok(),
-            "nothing on argv: nothing to refuse (env and _FILE values pass)"
-        );
+        config.refuse_argv_secrets(&matches).unwrap();
+        super::on_a_wide_stack(move || {
+            use clap::CommandFactory;
+
+            let mut command = super::TestCli::command();
+            for (name, _) in config.secret_slots() {
+                let flag = command
+                    .get_arguments()
+                    .find(|arg| arg.get_env().is_some_and(|key| key == name))
+                    .and_then(clap::Arg::get_long)
+                    .unwrap_or_else(|| panic!("missing flag for {name}"));
+                let flag = format!("--{flag}");
+                let args = command
+                    .try_get_matches_from_mut([
+                        "catalyst",
+                        "--database-url=postgres:///catalyst",
+                        &flag,
+                        "test-only-value",
+                    ])
+                    .unwrap();
+                let mut parsed = <Config as clap::FromArgMatches>::from_arg_matches(&args).unwrap();
+                let err = parsed.refuse_argv_secrets(&args).unwrap_err().to_string();
+                assert!(
+                    err.contains(&flag) && err.contains(&format!("{name}_FILE")),
+                    "{err}"
+                );
+                assert!(!err.contains("test-only-value"));
+            }
+        });
+    }
+
+    #[test]
+    fn config_subcommands_check_secrets_before_hosts_and_visit_each_value() {
+        super::on_a_wide_stack(|| {
+            use clap::{Args, FromArgMatches};
+
+            for subcommand in ["serve", "index", "profile-images"] {
+                let mut command = clap::Command::new("catalyst")
+                    .subcommand(Config::augment_args(clap::Command::new(subcommand)));
+                let mut check = |flag: &str| {
+                    let matches = command
+                        .try_get_matches_from_mut([
+                            "catalyst",
+                            subcommand,
+                            "--database-url=postgres:///catalyst",
+                            "--fleet-jobs-enabled=false",
+                            "--explore-cors-origins=http://localhost",
+                            flag,
+                        ])
+                        .unwrap();
+                    let mut config =
+                        Config::from_arg_matches(matches.subcommand_matches(subcommand).unwrap())
+                            .unwrap();
+                    config.check_subcommand_args(&matches, &|key| {
+                        (key == "NODE_POSTURE").then(|| "island".into())
+                    })
+                };
+                check("--explore-cors-origins=https://fixtures.invalid").unwrap();
+                let err = check("--explore-cors-origins=https://third.example.org")
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    err.contains("EXPLORE_CORS_ORIGINS names third.example.org"),
+                    "{err}"
+                );
+                let err = check("--events-slack-webhook=https://third.example.org/test-only-value")
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("SLACK_WEBHOOK_FILE"), "{err}");
+                assert!(!err.contains("third.example.org") && !err.contains("test-only-value"));
+            }
+        });
     }
 
     #[test]
@@ -1650,7 +1799,8 @@ mod tests {
             ),
             (Some(4_950_000), Some(30))
         );
-        assert!(!c.explore.satellite_mirror_allow_private_upstream);
+        assert_eq!(c.explore.satellite_source_budget_mb, 256);
+        assert_eq!(c.explore.satellite_output_entries, 4096);
     }
 
     #[test]

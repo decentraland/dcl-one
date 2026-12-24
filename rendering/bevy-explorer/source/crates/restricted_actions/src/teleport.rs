@@ -528,10 +528,21 @@ pub(crate) fn handle_out_of_world(
         return;
     };
 
-    let (maybe_context, maybe_loadstate, maybe_collider_data) = scenes.get_mut(*scene).unwrap();
+    // The lifecycle does not count a scene whose entity is gone, or has neither a context nor a
+    // load state, as spawned: it spawns the scene again under the same hash.
+    let Some((maybe_context, maybe_loadstate, maybe_collider_data)) = scenes
+        .get_mut(*scene)
+        .ok()
+        .filter(|(context, loadstate, _)| context.is_some() || loadstate.is_some())
+    else {
+        debug!("scene {hash} has no state, waiting for it to spawn again");
+        return;
+    };
 
-    // A failed load is terminal, with or without a context: a scene whose main js could not be
-    // fetched has one and never ticks past its spawn tick.
+    // A failed load gets no further on this entity, with or without a context: a scene whose
+    // main js could not be fetched has one and never ticks past its spawn tick. After a failure
+    // that may pass the lifecycle loads the scene again later, as a new entity; the landing
+    // does not wait for that.
     if matches!(maybe_loadstate, Some(SceneLoading::Failed)) {
         debug!("failed, returning to world");
         end_landing(
@@ -631,14 +642,7 @@ pub(crate) fn handle_out_of_world(
         return;
     }
 
-    match maybe_loadstate {
-        Some(_) => {
-            debug!("scene not loaded");
-        }
-        None => {
-            panic!("no context or loadstate?!");
-        }
-    }
+    debug!("scene not loaded");
 }
 
 #[cfg(test)]
@@ -1528,6 +1532,44 @@ mod tests {
             Vec3::new(8.0, 0.0, -8.0)
         );
         assert_eq!(last_named(&world, player), Some(("roof", false)));
+    }
+
+    // The lifecycle spawns such a scene again under the same hash: the landing waits for it and
+    // keeps the spawn point it names.
+    #[test]
+    fn a_scene_without_state_holds_the_player_until_it_spawns_again() {
+        for entity_gone in [false, true] {
+            let (mut world, player) = landing(Some("roof"), Some((None, two_spawn_points())));
+            let stale = world.resource::<LiveScenes>().scenes["scene"];
+            let context = world
+                .entity_mut(stale)
+                .take::<RendererSceneContext>()
+                .unwrap();
+            if entity_gone {
+                world.despawn(stale);
+            }
+
+            world.run_system_once(handle_out_of_world).unwrap();
+
+            let held = world.entity(player).get::<OutOfWorld>().unwrap();
+            assert_eq!(held.spawn_point().map(String::as_str), Some("roof"));
+            assert_eq!(returned(&world), vec![], "entity gone: {entity_gone}");
+
+            let spawned_again = world.spawn((SceneHash("scene".to_owned()), context)).id();
+            world
+                .resource_mut::<LiveScenes>()
+                .scenes
+                .insert("scene".to_owned(), spawned_again);
+            world.run_system_once(handle_out_of_world).unwrap();
+
+            assert!(!world.entity(player).contains::<OutOfWorld>());
+            assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
+            assert_eq!(
+                world.entity(player).get::<Transform>().unwrap().translation,
+                Vec3::new(2.0, 9.0, -3.0)
+            );
+            assert_eq!(last_named(&world, player), Some(("roof", true)));
+        }
     }
 
     /// An app running `teleport_player`, with a player in the world.

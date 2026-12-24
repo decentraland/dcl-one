@@ -351,7 +351,7 @@ pub fn deployed_entity_checked(deployed: bool, checks: usize) {
         .increment(checks as u64);
 }
 
-/// A history-prune pass ended: `success`, `deferred` (the store lock stayed busy) or `error`.
+/// A history-prune pass ended with `success`, `deferred` (unavailable storage or a busy lock) or `error`.
 pub fn gc_run(outcome: &'static str) {
     GC_RUNS.handle([outcome]).increment(1);
 }

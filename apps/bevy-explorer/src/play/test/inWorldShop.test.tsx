@@ -8,13 +8,14 @@ import { tryOnUrn, webShopUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { useShownPrice } from '@dcl/one-ui/apps/shop/ShopItems'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
-import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
+import { defaultFilters, networkOf, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
 import { fakeProfileState, fakeSession } from '@hud/test/harness'
 import { SessionProvider } from '@hud/features/session/SessionContext'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { getPref, PREF } from '@explorer-core/lib/prefs'
 
 const CONTRACT = '0x1111111111111111111111111111111111111111'
 const CREATOR = '0x2222222222222222222222222222222222222222'
@@ -405,6 +406,8 @@ describe('in-world shop campaign', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
     expect(screen.queryByRole('radiogroup', { name: 'Status' })).toBeNull()
+    expect(screen.queryByRole('radiogroup', { name: 'Network' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Advanced filters' })).toBeNull()
   })
 
   it("keeps the scope's toggle out of the categories", async () => {
@@ -500,7 +503,7 @@ describe('in-world shop catalogue query', () => {
 
   it('keys every input that changes a page: the filters, the page and the creator-sales flag', () => {
     const key = (f: CatalogueFilters, page = 0, creatorSales = false): string => JSON.stringify(shopQueries.catalogue(f, page, { creatorSales }).queryKey)
-    const keys = [key(base), key({ ...base, category: 'Feet' }), key({ ...base, sort: 'cheapest' }), key({ ...base, search: 'armor' }), key({ ...base, rarities: ['epic'] }), key({ ...base, status: 'all' }), key({ ...base, contracts: [CONTRACT] }), key(base, 1), key(base, 0, true)]
+    const keys = [key(base), key({ ...base, category: 'Feet' }), key({ ...base, sort: 'cheapest' }), key({ ...base, search: 'armor' }), key({ ...base, rarities: ['epic'] }), key({ ...base, status: 'all' }), key({ ...base, contracts: [CONTRACT] }), key({ ...base, network: 'polygon' }), key(base, 1), key(base, 0, true)]
     expect(new Set(keys).size).toBe(keys.length)
   })
 
@@ -512,6 +515,21 @@ describe('in-world shop catalogue query', () => {
     // The default and the same status picked are one page.
     const key = (f: CatalogueFilters): string => JSON.stringify(shopQueries.catalogue(f, 0, { creatorSales: false }).queryKey)
     expect(key(base)).toBe(key({ ...base, status: 'on_sale' }))
+  })
+
+  it('defaults the status to everything on Ethereum, whose items sell as MANA resales the on-sale feed leaves out', () => {
+    expect(statusOf({ ...base, network: 'ethereum' })).toBe('all')
+    expect(statusOf({ ...base, network: 'polygon' })).toBe('on_sale')
+    expect(statusOf({ ...base, network: 'ethereum', status: 'on_sale' })).toBe('on_sale')
+    expect(readsListings({ ...base, network: 'ethereum' }, false)).toBe(false)
+  })
+
+  it("offers no network inside a campaign's scope, as the web's event page", () => {
+    const scoped = { ...base, contracts: [CONTRACT], network: 'ethereum' as const }
+    expect(networkOf(scoped)).toBe('all')
+    expect(statusOf(scoped)).toBe('on_sale')
+    const key = (f: CatalogueFilters): string => JSON.stringify(shopQueries.catalogue(f, 0, { creatorSales: false }).queryKey)
+    expect(key(scoped)).toBe(key({ ...scoped, network: 'all' }))
   })
 
   it("reads what is on sale inside a campaign's scope, a search or a picked status included, as the web's event page", () => {
@@ -1034,6 +1052,39 @@ describe('in-world shop', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Minimum price' }), { target: { value: '100' } })
     fireEvent.blur(screen.getByRole('textbox', { name: 'Minimum price' }))
     await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('minPriceCredits')).toBe('100'))
+  })
+
+  it('narrows by network: Ethereum reads every status from the catalogue, Polygon what is on sale', async () => {
+    const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    // Under Advanced filters, closed until opened, as on the web Shop.
+    const advanced = screen.getByRole('button', { name: 'Advanced filters' })
+    expect(advanced).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('radiogroup', { name: 'Network' })).toBeNull()
+    await userEvent.click(advanced)
+    expect(advanced).toHaveAttribute('aria-expanded', 'true')
+    expect(advanced).not.toHaveAttribute('data-selected')
+    const network = screen.getByRole('radiogroup', { name: 'Network' })
+    expect(within(network).getByRole('radio', { name: 'All Networks' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(within(network).getByRole('radio', { name: 'Ethereum' }))
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').at(-1)?.searchParams.get('network')).toBe('ETHEREUM'))
+    expect(calls(f, '/v3/catalog/items').at(-1)!.searchParams.has('isOnSale')).toBe(false)
+    expect(screen.getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
+    expect(advanced).toHaveAttribute('data-selected')
+    await userEvent.click(within(network).getByRole('radio', { name: 'Polygon' }))
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('network')).toBe('MATIC'))
+    expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('onSale')).toBe('true')
+    expect(screen.getByRole('radio', { name: 'On sale' })).toHaveAttribute('aria-checked', 'true')
+    // Back on every network the first page is the one the Shop opened on: read once, without a network.
+    const reads = calls(f, '/v3/catalog/unified').length
+    await userEvent.click(within(network).getByRole('radio', { name: 'All Networks' }))
+    expect(within(network).getByRole('radio', { name: 'All Networks' })).toHaveAttribute('aria-checked', 'true')
+    expect(await findCard()).toBeInTheDocument()
+    expect(calls(f, '/v3/catalog/unified').slice(reads).filter((u) => u.searchParams.has('network'))).toEqual([])
+    expect(calls(f, '/v3/catalog/unified')[0]!.searchParams.has('network')).toBe(false)
   })
 
   it('sorts by the option picked', async () => {
@@ -1895,6 +1946,31 @@ describe('in-world shop', () => {
     expect(within(dialog).getByText('You will be redirected to the web Shop')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
     expect(open).toHaveBeenCalledWith(expect.stringContaining(`/shop/item/${CONTRACT}/1`), '_blank', 'noopener')
+  })
+
+  it("leaves for the web Shop without asking once the player ticked Don't show this again, kept with the HUD's prefs", async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
+      renderShop()
+      await openTab('Wearables')
+      await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+      await userEvent.click(screen.getByRole('radio', { name: 'Not for sale' }))
+      const view = async (): Promise<void> => userEvent.click(within(await cardOf()).getByRole('button', { name: /view/i }))
+      await view()
+      const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 })
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: "Don't show this again" }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+      expect(getPref(PREF.shopSkipWebRedirect)).toBe('1')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      // The next VIEW opens the page straight from its click.
+      await view()
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(open).toHaveBeenLastCalledWith(expect.stringContaining(`/shop/item/${CONTRACT}/1`), '_blank', 'noopener')
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      localStorage.removeItem(PREF.shopSkipWebRedirect)
+    }
   })
 
   it("draws a card that isn't for sale with the large flap, its status beside the tags and a VIEW that fits beside TAKE OFF", async () => {

@@ -665,6 +665,137 @@ async fn an_expired_upload_is_refused_and_reclaimed_by_the_cleanup() {
     assert!(!f.storage.exist(&u.files[1].0).await.unwrap());
 }
 
+#[test]
+fn check_outcome_accepts_deferred_cleanup() {
+    partial::ExpiredUploadsCleanup {
+        outcome: "deferred",
+        removed: 0,
+        failed: 0,
+    }
+    .check_outcome()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_unavailable_tree_leaves_expired_uploads_pending_without_waiting_for_the_store_lock() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let (world, owner) = owned(&f).await;
+    let u = upload(&world, 2);
+    expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
+    age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
+    // A later batch could settle without storage. The first refusal ends this run.
+    sqlx::query(
+        "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at)
+         SELECT 'empty-' || n, 'test', '{}', '{}', 'owner', timezone('UTC', now()) - interval '90 minutes'
+         FROM generate_series(1, 20) n",
+    )
+    .execute(&f.pool).await.unwrap();
+
+    let storage = Storage::open_layout(f.storage.layout().clone(), true)
+        .await
+        .unwrap();
+    std::fs::remove_dir(&storage.layout().item_files().dir).unwrap();
+    let guarded = CoreState::new(
+        f.pool.clone(),
+        Arc::new(storage),
+        f.state.policy.clone(),
+        test_settings(),
+        None,
+    );
+    let mut writer = f.pool.begin().await.unwrap();
+    catalyst_storage::gc::lock_store_shared(&mut writer)
+        .await
+        .unwrap();
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        partial::delete_expired_uploads(&guarded),
+    )
+    .await
+    .expect("cleanup must detect the outage before waiting for the writer");
+    writer.rollback().await.unwrap();
+    assert_eq!(
+        (report.outcome, report.removed, report.failed),
+        ("deferred", 0, 0)
+    );
+    assert_eq!(pending_count(&f.pool, &u.entity_id).await, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM worlds.pending_scenes")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap(),
+        21
+    );
+    assert!(f.storage.exist(&u.files[0].0).await.unwrap());
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn cleanup_without_old_files_keeps_the_lock_and_rechecks_expiry_during_an_outage() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let (world, owner) = owned(&f).await;
+    let u = upload(&world, 2);
+    expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
+    // Expire the upload but leave its files young enough to protect.
+    sqlx::raw_sql(
+        "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at)
+         SELECT id, 'test', '{}', '{}', 'owner', timezone('UTC', now())
+         FROM unnest(ARRAY['empty','renewed']) id;
+         UPDATE worlds.pending_scenes SET created_at = created_at - interval '2 hours'",
+    )
+    .execute(&f.pool).await.unwrap();
+    let storage = Storage::open_layout(f.storage.layout().clone(), true)
+        .await
+        .unwrap();
+    std::fs::remove_dir(&storage.layout().item_files().dir).unwrap();
+    let guarded = CoreState::new(
+        f.pool.clone(),
+        Arc::new(storage),
+        f.state.policy.clone(),
+        test_settings(),
+        None,
+    );
+    let mut writer = f.pool.begin().await.unwrap();
+    catalyst_storage::gc::lock_store_shared(&mut writer)
+        .await
+        .unwrap();
+    let (report, ()) = tokio::join!(partial::delete_expired_uploads(&guarded), async {
+        trying_exclusive(&f.pool).await;
+        sqlx::query("UPDATE worlds.pending_scenes SET created_at = timezone('UTC', now()) WHERE entity_id = 'renewed'")
+            .execute(&mut *writer).await.unwrap();
+        writer.commit().await.unwrap();
+    });
+    assert_eq!(
+        (report.outcome, report.removed, report.failed),
+        ("success", 2, 0)
+    );
+    assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
+    assert_eq!(pending_count(&f.pool, "empty").await, 0);
+    assert_eq!(pending_count(&f.pool, "renewed").await, 1);
+    assert!(f.storage.exist(&u.files[0].0).await.unwrap());
+    assert!(f.storage.exist(&u.entity_id).await.unwrap());
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
 #[tokio::test]
 async fn cleanup_records_failure_without_advancing_the_last_success() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -695,8 +826,36 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
     .execute(&f.pool)
     .await
     .unwrap();
-    let failed = partial::delete_expired_uploads(&f.state).await;
-    assert_eq!(failed.outcome, "error");
+    // Observe the failure independently of the randomized first-pass delay.
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    f.state.spawn_jobs(&jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let report = jobs
+                .file_maintenance_reports()
+                .into_iter()
+                .find(|r| r.name == "worlds-partial-upload-cleanup")
+                .expect("Worlds cleanup belongs to file maintenance");
+            if report.passes > 0 {
+                break report;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    assert!(failed.fleet_wide);
+    assert_eq!(
+        failed.last_error.as_deref(),
+        Some("worlds partial upload cleanup failed (removed=0, failed=0)")
+    );
+    assert!(failed.progress.unwrap().contains("(error)"));
     let after: (i64, String, chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
         "SELECT attempt, outcome, finished_at, last_success_at \
          FROM worlds.partial_upload_cleanup WHERE singleton",

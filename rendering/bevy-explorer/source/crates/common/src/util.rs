@@ -1,14 +1,12 @@
-use std::{
-    collections::VecDeque,
-    marker::PhantomData,
-    panic::Location,
-    path::{Path, PathBuf},
-};
+use std::{collections::VecDeque, marker::PhantomData, panic::Location};
+
+/// Defined in `platform`, below this crate, whose own file writes use it too.
+pub use platform::JoinRelativeExt;
 
 use alloy_core::primitives::Address;
 use bevy::{
     app::Update,
-    asset::{AsAssetId, AssetServer, UntypedAssetId},
+    asset::{AsAssetId, AssetServer, Assets, RenderAssetUsages, UntypedAssetId},
     ecs::{
         component::{Component, Mutable},
         schedule::IntoScheduleConfigs,
@@ -20,7 +18,7 @@ use bevy::{
     log::{error, warn},
     math::Vec3,
     pbr::{MeshMaterial3d, StandardMaterial},
-    prelude::{Bundle, Command, Entity, GlobalTransform, Plugin, Res, With, World},
+    prelude::{Bundle, Command, Entity, GlobalTransform, Image, Mesh, Plugin, Res, With, World},
     render::{
         mesh::Mesh3d,
         view::{Layer, RenderLayers},
@@ -888,7 +886,7 @@ fn embedded_ipv4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     }
 }
 
-/// SSRF guard for scene-controlled URLs (fetch / signedFetch / readFile). Enforces an
+/// SSRF guard for scene-controlled URLs (fetch / signedFetch). Enforces an
 /// http(s)/ws(s) scheme and resolves the host, rejecting if ANY resolved address is
 /// non-public (defeats a literal private IP and static-DNS pointers to internal hosts).
 /// `allow_private` permits the local network for preview and trusted native system scenes,
@@ -1091,6 +1089,37 @@ impl Curve {
             }
         }
         last.1
+    }
+}
+
+pub fn watch_send_if_modified<T: PartialEq>(
+    watch: &tokio::sync::watch::Sender<T>,
+    value: T,
+) -> bool {
+    watch.send_if_modified(|old_value| {
+        let diff = old_value != &value;
+        *old_value = value;
+        diff
+    })
+}
+
+/// Sends a mesh loaded cpu-side to the GPU as well, with its joint weights normalized and its
+/// morph targets. glTF morph-target images take the mesh's load usage; a morph mesh whose
+/// target image is not in the render world is skipped by the renderer.
+pub fn upload_mesh(mesh: &mut Mesh, images: &mut Assets<Image>) {
+    mesh.normalize_joint_weights();
+    mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+    let Some(id) = mesh.morph_targets().map(|image| image.id()) else {
+        return;
+    };
+    // a mutable borrow uploads the image again, which panics once its data went to the GPU
+    if images
+        .get(id)
+        .is_some_and(|image| !image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD))
+    {
+        if let Some(image) = images.get_mut(id) {
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
     }
 }
 
@@ -1459,76 +1488,5 @@ mod tests {
         make_test!(Vec3::new(-1., 1., -1.), false);
         make_test!(Vec3::new(1., -1., -1.), false);
         make_test!(Vec3::new(-1., -1., -1.), true);
-    }
-}
-
-/// Join a path fragment that came from outside, keeping the result under the base.
-pub trait JoinRelativeExt {
-    /// `self.join(rhs)`, or `None` if `rhs` would escape `self`.
-    ///
-    /// [`Path::join`] and [`PathBuf::push`] discard the base entirely when the right side is
-    /// absolute, so any fragment whose contents we do not control has to be checked first.
-    ///
-    /// Tests the components rather than [`Path::is_absolute`], which on windows demands both a
-    /// prefix and a root and so answers `false` for `C:x` and `\\windows\\x` - both of which still
-    /// replace all or part of the base. Ordinary separators are fine; only escapes are rejected.
-    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf>;
-}
-
-impl JoinRelativeExt for Path {
-    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf> {
-        let rhs = rhs.as_ref();
-        use std::path::Component;
-        let escapes = rhs.components().any(|c| {
-            matches!(
-                c,
-                Component::Prefix(_) | Component::RootDir | Component::ParentDir
-            )
-        });
-        (!escapes).then(|| self.join(rhs))
-    }
-}
-
-pub fn watch_send_if_modified<T: PartialEq>(
-    watch: &tokio::sync::watch::Sender<T>,
-    value: T,
-) -> bool {
-    watch.send_if_modified(|old_value| {
-        let diff = old_value != &value;
-        *old_value = value;
-        diff
-    })
-}
-
-#[cfg(test)]
-mod join_relative_tests {
-    use super::*;
-
-    #[test]
-    fn only_escapes_are_rejected() {
-        let base = Path::new("/cache");
-        for ok in ["abc", "b64-aGVsbG8/d29ybGQ", "a/b", "./a"] {
-            assert!(base.join_relative(ok).is_some(), "{ok} should be allowed");
-        }
-        // a `b64-` id is standard base64, so `/` is expected and must stay allowed
-        assert_eq!(
-            base.join_relative("b64-aGVsbG8/d29ybGQ"),
-            Some(PathBuf::from("/cache/b64-aGVsbG8/d29ybGQ"))
-        );
-        for bad in ["/etc/x", "../x", "a/../../x"] {
-            assert!(
-                base.join_relative(bad).is_none(),
-                "{bad} should be rejected"
-            );
-        }
-        // these are only prefix/root components on windows; elsewhere they are ordinary names,
-        // which is the correct platform answer - `Component` decides, not a hand-rolled rule
-        #[cfg(windows)]
-        for bad in [r"\\host\share", r"C:\x", "C:x", r"\windows\x"] {
-            assert!(
-                base.join_relative(bad).is_none(),
-                "{bad} should be rejected"
-            );
-        }
     }
 }

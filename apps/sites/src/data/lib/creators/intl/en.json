@@ -520,7 +520,9 @@
       "description_update": "Something went wrong while updating the price. Please wait a moment and try again.",
       "description_sold_out": "Every unit of this item has already been minted, so it can’t be put on sale.",
       "try_again": "Try again",
+      "close": "Close",
       "description_not_listed": "This item is no longer on sale, so there is nothing to change. Refresh the page to see its current status.",
+      "description_review_ended": "Your item is no longer on sale: the old price was removed, but the new one wasn’t listed. Close this and put the item on sale again.",
       "title_send": "We couldn’t send your items",
       "description_send": "Something went wrong while sending your items. Please try again.",
       "title_senders": "We couldn’t update the senders",
@@ -537,6 +539,14 @@
       "pending": "Removing from sale...",
       "success_title": "Your item was removed from sale",
       "success_description": "It’s no longer listed in the Decentraland Shop. You can put it on sale again whenever you want."
+    },
+    "prepare": {
+      "checking": "Checking your listing…",
+      "unread_title": "We couldn’t check this listing",
+      "unread_description": "Please try again in a moment.",
+      "changed_title": "This listing changed",
+      "changed_description": "It changed since this page loaded. Refresh to see it as it is now.",
+      "refresh": "Refresh"
     },
     "update_price": {
       "title": "Edit Price",
@@ -737,6 +747,7 @@
     "save_error_locked": "The collection is being published and can't be edited right now.",
     "image_refresh_skipped": "Your rarity change was saved, but the item image couldn't be refreshed. Upload the thumbnail again to update it.",
     "preview_error": "We couldn't load this item's files for the preview. Please reload the page to try again.",
+    "preview_unsent": "The creator is updating this item. You'll see it here once it's sent to review.",
     "sidebar": {
       "items": "Items",
       "back": "Back to collection",

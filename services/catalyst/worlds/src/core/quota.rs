@@ -50,6 +50,15 @@ fn counts_against_allowance(world: &WorldName) -> bool {
     world.is_dcl_world_name() && world.personal_owner().is_none()
 }
 
+/// Exact quota plus the balances used for display. LAND includes estate parcels.
+#[derive(Clone, Debug)]
+pub struct AccountHoldings {
+    pub names: u64,
+    pub lands: u64,
+    pub mana: f64,
+    pub allowance_bytes: i64,
+}
+
 /// A wallet's storage allowance in bytes.
 #[async_trait::async_trait]
 pub trait SpaceAllowance: Send + Sync {
@@ -59,6 +68,12 @@ pub trait SpaceAllowance: Send + Sync {
     /// than waiting behind other lookups.
     async fn allowance_bytes_if_idle(&self, wallet: &Address) -> Result<i64, String> {
         self.allowance_bytes(wallet).await
+    }
+
+    /// Only a balance source can report the breakdown. An unlimited or
+    /// fixed byte cap contains no information about the wallet's assets.
+    async fn account_holdings_if_idle(&self, _: &Address) -> Result<AccountHoldings, String> {
+        Err("account holdings unavailable".to_owned())
     }
 
     /// Whether a source is configured (else every allowance is unlimited).
@@ -485,21 +500,21 @@ impl CoreState {
         }
     }
 
-    /// Lifts the blocks no pass since `run_started_at` refreshed, except
-    /// `keep`'s (wallets the pass could not evaluate), notifying each.
-    pub async fn collect_stale_quota_blocks(
+    /// Lift only blocks explicitly checked under allowance and never
+    /// remove a block refreshed since this pass started.
+    async fn restore_quota_blocks(
         &self,
         run_started_at: NaiveDateTime,
-        keep: &[Address],
+        restore: &[Address],
         now: NaiveDateTime,
     ) -> Result<u64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let rows: Vec<(String, NaiveDateTime)> = sqlx::query_as(
-            "DELETE FROM worlds.quota_blocks WHERE updated_at < $1 AND wallet <> ALL($2::text[]) \
+            "DELETE FROM worlds.quota_blocks WHERE updated_at < $1 AND wallet = ANY($2::text[]) \
              RETURNING wallet, created_at",
         )
         .bind(run_started_at)
-        .bind(keep)
+        .bind(restore)
         .fetch_all(&mut *tx)
         .await?;
         let notices: Vec<_> = rows
@@ -516,7 +531,10 @@ impl CoreState {
             crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         }
         if !rows.is_empty() {
-            tracing::info!(lifted = rows.len(), "stale quota blocks lifted");
+            tracing::info!(
+                lifted = rows.len(),
+                "quota blocks lifted for wallets within allowance"
+            );
         }
         Ok(rows.len() as u64)
     }
@@ -524,75 +542,81 @@ impl CoreState {
     /// With unlimited allowances and no existing blocks, the twelve-hourly pass
     /// ends after one existence check. Otherwise it checks stored owners and live
     /// holders of local DCL worlds with scenes, blocking those over their allowance.
-    /// It lifts stale blocks except for owners it could not evaluate.
+    /// It lifts blocks only for wallets verified within allowance, preserving
+    /// any block refreshed since this pass began. It fails after its writes
+    /// when it stopped early or could not check most wallets.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
-        if !self.allowance.is_limited()
-            && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM worlds.quota_blocks)")
-                .fetch_one(&self.pool)
+        // Successive pages see different snapshots. A wallet transferring
+        // from a later NAME to an earlier one can be absent from every page.
+        // Check all existing blocks even if neither inventory sees the wallet.
+        let mut owners: std::collections::BTreeMap<Address, bool> =
+            sqlx::query_scalar::<_, Address>("SELECT wallet FROM worlds.quota_blocks")
+                .fetch_all(&self.pool)
                 .await?
-        {
+                .into_iter()
+                .map(|owner| (owner, true))
+                .collect();
+        if !self.allowance.is_limited() && owners.is_empty() {
             tracing::debug!("skipping quota scan with unlimited allowances and no blocks");
             return Ok(());
         }
-        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT w.name, w.owner FROM worlds.worlds w \
-              WHERE w.mirror_source IS NULL \
-                AND EXISTS (SELECT 1 FROM worlds.world_scenes s \
-                             WHERE s.world_name = w.name AND s.mirror_source IS NULL)",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let rows: Vec<(WorldName, Option<String>)> = rows
-            .into_iter()
-            .filter_map(|(name, owner)| Some((WorldName::parse(&name).ok()?, owner)))
-            .filter(|(world, _)| counts_against_allowance(world))
-            .collect();
-        let mut owners: Vec<Address> = rows
-            .iter()
-            .filter_map(|(_, owner)| Address::parse(owner.as_deref()?).ok())
-            .collect();
-        // The live holders too, so a NAME's new holder is evaluated before the owner reconcile.
-        let worlds: Vec<WorldName> = rows.into_iter().map(|(w, _)| w).collect();
-        for (world, holder) in self.policy.reconcile_owners(&worlds).await {
-            match holder {
-                Ok(Some(holder)) => owners.push(holder),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%world, %error, "quota pass: live holder unresolved; stored owner used")
+        let mut after = String::new();
+        while let Some(mut worlds) =
+            super::owners::page(&self.pool, &mut after, super::owners::Inventory::Quota).await?
+        {
+            worlds.retain(|(world, _)| counts_against_allowance(world));
+            for owner in worlds.iter().filter_map(|(_, owner)| owner.clone()) {
+                owners.entry(owner).or_insert(false);
+            }
+            let mut unresolved = super::owners::Unresolved::of("quota");
+            // Include live holders even before reconciliation commits a transfer.
+            let mut holders = super::owners::resolve(self, &worlds).await;
+            for (world, _) in &worlds {
+                match holders.remove(world.key()) {
+                    Some(Ok(Some(holder))) => {
+                        owners.entry(holder).or_insert(false);
+                    }
+                    Some(Err(error)) => unresolved.add(world, error),
+                    Some(Ok(None)) | None => {}
                 }
             }
         }
-        owners.sort();
-        owners.dedup();
-        let mut failed = Vec::new();
+        let mut restore = Vec::new();
+        let checked = owners.len();
+        let mut failed = 0_usize;
         let mut consecutive = 0;
-        for owner in owners {
+        for (owner, blocked) in owners {
             // A source that keeps failing is not asked about every owner.
             if consecutive >= QUOTA_PASS_MAX_CONSECUTIVE_FAILURES {
-                failed.push(owner);
+                failed += 1;
                 continue;
             }
             match self
                 .block_if_over_quota(&owner, chrono::Utc::now().naive_utc())
                 .await
             {
-                Ok(_) => consecutive = 0,
+                Ok(over) => {
+                    consecutive = 0;
+                    if !over && blocked {
+                        restore.push(owner);
+                    }
+                }
                 Err(error) => {
                     tracing::error!(wallet = %owner.as_str(), %error, "quota pass: wallet not evaluated; its block is kept");
                     consecutive += 1;
-                    failed.push(owner);
+                    failed += 1;
                 }
             }
         }
-        if consecutive >= QUOTA_PASS_MAX_CONSECUTIVE_FAILURES {
-            tracing::error!(
-                skipped = failed.len(),
-                "quota pass stopped early on repeated failures; blocks kept"
-            );
+        if !restore.is_empty() {
+            self.restore_quota_blocks(started, &restore, chrono::Utc::now().naive_utc())
+                .await?;
         }
-        self.collect_stale_quota_blocks(started, &failed, chrono::Utc::now().naive_utc())
-            .await?;
+        anyhow::ensure!(
+            consecutive < QUOTA_PASS_MAX_CONSECUTIVE_FAILURES && failed * 2 <= checked,
+            "quota pass left {failed} of {checked} wallets unchecked; their blocks are kept"
+        );
         Ok(())
     }
 }

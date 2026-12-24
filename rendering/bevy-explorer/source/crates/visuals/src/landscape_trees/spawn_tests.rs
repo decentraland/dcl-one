@@ -428,7 +428,7 @@ fn bush01_has_no_solid() {
 }
 
 /// A stone collides with its own mesh, so the player stands on the rock rather than on a capsule
-/// around it; the trees and bushes keep their capsules.
+/// around it; the trees and bushes keep their capsules, and the trees their leaves.
 #[test]
 fn stones_collide_with_their_mesh() {
     let mesh = Handle::<Mesh>::default();
@@ -440,8 +440,15 @@ fn stones_collide_with_their_mesh() {
                 assert_eq!(handle, mesh);
             }
             Some(Solid::Capsules(capsules)) => {
-                assert!(!stone, "{prototype}");
+                assert!(kind.asset.starts_with("bush"), "{prototype}");
                 assert!(!capsules.is_empty());
+            }
+            Some(Solid::Tree {
+                capsules, leaves, ..
+            }) => {
+                assert!(kind.asset.starts_with("tree"), "{prototype}");
+                assert!(!capsules.is_empty());
+                assert_eq!(leaves, mesh);
             }
             None => assert_eq!(prototype, 0),
         }
@@ -891,7 +898,9 @@ fn landscape_tree_shader_compiles() {
             RenderApp,
         },
     };
-    use pipeline_test::{compile_pipelines, headless_app, render_target};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, headless_app, render_target,
+    };
 
     use super::{
         embed_shaders,
@@ -971,6 +980,8 @@ fn landscape_tree_shader_compiles() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let ok = compile_pipelines(&mut app);
+    assert_web_binding_budget::<TreeMaterial>(&app);
+    assert_web_binding_budget::<StoneMaterial>(&app);
     // whether a pipeline's fragment shader is the stones' variant
     let is_stone = |descriptor: &PipelineDescriptor| {
         let PipelineDescriptor::RenderPipelineDescriptor(descriptor) = descriptor else {

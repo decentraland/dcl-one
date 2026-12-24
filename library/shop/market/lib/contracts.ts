@@ -98,6 +98,17 @@ export const LEGACY_MARKETPLACE: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.AMOY]: c(CHAIN.AMOY, "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0", "Decentraland Marketplace", "2"),
 };
 
+/** Every book whose orders the seller can remove, including the first Polygon marketplace. */
+export function orderMarketplaces(chainId: number): string[] {
+  const book = LEGACY_MARKETPLACE[chainId]?.address;
+  if (!book) return [];
+  return chainId === CHAIN.POLYGON ? [book, "0x02080031b45a3c67d338dd4a2cc309d28756a160"] : [book];
+}
+
+export function isOrderMarketplace(chainId: number, address: string): boolean {
+  return orderMarketplaces(chainId).includes(address.toLowerCase());
+}
+
 /** The legacy on-chain Bid contracts (a bid without a trade id). */
 export const LEGACY_BID: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.ETHEREUM]: c(CHAIN.ETHEREUM, "0xe479dfd9664c693b2e2992300930b00bfde08233", "Decentraland Bid", "1"),
@@ -233,6 +244,7 @@ export const ERC20_ABI = parseAbi([
 ]);
 
 export const LEGACY_MARKETPLACE_ABI = parseAbi([
+  "function orderByAssetId(address nftAddress, uint256 assetId) view returns (bytes32 id, address seller, address nftAddress, uint256 price, uint256 expiresAt)",
   "function executeOrder(address nftAddress, uint256 assetId, uint256 price)",
   "function safeExecuteOrder(address nftAddress, uint256 assetId, uint256 price, bytes fingerprint)",
   "function cancelOrder(address nftAddress, uint256 assetId)",
@@ -240,6 +252,7 @@ export const LEGACY_MARKETPLACE_ABI = parseAbi([
 
 export const LEGACY_BID_ABI = parseAbi([
   "function cancelBid(address _tokenAddress, uint256 _tokenId)",
+  "function bidCounterByToken(address _tokenAddress, uint256 _tokenId) view returns (uint256)",
   "function bidIndexByBidId(bytes32 _bidId) view returns (uint256)",
   "function getBidByToken(address _tokenAddress, uint256 _tokenId, uint256 _index) view returns (bytes32 bidId, address bidder, uint256 price, uint256 expiresAt)",
 ]);
