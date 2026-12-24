@@ -52,7 +52,6 @@ const DATAGRAM_RECEIVE_BUFFER: usize = 64 * 1024;
 /// other player to move in one tick (`simulation/tests/join_burst.rs`).
 pub(crate) const DATAGRAM_SEND_BUFFER: usize = DEFAULT_MAX_PEERS * 128;
 /// What quinn counts for a queued datagram besides its payload, and the session id ahead of it.
-#[cfg(test)]
 pub(crate) const QUEUED_DATAGRAM_OVERHEAD: usize = size_of::<Bytes>() + 1;
 /// How long a connection may stay silent before it is closed (the QUIC default, stated
 /// explicitly).
@@ -158,11 +157,30 @@ struct PeerHandle {
     session: Session,
     /// Its datagram space while nothing waits.
     datagram_space: usize,
+    /// Bytes of the other datagrams queued since the last position. QUIC sends, and drops, the
+    /// oldest first, so a position waits only while more than these do.
+    after_position: AtomicUsize,
     /// Channel into the connection's writer task for the async reliable-stream path.
     cmd_tx: UnboundedSender<PeerCommand>,
     queue: Arc<PeerQueue>,
     /// Makes the writer task drop the queue, without waiting for the connection to close.
     abandoned: CancellationToken,
+}
+
+impl PeerHandle {
+    fn send_datagram(&self, data: &[u8], position: bool) -> SendOutcome {
+        let sent = self.session.send_datagram(Bytes::copy_from_slice(data));
+        if sent.is_err() {
+            return SendOutcome::Refused;
+        }
+        if position {
+            self.after_position.store(0, Ordering::Relaxed);
+        } else {
+            let bytes = data.len() + QUEUED_DATAGRAM_OVERHEAD;
+            self.after_position.fetch_add(bytes, Ordering::Relaxed);
+        }
+        SendOutcome::Sent
+    }
 }
 
 /// The reliable queues of all sessions, for any thread to look at and to end one.
@@ -212,12 +230,14 @@ impl SessionQueues {
         Some(queue.charge(bytes))
     }
 
-    /// Whether a datagram still waits for a session's link. Until none does, the reliable stream
-    /// gets only the room they leave in a packet.
+    /// Whether a position still waits for a session's link. Until no datagram does, the reliable
+    /// stream gets only the room they leave in a packet.
     pub(crate) fn link_behind(&self, peer_id: u64) -> bool {
-        self.peers
-            .get(&peer_id)
-            .is_some_and(|peer| peer.session.datagram_send_buffer_space() < peer.datagram_space)
+        self.peers.get(&peer_id).is_some_and(|peer| {
+            let space = peer.session.datagram_send_buffer_space();
+            let waiting = peer.datagram_space.saturating_sub(space);
+            waiting > peer.after_position.load(Ordering::Relaxed)
+        })
     }
 
     /// The bytes queued for each session that has not been ended.
@@ -379,21 +399,11 @@ impl Host {
         SendOutcome::Sent
     }
 
-    /// Send an unreliable datagram to the peer. `Refused` covers a session that rejects it
-    /// (closed, too large).
-    pub fn send_datagram(&self, peer_id: u64, data: &[u8]) -> SendOutcome {
+    /// Send an unreliable datagram to the peer, a `position` or another. `Refused` covers a session
+    /// that rejects it (closed, too large).
+    pub fn send_datagram(&self, peer_id: u64, data: &[u8], position: bool) -> SendOutcome {
         match self.peers.get(&peer_id) {
-            Some(handle) => {
-                if handle
-                    .session
-                    .send_datagram(Bytes::copy_from_slice(data))
-                    .is_ok()
-                {
-                    SendOutcome::Sent
-                } else {
-                    SendOutcome::Refused
-                }
-            }
+            Some(handle) => handle.send_datagram(data, position),
             None => SendOutcome::NoPeer,
         }
     }
@@ -452,6 +462,7 @@ async fn serve_connection(
         peer_id,
         PeerHandle {
             datagram_space: session.datagram_send_buffer_space(),
+            after_position: AtomicUsize::new(0),
             session: session.clone(),
             cmd_tx,
             queue,
@@ -815,7 +826,10 @@ mod tests {
             host.send_stream_bytes(99, &b"frame"[..], charge),
             SendOutcome::NoPeer
         );
-        assert_eq!(host.send_datagram(99, b"datagram"), SendOutcome::NoPeer);
+        assert_eq!(
+            host.send_datagram(99, b"datagram", true),
+            SendOutcome::NoPeer
+        );
     }
 
     #[test]
@@ -835,8 +849,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_position_of_every_player_waits_for_the_link_and_marks_it_behind() {
+    /// One session, which is peer 1. It is not served: its datagrams leave only while the test
+    /// waits for something.
+    async fn one_session() -> (SessionQueues, Session, Session) {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let hash = Sha256::digest(cert.cert.der()).to_vec();
         let (certs, key) = parse_pem(&cert.cert.pem(), &cert.signing_key.serialize_pem()).unwrap();
@@ -844,32 +859,30 @@ mod tests {
         let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
         let address = endpoint.local_addr().unwrap();
         let mut server = web_transport_quinn::Server::new(endpoint);
-        let (session, _client) = tokio::join!(
+        let (session, client) = tokio::join!(
             async { server.accept().await.unwrap().ok().await.unwrap() },
             connect(address, hash)
         );
         let queues = SessionQueues::empty();
         let peer = PeerHandle {
             datagram_space: session.datagram_send_buffer_space(),
+            after_position: AtomicUsize::new(0),
             session: session.clone(),
             cmd_tx: unbounded_channel().0,
             queue: PeerQueue::new(Arc::default(), QUEUED_FRAME_OVERHEAD),
             abandoned: CancellationToken::new(),
         };
         queues.peers.insert(1, peer);
-        assert!(!queues.link_behind(1));
+        (queues, session, client)
+    }
 
-        // Nothing leaves in between: the connection runs on this thread.
-        let others = DEFAULT_MAX_PEERS - 1;
-        let position = vec![7; 128 - QUEUED_DATAGRAM_OVERHEAD];
-        let free = session.datagram_send_buffer_space();
-        for _ in 0..others {
-            session.send_datagram(position.clone().into()).unwrap();
-            assert!(queues.link_behind(1), "from the first one on");
-        }
-        let waiting = free - session.datagram_send_buffer_space();
-        assert_eq!(waiting, others * 128, "some were dropped");
+    fn queue_datagram(queues: &SessionQueues, bytes: usize, position: bool) {
+        let peer = queues.peers.get(&1).unwrap();
+        let sent = peer.send_datagram(&vec![7; bytes], position);
+        assert_eq!(sent, SendOutcome::Sent);
+    }
 
+    async fn caught_up(queues: &SessionQueues) {
         let caught_up = async {
             while queues.link_behind(1) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -878,6 +891,46 @@ mod tests {
         tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, caught_up)
             .await
             .expect("the link never took them");
+    }
+
+    #[tokio::test]
+    async fn a_position_of_every_player_waits_for_the_link_and_marks_it_behind() {
+        let (queues, session, _client) = one_session().await;
+        assert!(!queues.link_behind(1));
+
+        let others = DEFAULT_MAX_PEERS - 1;
+        let free = session.datagram_send_buffer_space();
+        for _ in 0..others {
+            queue_datagram(&queues, 128 - QUEUED_DATAGRAM_OVERHEAD, true);
+            assert!(queues.link_behind(1), "from the first one on");
+        }
+        let waiting = free - session.datagram_send_buffer_space();
+        assert_eq!(waiting, others * 128, "some were dropped");
+        caught_up(&queues).await;
+    }
+
+    #[tokio::test]
+    async fn a_datagram_that_is_no_position_does_not_mark_the_link_behind() {
+        let (queues, session, _client) = one_session().await;
+        let free = session.datagram_send_buffer_space();
+        queue_datagram(&queues, 1000, false);
+        assert!(!queues.link_behind(1), "no position waits");
+
+        queue_datagram(&queues, 10, true);
+        for _ in 0..100 {
+            queue_datagram(&queues, 1000, false);
+            assert!(queues.link_behind(1), "the position is ahead of them");
+        }
+        // Enough to drop the oldest, the position among them.
+        for _ in 0..DATAGRAM_SEND_BUFFER / 1000 {
+            queue_datagram(&queues, 1000, false);
+        }
+        assert!(session.datagram_send_buffer_space() < free / 2);
+        assert!(!queues.link_behind(1), "the position is gone");
+
+        queue_datagram(&queues, 10, true);
+        assert!(queues.link_behind(1));
+        caught_up(&queues).await;
     }
 
     fn listen() -> (Host, Vec<u8>) {

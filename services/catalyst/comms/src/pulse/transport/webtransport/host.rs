@@ -502,7 +502,8 @@ fn run_loop(
                         }
                         count_queued(&metrics, outcome);
                     } else {
-                        let outcome = quic.send_datagram(connection, &packet.data);
+                        let position = false;
+                        let outcome = quic.send_datagram(connection, &packet.data, position);
                         count_send(&metrics, outcome, packet.data.len());
                     }
                 }
@@ -554,7 +555,9 @@ fn run_loop(
                             "webtransport: unreliable message exceeds datagram cap -- dropped"
                         );
                     } else {
-                        let outcome = quic.send_datagram(qid, &packet.data);
+                        // Only the relay sends other unreliable messages.
+                        let position = true;
+                        let outcome = quic.send_datagram(qid, &packet.data, position);
                         count_send(&metrics, outcome, packet.data.len());
                     }
                 }
@@ -949,7 +952,7 @@ mod tests {
         .unwrap();
         let metrics = WtMetrics::default();
 
-        count_send(&metrics, quic.send_datagram(5, b"datagram"), 8);
+        count_send(&metrics, quic.send_datagram(5, b"datagram", true), 8);
         let charge = PeerQueue::new(Arc::default(), 0).charge(5);
         count_queued(&metrics, quic.send_stream_bytes(5, &b"frame"[..], charge));
 

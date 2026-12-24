@@ -465,18 +465,20 @@ of that limit less all that is queued; the rest follow on later ticks, the neare
 always allowed, so joins go on while many queues are long. In a crowd of hundreds that joins at
 once, the last players appear a few seconds later.
 
-Positions are not reliable messages. Over WebTransport they wait in a buffer of their own, which is
-not in the limits above: 512 KiB for a session, room for every other player to move in one tick
+Positions are not reliable messages. Over WebTransport they wait in a buffer that is not in the
+limits above: 512 KiB for a session, room for every other player to move in one tick
 (`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). While any of an earlier tick still
 waits (`link_behind`), the session is sent no new positions; emotes, teleports, joins and resync
 answers are still queued. The next position starts from the state last sent, so a slow link gets
-fewer positions, recent ones, and no resync is needed. The first tick that sends again also covers
-the far players whose turn came while the session waited. A session therefore holds at most one tick
-of its own crowd.
+fewer positions, recent ones, and one that was held back costs no resync. The first tick that sends
+again also covers the far players whose turn came while the session waited. A session therefore
+holds at most one tick of its own crowd. Relay messages on the unreliable channel wait in the same
+buffer, but do not hold back positions.
 
-QUIC sends the positions that wait before reliable messages, which get the link once none does. On a
-link too slow for its crowd a reliable message is therefore late too: about 2 s in a measurement at
-40 KiB/s with 40 to 100 players moving.
+QUIC sends what waits in that buffer before reliable messages, which get the link once it is empty.
+On a link too slow for its crowd a reliable message is therefore late too: about 2 s in a
+measurement at 40 KiB/s with 40 to 100 players moving. The positions after a join, a teleport or an
+emote start from its state, so one that arrives before that message can cost a resync.
 
 On either transport a peer may ask for 4,096 resyncs at once and 500 a second after that; the rest
 are dropped (`pulse/hardening.rs`, `RESYNC_BURST`). A request for a subject the peer was not sent
