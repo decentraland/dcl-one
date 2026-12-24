@@ -15,11 +15,13 @@
 //! first bytes and `public, max-age=86400`. Videos require no `width`; they are never
 //! transcoded. Upstream errors use local, non-cacheable text. HEAD follows the
 //! same bounded fetch and validation as GET, with the response body removed.
-//! Without `width`, a stored file over 2 MiB is sent as it is read, under a
-//! handoff pin. Any other source is read whole first, within the limits of
-//! [`OriginalMemory`]; a request that waits [`THUMBNAIL_WAIT`] for that memory
-//! answers 503 `Retry-After: 1`. One of a stated size up to 2 MiB that takes
-//! longer than [`SMALL_ORIGINAL_READ`] to read answers 504.
+//! Without `width`, a source over 2 MiB is sent as it is read: a stored file
+//! under a handoff pin, a remote one by a task ([`relay`]) that ends it after
+//! [`RELAY_STEP`] without progress or [`RELAY_TIME`] in all. A smaller one is
+//! read whole first. A request that waits [`THUMBNAIL_WAIT`] for its turn
+//! ([`OriginalLimits`]) answers 503 `Retry-After: 1`. A remote source that
+//! takes longer than [`SOURCE_READ`] answers 504: to its first bytes for an
+//! original over 2 MiB, to its last for any other source.
 //! `width` (80, 160, 320, 640, 960) renders a bounded derivative with the
 //! content routes' renderer. At most [`THUMBNAIL_SLOTS`] thumbnail sources
 //! are in hand at once (the memory bound); up to [`THUMBNAIL_QUEUE`] more
@@ -28,8 +30,8 @@
 //! turn, answers 503 `Retry-After: 1`. Successful answers up to 2 MiB are
 //! memoized for 5 minutes per representation and source, 256 of them, and a memoized
 //! answer never waits for a slot; concurrent misses of one key share one
-//! fetch. The native route serves a final JPEG or PNG for WebP and GIF event
-//! posters, using the same source limits and slots as a thumbnail.
+//! fetch and its refusal. The native route serves a final JPEG or PNG for WebP
+//! and GIF event posters, using the same source limits and slots as a thumbnail.
 
 // Decodes untrusted input: malformed bytes must not panic.
 #![deny(clippy::indexing_slicing, clippy::expect_used)]
@@ -41,11 +43,15 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures::{StreamExt, stream};
 use serde::Deserialize;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, mpsc};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::http::read_body_capped;
 use crate::shared::cache::TtlMap;
+use crate::shared::client_ip;
+use crate::shared::limits::ClientSlots;
 use crate::storage::gc::handoff::Served;
 
 use super::{ConvertSources, SharedState};
@@ -55,18 +61,23 @@ const MAX_THUMBNAIL_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub const CONVERT_CACHE_TTL: Duration = Duration::from_secs(300);
 pub const CONVERT_CACHE_MAX_BODY: usize = 2 * 1024 * 1024;
 const CONVERT_CACHE_MAX_ENTRIES: usize = 256;
-/// The first bytes of a stored file its type is read from.
-const TYPE_BYTES: u64 = 64 * 1024;
-const MIB: usize = 1024 * 1024;
+/// The first bytes of a file its type is read from.
+const TYPE_BYTES: usize = 64 * 1024;
 /// Thumbnail sources in hand at once, each up to 8 MiB.
 pub const THUMBNAIL_SLOTS: usize = 16;
 /// Thumbnail requests waiting for a slot beyond those holding one.
 pub const THUMBNAIL_QUEUE: usize = 256;
-/// The longest a queued thumbnail request waits for its slot.
+/// The longest a queued request waits for its slot.
 pub const THUMBNAIL_WAIT: Duration = Duration::from_secs(20);
-/// The longest an original of a stated size up to [`CONVERT_CACHE_MAX_BODY`] is read.
-const SMALL_ORIGINAL_READ: Duration = Duration::from_secs(20);
+/// The longest a remote source is read before its answer starts.
+const SOURCE_READ: Duration = Duration::from_secs(20);
+/// The longest a relayed original takes to pass one more part on: what the gateway gives a
+/// client that takes nothing.
+const RELAY_STEP: Duration = Duration::from_secs(60);
+/// The longest a relayed original takes in all: 64 MiB at about 110 KiB a second.
+const RELAY_TIME: Duration = Duration::from_secs(600);
 const THUMBNAILS_BUSY: &str = "Thumbnail service busy";
+const ORIGINALS_BUSY: &str = "Media service busy";
 
 /// One converted answer: status, content type, body.
 pub type Converted = (u16, String, Bytes);
@@ -79,19 +90,26 @@ pub fn slots() -> Slots {
     Slots::new(THUMBNAIL_SLOTS, THUMBNAIL_QUEUE)
 }
 
-/// The memory originals are read into, each counted in whole MiB.
-pub struct OriginalMemory {
-    /// For a stated size of at most [`CONVERT_CACHE_MAX_BODY`]; given back once read.
-    small: Arc<Semaphore>,
-    /// For any other size; held until the body is sent.
-    large: Arc<Semaphore>,
+/// The originals in hand at once.
+pub struct OriginalLimits {
+    /// MiB of stored files of at most [`CONVERT_CACHE_MAX_BODY`], while they are read.
+    stored: Arc<Semaphore>,
+    /// MiB of remote ones that state such a size, while they are read.
+    remote: Arc<Semaphore>,
+    /// Remote ones of any other size, until they are sent; each holds about 4 MiB at most: the
+    /// 2 MiB read first and what the two connections buffer.
+    relays: Arc<Semaphore>,
+    /// Remote ones of one client.
+    clients: ClientSlots,
 }
 
-impl Default for OriginalMemory {
+impl Default for OriginalLimits {
     fn default() -> Self {
         Self {
-            small: Arc::new(Semaphore::new(64)),
-            large: Arc::new(Semaphore::new(256)),
+            stored: Arc::new(Semaphore::new(64)),
+            remote: Arc::new(Semaphore::new(64)),
+            relays: Arc::new(Semaphore::new(64)),
+            clients: ClientSlots::new(16),
         }
     }
 }
@@ -320,12 +338,20 @@ fn cached_response((status, content_type, body): Converted) -> Response {
     )
 }
 
-pub async fn convert(State(state): State<SharedState>, Query(p): Query<ConvertParams>) -> Response {
+pub async fn convert(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Query(p): Query<ConvertParams>,
+) -> Response {
     let output = p.width.map_or(Output::Original, Output::Thumbnail);
-    serve(&state, p.url, output).await
+    serve(&state, &headers, p.url, output).await
 }
 
-pub async fn native(State(state): State<SharedState>, Query(p): Query<ConvertParams>) -> Response {
+pub async fn native(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Query(p): Query<ConvertParams>,
+) -> Response {
     let output = match p.width {
         Some(width) => Output::Thumbnail(width),
         None if crate::explore::node_assets::is_event_poster_url(
@@ -337,7 +363,7 @@ pub async fn native(State(state): State<SharedState>, Query(p): Query<ConvertPar
         }
         None => Output::Original,
     };
-    serve(&state, p.url, output).await
+    serve(&state, &headers, p.url, output).await
 }
 
 #[derive(Clone, Copy)]
@@ -347,7 +373,42 @@ enum Output {
     EventPoster,
 }
 
-async fn serve(state: &SharedState, url: String, output: Output) -> Response {
+/// A request's turn at an original.
+#[derive(Clone)]
+struct Turn {
+    /// Until when it waits, for everything it waits for.
+    until: Instant,
+    /// Its slot of its client, held until a relayed original is sent.
+    _client: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+/// The client an original is counted for; `None` when the address names no single client, as
+/// that of a proxy the node does not trust.
+fn client_of(headers: &HeaderMap) -> Option<String> {
+    let ip = client_ip::client_ip(headers);
+    let single = ip.parse().is_ok_and(|ip| !client_ip::is_internal(ip));
+    single.then(|| client_ip::source_key(&ip))
+}
+
+/// Why a fetch left nothing to memoize, for every request that waited on it.
+#[derive(Clone)]
+enum Unkept {
+    /// Each answers the same.
+    Refused(axum::http::Response<Bytes>),
+    /// Each is sent its own.
+    TooLarge,
+}
+
+/// A refusal's body is a short text already in memory.
+async fn refused(refusal: Response) -> Unkept {
+    let (parts, body) = refusal.into_parts();
+    let body = axum::body::to_bytes(body, TYPE_BYTES)
+        .await
+        .unwrap_or_default();
+    Unkept::Refused(axum::http::Response::from_parts(parts, body))
+}
+
+async fn serve(state: &SharedState, headers: &HeaderMap, url: String, output: Output) -> Response {
     if let Output::Thumbnail(width) = output
         && !crate::content::entity_thumbnail::valid_width(width)
     {
@@ -405,18 +466,53 @@ async fn serve(state: &SharedState, url: String, output: Output) -> Response {
         Output::Thumbnail(width) => format!("thumbnail:{width}:{name}"),
         Output::EventPoster => format!("event-poster:{name}"),
     };
-    // Only a cacheable success is an Ok: an error or an oversized body is
-    // answered to its own caller and the next caller fetches again.
-    let outcome = state
-        .convert_cache
-        .get_or_fetch(key, || fetch_and_convert(state, source, output))
-        .await;
-    match outcome {
-        Ok(hit) => cached_response(hit),
-        Err(response) => response,
+    if let Some(hit) = state.convert_cache.get_fresh(&key) {
+        return cached_response(hit);
+    }
+    let until = Instant::now() + THUMBNAIL_WAIT;
+    let client = match (&source, output) {
+        (Source::Remote { .. }, Output::Original) => client_of(headers),
+        _ => None,
+    };
+    // Before the shared fetch: a client that waits for its own slots holds up no other.
+    let client = match client {
+        Some(client) => match reserve(&state.originals.clients.of(client), 1, until).await {
+            Ok(slot) => Some(Arc::new(slot)),
+            Err(busy) => return busy,
+        },
+        None => None,
+    };
+    let turn = Turn {
+        until,
+        _client: client,
+    };
+    let mut sent = None;
+    let shared = {
+        let (sent, source, turn) = (&mut sent, source.clone(), turn.clone());
+        let fetch = async move || match fetch_and_convert(state, source, output, turn).await {
+            Ok(Answer::Kept(converted)) => Ok(converted),
+            Ok(Answer::Sent(response)) => {
+                *sent = Some(response);
+                Err(Unkept::TooLarge)
+            }
+            Err(refusal) => Err(refused(refusal).await),
+        };
+        state.convert_cache.get_or_fetch_shared(key, fetch).await
+    };
+    match (shared, sent) {
+        (Ok(hit), _) => cached_response(hit),
+        (Err(Unkept::Refused(refusal)), _) => refusal.map(Body::from),
+        (Err(Unkept::TooLarge), Some(response)) => response,
+        (Err(Unkept::TooLarge), None) => {
+            match fetch_and_convert(state, source, output, turn).await {
+                Ok(Answer::Kept(converted)) => cached_response(converted),
+                Ok(Answer::Sent(response)) | Err(response) => response,
+            }
+        }
     }
 }
 
+#[derive(Clone)]
 enum Source {
     /// A blob of this node's store.
     Own(String),
@@ -427,11 +523,19 @@ enum Source {
     },
 }
 
+/// A successful answer.
+enum Answer {
+    /// Small enough to memoize.
+    Kept(Converted),
+    Sent(Response),
+}
+
 async fn fetch_and_convert(
     state: &super::MediaState,
     source: Source,
     output: Output,
-) -> Result<Converted, Response> {
+    turn: Turn,
+) -> Result<Answer, Response> {
     // A thumbnail waits for a read-through fill or a rate-limited source with only a place in
     // line; it takes a slot (the memory bound) when the source's bytes are read, until the render.
     let slots = match output {
@@ -472,7 +576,7 @@ async fn fetch_and_convert(
         }
     };
     let Some(slots) = slots else {
-        return original(state, ready).await;
+        return original(state, ready, turn).await;
     };
     let _slot = slots
         .slot(THUMBNAIL_WAIT)
@@ -497,11 +601,11 @@ async fn fetch_and_convert(
         {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
         }
-        _ => return cacheable(status, &content_type, body),
+        _ => return Ok(answer(status, &content_type, body)),
     };
     let (kind, bytes) =
         rendered.map_err(|message| (StatusCode::UNPROCESSABLE_ENTITY, message).into_response())?;
-    cacheable(status, kind, bytes)
+    Ok(answer(status, kind, bytes))
 }
 
 /// A source whose bytes are next to be read.
@@ -521,54 +625,122 @@ async fn read_whole(
     }
 }
 
-/// An original too large to memoize, holding its part of the memory until it is sent.
-struct Held {
-    body: Bytes,
-    _memory: OwnedSemaphorePermit,
+/// `permits` of `slots`, or the busy answer once `until` has passed.
+async fn reserve(
+    slots: &Arc<Semaphore>,
+    permits: u32,
+    until: Instant,
+) -> Result<OwnedSemaphorePermit, Response> {
+    match timeout_at(until, slots.clone().acquire_many_owned(permits)).await {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(busy_response(ORIGINALS_BUSY)),
+    }
 }
 
-impl AsRef<[u8]> for Held {
-    fn as_ref(&self) -> &[u8] {
-        &self.body
-    }
+/// `size` in whole MiB.
+fn mib(size: u64) -> u32 {
+    u32::try_from(size.div_ceil(1024 * 1024)).unwrap_or(u32::MAX)
 }
 
 /// A source answered as it is.
-async fn original(state: &super::MediaState, ready: Ready) -> Result<Converted, Response> {
-    let size = match ready {
-        Ready::Stored(hash, opened) if opened.size > CONVERT_CACHE_MAX_BODY as u64 => {
-            return Err(send_stored(state, &hash, opened).await);
+async fn original(state: &super::MediaState, ready: Ready, turn: Turn) -> Result<Answer, Response> {
+    const SMALL: u64 = CONVERT_CACHE_MAX_BODY as u64;
+    let limits = &state.originals;
+    let (status, content_type, body) = match ready {
+        Ready::Stored(hash, opened) if opened.size > SMALL => {
+            return send_stored(state, &hash, opened).await.map(Answer::Sent);
         }
-        Ready::Stored(_, ref opened) => opened.size,
-        // Only the body of a success is read.
-        Ready::Remote(ref upstream) if !upstream.status().is_success() => 0,
-        Ready::Remote(ref upstream) => upstream.content_length().unwrap_or(u64::MAX),
+        Ready::Stored(_, opened) => {
+            let _memory = reserve(&limits.stored, mib(opened.size), turn.until).await?;
+            read_stored(opened).await?
+        }
+        Ready::Remote(upstream) => match upstream.content_length() {
+            Some(size) if size <= SMALL => {
+                let _memory = reserve(&limits.remote, mib(size), turn.until).await?;
+                read_remote(upstream, CONVERT_CACHE_MAX_BODY).await?
+            }
+            size => return relay(limits, upstream, size, turn).await,
+        },
     };
-    let budget = &state.original_memory;
-    let (memory, max_bytes, read_time) = if size <= CONVERT_CACHE_MAX_BODY as u64 {
-        (&budget.small, CONVERT_CACHE_MAX_BODY, SMALL_ORIGINAL_READ)
-    } else {
-        (&budget.large, MAX_BODY_BYTES, Duration::MAX)
-    };
-    let mib = usize::try_from(size).map_or(max_bytes, |size| size.min(max_bytes));
-    let mib = u32::try_from(mib.div_ceil(MIB)).unwrap_or(u32::MAX);
-    let memory = memory.clone().acquire_many_owned(mib);
-    let Ok(Ok(mut memory)) = tokio::time::timeout(THUMBNAIL_WAIT, memory).await else {
-        return Err(busy_response("Media service busy"));
-    };
-    let read = tokio::time::timeout(read_time, read_whole(ready, max_bytes)).await;
-    let (status, content_type, mut body) =
-        read.map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "source too slow").into_response())??;
-    if body.len() > CONVERT_CACHE_MAX_BODY {
-        // A source of an unstated length held the most it could need.
-        let held = body.len().div_ceil(MIB);
-        drop(memory.split(memory.num_permits().saturating_sub(held)));
-        body = Bytes::from_owner(Held {
-            body,
-            _memory: memory,
-        });
+    Ok(answer(status, &content_type, body))
+}
+
+/// A remote original over [`CONVERT_CACHE_MAX_BODY`], or of an unstated `size`. A task passes
+/// it on part by part: the server stops asking for a body its client does not read, so only a
+/// task of its own can end it and free its slot. One that turns out small is answered whole.
+async fn relay(
+    limits: &OriginalLimits,
+    upstream: reqwest::Response,
+    size: Option<u64>,
+    turn: Turn,
+) -> Result<Answer, Response> {
+    if size.is_some_and(|size| size > MAX_BODY_BYTES as u64) {
+        return Err(source_too_large());
     }
-    cacheable(status, &content_type, body)
+    let slot = reserve(&limits.relays, 1, turn.until).await?;
+    let wanted = match size {
+        Some(_) => TYPE_BYTES,
+        None => CONVERT_CACHE_MAX_BODY + 1,
+    };
+    let mut rest = upstream.bytes_stream();
+    let mut start = Vec::new();
+    let read_start = async {
+        while start.len() < wanted {
+            match rest.next().await {
+                Some(Ok(part)) => start.extend_from_slice(&part),
+                Some(Err(error)) => return Err(source_failed(error.without_url())),
+                None => return Ok(true),
+            }
+        }
+        Ok(false)
+    };
+    let whole = timeout(SOURCE_READ, read_start)
+        .await
+        .map_err(|_| source_too_slow())??;
+    let content_type = media_content_type(&start)?;
+    if whole {
+        return Ok(answer(StatusCode::OK, &content_type, start.into()));
+    }
+
+    // Copied, so that a part still being written does not keep the others in memory.
+    let parts: Vec<_> = start
+        .chunks(TYPE_BYTES)
+        .map(|part| Ok(Bytes::copy_from_slice(part)))
+        .collect();
+    drop(start);
+    let mut parts = stream::iter(parts).chain(rest);
+    let (tx, rx) = mpsc::channel(1);
+    crate::shared::task::spawn(async move {
+        let _held = (slot, turn);
+        let mut left = MAX_BODY_BYTES;
+        // Sends the next part, or `None` after the last. `Some(true)` while there are more.
+        let mut step = async || {
+            let part = parts.next().await.transpose().ok()?;
+            left = left.checked_sub(part.as_ref().map_or(0, Bytes::len))?;
+            let more = part.is_some();
+            tx.send(part).await.ok()?;
+            Some(more)
+        };
+        let send = async { while let Ok(Some(true)) = timeout(RELAY_STEP, step()).await {} };
+        tokio::select! {
+            () = tx.closed() => {}
+            _ = timeout(RELAY_TIME, send) => {}
+        }
+    });
+    let body = stream::try_unfold(rx, |mut rx| async move {
+        match rx.recv().await {
+            Some(part) => Ok(part.map(|part| (part, rx))),
+            // Without the end mark: a body that was cut must not look whole.
+            None => Err(std::io::Error::other("the original was cut")),
+        }
+    });
+    let mut response = build_response(StatusCode::OK, &content_type, Body::from_stream(body));
+    if let Some(size) = size {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    }
+    Ok(Answer::Sent(response))
 }
 
 /// A stored file sent as it is read, once its first bytes name its type.
@@ -576,19 +748,16 @@ async fn send_stored(
     state: &super::MediaState,
     hash: &str,
     mut opened: crate::storage::OpenedContent,
-) -> Response {
+) -> Result<Response, Response> {
     let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
     let size = opened.size;
-    let Ok(start) = opened.read_range(0, TYPE_BYTES - 1).await else {
-        return not_found();
-    };
-    let content_type = match media_content_type(&start) {
-        Ok(content_type) => content_type,
-        Err(refused) => return refused,
-    };
-    let Some(storage) = state.convert_sources.storage.as_ref() else {
-        return not_found();
-    };
+    let start = opened
+        .read_range(0, TYPE_BYTES as u64 - 1)
+        .await
+        .map_err(|_| not_found())?;
+    let content_type = media_content_type(&start)?;
+    let storage = state.convert_sources.storage.as_ref();
+    let storage = storage.ok_or_else(not_found)?;
     let body = state
         .handoff_pins
         .body(&state.pool, storage, hash, opened, start, None)
@@ -599,12 +768,12 @@ async fn send_stored(
             response
                 .headers_mut()
                 .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
-            response
+            Ok(response)
         }
-        Ok(Served::Gone) => not_found(),
+        Ok(Served::Gone) => Err(not_found()),
         Err(error) => {
             tracing::warn!(hash, %error, "no stream pin; the file is not served");
-            busy_response("Media service busy")
+            Err(busy_response(ORIGINALS_BUSY))
         }
     }
 }
@@ -644,7 +813,7 @@ async fn open_stored(
         return Ok(None);
     };
     if opened.size > max_bytes as u64 {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "source too large").into_response());
+        return Err(source_too_large());
     }
     Ok(Some(opened))
 }
@@ -660,8 +829,22 @@ async fn read_stored(
     Ok((StatusCode::OK, content_type, body))
 }
 
-/// The source's final answer, its body not yet read: a 429 or 503 is asked
-/// again ([`UPSTREAM_RETRIES`]).
+fn source_too_large() -> Response {
+    (StatusCode::PAYLOAD_TOO_LARGE, "source too large").into_response()
+}
+
+fn source_too_slow() -> Response {
+    (StatusCode::GATEWAY_TIMEOUT, "source too slow").into_response()
+}
+
+fn source_failed(error: impl std::fmt::Display) -> Response {
+    let error = error.to_string().replace(char::is_control, " ");
+    let message = format!("upstream read failed: {error}");
+    (StatusCode::BAD_GATEWAY, message).into_response()
+}
+
+/// The source's successful answer, its body not yet read: a 429 or 503 is
+/// asked again ([`UPSTREAM_RETRIES`]).
 async fn send_remote(
     state: &super::MediaState,
     source: reqwest::Url,
@@ -694,13 +877,6 @@ async fn send_remote(
     if upstream.status().is_redirection() {
         return Err((StatusCode::BAD_GATEWAY, "too many redirects").into_response());
     }
-    Ok(upstream)
-}
-
-async fn read_remote(
-    upstream: reqwest::Response,
-    max_bytes: usize,
-) -> Result<(StatusCode, String, Bytes), Response> {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     if status == StatusCode::PARTIAL_CONTENT {
@@ -713,22 +889,18 @@ async fn read_remote(
     if !status.is_success() {
         return Err((status, "upstream media request failed").into_response());
     }
-    let body = match read_body_capped(upstream, max_bytes).await {
-        Ok(body) => Bytes::from(body),
-        Err(e) => {
-            return Err(if e.downcast_ref::<reqwest::Error>().is_some() {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    format!(
-                        "upstream read failed: {}",
-                        e.to_string().replace(char::is_control, " ")
-                    ),
-                )
-                    .into_response()
-            } else {
-                (StatusCode::PAYLOAD_TOO_LARGE, "source too large").into_response()
-            });
-        }
+    Ok(upstream)
+}
+
+async fn read_remote(
+    upstream: reqwest::Response,
+    max_bytes: usize,
+) -> Result<(StatusCode, String, Bytes), Response> {
+    let body = match timeout(SOURCE_READ, read_body_capped(upstream, max_bytes)).await {
+        Ok(Ok(body)) => Bytes::from(body),
+        Ok(Err(e)) if e.downcast_ref::<reqwest::Error>().is_some() => return Err(source_failed(e)),
+        Ok(Err(_)) => return Err(source_too_large()),
+        Err(_) => return Err(source_too_slow()),
     };
     let content_type = media_content_type(&body)?;
     Ok((StatusCode::OK, content_type, body))
@@ -762,11 +934,11 @@ fn upstream_retry(upstream: &reqwest::Response, ladder: Duration) -> Option<Dura
     }
 }
 
-fn cacheable(status: StatusCode, content_type: &str, body: Bytes) -> Result<Converted, Response> {
+fn answer(status: StatusCode, content_type: &str, body: Bytes) -> Answer {
     if body.len() > CONVERT_CACHE_MAX_BODY {
-        Err(build_response(status, content_type, body))
+        Answer::Sent(build_response(status, content_type, body))
     } else {
-        Ok((status.as_u16(), content_type.to_string(), body))
+        Answer::Kept((status.as_u16(), content_type.to_string(), body))
     }
 }
 
@@ -893,14 +1065,23 @@ mod tests {
         }
     }
 
-    /// Lets `/unsized/0` to `/unsized/3` of the stub end.
-    static FINISH_UNSIZED: Semaphore = Semaphore::const_new(0);
+    fn large_video() -> Bytes {
+        let mut file = video("mp4").to_vec();
+        file.resize(CONVERT_CACHE_MAX_BODY + 1, 7);
+        file.into()
+    }
+
+    fn stalled() -> Body {
+        let start = stream::iter([Ok::<_, std::io::Error>(video("mp4"))]);
+        Body::from_stream(start.chain(stream::pending()))
+    }
 
     /// A loopback source: `/img.png` and `/content/contents/{cid}` a 400x200
-    /// PNG (the latter after 50 ms, as a peer across the network), `/unsized/{n}`
-    /// a video of an unstated length, `/large/{n}` one of a stated length,
-    /// `/stalled` a small one that never ends, `/missing` 404, `/unsized-missing`
-    /// the same without a length; counts hits.
+    /// PNG (the latter after 50 ms, as a peer across the network), `/large/{n}`
+    /// a video over 2 MiB, `/unsized/{n}` the same without a length, `/endless`
+    /// one that goes on, `/stalled` and `/stalled-unsized` ones that stop after
+    /// their first bytes, `/missing` 404, `/unsized-missing` the same without a
+    /// length; counts hits.
     async fn source() -> (String, Arc<AtomicUsize>) {
         let hits = Arc::new(AtomicUsize::new(0));
         let png = png(400, 200);
@@ -993,35 +1174,28 @@ mod tests {
             )
             .route(
                 "/unsized/{n}",
-                axum::routing::get(
-                    |axum::extract::Path(n): axum::extract::Path<usize>| async move {
-                        let mut file = video("mp4").to_vec();
-                        file.resize(CONVERT_CACHE_MAX_BODY + 1, 7);
-                        Body::from_stream(futures::stream::once(async move {
-                            if n < 4 {
-                                let _finish = FINISH_UNSIZED.acquire().await;
-                            }
-                            Ok::<_, std::io::Error>(file)
-                        }))
-                    },
-                ),
-            )
-            .route(
-                "/large/{n}",
                 axum::routing::get(|| async {
-                    let mut file = video("mp4").to_vec();
-                    file.resize(CONVERT_CACHE_MAX_BODY + 1, 7);
-                    file
+                    let file = Ok::<_, std::io::Error>(large_video());
+                    Body::from_stream(stream::iter([file]))
+                }),
+            )
+            .route("/large/{n}", axum::routing::get(|| async { large_video() }))
+            .route(
+                "/endless",
+                axum::routing::get(|| async {
+                    let start = stream::iter([Ok::<_, std::io::Error>(video("mp4"))]);
+                    let part = Bytes::from(vec![7; TYPE_BYTES]);
+                    let rest = stream::repeat_with(move || Ok(part.clone()));
+                    Body::from_stream(start.chain(rest))
                 }),
             )
             .route(
                 "/stalled",
-                axum::routing::get(|| async {
-                    use futures::StreamExt;
-                    let start = futures::stream::iter([Ok::<_, std::io::Error>(video("mp4"))]);
-                    let body = Body::from_stream(start.chain(futures::stream::pending()));
-                    ([(header::CONTENT_LENGTH, "1000")], body)
-                }),
+                axum::routing::get(|| async { ([(header::CONTENT_LENGTH, "1000")], stalled()) }),
+            )
+            .route(
+                "/stalled-unsized",
+                axum::routing::get(|| async { stalled() }),
             )
             .route(
                 "/unsized-missing",
@@ -1617,41 +1791,98 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
-    /// The large ones hold their memory until somebody reads them.
-    #[tokio::test]
-    async fn a_small_original_does_not_wait_for_large_ones_being_sent() {
-        let (base, _) = source().await;
+    /// An app with `limits` that reads remote sources as `serve` does.
+    fn app_limited(limits: OriginalLimits) -> Router {
+        let http = crate::http::Outbound::new(crate::http::HttpClientCfg::serve(4))
+            .unwrap()
+            .allowing_private_hosts();
         let settings = Settings::for_tests(BackendKind::Disabled);
         let backend = Backend::build(&settings, reqwest::Client::new());
         let mut state = MediaState::with_backend(lazy_pool(), settings, backend)
+            .with_http(http)
             .with_convert_sources(ConvertSources {
                 remote: true,
                 ..ConvertSources::default()
             });
-        // Room for two of the large ones, 3 MiB each.
-        state.original_memory.large = Arc::new(Semaphore::new(6));
-        let app = router(Arc::new(state));
-        let fetch = |path: &str| {
-            let uri = format!("/convert?url={}", q(&format!("{base}{path}")));
-            let request = Request::get(uri).body(Body::empty()).unwrap();
-            app.clone().oneshot(request)
-        };
+        state.originals = limits;
+        router(Arc::new(state))
+    }
+
+    /// The answer to `client`'s request for the original at `url`.
+    fn ask(app: &Router, client: &str, url: &str) -> tokio::task::JoinHandle<Response> {
+        let request = Request::get(format!("/convert?url={}", q(url)))
+            .header("x-real-ip", client)
+            .body(Body::empty())
+            .unwrap();
+        let answer = app.clone().oneshot(request);
+        tokio::spawn(async move { answer.await.unwrap() })
+    }
+
+    /// Moves the clock on at once; the network keeps its own time.
+    async fn pass(time: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(time).await;
+        tokio::time::resume();
+    }
+
+    async fn soon<T>(late: &str, future: impl Future<Output = T>) -> T {
+        let done = timeout(Duration::from_secs(3), future).await;
+        done.unwrap_or_else(|_| panic!("{late}"))
+    }
+
+    async fn free(slots: &Semaphore, permits: usize) {
+        while slots.available_permits() != permits {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_original_arrives_whole_or_visibly_cut() {
+        let (base, _) = source().await;
+        let app = app_limited(OriginalLimits::default());
+        let size = large_video().len().to_string();
+        for (path, length) in [("large/0", Some(size.as_str())), ("unsized/0", None)] {
+            let uri = format!("/convert?url={}", q(&format!("{base}/{path}")));
+            for method in ["GET", "HEAD"] {
+                let (status, headers, body) = request(&app, method, &uri).await;
+                assert_eq!(status, StatusCode::OK, "{method} {path}");
+                assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+                assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=86400");
+                let stated = headers.get(header::CONTENT_LENGTH);
+                assert_eq!(stated.map(|v| v.to_str().unwrap()), length);
+                assert!(method == "HEAD" || body == large_video(), "{path}");
+            }
+        }
+        let endless = ask(&app, "", &format!("{base}/endless")).await.unwrap();
+        assert_eq!(endless.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(endless.into_body(), usize::MAX).await;
+        assert!(body.is_err(), "past 64 MiB it is cut");
+    }
+
+    /// Two large ones nobody reads hold both slots.
+    #[tokio::test]
+    async fn a_small_original_does_not_wait_for_large_ones_being_sent() {
+        let (base, _) = source().await;
+        let app = app_limited(OriginalLimits {
+            relays: Arc::new(Semaphore::new(2)),
+            ..OriginalLimits::default()
+        });
+        let fetch = |path: &str| ask(&app, "", &format!("{base}{path}"));
         let unread = [
             fetch("/large/0").await.unwrap(),
-            fetch("/large/1").await.unwrap(),
+            fetch("/unsized/1").await.unwrap(),
         ];
+        let mut third = fetch("/large/2");
         let wait = Duration::from_millis(500);
-        let mut third = Box::pin(fetch("/large/2"));
         assert!(
-            tokio::time::timeout(wait, &mut third).await.is_err(),
+            timeout(wait, &mut third).await.is_err(),
             "the third large one waits"
         );
         for (path, status) in [
             ("/img.png", StatusCode::OK),
             ("/unsized-missing", StatusCode::NOT_FOUND),
         ] {
-            let served = tokio::time::timeout(wait * 4, fetch(path)).await;
-            let served = served.unwrap_or_else(|_| panic!("{path} waits for a large one"));
+            let served = soon("it waits for a large one", fetch(path)).await;
             assert_eq!(served.unwrap().status(), status, "{path}");
         }
         drop(unread);
@@ -1659,66 +1890,151 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_small_original_is_read_for_a_bounded_time() {
+    async fn a_source_is_read_for_a_bounded_time_before_its_answer_starts() {
         let (base, _) = source().await;
+        let limits = OriginalLimits::default();
+        let (remote, relays) = (limits.remote.clone(), limits.relays.clone());
+        let app = app_limited(limits);
+        for (path, slots) in [("stalled", remote), ("stalled-unsized", relays)] {
+            let stalled = ask(&app, "", &format!("{base}/{path}"));
+            soon("it is read", free(&slots, 63)).await;
+            pass(SOURCE_READ).await;
+            soon("the slow source keeps its slot", free(&slots, 64)).await;
+            let answer = stalled.await.unwrap();
+            assert_eq!(answer.status(), StatusCode::GATEWAY_TIMEOUT, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_original_is_sent_for_a_bounded_time() {
+        let (base, _) = source().await;
+        let limits = OriginalLimits::default();
+        let relays = limits.relays.clone();
+        let app = app_limited(limits);
+        let open = async |path: &str| {
+            let answer = ask(&app, "", &format!("{base}/{path}")).await.unwrap();
+            assert_eq!(relays.available_permits(), 63);
+            answer.into_body().into_data_stream()
+        };
+
+        let mut unread = open("large/0").await;
+        pass(RELAY_STEP).await;
+        soon("an answer nobody reads keeps its slot", free(&relays, 64)).await;
+        while let Some(Ok(_)) = unread.next().await {}
+        let mut slow = open("endless").await;
+        for _ in 0..RELAY_TIME.as_secs() / 50 {
+            assert_eq!(relays.available_permits(), 63, "each part is in time");
+            slow.next().await.unwrap().unwrap();
+            // The relay passes the next part on before the clock moves.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            pass(Duration::from_secs(50)).await;
+        }
+        soon("a slow client keeps its slot", free(&relays, 64)).await;
+        let rest: Vec<_> = slow.collect().await;
+        assert!(rest.last().unwrap().is_err(), "it is not read as whole");
+    }
+
+    #[tokio::test]
+    async fn one_client_does_not_take_every_slot() {
+        let (base, _) = source().await;
+        let limits = OriginalLimits {
+            remote: Arc::new(Semaphore::new(32)),
+            ..OriginalLimits::default()
+        };
+        let remote = limits.remote.clone();
+        let app = app_limited(limits);
+        let _stalled: Vec<_> = (0..32)
+            .map(|n| ask(&app, "203.0.113.1", &format!("{base}/stalled?{n}")))
+            .collect();
+        soon("its slots are taken", free(&remote, 16)).await;
+        let picture = format!("{base}/img.png");
+        let own = ask(&app, "203.0.113.1", &picture);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let other = soon("another client waits", ask(&app, "203.0.113.2", &picture));
+        assert_eq!(other.await.unwrap().status(), StatusCode::OK);
+        assert!(!own.is_finished(), "the first one waits for its own slots");
+    }
+
+    #[test]
+    fn an_original_is_counted_for_an_address_that_names_one_client() {
+        for (address, client) in [
+            ("203.0.113.7", Some("203.0.113.7")),
+            ("2001:db8:1:2:3::4", Some("2001:db8:1:2::/64")),
+            ("10.0.0.1", None),
+            ("127.0.0.1", None),
+            ("", None),
+        ] {
+            let headers = HeaderMap::from_iter([(
+                header::HeaderName::from_static("x-real-ip"),
+                HeaderValue::from_static(address),
+            )]);
+            assert_eq!(client_of(&headers).as_deref(), client, "{address}");
+        }
+        assert_eq!(client_of(&HeaderMap::new()), None);
+    }
+
+    #[tokio::test]
+    async fn a_stored_original_does_not_wait_for_remote_ones() {
+        let dir = std::env::temp_dir().join(format!("catalyst-convert-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        storage.store(&cid(1), png(4, 4)).await.unwrap();
         let settings = Settings::for_tests(BackendKind::Disabled);
         let backend = Backend::build(&settings, reqwest::Client::new());
         let mut state = MediaState::with_backend(lazy_pool(), settings, backend)
             .with_convert_sources(ConvertSources {
-                remote: true,
+                own_url: Some(url::Url::parse("https://node.example.org").unwrap()),
+                storage: Some(storage),
                 ..ConvertSources::default()
             });
-        let memory = Arc::new(Semaphore::new(1));
-        state.original_memory.small = memory.clone();
+        state.originals.remote = Arc::new(Semaphore::new(0));
         let app = router(Arc::new(state));
-        let fetch = |path: &str| {
-            let uri = format!("/convert?url={}", q(&format!("{base}{path}")));
-            let request = Request::get(uri).body(Body::empty()).unwrap();
-            app.clone().oneshot(request)
-        };
-        let stalled = tokio::spawn(fetch("/stalled"));
-        while memory.available_permits() > 0 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(20)).await;
-        tokio::time::resume();
-        let wait = Duration::from_secs(5);
-        let served = tokio::time::timeout(wait, fetch("/img.png")).await;
-        let served = served.expect("the stalled source gives its memory back");
-        assert_eq!(served.unwrap().status(), StatusCode::OK);
-        let stalled = tokio::time::timeout(wait, stalled).await.unwrap();
-        let stalled = stalled.unwrap().unwrap();
-        assert_eq!(stalled.status(), StatusCode::GATEWAY_TIMEOUT);
+        let uri = stored_uri(1);
+        let served = soon("the stored file waits", get(&app, &uri)).await;
+        assert_eq!(served.0, StatusCode::OK);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
-    async fn fetched_originals_wait_for_the_memory_of_the_ones_being_read() {
-        let (base, _) = source().await;
-        let app = app(crate::http::Outbound::for_tests());
-        let fetch = |n: usize| {
-            let uri = format!("/convert?url={}", q(&format!("{base}/unsized/{n}")));
-            let request = Request::get(uri).body(Body::empty()).unwrap();
-            tokio::spawn(app.clone().oneshot(request))
-        };
-        let wait = Duration::from_millis(500);
-        // Each of an unstated length, so each may be as large as a source can be.
-        let mut reading = futures::future::join_all((0..4).map(fetch));
-        assert!(tokio::time::timeout(wait, &mut reading).await.is_err());
-        let mut fifth = fetch(4);
-        assert!(
-            tokio::time::timeout(wait, &mut fifth).await.is_err(),
-            "the fifth waits"
-        );
-        FINISH_UNSIZED.add_permits(4);
-        // Read whole, they hold their own size only while they are sent.
-        let sending = reading.await;
-        let response = fifth.await.unwrap().unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        for response in sending {
-            let body = response.unwrap().unwrap().into_body();
+    async fn every_request_waits_for_its_turn_once() {
+        let (base, hits) = source().await;
+        let app = app_limited(OriginalLimits {
+            remote: Arc::new(Semaphore::new(0)),
+            clients: ClientSlots::new(1),
+            ..OriginalLimits::default()
+        });
+        // Five clients on one source, then one client on five.
+        let one = format!("{base}/img.png");
+        let mut asked: Vec<_> = (1..=5)
+            .map(|n| ask(&app, &format!("203.0.113.{n}"), &one))
+            .collect();
+        asked.extend((1..=5).map(|n| ask(&app, "203.0.113.9", &format!("{one}?{n}"))));
+        while hits.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        pass(THUMBNAIL_WAIT).await;
+        for (n, asked) in asked.into_iter().enumerate() {
+            let answer = soon(&format!("request {n} waits again"), asked).await;
+            let (parts, body) = answer.unwrap().into_parts();
+            assert_eq!(parts.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(parts.headers[header::RETRY_AFTER], "1");
             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-            assert_eq!(body.len(), CONVERT_CACHE_MAX_BODY + 1);
+            assert_eq!(body, ORIGINALS_BUSY);
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_waiting_on_one_large_source_are_each_sent_it() {
+        let (base, _) = source().await;
+        let app = app_limited(OriginalLimits::default());
+        for path in ["large/7", "unsized/7"] {
+            let url = format!("{base}/{path}");
+            let asked: Vec<_> = (0..4).map(|_| ask(&app, "203.0.113.1", &url)).collect();
+            for answer in asked {
+                let body = answer.await.unwrap().into_body();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                assert!(body == large_video());
+            }
         }
     }
 
@@ -1935,9 +2251,9 @@ mod tests {
 
     #[test]
     fn only_a_small_success_is_cacheable() {
-        assert!(cacheable(StatusCode::OK, "image/png", Bytes::from_static(b"x")).is_ok());
-        let big = Bytes::from(vec![0u8; CONVERT_CACHE_MAX_BODY + 1]);
-        assert!(cacheable(StatusCode::OK, "image/png", big).is_err());
+        let of = |size: usize| answer(StatusCode::OK, "image/png", vec![0; size].into());
+        assert!(matches!(of(CONVERT_CACHE_MAX_BODY), Answer::Kept(_)));
+        assert!(matches!(of(CONVERT_CACHE_MAX_BODY + 1), Answer::Sent(_)));
     }
 
     mod poster_tests;
