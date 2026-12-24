@@ -31,6 +31,7 @@ import {
   type RentalListing,
 } from "@shop/land/rentalTerms";
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
+import { useGoneSignal } from "./useGoneSignal";
 import { txOutcome } from "./txText";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
@@ -56,8 +57,10 @@ export type RentalListingModalProps = {
   onDone(rental: RentalListing): void;
   /** Remove the open listing instead (the separate remove flow). */
   onRemove?(): void;
-  /** The removal's transaction, as it is sent; null once the network reverted it, and it may be sent again. */
-  onSent?(txHash: string | null): void;
+  /** The removal's transaction, as it is sent, even when the modal is gone by then: from there on the page watches it. */
+  onSent?(txHash: string): void;
+  /** The network reverted it while the modal was open, and it may be sent again. */
+  onReverted?(txHash: string): void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Poll and receipt tuning, for tests. */
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
@@ -99,6 +102,7 @@ function RentalListingDialog({
   onDone,
   onRemove,
   onSent,
+  onReverted,
   returnFocusRef,
   timing,
 }: RentalListingModalProps) {
@@ -152,6 +156,7 @@ function RentalListingDialog({
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
   const accountKind = useShopAccountKind();
+  const gone = useGoneSignal();
   /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
   const run = async (fn: (review: ReviewToken) => Promise<void>, flow: "list_land_rental" | "remove_land_rental" = "list_land_rental") => {
     setBusy(true);
@@ -207,21 +212,28 @@ function RentalListingDialog({
 
   const removeOld = () =>
     run(async (review) => {
-      const sent = (hash: string | null) => {
-        setRemovalHash(hash);
-        onSent?.(hash);
-      };
+      const { signal } = gone.current;
+      let submitted = false;
       await removeRental({
         provider,
         review,
         account,
         asset: { chainId: asset.chainId, contractAddress: asset.contractAddress, tokenId: asset.tokenId, openRentalId: asset.openRentalId },
         client,
-        onSubmitted: sent,
+        onSubmitted: (hash) => {
+          submitted = true;
+          setRemovalHash(hash);
+          onSent?.(hash);
+        },
         poll: timing?.poll,
-        wait: timing?.wait,
+        wait: { ...timing?.wait, signal },
       }).catch((e: unknown) => {
-        if (e instanceof TxRevertedError) sent(null);
+        // Gone meanwhile: the page watches what was sent, and tells how it ended.
+        if (signal.aborted && submitted) return;
+        if (e instanceof TxRevertedError) {
+          setRemovalHash(null);
+          onReverted?.(e.txHash);
+        }
         throw e;
       });
       setStepOneDone(true);
