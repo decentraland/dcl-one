@@ -733,6 +733,69 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
     }
 }
 
+/// The relay does not pay for a sale of a token reported as stolen; the same
+/// order of another token of the collection reaches a later check.
+#[tokio::test]
+async fn a_sale_of_a_reported_token_is_not_relayed() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let app = router(state(
+        pool,
+        Settings {
+            collections_chain_id: 137,
+            ..Settings::for_tests()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let refusal = crate::reported::Refusal::Reported.to_string();
+    for (token_id, reported) in [(359, true), (358, false)] {
+        let order = super::abi::executeOrderCall {
+            nftAddress: "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd"
+                .parse()
+                .unwrap(),
+            assetId: U256::from(token_id),
+            price: U256::ZERO,
+        }
+        .abi_encode();
+        for calldata in [
+            signed_split_calldata(&key, &order),
+            signed_combined_calldata(&key, &order),
+        ] {
+            let (status, body) = post_transaction(
+                &app,
+                &user,
+                "0x480a0f4e360e8964e68858dd231c2922f1df45ef",
+                &calldata,
+            )
+            .await;
+            assert_eq!(status == 403, reported, "{token_id}: {body}");
+            assert_eq!(body["message"] == refusal.as_str(), reported, "{body}");
+        }
+    }
+    let acceptance = super::abi::safeBatchTransferFromCall {
+        from: key.address(),
+        to: "0xb96697fa4a3361ba35b774a42c58daccaad1b8e1"
+            .parse()
+            .unwrap(),
+        tokenIds: vec![U256::from(359)],
+        data: vec![1; 32].into(),
+    }
+    .abi_encode();
+    let cut = &acceptance[..acceptance.len() - 1];
+    let calldata = signed_split_calldata(&key, cut);
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd",
+        &calldata,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["message"], "the sale call does not decode", "{body}");
+}
+
 /// A trial relay answers a wallet outside the trial 403 before refusing its `createOrder`.
 #[tokio::test]
 async fn a_trial_relay_refuses_a_non_buyer_create_order_as_forbidden() {

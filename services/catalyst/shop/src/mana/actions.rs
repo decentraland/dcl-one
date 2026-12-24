@@ -161,16 +161,14 @@ async fn build(
                 };
                 crate::reported::refuse(&state.pool, [token])
                     .await
-                    .map_err(|refusal| {
-                        let (status, label) = match refusal {
-                            crate::reported::Refusal::Reported => {
-                                (StatusCode::FORBIDDEN, "Forbidden")
-                            }
-                            crate::reported::Refusal::Unchecked => {
-                                (StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")
-                            }
-                        };
-                        error(status, label, &refusal.to_string())
+                    .map_err(|refusal| match refusal {
+                        crate::reported::Refusal::Reported => {
+                            error(StatusCode::FORBIDDEN, "Forbidden", &refusal.to_string())
+                        }
+                        crate::reported::Refusal::Unchecked => crate::market::unavailable(
+                            crate::market::Source::LandAuthzIndex,
+                            &refusal.to_string(),
+                        ),
                     })?;
                 checks.push(owner_check(reader, contract, token_id, actor).await);
                 checks.push(verify::paid_in_mana_check(&trade, chain));
