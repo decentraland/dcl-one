@@ -122,12 +122,7 @@ fn a_link_that_is_behind_gets_events_at_once_and_one_newer_position_later() {
     let out = tick(&mut sim, &mut w, 31);
     assert!(matches!(
         out.as_slice(),
-        [OutgoingMessage {
-            message: ServerMessage {
-                message: Some(server_message::Message::EmoteStarted(_))
-            },
-            ..
-        }]
+        [only] if matches!(&only.message.message, Some(server_message::Message::EmoteStarted(_)))
     ));
     let known = w.board.last_seq(1);
     for t in 32..36 {
@@ -156,12 +151,7 @@ fn a_link_that_is_behind_gets_events_at_once_and_one_newer_position_later() {
     assert!(
         matches!(
             out.as_slice(),
-            [OutgoingMessage {
-                message: ServerMessage {
-                    message: Some(server_message::Message::PlayerStateFull(_))
-                },
-                ..
-            }]
+            [only] if matches!(&only.message.message, Some(server_message::Message::PlayerStateFull(_)))
         ),
         "a resync is answered: {out:?}"
     );
@@ -196,7 +186,7 @@ fn a_link_that_is_behind_every_other_tick_gets_positions_of_every_tier() {
             }
             w.peers.get_mut(&0).unwrap().link_behind = t % 2 == held;
             for out in tick(&mut sim, &mut w, t) {
-                if let Some(server_message::Message::PlayerStateDelta(delta)) = out.message.message
+                if let Some(server_message::Message::PlayerStateDelta(delta)) = &out.message.message
                 {
                     sent[delta.subject_id as usize - 1] += 1;
                 }

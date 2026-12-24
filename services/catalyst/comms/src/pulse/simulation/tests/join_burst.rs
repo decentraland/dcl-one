@@ -137,11 +137,12 @@ fn a_tick_in_which_everyone_moves_fits_the_datagram_buffer() {
 
     let mut positions = 0;
     let mut queued = 0;
-    for mut out in sent {
+    for out in sent {
         if out.mode != PacketMode::UnreliableSequenced {
             continue;
         }
-        let Some(server_message::Message::PlayerStateDelta(delta)) = &mut out.message.message
+        let Some(server_message::Message::PlayerStateDelta(mut delta)) =
+            out.message.message.clone()
         else {
             panic!("not one datagram for each player: {:?}", out.message);
         };
@@ -151,7 +152,10 @@ fn a_tick_in_which_everyone_moves_fits_the_datagram_buffer() {
         delta.server_tick = u32::MAX;
         delta.parcel_index = Some(w.encoder.max_index_exclusive());
         positions += 1;
-        queued += out.message.encoded_len() + QUEUED_DATAGRAM_OVERHEAD;
+        let message = ServerMessage {
+            message: Some(server_message::Message::PlayerStateDelta(delta)),
+        };
+        queued += message.encoded_len() + QUEUED_DATAGRAM_OVERHEAD;
     }
     assert_eq!(positions, CROWD);
     assert!(
