@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::scene_state::crdt::{CrdtEngine, decode_batch, entity_number};
+use crate::scene_state::crdt::{CrdtEngine, CrdtMessage, decode_batch, entity_number};
 use crate::scene_state::runtime::{
     AuthorityGuard, ClientSlots, InboundBudget, RENDERER_LOCAL_ENTITIES, RuntimeLimits,
     ServerTransportConfig,
@@ -258,7 +258,11 @@ pub fn spawn(
         // ROOT keeps the composite's scene-wide components (Scene, Skybox...).
         let msgs: Vec<_> = decoded
             .into_iter()
-            .filter(|m| entity_number(m.entity()) == 0 || guard.admits(m))
+            .filter(|m| {
+                guard.admits(m)
+                    || (entity_number(m.entity()) == 0
+                        && !matches!(m, CrdtMessage::DeleteEntity { .. }))
+            })
             .collect();
         let dropped = total - msgs.len();
         if dropped > 0 {
@@ -702,6 +706,58 @@ mod tests {
             crate::scene_state::protocol::MessageType::Crdt as u8
         );
         assert_eq!(decode_batch(&frame[1..]), vec![put(1100, 1, 7, &[1, 2, 3])]);
+    }
+
+    #[test]
+    fn the_scene_thread_drops_bricking_generations_and_pregrafts() {
+        use crate::scene_state::crdt::pack_entity;
+        use crate::scene_state::runtime::{
+            TRANSFORM_COMPONENT_ID, TRANSFORM_PARENT_OFFSET, TRANSFORM_PAYLOAD_LEN,
+        };
+        let js = r#"
+            var clients = {};
+            registerScene(
+              { reservedLocalEntities: 512, networkEntitiesLimit: { serverLimit: 512, clientLimit: 512 } },
+              function (ev) { if (ev.type === 'open') { clients[ev.clientId] = ev.client; } }
+            );
+            module.exports.onUpdate = async function (dt) {
+              for (var id in clients) {
+                var msgs = clients[id].getMessages();
+                for (var i = 0; i < msgs.length; i++) clients[id].sendCrdtMessage(msgs[i]);
+              }
+            };
+        "#
+        .to_string();
+        let handle = spawn(
+            "filter-scene".into(),
+            js,
+            "dcl-test".into(),
+            RuntimeLimits::default(),
+            Vec::new(),
+            None,
+        );
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+        let index = connect(&handle, tx);
+
+        // Client slot 0 is [1024, 1536); slot 1 starts at 1536 and is empty.
+        let mut graft = vec![0u8; TRANSFORM_PAYLOAD_LEN];
+        graft[TRANSFORM_PARENT_OFFSET..TRANSFORM_PARENT_OFFSET + 4]
+            .copy_from_slice(&1536u32.to_le_bytes());
+        let kept = put(1103, 1, 1, &[1]);
+        let body = encode_batch(&[
+            CrdtMessage::DeleteEntity {
+                entity: pack_entity(1100, u16::MAX),
+            },
+            CrdtMessage::DeleteEntity {
+                entity: pack_entity(1101, 300),
+            },
+            put(1102, TRANSFORM_COMPONENT_ID, 1, &graft),
+            kept.clone(),
+        ]);
+        handle.tx.send(Command::ClientCrdt { index, body }).unwrap();
+
+        let frame = wait_for_recv(&mut rx).expect("an echoed Crdt frame");
+        assert_eq!(decode_batch(&frame[1..]), vec![kept]);
     }
 
     #[test]
@@ -1997,6 +2053,8 @@ mod tests {
                 timestamp: 1,
                 data: b"static".to_vec(),
             },
+            // A static delete must not tombstone ROOT.
+            CrdtMessage::DeleteEntity { entity: 0 },
         ]);
         let handle = spawn(
             "static-crdt-floor".into(),
@@ -2106,7 +2164,10 @@ mod tests {
             "get-headers-cap".into(),
             js,
             "dcl-test".into(),
-            RuntimeLimits::default(),
+            RuntimeLimits {
+                js_tick_budget_ms: 2_000,
+                ..RuntimeLimits::default()
+            },
             Vec::new(),
             Some(signing_storage(
                 chrono::Utc::now() + chrono::Duration::hours(1),
@@ -2124,6 +2185,44 @@ mod tests {
             reported(&handle, 601),
             Some(vec![1]),
             "the cap resets on the next tick"
+        );
+    }
+
+    #[test]
+    fn get_headers_calls_with_an_invalid_url_do_not_use_the_allowance() {
+        let js = format!(
+            r#"{SIGNED_FETCH_PRELUDE}
+            module.exports.onStart = async function () {{
+              var calls = [];
+              for (var i = 0; i < 40; i++) {{
+                calls.push(SignedFetch.getHeaders({{ url: 'https://elsewhere.example/x' }}));
+              }}
+              for (var j = 0; j < 32; j++) calls.push(getHeaders());
+              var results = await Promise.all(calls);
+              var count = results.filter(function (r) {{ return signed(r) === 1; }}).length;
+              await report({start:?}, [count]);
+            }};
+            "#,
+            start = report_template(600, 1),
+        );
+        let handle = spawn(
+            "get-headers-invalid".into(),
+            js,
+            "dcl-test".into(),
+            RuntimeLimits {
+                js_tick_budget_ms: 2_000,
+                ..RuntimeLimits::default()
+            },
+            Vec::new(),
+            Some(signing_storage(
+                chrono::Utc::now() + chrono::Duration::hours(1),
+            )),
+        );
+        assert!(wait_for(|| reported(&handle, 600).is_some()));
+        assert_eq!(
+            reported(&handle, 600),
+            Some(vec![32]),
+            "rejected URLs leave all 32 signatures for valid calls"
         );
     }
 
@@ -2166,8 +2265,8 @@ mod tests {
             module.exports.onUpdate = function (dt) {{
               if (dt === 0) return;
               EngineApi.crdtSendToRenderer({{ data: new Uint8Array({batch:?}) }});
-              spin(70);
-              setImmediate(function () {{ spin(70); }});
+              spin(60);
+              setImmediate(function () {{ spin(60); }});
             }};
             "#
         );
@@ -2196,16 +2295,20 @@ mod tests {
 
     #[test]
     fn a_spinning_set_immediate_getter_in_a_loop_tick_is_terminated() {
-        let js = r#"
-            module.exports.onUpdate = function (dt) {
+        let batch = encode_batch(&[put(700, 1, 1, &[7])]);
+        let js = format!(
+            r#"
+            var EngineApi = require('~system/EngineApi');
+            module.exports.onUpdate = function (dt) {{
               if (dt === 0) return;
-              Object.defineProperty(globalThis, '__setImmediate', {
+              EngineApi.crdtSendToRenderer({{ data: new Uint8Array({batch:?}) }});
+              Object.defineProperty(globalThis, '__setImmediate', {{
                 configurable: true,
-                get: function () { for (;;) {} }
-              });
-            };
-        "#
-        .to_string();
+                get: function () {{ for (;;) {{}} }}
+              }});
+            }};
+            "#
+        );
         let limits = RuntimeLimits {
             js_tick_budget_ms: 100,
             ..RuntimeLimits::default()
@@ -2218,14 +2321,14 @@ mod tests {
             Vec::new(),
             None,
         );
-        let bound = std::time::Instant::now()
-            + std::time::Duration::from_millis(limits.js_tick_budget_ms * 30);
-        wait_for(|| {
-            !handle.shared.running.load(Ordering::SeqCst) || std::time::Instant::now() >= bound
-        });
         assert!(
-            !handle.shared.running.load(Ordering::SeqCst),
+            wait_for(|| !handle.shared.running.load(Ordering::SeqCst)),
             "the watchdog must stop a __setImmediate getter that never returns"
+        );
+        assert_eq!(
+            handle.shared.engine.lock().component_count(),
+            1,
+            "the scene reached a loop tick before it was stopped"
         );
     }
 }

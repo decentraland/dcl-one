@@ -477,20 +477,20 @@ pub(super) fn run_scene_thread(
         // stops the scene; one left with no budget waits for the next tick.
         let tick_deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
 
-        if let Err(PhaseError::Terminated) = run_phase(&watchdog, tick_deadline, || {
+        if let Err(e) = run_phase(&watchdog, &shared.running, tick_deadline, || {
             deliver_client_events(scope, context)
-        }) {
-            tracing::error!(scene = %scene_hash, phase = "observer", "phase exceeded the tick budget or ran out of memory; aborting scene");
+        }) && e.ends_scene(&scene_hash, "observer")
+        {
             break;
         }
 
-        if let Err(PhaseError::Terminated) = run_phase(&watchdog, tick_deadline, || {
+        if let Err(e) = run_phase(&watchdog, &shared.running, tick_deadline, || {
             let fetched = take_fetch_results(scope);
             if !fetched.is_empty() {
                 deliver_fetch_results(scope, fetched);
             }
-        }) {
-            tracing::error!(scene = %scene_hash, phase = "fetch", "phase exceeded the tick budget or ran out of memory; aborting scene");
+        }) && e.ends_scene(&scene_hash, "fetch")
+        {
             break;
         }
 
@@ -498,20 +498,17 @@ pub(super) fn run_scene_thread(
             let now = std::time::Instant::now();
             last = now;
             let dt = (now - last_update).as_secs_f64();
-            let r = match run_phase(&watchdog, tick_deadline, || {
+            let r = match run_phase(&watchdog, &shared.running, tick_deadline, || {
                 call_export(scope, context, "onUpdate", Some(dt))
             }) {
                 Ok(r) => {
                     last_update = now;
                     Some(r)
                 }
-                Err(PhaseError::OutOfBudget) => {
+                Err(e) if e.ends_scene(&scene_hash, "onUpdate") => break,
+                Err(_) => {
                     tracing::debug!(scene = %scene_hash, "tick budget spent; onUpdate waits for the next tick");
                     None
-                }
-                Err(PhaseError::Terminated) => {
-                    tracing::error!(scene = %scene_hash, phase = "onUpdate", "phase exceeded the tick budget or ran out of memory; aborting scene");
-                    break;
                 }
             };
             if let Some(Err(e)) = r {
@@ -529,10 +526,10 @@ pub(super) fn run_scene_thread(
                 );
             } else if r.is_some() {
                 update_failures = 0;
-                if let Err(PhaseError::Terminated) = run_phase(&watchdog, tick_deadline, || {
+                if let Err(e) = run_phase(&watchdog, &shared.running, tick_deadline, || {
                     drain_set_immediate(scope, context)
-                }) {
-                    tracing::error!(scene = %scene_hash, phase = "setImmediate", "phase exceeded the tick budget or ran out of memory; aborting scene");
+                }) && e.ends_scene(&scene_hash, "setImmediate")
+                {
                     break;
                 }
             }
@@ -1213,23 +1210,46 @@ fn call_export(
 /// Why a tick phase did not finish.
 #[derive(Debug)]
 enum PhaseError {
-    /// The tick's budget was spent before the phase; it did not run.
+    /// Less than [`MIN_PHASE_SLICE`] of the tick's budget was left; the phase
+    /// did not run and waits for the next tick.
     OutOfBudget,
     /// The watchdog cut the phase off.
     Terminated,
+    /// The scene is shutting down; the phase did not run.
+    Stopped,
 }
+
+impl PhaseError {
+    fn ends_scene(&self, scene_hash: &str, phase: &str) -> bool {
+        match self {
+            Self::OutOfBudget => false,
+            Self::Terminated => {
+                tracing::error!(scene = %scene_hash, phase, "phase exceeded the tick budget or ran out of memory; aborting scene");
+                true
+            }
+            Self::Stopped => true,
+        }
+    }
+}
+
+/// Two watchdog polls: less than this cannot be enforced, so it waits.
+const MIN_PHASE_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Runs one phase of a loop tick under what is left of the tick's budget.
 fn run_phase<T>(
     watchdog: &Watchdog,
+    running: &std::sync::atomic::AtomicBool,
     deadline: std::time::Instant,
     phase: impl FnOnce() -> T,
 ) -> Result<T, PhaseError> {
+    if !running.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(PhaseError::Stopped);
+    }
     let left = deadline.saturating_duration_since(std::time::Instant::now());
-    if left.is_zero() {
+    if left < MIN_PHASE_SLICE {
         return Err(PhaseError::OutOfBudget);
     }
-    watchdog.arm(crate::shared::casts::millis(left).max(1));
+    watchdog.arm(crate::shared::casts::millis(left));
     let out = phase();
     watchdog.disarm();
     if watchdog.was_terminated() {

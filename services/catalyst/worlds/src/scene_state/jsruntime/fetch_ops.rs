@@ -219,7 +219,7 @@ fn signed_headers_for(
             return Vec::new();
         };
         let delegation = ctx.delegation.lock().clone();
-        // Only a call that could be signed uses the tick's allowance.
+        // A call with a valid URL uses the tick's allowance, signed or not.
         h.get_headers_this_tick += 1;
         let Some(delegation) = delegation.filter(|d| !d.is_expired(chrono::Utc::now())) else {
             return Vec::new();
