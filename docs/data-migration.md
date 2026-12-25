@@ -12,6 +12,9 @@ operator configuration. Keep them out of git and public reports.
 
 ## Start here
 
+**Replacing production?** Follow [Production cutover in one write freeze](production-cutover.md).
+It orders this guide's steps so that users lose write access once.
+
 The goal is to populate dcl.dev with production (.org) data. There are three
 ways to obtain it:
 
@@ -588,7 +591,8 @@ batches. After a failure, check what committed before [resuming](#resume-final-v
 
 For groups A–C, a dry run stages whole extracts on disk, then loads them in
 one transaction and rolls it back. Reducing `--batch-size` has no effect on
-this path. For a large Badges progress table, omit `badges` from group A
+this path. The Badges progress load looks up tiers in an unindexed temporary
+table, so its time grows quickly. For a large table, omit `badges` from group A
 and run `python3 tooling/migration/migrate.py run badges --dry-run` separately.
 Camera uses bounded batches even during rehearsal.
 
@@ -803,6 +807,8 @@ For a write rehearsal on an isolated target, record the database and
 storage recovery point and the test records first. On every replica, check
 `GET /writes` against the intended planes before and after each change.
 Opening `create` allows authorized writes to both Builder and Camera Reel.
+Use a clone, never the target that will replace production: each opening there
+forces another pause and a reconciliation before the next import.
 Keep unrelated writers, jobs and external effects off. Before resuming
 bulk imports, close the test planes, drain in-flight writes and reconcile
 local edits. Closing a plane does not revert changes or reset checkpoints.
@@ -1110,7 +1116,8 @@ target, not missing development work.
 | Production data | How DCL-One obtains it |
 | --- | --- |
 | Profiles, saved avatar appearance and Genesis scenes | Catalyst downloads records, signing proofs and files from production Catalyst peers. See [step 3](#3-copy-genesis-content-before-dependent-database-imports). World scenes use `worlds-content-server` instead. |
-| Avatar profile pictures | Content sync downloads them; `catalyst content repair-profile-snapshots` recovers missing active-profile renders. |
+| Avatar profile pictures | Content sync downloads those a profile stores as files; `catalyst content repair-profile-snapshots` recovers missing active-profile renders. Pictures served by the separate `profile-images` service are not in content: copy them or let the [profile image worker](adr/2026-12-01-profile-image-worker.md) draw them again, then compare active profiles. |
+| Asset bundles and registry | No importer. With `ASSET_BUNDLES_DIR` set, requesting an entity's manifest from the target's `/ab-cdn` stores its bundles. Compare every active entity with the source registry before stopping to read from it. |
 | LAND/NFT ownership, sale catalogues and third-party wearable providers | Chain indexers and catalogue mirrors rebuild them. Offers, rentals and favorites use the database imports. See [step 6](#6-rebuild-chain-data-and-generated-caches). |
 | Current MANA prices | The price feed fetches current quotes; this does not copy old quotes. |
 | `dcl-lists`: `/pois` and `/banned-names` | The lists mirror downloads the values published by `dcl-lists.decentraland.org` and stores them in the target DB. |
