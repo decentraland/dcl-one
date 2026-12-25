@@ -12,7 +12,7 @@ import type { ChainId } from "../../model/chain";
 import { assertReviewLive, ReviewEndedError, type ReviewToken } from "../../model/review";
 import { NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "./abi";
 import type { MetaTxStyle } from "./contracts";
-import { accountCodeKind, type WalletRequests } from "./wallet-network";
+import { accountCodeKind, askingFor, RefusedBeforeWallet, type WalletRequests } from "./wallet-network";
 
 type MetaTxReader = {
   call(chainId: ChainId, target: string, data: Hex): Promise<Hex>;
@@ -263,10 +263,12 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     checkCooldown(base);
     let signature: Hex;
     try {
-      signature = (await provider.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as Hex;
+      signature = (await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] }, { review: opts.review }))) as Hex;
     } catch (e) {
       // The review ended while the wallet signed (its signer checks it too): that, not a signing failure.
       if (e instanceof ReviewEndedError) throw e;
+      // The page refused it for a reason of its own, which another way of sending it doesn't lift.
+      if (e instanceof RefusedBeforeWallet) throw e;
       if (declined(e)) throw new SignatureDeclinedError((e as Error)?.message ?? "Signature declined");
       throw new GaslessUnavailableError((e as Error)?.message ?? "The wallet could not sign", "signing-failed");
     }

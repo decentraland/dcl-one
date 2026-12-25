@@ -32,16 +32,22 @@ function eventMethods(provider: Eip1193Provider): Required<Pick<Eip1193Provider,
   }
 }
 
-// The wallet this page's watcher follows, for what it answers to anyone else (`noteWalletAccounts`).
-let watched: { provider: Eip1193Provider; signer: string; apply: (accounts: unknown) => void } | null = null;
+// The wallet this page's watcher follows, for what it answers to anyone else (`askingAccounts`). `events`: how many times it
+// has said that it changed account.
+let watched: { provider: Eip1193Provider; signer: string; events: number; apply: (accounts: unknown) => void } | null = null;
 
 /**
- * Tells the watcher what `provider` answered when a page asked for its accounts: a wallet can move to another account
- * without an `accountsChanged`, and is then followed from here. The signed-in account, or none (locked), changes nothing.
+ * What `ask` gets when a page asks `provider` for its accounts, told to the watcher too: a wallet can move to another
+ * account without an `accountsChanged`, and is then followed from here. The signed-in account, or none (locked), changes
+ * nothing, and nor does an answer to something asked before the wallet's latest `accountsChanged`, which is newer.
  */
-export function noteWalletAccounts(provider: Eip1193Provider, accounts: unknown): void {
+export async function askingAccounts(provider: Eip1193Provider, ask: () => Promise<unknown>): Promise<unknown> {
+  const following = watched?.provider === provider ? watched : null;
+  const before = following?.events;
+  const accounts = await ask();
   const account = exposedAccount(accounts);
-  if (account && watched?.provider === provider && account !== watched.signer) watched.apply(accounts);
+  if (following && following.events === before && account && account !== following.signer) following.apply(accounts);
+  return accounts;
 }
 
 export function watchBrowserWalletAccount(win: Window, onChange: (change: WalletAccountChange) => void): () => void {
@@ -66,7 +72,6 @@ export function watchBrowserWalletAccount(win: Window, onChange: (change: Wallet
       const events = eventMethods(provider);
 
       let live = true;
-      let sawEvent = false;
       let trusted = recordedRdns !== UNRECORDED_BROWSER_WALLET;
       let pendingAccount: string | null = null;
       const apply = (accounts: unknown) => {
@@ -94,14 +99,15 @@ export function watchBrowserWalletAccount(win: Window, onChange: (change: Wallet
           onChange("sign-in");
         }
       };
+      const following = { provider, signer, events: 0, apply };
       const changed = (accounts: unknown) => {
-        if (exposedAccount(accounts) !== undefined) sawEvent = true;
+        if (exposedAccount(accounts) !== undefined) following.events++;
         apply(accounts);
       };
       events?.on.call(provider, "accountsChanged", changed);
       boundSigner = signer;
       boundRdns = rdns;
-      watched = { provider, signer, apply };
+      watched = following;
       unbind = () => {
         live = false;
         try {
@@ -112,9 +118,9 @@ export function watchBrowserWalletAccount(win: Window, onChange: (change: Wallet
       };
       if (trusted) selectWallet(rdns);
       void Promise.resolve()
-        .then(() => live && !sawEvent ? provider.request({ method: "eth_accounts" }) : undefined)
+        .then(() => live && following.events === 0 ? provider.request({ method: "eth_accounts" }) : undefined)
         .then((accounts) => {
-          if (!live || sawEvent) return;
+          if (!live || following.events > 0) return;
           // Older Web3 sessions can come from a phone. Require a matching account before trusting the default wallet.
           if (!trusted && exposedAccount(accounts) === signer) {
             trusted = true;

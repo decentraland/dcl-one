@@ -27,7 +27,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
 import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { fetchNftResult } from "@shop/land/api";
 import { landCategoryOf, landNetwork, RENTALS_DOMAIN } from "@shop/land/contracts";
@@ -211,7 +211,7 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
 export async function signRental({ provider, account, asset, periods, expiresAt, nonces, review }: Pick<UpsertRentalInput, "provider" | "account" | "asset" | "expiresAt" | "review"> & Pick<RentalListingCreation, "periods" | "nonces">): Promise<RentalListingCreation> {
   const typed = rentalTypedData(asset.chainId, { signer: account, contractAddress: asset.contractAddress, tokenId: asset.tokenId, expiration: expiresAt, nonces, periods });
   assertReviewLive(review);
-  const raw = await provider.request({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] });
+  const raw = await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] }, { review }));
   if (typeof raw !== "string" || !raw.startsWith("0x")) throw new Error("The wallet returned no signature.");
   // The wallet's wait: the confirmation may have ended while it asked.
   assertReviewLive(review);

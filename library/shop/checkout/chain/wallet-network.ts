@@ -5,8 +5,33 @@
 // gesture (-32006 / 4100), and a declined switch (4001) is an answer, not an error to retry around.
 
 import { CHAIN, chainLabel } from "../../model/chain";
+import type { ReviewToken } from "../../model/review";
 
 export type WalletRequests = { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
+
+/**
+ * A request the page itself refused before handing it to the wallet (a guard over the provider, such as /play's
+ * walletGuard): it never reached the wallet. Only this class says so, by identity: a wallet's own error with the same name
+ * or code proves nothing.
+ */
+export class RefusedBeforeWallet extends Error {
+  override name = "RefusedBeforeWallet";
+}
+
+/** What a request to the wallet was confirmed for, and the network it was checked to be on, where that matters. */
+type AskedFor = { review: ReviewToken; chainId?: number };
+const asked = new WeakMap<object, AskedFor>();
+
+/**
+ * `request`, with what it is for: a guard that waits before it hands it to the wallet checks both again after that wait
+ * (`askedFor`). The wallet gets the request as it is.
+ */
+export function askingFor<T extends object>(request: T, what: AskedFor): T {
+  asked.set(request, what);
+  return request;
+}
+
+export const askedFor = (request: object): AskedFor | undefined => asked.get(request);
 
 export const USER_REJECTED = 4001;
 const UNKNOWN_CHAIN = 4902;

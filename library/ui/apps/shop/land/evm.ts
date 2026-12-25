@@ -16,7 +16,7 @@ import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
 import { subscribeWallet } from "../../../../web-core/auth/wallet-events";
 import { catalystBase } from "../../../../web-core/catalyst/client";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
 import { readContract, readContractAt, type ChainReader } from "@shop/land/read";
 
 export { readContract };
@@ -164,7 +164,7 @@ export async function sendTransaction(provider: Eip1193Provider, tx: TxRequest):
   const params: Record<string, string> = { from: tx.from, to: tx.to, data: tx.data };
   if (tx.value && tx.value > 0n) params.value = `0x${tx.value.toString(16)}`;
   assertReviewLive(tx.review);
-  const hash = await provider.request({ method: "eth_sendTransaction", params: [params] });
+  const hash = await provider.request(askingFor({ method: "eth_sendTransaction", params: [params] }, tx));
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet returned no transaction hash.");
   noteSent(hash, tx.from);
   void learnNonce(asking(provider), hash);

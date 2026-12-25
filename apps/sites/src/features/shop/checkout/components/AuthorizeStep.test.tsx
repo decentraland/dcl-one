@@ -660,9 +660,15 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
     const { grant, next, fail } = walkedGrant();
     render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
     await click();
-    await next();
     await fail(new RefusedBeforeWallet("The request was cancelled: your sign-in changed."));
     expect(screen.getByRole("alert").textContent).toBe("The request was cancelled: your sign-in changed.");
+    // Refused after the earlier approval was cleared, it says that too: nothing can move the buyer's MANA now.
+    await click();
+    await next();
+    await fail(new RefusedBeforeWallet("The request was cancelled: your sign-in changed."));
+    expect(screen.getByRole("alert").textContent).toBe(
+      "The request was cancelled: your sign-in changed. The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.",
+    );
   });
 
   it("keeps a clearing whose outcome isn't known apart from one that mined", async () => {

@@ -12,7 +12,7 @@ import { assertSender, relayRuns } from "../chain/sender";
 import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
 import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
-import { sendAndConfirm, TxPendingError, TxRevertedError } from "../chain/wallet";
+import { RefusedBeforeWallet, sendAndConfirm, TxPendingError, TxRevertedError } from "../chain/wallet";
 import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
 import { pageLocalStorage } from "../../../../../web-core/pageStorage";
 import { createPendingGrantStore, PENDING_GRANT_HOLD_MS, type PendingGrant } from "@shop/checkout/pendingGrant";
@@ -469,7 +469,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
       return;
     } catch (e) {
-      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError) throw e;
+      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || e instanceof RefusedBeforeWallet) throw e;
       // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
       if (opts.relayOnly || (e instanceof GaslessUnavailableError && e.refusal.error === "rate_limited")) throw e;
       // Unlike a purchase, this falls back to the wallet even when the relay may have sent the

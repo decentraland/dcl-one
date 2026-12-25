@@ -9,6 +9,7 @@ import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer } from "@shop/model/purchase";
+import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import { CHAIN } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
@@ -1436,6 +1437,19 @@ describe("a kept credits group the wallet was handed", () => {
     }) as typeof h.wallet.request;
     expect(await runGroup(kept(h, { gasless: false }), h.group, h.resolved)).toMatchObject({ status: "failed" });
     expect(h.wallet.sent).toHaveLength(0);
+    expect(cancels(h)).toBe(1);
+  });
+
+  it("the page's guard refusing the relayed signature gives its credit back too, and never sends it from the wallet", async () => {
+    const h = await harness();
+    const original = h.wallet.request.bind(h.wallet);
+    h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+      if (args.method === "eth_signTypedData_v4") throw Object.assign(new RefusedBeforeWallet("On another account."), { name: "WalletAccountChangedError" });
+      return original(args as never);
+    }) as typeof h.wallet.request;
+    expect(await runGroup(kept(h), h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.otherAccount } });
+    expect(h.wallet.sent).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
     expect(cancels(h)).toBe(1);
   });
 

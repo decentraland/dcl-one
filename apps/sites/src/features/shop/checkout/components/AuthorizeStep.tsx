@@ -160,7 +160,9 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
       setError(
         // The page's own guard refused it before the wallet got it: its words, not the buyer's turn-down.
         e instanceof RefusedBeforeWallet
-          ? e.message
+          ? known.current.state === "cleared"
+            ? `${e.message} The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.`
+            : e.message
           : isRejection(e) && known.current.state === "cleared"
           ? "You declined the new approval in your wallet. The earlier one was already cleared, so this contract can't move your MANA now. Nothing was bought."
           : isRejection(e)
